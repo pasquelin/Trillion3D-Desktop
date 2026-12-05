@@ -955,3 +955,154 @@ fn a_stop_wait_not_in_milliseconds_is_refused() {
         assert!(said.contains(name), "{said} names {name}");
     }
 }
+
+/// The services of the module of the tests that reads the rules of its world past which it stops
+/// the engine, the rules never seen.
+const RULED_SERVES_MOST: u32 = 4_096;
+
+/// The pause between two requests of the service of the module that reads the rules of its
+/// world.
+const RULED_ASK_EVERY: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// The share of a step a batch of a service may take, as the tests write it.
+const RULED_FRACTION: f64 = 0.5;
+
+/// The services of the module that reads the rules of its world.
+static RULED_SERVES: AtomicU32 = AtomicU32::new(0);
+
+/// Whether the module that reads the rules of its world saw the share written, or gave up:
+/// the thread that asks its service stops then.
+static RULED_SAW: AtomicU32 = AtomicU32::new(0);
+
+/// Whether the module that reads the rules of its world is done.
+static RULED_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What asks the service of the module that reads the rules of its world.
+static RULED_REQUESTER: Mutex<Option<t3dd_module::ServiceRequester>> = Mutex::new(None);
+
+/// A module of the tests that reads, at each service, the share of a step a batch of a service
+/// may take in the world of the main track; once it sees the one the test writes, or past
+/// `RULED_SERVES_MOST` services, it stops the engine.
+struct Ruled;
+
+/// The module that reads the rules of its world, running.
+struct RuledRunning {
+    commands: Arc<Registry>,
+}
+
+impl ModuleDefinition for Ruled {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        *RULED_REQUESTER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(context.opener().service_requester());
+        *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.shared_commands());
+        Ok(Box::new(RuledRunning {
+            commands: context.shared_commands(),
+        }))
+    }
+}
+
+impl PreparedModule for RuledRunning {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        Ok(self)
+    }
+}
+
+impl RunningModule for RuledRunning {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
+        if RULED_DONE.load(Ordering::Relaxed) {
+            return;
+        }
+        let served = RULED_SERVES.fetch_add(1, Ordering::Relaxed) + 1;
+        let saw = ctx.world.rules().apply_batch_budget_fraction == RULED_FRACTION;
+        if saw {
+            RULED_SAW.store(1, Ordering::Relaxed);
+        }
+        if saw || served >= RULED_SERVES_MOST {
+            RULED_DONE.store(true, Ordering::Relaxed);
+            let _stop = self
+                .commands
+                .call(&mut person(), CallRequest::json("engine.stop", "{}"));
+        }
+    }
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+}
+
+/// The module that reads the rules of its world, as the generated list of a program names it.
+static RULED: PresentModule = PresentModule {
+    name: ModuleName("ruled"),
+    module: &Ruled,
+    ..WATCHER
+};
+
+/// The modules of a program of the tests whose module reads the rules of its world.
+static RULED_LIST: [&PresentModule; 1] = [&RULED];
+
+/// A set `ecs.*` changed at the registry while the engine runs reaches the world of the main
+/// track by the dated path of the boundary (step 1c, `World::apply_settings_delta` then
+/// `apply_rules`), the only path of the rules of the ECS: the share written in the file of the
+/// project by `setting.project.set` is the one the world runs with when node S3 serves a module
+/// afterwards. In this phase the main track is the only world of a host.
+#[test]
+fn ecs_rules_reach_every_world() {
+    let _alone = alone();
+    let project = Project::new(None);
+    RULED_SERVES.store(0, Ordering::Relaxed);
+    RULED_SAW.store(0, Ordering::Relaxed);
+    RULED_DONE.store(false, Ordering::Relaxed);
+    let mut engine =
+        started(builder(&project, &[]).modules(&RULED_LIST, &DIRECTORY, BuildMark("")));
+    let lent = LENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unwrap_or_else(|| panic!("the module was prepared"));
+    let requester = RULED_REQUESTER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unwrap_or_else(|| panic!("the module was prepared"));
+    let _written = lent.call(
+        &mut person(),
+        CallRequest::json(
+            "setting.project.set",
+            &format!(r#"{{"name":"ecs.apply.batch_budget_fraction","value":"{RULED_FRACTION}"}}"#),
+        ),
+    );
+    // The service of the module asked until it is done.
+    let asker = std::thread::spawn(move || {
+        while !RULED_DONE.load(Ordering::Relaxed) {
+            requester.request();
+            std::thread::sleep(RULED_ASK_EVERY);
+        }
+    });
+    let run = engine
+        .run()
+        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
+    if asker.join().is_err() {
+        panic!("the thread that asks the service ends");
+    }
+    drop(lent);
+    let _report = engine.stop();
+    assert_eq!(
+        RULED_SAW.load(Ordering::Relaxed),
+        1,
+        "the share written reached the world in {} services",
+        RULED_SERVES.load(Ordering::Relaxed)
+    );
+}
