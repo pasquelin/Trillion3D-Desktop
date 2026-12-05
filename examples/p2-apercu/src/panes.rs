@@ -18,7 +18,7 @@ use winit::platform::macos::WindowAttributesExtMacOS;
 use winit::window::{Theme, Window, WindowAttributes, WindowButtons, WindowId, WindowLevel};
 
 use crate::canvas::{Canvas, pixel_count};
-use crate::presenter::{Gpu, Presenter};
+use crate::presenter::{Gpu, Presenter, screen_period_ms};
 use crate::widgets;
 
 /// The sort of a window of the system.
@@ -322,7 +322,7 @@ impl Pane {
     /// Follows the screen its window is on: its link asked the rate of that screen when it
     /// changed. On the main thread. Cost: the period of the screen read of the system.
     pub(crate) fn follow_screen(&mut self, main: MainThreadMarker) -> Result<(), String> {
-        let period_ms = crate::presenter::screen_period_ms(&self.window);
+        let period_ms = screen_period_ms(&self.window);
         self.presenter.follow_screen(period_ms, main)
     }
 }

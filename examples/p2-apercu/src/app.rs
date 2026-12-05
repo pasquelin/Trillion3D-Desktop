@@ -1940,6 +1940,15 @@ impl Running {
     fn follow_presentation(&mut self) -> Result<(), String> {
         let main = main_marker()?;
         self.presenter.follow(&mut self.gpu, main)?;
+        self.for_each_pane(|pane, gpu| pane.follow(gpu, main))
+    }
+
+    /// Runs `act` on every window but the main one, with the device, stopping at its first failure.
+    fn for_each_pane(
+        &mut self,
+        mut act: impl FnMut(&mut Pane, &mut Gpu) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let gpu = &mut self.gpu;
         let panes = self
             .settings_pane
             .iter_mut()
@@ -1950,7 +1959,7 @@ impl Running {
             .chain(self.sub_surface.pane_mut())
             .chain(self.tip_surface.pane_mut());
         for pane in panes {
-            pane.follow(&mut self.gpu, main)?;
+            act(pane, gpu)?;
         }
         Ok(())
     }
@@ -5501,19 +5510,7 @@ impl Running {
     fn follow_screens(&mut self) -> Result<(), String> {
         let main = main_marker()?;
         self.presenter.follow_screen(self.period_ms, main)?;
-        let panes = self
-            .settings_pane
-            .iter_mut()
-            .chain(self.windows.iter_mut().map(|window| &mut window.pane))
-            .chain(self.detached.iter_mut().map(|one| &mut one.pane))
-            .chain(self.picker.iter_mut().map(|picker| &mut picker.pane))
-            .chain(self.surface.pane_mut())
-            .chain(self.sub_surface.pane_mut())
-            .chain(self.tip_surface.pane_mut());
-        for pane in panes {
-            pane.follow_screen(main)?;
-        }
-        Ok(())
+        self.for_each_pane(|pane, _| pane.follow_screen(main))
     }
 
     /// The band kept free at the top of the window in pixels: the band of the menu bar in the

@@ -369,12 +369,7 @@ impl<S: Screen> Drop for Handoff<S> {
 /// between two turns; gives its screen back. A failure is sent once, the loop woken, and ends it.
 fn present_on_its_thread<S: Screen>(ends: ThreadEnds<S>) -> Option<S> {
     let mut screen = ends.start.recv().ok()?;
-    let mut turns = Turns {
-        pending: None,
-        image: false,
-        lent: false,
-        last: None,
-    };
+    let mut turns = Turns::new();
     while !ends.shared.stop.load(Ordering::Acquire) {
         if let Err(message) = turns.turn(&mut screen, &ends) {
             let _ = ends.failure.try_send(message);
@@ -407,6 +402,17 @@ struct Turns<I> {
 }
 
 impl<I: Send + 'static> Turns<I> {
+    /// The thread's state at its start: nothing handed over, no image of an update, the surface
+    /// at home.
+    fn new() -> Self {
+        Self {
+            pending: None,
+            image: false,
+            lent: false,
+            last: None,
+        }
+    }
+
     /// One turn: the surface given back, a lend asked, the newest update, the images handed
     /// over, then the newest presented into the image of the update; the loop woken at an update
     /// if it asked it and nothing woke it in the turn.
@@ -918,16 +924,6 @@ mod tests {
         }
     }
 
-    /// The thread's state at its start.
-    fn fresh_turns() -> Turns<u8> {
-        Turns {
-            pending: None,
-            image: false,
-            lent: false,
-            last: None,
-        }
-    }
-
     /// The fault: the image of an update with nothing to present was kept, and an image handed
     /// over later was presented into it, between two updates, its time past. Now it waits for the
     /// next update.
@@ -938,7 +934,7 @@ mod tests {
         let Ok(mut screen) = ends.start.try_recv() else {
             panic!("no screen");
         };
-        let mut turns = fresh_turns();
+        let mut turns = Turns::new();
         ways.update();
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
         ways.hand(7);
@@ -978,7 +974,7 @@ mod tests {
         let Ok(mut screen) = ends.start.try_recv() else {
             panic!("no screen");
         };
-        let mut turns = fresh_turns();
+        let mut turns = Turns::new();
         let cycle = |turns: &mut Turns<u8>, screen: &mut TestScreen| {
             ways.hand(1);
             ways.hand(2);
