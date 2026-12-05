@@ -445,6 +445,117 @@ fn changed_values_apply_to_the_text_without_reading_it_again() {
 }
 
 #[test]
+fn a_step_of_the_scale_changed_brings_the_scale_to_it() {
+    let mut text = Text::load(Some(Path::new("/no/such/font.ttf")), &TextValues::default());
+    text.set_text_scale(1.1);
+    assert!(text.apply(&TextValues {
+        scale_step: 0.25,
+        ..TextValues::default()
+    }));
+    assert!(
+        (text.text_scale() - 1.0).abs() < 1e-4,
+        "on the new step: {}",
+        text.text_scale()
+    );
+}
+
+#[test]
+fn a_size_changed_makes_no_cache_again() {
+    let Some(mut text) = system_text(2.0) else {
+        return;
+    };
+    let larger = TextValues {
+        size_row: SIZE_ROW * 2.0,
+        ..TextValues::default()
+    };
+    // The caches of the glyphs alone reserve twice their bytes of coverage: made again, the
+    // values applied would allocate at least that much.
+    let counted = allocation_counter::measure(|| assert!(text.apply(&larger)));
+    let bound = u64::from(larger.cache_coverage_bytes);
+    assert!(counted.bytes_total < bound, "{counted:?}");
+    // A bound changed makes its cache again, at the new bound.
+    let bounded = TextValues {
+        cache_coverage_bytes: larger.cache_coverage_bytes * 2,
+        ..larger
+    };
+    let counted = allocation_counter::measure(|| assert!(text.apply(&bounded)));
+    assert!(counted.bytes_total >= 2 * bound, "{counted:?}");
+}
+
+/// The names of the fallbacks of each script of the ideographs `text` holds now, in their order
+/// (the identities of the families are those of one collection of fonts).
+fn han_order(text: &Text) -> Vec<Vec<String>> {
+    let Some(smooth) = &text.smooth else {
+        return Vec::new();
+    };
+    let mut smooth = smooth.borrow_mut();
+    let collection = &mut smooth.fonts.collection;
+    HAN_SCRIPTS
+        .into_iter()
+        .map(|script| {
+            let families: Vec<FamilyId> = collection
+                .fallback_families(Script::from_bytes(script))
+                .collect();
+            families
+                .into_iter()
+                .filter_map(|family| collection.family_name(family).map(str::to_owned))
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn a_family_no_longer_asked_first_goes_back_to_the_place_the_system_gives_it() {
+    let with = |families: &[&str]| TextValues {
+        han_fallbacks: t3dd_settings::SettingList::of(
+            &families
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>(),
+        ),
+        ..TextValues::default()
+    };
+    let loaded = |values: &TextValues| match Text::try_load(None, values) {
+        Ok(text) => Some(han_order(&text)),
+        Err(error) => {
+            eprintln!("skipped: {error}");
+            None
+        }
+    };
+    let (Some(system), Ok(mut text)) = (
+        loaded(&with(&[])),
+        Text::try_load(None, &TextValues::default()),
+    ) else {
+        return;
+    };
+    // The families of the setting, the first one the system has removed.
+    let Some(removed) = HAN_FALLBACKS
+        .into_iter()
+        .find(|family| text.has_family(family))
+    else {
+        eprintln!("skipped: none of the families of the setting is on this system");
+        return;
+    };
+    let rest: Vec<&str> = HAN_FALLBACKS
+        .into_iter()
+        .filter(|family| *family != removed)
+        .collect();
+    let fewer = with(&rest);
+    assert!(text.apply(&fewer));
+    assert_eq!(
+        Some(han_order(&text)),
+        loaded(&fewer),
+        "the family removed is no longer before the others"
+    );
+    assert!(text.apply(&with(&[])));
+    assert_eq!(
+        han_order(&text),
+        system,
+        "none asked: the system's own order"
+    );
+}
+
+#[test]
 fn a_line_centres_in_its_box() {
     let Some(text) = system_text(2.0) else {
         return;

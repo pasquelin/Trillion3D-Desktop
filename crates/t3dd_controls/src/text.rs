@@ -509,6 +509,10 @@ pub const HAN_FALLBACKS: [&str; 4] = [
 /// Fixed (format): the scripts of the ideographs, the kana and the zhuyin.
 const HAN_SCRIPTS: [[u8; 4]; 4] = [*b"Hani", *b"Hira", *b"Kana", *b"Bopo"];
 
+/// The fallback families of the system for each script of [`HAN_SCRIPTS`], as the fonts of the
+/// system gave them before any family was put first: what each preference starts again from.
+type SystemFallbacks = [Vec<FamilyId>; HAN_SCRIPTS.len()];
+
 /// Fixed (format): the start of a digest FNV-1a of 64 bits.
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 
@@ -525,6 +529,8 @@ const TABULAR: [FontFeature; 1] = [FontFeature::new(Tag::new(b"tnum"), 1)];
 struct Smooth {
     /// The collection of the fonts of the system, with the two read and their fallbacks.
     fonts: FontContext,
+    /// The fallbacks of the system for the ideographs, the kana and the zhuyin, as read.
+    system_fallbacks: SystemFallbacks,
     /// The scratch of the layout.
     shaper: LayoutContext<()>,
     /// The family of the sans-serif read.
@@ -605,10 +611,16 @@ impl Text {
                 })?
             }
         };
-        prefer_fallbacks(&mut fonts, &values.han_families());
+        let system_fallbacks = system_fallbacks(&mut fonts);
+        prefer_fallbacks(&mut fonts, &system_fallbacks, &values.han_families());
         let mono = monospace(&mut fonts, values);
         Ok(Self {
-            smooth: Some(RefCell::new(Smooth::new(fonts, sans, mono, values))),
+            smooth: Some(RefCell::new(Smooth::new(
+                (fonts, system_fallbacks),
+                sans,
+                mono,
+                values,
+            ))),
             ..Self::dots(values)
         })
     }
@@ -620,7 +632,7 @@ impl Text {
         let mut text = Self {
             smooth: self.smooth.as_ref().map(|smooth| {
                 let smooth = smooth.borrow();
-                let fonts = smooth.fonts.clone();
+                let fonts = (smooth.fonts.clone(), smooth.system_fallbacks.clone());
                 RefCell::new(Smooth::new(
                     fonts,
                     smooth.sans.clone(),
@@ -816,33 +828,18 @@ impl Text {
     }
 
     /// Takes the values `values` (the settings `controls.text.*` changed): the sizes and the
-    /// spacing of the styles, the families asked first, the bounds of the caches, the positions
-    /// within a pixel and the weight of a light text are made again, the fonts kept (not read
-    /// again); the scale of the text follows the values when theirs changed. The lines and the
-    /// glyphs are made again if the text was made ready for a density. Says whether anything
-    /// changed: what was laid with the text is laid again. Off the images.
+    /// spacing of the styles are made again; the families asked first, the monospace, the caches
+    /// whose bounds changed and the weight of a light text only when theirs changed, the fonts
+    /// kept (not read again); the scale of the text follows the values when theirs or its step
+    /// changed. The caches are emptied, and the lines and the glyphs made again if the text was
+    /// made ready for a density. Says whether anything changed: what was laid with the text is
+    /// laid again. Off the images.
     pub fn apply(&mut self, values: &TextValues) -> bool {
         if *values == self.values {
             return false;
         }
-        if let Some(smooth) = self.smooth.take() {
-            let Smooth {
-                mut fonts,
-                sans,
-                mono,
-                ..
-            } = smooth.into_inner();
-            if values.han_fallbacks != self.values.han_fallbacks {
-                prefer_fallbacks(&mut fonts, &values.han_families());
-            }
-            let mono = if values.mono_family == self.values.mono_family
-                && values.mono_fallbacks == self.values.mono_fallbacks
-            {
-                mono
-            } else {
-                monospace(&mut fonts, values)
-            };
-            self.smooth = Some(RefCell::new(Smooth::new(fonts, sans, mono, values)));
+        if let Some(smooth) = &mut self.smooth {
+            smooth.get_mut().apply(&self.values, values);
         }
         if (values.cache_icons, values.cache_icon_bytes)
             != (self.values.cache_icons, self.values.cache_icon_bytes)
@@ -853,13 +850,20 @@ impl Text {
             );
         }
         let scale_changed = values.scale != self.values.scale;
+        let step_changed = values.scale_step != self.values.scale_step;
         self.styles = styles_of(values);
         self.values = values.clone();
-        if scale_changed {
-            self.text_scale = self.snapped(values.scale);
+        if scale_changed || step_changed {
+            self.text_scale = self.snapped(if scale_changed {
+                values.scale
+            } else {
+                self.text_scale
+            });
         }
         if self.scale > 0.0 {
             self.reset();
+        } else if let Some(smooth) = &mut self.smooth {
+            smooth.get_mut().forget();
         }
         true
     }
@@ -876,12 +880,7 @@ impl Text {
             }
             return;
         };
-        {
-            let mut smooth = smooth.borrow_mut();
-            smooth.layouts.clear();
-            smooth.glyphs.clear();
-            smooth.chars.clear();
-        }
+        smooth.borrow_mut().forget();
         for (index, look) in styles.iter().enumerate() {
             let mut smooth = smooth.borrow_mut();
             let place = smooth.place(look, self.sizes(look), LINE_SAMPLE);
@@ -1225,35 +1224,23 @@ struct Sizes {
 }
 
 impl Smooth {
-    /// The fonts `fonts`, of the sans-serif `sans` and the monospace `mono` if one was read, with
-    /// their caches empty, at the bounds of `values`. Off the images: the caches allocate their
-    /// bounds.
-    fn new(fonts: FontContext, sans: String, mono: Option<String>, values: &TextValues) -> Self {
-        let (glyphs, coverage) = (
-            values.cache_glyphs as usize,
-            values.cache_coverage_bytes as usize,
-        );
-        let growth = values.cache_growth as usize;
+    /// The fonts `fonts` with the fallbacks the system gave for the ideographs, of the sans-serif
+    /// `sans` and the monospace `mono` if one was read, with their caches empty, at the bounds of
+    /// `values`. Off the images: the caches allocate their bounds.
+    fn new(
+        (fonts, system_fallbacks): (FontContext, SystemFallbacks),
+        sans: String,
+        mono: Option<String>,
+        values: &TextValues,
+    ) -> Self {
         Self {
             fonts,
+            system_fallbacks,
             shaper: LayoutContext::new(),
             sans,
             mono,
             layouts: Layouts::new(values.cache_layouts as usize),
-            glyphs: Glyphs::new(
-                (
-                    (glyphs, coverage),
-                    (
-                        glyphs.saturating_mul(growth),
-                        coverage.saturating_mul(growth),
-                    ),
-                ),
-                values.cache_hinters as usize,
-                (
-                    values.subpixel_steps as usize,
-                    values.cache_regrets_share as usize,
-                ),
-            ),
+            glyphs: glyphs_of(values),
             chars: Chars::new(values.cache_direct as usize),
             capitals: String::new(),
             light: coverage_curve(values.light_gamma),
@@ -1262,6 +1249,42 @@ impl Smooth {
             #[cfg(test)]
             laid: 0,
         }
+    }
+
+    /// Takes `values` in place of `old`: the families asked first for the ideographs, from the
+    /// fallbacks of the system, and the monospace when theirs changed; a cache made again only
+    /// when its bounds changed, the weight of a light text when its gamma did. Off the images.
+    fn apply(&mut self, old: &TextValues, values: &TextValues) {
+        if values.han_fallbacks != old.han_fallbacks {
+            prefer_fallbacks(
+                &mut self.fonts,
+                &self.system_fallbacks,
+                &values.han_families(),
+            );
+        }
+        if (&values.mono_family, &values.mono_fallbacks) != (&old.mono_family, &old.mono_fallbacks)
+        {
+            self.mono = monospace(&mut self.fonts, values);
+        }
+        if values.cache_layouts != old.cache_layouts {
+            self.layouts = Layouts::new(values.cache_layouts as usize);
+        }
+        if glyph_bounds(values) != glyph_bounds(old) {
+            self.glyphs = glyphs_of(values);
+        }
+        if values.cache_direct != old.cache_direct {
+            self.chars = Chars::new(values.cache_direct as usize);
+        }
+        if values.light_gamma != old.light_gamma {
+            self.light = coverage_curve(values.light_gamma);
+        }
+    }
+
+    /// Empties the caches of the lines, the glyphs and the characters; their storage stays.
+    fn forget(&mut self) {
+        self.layouts.clear();
+        self.glyphs.clear();
+        self.chars.clear();
     }
 
     /// Makes sure the character `character` of `look` is in the table of the direct line, laid
@@ -1492,26 +1515,73 @@ impl Smooth {
     }
 }
 
-/// Puts the families of `families` the system has before its own fallbacks for the ideographs
-/// and the kana. Off the images.
-fn prefer_fallbacks(fonts: &mut FontContext, families: &[&str]) {
+/// The bounds of the cache of the glyphs in `values`: what makes it again when they change.
+fn glyph_bounds(values: &TextValues) -> ((u32, u32, u32), (u32, u32, u32)) {
+    (
+        (
+            values.cache_glyphs,
+            values.cache_coverage_bytes,
+            values.cache_growth,
+        ),
+        (
+            values.cache_hinters,
+            values.subpixel_steps,
+            values.cache_regrets_share,
+        ),
+    )
+}
+
+/// An empty cache of the glyphs at the bounds of `values`. Off the images: it allocates them.
+fn glyphs_of(values: &TextValues) -> Glyphs {
+    let (glyphs, coverage) = (
+        values.cache_glyphs as usize,
+        values.cache_coverage_bytes as usize,
+    );
+    let growth = values.cache_growth as usize;
+    Glyphs::new(
+        (
+            (glyphs, coverage),
+            (
+                glyphs.saturating_mul(growth),
+                coverage.saturating_mul(growth),
+            ),
+        ),
+        values.cache_hinters as usize,
+        (
+            values.subpixel_steps as usize,
+            values.cache_regrets_share as usize,
+        ),
+    )
+}
+
+/// The fallbacks the fonts of the system give for each script of [`HAN_SCRIPTS`], before any
+/// family is put first. Off the images.
+fn system_fallbacks(fonts: &mut FontContext) -> SystemFallbacks {
+    HAN_SCRIPTS.map(|script| {
+        fonts
+            .collection
+            .fallback_families(Script::from_bytes(script))
+            .collect()
+    })
+}
+
+/// Puts the families of `families` the system has before its own fallbacks `system` for the
+/// ideographs and the kana, always from those as the system gave them: a family no longer asked
+/// goes back to its place, and none asked gives them back as they were. Off the images.
+fn prefer_fallbacks(fonts: &mut FontContext, system: &SystemFallbacks, families: &[&str]) {
     let chosen: Vec<FamilyId> = families
         .iter()
         .filter_map(|name| fonts.collection.family_id(name))
         .collect();
-    if chosen.is_empty() {
-        return;
-    }
-    for script in HAN_SCRIPTS {
-        let script = Script::from_bytes(script);
-        let rest: Vec<FamilyId> = fonts
-            .collection
-            .fallback_families(script)
-            .filter(|family| !chosen.contains(family))
-            .collect();
-        fonts
-            .collection
-            .set_fallbacks(script, chosen.iter().copied().chain(rest));
+    for (script, own) in HAN_SCRIPTS.into_iter().zip(system) {
+        let rest = own
+            .iter()
+            .copied()
+            .filter(|family| !chosen.contains(family));
+        fonts.collection.set_fallbacks(
+            Script::from_bytes(script),
+            chosen.iter().copied().chain(rest),
+        );
     }
 }
 
