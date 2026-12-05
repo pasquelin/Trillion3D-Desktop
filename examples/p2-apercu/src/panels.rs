@@ -22,6 +22,7 @@ use crate::swarm::{self, EntityKind, Seen};
 use crate::text::Style;
 use crate::theme;
 use crate::ui::{Fold, Hit, LibraryPlace, LibraryView, Paint, Rect, Tool};
+use crate::widgets::holds;
 use crate::widgets::{
     Answer, BarLay, BarPart, BarTool, BarView, BarWords, BrowserBar, Button, ButtonKind,
     ButtonState, Catalog, Column, ColumnHead, FACETS, Facet, FoldShown, FormField, FormKind,
@@ -634,8 +635,9 @@ fn history_clear(empty: bool) -> (Icon, Hit) {
 /// Paints the steps of undo at `rect` (§3 « Historique d'annulation »): in its head, the button
 /// that clears it; each edit a row of a list named by what it did, the oldest first, the step the
 /// scene stands on chosen, those undone muted, as the web editor's; the newest in view.
-pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, history: &crate::history::History) {
+pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session::Editor) {
     use crate::history::Edit;
+    let history = &editor.history;
     let (done, undone) = history.depths();
     let tool = history_clear(done + undone == 0);
     let (_, body, _) = band_card(
@@ -651,9 +653,14 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, history: &crate::histor
     let row = paint.p(theme::CONTROL);
     let area = lines_area(paint, body);
     let shown = usize::try_from((area.height / row).max(0)).unwrap_or(0);
-    let skip = (done + undone).saturating_sub(shown);
-    let look = paint.inputs.look;
-    for (rank, (edit, is_done)) in (0..).zip(history.steps().skip(skip)) {
+    // The first row, before every edit: the scene as it opened, or, once older steps were
+    // forgotten, the oldest step kept, as the web editor says it.
+    let first = if history.trimmed() {
+        Label::HistoryTrimmed
+    } else {
+        Label::HistoryStart
+    };
+    let rows = std::iter::once((first, true)).chain(history.steps().map(|(edit, is_done)| {
         let label = match edit {
             Edit::Made(..) => Label::NewCube,
             Edit::Removed(..) => Label::Delete,
@@ -662,6 +669,12 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, history: &crate::histor
             Edit::Shown(..) => Label::ToggleShown,
             Edit::Renamed(..) => Label::RenameObject,
         };
+        (label, is_done)
+    }));
+    let skip = (done + undone + 1).saturating_sub(shown);
+    let look = paint.inputs.look;
+    for (rank, (label, is_done)) in (0..).zip(rows.skip(skip)) {
+        // The row of the edits done that many: the scene stands on the row of all of them.
         let step = skip + usize::try_from(rank).unwrap_or(0);
         let spec = TreeSpec {
             depth: 0,
@@ -669,11 +682,18 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, history: &crate::histor
             icon: None,
             name: paint.word(label),
             suffix: "",
-            chosen: step + 1 == done,
+            chosen: step == done,
             shown: None,
             greyed: !is_done,
         };
         let line = Rect::new(area.x, area.y + rank * row, area.width, row);
+        // A click on a row brings the scene back, or forward, to it; not while a world is being
+        // made, which its command refuses.
+        if let Some(why) = editor.edits_refused() {
+            paint.note(line, Hit::Refused(why));
+        } else if let Ok(step) = u32::try_from(step) {
+            paint.note(line, Hit::Act(Action::HistoryGo(step)));
+        }
         crate::widgets::TreeRow::default().draw_with(
             paint.canvas,
             (paint.text, &look),
@@ -737,6 +757,11 @@ pub(crate) const COLOUR_LABELS: [Label; 2] = [Label::FieldColour, Label::FieldBa
 /// The default of each field of a colour of the details, by the same places, when it has one: the
 /// colour of an actor is its own and has none; the background's is the ground of the view.
 const COLOUR_DEFAULTS: [Option<Pixel>; 2] = [None, Some(theme::VIEWPORT)];
+
+/// The places of the colour of the entity chosen and of that of the viewport among the fields of
+/// colour ([`COLOUR_LABELS`]).
+pub(crate) const ENTITY_COLOUR: u8 = 0;
+pub(crate) const VIEWPORT_COLOUR: u8 = 1;
 
 /// The count of the lists of the panels: the background, the preset and the eight groups of the
 /// quality, then the lists the engine does not hold yet.
@@ -875,7 +900,7 @@ fn mode_glyph(place: u8, chosen: usize) -> Option<Icon> {
 }
 
 /// The place of the list of a panel named `name` (`--open`): details.background,
-/// quality.<rank>, quality.scope, quality.mode, generation.family, generation.operation,
+/// `quality.<rank>`, quality.scope, quality.mode, generation.family, generation.operation,
 /// game.view or scene.view.
 pub(crate) fn list_named(name: &str) -> Option<u8> {
     Some(match name {
@@ -2118,13 +2143,15 @@ pub(crate) fn library_tile_count(
 
 /// Takes `event` for the tiles of the library at `place`, laid at `rect`, `side` large: a click
 /// chooses a template, or picks a recent document when they are in front (never both), which a
-/// second click or Enter opens again. Whether it changed what is shown.
+/// second click or Enter opens again. Whether it changed what is shown: a document opened changes
+/// the one in front, which the caller tells the session.
 pub(crate) fn library_tiles_event(
     inputs: &mut crate::ui::Inputs,
     (place, (rect, side)): (LibraryPlace, (crate::widgets::Rect, i64)),
     (event, text): (crate::widgets::Event<'_>, &crate::text::Text),
     found: (&str, Language),
-) -> bool {
+) -> crate::documents::DocumentAsk {
+    use crate::documents::DocumentAsk;
     let look = inputs.look;
     let count = library_tile_count(inputs, place, found);
     let (recent, shown) = library_recent(inputs, place);
@@ -2145,7 +2172,7 @@ pub(crate) fn library_tiles_event(
             && let Some(document) = recent.get(rank)
         {
             inputs.documents.open_document(*document);
-            return true;
+            return DocumentAsk::Changed;
         }
     } else {
         view.tiles.chosen = library_tile(view, found.0, found.1);
@@ -2155,7 +2182,11 @@ pub(crate) fn library_tiles_event(
             view.picked = None;
         }
     }
-    *view != before
+    if *view == before {
+        DocumentAsk::None
+    } else {
+        DocumentAsk::Changed
+    }
 }
 
 /// The templates of the kind of place `kind` of the library whose name holds `searched`, as
@@ -2235,20 +2266,15 @@ pub(crate) fn library_searched(session: &Session, place: LibraryPlace) -> &str {
     }
 }
 
-/// Paints the library at `rect` (§7.4): in its head, its title, the search of the templates, the
-/// button that closes; under it, the library itself ([`library_browser`]).
+/// Paints the library at `rect` (§7.4): in its head, its title, the bar of its collection (its
+/// search of the templates alone), the button that closes; under it, the library itself
+/// ([`library_browser`]).
 pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
     let (head, body, (x, right)) =
         band_card(paint, rect, (PanelId::Library, Label::PanelLibrary), None);
-    let control = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
-    let y = head.y + (head.height - control) / 2;
-    let search = paint.p(theme::HEADER_SEARCH).min(right - x);
-    if let Some(place) = crate::ui::search_of(PanelId::Library)
-        && search >= paint.p(theme::COLUMN_LEAST)
-    {
-        paint.search(Rect::new(x, y, search, control), place);
-    }
+    let bar = Rect::new(x, head.y, (right - x).max(0), head.height);
+    draw_bar(paint, bar, BAR_LIBRARY, false);
     let area = Rect::new(body.x, body.y, body.width, body.height - inset);
     let place = LibraryPlace::Band;
     library_browser(paint, area, (place, library_searched(session, place)));
@@ -2424,8 +2450,29 @@ fn recent_card(paint: &mut Paint<'_>, rect: Rect, document: usize) {
     }
 }
 
-/// The things to place, by category, as the panel of categories reads them.
-pub(crate) struct Palette(pub(crate) Language);
+/// The things to place, by category, as the panel of categories reads them, in a language, and
+/// why what places one waits for now, if it does ([`crate::session::Editor::edits_refused`]).
+pub(crate) struct Palette {
+    language: Language,
+    refused: Option<Label>,
+}
+
+impl Palette {
+    /// The things to place in `language`, as `editor` stands.
+    pub(crate) fn new(language: Language, editor: &crate::session::Editor) -> Self {
+        Self {
+            language,
+            refused: editor.edits_refused(),
+        }
+    }
+
+    /// Why the thing at `category`, `index` cannot be placed now, if it is the one the engine
+    /// places and it waits, by the rule its key and its row of a menu play by
+    /// ([`Action::waits_for`]).
+    pub(crate) fn waits(&self, category: usize, index: usize) -> Option<Label> {
+        placed(category, index)?.waits_for(self.refused)
+    }
+}
 
 impl Catalog for Palette {
     fn categories(&self) -> usize {
@@ -2435,7 +2482,7 @@ impl Catalog for Palette {
     fn title(&self, category: usize) -> &str {
         PALETTE
             .get(category)
-            .map_or("", |(title, _)| title.text(self.0))
+            .map_or("", |(title, _)| title.text(self.language))
     }
 
     fn count(&self, category: usize) -> usize {
@@ -2452,10 +2499,15 @@ impl Catalog for Palette {
             },
             |entry| TileSpec {
                 kind: (entry.icon, entry.tint),
-                title: entry.title.text(self.0),
-                sentence: entry.help.text(self.0),
+                title: entry.title.text(self.language),
+                sentence: entry.help.text(self.language),
             },
         )
+    }
+
+    /// The thing the engine places waits, greyed, while a world is being made ([`Self::waits`]).
+    fn playable(&self, category: usize, index: usize) -> bool {
+        self.waits(category, index).is_none()
     }
 }
 
@@ -2472,8 +2524,9 @@ pub(crate) fn placed(category: usize, index: usize) -> Option<Action> {
 pub(crate) const PALETTE_CATEGORIES: usize = PALETTE.len();
 
 /// Paints the palette of what to place (§3.1 rule 5, `CategoryPanel`) at `rect`: its head, then
-/// the panel of categories (its search, a section per category, a line per thing).
-pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect) {
+/// the panel of categories (its search, a section per category, a line per thing), as `editor`
+/// stands: what places a thing greyed while a world is being made.
+pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session::Editor) {
     let shown = paint.inputs.shelves.fold_shown();
     let body = paint.panel(
         rect,
@@ -2484,7 +2537,7 @@ pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect) {
     paint.note(body, Hit::Shelves);
     let look = paint.inputs.look;
     let placeholder = paint.word(Label::Search);
-    let catalog = Palette(paint.language);
+    let catalog = Palette::new(paint.language, editor);
     let all = paint.word(Label::PlaceCategory);
     paint.inputs.shelves.draw_listed(
         paint.canvas,
@@ -2788,13 +2841,26 @@ pub(crate) fn tree(
         .renaming
         .and_then(|entity| rows.read().find(|(_, read)| *read == entity))
         .map(|(index, _)| (index, inputs.rename.field()));
-    inputs.tree.draw(
-        paint.canvas,
-        (paint.text, &inputs.look),
-        list,
-        &branches,
-        renamed,
-    );
+    // While a world is being made, the eyes show and hide nothing: greyed, their bubble says why,
+    // where each is drawn.
+    let refused = session.editor.edits_refused();
+    inputs.tree.grey_eyes(refused.is_some());
+    let setup = (paint.text, &inputs.look);
+    match refused {
+        Some(why) => {
+            let ui = &mut *paint.ui;
+            let mut tell = |eye: crate::widgets::Rect| {
+                ui.note(Rect::new(eye.x, eye.y, eye.w, eye.h), Hit::Refused(why));
+            };
+            let source = (list, &branches);
+            inputs
+                .tree
+                .draw_telling_eyes(paint.canvas, setup, source, renamed, &mut tell);
+        }
+        None => inputs
+            .tree
+            .draw(paint.canvas, setup, list, &branches, renamed),
+    }
     Ok(())
 }
 
@@ -3034,7 +3100,7 @@ pub(crate) fn details(
                         .map_or("", |label| paint.word(*label));
                     lines.list(paint, Label::FieldBackground, LIST_BACKGROUND, background);
                     lines.asset(paint, Label::FieldSky, ASSET_SKY);
-                    lines.colour(paint, theme::VIEWPORT, 1);
+                    lines.colour(paint, theme::VIEWPORT, (VIEWPORT_COLOUR, None));
                 }
                 _ => {}
             }
@@ -3044,6 +3110,12 @@ pub(crate) fn details(
     };
     let [name, hex] = &mut texts.values;
     write_name(name, values.naming, session.names.all());
+    // While a world is being made, what edits the entity is greyed, an edit under way undone:
+    // its command would refuse it.
+    let refused = session.editor.edits_refused();
+    if let Some(field) = paint.inputs.colours.get_mut(usize::from(ENTITY_COLOUR)) {
+        field.disabled = refused.is_some();
+    }
     let at = values.position.at;
     let step = values.velocity.per_step;
     let half = values.extent.half;
@@ -3063,21 +3135,23 @@ pub(crate) fn details(
         }
         match section {
             0 => {
-                lines.text(paint, Label::FieldName, name, false);
+                if let Some(row) = lines.next(paint, Label::FieldName) {
+                    paint.actor_name(row, name, refused);
+                }
                 // Only the position of an actor with a shape is moved by the engine.
                 let live = kind.has_shape();
-                hold_axes_of(paint, entity, live);
+                hold_axes_of(paint, entity, live && refused.is_none());
                 let decimals = theme::POSITION_DECIMALS;
                 let position = (Label::FieldPosition, VECTOR_POSITION);
-                lines.transform(paint, position, three(at, 1.0), (decimals, live));
+                lines.transform(paint, position, three(at, 1.0), (decimals, live, refused));
                 let rotation = (Label::FieldRotation, VECTOR_ROTATION);
-                lines.transform(paint, rotation, [0.0; 3], (0, false));
+                lines.transform(paint, rotation, [0.0; 3], (0, false, None));
                 let scale = (Label::FieldScale, VECTOR_SCALE);
-                lines.transform(paint, scale, three(half, 2.0), (decimals, false));
+                lines.transform(paint, scale, three(half, 2.0), (decimals, false, None));
             }
             1 => {
                 if kind.has_shape() {
-                    lines.colour(paint, tint.pixel(), 0);
+                    lines.colour(paint, tint.pixel(), (ENTITY_COLOUR, refused));
                 } else {
                     lines.text(paint, Label::FieldColour, hex, true);
                 }
@@ -3150,20 +3224,6 @@ fn hold_axes_of(paint: &mut Paint<'_>, entity: Option<EntityHandle>, live: bool)
             position.set_held(axis, held);
         }
     }
-}
-
-/// Whether `words` holds `searched`, letters of any case alike; an empty search holds in all.
-pub(crate) fn holds(words: &str, searched: &str) -> bool {
-    if searched.is_empty() {
-        return true;
-    }
-    let same = |a: char, b: char| a.to_lowercase().eq(b.to_lowercase());
-    words.char_indices().any(|(start, _)| {
-        let mut rest = words[start..].chars();
-        searched
-            .chars()
-            .all(|wanted| rest.next().is_some_and(|got| same(got, wanted)))
-    })
 }
 
 /// The lines of the properties, laid one under the other; with words searched, a line whose
@@ -3622,14 +3682,19 @@ impl Lines<'_> {
     }
 
     /// A line whose value is a colour: the field of the colour `place` of the controls, named by
-    /// [`COLOUR_LABELS`].
-    fn colour(&mut self, paint: &mut Paint<'_>, colour: Pixel, place: u8) {
+    /// [`COLOUR_LABELS`]; greyed, `refused` says why, if for now.
+    fn colour(
+        &mut self,
+        paint: &mut Paint<'_>,
+        colour: Pixel,
+        (place, refused): (u8, Option<Label>),
+    ) {
         let Some(name) = COLOUR_LABELS.get(usize::from(place)).copied() else {
             return;
         };
         let line = self.row_at(self.y, self.control);
         if let Some(row) = self.next(paint, name) {
-            paint.colour(row, place, colour);
+            paint.colour(row, place, colour, refused);
             // The button that puts back the default, at the end of the line, only where there is
             // a default: played only when the colour is not it.
             if let Some(default) = COLOUR_DEFAULTS.get(usize::from(place)).copied().flatten() {
@@ -3642,14 +3707,14 @@ impl Lines<'_> {
     /// A line of the transform of the actor chosen (§4.3): the vector of place `place` in
     /// [`crate::ui::Inputs::vectors`] named `name`, showing `values` with `decimals`; its name
     /// unfolds it into a line per axis under it, its buttons put back its defaults (and hold an
-    /// axis, unfolded). When the engine does not move it (not `live`), only its name plays; the
-    /// rest does nothing and its tooltip says why.
+    /// axis, unfolded). When the engine does not move it (not `live`), or the edit is `refused`
+    /// for now (why), only its name plays; the rest does nothing and its tooltip says why.
     fn transform(
         &mut self,
         paint: &mut Paint<'_>,
         (name, place): (Label, u8),
         values: [f64; 3],
-        (decimals, live): (usize, bool),
+        (decimals, live, refused): (usize, bool, Option<Label>),
     ) {
         let look = paint.inputs.look;
         let Some(height) = paint
@@ -3673,14 +3738,12 @@ impl Lines<'_> {
         let block = Rect::new(row.x, row.y, row.width + reach, height);
         let line = vector_line(&look, block);
         paint.note(block, Hit::Vector(place));
-        if !live {
-            let control = line.control.x;
-            paint.note_inert(Rect::new(
-                control,
-                block.y,
-                block.right() - control,
-                block.height,
-            ));
+        let control = line.control.x;
+        let controls = Rect::new(control, block.y, block.right() - control, block.height);
+        match (live, refused) {
+            (false, _) => paint.note_inert(controls),
+            (true, Some(why)) => paint.note(controls, Hit::Refused(why)),
+            (true, None) => {}
         }
         let spec = crate::widgets::NumberSpec::new(theme::POSITION_STEP, decimals);
         let words = paint.word(name);
@@ -3780,6 +3843,14 @@ pub(crate) fn folder_icon(name: &str) -> (Icon, Pixel) {
 /// The row of the collections in the column of folders of the content browser: its « + » makes
 /// one.
 pub(crate) const FOLDER_COLLECTIONS: usize = 1;
+
+/// Whether a list of the content browser (its folders, its files) took an event: it changed, or
+/// it asks something it plays. It removes nothing yet: Delete asked of it goes on to the editor,
+/// as any key it does not move with (Command and Z).
+pub(crate) fn browser_took(changed: bool, intent: crate::widgets::TreeIntent) -> bool {
+    use crate::widgets::TreeIntent;
+    changed || !matches!(intent, TreeIntent::None | TreeIntent::Remove)
+}
 
 /// The rows of the column of folders of the content browser, as the tree reads them: the library,
 /// the collections (greyed while there is none, its « + » at its end, those made under it while
@@ -4031,20 +4102,31 @@ fn files_as_tiles(
 }
 
 /// The places of the bars of the collections in [`crate::ui::Inputs::bars`]: the content
-/// browser's, in its line of title; the tree of the scene's, on a line of its own.
+/// browser's, in its line of title; the tree of the scene's, on a line of its own; the library's,
+/// in its line of title.
 pub(crate) const BAR_FILES: u8 = 0;
 pub(crate) const BAR_SCENE: u8 = 1;
+pub(crate) const BAR_LIBRARY: u8 = 2;
 /// The count of the bars of the collections.
-pub(crate) const BARS: usize = 2;
+pub(crate) const BARS: usize = 3;
+
+/// The panel whose search the bar of place `place` holds.
+pub(crate) fn bar_panel(place: u8) -> PanelId {
+    match place {
+        BAR_SCENE => PanelId::SceneTree,
+        BAR_LIBRARY => PanelId::Library,
+        _ => PanelId::Files,
+    }
+}
 
 /// What the search of the bar of place `place` finds, as its bubble says it under its name: in
 /// the whole project for the content browser, the entities and what holds them for the tree of
-/// the scene.
+/// the scene, the templates for the library.
 pub(crate) fn search_help(place: u8) -> Label {
-    if place == BAR_SCENE {
-        Label::SceneSearchHelp
-    } else {
-        Label::FilesSearchHelp
+    match place {
+        BAR_SCENE => Label::SceneSearchHelp,
+        BAR_LIBRARY => Label::LibrarySearchHelp,
+        _ => Label::FilesSearchHelp,
     }
 }
 
@@ -4100,11 +4182,17 @@ impl BarSetup {
             tick,
             disabled: true,
         });
-        if place == BAR_SCENE {
-            let (orders, count, order) =
-                kept_choices(LIST_SCENE_ORDER, language, &inputs.list_chosen);
+        // The tree of the scene: its search and its order, on a line of its own; the library: its
+        // search alone, in its line of title, as the web's. Neither shows its display nor tools.
+        if place == BAR_SCENE || place == BAR_LIBRARY {
+            let (lay, (orders, count, order)) = if place == BAR_SCENE {
+                let kept = kept_choices(LIST_SCENE_ORDER, language, &inputs.list_chosen);
+                (BarLay::Inline, kept)
+            } else {
+                (BarLay::Header, ([""; LIST_CHOICES_MOST], 0, 0))
+            };
             return Self {
-                lay: BarLay::Inline,
+                lay,
                 words,
                 orders,
                 count,
@@ -4591,6 +4679,101 @@ fn empty(paint: &mut Paint<'_>, area: Rect, icon: Icon, phrase: Label) {
 mod tests {
     use super::*;
 
+    /// While a world is being made, the thing the engine places waits, greyed by the rule its key
+    /// and its row of a menu play by: a double click takes it no more, and its bubble says why,
+    /// hung from where its line lies as last drawn; after, it is taken again.
+    #[test]
+    fn the_thing_that_places_waits_greyed_while_a_world_is_being_made_and_says_why() {
+        use crate::widgets::{Event, Key, Mods, Rect, ShelfIntent, ShelfPart, Shelves, test_kit};
+        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let rect = Rect::new(0, 0, 400, 4000);
+        let Some(thing) = (0..PALETTE_CATEGORIES)
+            .flat_map(|category| (0..PALETTE[category].1.len()).map(move |at| (category, at)))
+            .find(|(category, index)| placed(*category, *index).is_some())
+        else {
+            panic!("the engine places a thing");
+        };
+        let mut editor = crate::session::Editor::new(crate::history::DEPTH);
+        editor.making = Some(1);
+        let mut shelves = Shelves::new(PALETTE_CATEGORIES, 64);
+        let all = "Toutes";
+        let making = Palette::new(Language::French, &editor);
+        let part = ShelfPart::Thing(thing.0, thing.1);
+        let Some(at) = shelves.part_rect(&look, (rect, true), &making, part) else {
+            panic!("the thing is laid");
+        };
+        let play = |shelves: &mut Shelves, catalog: &Palette| {
+            let middle = Rect::middle(at);
+            let mut taken = false;
+            let moved = Event::Move(middle, Mods::NONE);
+            shelves.event_listed(moved, (&text, &look), rect, (catalog, all));
+            for _ in 0..2 {
+                for event in test_kit::click(middle) {
+                    let intent = shelves.event_listed(event, (&text, &look), rect, (catalog, all));
+                    taken |= intent == ShelfIntent::Take(thing.0, thing.1);
+                }
+            }
+            taken
+        };
+        assert!(!play(&mut shelves, &making), "taken while a world is made");
+        assert_eq!(making.waits(thing.0, thing.1), Some(Label::RefusedMaking));
+        // Asked at each image while the pointer rests: the places are not walked again.
+        crate::widgets::WALKS.with(|walks| walks.set(0));
+        for _ in 0..3 {
+            let greyed = shelves.greyed_under(&making);
+            assert_eq!(greyed, Some((thing, at)), "its bubble hangs from it");
+        }
+        let walks = crate::widgets::WALKS.with(std::cell::Cell::get);
+        assert_eq!(walks, 0, "nothing laid again while nothing changes");
+        // A panel short enough to scroll: scrolled a little under the pointer that stays, then
+        // drawn, its bubble hangs from where the line lies now; scrolled out of view by the arrows,
+        // from nowhere: a bubble then hangs only from a line come under the pointer.
+        let short = Rect::new(0, 0, 400, at.bottom() + at.h);
+        let draw = |shelves: &mut Shelves| {
+            let mut canvas = crate::canvas::Canvas::with_capacity(0);
+            canvas.resize(400, u32::try_from(short.h).unwrap_or(u32::MAX));
+            shelves.draw_listed(&mut canvas, (&text, &look), short, (&making, all), "");
+        };
+        let middle = Rect::middle(at);
+        let short_play = |shelves: &mut Shelves, event| {
+            shelves.event_listed(event, (&text, &look), short, (&making, all))
+        };
+        short_play(&mut shelves, Event::Move(middle, Mods::NONE));
+        let nudge = 2;
+        short_play(&mut shelves, Event::Wheel(middle, nudge as f32));
+        let Some(scrolled) = shelves.part_rect(&look, (short, true), &making, part) else {
+            panic!("the thing still in view");
+        };
+        assert_eq!(
+            scrolled,
+            Rect::new(at.x, at.y - nudge, at.w, at.h),
+            "scrolled"
+        );
+        draw(&mut shelves);
+        assert_eq!(
+            shelves.greyed_under(&making),
+            Some((thing, scrolled)),
+            "where it lies"
+        );
+        while shelves
+            .part_rect(&look, (short, true), &making, part)
+            .is_some()
+        {
+            let lit = short_play(&mut shelves, Event::Key(Key::Down, Mods::NONE));
+            assert_ne!(lit, ShelfIntent::None, "a line lit further down");
+        }
+        draw(&mut shelves);
+        let come = shelves.greyed_under(&making);
+        assert!(
+            come.is_none_or(|(other, lies)| other != thing && lies.contains(middle)),
+            "out of view: {come:?}"
+        );
+        editor.making = None;
+        let idle = Palette::new(Language::French, &editor);
+        assert_eq!(shelves.greyed_under(&idle), None);
+        assert!(play(&mut shelves, &idle), "taken once the world is made");
+    }
+
     #[test]
     fn the_head_of_the_history_clears_it_or_greyed_says_there_is_nothing_to_clear() {
         assert_eq!(
@@ -4968,6 +5151,35 @@ mod tests {
         assert_eq!(some.parent(8), Some(5));
     }
 
+    /// The tree of the folders, focused, takes the keys it moves with and no other: Command and
+    /// Z, Delete change nothing in it, and go on to the editor (undo, remove).
+    #[test]
+    fn the_tree_of_the_folders_leaves_the_keys_it_does_not_move_with_to_the_editor() {
+        use crate::widgets::{Event, Key, Mods, ScrolledTree};
+        let project = sample_project();
+        let branches = FolderBranches {
+            language: Language::French,
+            project: &project,
+            collections: &[],
+            open: [true; crate::session::FOLDER_BRANCHES],
+        };
+        let look = crate::widgets::Look::chart(2.0);
+        let rect = crate::widgets::Rect::new(0, 0, 400, 600);
+        let mut tree = ScrolledTree::default();
+        let mut used = |event| {
+            let before = tree;
+            let intent = tree.event(event, &look, rect, &branches);
+            browser_took(tree != before, intent)
+        };
+        let command = Mods::NONE.with_command(true);
+        assert!(
+            !used(Event::Key(Key::Letter('z'), command)),
+            "Command and Z"
+        );
+        assert!(!used(Event::Key(Key::Delete, Mods::NONE)), "Delete");
+        assert!(used(Event::Key(Key::Down, Mods::NONE)), "Down moves in it");
+    }
+
     #[test]
     fn the_project_in_the_tree_of_the_folders_wears_the_folder_of_the_home_and_its_branches_fold() {
         use crate::widgets::Branches;
@@ -5289,7 +5501,7 @@ mod tests {
                 inputs: &mut self.inputs,
             };
             match panel {
-                PanelId::Palette => palette(&mut paint, rect),
+                PanelId::Palette => palette(&mut paint, rect, &self.session.editor),
                 PanelId::SceneTree => {
                     if let Err(error) = tree(&mut paint, rect, &mut self.session, &mut self.rows) {
                         panic!("the tree: {error}");
@@ -5305,7 +5517,7 @@ mod tests {
                     files(&mut paint, rect, (project, rows), &self.session, count);
                 }
                 PanelId::GameMode => game_mode(&mut paint, rect, &self.folds, &mut self.scroll),
-                PanelId::History => history(&mut paint, rect, &self.session.editor.history),
+                PanelId::History => history(&mut paint, rect, &self.session.editor),
                 _ => details(
                     &mut paint,
                     rect,
@@ -5411,6 +5623,57 @@ mod tests {
         eprintln!("library images (ms): {times:?}");
         let most = times.iter().copied().fold(0.0, f64::max);
         assert!(most < 100.0, "{times:?}");
+    }
+
+    #[test]
+    fn the_search_of_the_library_is_as_wide_as_the_search_of_a_bar_in_a_line_of_title() {
+        let scale = 1.0;
+        let text = crate::widgets::test_kit::text(scale);
+        let mut canvas = crate::canvas::Canvas::with_capacity(1800 * 600);
+        canvas.resize(1800, 600);
+        let mut inputs = crate::ui::Inputs::new();
+        inputs.look = crate::widgets::Look::chart(scale);
+        let (wide, least) = inputs.look.header_search;
+        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (_, session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let mut search_at = |width: i64| {
+            let mut ui = crate::ui::Ui::new();
+            let mut paint = Paint {
+                canvas: &mut canvas,
+                text: &text,
+                scale,
+                language: Language::French,
+                ui: &mut ui,
+                inputs: &mut inputs,
+            };
+            library(&mut paint, Rect::new(0, 100, width, 480), &session);
+            let bar = ui.rect_of(Hit::Bar(BAR_LIBRARY))?.control();
+            let setup = BarSetup::of(BAR_LIBRARY, &inputs, false, Language::French);
+            let view = setup.view();
+            assert!(view.orders.is_empty() && view.tools.is_empty() && !view.display);
+            let part = |part| {
+                crate::widgets::BrowserBar::part_rect(
+                    (&text, &inputs.look),
+                    (bar, setup.lay),
+                    &view,
+                    part,
+                )
+            };
+            assert_eq!(part(crate::widgets::BarPart::Order), None, "no order");
+            part(crate::widgets::BarPart::Search).map(|rect| rect.w)
+        };
+        assert_eq!(search_at(1800), Some(wide), "wide in a wide band");
+        let narrow = search_at(least + 200);
+        assert!(
+            narrow.is_some_and(|width| width >= least && width < wide),
+            "shrunk to the room: {narrow:?}"
+        );
     }
 
     #[test]
@@ -6526,6 +6789,69 @@ mod tests {
             for help in wanted {
                 assert!(!help.text(language).is_empty(), "{help:?} in {language:?}");
             }
+        }
+    }
+
+    /// The name of the actor chosen is a field of text one types in, holding its name; a name
+    /// being typed is not put back by the name the actor still has.
+    #[test]
+    fn the_name_of_the_actor_chosen_is_a_field_that_holds_its_name() {
+        let mut bench = FoldBench::new();
+        bench.choose_shaped();
+        bench.paint(PanelId::Properties);
+        assert!(
+            bench.ui.rect_of(Hit::ActorName).is_some(),
+            "the name drawn as a field"
+        );
+        let name = bench.inputs.actor_name.text().to_owned();
+        assert!(!name.is_empty(), "it holds the name of the actor");
+        assert!(bench.inputs.can_type(Hit::ActorName));
+        bench.inputs.start_typing(
+            Hit::ActorName,
+            false,
+            &crate::widgets::NumberSpec::new(0.1, 2),
+        );
+        bench.inputs.actor_name.replace("Typed");
+        bench.paint(PanelId::Properties);
+        assert_eq!(bench.inputs.actor_name.text(), "Typed");
+    }
+
+    /// While a world is being made, the name, the position and the colour of the actor chosen,
+    /// the rows of the history and the eyes of the tree are greyed, their tooltip saying why, and take no typing:
+    /// their commands would refuse them. Made, they play again.
+    #[test]
+    fn what_edits_the_entity_or_goes_through_the_history_waits_for_a_world_being_made() {
+        let mut bench = FoldBench::new();
+        bench.choose_shaped();
+        let Some(entity) = bench.session.editor.chosen else {
+            panic!("an actor chosen");
+        };
+        bench
+            .session
+            .editor
+            .history
+            .record(crate::history::Edit::Shown(entity, true));
+        let refused = Hit::Refused(Label::RefusedMaking);
+        for making in [Some(1), None] {
+            bench.session.editor.making = making;
+            bench.paint(PanelId::Properties);
+            let waits = making.is_some();
+            assert_eq!(bench.ui.rect_of(Hit::ActorName).is_none(), waits);
+            assert_eq!(
+                bench.ui.rect_of(Hit::Colour(ENTITY_COLOUR)).is_none(),
+                waits
+            );
+            assert_eq!(bench.ui.rect_of(refused).is_some(), waits);
+            assert_eq!(bench.inputs.can_type(Hit::ActorName), !waits);
+            assert_eq!(bench.inputs.can_type(Hit::Colour(ENTITY_COLOUR)), !waits);
+            assert_eq!(bench.inputs.vector_live(VECTOR_POSITION), !waits);
+            bench.paint(PanelId::History);
+            let go = Hit::Act(Action::HistoryGo(0));
+            assert_eq!(bench.ui.rect_of(go).is_none(), waits, "{making:?}");
+            assert_eq!(bench.ui.rect_of(refused).is_some(), waits);
+            // The eyes of the tree say why over them.
+            bench.paint(PanelId::SceneTree);
+            assert_eq!(bench.ui.rect_of(refused).is_some(), waits, "an eye");
         }
     }
 

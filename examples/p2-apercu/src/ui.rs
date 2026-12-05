@@ -146,6 +146,8 @@ pub(crate) enum Hit {
     Model,
     /// A field of a file of a panel, by its place in [`Inputs::assets`].
     Asset(u8),
+    /// The name of the actor chosen, in the details ([`Inputs::actor_name`]).
+    ActorName,
     /// The bar of a collection, by its place in [`Inputs::bars`] (the content browser's, the tree
     /// of the scene's): its search, its order, its view, its sizes.
     Bar(u8),
@@ -320,6 +322,11 @@ impl Ui {
         pressed.filter(|_| pressed == self.hovered)
     }
 
+    /// Notes `rect` as the piece `hit` of the layer.
+    pub(crate) fn note(&mut self, rect: Rect, hit: Hit) {
+        self.under.push((rect, hit));
+    }
+
     /// The layer is painted again: its pieces are noted again.
     pub(crate) fn begin_under(&mut self) {
         self.under.clear();
@@ -343,6 +350,56 @@ impl Ui {
             .chain(self.under.iter().rev())
             .find(|(rect, _)| rect.contains(x, y))
             .map(|(_, hit)| *hit)
+    }
+
+    /// The head of the panel the piece at `rect` lies in: the nearest head over it across which it
+    /// starts; none outside the panels.
+    fn panel_of(&self, rect: &Rect) -> Option<Rect> {
+        self.under
+            .iter()
+            .filter(|(head, hit)| {
+                matches!(hit, Hit::Head(_))
+                    && head.y <= rect.y
+                    && head.x <= rect.x
+                    && rect.x < head.x + head.width
+            })
+            .map(|(head, _)| *head)
+            .max_by_key(|head| head.y)
+    }
+
+    /// The field typed in that Tab reaches from `from` (Shift and Tab, `backward`, the one before
+    /// it) among those `takes` keeps (the fields that can be played): within the panel of `from`,
+    /// in the order of reading (from the top, then from the start of a line), turning round at its
+    /// ends; none when the panel shows no other. No allocation.
+    pub(crate) fn field_after(
+        &self,
+        from: Hit,
+        backward: bool,
+        takes: impl Fn(Hit) -> bool,
+    ) -> Option<Hit> {
+        let place = |rect: &Rect| (rect.y, rect.x);
+        let start = self.rect_of(from)?;
+        let (here, panel) = (place(&start), self.panel_of(&start));
+        let fields = self
+            .under
+            .iter()
+            .filter(|(rect, hit)| {
+                *hit != from && typed(*hit) && takes(*hit) && self.panel_of(rect) == panel
+            })
+            .map(|(rect, hit)| (place(rect), *hit));
+        // Whether `at` comes first in the way Tab goes, before `seen`.
+        let first = |at: (i64, i64), seen: (i64, i64)| if backward { at > seen } else { at < seen };
+        let (mut next, mut round) = (None, None);
+        for (at, hit) in fields {
+            if first(here, at) && next.is_none_or(|(seen, _)| first(at, seen)) {
+                next = Some((at, hit));
+            }
+            // Past the end, the first from the other end.
+            if round.is_none_or(|(seen, _)| first(at, seen)) {
+                round = Some((at, hit));
+            }
+        }
+        next.or(round).map(|(_, hit)| hit)
     }
 
     /// Where the piece `hit` is drawn, if it is.
@@ -424,6 +481,8 @@ impl LibraryView {
 pub(crate) struct Inputs {
     pub(crate) look: widgets::Look,
     pub(crate) searches: [widgets::TextField; crate::session::SEARCH_COUNT],
+    /// The name of the actor chosen, in the details: typed, it names the actor again.
+    pub(crate) actor_name: widgets::TextField,
     /// The colour of the actor chosen; the colour of the background of the scene, which the
     /// engine does not set yet.
     pub(crate) colours: [widgets::ColorField; 2],
@@ -487,9 +546,6 @@ pub(crate) struct Inputs {
     pub(crate) folders: widgets::ScrolledTree,
     pub(crate) files_list: widgets::ScrolledTree,
     pub(crate) collections: Vec<String>,
-    /// The folders chosen in the system's box, the last first: the recent projects of the
-    /// chooser (the engine opens no other project yet).
-    pub(crate) recent_projects: Vec<String>,
     /// The documents of the centre: their tabs, the one shown, the welcome.
     pub(crate) documents: crate::documents::Documents,
     /// The flyouts of the faces of the status bar, by their places.
@@ -504,7 +560,84 @@ pub(crate) const FORMS: usize = crate::panels::FORM_COUNT;
 /// The room of the words of a search, in bytes.
 const SEARCH_BYTES: usize = 64;
 
+/// Whether `hit` is a field one types in, which Tab reaches: a search of a panel, the name of the
+/// actor chosen, a line of a vector, the value of a colour.
+pub(crate) fn typed(hit: Hit) -> bool {
+    matches!(
+        hit,
+        Hit::Search(_) | Hit::ActorName | Hit::Vector(_) | Hit::Colour(_)
+    )
+}
+
 impl Inputs {
+    /// Whether the vector of place `place` is moved by the engine, so played: the position, while
+    /// the engine moves it; the others show values it does not have yet.
+    pub(crate) fn vector_live(&self, place: u8) -> bool {
+        place == crate::panels::VECTOR_POSITION && self.position_live
+    }
+
+    /// Whether the field `hit` can be typed in now: not greyed; of the vectors, the position while
+    /// the engine moves it (the others show values it does not have yet).
+    pub(crate) fn can_type(&self, hit: Hit) -> bool {
+        match hit {
+            Hit::Search(place) => self
+                .searches
+                .get(usize::from(place))
+                .is_some_and(|field| !field.disabled),
+            Hit::ActorName => !self.actor_name.disabled,
+            Hit::Vector(place) => self.vector_live(place),
+            Hit::Colour(place) => self
+                .colours
+                .get(usize::from(place))
+                .is_some_and(widgets::ColorField::can_type),
+            _ => false,
+        }
+    }
+
+    /// Whether the field `hit` is being typed in.
+    pub(crate) fn typing(&self, hit: Hit) -> bool {
+        match hit {
+            Hit::Search(place) => self
+                .searches
+                .get(usize::from(place))
+                .is_some_and(widgets::TextField::is_editing),
+            Hit::ActorName => self.actor_name.is_editing(),
+            Hit::Vector(place) => self
+                .vectors
+                .get(usize::from(place))
+                .is_some_and(|field| field.editing().is_some()),
+            Hit::Colour(place) => self
+                .colours
+                .get(usize::from(place))
+                .is_some_and(widgets::ColorField::is_typing),
+            _ => false,
+        }
+    }
+
+    /// Begins the typing of the field `hit`, all its text selected, reached by Tab (by Shift and
+    /// Tab, `backward`: a vector from its last axis); the values of a vector of `spec`.
+    pub(crate) fn start_typing(&mut self, hit: Hit, backward: bool, spec: &widgets::NumberSpec) {
+        match hit {
+            Hit::Search(place) => {
+                if let Some(field) = self.searches.get_mut(usize::from(place)) {
+                    field.start_selected();
+                }
+            }
+            Hit::ActorName => self.actor_name.start_selected(),
+            Hit::Vector(place) => {
+                if let Some(field) = self.vectors.get_mut(usize::from(place)) {
+                    field.start_typing(backward, spec, &self.look);
+                }
+            }
+            Hit::Colour(place) => {
+                if let Some(field) = self.colours.get_mut(usize::from(place)) {
+                    field.start_typing();
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The library shown at `place`.
     pub(crate) fn library_at(&self, place: LibraryPlace) -> &LibraryView {
         match place {
@@ -528,9 +661,14 @@ impl Inputs {
             searches: std::array::from_fn(|_| {
                 widgets::TextField::new(widgets::FieldKind::Search, "", SEARCH_BYTES)
             }),
+            actor_name: widgets::TextField::new(
+                widgets::FieldKind::Text,
+                "",
+                crate::swarm::NAME_BYTES,
+            ),
             colours: std::array::from_fn(|place| {
                 let mut field = widgets::ColorField::new(Pixel::default(), None);
-                field.disabled = place == 1;
+                field.disabled = place == usize::from(crate::panels::VIEWPORT_COLOUR);
                 field
             }),
             vectors: std::array::from_fn(crate::panels::vector_field),
@@ -556,7 +694,6 @@ impl Inputs {
             folders: widgets::ScrolledTree::default(),
             files_list: widgets::ScrolledTree::default(),
             collections: Vec::new(),
-            recent_projects: Vec::new(),
             documents: crate::documents::Documents::new(),
             status: [widgets::StatusFlyout::default(); 2],
             assets: std::array::from_fn(|_| widgets::AssetField::new()),
@@ -612,7 +749,7 @@ impl Paint<'_> {
 
     /// Notes `rect`, in the layer, as playing `hit`.
     pub(crate) fn note(&mut self, rect: Rect, hit: Hit) {
-        self.ui.under.push((rect, hit));
+        self.ui.note(rect, hit);
     }
 
     /// Notes `rect` as a control the engine has not yet.
@@ -863,16 +1000,34 @@ impl Paint<'_> {
         }
     }
 
+    /// The name of the actor chosen at `rect`, showing `name` unless it is being typed in (§4.3):
+    /// a field of text, its name typed kept by Enter, Tab or a press elsewhere; greyed while it is
+    /// `refused` for now (why), an edit under way undone.
+    pub(crate) fn actor_name(&mut self, rect: Rect, name: &str, refused: Option<Label>) {
+        self.note(rect, refused.map_or(Hit::ActorName, Hit::Refused));
+        let field = &mut self.inputs.actor_name;
+        field.disabled = refused.is_some();
+        field.set(name);
+        field.draw(
+            self.canvas,
+            self.text,
+            &self.inputs.look,
+            rect.control(),
+            "",
+        );
+    }
+
     /// The field of the colour `place` of [`Inputs::colours`] at `rect`, showing `colour` unless
-    /// it is being used (§4.6): its swatch opens its picker, its value is typed.
-    pub(crate) fn colour(&mut self, rect: Rect, place: u8, colour: Pixel) {
+    /// it is being used (§4.6): its swatch opens its picker, its value is typed. Greyed, `refused`
+    /// says why if it is for now; else the engine has it not yet.
+    pub(crate) fn colour(&mut self, rect: Rect, place: u8, colour: Pixel, refused: Option<Label>) {
         let Some(field) = self.inputs.colours.get_mut(usize::from(place)) else {
             return;
         };
-        if field.disabled {
-            self.note_inert(rect);
-        } else {
-            self.note(rect, Hit::Colour(place));
+        match (field.disabled, refused) {
+            (false, _) => self.note(rect, Hit::Colour(place)),
+            (true, Some(why)) => self.note(rect, Hit::Refused(why)),
+            (true, None) => self.note_inert(rect),
         }
         let Some(field) = self.inputs.colours.get_mut(usize::from(place)) else {
             return;
@@ -973,5 +1128,111 @@ impl Paint<'_> {
         }
         let control = line.control;
         Rect::new(control.x, control.y, control.w, control.h)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_reaches_the_fields_in_the_order_of_reading_and_turns_round() {
+        let mut ui = Ui::new();
+        // Noted out of their order: a search under the title, two lines of vectors, a colour.
+        ui.under.push((Rect::new(10, 300, 200, 28), Hit::Colour(0)));
+        ui.under.push((Rect::new(10, 40, 200, 28), Hit::Search(1)));
+        ui.under.push((Rect::new(10, 200, 200, 28), Hit::Vector(1)));
+        ui.under
+            .push((Rect::new(400, 40, 80, 28), Hit::Act(Action::Quit)));
+        ui.under.push((Rect::new(10, 100, 200, 28), Hit::Vector(0)));
+        let walk = |backward: bool| {
+            let mut at = Hit::Search(1);
+            let mut seen = Vec::new();
+            for _ in 0..4 {
+                at = ui.field_after(at, backward, |_| true).unwrap_or(at);
+                seen.push(at);
+            }
+            seen
+        };
+        assert_eq!(
+            walk(false),
+            [
+                Hit::Vector(0),
+                Hit::Vector(1),
+                Hit::Colour(0),
+                Hit::Search(1)
+            ]
+        );
+        assert_eq!(
+            walk(true),
+            [
+                Hit::Colour(0),
+                Hit::Vector(1),
+                Hit::Vector(0),
+                Hit::Search(1)
+            ]
+        );
+        // Alone, it reaches no other.
+        let mut alone = Ui::new();
+        alone
+            .under
+            .push((Rect::new(10, 40, 200, 28), Hit::Search(1)));
+        assert_eq!(alone.field_after(Hit::Search(1), false, |_| true), None);
+    }
+
+    #[test]
+    fn tab_goes_round_the_panel_it_is_in_and_steps_over_a_field_that_cannot_be_played() {
+        let mut ui = Ui::new();
+        // Two panels side by side, their heads at the top.
+        ui.under
+            .push((Rect::new(0, 0, 300, 40), Hit::Head(PanelId::Properties)));
+        ui.under
+            .push((Rect::new(310, 0, 300, 40), Hit::Head(PanelId::SceneTree)));
+        ui.under.push((Rect::new(10, 50, 200, 28), Hit::Search(0)));
+        ui.under.push((Rect::new(320, 60, 200, 28), Hit::Search(1)));
+        ui.under.push((Rect::new(10, 100, 200, 28), Hit::Vector(0)));
+        ui.under.push((Rect::new(10, 150, 200, 28), Hit::Vector(1)));
+        let playable = |hit: Hit| hit != Hit::Vector(1);
+        let next = |from: Hit| ui.field_after(from, false, playable);
+        assert_eq!(next(Hit::Search(0)), Some(Hit::Vector(0)));
+        assert_eq!(
+            next(Hit::Vector(0)),
+            Some(Hit::Search(0)),
+            "the greyed line stepped over, round the panel, never into the other"
+        );
+        assert_eq!(next(Hit::Search(1)), None, "alone in its panel");
+    }
+
+    #[test]
+    fn only_the_position_moved_by_the_engine_and_fields_not_greyed_are_typed() {
+        let mut inputs = Inputs::new();
+        inputs.position_live = true;
+        assert!(inputs.can_type(Hit::Vector(crate::panels::VECTOR_POSITION)));
+        assert!(
+            !inputs.can_type(Hit::Vector(1)),
+            "the rotation is not moved yet"
+        );
+        inputs.position_live = false;
+        assert!(!inputs.can_type(Hit::Vector(crate::panels::VECTOR_POSITION)));
+        assert!(inputs.can_type(Hit::Search(0)));
+        inputs.searches[0].disabled = true;
+        assert!(!inputs.can_type(Hit::Search(0)));
+    }
+
+    #[test]
+    fn a_field_reached_by_tab_is_typed_all_its_text_selected() {
+        let mut inputs = Inputs::new();
+        let spec = widgets::NumberSpec::new(0.1, 2);
+        assert!(!inputs.typing(Hit::Search(0)));
+        inputs.start_typing(Hit::Search(0), false, &spec);
+        assert!(inputs.typing(Hit::Search(0)));
+        inputs.start_typing(Hit::Vector(0), true, &spec);
+        assert_eq!(
+            inputs.vectors[0].editing(),
+            Some(2),
+            "Shift and Tab: its last axis"
+        );
+        inputs.start_typing(Hit::Colour(0), false, &spec);
+        assert!(inputs.typing(Hit::Colour(0)));
     }
 }

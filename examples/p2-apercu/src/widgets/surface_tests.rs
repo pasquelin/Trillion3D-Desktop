@@ -215,6 +215,34 @@ fn a_long_list_is_held_to_its_room_scrolls_by_the_wheel_and_follows_the_keys() {
     );
 }
 
+/// A list without its bar brought to its end by the keys stays there under the pointer that moves
+/// over it: a click takes the line under the pointer, not the one that was there before the keys.
+#[test]
+fn a_list_the_keys_scrolled_stays_where_it_is_under_the_pointer() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let names: Vec<String> = (0..40).map(|index| format!("Option {index}")).collect();
+    let options: Vec<&str> = names.iter().map(String::as_str).collect();
+    let field = Rect::new(20, 20, 160, look.control);
+    let mut select = Select::default();
+    select.event_field(Event::Key(Key::Enter, NONE), field, (&options, 0));
+    select.event_field(Event::Key(Key::Up, NONE), field, (&options, 0));
+    let Some(surface) = select.surface((&text, &look), (&options, 0)) else {
+        panic!("open");
+    };
+    let size = (surface.size.0, surface.size.1);
+    let top = line_middle(&look, 0);
+    select.event_surface(Event::Move(top, NONE), &look, (&options, 0), size);
+    let [down, up] = click(top);
+    select.event_surface(down, &look, (&options, 0), size);
+    let Intent::Chosen(chosen) = select.event_surface(up, &look, (&options, 0), size) else {
+        panic!("a line chosen");
+    };
+    assert!(
+        chosen > 20,
+        "the line seen at the top, near the end: {chosen}"
+    );
+}
+
 const INNER: [MenuEntry<'static>; 2] = [
     MenuEntry::Item(MenuItem::new("Petit")),
     MenuEntry::Item(MenuItem::new("Grand")),
@@ -967,8 +995,9 @@ fn the_list_of_models_opens_in_a_surface_of_its_own() {
         (pad + look.control + look.gap + look.tile_row + look.tile_row / 2) as f32,
     );
     choice.event_surface(Event::Move(line, NONE), (&text, &look), &Three, size);
+    choice.event_surface(Event::Down(line, NONE), (&text, &look), &Three, size);
     assert_eq!(
-        choice.event_surface(Event::Down(line, NONE), (&text, &look), &Three, size),
+        choice.event_surface(Event::Up(line, NONE), (&text, &look), &Three, size),
         ModelIntent::Chosen(1)
     );
     // Opened again: Down and Enter in its window choose the first; a press there closes it.

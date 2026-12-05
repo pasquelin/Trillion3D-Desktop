@@ -52,23 +52,21 @@ Without the option nothing is written and nothing allocated.
 ## What it shows
 
 - **The header** (`src/shell.rs`, `src/readout.rs`): the mark, and at its end the readout of the
-  engine, a button of the header after a glyph (« 118 FPS · 6,6 ms · 79 % · RAM 412 Mio »): the
-  images shown a second (never more than the screen shows), the time of the work of an image of
-  the view and its share of the time the screen leaves between two images, in the colour of a
-  warning from 80 % and of a refusal past 100 %; then the memory the program holds. By default the
-  images a second are the last image's (one over the time since the image shown before it, or
-  since it was asked after a rest: no average, the glyph a gauge), in the colour of that image's
-  own work; a click switches them to a mean over a window of 200 ms (`--readout-period`, the glyph
-  a clock) and back, by the command `preview.readout.set`, the choice kept with the layout. The
-  time, its share and the memory are means over that window either way, tinted by their mean. A period after the last image of
-  the view, a dash (« – FPS · RAM 412 Mio »), the loop woken once for it, never again at rest. Its
-  bubble says the way of counting, what a click does, where the time goes (the view, the
-  interface, the copy of the layer, the presentation) and the budget of the screen; the status bar
-  says the images shown a second against the rate of the screen, and those late (presented more
-  than one period and a half after the one before). An image of the interface alone (a hover, a
-  click) draws no view and writes no figure of it. The words are written again only when a figure
-  as written changes, over the image, without painting the header or the status bar again; the
-  memory of the graphics card is not read yet. Then the project, the scene and the settings. The menus are never drawn in the window: they are the menus of the
+  engine, three figures parted by the rule of a bar, no glyph before them
+  (« 120 FPS │ 7,1 ms │ RAM 375 Mio »): the images shown a second (never more than the screen
+  shows), the time of the work of an image (a tenth always written) and the memory the program
+  holds; the number of the first two in one colour, that of a warning when the time of an image
+  nears the budget of an image shown and of a refusal past it, the units muted. By default the
+  images a second are the last image's (one over the time since the image shown before it: no
+  average); a click switches them to a mean over a window of time (`--readout-period`) and back,
+  by the command `preview.readout.set`, the choice kept with the layout. The time and the memory
+  are means over that window either way. At rest (nothing drawn since a period) no rate at all,
+  the memory alone, the loop woken once for it, never again at rest. Only an image that drew the
+  view counts: one of the interface alone (a hover, a click) writes no rate. Its bubble says each
+  figure in a sentence: the way in force, the budget of an image shown, the share of it taken and
+  where it goes; the status bar says the images shown a second against the rate of the screen,
+  and those late. The words are written again only when a figure as written changes; the memory
+  of the graphics card is not read yet. Then the project, the scene and the settings. The menus are never drawn in the window: they are the menus of the
   system on every system (`muda`, `src/sysmenu.rs`; on macOS the bar of menus of the system),
   built from one table (`shell::MENUS`), each row a command of the registry. What the window of the
   system offers (full screen, minimize, close, quit) is not drawn again either: the full screen is
@@ -86,7 +84,11 @@ Without the option nothing is written and nothing allocated.
   raised while its panel is open; a click opens or closes it.
 - **The fields** (`src/widgets/`, the controls of the style): the position of the actor chosen
   takes a drag (one step of undo when released), a click and the keys (Enter keeps, Escape puts
-  back); the search of each panel keeps what holds its words (the tree, the palette, the lines of
+  back); in every field of text, Command-C copies and Command-X cuts to the clipboard of the
+  system, Command-V pastes from it in place of the selection (`src/widgets/clipboard.rs`; a field
+  of a number refuses a text that holds no number); in the main window Tab passes from a field
+  typed in (a search, an axis of a vector, the value of a colour) to the next in the order of
+  reading, Shift and Tab to the one before, turning round at the ends; the search of each panel keeps what holds its words (the tree, the palette, the lines of
   the properties, the folders), through the command `preview.filter.set`.
 - **The panels** (`src/panels.rs`), each a rounded card with its line of title (its fold and its
   close): the palette « Placer des acteurs » (by category, a tile, a title and a line of help per
@@ -95,10 +97,10 @@ Without the option nothing is written and nothing allocated.
   of the axes), the files « Navigateur de contenu » (the folders of a project read from the disk:
   `--project`, by default `sample-project/` beside the preview) and the log « Journal de sortie »
   (every command played and its answer).
-- **The document** (`src/viewbar.rs`): its tab, and over the 3D view the column of tools and the bar
+- **The document** (`src/documents.rs`, `src/view_tools.rs`): its tab, and over the 3D view the column of tools and the bar
   beside it; the tripod of the axes and the readout of the camera at the bottom right.
 - **The status bar**: the buttons of the low zone, the counts of actors.
-- **The bubbles of help** (`src/widgets/tooltip.rs`): once the pointer has rested half a second on
+- **The bubbles of help** (`src/widgets/tooltip.rs`): once the pointer has rested a second on
   a control, a small window of the system without a frame, drawn by the preview and that the
   pointer goes through, says what the control does (else its name) and its shortcut in brackets;
   it goes when the pointer leaves, at a press, at a key.
@@ -116,20 +118,27 @@ command (`+` and `-`, or the menu Acteur).
 
 **What the engine has not yet** (the other things to place, the lights and the camera as objects
 of a renderer, the background and the sky, the rotation and the scale, the steps of the bar of the
-view, play and stop, the settings, the history panel, the AI bridge) is drawn as the style draws
-it, dim, and does nothing; in the menus it says « pas encore dans le moteur ».
+view, play and stop, the AI bridge) is drawn as the style draws it, dim, and does nothing; in the
+menus it says « pas encore dans le moteur ». In the window of settings, the settings of the engine
+are written, while the editor's own preferences (theme, density, accent, reduced motion) are kept
+but change nothing yet. The history goes back to a step at a click, and is forgotten once the
+person agreed.
 
-## Every action is a command of the engine
+## The actions are commands of the engine
 
-Every action of the window is a command of the engine's registry (`t3dd_command`, module
-`preview`, `src/command.rs`), declared once with the registry's macros: choose an actor, make,
-remove, move, colour, show or hide one, undo, redo, turn and bring the camera closer, take a tool,
-open or close a panel, scroll the tree, choose a folder, sort the files, the full screen, the swarm,
-the pause, close. A key, a button, a row of a menu or a gesture of the mouse calls it by its name
+The actions below are commands of the engine's registry (`t3dd_command`, module `preview`,
+`src/command.rs`), declared once with the registry's macros: choose an actor, make, remove, move,
+name, colour, show or hide one, undo, redo, move the camera, take a tool, open or close a panel,
+scroll the tree, choose a folder, sort the files, the full screen, the swarm, the pause, close. A
+key, a button, a row of a menu or a gesture of the mouse calls it by its name
 (`session::Host::call`); it is applied at the boundary of the next image on the session
 (`session::Session`, which the registry reads as the world of its track); its answer is written in
-the log. The same registry would answer a terminal, MCP and UTCP once the preview opens them (not
-yet).
+the log. Not every gesture is a command yet: what only changes the editor's own layout (fold a
+section, drag an edge, detach a panel, open or close a document, type a search before it is kept…)
+changes it directly; and a gesture left half done when a world starts to be made (a value dragged, a
+handle pulled, a colour picked) is put back on the world without a command (design §9, until step 6
+makes a gesture a transaction the engine cancels). Only the window plays the commands: no terminal, MCP nor UTCP opens the
+registry yet (both are steps of `docs/design/editeur.md` §13.1).
 
 | Command | Plays |
 |---|---|
@@ -138,20 +147,39 @@ yet).
 | `preview.position.set`, `preview.entity.move` | a drag on an axis of the actor chosen (its moves, then one step of undo) |
 | `preview.colour.set`, `preview.colour_shown.set` | the field of the colour in the properties: its picker, a window of its own (the colour shown as it changes, then one step of undo), or its value typed |
 | `preview.visibility.set` | the eye of a row of the tree, the switch of the properties, « Masquer l’objet » or « Afficher l’objet » of the menu of a row |
-| `preview.entity_name.set` | F2 on a row of the tree, or « Renommer l’objet » of its menu: its name typed over, kept by Enter or a press elsewhere, left by Escape |
-| `preview.edit.undo`, `.redo` | Cmd+Z, Cmd+Shift+Z |
-| `preview.history.clear` | « Effacer l’historique » in the head of the history (greyed, saying why, while it is empty) |
-| `preview.camera.move`, `.restore` | a drag in the view, the wheel, A D W S Z X; C |
+| `preview.visibility.set_chosen` | H, the tool « Masquer » of the column, Fenêtre › « Masquer la sélection »: the actor chosen hidden |
+| `preview.entity_name.set` | F2 on a row of the tree, or « Renommer l’objet » of its menu: its name typed over, kept by Enter or a press elsewhere, left by Escape; or the field « Nom » of the details of the actor chosen, kept by Enter, Tab or a press elsewhere |
+| `preview.edit.undo`, `.redo` | Cmd+Z, Cmd+Shift+Z, Édition › Annuler, Rétablir: on the scene while it is the document in front; refused, saying why, while another document or the welcome is (their rows greyed, as while there is nothing to undo or redo) |
+| `preview.history_step.set` | a click on a row of the history: the scene back, or forward, to it; its first row is the scene as it opened, or « Plus ancienne étape gardée » once older steps were forgotten past the room of the history |
+| `preview.history.clear` | « Effacer l’historique » in the head of the history, once the person agreed in an alert of the system that says it cannot be undone (greyed, saying why, while it is empty); of the class that loses something for good (`destroy`), so that a call by name waits for a person's agreement too, and its line of the log says it cannot be undone |
+| `preview.camera.move`, `.restore` | Option and a drag of the left button (it turns around what it looks at), Option and a drag of the right button, the wheel (closer); C |
+| `preview.camera.move_head` | a drag of the left button alone (it walks: up and down forward and back along the floor, left and right it turns its head), a drag of the right button alone (it looks around where it stands) |
+| `preview.camera.move_across` | a drag of the middle button, or of Shift, Option and the left button: the view slides |
+| `preview.camera.step` | while a button holds the drag (the left, or the right alone), the shortcuts of the flight (by default W or ↑ forward, S or ↓ back, A or ← left, D or → right, E up, Q down; others on the page of the shortcuts, each a key alone: a letter, or a key such as ↑), Shift held faster, never with Cmd or Control, at the speed of the camera; out of it these letters are not the camera's |
+| `preview.camera_speed.set` | the list « vitesse » of the bar of the view: the speed of a flight and of a walk |
 | `preview.camera_target.set` | Enter on a row of the tree, or « Cadrer la sélection » of its menu: the camera frames its actor |
-| `preview.camera_target.set_chosen` | F, in the tree or in the view: the camera frames the actor chosen (with none chosen, or another document in front, F does nothing, as Delete) |
-| `preview.tool.set` | the tools of the column, V and M |
+| `preview.camera_target.set_chosen` | F, in the tree or in the view, Fenêtre › « Cadrer la sélection »: the camera frames the actor chosen (with none chosen, or another document in front, F does nothing, as Delete) |
+| `preview.tool.set` | the tools of the column, V and G |
 | `preview.panel.set` | the rails, the status bar, the close of a panel, the menu Fenêtre |
 | `preview.scroll.move`, `preview.folder.set`, `preview.sort.set` | the wheel over the tree, a row of the files, their order |
 | `preview.scene_root.set` | the chevron of the root « Scène » of the tree, Right and Left on it |
 | `preview.folder_branch.set` | the chevrons of the collections and of the project in the column of folders of the content browser, Right and Left on them |
 | `preview.swarm.add`, `.remove`, `preview.world.pause`, `.resume` | `+`, `-`, P |
-| `preview.fullscreen.set` | no control of the window: the full screen is the system's (the green button of the window); the command plays it from a terminal |
+| `preview.fullscreen.set` | no control of the window: the full screen is the system's (the green button of the window); the command is in the registry for the terminal to come |
 | `preview.app.close` | Quit of the menu of the system; Cmd+Q |
+
+The keys of a command are written once, in `src/command.rs`: the menus of the system, the tooltips
+and the page of the shortcuts read them there. A row the engine cannot play yet keeps its key for
+itself (R pivot, S scale, L the space of the handles, M snapping, O, H with Option, the digits of
+the bookmarks): no other command plays it. Where a key goes follows the hand (the zone pressed
+last): Delete, F, H and Escape, which act on what is chosen in the scene, play from the view and
+from every panel of the scene (the tree, the details, the log…), never from the content browser
+nor the library, which keep them; the letters of the tools, the flight and the keys of the swarm
+play only from the view; Cmd+Z, Cmd+, play from everywhere. A press in the view, its bars or the
+band of the tabs gives the hand to the document, one in a panel to that panel; a button of a rail,
+of the header or of the status bar gives it to the editor of the scene (Delete still plays; the
+letters of the tools and the flight wait for the next press in the view). Backspace removes what is
+chosen as Delete does, from the same places, and Cmd+Z gives it back.
 
 Undo keeps `--history` edits (64 by default). A world made again (the swarm) carries over the
 actors that do not move, under new handles: their edits are kept; those of the boxes of the swarm
@@ -160,9 +188,9 @@ are forgotten, and the preview says how many.
 ## At rest it draws nothing
 
 An image is composed only when something asks for it (EX-2, EX-3): an input, a command, a world made
-on its thread, a change of the window. While the swarm moves, or a world is being made, the view is
-drawn image after image; that demand has its reason (`Running::live_reason`) and ends with it. A
-test checks that a hundred turns of the loop without an event ask no image.
+on its thread, a change of the window. While the swarm moves, a world is being made, or a key of
+the flight is held, the view is drawn image after image; that demand has its reason
+(`Running::live_reason`) and ends with it. A test checks that a hundred turns of the loop without an event ask no image.
 
 ## Words and languages
 
@@ -174,15 +202,17 @@ editor, as DEC-081 asks; the names of the code are ours.
 
 Of the engine: the window library the design chose (`winit`), the maths of the view (`t3dd_math`),
 the ECS of the scene (`t3dd_ecs`, with the reflection its components carry, `t3dd_reflect`), the
-registry of commands (`t3dd_command`), and the bridge to Metal. Not of the engine: the image itself,
+registry of commands (`t3dd_command`), the registry of settings (`t3dd_settings`, with the sets
+the engine's crates declare: the window of settings reads and writes them,
+`src/engine_settings.rs`), and the bridge to Metal. Not of the engine: the image itself,
 the 3D view included, drawn on the processor (the bridge has no shader nor render pipeline yet);
 the panels and their pieces, the text and the icons, the preview's own (the engine has no interface
 nor rendering of text yet); the icons are glyphs of the web editor, the outlines of Material Design
 Icons 7.4.47, filled by their coverage (`src/icons.rs`): each icon is the glyph the web draws for
 the element its documentation names, but where an icon also serves another element, that element
-may still show another glyph than the web's, until a later task gives it its own. Its values are
-named constants (`src/theme.rs`) and arguments of its command line: it does not go through the
-registry of settings of the engine yet.
+may still show another glyph than the web's, until a later task gives it its own. The values of
+the editor itself are named constants (`src/theme.rs`) and arguments of its command line: they
+are not settings of the registry yet.
 
 `--self-test` plays by itself what a person would do: sizes, minimized, hidden; the swarm, the pause;
 a button of a rail pointed at, held, released, released off it; a box made, undone, removed; an actor

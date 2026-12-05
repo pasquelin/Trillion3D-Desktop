@@ -1,6 +1,7 @@
 //! The field of a line of text, and the field of a search: a click edits it with the caret where
 //! it was clicked, a drag selects, the keys move, select and remove, Command-A selects all,
-//! Command-C copies, Command-X cuts, and a text given (typed or pasted) replaces the selection.
+//! Command-C copies and Command-X cuts to the system's clipboard, and a text given (typed, or
+//! pasted by Command-V) replaces the selection.
 //! Enter, Tab or a press outside validate it; Escape puts back the text of before. A search
 //! shows a lens and, while it holds text, a button that clears it; Escape clears it first. A field
 //! of several lines wraps its text at its words, Enter breaking a line.
@@ -105,6 +106,11 @@ impl TextField {
         self.style = Some(style);
     }
 
+    /// Takes only what a number holds, its decimal sign `sign` ([`Edit::take_numbers`]).
+    pub(crate) fn take_numbers(&mut self, sign: char) {
+        self.edit.take_numbers(sign);
+    }
+
     /// Its style of text.
     fn style(&self, look: &Look) -> Style {
         self.style.unwrap_or(look.field_style)
@@ -196,10 +202,15 @@ impl TextField {
         }
     }
 
-    /// The text last copied or cut: the tests read it (no host puts it on a clipboard yet).
-    #[cfg(test)]
-    pub(crate) fn clip(&self) -> &str {
-        self.edit.clip()
+    /// Gives up its edit, if one is under way: its text of before the edit comes back, none of it
+    /// kept. Whether one was.
+    pub(crate) fn give_up(&mut self) -> bool {
+        self.selecting = false;
+        let editing = std::mem::take(&mut self.editing);
+        if editing {
+            self.edit.revert();
+        }
+        editing
     }
 
     /// Whether it is being edited.
@@ -261,13 +272,12 @@ impl TextField {
         text: &Text,
     ) -> Intent {
         if self.disabled {
-            self.selecting = false;
             // Greyed while it was edited: the edit is undone, never left open.
-            if std::mem::take(&mut self.editing) {
-                self.edit.revert();
-                return Intent::Reverted;
-            }
-            return Intent::None;
+            return if self.give_up() {
+                Intent::Reverted
+            } else {
+                Intent::None
+            };
         }
         let clear = self.clear_button(rect, look);
         match event {

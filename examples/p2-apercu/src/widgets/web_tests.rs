@@ -36,14 +36,13 @@ fn the_words_of_the_closed_box_of_a_list_end_28_from_its_end_as_the_web_s() {
 }
 
 /// The accent's ink and the warning are the web editor's tokens (`--color-accent-ink`,
-/// `--color-warning`), one each: the link and the document not saved wear them, and so do the
-/// player and the light of the tree.
+/// `--color-warning`), one each: the document not saved wears the warning, and the player and
+/// the light of the tree wear them.
 #[test]
 fn the_ink_of_the_accent_and_the_warning_are_the_web_s_tokens_worn_by_the_player_and_the_light() {
     let look = Look::chart(1.0);
-    assert_eq!(look.accent_ink, crate::canvas::rgb(0x61, 0x93, 0xf3));
     assert_eq!(look.warning, crate::canvas::rgb(0xe0, 0xa3, 0x50));
-    assert_eq!(theme::TINT_PLAYER, look.accent_ink);
+    assert_eq!(theme::TINT_PLAYER, crate::canvas::rgb(0x61, 0x93, 0xf3));
     assert_eq!(theme::TINT_LIGHT, look.warning);
 }
 
@@ -58,32 +57,19 @@ fn the_chart_reads_the_measures_of_the_controls_and_the_windows_from_the_theme()
         (4, 14, 8)
     );
     assert_eq!((look.furniture_shadow.1, look.furniture_shadow.2), (2, 1));
-    assert_eq!(
-        (look.tab_band, look.tab_margin, look.tab_padding),
-        (40, (6, 2), 4)
-    );
+    assert_eq!((look.tab_margin, look.tab_padding), ((6, 2), 4));
     assert_eq!((look.row_padding, look.readout_width), (4, 56));
     assert_eq!((look.swatch, look.picker), ((32, 2), (224, 140, 12)));
     assert_eq!((look.progress, look.status_progress), ((4, 160), 48));
     assert_eq!((look.empty_width, look.setting_padding), (224, 12));
-    assert_eq!(
-        (look.modified_mark, look.chip_padding, look.tag_padding),
-        (6, 8, (8, 4))
-    );
-    assert_eq!(
-        (
-            look.legend_width,
-            look.dialog_width,
-            look.dialog_padding,
-            look.palette_swatch
-        ),
-        (512, 420, 16, 20)
-    );
+    assert_eq!((look.modified_mark, look.chip_padding), (6, 8));
+    assert_eq!((look.legend_width, look.dialog_padding), (512, 16));
+    // The box to check of `checkbox-sm`: 16, its mark in the middle 8 (`p-1`).
+    assert_eq!((look.tick, look.tick_mark), (16, 8));
     assert_eq!(
         (look.tile, look.tile_step, look.header_search),
         ((96, 64, 208), 24, (280, 140))
     );
-    assert_eq!(look.drop_edge, (1, 2));
 }
 
 #[test]
@@ -112,7 +98,7 @@ fn the_chart_reads_the_measures_of_the_lines_and_the_share_of_a_tile_from_the_th
     assert_eq!(look.tile_tint, (255.0_f64 * 0.15).round() as u8);
     // Every edge and rule is one point, as the web's 1 px: two pixels here, one at one pixel to
     // the point.
-    assert_eq!((look.edge, look.drop_edge.0), (2, 2));
+    assert_eq!(look.edge, 2);
     assert_eq!(Look::chart(1.0).edge, 1);
 }
 
@@ -356,6 +342,69 @@ fn a_press_on_the_name_unfolds_a_line_per_axis_each_with_its_padlock_and_its_res
         VectorIntent::Unfolded(false)
     );
     assert_eq!(vector.height(&look, look.control), look.control);
+}
+
+/// A press on the padlock of an axis being typed is a press elsewhere: the value typed is
+/// validated first, then the axis held; none is left shown and never given.
+#[test]
+fn a_press_on_the_padlock_of_an_axis_typed_validates_it_before_it_holds_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let line = PropertyLine::at(&look, Rect::new(0, 0, 436, look.control));
+    let mut vector = VectorField::new([0.0, 0.5, 0.0], false)
+        .with_defaults([0.0; 3])
+        .with_holds();
+    let spec = NumberSpec::new(0.01, 2);
+    press(&mut vector, &line, (&look, &text), Rect::middle(line.label));
+    let x = line.below(&look, 1);
+    let play =
+        |vector: &mut VectorField, event| vector.event_line(event, &line, &spec, (&look, &text));
+    for event in click(Rect::middle(x.control)) {
+        play(&mut vector, event);
+    }
+    assert_eq!(vector.editing(), Some(0), "X typed");
+    play(&mut vector, Event::Key(Key::Letter('a'), COMMAND));
+    play(&mut vector, Event::Text("5"));
+    let intents: Vec<_> = click(Rect::middle(x.action(&look, 0)))
+        .into_iter()
+        .map(|event| play(&mut vector, event))
+        .filter(|intent| *intent != VectorIntent::None)
+        .collect();
+    assert_eq!(
+        intents,
+        [
+            VectorIntent::Axis(0, Intent::Committed(5.0)),
+            VectorIntent::Held(0, true)
+        ]
+    );
+    assert_eq!(vector.editing(), None);
+    assert_eq!(vector.values(), [5.0, 0.5, 0.0]);
+}
+
+/// An axis held from elsewhere while it is typed (the position of another entity chosen, whose
+/// axis is held): its typing is undone, the value of before given back to be put back, never
+/// left shown and never given.
+#[test]
+fn an_axis_held_while_it_is_typed_gives_back_its_value_of_before() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let line = PropertyLine::at(&look, Rect::new(0, 0, 436, look.control));
+    let mut vector = VectorField::new([0.0, 0.5, 0.0], false)
+        .with_defaults([0.0; 3])
+        .with_holds();
+    let spec = NumberSpec::new(0.01, 2);
+    let play =
+        |vector: &mut VectorField, event| vector.event_line(event, &line, &spec, (&look, &text));
+    vector.start_typing(false, &spec, &look);
+    assert_eq!(
+        play(&mut vector, Event::Text("5")),
+        VectorIntent::Axis(0, Intent::Changed(5.0))
+    );
+    vector.set_held(0, true);
+    assert_eq!(
+        play(&mut vector, Event::Move((0.0, 0.0), NONE)),
+        VectorIntent::Axis(0, Intent::Cancelled(0.0))
+    );
+    assert_eq!(vector.editing(), None);
+    assert_eq!(vector.values(), [0.0, 0.5, 0.0]);
 }
 
 #[test]
@@ -1443,13 +1492,14 @@ fn the_cross_of_a_tab_is_16_and_8_from_its_end_and_the_glyph_of_its_kind_stays_m
         unsaved: false,
         closable: true,
     }];
-    let band = Rect::new(0, 0, 400, look.tab_band);
+    let tall = theme::px(theme::TAB, 1.0);
+    let band = Rect::new(0, 0, 400, tall);
     let Some((tab, Some(cross))) = TabStrip::tab_rect((&text, &look), band, (&tabs, 0), 0) else {
         panic!("the tab and its cross");
     };
     assert_eq!((cross.w, cross.h), (16, 16));
     assert_eq!(tab.right() - cross.right(), 8);
-    let mut drawn_tab = canvas(400, look.tab_band as u32);
+    let mut drawn_tab = canvas(400, tall as u32);
     let focused = true;
     TabStrip::default().draw(&mut drawn_tab, &text, &look, (band, focused), (&tabs, 0));
     let glyph = Rect::new(tab.x + look.tab_padding, tab.y, look.glyph_row, tab.h);
@@ -1465,7 +1515,7 @@ fn the_cross_of_a_tab_is_16_and_8_from_its_end_and_the_glyph_of_its_kind_stays_m
         band,
         (&tabs, 0),
     );
-    let mut lit = canvas(400, look.tab_band as u32);
+    let mut lit = canvas(400, tall as u32);
     strip.draw(&mut lit, &text, &look, (band, focused), (&tabs, 0));
     let near_corner = (cross.x + 2, cross.y + 3);
     assert_eq!(lit.pixel(near_corner.0, near_corner.1), Some(look.elevated));
@@ -1473,7 +1523,7 @@ fn the_cross_of_a_tab_is_16_and_8_from_its_end_and_the_glyph_of_its_kind_stays_m
     // gives the same pixels, lit and at rest.
     let tab_ground = look.elevated;
     for (strip_drawn, over) in [(&lit, true), (&drawn_tab, false)] {
-        let mut alone = canvas(400, look.tab_band as u32);
+        let mut alone = canvas(400, tall as u32);
         alone.fill(cross.x, cross.y, cross.w, cross.h, tab_ground);
         ToolButton::draw_kept(
             &mut alone,
@@ -1497,13 +1547,14 @@ fn a_tab_and_its_cross_go_dark_when_the_pointer_leaves_the_window() {
         closable: true,
     };
     let tabs = [tab("Main"), tab("Second")];
-    let band = Rect::new(0, 0, 400, look.tab_band);
+    let tall = theme::px(theme::TAB, 1.0);
+    let band = Rect::new(0, 0, 400, tall);
     let focused = true;
     let Some((_, Some(cross))) = TabStrip::tab_rect((&text, &look), band, (&tabs, 0), 1) else {
         panic!("the second tab and its cross");
     };
     let drawn = |strip: &TabStrip| {
-        let mut drawn = canvas(400, look.tab_band as u32);
+        let mut drawn = canvas(400, tall as u32);
         strip.draw(&mut drawn, &text, &look, (band, focused), (&tabs, 0));
         drawn.bytes().to_vec()
     };

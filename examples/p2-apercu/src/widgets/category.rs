@@ -53,7 +53,7 @@ pub(crate) enum ShelfIntent {
     /// Nothing to do, but what is seen changed (a fold, a scroll, the caret, the light let go):
     /// draw it again.
     Changed,
-    /// The search changed: read it with [`Shelves::query`].
+    /// The search changed: read it with `Shelves::query`.
     Searched,
     /// The thing at the category and the index is lit.
     Lit(usize, usize),
@@ -88,6 +88,20 @@ enum Place {
     Head(usize),
     /// The thing at the category and the index.
     Item(usize, usize),
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The walks through the places of a panel, on this thread: the tests count them.
+    pub(crate) static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The thing of `place`, if it is one, and where it lies.
+fn thing_of(place: Option<(Place, Rect)>) -> Option<((usize, usize), Rect)> {
+    match place {
+        Some((Place::Item(category, index), at)) => Some(((category, index), at)),
+        _ => None,
+    }
 }
 
 /// The things a search found, each with its category, and what they were found for.
@@ -180,6 +194,16 @@ type Face = (
     Select,
 );
 
+/// The thing under the pointer of a panel of categories ([`Shelves`]).
+#[derive(Clone, Copy, Debug)]
+struct Hover {
+    /// The thing, by its category and its place in it.
+    at: (usize, usize),
+    /// Where it lies, as the pointer met it or the panel was last drawn: what its bubble hangs
+    /// from.
+    rect: Rect,
+}
+
 /// The state of a panel of categories, kept by the caller.
 #[derive(Clone, Debug)]
 pub(crate) struct Shelves {
@@ -189,8 +213,11 @@ pub(crate) struct Shelves {
     heads: Vec<SectionHead>,
     /// The place of its body and its bar.
     scroll: Scroller,
-    /// The thing under the pointer, for its tooltip: not drawn.
-    hover: Option<(usize, usize)>,
+    /// The thing under the pointer, for its cursor and its bubble: not drawn.
+    hover: Option<Hover>,
+    /// The point the pointer was last met at, which stays until it moves again: the lines moved
+    /// under it (an arrow, a search) are found under it once drawn. Not drawn.
+    pointer: Option<(f32, f32)>,
     /// Whether the pointer is over a head, for its cursor: not drawn.
     over_head: bool,
     /// The thing lit.
@@ -216,6 +243,7 @@ impl Shelves {
             heads: vec![SectionHead::new(true); categories],
             scroll: Scroller::default(),
             hover: None,
+            pointer: None,
             over_head: false,
             lit: None,
             folds: 0,
@@ -246,7 +274,7 @@ impl Shelves {
     /// changes nothing seen, and gives no [`ShelfIntent::Changed`].
     #[cfg(test)]
     pub(crate) fn hovered(&self) -> Option<(usize, usize)> {
-        self.hover
+        self.hover.map(|hover| hover.at)
     }
 
     /// What the pointer looks like over it, of `catalog`: the hand over a head, which folds at a
@@ -254,9 +282,10 @@ impl Shelves {
     /// not allowed over a thing that cannot be added yet.
     pub(crate) fn cursor<C: Catalog + ?Sized>(&self, catalog: &C) -> super::Cursor {
         match self.hover {
-            Some((category, index)) if !catalog.playable(category, index) => {
-                super::Cursor::NotAllowed
-            }
+            Some(Hover {
+                at: (category, index),
+                ..
+            }) if !catalog.playable(category, index) => super::Cursor::NotAllowed,
             Some(_) => super::Cursor::Default,
             None if self.over_head => super::Cursor::Pointer,
             None => super::Cursor::Default,
@@ -322,6 +351,29 @@ impl Shelves {
             ShelfPart::Head(category) => Place::Head(category),
             ShelfPart::Thing(category, index) => Place::Item(category, index),
         };
+        self.place_rect(look, (catalog, body), sought)
+    }
+
+    /// The thing under the pointer that cannot be added now, of `catalog`, and where it lies:
+    /// what its bubble, which says why, hangs from. Kept with the thing as the pointer met it or
+    /// the panel was last drawn, never laid again to be read.
+    pub(crate) fn greyed_under<C: Catalog + ?Sized>(
+        &self,
+        catalog: &C,
+    ) -> Option<((usize, usize), Rect)> {
+        self.hover
+            .filter(|hover| !catalog.playable(hover.at.0, hover.at.1))
+            .map(|hover| (hover.at, hover.rect))
+    }
+
+    /// Where `sought` lies in the body at `body` showing `catalog`, if it is shown.
+    #[cfg(test)]
+    fn place_rect<C: Catalog + ?Sized>(
+        &self,
+        look: &Look,
+        (catalog, body): (&C, Rect),
+        sought: Place,
+    ) -> Option<Rect> {
         let mut found = None;
         self.walk(look, (catalog, body, false), |place, at| {
             if place == sought {
@@ -406,6 +458,8 @@ impl Shelves {
         (catalog, body, all): (&C, Rect, bool),
         mut visit: impl FnMut(Place, Rect) -> bool,
     ) -> i64 {
+        #[cfg(test)]
+        WALKS.with(|walks| walks.set(walks.get() + 1));
         let finds = self.finds(catalog);
         let found = finds.as_deref().map(Vec::as_slice);
         // The room of the bar, drawn over the lines, kept at their end; the lines set in from the
@@ -540,17 +594,15 @@ impl Shelves {
         under
     }
 
-    /// The thing under `point` in the body at `body` showing `catalog`, if a thing is there.
+    /// The thing under `point` in the body at `body` showing `catalog`, if a thing is there, and
+    /// where it lies.
     fn thing_under<C: Catalog + ?Sized>(
         &self,
         look: &Look,
         (catalog, body): (&C, Rect),
         point: (f32, f32),
-    ) -> Option<(usize, usize)> {
-        match self.under(look, (catalog, body), point) {
-            Some((Place::Item(category, index), _)) => Some((category, index)),
-            _ => None,
-        }
+    ) -> Option<((usize, usize), Rect)> {
+        thing_of(self.under(look, (catalog, body), point))
     }
 
     /// Follows `catalog` as it changes: a category added has its head (folded open), and what is
@@ -563,7 +615,7 @@ impl Shelves {
         }
         let holds = |at: &(usize, usize)| at.0 < categories && at.1 < catalog.count(at.0);
         self.lit = self.lit.filter(holds);
-        self.hover = self.hover.filter(holds);
+        self.hover = self.hover.filter(|hover| holds(&hover.at));
     }
 
     /// The offset that brings the thing `at` wholly into view.
@@ -664,6 +716,7 @@ impl Shelves {
                 self.scroll.offset = 0;
                 self.lit = None;
                 self.hover = None;
+                self.pointer = None;
                 ShelfIntent::Shown(self.shown)
             }
             _ => ShelfIntent::None,
@@ -720,12 +773,16 @@ impl Shelves {
         if self.scroll.event(event, look, body, content) {
             // Scrolled under a pointer that stays: the line under it is another one.
             if let Event::Wheel(point, _) = event {
-                self.hover = self.thing_under(look, (catalog, body), point);
+                self.pointer = Some(point);
+                self.hover = self
+                    .thing_under(look, (catalog, body), point)
+                    .map(|(at, rect)| Hover { at, rect });
             }
             return ShelfIntent::None;
         }
         if event == Event::FocusLost {
             self.hover = None;
+            self.pointer = None;
             self.over_head = false;
             self.play_heads(event, look, None);
         }
@@ -772,13 +829,12 @@ impl Shelves {
         if let Event::Move(..) = event {
             self.over_head = head.is_some();
         }
-        let under = match under {
-            Some((Place::Item(category, index), _)) => Some((category, index)),
-            _ => None,
-        };
+        let thing = thing_of(under);
+        let under = thing.map(|(at, _)| at);
         match event {
-            Event::Move(..) => {
-                self.hover = under;
+            Event::Move(point, _) => {
+                self.pointer = Some(point);
+                self.hover = thing.map(|(at, rect)| Hover { at, rect });
                 ShelfIntent::None
             }
             Event::Down(..) => match under {
@@ -906,6 +962,12 @@ impl Shelves {
         let heads = &self.heads;
         let rest = SectionHead::new(true);
         let mut first = true;
+        // The thing under the pointer that stays, as drawn: the one whose line holds the point it
+        // was last met at, which an arrow or a search may have moved there; where it lies is what
+        // its bubble hangs from until the panel is drawn again. Out of view, nothing is.
+        let pointer = self.pointer.filter(|&point| body.contains(point));
+        let mut hover = None;
+        let mut over_head = false;
         let before = paint::clip(canvas, body);
         let content = self.walk(look, (catalog, body, false), |place, row| {
             match place {
@@ -926,9 +988,17 @@ impl Shelves {
                         enable: None,
                     };
                     head.draw(canvas, text, look, row, &spec);
+                    // A head folds at a click only while no search holds it open.
+                    over_head |= !searching && pointer.is_some_and(|point| row.contains(point));
                 }
                 Place::Item(category, index) => {
                     let at = Some((category, index));
+                    if pointer.is_some_and(|point| row.contains(point)) {
+                        hover = Some(Hover {
+                            at: (category, index),
+                            rect: row,
+                        });
+                    }
                     let spec = catalog.item(category, index);
                     if catalog.playable(category, index) {
                         draw_tile_line(canvas, (text, look), row, &spec, lit == at);
@@ -940,6 +1010,8 @@ impl Shelves {
             first = false;
             false
         });
+        self.hover = hover;
+        self.over_head = over_head;
         canvas.restore(before);
         self.scroll.draw(canvas, look, body, content);
     }

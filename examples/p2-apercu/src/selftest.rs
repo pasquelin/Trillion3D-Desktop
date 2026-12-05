@@ -5,9 +5,11 @@
 //! positions and clicks given: the swarm made by its key, paused, played (it moves), paused,
 //! undone, refused at the fewest; a button of a rail pointed at (seen lighter), held (seen lit),
 //! released (its panel opens), closed again, held and released off it (nothing); the tree closed
-//! and opened by its rail; a box made by the « + », undone, redone, removed; an entity chosen by
-//! the tree and by the view; the camera put back and the view noted, turned by a key and by a
-//! drag, brought closer by the wheel, taken farther by a key, put back (the view as noted); the
+//! and opened by its rail; a box made by its key once the view has the hand (not while a press in
+//! the folders of the browser has it), undone, redone, removed (likewise); an entity chosen by the tree and
+//! by the view; the camera put back and the view noted, S moving nothing out of a flight, walked,
+//! orbited, slid, brought closer and turned by the gestures of each button, flown on W while the
+//! right button is held, brought closer by the wheel, put back (the view as noted); the
 //! box chosen moved along an axis and coloured, each undone (the view as noted); the tools taken in
 //! turn; the window of settings opened by Cmd+, and by the gear, closed by Escape; at last Cmd+Q. Every action goes through the engine's registry of commands: the log says
 //! each command and its answer, and the step checks it.
@@ -29,12 +31,13 @@
 use std::time::{Duration, Instant};
 
 use winit::dpi::{LogicalSize, PhysicalSize, Size};
-use winit::keyboard::KeyCode;
+use winit::keyboard::{KeyCode, ModifiersState};
 
 use crate::command::Action;
 use crate::config::CaptureSeen;
 use crate::editor_windows::Part;
 use crate::labels::Language;
+use crate::navigation::ViewButton;
 use crate::panels::{
     BAR_FILES, BAR_SCENE, LIST_GAME_VIEW as GAME_VIEW, LIST_GEN_FAMILY as GEN_FAMILY,
     LIST_GEN_OPERATION as GEN_OPERATION, LIST_SCENE_ORDER as SCENE_ORDER,
@@ -124,8 +127,15 @@ pub(crate) enum Gesture {
     Click(Action),
     /// Presses the key at this place of the keyboard, with Command held or not.
     Key(KeyCode, bool),
-    /// Moves the mouse to the middle of the view, presses, moves by this many pixels, releases.
-    Drag(f64, f64),
+    /// Moves the mouse to the middle of the view, away from any button, presses the button of
+    /// this gesture of the camera with its keys held, moves by this many pixels, releases.
+    Drag(CameraDrag, f64, f64),
+    /// Presses the middle button in the middle of the view, away from any button, and releases
+    /// it there: the view takes the hand, nothing moves, nothing is chosen.
+    HandToView,
+    /// Presses the right button in the middle of the view, away from any button, then this key
+    /// of the flight (on), which it holds; or lets the key and the button go (off).
+    Fly(KeyCode, bool),
     /// Moves the mouse to the middle of the view, turns the wheel by this many lines.
     Wheel(f32),
     /// Clicks the row of this rank among those the tree shows: its entity is to be chosen.
@@ -138,6 +148,9 @@ pub(crate) enum Gesture {
     Field(u8, &'static str),
     /// Clicks this part of the line of the position of the actor chosen.
     PositionLine(LinePart),
+    /// Clicks the field of the name of the actor chosen, chooses all its words, types these
+    /// instead, presses Enter.
+    ActorName(&'static str),
     /// Clicks the search of the bar of a collection of this place, chooses all its words, types
     /// these instead.
     BarSearch(u8, &'static str),
@@ -180,9 +193,8 @@ pub(crate) enum Gesture {
     Swatch,
     /// Clicks the middle of this piece of the main window, as the mouse would.
     ClickPiece(Hit),
-    /// The system's box of files open answers this path (none: cancelled), as a person choosing
-    /// in it would.
-    FileBox(Option<&'static str>),
+    /// Clicks the row of the panel of the history just above the one the scene stands on.
+    HistoryBack,
     /// Presses the « + » of the line of the collections of the content browser.
     NewCollection,
     /// Presses the order of the bar of a collection of this place: its menu opens.
@@ -215,6 +227,34 @@ pub(crate) enum Gesture {
     ClosePickerBySystem,
     /// Drags the handle of this edge between the zones by this many pixels across and down.
     DragEdge(Edge, f64, f64),
+}
+
+/// A gesture of the camera a drag in the view plays (`navigation.rs`, profile `studio`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CameraDrag {
+    /// The left button alone.
+    Walk,
+    /// Option and the left button.
+    Orbit,
+    /// The middle button.
+    Pan,
+    /// Option and the right button.
+    Dolly,
+    /// The right button alone.
+    Look,
+}
+
+impl CameraDrag {
+    /// The button it presses and the keys it holds.
+    pub(crate) fn press(self) -> (ViewButton, ModifiersState) {
+        match self {
+            Self::Walk => (ViewButton::Left, ModifiersState::empty()),
+            Self::Orbit => (ViewButton::Left, ModifiersState::ALT),
+            Self::Pan => (ViewButton::Middle, ModifiersState::empty()),
+            Self::Dolly => (ViewButton::Right, ModifiersState::ALT),
+            Self::Look => (ViewButton::Right, ModifiersState::empty()),
+        }
+    }
 }
 
 /// A part of the line of a vector.
@@ -292,6 +332,8 @@ pub(crate) struct Seen {
     /// The words of the first line of each form of the panels, by its place (empty when that
     /// line holds no words).
     pub(crate) typed: Vec<String>,
+    /// The piece of the main window that has the focus of the keys, if one has.
+    pub(crate) focus: Option<Hit>,
     /// The kind chosen in the library, and its template chosen, if any.
     pub(crate) library: (usize, Option<usize>),
     /// Whose control has a surface open, if one has; whether it passes an edge of the window
@@ -299,6 +341,10 @@ pub(crate) struct Seen {
     pub(crate) opened: Option<Owner>,
     pub(crate) opened_passes: bool,
     pub(crate) tip: bool,
+    /// The bubble of help shown, if one is: whether its words say first that its control cannot
+    /// play yet. The delay of the bubbles, in milliseconds.
+    pub(crate) bubble: Option<bool>,
+    pub(crate) tip_delay: u64,
     /// The line chosen in each list of the panels, by its place.
     pub(crate) lists: [usize; crate::panels::LISTS],
     /// The line chosen in the list of the speed of the camera of the bar of the view.
@@ -307,9 +353,8 @@ pub(crate) struct Seen {
     pub(crate) category: Option<usize>,
     /// The collections the content browser holds.
     pub(crate) collections: usize,
-    /// Whether the system's box to choose a folder is open; the first recent project.
+    /// Whether the system's box to choose files is open.
     pub(crate) picking: bool,
-    pub(crate) recent: Option<String>,
     /// The document shown in the centre (none: the welcome), and how many are open.
     pub(crate) document: (Option<usize>, usize),
     /// What the capture of the shortcut [`SelfTest::watched_capture`] names shows.
@@ -334,8 +379,8 @@ enum Expect {
     Shown,
     /// Images with this many entities.
     Entities(u64),
-    /// Images where the button of this action looks so.
-    Look(Action, Look),
+    /// Images where this piece looks so.
+    Look(Hit, Look),
     /// Images where the world is paused and does not move, or plays and moves.
     Paused(bool),
     /// Images where the panel is shown, or not.
@@ -376,6 +421,8 @@ enum Expect {
     Played(&'static str),
     /// Images where the first line of the form of this place holds these words.
     Typed(u8, &'static str),
+    /// Images where this piece of the main window has the focus of the keys.
+    Focus(Hit),
     /// Images where the library has chosen this kind and this template.
     Library(usize, Option<usize>),
     /// Images where this control has a surface open (none: no surface open).
@@ -384,15 +431,16 @@ enum Expect {
     SurfacePasses,
     /// Images where what is under the pointer has the words of a tooltip for the system, or not.
     Tip(bool),
+    /// Images where the bubble of help shows over the pointer at rest, its words saying first
+    /// that the engine cannot play its control yet; failed if it shows before its delay.
+    BubbleWhy,
     /// Images where the list of the panels of this place has chosen this line.
     List(u8, usize),
     /// Images where the list of the speed of the camera of the bar of the view has chosen this
     /// line.
     Speed(usize),
-    /// Images where the system's box to choose a folder is open, or not.
+    /// Images where the system's box to choose files is open, or not.
     Picking(bool),
-    /// Images where the first recent project of the chooser is this one.
-    Recent(&'static str),
     /// Images where the centre shows this document (none: the welcome), this many open.
     Document(Option<usize>, usize),
     /// Images where the content browser holds this many collections.
@@ -501,8 +549,11 @@ impl SelfTest {
         };
         let key = |code| Gesture::Key(code, false);
         let command = |code| Gesture::Key(code, true);
-        let log_open = Action::Panel(PanelId::Log, true);
-        let pointed = Gesture::Point(Target::Button(log_open));
+        // The button of the log on its rail, drawn on a ground that shows its look (the button
+        // of the log of the status bar shows it by its ink alone: no probe reads it).
+        let log_open = Hit::Rail(PanelId::Log);
+        let details_search = crate::ui::search_of(PanelId::Properties).unwrap_or(u8::MAX);
+        let pointed = Gesture::Point(Target::Over(log_open));
         steps.extend([
             // The swarm, by its keys: made, paused, played, paused, undone, refused at none.
             step(key(KeyCode::NumpadAdd), Expect::Entities(entities + SWARM)),
@@ -523,14 +574,13 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::Log, false)),
                 Expect::Panel(PanelId::Log, false),
             ),
-            // Held, then dragged off before the release: nothing.
+            // Held, then dragged off before the release: the icon is carried (its place left as
+            // its ghost), and let go over the view, off the rails, it goes back: no click, its
+            // panel stays closed, the button at rest.
             step(pointed, Expect::Look(log_open, Look::Hovered)),
             step(Gesture::Press, Expect::Look(log_open, Look::Pressed)),
-            step(
-                Gesture::Point(Target::Away),
-                Expect::Look(log_open, Look::Resting),
-            ),
-            step(Gesture::Release, Expect::Calm),
+            step(Gesture::Point(Target::Away), Expect::Calm),
+            step(Gesture::Release, Expect::Look(log_open, Look::Resting)),
             step(
                 Gesture::Click(Action::Panel(PanelId::SceneTree, false)),
                 Expect::Panel(PanelId::SceneTree, false),
@@ -584,24 +634,62 @@ impl SelfTest {
                 Gesture::CloseWindowBySystem(WindowKind::NewDocument),
                 Expect::Window(WindowKind::NewDocument, false),
             ),
-            // A box made by its key, undone, redone, removed.
+            // A box made by its key, undone, redone, removed. The buttons pressed above took the
+            // hand from the view, and so does a press in the body of a panel (the folders of the
+            // browser): the keys of the view play nothing until the view has it back.
+            step(Gesture::Point(Target::Over(Hit::Folders)), Expect::Calm),
+            step(Gesture::Press, Expect::Calm),
+            step(Gesture::Release, Expect::Calm),
+            step(key(KeyCode::KeyN), Expect::Calm),
+            step(Gesture::HandToView, Expect::Calm),
             step(key(KeyCode::KeyN), Expect::Entities(entities + 1)),
             step(command(KeyCode::KeyZ), Expect::Entities(entities)),
             step(command(KeyCode::KeyZ), Expect::Refused),
             step(key(KeyCode::KeyN), Expect::Entities(entities + 1)),
+            // The same for Delete: nothing from the folders, removed once the view has the hand.
+            step(Gesture::Point(Target::Over(Hit::Folders)), Expect::Calm),
+            step(Gesture::Press, Expect::Calm),
+            step(Gesture::Release, Expect::Calm),
+            step(key(KeyCode::Delete), Expect::Calm),
+            step(Gesture::HandToView, Expect::Calm),
             step(key(KeyCode::Delete), Expect::Entities(entities)),
             // Chosen by the tree, by the view; nothing chosen by Escape.
             step(Gesture::ChooseRow(TREE_ROW), Expect::Chosen),
             step(Gesture::ChooseNearest, Expect::Chosen),
-            // The camera.
+            // The camera, by the gestures of the profile `studio`: S out of a flight moves
+            // nothing (the tool of a size is not in the engine); the left button walks, Option and
+            // the left button orbit, the middle slides, Option and the right bring closer, the
+            // right looks around; held, the right button flies on W; the wheel brings closer.
+            step(Gesture::Point(Target::Over(Hit::Folders)), Expect::Calm),
             step(key(KeyCode::KeyC), Expect::ViewNoted),
-            step(key(KeyCode::KeyD), Expect::ViewChanged),
+            step(key(KeyCode::KeyS), Expect::ViewBack),
             step(
-                Gesture::Drag(DRAG_PIXELS.0, DRAG_PIXELS.1),
+                Gesture::Drag(CameraDrag::Walk, 0.0, -DRAG_PIXELS.1),
                 Expect::ViewChanged,
             ),
+            step(
+                Gesture::Drag(CameraDrag::Orbit, DRAG_PIXELS.0, DRAG_PIXELS.1),
+                Expect::ViewChanged,
+            ),
+            step(
+                Gesture::Drag(CameraDrag::Pan, DRAG_PIXELS.0, DRAG_PIXELS.1),
+                Expect::ViewChanged,
+            ),
+            step(
+                Gesture::Drag(CameraDrag::Dolly, DRAG_PIXELS.0, 0.0),
+                Expect::ViewChanged,
+            ),
+            step(
+                Gesture::Drag(CameraDrag::Look, DRAG_PIXELS.0, DRAG_PIXELS.1),
+                Expect::ViewChanged,
+            ),
+            step(Gesture::Fly(KeyCode::KeyW, true), Expect::ViewChanged),
+            step(Gesture::Fly(KeyCode::KeyW, false), Expect::Calm),
             step(Gesture::Wheel(WHEEL_LINES), Expect::ViewChanged),
-            step(key(KeyCode::KeyX), Expect::ViewChanged),
+            // The pointer off the view, as when the view was noted: a handle of the box chosen
+            // under it would be lit (charte: a handle lights under the pointer), not a change of
+            // the camera.
+            step(Gesture::Point(Target::Over(Hit::Folders)), Expect::Calm),
             step(key(KeyCode::KeyC), Expect::ViewBack),
             // The tools; the box moved along an axis and coloured, each undone.
             step(
@@ -640,6 +728,9 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::SceneTree, false)),
                 Expect::Panel(PanelId::SceneTree, false),
             ),
+            // The button pressed took the hand from the view: C waits for a press in it.
+            step(key(KeyCode::KeyC), Expect::Calm),
+            step(Gesture::HandToView, Expect::Calm),
             step(key(KeyCode::KeyC), Expect::ViewNoted),
             step(Gesture::Colour("#E05A3C"), Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
@@ -705,6 +796,8 @@ impl SelfTest {
                 Expect::PickerClosed(1),
             ),
             step(Gesture::ChooseNearest, Expect::Chosen),
+            // The pointer off the view, as when it was noted: the handle under it would be lit.
+            step(Gesture::Point(Target::Over(Hit::Folders)), Expect::Calm),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
             // One picker at a time: the one of the accent of the settings opened closes the one
             // of the box, its colour kept; given up, the settings close with nothing waiting.
@@ -731,8 +824,15 @@ impl SelfTest {
             ),
             // A field of the position typed in, the move undone; the tree searched.
             step(Gesture::ChooseRow(TREE_ROW), Expect::Chosen),
+            step(Gesture::HandToView, Expect::Calm),
             step(key(KeyCode::KeyC), Expect::ViewNoted),
             step(Gesture::Field(0, "2"), Expect::ViewChanged),
+            step(command(KeyCode::KeyZ), Expect::ViewBack),
+            // The name of the actor typed in the details, by its command; undone.
+            step(
+                Gesture::ActorName("Lampe"),
+                Expect::Played("preview.entity_name.set"),
+            ),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
             // The line of the position: moved, its reset puts it back to the origin in one step
             // of undo; unfolded, the padlock of X holds X (typed in, it does not move), and lets
@@ -754,6 +854,29 @@ impl SelfTest {
             step(Gesture::PositionLine(LinePart::Hold(0)), Expect::Calm),
             step(Gesture::PositionLine(LinePart::Name), Expect::Calm),
             step(Gesture::BarSearch(BAR_SCENE, "Light"), Expect::Rows(2)),
+            // Its words cut through the clipboard of the system, then pasted back; Tab passes to
+            // the next field typed in: the name of the actor chosen, then its position.
+            // Enter validated the search and left it (as a field of the main window ends its
+            // edit): a click on it takes the keys again.
+            step(
+                Gesture::ClickPiece(Hit::Bar(BAR_SCENE)),
+                Expect::Focus(Hit::Bar(BAR_SCENE)),
+            ),
+            step(command(KeyCode::KeyA), Expect::Rows(2)),
+            step(command(KeyCode::KeyX), Expect::Rows(entities as usize)),
+            step(command(KeyCode::KeyV), Expect::Rows(2)),
+            // Tab passes to the next field typed in of the same panel: from the search of the
+            // details, to the name of the actor chosen, then to its position.
+            step(
+                Gesture::ClickPiece(Hit::Search(details_search)),
+                Expect::Focus(Hit::Search(details_search)),
+            ),
+            step(key(KeyCode::Tab), Expect::Focus(Hit::ActorName)),
+            step(
+                key(KeyCode::Tab),
+                Expect::Focus(Hit::Vector(crate::panels::VECTOR_POSITION)),
+            ),
+            step(key(KeyCode::Escape), Expect::Rows(2)),
             step(
                 Gesture::BarSearch(BAR_SCENE, ""),
                 Expect::Rows(entities as usize),
@@ -962,13 +1085,19 @@ impl SelfTest {
                 Gesture::CloseWindowBySystem(WindowKind::Licences),
                 Expect::Window(WindowKind::Licences, false),
             ),
-            // Window › a panel closed at the opening: the row opens it, then closes it again.
+            // Window › a panel closed at the opening: the row opens it; played again it leaves
+            // it open (a row of the menu shows its panel, it never hides it); the close of its
+            // head closes it.
             step(
                 Gesture::SystemMenu(Row::Panel(PanelId::History)),
                 Expect::Panel(PanelId::History, true),
             ),
             step(
                 Gesture::SystemMenu(Row::Panel(PanelId::History)),
+                Expect::Panel(PanelId::History, true),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::History, false)),
                 Expect::Panel(PanelId::History, false),
             ),
             // The language applied changes the window, and « System » gives the first back.
@@ -1075,10 +1204,6 @@ impl SelfTest {
                 Expect::Surface(Some(Owner::Bar(BAR_SCENE))),
             ),
             step(key(KeyCode::Escape), Expect::Surface(None)),
-            step(
-                Gesture::Click(Action::Panel(PanelId::Generation, true)),
-                Expect::Panel(PanelId::Generation, true),
-            ),
             // The prompt of the form of the panel of generation takes what is typed.
             step(
                 Gesture::Form(crate::panels::FORM_GENERATION, "rocher"),
@@ -1130,6 +1255,36 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::History, true)),
                 Expect::Panel(PanelId::History, true),
             ),
+            // A click on a row of the history: the box hidden is shown again, as it stood. The
+            // choice let go first: a handle of the box chosen before lies over the nearest one,
+            // and a press on a handle takes it.
+            step(
+                Gesture::SystemMenu(Row::Act(Action::ChooseNone)),
+                Expect::Played("preview.selection.clear"),
+            ),
+            step(Gesture::ChooseNearest, Expect::Chosen),
+            step(Gesture::HandToView, Expect::Calm),
+            step(key(KeyCode::KeyC), Expect::ViewNoted),
+            step(
+                Gesture::SystemMenu(Row::Act(Action::HideChosen)),
+                Expect::ViewChanged,
+            ),
+            step(Gesture::HistoryBack, Expect::ViewBack),
+            // Forgetting the history asks first, in an alert of the system: refused, nothing is
+            // forgotten; agreed, the history is cleared.
+            step(
+                Gesture::ClickPiece(Hit::Act(Action::ClearHistory)),
+                Expect::Dialog(true),
+            ),
+            step(Gesture::DialogButton(1), Expect::Dialog(false)),
+            step(
+                Gesture::ClickPiece(Hit::Act(Action::ClearHistory)),
+                Expect::Dialog(true),
+            ),
+            step(
+                Gesture::DialogButton(0),
+                Expect::Played("preview.history.clear"),
+            ),
             step(
                 Gesture::Click(Action::Panel(PanelId::History, false)),
                 Expect::Panel(PanelId::History, false),
@@ -1154,36 +1309,28 @@ impl SelfTest {
                 Gesture::CloseWindowBySystem(WindowKind::NewDocument),
                 Expect::Window(WindowKind::NewDocument, false),
             ),
-            // « Ouvrir un projet… » asks the system's box; a folder chosen joins the recent
-            // projects; cancelled, nothing changes.
+            // « Ouvrir un projet » is greyed (the engine opens no other project yet): a click on
+            // it opens no box and leaves the menu open, which Escape closes.
             step(
                 Gesture::ClickPiece(Hit::Project),
                 Expect::Surface(Some(Owner::Project)),
             ),
-            step(Gesture::ChooseInSurface(5), Expect::Picking(true)),
-            step(
-                Gesture::FileBox(Some("Projects/Rivage")),
-                Expect::Recent("Rivage"),
-            ),
-            step(
-                Gesture::ClickPiece(Hit::Project),
-                Expect::Surface(Some(Owner::Project)),
-            ),
-            step(Gesture::ChooseInSurface(6), Expect::Picking(true)),
-            step(Gesture::FileBox(None), Expect::Picking(false)),
-            // « Importer des fichiers… » and « Enregistrer la scène sous… » ask the system's
-            // box; what is chosen, the engine does not do yet: the log says so.
-            step(Gesture::SystemMenu(Row::Import), Expect::Picking(true)),
-            step(Gesture::FileBox(Some("Textures/rock.png")), Expect::Refused),
-            step(Gesture::SystemMenu(Row::SaveAs), Expect::Picking(true)),
-            step(Gesture::FileBox(None), Expect::Picking(false)),
-            step(Gesture::SystemMenu(Row::SaveAs), Expect::Picking(true)),
-            step(Gesture::FileBox(Some("Scenes/Main copy")), Expect::Refused),
-            step(
-                Gesture::ClickPiece(Hit::Project),
-                Expect::Surface(Some(Owner::Project)),
-            ),
+            step(Gesture::ChooseInSurface(5), Expect::Picking(false)),
             step(key(KeyCode::Escape), Expect::Surface(None)),
+            // The field of the sky is among the properties of the scene, which the details show
+            // while nothing is chosen: the box of the history let go.
+            step(
+                Gesture::SystemMenu(Row::Act(Action::ChooseNone)),
+                Expect::Played("preview.selection.clear"),
+            ),
+            // The line of the sky is greyed whole: the preview cannot apply it yet. Pointed at, its
+            // bubble shows once the pointer has rested its delay, and says why first; a click on
+            // it opens nothing.
+            step(
+                Gesture::Point(Target::Over(Hit::Asset(0))),
+                Expect::BubbleWhy,
+            ),
+            step(Gesture::ClickPiece(Hit::Asset(0)), Expect::Surface(None)),
             // The « + » of the collections makes one.
             step(Gesture::NewCollection, Expect::Collections(1)),
             // The order of the content browser, in its menu: from Z, then from A again.
@@ -1217,6 +1364,8 @@ impl SelfTest {
             // A list open closes at a press on its own field, and does not open again; a press
             // elsewhere closes it and acts there (the drawer of the content browser). The list of
             // the family of the generation, its panel shown for it, then the things to place again.
+            // The menu of the chooser of the project opens at the pointer and a click keeps it:
+            // the press on the list of the family closes it and opens that list.
             step(
                 Gesture::Click(Action::Panel(PanelId::Generation, true)),
                 Expect::Panel(PanelId::Generation, true),
@@ -1233,7 +1382,6 @@ impl SelfTest {
                 Gesture::ClickPiece(Hit::Project),
                 Expect::Surface(Some(Owner::Project)),
             ),
-            step(Gesture::ClickPiece(Hit::Project), Expect::Surface(None)),
             step(
                 Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
                 Expect::Surface(Some(Owner::List(GEN_FAMILY))),
@@ -1315,10 +1463,10 @@ impl SelfTest {
         self.steps.get(self.step).copied().filter(|_| self.applied)
     }
 
-    /// The action of the button whose look the step under way watches, if it watches one.
-    pub(crate) fn watched(&self) -> Option<Action> {
+    /// The piece whose look the step under way watches, if it watches one.
+    pub(crate) fn watched(&self) -> Option<Hit> {
         match self.current()?.expect {
-            Expect::Look(action, _) => Some(action),
+            Expect::Look(hit, _) => Some(hit),
             _ => None,
         }
     }
@@ -1522,12 +1670,20 @@ impl SelfTest {
             Expect::Surface(owner) => seen.opened == owner,
             Expect::SurfacePasses => seen.opened.is_some() && seen.opened_passes,
             Expect::Tip(shown) => seen.tip == shown,
+            Expect::BubbleWhy => {
+                if seen.bubble.is_some()
+                    && self.since.elapsed() < Duration::from_millis(seen.tip_delay)
+                {
+                    self.fail("the bubble of help showed before its delay".to_owned());
+                    return;
+                }
+                seen.bubble == Some(true)
+            }
             Expect::List(place, line) => seen.lists.get(usize::from(place)) == Some(&line),
             Expect::Speed(line) => seen.speed == Some(line),
             Expect::Category(shown) => seen.category == shown,
             Expect::Collections(count) => seen.collections == count,
             Expect::Picking(open) => seen.picking == open,
-            Expect::Recent(name) => seen.recent.as_deref() == Some(name),
             Expect::Document(shown, count) => seen.document == (shown, count),
             Expect::Capture(_, shows) => seen.capture == Some(shows),
             Expect::Page(page) => seen.settings && seen.page == Some(page),
@@ -1543,6 +1699,7 @@ impl SelfTest {
             Expect::EdgeMoved(edge) => self.before.as_ref().is_some_and(|before| {
                 before.zone_sizes[edge.rank()] != seen.zone_sizes[edge.rank()]
             }),
+            Expect::Focus(hit) => seen.focus == Some(hit),
             Expect::Typed(place, words) => seen
                 .typed
                 .get(usize::from(place))
@@ -1666,16 +1823,18 @@ mod tests {
             language: Language::French,
             opening_language: Language::French,
             typed: Vec::new(),
+            focus: None,
             library: (0, None),
             opened: None,
             opened_passes: false,
             tip: false,
+            bubble: None,
+            tip_delay: 0,
             lists: [0; crate::panels::LISTS],
             speed: None,
             category: None,
             collections: 0,
             picking: false,
-            recent: None,
             document: (Some(crate::documents::SCENE), 1),
             capture: None,
             zone_sizes: [0.0; Edge::ALL.len()],

@@ -1,5 +1,6 @@
 //! What the mouse does, apart from the window: functions of a position, that the tests call
-//! without a window nor a system. The keys are read by the table of commands (`command.rs`).
+//! without a window nor a system. The keys are read by the table of commands (`command.rs`); what
+//! the system alone tells of a key is read here.
 
 use winit::dpi::PhysicalPosition;
 
@@ -7,6 +8,39 @@ use winit::dpi::PhysicalPosition;
 /// left corner, so one is the other.
 pub(crate) fn cursor_in_image(position: PhysicalPosition<f64>) -> (f64, f64) {
     (position.x, position.y)
+}
+
+/// The key `event` is read with no key held (the letter under Option or Alt, not the sign they may
+/// type with it), where the system tells it: the computers; none where it does not (a phone, a
+/// tablet, the web), whose keys are then read as they are typed.
+#[cfg(any(
+    target_os = "windows",
+    target_os = "macos",
+    all(
+        unix,
+        not(any(target_os = "ios", target_os = "macos")),
+        not(target_os = "android"),
+        not(target_os = "emscripten")
+    )
+))]
+pub(crate) fn plain_key(event: &winit::event::KeyEvent) -> Option<winit::keyboard::Key> {
+    use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
+    Some(event.key_without_modifiers())
+}
+
+/// The key `event` is read with no key held: none, the system does not tell it.
+#[cfg(not(any(
+    target_os = "windows",
+    target_os = "macos",
+    all(
+        unix,
+        not(any(target_os = "ios", target_os = "macos")),
+        not(target_os = "android"),
+        not(target_os = "emscripten")
+    )
+)))]
+pub(crate) fn plain_key(_: &winit::event::KeyEvent) -> Option<winit::keyboard::Key> {
+    None
 }
 
 /// When the bars of scrolling show, as the computer is set, read once at the opening: always, or

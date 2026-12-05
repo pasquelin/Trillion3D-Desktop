@@ -382,6 +382,14 @@ const FILTER_BYTES: usize = 64;
 pub(crate) const SEARCH_COUNT: usize = 6;
 
 impl Editor {
+    /// Why what edits the world is refused for now, if it is: a world being made, or one asked
+    /// earlier in the same image (made at its end), which the commands that edit it refuse. The
+    /// one rule what greys their controls reads.
+    pub(crate) fn edits_refused(&self) -> Option<crate::labels::Label> {
+        (self.making.is_some() || self.asked_world.is_some())
+            .then_some(crate::labels::Label::RefusedMaking)
+    }
+
     /// The editor at the opening, its history keeping `depth` edits.
     pub(crate) fn new(depth: usize) -> Self {
         Self {
@@ -771,6 +779,15 @@ impl Host {
             .command
             .and_then(|id| self.registry.decl(id))
             .map_or("", |decl| decl.name)
+    }
+
+    /// Whether the command an envelope answers loses something for good, as its class says
+    /// (`destroy`): done, it cannot be undone, and its answer says so (DEC-270).
+    pub(crate) fn loses_for_good(&self, envelope: &Envelope) -> bool {
+        envelope
+            .command
+            .and_then(|id| self.registry.decl(id))
+            .is_some_and(|decl| decl.effect() == t3dd_command::Effect::Destroy)
     }
 }
 

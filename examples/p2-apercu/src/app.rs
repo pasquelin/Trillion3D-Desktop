@@ -37,8 +37,10 @@ use crate::densities::Densities;
 use crate::editor::{self, Zones};
 use crate::editor_windows::{self, Asked, EditorWindow};
 use crate::events_log::EventsLog;
+use crate::hand::{Hand, Pressed};
 use crate::input;
 use crate::labels::{self, Label, Language};
+use crate::navigation::{Flight, Gesture as CameraGesture, ViewButton};
 use crate::panels::{self, DetailTexts, Folds, Project, TreeRows};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::picker::{PickerOwner, PickerWindow};
@@ -73,6 +75,11 @@ const ASSUMED_RATE_HZ: u32 = 60;
 /// pixels, and still be a click rather than a drag.
 const CLICK_SLOP_PIXELS: f64 = 4.0;
 
+/// Whether the mouse, pressed at `from`, is at `to` still within the reach of a click.
+fn within_click(from: (f64, f64), to: (f64, f64)) -> bool {
+    (to.0 - from.0).hypot(to.1 - from.1) <= CLICK_SLOP_PIXELS
+}
+
 /// The move of the wheel of a trackpad, in points, that counts as one line.
 const WHEEL_POINTS_PER_STEP: f64 = 40.0;
 
@@ -88,6 +95,15 @@ const PICKER_DRAG: ((f32, f32), (f32, f32)) = ((0.3, 0.15), (0.7, 0.3));
 /// read it.
 const VECTOR_SPEC: widgets::NumberSpec =
     widgets::NumberSpec::new(crate::theme::POSITION_STEP, crate::theme::POSITION_DECIMALS);
+
+/// The fields typed in that edit the world: the name, the position and the colour of the entity
+/// chosen. Their typing is validated as a world is called ([`Running::leave_typed_edits`]), given
+/// up as it starts to be made ([`give_up_edits`]), their focus let go then. The one list.
+const WORLD_FIELDS: [Hit; 3] = [
+    Hit::ActorName,
+    Hit::Vector(panels::VECTOR_POSITION),
+    Hit::Colour(panels::ENTITY_COLOUR),
+];
 
 /// The room of a text of the frame, in bytes.
 const TEXT_BYTES: usize = 128;
@@ -206,6 +222,9 @@ struct Stats {
     intervals: u64,
     total: Duration,
     worst: Duration,
+    /// The longest any image took, from its work begun to its presentation given back, whether
+    /// the screen took it or not: a presentation that waits is never hidden.
+    longest: Duration,
 }
 
 impl Stats {
@@ -239,6 +258,17 @@ impl Stats {
             Shown::InFlight => self.in_flight += 1,
             Shown::NoImage => self.no_image += 1,
         }
+    }
+
+    /// An image composed, or kept and presented again, took `time`.
+    fn took(&mut self, time: Duration) {
+        self.longest = self.longest.max(time);
+    }
+
+    /// The worst: the longest time between two images presented that follow one another, or the
+    /// longest any image took, every image counted.
+    fn worst_of_all(&self) -> Duration {
+        self.worst.max(self.longest)
     }
 
     fn mean(&self) -> Duration {
@@ -345,6 +375,8 @@ enum Asker {
     Settings,
     /// The window of the modules, switching off the module of this place.
     Module(usize),
+    /// The history of the scene, to forget.
+    History,
 }
 
 /// A question open.
@@ -356,33 +388,21 @@ enum Open {
     Test,
 }
 
-/// What a box of files of the system is asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FileAsk {
-    /// A folder to open as a project.
-    Project,
-    /// Files to import.
-    Import,
-    /// Where to save the scene.
-    SaveAs,
-    /// The file of a field of a file (its « Parcourir… »).
-    Asset,
-}
-
-/// A box of files of the system, open, and what it was asked for.
+/// A box of files of the system open, for the file of a field of a file (its « Parcourir… »).
 #[derive(Debug)]
 enum Picking {
     /// The system's box, whose answer comes later.
-    Box(Pending<Option<Vec<std::path::PathBuf>>>, FileAsk),
+    Box(Pending<Option<Vec<std::path::PathBuf>>>),
     /// While the self-test runs, which answers it itself.
-    Test(FileAsk),
+    Test,
 }
 
 /// A drag under way.
 #[derive(Debug, Clone, Copy)]
 enum Drag {
-    /// The camera turns: where the mouse was last.
-    Camera((f64, f64)),
+    /// The camera moves (`navigation.rs`): the button that holds it, what it does, where the mouse
+    /// was last.
+    Camera(ViewButton, CameraGesture, (f64, f64)),
     /// The entity chosen moves along an axis: the entity, the axis, where it was, where along
     /// the axis the mouse took it.
     Axis {
@@ -414,7 +434,9 @@ struct PanelsShown {
     world: (u64, bool),
     /// Whether a world is being made: a task the status bar shows.
     making: bool,
-    history: (usize, usize),
+    /// The steps to undo and to redo, and whether an older one was forgotten (the first row of
+    /// the history and the mark of the scene not saved read it).
+    history: ((usize, usize), bool),
     fullscreen: bool,
     /// The parts of the scene on, which the properties show.
     parts: u32,
@@ -641,6 +663,19 @@ struct Running {
     /// is aimed there.
     arrival: Option<crate::ui::Rect>,
     pressed_at: Option<(f64, f64)>,
+    /// Whether the camera moved since the left button went down in the view: the release then
+    /// chooses nothing (charte §5.1).
+    camera_moved: bool,
+    /// The zone that has the hand, where the keys that are no field's go (`hand.rs`).
+    hand: Hand,
+    /// The flight of the camera on the keys while a button holds it (`navigation.rs`).
+    flight: Flight,
+    /// Another document came in front, or a world was made, since the last boundary: the rows of
+    /// the menus, the hand and the choice follow.
+    moved_outside: bool,
+    /// The entity whose name the field of the details is typed for: the one chosen when its edit
+    /// began, which the name kept names again.
+    naming: Option<EntityHandle>,
     /// The world being made on a thread of its own, if one is: its boxes, the handles of the
     /// entities it carries over, and where it comes.
     making: Option<Making>,
@@ -665,8 +700,8 @@ struct Running {
     asked: Option<(Question, Asker)>,
     question: Option<Open>,
     asker: Asker,
-    /// The box of files of the system asked, and the box open.
-    file_asked: Option<FileAsk>,
+    /// Whether the box of files of the system is asked, and the box open.
+    file_asked: bool,
     picking: Option<Picking>,
     /// The entity whose colour a field of the details changes as it goes, and its colour before,
     /// while it does.
@@ -905,6 +940,8 @@ impl Running {
             Some("the swarm moves")
         } else if self.making.is_some() {
             Some("a world is being made")
+        } else if self.flight.flies() {
+            Some("the camera flies")
         } else {
             None
         }
@@ -942,31 +979,92 @@ impl Running {
     /// Calls the command of `action`, played by `source`: applied at the next boundary; an image
     /// is asked for it. A call refused at once is written in the log at once.
     fn call(&mut self, action: Action, source: Source) {
+        self.play(action, source, false);
+    }
+
+    /// [`Self::call`], for a step of a gesture, whose answer writes no line of the log unless it
+    /// is refused ([`command::Log::sent`]).
+    fn call_step(&mut self, action: Action, source: Source) {
+        self.play(action, source, true);
+    }
+
+    /// Calls the command of `action`, played by `source`, a step of a gesture or not (`step`).
+    fn play(&mut self, action: Action, source: Source, step: bool) {
         let action = action.now(&self.session.editor);
+        if action.asks_world(&self.session) {
+            self.leave_typed_edits();
+        }
         let (name, args) = action.request(self.session.swarm.paused());
-        self.log.called(source);
-        match self.host.call(name, args) {
-            Some(envelope) => {
-                self.events.fact(format_args!(
-                    "command {name} from {source:?}: refused at once, {:?}",
-                    envelope.status
-                ));
-                self.log.answered(name, &envelope, self.language);
-            }
+        let refused = self.host.call(name, args);
+        match &refused {
+            Some(envelope) => self.events.fact(format_args!(
+                "command {name} from {source:?}: refused at once, {:?}",
+                envelope.status
+            )),
             None => self
                 .events
                 .fact(format_args!("command {name} from {source:?}: queued")),
         }
+        self.log
+            .sent((name, source, step), refused.as_deref(), self.language);
         self.woken = true;
     }
 
     /// Calls the command of `action`, played by a key, if its key is heard now: one of the view
-    /// does nothing while the scene is not shown, one that acts on what is chosen nothing either
-    /// while nothing is chosen ([`Action::key_heard`]).
+    /// does nothing while the scene is not in front, one that acts on what is chosen nothing either
+    /// while nothing is chosen ([`Action::key_heard`], the rule its row and its button read too),
+    /// one that edits the world nothing while one is being made ([`Action::waits`]), and none
+    /// plays while the zone that has the hand is not theirs ([`Hand::hears`]).
     fn call_key(&mut self, action: Action) {
-        let scene_shown = self.inputs.documents.scene_shown();
-        if action.key_heard(scene_shown, self.session.editor.chosen.is_some()) {
+        let editor = &self.session.editor;
+        if action.key_heard(editor.history.in_front(), editor.chosen.is_some())
+            && !action.waits(editor)
+            && self.hand.hears(action)
+        {
             self.call(action, Source::Key);
+        }
+    }
+
+    /// Gives the hand to the zone a press at `at` lands in (`hand.rs`): the document, a panel, or
+    /// for a button of a rail, of the header or of the status bar the editor of the scene.
+    fn take_hand(&mut self, at: (f64, f64)) {
+        if let Some(pressed) = pressed_for_hand(&self.zones, &self.session.editor, self.apart, at) {
+            self.hand = Hand::after_press(pressed);
+        }
+    }
+
+    /// Plays the step of the flight of the camera since the last image, if it flies: the camera
+    /// moved, a release chooses nothing.
+    fn fly(&mut self) {
+        // Not even the clock read while nothing flies: this runs at every boundary.
+        if !self.flight.flies() {
+            return;
+        }
+        let speed = self.session.editor.camera.speed();
+        let faster = self.modifiers.shift_key();
+        if let Some(step) = self.flight.step(Instant::now(), speed, faster) {
+            self.camera_moved = true;
+            self.call_step(step, Source::Key);
+        }
+    }
+
+    /// A button of the mouse went down in the view at `at`: the gesture of the camera it starts
+    /// with the keys held (`navigation.rs`), and the flight on the keys it holds.
+    fn start_camera(&mut self, button: ViewButton, at: (f64, f64)) {
+        let Some(gesture) = CameraGesture::of(button, self.modifiers) else {
+            return;
+        };
+        if gesture.flies(button) {
+            self.flight.hold(button);
+        }
+        self.drag = Some(Drag::Camera(button, gesture, at));
+    }
+
+    /// `button` went up: the gesture of the camera it held ends, the flight it held too.
+    fn end_camera(&mut self, button: ViewButton) {
+        self.flight.let_go(button);
+        if matches!(self.drag, Some(Drag::Camera(held, ..)) if held == button) {
+            self.drag = None;
         }
     }
 
@@ -1249,7 +1347,6 @@ impl Running {
         let Some(entity) = entity else {
             return;
         };
-        let rgb = |[blue, green, red, _]: crate::canvas::Pixel| [red, green, blue];
         match intent {
             ColorIntent::Changed(colour) => {
                 if self.colour_before.is_none() {
@@ -1260,19 +1357,20 @@ impl Running {
                         )
                     });
                 }
-                self.call(Action::ColourShown(entity, rgb(colour)), Source::Mouse);
+                self.call_step(Action::ColourShown(entity, rgb_of(colour)), Source::Mouse);
             }
             ColorIntent::Committed(colour) => {
-                // The colour before shown again first: the step goes from it.
+                // The colour before shown again first, a step of the gesture: the step of undo
+                // goes from it, and the line of the log is the colour's.
                 let typed = self.colour_before.take().map(|(_, before)| before);
-                if let Some(before) = opened_with.map(rgb).or(typed) {
-                    self.call(Action::ColourShown(entity, before), Source::Mouse);
+                if let Some(before) = opened_with.map(rgb_of).or(typed) {
+                    self.call_step(Action::ColourShown(entity, before), Source::Mouse);
                 }
-                self.call(Action::Colour(entity, rgb(colour)), Source::Mouse);
+                self.call(Action::Colour(entity, rgb_of(colour)), Source::Mouse);
             }
             ColorIntent::Cancelled(colour) => {
                 self.colour_before = None;
-                self.call(Action::ColourShown(entity, rgb(colour)), Source::Mouse);
+                self.call(Action::ColourShown(entity, rgb_of(colour)), Source::Mouse);
             }
             ColorIntent::Closed | ColorIntent::Dismissed => self.colour_before = None,
             ColorIntent::None | ColorIntent::Opened => {}
@@ -1545,22 +1643,49 @@ impl Running {
     /// are written in the log; what the commands asked of the window is done.
     fn boundary(&mut self, event_loop: &ActiveEventLoop) {
         let before = self.shown_by_panels();
-        let applied = self.host.boundary(&mut self.session);
-        while let Some(envelope) = self.host.answer() {
-            let name = self.host.name_of(&envelope);
-            self.events.fact(format_args!(
-                "command {name} applied: {:?}",
-                envelope.status
-            ));
-            self.log.answered(name, &envelope, self.language);
+        self.fly();
+        // Another document came in front, or a world was made, since: the rows of the menus
+        // follow it.
+        let moved_outside = std::mem::take(&mut self.moved_outside);
+        let applied = self.apply_calls();
+        // A world asked: what was typed was validated when it was called, before it
+        // ([`Self::leave_typed_edits`]); once it is started, the gestures that edit the world under
+        // way are given up, what they showed put back in what it is made of; from there the rule
+        // that refuses edits holds, and what it greys is painted below. A world that cannot start
+        // gives up nothing.
+        if let Some(asked) = self.session.editor.asked_world.take() {
+            self.make_world(asked);
         }
         // Cleared once the answers are written: the answer of the command that clears it too.
         if std::mem::take(&mut self.session.editor.log_cleared) {
             self.log.clear();
         }
-        if applied == 0 {
+        if applied == 0 && !moved_outside {
             return;
         }
+        // Another entity chosen while a name is typed: the edit ends, the name kept for the one
+        // it was typed for, and the field shows the name of the one chosen now. The one it was
+        // typed for removed, the name is forgotten with it.
+        if self.focus == Some(Hit::ActorName)
+            && self.inputs.actor_name.is_editing()
+            && self.session.editor.chosen != self.naming
+        {
+            if let Some(entity) = self.naming
+                && self.session.swarm.read(entity).is_none()
+            {
+                self.naming = None;
+            }
+            self.give_focused(widgets::Event::FocusLost);
+            self.focus = None;
+        }
+        // The commands may have moved the entity chosen or the camera under a pointer that stays:
+        // the handle lit is the one under it now.
+        self.light_axis(self.cursor);
+        // A panel that had the hand closed or hidden for the view: the view has it.
+        let editor = &self.session.editor;
+        self.hand = self
+            .hand
+            .following(|panel| editor.open(panel), editor.maximized());
         // Its count of lines changed by a command: the log keeps the newest that fit.
         self.log.follow(self.session.settings.preview());
         // A turn of the camera changes the view alone: the panels are painted again only when
@@ -1592,9 +1717,6 @@ impl Running {
                 self.fullscreen_from_window();
             }
         }
-        if let Some(asked) = self.session.editor.asked_world.take() {
-            self.make_world(asked);
-        }
         self.follow_settings(event_loop);
         self.follow_windows(event_loop);
         self.follow_detached(event_loop);
@@ -1603,6 +1725,88 @@ impl Running {
             &self.session.shortcuts,
             self.inputs.documents.recent(),
         );
+    }
+
+    /// Applies the calls waiting on the session and writes their answers in the log: how many were
+    /// applied.
+    fn apply_calls(&mut self) -> u32 {
+        let applied = self.host.boundary(&mut self.session);
+        while let Some(envelope) = self.host.answer() {
+            let name = self.host.name_of(&envelope);
+            let for_good = self.host.loses_for_good(&envelope);
+            self.events.fact(format_args!(
+                "command {name} applied: {:?}",
+                envelope.status
+            ));
+            self.log
+                .answered((name, for_good), &envelope, self.language);
+        }
+        applied
+    }
+
+    /// Validates what is typed in the fields that edit the world, as leaving them does
+    /// (`docs/specs/editeur.md`, 18.5), as a world is asked: the name in the details or over a row
+    /// of the tree, the position, the colour in hexadecimal or in a channel of its picker, the
+    /// picker then closed keeping its colour, as its button that keeps does. Each by its own
+    /// command, for the entity it was typed for, called before the world's: the boundary applies
+    /// them before the world is read, while no rule refuses them yet. The one writing of that
+    /// moment.
+    fn leave_typed_edits(&mut self) {
+        let place = usize::from(panels::ENTITY_COLOUR);
+        let picker = self
+            .inputs
+            .colours
+            .get(place)
+            .is_some_and(widgets::ColorField::typed_in_picker);
+        for hit in WORLD_FIELDS {
+            if self.inputs.typing(hit) {
+                let focus = self.focus.replace(hit);
+                self.give_focused(widgets::Event::FocusLost);
+                self.focus = focus.filter(|focus| *focus != hit);
+            }
+        }
+        if self.inputs.renaming.is_some() {
+            let list = self.ui.rect_of(Hit::Tree).unwrap_or_default().control();
+            self.give_rename(list, widgets::Event::FocusLost);
+        }
+        let owner = self.picker.as_ref().map(|window| window.owner);
+        if picker && let Some(owner @ PickerOwner::Details(panels::ENTITY_COLOUR, _)) = owner {
+            let look = self.inputs.look;
+            if let Some(field) = self.inputs.colours.get_mut(place) {
+                let intent = field.leave_channels(&look, &self.text);
+                self.follow_picked(owner, intent);
+            }
+            self.close_picker();
+        }
+    }
+
+    /// Gives up what edits the world under way ([`give_up_edits`]), as a world starts to be made:
+    /// what it showed is put back on the world ([`GivenUp::put_back`]), a field it was typed in
+    /// lets the focus go, a handle let go chooses nothing at its release. What was typed is
+    /// validated when the world is called ([`Self::leave_typed_edits`]): a text still typed here
+    /// was begun after that call, in the same image, and the world would refuse it. The entities
+    /// whose values are put back.
+    fn give_up_edits(&mut self) -> [Option<EntityHandle>; 3] {
+        let given_up = give_up_edits(
+            &mut self.inputs,
+            UnderWay {
+                gesture: &mut self.gesture,
+                drag: &mut self.drag,
+                colour_before: &mut self.colour_before,
+                chosen: self.session.editor.chosen,
+            },
+        );
+        if given_up.handle.is_some() {
+            self.pressed_at = None;
+        }
+        let put_back = given_up.put_back(&mut self.session.swarm);
+        if self.focus.is_some_and(given_up_with_edits) {
+            self.focus = None;
+        }
+        self.naming = None;
+        self.layer_stale = true;
+        self.woken = true;
+        put_back
     }
 
     /// The editor's flag of the full screen, and the one last asked, as the window says it: the
@@ -1793,7 +1997,7 @@ impl Running {
                 return Some((Owner::Tools(bar), surface, false));
             }
         }
-        let catalog = panels::Palette(self.language);
+        let catalog = panels::Palette::new(self.language, &self.session.editor);
         let all = Label::PlaceCategory.text(self.language);
         if let Some(surface) = self.inputs.shelves.surface(setup, (&catalog, all)) {
             return Some((Owner::Shelves, surface, false));
@@ -1812,15 +2016,8 @@ impl Running {
                 return Some((Owner::Status(place), surface, false));
             }
         }
-        let (lines, count) = shell::project_lines(
-            self.language,
-            (&self.project.name, &self.inputs.recent_projects),
-        );
-        if let Some(surface) = self
-            .inputs
-            .project_menu
-            .surface(list, setup, &lines[..count])
-        {
+        let lines = shell::project_lines(self.language, &self.project.name);
+        if let Some(surface) = self.inputs.project_menu.surface(list, setup, &lines) {
             return Some((Owner::Project, surface, false));
         }
         if self.inputs.scene_menu.is_open() {
@@ -1938,7 +2135,16 @@ impl Running {
         if ask == crate::documents::DocumentAsk::Changed {
             self.layer_stale = true;
             self.woken = true;
+            self.sync_front();
         }
+    }
+
+    /// Tells the session whether the scene is the document in front, the moment the tabs change:
+    /// the one fact the keys, the rows of the menus, the buttons of the view and the commands read
+    /// (`History::in_front`); the menus follow it at the next boundary.
+    fn sync_front(&mut self) {
+        let scene_shown = self.inputs.documents.scene_shown();
+        self.moved_outside |= self.session.editor.history.set_in_front(scene_shown);
     }
 
     /// The choices of the list of place `place`, their count, and the one chosen.
@@ -1978,7 +2184,7 @@ impl Running {
                 }
             }
             // « Parcourir… »: the system's box of files.
-            widgets::AssetIntent::Browse => self.file_asked = Some(FileAsk::Asset),
+            widgets::AssetIntent::Browse => self.file_asked = true,
             _ => {}
         }
     }
@@ -2282,16 +2488,13 @@ impl Running {
                 self.play_tools(ask);
             }
             Some(Owner::Project) => {
-                let (lines, count) = shell::project_lines(
-                    self.language,
-                    (&self.project.name, &self.inputs.recent_projects),
-                );
+                let lines = shell::project_lines(self.language, &self.project.name);
                 let look = self.inputs.look;
                 let at = (level, event);
-                let intent =
-                    self.inputs
-                        .project_menu
-                        .event_surface(at, &look, &lines[..count], size);
+                let intent = self
+                    .inputs
+                    .project_menu
+                    .event_surface(at, &look, &lines, size);
                 self.take_project(intent);
             }
             Some(Owner::SceneMenu) => {
@@ -2352,7 +2555,7 @@ impl Running {
                 self.layer_stale = true;
             }
             Some(Owner::Shelves) => {
-                let catalog = panels::Palette(self.language);
+                let catalog = panels::Palette::new(self.language, &self.session.editor);
                 let all = Label::PlaceCategory.text(self.language);
                 let look = self.inputs.look;
                 let intent = self
@@ -2448,13 +2651,10 @@ impl Running {
                 self.tools.surface_cursor(bar, (level, &look), state, at)
             }
             Some(Owner::Project) => {
-                let (lines, count) = shell::project_lines(
-                    self.language,
-                    (&self.project.name, &self.inputs.recent_projects),
-                );
+                let lines = shell::project_lines(self.language, &self.project.name);
                 self.inputs
                     .project_menu
-                    .surface_cursor((level, &look), &lines[..count], at)
+                    .surface_cursor((level, &look), &lines, at)
             }
             Some(Owner::SceneMenu) => {
                 let lines = self.scene_lines();
@@ -2490,7 +2690,7 @@ impl Running {
                     .surface_cursor(&look, (&facets, &words), at)
             }
             Some(Owner::Shelves) => {
-                let catalog = panels::Palette(self.language);
+                let catalog = panels::Palette::new(self.language, &self.session.editor);
                 let all = Label::PlaceCategory.text(self.language);
                 self.inputs
                     .shelves
@@ -2575,16 +2775,12 @@ impl Running {
                 )
             }
             Some(Owner::Project) => {
-                let (lines, count) = shell::project_lines(
-                    self.language,
-                    (&self.project.name, &self.inputs.recent_projects),
-                );
+                let lines = shell::project_lines(self.language, &self.project.name);
                 let menu = &self.inputs.project_menu;
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
                     (&mut self.gpu, main, &look),
                     |canvas, size| {
-                        let lines = &lines[..count];
-                        menu.draw_surface((level, canvas), setup, lines, size);
+                        menu.draw_surface((level, canvas), setup, &lines, size);
                     },
                 )
             }
@@ -2648,7 +2844,7 @@ impl Running {
                 )
             }
             Some(Owner::Shelves) => {
-                let catalog = panels::Palette(self.language);
+                let catalog = panels::Palette::new(self.language, &self.session.editor);
                 let all = Label::PlaceCategory.text(self.language);
                 let shelves = &self.inputs.shelves;
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
@@ -2775,14 +2971,11 @@ impl Running {
     /// goes back at the release when no menu was asked, so that the keys of the editor play again
     /// (a menu the pointer opened in passing takes none).
     fn give_project(&mut self, event: widgets::Event<'_>, rect: widgets::Rect) -> bool {
-        let (lines, count) = shell::project_lines(
-            self.language,
-            (&self.project.name, &self.inputs.recent_projects),
-        );
+        let lines = shell::project_lines(self.language, &self.project.name);
         let grace = self.inputs.look.menu_grace;
         let menu = &mut self.inputs.project_menu;
         let (was_asked, before) = (menu.asked(), *menu);
-        let intent = menu.event_hover(event, rect, &lines[..count], grace);
+        let intent = menu.event_hover(event, rect, &lines, grace);
         let (asked, changed) = (menu.asked(), *menu != before);
         // Drawn again only when what it shows changed: a pointer moving over it at rest repaints
         // nothing.
@@ -2795,15 +2988,12 @@ impl Running {
         was_asked || asked || event.is_pointer()
     }
 
-    /// What the menu of the chooser of the project meant: a line chosen plays its command, or
-    /// asks the system's box to choose a folder.
+    /// What the menu of the chooser of the project meant: a line chosen plays its command.
     fn take_project(&mut self, intent: Intent) {
-        if let Intent::Chosen(line) = intent {
-            match shell::project_ask(line, self.inputs.recent_projects.len()) {
-                Some(shell::ProjectAsk::Play(action)) => self.call(action, Source::Menu),
-                Some(shell::ProjectAsk::Folder) => self.file_asked = Some(FileAsk::Project),
-                None => {}
-            }
+        if let Intent::Chosen(line) = intent
+            && let Some(action) = shell::project_action(line)
+        {
+            self.call(action, Source::Menu);
         }
         self.layer_stale = true;
         self.woken = true;
@@ -2825,6 +3015,7 @@ impl Running {
                 .and_then(|entity| self.tree_rows.shown(entity))
                 .unwrap_or(true),
             locked: entity.is_some_and(|entity| (0..3).all(|axis| self.axis_held(entity, axis))),
+            refused: self.session.editor.edits_refused(),
         }
     }
 
@@ -2946,27 +3137,21 @@ impl Running {
     /// is shown from, never waited for. While the self-test runs (`testing`), none is shown: the
     /// test answers it.
     fn follow_files(&mut self, testing: bool) {
-        let Some(ask) = self.file_asked.take() else {
+        if !std::mem::take(&mut self.file_asked) {
             return;
-        };
-        let (kind, title) = match ask {
-            FileAsk::Project => (asks::FileBox::Folder, Label::OpenProject),
-            FileAsk::Import => (asks::FileBox::Files, Label::ImportFiles),
-            FileAsk::SaveAs => (asks::FileBox::Save, Label::SaveSceneAs),
-            FileAsk::Asset => (asks::FileBox::Files, Label::BrowseFile),
-        };
-        let words = (title.text(self.language), panels::SCENE_NAME);
+        }
         self.picking = Some(if testing {
-            Picking::Test(ask)
+            Picking::Test
         } else {
-            Picking::Box(asks::files(kind, &self.window, words), ask)
+            let title = Label::BrowseFile.text(self.language);
+            Picking::Box(asks::files(&self.window, title))
         });
     }
 
     /// Reads the paths the box of files of the system answered, if it did.
     fn read_files(&mut self) {
         let answer = match self.picking.as_mut() {
-            Some(Picking::Box(pending, _)) => pending.answer(),
+            Some(Picking::Box(pending)) => pending.answer(),
             _ => None,
         };
         if let Some(chosen) = answer {
@@ -2974,45 +3159,24 @@ impl Running {
         }
     }
 
-    /// The paths chosen in the box of files open (none: it was cancelled). A folder: the engine
-    /// opens no project yet, so it joins the recent projects of the chooser, the last first.
-    /// Files to import, a place to save: the engine does neither yet, and the log says so.
+    /// The paths chosen in the box of files open (none: it was cancelled): the engine reads no
+    /// file of a field yet, and the log says so.
     fn take_files(&mut self, chosen: Option<Vec<std::path::PathBuf>>) {
-        let ask = match self.picking.take() {
-            Some(Picking::Box(_, ask) | Picking::Test(ask)) => ask,
-            None => return,
-        };
+        if self.picking.take().is_none() {
+            return;
+        }
         self.woken = true;
         let Some(chosen) = chosen.filter(|paths| !paths.is_empty()) else {
             return;
         };
-        let (what, topic) = match ask {
-            FileAsk::Project => {
-                let Some(name) = chosen
-                    .first()
-                    .and_then(|path| path.file_name())
-                    .map(|name| name.to_string_lossy().into_owned())
-                else {
-                    return;
-                };
-                let recent = &mut self.inputs.recent_projects;
-                recent.retain(|known| *known != name);
-                recent.insert(0, name);
-                recent.truncate(shell::RECENT_MOST);
-                return;
-            }
-            FileAsk::Import => (Label::ImportFiles, LogTopic::Import),
-            FileAsk::SaveAs => (Label::SaveSceneAs, LogTopic::Document),
-            FileAsk::Asset => (Label::BrowseFile, LogTopic::Library),
-        };
         let count = chosen.len().to_string();
         self.log.noted(
             [
-                what.text(self.language),
+                Label::BrowseFile.text(self.language),
                 &count,
                 Label::NotYet.text(self.language),
             ],
-            (LogLevel::Error, topic),
+            (LogLevel::Error, LogTopic::Library),
         );
     }
 
@@ -3045,11 +3209,7 @@ impl Running {
     /// for the content browser, the order by its command, the view and the side of the tiles
     /// kept by the browser; for the tree of the scene, the order kept by its list.
     fn take_bar(&mut self, place: u8, intent: widgets::BarIntent) {
-        let searched = if place == panels::BAR_SCENE {
-            PanelId::SceneTree
-        } else {
-            PanelId::Files
-        };
+        let searched = panels::bar_panel(place);
         match intent {
             widgets::BarIntent::Searched => {
                 let words = self
@@ -3259,8 +3419,10 @@ impl Running {
                 self.call(Action::Place(entity, from), Source::Mouse);
             }
             // An icon of a rail carried goes back where it was.
-            Some(Drag::Camera(_) | Drag::Rail(..)) | None => {}
+            Some(Drag::Camera(..) | Drag::Rail(..)) | None => {}
         }
+        // A flight ends with it: the keys and the button may come up elsewhere.
+        self.flight.end();
         self.pressed_at = None;
         if std::mem::take(&mut self.button_down) && self.focus.is_some() {
             self.give_focused(widgets::Event::FocusLost);
@@ -3292,8 +3454,8 @@ impl Running {
             zones: &self.zones,
             language: self.language,
             tool: self.tool_tip.map(|(bar, index, rect)| {
-                let chosen = self.session.editor.chosen.is_some();
-                (self.tools.tip_of(bar, index, chosen), rect)
+                let held = view_tools::Held::of(&self.session.editor);
+                (self.tools.tip_of(bar, index, held), rect)
             }),
             log: self.log_tip(),
             bar: self.bar_tip(),
@@ -3309,7 +3471,19 @@ impl Running {
                         .recent_tip((&self.text, &self.inputs.look), (tiles.control(), side))
                 }),
             categories: categories_under(&self.ui, &self.inputs.look, self.cursor),
+            waiting: self.waiting_thing(),
         }
+    }
+
+    /// The thing of the panel of things to place under the pointer that waits, greyed, while a
+    /// world is being made, where it lies, and why: what its bubble says.
+    fn waiting_thing(&self) -> Option<(widgets::Rect, Label)> {
+        if self.ui.hovered != Some(Hit::Shelves) {
+            return None;
+        }
+        let catalog = panels::Palette::new(self.language, &self.session.editor);
+        let ((category, index), at) = self.inputs.shelves.greyed_under(&catalog)?;
+        Some((at, catalog.waits(category, index)?))
     }
 
     /// The count of the tiles the library at `place` shows: its recent documents in front, theirs;
@@ -3620,6 +3794,24 @@ impl Running {
         }
     }
 
+    /// Asks, in an alert of the system, whether to forget the history of the scene, which cannot
+    /// be undone: forgotten only once the person agrees ([`Self::answer_question`]).
+    fn ask_clear_history(&mut self) {
+        let language = self.language;
+        let question = Question {
+            title: Label::HistoryClear.text(language).to_owned(),
+            message: format!(
+                "{}\n\n{}",
+                Label::HistoryClearHelp.text(language),
+                Label::CannotBeUndone.text(language)
+            ),
+            confirm: Label::HistoryClear.text(language),
+            cancel: Label::SetCancel.text(language),
+        };
+        self.asked = Some((question, Asker::History));
+        self.woken = true;
+    }
+
     /// The language the line of the language of the window of settings asks: the one the editor
     /// opened in for « System », else the one chosen.
     fn language_asked(&self) -> Language {
@@ -3703,6 +3895,7 @@ impl Running {
         // File › Recent documents: the document of the row opens again.
         if let Some(document) = sysmenu::recent_of(event) {
             self.inputs.documents.open_document(document);
+            self.sync_front();
             self.layer_stale = true;
             self.woken = true;
             return;
@@ -3720,16 +3913,11 @@ impl Running {
                 None => self.config_page = Some(PageId::Shortcuts),
             }
         }
-        match row {
-            Some(shell::Row::Import) => self.file_asked = Some(FileAsk::Import),
-            Some(shell::Row::SaveAs) => self.file_asked = Some(FileAsk::SaveAs),
-            // A panel in a window of its own: its row brings that window to the front.
-            Some(shell::Row::Panel(panel)) => {
-                if let Some(detached) = self.detached.iter().find(|one| one.panel == panel) {
-                    bring_front(&detached.pane.window, self.quiet);
-                }
-            }
-            _ => {}
+        // A panel in a window of its own: its row brings that window to the front.
+        if let Some(shell::Row::Panel(panel)) = row
+            && let Some(detached) = self.detached.iter().find(|one| one.panel == panel)
+        {
+            bring_front(&detached.pane.window, self.quiet);
         }
         let action = row.and_then(shell::Row::action);
         if let Some(action) = action {
@@ -3823,6 +4011,8 @@ impl Running {
                 .iter()
                 .find(|window| window.kind == WindowKind::Modules)
                 .map(|window| &window.pane.window),
+            // The panel of the history in a window of its own: the alert is attached there.
+            Asker::History => window_apart(&self.detached, Some(PanelId::History)),
         };
         self.question = Some(if testing {
             Open::Test
@@ -3850,6 +4040,12 @@ impl Running {
             return;
         }
         self.woken = true;
+        if self.asker == Asker::History {
+            if drop {
+                self.call(Action::ClearHistory, Source::Button);
+            }
+            return;
+        }
         if let Asker::Module(place) = self.asker {
             if let Some(window) = self
                 .windows
@@ -3904,10 +4100,15 @@ impl Running {
                 Box::new(command::SettingNameArgs { name }),
             ),
         };
-        self.log.called(Source::Button);
-        if let Some(envelope) = self.host.call(command, args) {
-            self.log.answered(command, &envelope, self.language);
-        }
+        self.send(command, args, Source::Button);
+    }
+
+    /// Sends the command `name` with `args`, called by `source` and no step of a gesture: refused
+    /// at once, its line of the log is written now, else at its answer ([`command::Log::sent`]).
+    fn send(&mut self, name: &str, args: Box<dyn t3dd_reflect::Reflect>, source: Source) {
+        let refused = self.host.call(name, args);
+        self.log
+            .sent((name, source, false), refused.as_deref(), self.language);
     }
 
     /// What the panels and the frame show of the session, to know whether a command changed it:
@@ -3935,39 +4136,56 @@ impl Running {
             log_filter: (editor.log_levels, editor.log_topics),
             world: (self.session.swarm.entities(), self.session.swarm.paused()),
             making: self.session.editor.making.is_some(),
-            history: editor.history.depths(),
+            history: (editor.history.depths(), editor.history.trimmed()),
             fullscreen: editor.fullscreen,
             parts: editor.parts,
         }
     }
 
     /// Starts making a world of the entities that do not move and `boxes` boxes in its swarm, on
-    /// a thread of its own: off the image. One at a time.
+    /// a thread of its own: off the image. One at a time. The world read and the thread started,
+    /// what edits the world under way is given up ([`Self::give_up_edits`]) and what it put back
+    /// read again: a world that cannot start gives up nothing. No command is applied on the way:
+    /// none reaches the world between the start and the rule that refuses its edits.
     fn make_world(&mut self, boxes: u64) {
-        let still = match self.session.swarm.still() {
+        let mut still = match self.session.swarm.still() {
             Ok(still) => still,
             Err(message) => {
                 eprintln!("p2-apercu: {message}");
                 return;
             }
         };
-        let (handles, values): (Vec<EntityHandle>, Vec<EntityValues>) = still.into_iter().unzip();
+        let (given, taken) = sync_channel::<Vec<EntityValues>>(1);
         let (sender, receiver) = sync_channel(1);
         let rate_hz = self.rate_hz;
         let proxy = self.proxy.clone();
         let started = std::thread::Builder::new()
             .name("world-maker".to_owned())
             .spawn(move || {
+                // Nothing given: the world was not started after all.
+                let Ok(values) = taken.recv() else {
+                    return;
+                };
                 let _ = sender.send(Swarm::carrying(&values, boxes, rate_hz));
                 let _ = proxy.send_event(Wake::WorldMade);
             });
-        match started {
-            Ok(_) => {
-                self.session.editor.making = Some(boxes);
-                self.making = Some((boxes, handles, receiver));
-            }
-            Err(error) => eprintln!("p2-apercu: a world of {boxes} boxes: {error}"),
+        if let Err(error) = started {
+            eprintln!("p2-apercu: a world of {boxes} boxes: {error}");
+            return;
         }
+        let put_back = self.give_up_edits();
+        for entity in put_back.into_iter().flatten() {
+            let read = self.session.swarm.read(entity);
+            let kept = still.iter_mut().find(|(known, _)| *known == entity);
+            if let (Some(values), Some((_, kept))) = (read, kept) {
+                *kept = values;
+            }
+        }
+        let (handles, values): (Vec<EntityHandle>, Vec<EntityValues>) = still.into_iter().unzip();
+        // The thread gone since gives no world: its end is read as a world not made.
+        let _ = given.send(values);
+        self.session.editor.making = Some(boxes);
+        self.making = Some((boxes, handles, receiver));
     }
 
     /// Takes the world made, if it is ready, in place of this one, which ends on a thread of its
@@ -3986,6 +4204,11 @@ impl Running {
             return Ok(());
         };
         self.session.editor.making = None;
+        // Made or not, what was greyed while it was made follows at the next boundary, which no
+        // command may reach: the rows of the menus, the hand and the choice.
+        self.moved_outside = true;
+        self.layer_stale = true;
+        self.woken = true;
         let (mut made, new) = made?;
         if self.session.swarm.paused() {
             made.toggle_pause();
@@ -4009,8 +4232,6 @@ impl Running {
         if let Err(error) = ended {
             eprintln!("p2-apercu: the end of a world: {error}");
         }
-        self.layer_stale = true;
-        self.woken = true;
         Ok(())
     }
 
@@ -4118,7 +4339,7 @@ impl Running {
         let Some(rect) = self.ui.rect_of(Hit::Shelves) else {
             return;
         };
-        let catalog = panels::Palette(self.language);
+        let catalog = panels::Palette::new(self.language, &self.session.editor);
         let all = Label::PlaceCategory.text(self.language);
         let intent = self.inputs.shelves.event_listed(
             event,
@@ -4240,6 +4461,10 @@ impl Running {
     /// Opens the name of `entity` in the tree to be typed over, all of it selected: what is
     /// typed replaces it.
     fn start_rename(&mut self, entity: EntityHandle) {
+        // Not while a world is being made: the name would be refused.
+        if self.session.editor.edits_refused().is_some() {
+            return;
+        }
         let Some(values) = self.session.swarm.read(entity) else {
             return;
         };
@@ -4293,17 +4518,18 @@ impl Running {
         };
         self.inputs.renaming = None;
         if let Some(name) = renamed {
-            let args = command::NameArgs {
-                entity: command::entity_args(entity),
-                name,
-            };
-            self.log.called(Source::Key);
-            if let Some(envelope) = self.host.call("preview.entity_name.set", Box::new(args)) {
-                self.log
-                    .answered("preview.entity_name.set", &envelope, self.language);
-            }
+            self.name_entity(entity, name);
         }
         Self::rename_takes(event, field)
+    }
+
+    /// Names `entity` `name`, by its command (`preview.entity_name.set`), typed in a field.
+    fn name_entity(&mut self, entity: EntityHandle, name: String) {
+        let args = command::NameArgs {
+            entity: command::entity_args(entity),
+            name,
+        };
+        self.send("preview.entity_name.set", Box::new(args), Source::Key);
     }
 
     /// Whether a name typed over at `field` keeps `event` from the tree: its keys and its text,
@@ -4331,9 +4557,9 @@ impl Running {
     /// one; the chevron of the collections or of the project (or Right and Left on its row) opens
     /// or folds it, by its command; the wheel scrolls it. Drawn again only when what it shows
     /// changed.
-    fn give_folders(&mut self, event: widgets::Event<'_>) {
+    fn give_folders(&mut self, event: widgets::Event<'_>) -> bool {
         let Some(rect) = self.ui.rect_of(Hit::Folders) else {
-            return;
+            return false;
         };
         let before = self.inputs.folders;
         let branches = panels::FolderBranches {
@@ -4366,18 +4592,20 @@ impl Running {
             };
             self.call(action, source);
         }
-        if self.inputs.folders != before || intent != widgets::TreeIntent::None {
+        let used = panels::browser_took(self.inputs.folders != before, intent);
+        if used {
             self.layer_stale = true;
             self.woken = true;
         }
+        used
     }
 
     /// Gives `event` to the list of the content browser shown as a list: a row chosen chooses its
     /// folder, by the command that chooses one; the wheel scrolls it. Drawn again only when what
     /// it shows changed.
-    fn give_file_list(&mut self, event: widgets::Event<'_>) {
+    fn give_file_list(&mut self, event: widgets::Event<'_>) -> bool {
         let Some(rect) = self.ui.rect_of(Hit::FileList) else {
-            return;
+            return false;
         };
         let before = self.inputs.files_list;
         let branches = panels::FileBranches {
@@ -4400,10 +4628,12 @@ impl Running {
             };
             self.call(Action::Folder(place), source);
         }
-        if self.inputs.files_list != before || intent != widgets::TreeIntent::None {
+        let used = panels::browser_took(self.inputs.files_list != before, intent);
+        if used {
             self.layer_stale = true;
             self.woken = true;
         }
+        used
     }
 
     /// Gives `event` to the trail of folders at the foot of the content browser: the folder shown
@@ -4458,6 +4688,7 @@ impl Running {
         }
         self.layer_stale = true;
         self.woken = true;
+        // What waits while a world is being made is greyed: never taken ([`panels::Palette`]).
         if let widgets::ShelfIntent::Take(category, index) = intent
             && let Some(action) = panels::placed(category, index)
         {
@@ -4478,6 +4709,15 @@ impl Running {
         }
     }
 
+    /// A press on `under`, another control than the one with the focus: its edit ends (it keeps
+    /// what was typed), and the focus is let go.
+    fn end_edit_off(&mut self, under: Option<Hit>) {
+        if self.focus.is_some() && self.focus != under {
+            self.give_focused(widgets::Event::FocusLost);
+            self.focus = None;
+        }
+    }
+
     /// Gives `event` to the control that has the focus, if any, and turns what it meant into
     /// commands: a line of the transform moves its actor ([`Self::give_vector`]); a search keeps
     /// its words. Whether a control took it.
@@ -4493,6 +4733,25 @@ impl Running {
                     return false;
                 };
                 field.event(event, rect, &self.inputs.look, &self.text)
+            }
+            Hit::ActorName => {
+                let field = &mut self.inputs.actor_name;
+                if !field.is_editing() {
+                    self.naming = self.session.editor.chosen;
+                }
+                let intent = field.event(event, rect, &self.inputs.look, &self.text);
+                self.layer_stale = true;
+                self.woken = true;
+                // The name kept names again the actor it was typed for, by its command: one step
+                // of undo; an empty name is refused, and the field shows the name the actor keeps.
+                if intent == Intent::Submitted
+                    && field.changed()
+                    && let Some(entity) = self.naming
+                {
+                    let name = field.text().to_owned();
+                    self.name_entity(entity, name);
+                }
+                return true;
             }
             Hit::Colour(place) => {
                 // Its swatch opens its picker in a window of its own, or brings it to the front;
@@ -4547,26 +4806,26 @@ impl Running {
                 self.give_status(place, event, rect);
                 return true;
             }
-            Hit::Folders => {
-                self.give_folders(event);
-                return true;
-            }
-            Hit::FileList => {
-                self.give_file_list(event);
-                return true;
-            }
+            // A list of folders or of files takes only the keys it moves or opens with: the
+            // others (Command and Z, Delete…) go on to the editor.
+            Hit::Folders => return self.give_folders(event),
+            Hit::FileList => return self.give_file_list(event),
             Hit::FileTiles => {
                 let side = self.inputs.files_tile.unwrap_or(self.inputs.look.tile.0);
                 let count = self.file_rows.tiles();
-                let _ = self.inputs.files_tiles.event(
+                let before = self.inputs.files_tiles;
+                let intent = self.inputs.files_tiles.event(
                     event,
                     (&self.text, &self.inputs.look),
                     (rect, 0),
                     (widgets::TileLay::Grid(side), count),
                 );
-                self.layer_stale = true;
-                self.woken = true;
-                return true;
+                let used = self.inputs.files_tiles != before || intent != widgets::TileIntent::None;
+                if used {
+                    self.layer_stale = true;
+                    self.woken = true;
+                }
+                return used;
             }
             Hit::Form(place) => {
                 panels::give_form(
@@ -4634,17 +4893,21 @@ impl Running {
                 self.woken = true;
                 return true;
             }
+            // The column of kinds and the tiles of the library take the pointer, and only the
+            // keys they move or open with: the others (Command and Q, Command and Z…) go on to
+            // the editor.
             Hit::LibraryKinds(place) => {
                 let language = self.language;
-                if panels::library_column_event(&mut self.inputs, (place, rect), event, language) {
+                let changed =
+                    panels::library_column_event(&mut self.inputs, (place, rect), event, language);
+                if changed {
                     self.layer_stale = true;
                     self.woken = true;
                 }
-                return true;
+                return changed || event.is_pointer();
             }
             Hit::LibraryTiles(place) => {
-                self.give_library_tiles(place, event);
-                return true;
+                return self.give_library_tiles(place, event) || event.is_pointer();
             }
             _ => return false,
         };
@@ -4714,32 +4977,38 @@ impl Running {
                 let ask = self.inputs.documents.event_band(event, setup, rect);
                 self.take_documents(ask);
             }
-            Hit::LibraryTiles(place) => self.give_library_tiles(place, event),
+            Hit::LibraryTiles(place) => {
+                self.give_library_tiles(place, event);
+            }
             _ => {}
         }
     }
 
     /// Gives `event` to the tiles of the library at `place`, as last laid: the tile under the
     /// pointer lit, a template chosen, a recent document picked or opened again. Drawn again only
-    /// when what they show changed.
-    fn give_library_tiles(&mut self, place: crate::ui::LibraryPlace, event: widgets::Event<'_>) {
+    /// when what they show changed, the session told which document is in front. Whether they
+    /// changed.
+    fn give_library_tiles(
+        &mut self,
+        place: crate::ui::LibraryPlace,
+        event: widgets::Event<'_>,
+    ) -> bool {
         let Some(rect) = self.ui.rect_of(Hit::LibraryTiles(place)) else {
-            return;
+            return false;
         };
         let side = crate::theme::px(crate::theme::LIBRARY_TILE, self.scale());
         let found = (
             panels::library_searched(&self.session, place),
             self.language,
         );
-        if panels::library_tiles_event(
+        let ask = panels::library_tiles_event(
             &mut self.inputs,
             (place, (rect.control(), side)),
             (event, &self.text),
             found,
-        ) {
-            self.layer_stale = true;
-            self.woken = true;
-        }
+        );
+        self.take_documents(ask);
+        ask == crate::documents::DocumentAsk::Changed
     }
 
     /// Gives `event` to the line of the vector of place `place` and turns what it meant into
@@ -4751,39 +5020,23 @@ impl Running {
     /// a key or a text only while a value is typed (else it is a shortcut).
     fn give_vector(&mut self, place: u8, event: widgets::Event<'_>) -> bool {
         use widgets::VectorIntent;
-        let Some(block) = self.ui.rect_of(Hit::Vector(place)) else {
+        let Some(VectorPlayed {
+            intent,
+            taken,
+            to,
+            redrawn,
+        }) = play_vector(&mut self.inputs, &self.ui, (place, event), &self.text)
+        else {
             return false;
         };
-        let look = self.inputs.look;
-        let line = panels::vector_line(&look, block);
-        let live = place == panels::VECTOR_POSITION && self.inputs.position_live;
-        if !live
-            && let widgets::Event::Down(point, _) = event
-            && !line.label.contains(point)
-        {
-            return true;
-        }
-        let Some(field) = self.inputs.vectors.get_mut(usize::from(place)) else {
-            return false;
-        };
-        let lit = field.lit();
-        let typing = field.editing().is_some();
-        let intent = field.event_line(event, &line, &VECTOR_SPEC, (&look, &self.text));
-        let taken = typing
-            || field.editing().is_some()
-            || !matches!(event, widgets::Event::Key(..) | widgets::Event::Text(_));
-        let [x, y, z] = field.values().map(|value| value as f32);
-        if intent != VectorIntent::None
-            || field.lit() != lit
-            || !matches!(event, widgets::Event::Move(..))
-        {
+        if redrawn {
             self.layer_stale = true;
             self.woken = true;
         }
+        let live = self.inputs.vector_live(place);
         let Some(entity) = self.session.editor.chosen.filter(|_| live) else {
             return taken;
         };
-        let to = Vec3::new(x, y, z);
         let at = self
             .session
             .swarm
@@ -4793,7 +5046,7 @@ impl Running {
             VectorIntent::Axis(_, Intent::Changed(_)) => {
                 if let Some(from) = self.gesture.map(|(_, from, _)| from).or(at) {
                     self.gesture = Some((entity, from, to));
-                    self.call(Action::Place(entity, to), Source::Mouse);
+                    self.call_step(Action::Place(entity, to), Source::Mouse);
                 }
             }
             VectorIntent::Axis(_, Intent::Committed(_)) => {
@@ -4944,11 +5197,7 @@ impl Running {
             panel: u32::from(index),
             words,
         };
-        self.log.called(Source::Key);
-        if let Some(envelope) = self.host.call("preview.filter.set", Box::new(args)) {
-            self.log
-                .answered("preview.filter.set", &envelope, self.language);
-        }
+        self.send("preview.filter.set", Box::new(args), Source::Key);
         self.woken = true;
     }
 
@@ -5071,7 +5320,9 @@ impl Running {
             .map_or((-1.0, -1.0), |at| (at.0 as f32, at.1 as f32));
         let setup = (&self.text, &inputs.look);
         match hit {
-            Hit::Shelves => inputs.shelves.cursor(&panels::Palette(self.language)),
+            Hit::Shelves => inputs
+                .shelves
+                .cursor(&panels::Palette::new(self.language, &self.session.editor)),
             Hit::Tree => {
                 let branches = panels::SceneBranches {
                     rows: &self.tree_rows,
@@ -5165,6 +5416,7 @@ impl Running {
                 .searches
                 .get(usize::from(place))
                 .map_or(Cursor::Default, widgets::TextField::cursor),
+            Hit::ActorName => inputs.actor_name.cursor(),
             Hit::Colour(place) => inputs
                 .colours
                 .get(usize::from(place))
@@ -5371,7 +5623,11 @@ impl Running {
             carried,
         );
         self.readout.status_place = shell::status(&mut paint, zones.status, &state);
-        crate::documents::paint(&mut paint, (zones.document, zones.view));
+        crate::documents::paint(
+            &mut paint,
+            (zones.document, zones.view),
+            state.editor.history.unsaved(),
+        );
         // Each zone shown draws the panel open in it, wherever the layout put it.
         let editor = &self.session.editor;
         let shown = PanelZone::ALL.map(|zone| Some((zones.of(zone)?, editor.open_in(zone)?)));
@@ -5442,7 +5698,7 @@ fn paint_panel(
     from: &mut PanelSources<'_>,
 ) -> Result<(), String> {
     match panel {
-        PanelId::Palette => panels::palette(paint, rect),
+        PanelId::Palette => panels::palette(paint, rect, &from.session.editor),
         PanelId::Generation => panels::generation(paint, rect, from.folds),
         PanelId::Library => panels::library(paint, rect, from.session),
         PanelId::Files => {
@@ -5455,7 +5711,7 @@ fn paint_panel(
             (PanelId::Problems, Label::PanelProblems),
             (crate::icons::Icon::Alert, Label::ProblemsEmpty),
         ),
-        PanelId::History => panels::history(paint, rect, &from.session.editor.history),
+        PanelId::History => panels::history(paint, rect, &from.session.editor),
         PanelId::Log => panels::log(paint, rect, from.log, &from.session.editor),
         PanelId::SceneTree => return panels::tree(paint, rect, from.session, from.tree_rows),
         PanelId::Quality => {
@@ -5709,6 +5965,11 @@ impl App {
             drag: None,
             arrival: None,
             pressed_at: None,
+            camera_moved: false,
+            hand: Hand::View,
+            flight: Flight::default(),
+            moved_outside: false,
+            naming: None,
             making: None,
             rate_hz,
             period_ms,
@@ -5727,7 +5988,7 @@ impl App {
             asked: None,
             question: None,
             asker: Asker::Settings,
-            file_asked: None,
+            file_asked: false,
             picking: None,
             colour_before: None,
             picker: None,
@@ -5768,11 +6029,13 @@ impl App {
         if running.showing()
             && presenter::presents_kept(running.presenter.again_at(), Instant::now(), changed)
         {
+            let began = Instant::now();
             let shown =
                 running
                     .presenter
                     .present(&mut running.gpu, running.frame.bytes(), || period_ms)?;
             let now = Instant::now();
+            self.stats.took(now - began);
             if shown == Shown::Presented
                 && let Some(drew_view) = running.kept_counted
             {
@@ -5943,6 +6206,7 @@ impl App {
             None
         };
         let presented = Instant::now();
+        self.stats.took(presented - began);
         running.events.fact(format_args!(
             "main: image by {cause}, {:.1} ms, {shown:?}",
             millis(presented - began)
@@ -5993,6 +6257,14 @@ impl App {
                             running.zones.of(editor.layout.zone(panel)).is_some()
                                 && editor.open(panel);
                     }
+                    // The bubble asked, if one is, read once: whether it says « not yet ».
+                    let not_yet = Label::NotYet.text(running.language);
+                    let tip =
+                        tip_asked(running.tip_sources()).map(|(.., tip, _)| tip.name == not_yet);
+                    // The line of the speed of the camera, looked for again only when it changed.
+                    let speed = running
+                        .tools
+                        .speed_line(running.session.editor.camera.speed(), running.language);
                     test.composed(&Seen {
                         composed: PhysicalSize::new(running.frame.width(), running.frame.height()),
                         surface: PhysicalSize::new(surface.width, surface.height),
@@ -6032,6 +6304,7 @@ impl App {
                         folder: running.windows.iter().find_map(EditorWindow::folder_chosen),
                         language: running.language,
                         opening_language: running.opening_language,
+                        focus: running.focus,
                         typed: running
                             .inputs
                             .forms
@@ -6047,13 +6320,14 @@ impl App {
                         ),
                         opened: running.surface.owner(),
                         opened_passes: running.surface.passes(),
-                        tip: tip_asked(running.tip_sources()).is_some(),
+                        tip: tip.is_some(),
+                        bubble: running.tip_surface.placed().map(|_| tip == Some(true)),
+                        tip_delay: running.inputs.look.tooltip_delay,
                         lists: running.inputs.list_chosen,
-                        speed: running.tools.number_chosen(view_tools::SPEED),
+                        speed,
                         category: running.inputs.shelves.shown(),
                         collections: running.inputs.collections.len(),
                         picking: running.picking.is_some(),
-                        recent: running.inputs.recent_projects.first().cloned(),
                         document: (
                             running.inputs.documents.shown(),
                             running.inputs.documents.count(),
@@ -6088,14 +6362,46 @@ impl App {
         Ok(())
     }
 
-    /// A key pressed: the command that has it plays (see the keys of `command.rs`); Escape
-    /// closes an open menu first.
-    fn key(&mut self, logical: &Key, physical: PhysicalKey, typed: Option<&str>, to: KeysTo) {
+    /// The key of `event` pressed, given to `to` ([`Self::key`]), with the key it is read with no
+    /// key held where the system tells it ([`input::plain_key`]).
+    fn key_event(&mut self, event: &KeyEvent, to: KeysTo) {
+        let unheld = input::plain_key(event);
+        self.key(
+            (&event.logical_key, unheld.as_ref()),
+            event.physical_key,
+            event.text.as_deref(),
+            to,
+        );
+    }
+
+    /// A key pressed (`logical`, and `unheld`, the key read with no key held if known): the
+    /// command that has it plays (see the keys of `command.rs`); Escape closes an open menu first.
+    fn key(
+        &mut self,
+        (logical, unheld): (&Key, Option<&Key>),
+        physical: PhysicalKey,
+        typed: Option<&str>,
+        to: KeysTo,
+    ) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
         if to == KeysTo::Main {
             running.surface_from = running.apart;
+            // While a button holds the flight, the keys of its shortcuts are the camera's: S flies
+            // back, it does not scale (`navigation.rs`); with Command or Control, a shortcut.
+            if let PhysicalKey::Code(code) = physical
+                && running.flight.held()
+                && let Some(way) =
+                    running
+                        .session
+                        .shortcuts
+                        .way_of((logical, unheld), physical, running.modifiers)
+                && running.flight.key_down(way, code, Instant::now())
+            {
+                running.woken = true;
+                return;
+            }
         }
         if to == KeysTo::Settings && running.config.is_some() {
             let mods = mods_of(running.modifiers);
@@ -6148,6 +6454,26 @@ impl App {
                     None => false,
                 },
             };
+            // Tab passes from a field typed in to the next one (Shift and Tab, the one before),
+            // unless it moved within the field (from an axis of a vector to the next).
+            if matches!(logical, Key::Named(winit::keyboard::NamedKey::Tab))
+                && let Some(from) = running.focus.filter(|hit| crate::ui::typed(*hit))
+            {
+                if !running.inputs.typing(from) {
+                    running.give_focused(widgets::Event::FocusLost);
+                    let inputs = &running.inputs;
+                    running.focus = running
+                        .ui
+                        .field_after(from, mods.shift, |hit| inputs.can_type(hit));
+                    if let Some(next) = running.focus {
+                        running.inputs.start_typing(next, mods.shift, &VECTOR_SPEC);
+                        running.naming = running.session.editor.chosen;
+                    }
+                }
+                running.layer_stale = true;
+                running.woken = true;
+                return;
+            }
             if ends_edit(logical, breaks_line) {
                 running.give_focused(widgets::Event::FocusLost);
                 running.focus = None;
@@ -6164,6 +6490,13 @@ impl App {
         }
     }
 
+    /// A key let go in the main window: a flight of the camera stops going its way.
+    fn key_up(&mut self, physical: PhysicalKey) {
+        if let (Some(running), PhysicalKey::Code(code)) = (self.running.as_mut(), physical) {
+            running.flight.key_up(code, Instant::now());
+        }
+    }
+
     /// The mouse moved to `cursor`, in pixels of the image, or left the window (`None`). A drag
     /// under way follows it.
     fn cursor_moved(&mut self, cursor: Option<(f64, f64)>) {
@@ -6174,10 +6507,26 @@ impl App {
         // The clock first: a menu the pointer leaves closes from now.
         running.clock_menus();
         match (running.drag, cursor) {
-            (Some(Drag::Camera(from)), Some(at)) => {
-                let (across, up) = space::drag_turn(from, at, running.scale());
-                running.drag = Some(Drag::Camera(at));
-                running.call(Action::Camera(across, up, 0.0), Source::Mouse);
+            (Some(Drag::Camera(button, gesture, from)), Some(at)) => {
+                // A walk waits for the pointer to leave the reach of a click: a hand that shakes
+                // on a click still chooses; its first step covers the whole way from the press.
+                if gesture.waits_for_a_drag()
+                    && !running.camera_moved
+                    && running
+                        .pressed_at
+                        .is_some_and(|pressed| within_click(pressed, at))
+                {
+                    return;
+                }
+                running.drag = Some(Drag::Camera(button, gesture, at));
+                if at == from {
+                    return;
+                }
+                let sizes = (running.scale(), running.zones.viewport().height as f64);
+                let moved = (at.0 - from.0, at.1 - from.1);
+                let action = gesture.action(moved, sizes, &running.session.editor.camera);
+                running.camera_moved = true;
+                running.call_step(action, Source::Mouse);
             }
             (
                 Some(Drag::Axis {
@@ -6192,7 +6541,7 @@ impl App {
                 if !running.axis_held(entity, axis)
                     && let Some(point) = running.axis_point((axis, from, grab), at)
                 {
-                    running.call(Action::Place(entity, point), Source::Mouse);
+                    running.call_step(Action::Place(entity, point), Source::Mouse);
                 }
             }
             (Some(Drag::Rail { .. }), Some(at)) => running.carry_rail(at),
@@ -6414,7 +6763,7 @@ impl App {
             }
             running.scrolled();
         } else if running.in_scene(cursor) {
-            running.call(Action::Camera(0.0, 0.0, lines), Source::Mouse);
+            running.call_step(Action::Camera(0.0, 0.0, lines), Source::Mouse);
         }
     }
 
@@ -6452,6 +6801,7 @@ impl App {
                     running.session.editor.focused = part;
                     running.layer_stale = true;
                 }
+                running.take_hand(at);
                 let under = running.ui.at(at);
                 let point = (at.0 as f32, at.1 as f32);
                 let mods = running.press_mods(running.events_window(), point);
@@ -6465,6 +6815,7 @@ impl App {
                 if let Some(
                     hit @ (Hit::Vector(_)
                     | Hit::Search(_)
+                    | Hit::ActorName
                     | Hit::Colour(_)
                     | Hit::Shelves
                     | Hit::Tree
@@ -6514,11 +6865,19 @@ impl App {
                     running.layer_stale = true;
                     return;
                 }
-                if !running.in_scene(at) {
+                // A gesture of the camera another button holds goes on alone: the press takes
+                // neither a handle nor the camera, and its release chooses nothing.
+                if !running.in_scene(at) || running.drag.is_some() {
                     return;
                 }
-                running.drag = running.take_axis(at).or(Some(Drag::Camera(at)));
+                // A handle of the entity chosen takes the press; else the camera, as the keys
+                // held say (`navigation.rs`).
+                running.camera_moved = false;
                 running.pressed_at = Some(at);
+                match running.take_axis(at) {
+                    Some(axis) => running.drag = Some(axis),
+                    None => running.start_camera(ViewButton::Left, at),
+                }
             }
             ElementState::Released => {
                 running.button_down = false;
@@ -6532,10 +6891,17 @@ impl App {
                         running.scrolled();
                     }
                 }
-                let drag = running.drag.take();
+                // A gesture of the camera another button holds goes on.
+                let drag = match running.drag {
+                    Some(Drag::Camera(button, ..)) if button != ViewButton::Left => None,
+                    _ => running.drag.take(),
+                };
+                running.flight.let_go(ViewButton::Left);
                 // The icon held is let go: a click, or carried, it lands where it is aimed.
                 if let Some(Drag::Rail(panel, held)) = drag {
                     running.drop_rail(panel, held);
+                    // No piece was lit while it was carried: the one under the pointer now is.
+                    running.hover();
                     return;
                 }
                 if let Some(Drag::Edge(edge)) = drag {
@@ -6569,8 +6935,12 @@ impl App {
                     running.pressed_at = None;
                     return;
                 }
+                // A click chooses; not one during which the camera moved (a walk there and back,
+                // a flight on the keys), which moved the view (charte §5.1).
+                let camera_moved = std::mem::take(&mut running.camera_moved);
                 if let (Some(from), Some(to)) = (running.pressed_at.take(), running.cursor)
-                    && (to.0 - from.0).hypot(to.1 - from.1) <= CLICK_SLOP_PIXELS
+                    && within_click(from, to)
+                    && !camera_moved
                 {
                     let picked = running.pick(to);
                     let action = picked.map_or(Action::ChooseNone, Action::Choose);
@@ -6597,13 +6967,11 @@ impl App {
         };
         running.woken = true;
         running.surface_from = running.apart;
+        running.take_hand(at);
         let point = (at.0 as f32, at.1 as f32);
         let mods = mods_of(running.modifiers);
         let under = running.ui.at(at);
-        if running.focus.is_some() && running.focus != under {
-            running.give_focused(widgets::Event::FocusLost);
-            running.focus = None;
-        }
+        running.end_edit_off(under);
         if running.inputs.panel_menu.is_open() {
             let _ = running.inputs.panel_menu.close();
             running.inputs.panel_menu_for = None;
@@ -6616,7 +6984,54 @@ impl App {
             // The icon of a panel on its rail, or its head: the menu of the panel, from the window
             // clicked (its head in a window of its own opens it there, at its density).
             Some(Hit::Rail(panel) | Hit::Head(panel)) => running.open_panel_menu(panel, at),
+            // The view, away from its bars: the head turns, or with Option the camera comes
+            // closer, while no other gesture of the camera goes on (`navigation.rs`).
+            None if running.in_scene(at) && running.drag.is_none() => {
+                running.start_camera(ViewButton::Right, at);
+            }
             _ => {}
+        }
+    }
+
+    /// `button` of the mouse went down or up, as its event plays it.
+    fn view_button(&mut self, button: ViewButton, state: ElementState) {
+        match (button, state) {
+            (ViewButton::Left, _) => self.left_button(state),
+            (ViewButton::Middle, _) => self.middle_button(state),
+            (ViewButton::Right, ElementState::Pressed) => self.right_button(),
+            (ViewButton::Right, ElementState::Released) => self.right_released(),
+        }
+    }
+
+    /// The right button of the mouse went up: the gesture of the camera it held ends.
+    fn right_released(&mut self) {
+        if let Some(running) = self.running.as_mut() {
+            running.end_camera(ViewButton::Right);
+        }
+    }
+
+    /// The middle button of the mouse went down or up: down in the view, away from its bars, it
+    /// slides the view while no other gesture of the camera goes on; it gives the hand as any
+    /// press does, and ends the edit of the control that had the focus elsewhere (it keeps what
+    /// was typed).
+    fn middle_button(&mut self, state: ElementState) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        running.woken = true;
+        match state {
+            ElementState::Pressed => {
+                let Some(at) = running.cursor else {
+                    return;
+                };
+                running.take_hand(at);
+                let under = running.ui.at(at);
+                running.end_edit_off(under);
+                if running.in_scene(at) && under.is_none() && running.drag.is_none() {
+                    running.start_camera(ViewButton::Middle, at);
+                }
+            }
+            ElementState::Released => running.end_camera(ViewButton::Middle),
         }
     }
 
@@ -6677,19 +7092,9 @@ impl App {
                 ..
             } => self.through(panel, App::right_button),
             WindowEvent::MouseWheel { delta, .. } => self.through(panel, |app| app.wheel(delta)),
-            WindowEvent::KeyboardInput {
-                event:
-                    KeyEvent {
-                        state: ElementState::Pressed,
-                        logical_key,
-                        physical_key,
-                        text,
-                        ..
-                    },
-                ..
-            } => self.through(panel, |app| {
-                app.key(&logical_key, physical_key, text.as_deref(), KeysTo::Main);
-            }),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                self.through(panel, |app| app.key_event(&event, KeysTo::Main));
+            }
             _ => {}
         }
     }
@@ -6745,22 +7150,9 @@ impl App {
             // Closed by the system's button: as by Escape, a question first when a value waits.
             WindowEvent::CloseRequested => running.close_settings_by_system(),
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
-            WindowEvent::KeyboardInput {
-                event:
-                    KeyEvent {
-                        state: ElementState::Pressed,
-                        logical_key,
-                        physical_key,
-                        text,
-                        ..
-                    },
-                ..
-            } => self.key(
-                &logical_key,
-                physical_key,
-                text.as_deref(),
-                KeysTo::Settings,
-            ),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                self.key_event(&event, KeysTo::Settings);
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 let point = input::cursor_in_image(position);
                 if let Some(pane) = running.settings_pane.as_mut() {
@@ -7459,14 +7851,43 @@ impl App {
                 self.left_button(ElementState::Released);
                 Ok(())
             }
-            Gesture::Drag(across, down) => {
+            Gesture::Drag(gesture, across, down) => {
                 self.point_at(Target::Away)?;
-                self.left_button(ElementState::Pressed);
+                let (button, held) = gesture.press();
+                if let Some(running) = self.running.as_mut() {
+                    running.modifiers = held;
+                }
+                self.view_button(button, ElementState::Pressed);
                 let start = self.running.as_ref().and_then(|running| running.cursor);
                 if let Some((x, y)) = start {
                     self.cursor_moved(Some((x + across, y + down)));
                 }
-                self.left_button(ElementState::Released);
+                self.view_button(button, ElementState::Released);
+                if let Some(running) = self.running.as_mut() {
+                    running.modifiers = ModifiersState::empty();
+                }
+                Ok(())
+            }
+            Gesture::HandToView => {
+                self.point_at(Target::Away)?;
+                self.view_button(ViewButton::Middle, ElementState::Pressed);
+                self.view_button(ViewButton::Middle, ElementState::Released);
+                Ok(())
+            }
+            Gesture::Fly(code, true) => {
+                self.point_at(Target::Away)?;
+                self.view_button(ViewButton::Right, ElementState::Pressed);
+                self.key(
+                    (&Key::Unidentified(NativeKey::Unidentified), None),
+                    PhysicalKey::Code(code),
+                    None,
+                    KeysTo::Main,
+                );
+                Ok(())
+            }
+            Gesture::Fly(code, false) => {
+                self.key_up(PhysicalKey::Code(code));
+                self.view_button(ViewButton::Right, ElementState::Released);
                 Ok(())
             }
             Gesture::Wheel(lines) => {
@@ -7477,8 +7898,10 @@ impl App {
             Gesture::Click(action) => {
                 self.point_at(Target::Button(action))?;
                 self.left_button(ElementState::Pressed);
-                let held = self.running.as_ref().and_then(|running| running.ui.pressed);
-                if held != Some(Hit::Act(action)) {
+                let (held, button) = self.running.as_ref().map_or((None, None), |running| {
+                    (running.ui.pressed, button_of(running, action))
+                });
+                if held.is_none() || held != button {
                     return Err(format!("{action:?} not held once pressed ({held:?} held)"));
                 }
                 self.left_button(ElementState::Released);
@@ -7500,14 +7923,6 @@ impl App {
                 if !config.stage(name, words) {
                     return Err(format!("no line {name} in the window of settings"));
                 }
-                Ok(())
-            }
-            Gesture::FileBox(chosen) => {
-                let running = self.running.as_mut().ok_or("no window")?;
-                if running.picking.is_none() {
-                    return Err("no box of files open".to_owned());
-                }
-                running.take_files(chosen.map(|path| vec![std::path::PathBuf::from(path)]));
                 Ok(())
             }
             Gesture::DialogButton(index) => {
@@ -7592,7 +8007,7 @@ impl App {
                 let mods = widgets::Mods::default();
                 running.give_focused(widgets::Event::Key(widgets::Key::Down, mods));
                 self.key(
-                    &Key::Named(winit::keyboard::NamedKey::Enter),
+                    (&Key::Named(winit::keyboard::NamedKey::Enter), None),
                     PhysicalKey::Code(winit::keyboard::KeyCode::Enter),
                     None,
                     KeysTo::Main,
@@ -7630,6 +8045,15 @@ impl App {
                 Ok(())
             }
             Gesture::Field(axis, words) => self.type_into_axis(usize::from(axis), words),
+            Gesture::ActorName(words) => {
+                let point = self
+                    .running
+                    .as_ref()
+                    .and_then(|running| running.ui.rect_of(Hit::ActorName))
+                    .map(|rect| rect.middle())
+                    .ok_or("no name of the actor drawn")?;
+                self.type_at((Hit::ActorName, point), (words, true), ENTER)
+            }
             Gesture::PositionLine(part) => {
                 self.point_at(Target::PositionLine(part))?;
                 self.left_button(ElementState::Pressed);
@@ -7788,14 +8212,11 @@ impl App {
                 // The menu of the project holds rules, thinner than a line: its line is found
                 // where the menu lays it. A plain list lays a line a pitch apart.
                 let point = if running.surface.owner() == Some(Owner::Project) {
-                    let (lines, count) = shell::project_lines(
-                        running.language,
-                        (&running.project.name, &running.inputs.recent_projects),
-                    );
+                    let lines = shell::project_lines(running.language, &running.project.name);
                     let row = running
                         .inputs
                         .project_menu
-                        .line_rect(&look, &lines[..count], (size, rank))
+                        .line_rect(&look, &lines, (size, rank))
                         .ok_or_else(|| format!("no line {rank} in the menu of the project"))?;
                     row.middle()
                 } else {
@@ -7816,6 +8237,15 @@ impl App {
                     running.give_surface(widgets::Level::List, event);
                 }
                 Ok(())
+            }
+            Gesture::HistoryBack => {
+                let running = self.running.as_ref().ok_or("no window")?;
+                let (done, _) = running.session.editor.history.depths();
+                let row = done
+                    .checked_sub(1)
+                    .and_then(|row| u32::try_from(row).ok())
+                    .ok_or("no step of the history to go back to")?;
+                self.play_as_a_person(Gesture::ClickPiece(Hit::Act(Action::HistoryGo(row))))
             }
             Gesture::ClickPiece(hit) => {
                 let point = self
@@ -7858,17 +8288,27 @@ impl App {
                         ModifiersState::empty()
                     };
                 }
-                // Escape and the arrows up and down are read by their meaning, as a control reads
-                // them; the others by their place.
-                let logical = match code {
-                    winit::keyboard::KeyCode::Escape => {
+                // Escape, the arrows up and down and the letters are read by their meaning, as a
+                // control reads them (the letter of a key of letter, in its small case, as a
+                // keyboard of the Latin alphabet types it); the others by their place.
+                let named = format!("{code:?}");
+                let letter = named
+                    .strip_prefix("Key")
+                    .filter(|letter| letter.len() == 1)
+                    .map(str::to_lowercase);
+                let logical = match (code, letter) {
+                    (_, Some(letter)) => Key::Character(letter.into()),
+                    (winit::keyboard::KeyCode::Escape, None) => {
                         Key::Named(winit::keyboard::NamedKey::Escape)
                     }
-                    winit::keyboard::KeyCode::ArrowDown => {
+                    (winit::keyboard::KeyCode::ArrowDown, None) => {
                         Key::Named(winit::keyboard::NamedKey::ArrowDown)
                     }
-                    winit::keyboard::KeyCode::ArrowUp => {
+                    (winit::keyboard::KeyCode::ArrowUp, None) => {
                         Key::Named(winit::keyboard::NamedKey::ArrowUp)
+                    }
+                    (winit::keyboard::KeyCode::Tab, None) => {
+                        Key::Named(winit::keyboard::NamedKey::Tab)
                     }
                     _ => Key::Unidentified(NativeKey::Unidentified),
                 };
@@ -7893,7 +8333,12 @@ impl App {
                     Some(running) if running.settings_pane.is_some() => KeysTo::Settings,
                     _ => KeysTo::Main,
                 };
-                self.key(&logical, PhysicalKey::Code(code), None, to);
+                self.key(
+                    (&logical, Some(&logical)),
+                    PhysicalKey::Code(code),
+                    None,
+                    to,
+                );
                 if let Some(running) = self.running.as_mut() {
                     running.modifiers = ModifiersState::empty();
                 }
@@ -7908,9 +8353,8 @@ impl App {
             return Ok(());
         };
         let point = match target {
-            Target::Button(action) => running
-                .ui
-                .rect_of(Hit::Act(action))
+            Target::Button(action) => button_of(running, action)
+                .and_then(|hit| running.ui.rect_of(hit))
                 .map(|rect| rect.middle())
                 .ok_or_else(|| format!("no button plays {action:?}"))?,
             Target::View => running.zones.viewport().middle(),
@@ -7937,9 +8381,15 @@ impl App {
             }
         };
         self.cursor_moved(Some(point));
-        let hovered = self.running.as_ref().and_then(|running| running.ui.hovered);
+        let (hovered, button) = self.running.as_ref().map_or((None, None), |running| {
+            let button = match target {
+                Target::Button(action) => button_of(running, action),
+                _ => None,
+            };
+            (running.ui.hovered, button)
+        });
         match target {
-            Target::Button(action) if hovered != Some(Hit::Act(action)) => {
+            Target::Button(action) if hovered.is_none() || hovered != button => {
                 Err(format!("{action:?} not under the mouse ({hovered:?} is)"))
             }
             _ => Ok(()),
@@ -8109,7 +8559,7 @@ impl App {
             running.give_focused(widgets::Event::Text(letter.encode_utf8(&mut sign)));
         }
         self.key(
-            &Key::Named(leave.0),
+            (&Key::Named(leave.0), None),
             PhysicalKey::Code(leave.1),
             None,
             KeysTo::Main,
@@ -8283,15 +8733,15 @@ impl App {
         let span = self.stats.span().as_secs_f64();
         println!(
             "p2-apercu: {} images composed, {} presented in {span:.2} s ({:.1} per second while \
-             they followed one another); frame time mean {:.2} ms, worst {:.2} ms; screen period \
-             {:.2} ms; image {}x{} pixels; adapter {}; {}; skipped {} (GPU still reading), {} (no \
-             image from the surface); {} entities, world step {world_ms:.2} ms, drawing \
+             they followed one another); frame time mean {:.2} ms, worst {:.2} ms (every image \
+             counted); screen period {:.2} ms; image {}x{} pixels; adapter {}; {}; skipped {} \
+             (GPU still reading), {} (no image from the surface); {} entities, world step {world_ms:.2} ms, drawing \
              {drawing_ms:.2} ms",
             running.composed,
             self.stats.presented,
             self.stats.per_second(),
             millis(self.stats.mean()),
-            millis(self.stats.worst),
+            millis(self.stats.worst_of_all()),
             running.period_ms,
             extent.width,
             extent.height,
@@ -8351,6 +8801,8 @@ struct TipSources<'a> {
     recent: Option<(widgets::Rect, &'a str)>,
     /// The list of the categories of the things to place, if under the pointer.
     categories: Option<widgets::Rect>,
+    /// The thing to place under the pointer that waits, greyed, where it lies, and why.
+    waiting: Option<(widgets::Rect, Label)>,
 }
 
 /// The list of the categories at the end of the bar of the panel of things to place, as `ui` last
@@ -8372,6 +8824,23 @@ fn search_tip(place: u8, language: Language) -> widgets::Tip<'static> {
         name: Label::Search.text(language),
         shortcut: "",
         explains: panels::search_help(place).text(language),
+    }
+}
+
+/// The piece of the main window a click on plays `action`, for the self-test: its button, else
+/// for a panel the icon of its rail, which opens it while it is closed and closes it while it is
+/// open: none when the panel already stands as `action` asks.
+fn button_of(running: &Running, action: Action) -> Option<Hit> {
+    let ui = &running.ui;
+    let button = Hit::Act(action);
+    if ui.rect_of(button).is_some() {
+        return Some(button);
+    }
+    match action {
+        Action::Panel(panel, open) if running.session.editor.open(panel) != open => {
+            Some(Hit::Rail(panel)).filter(|rail| ui.rect_of(*rail).is_some())
+        }
+        _ => None,
     }
 }
 
@@ -8435,6 +8904,15 @@ fn tip_asked(
             tip,
             false,
         ));
+    }
+    // A thing to place that waits while a world is being made: why, as every control that waits.
+    if let (Hit::Shelves, Some((at, why))) = (hit, sources.waiting) {
+        let tip = widgets::Tip {
+            name: why.text(sources.language),
+            shortcut: "",
+            explains: "",
+        };
+        return Some((at, widgets::Placement::Bottom, tip, false));
     }
     // The list of the categories of the things to place: what it keeps, in the web editor's words.
     if let (Hit::Shelves, Some(list)) = (hit, sources.categories) {
@@ -8512,6 +8990,35 @@ fn placement_of(zones: &Zones, hit: Hit, anchor: crate::ui::Rect) -> widgets::Pl
     }
 }
 
+/// Where a press at `at` lands, as the hand reads it (`hand.rs`): in the window of its own of the
+/// panel `apart`, that panel; in the document, the document; in the zone of a panel, the panel
+/// `editor` has open there; on a rail, the header or the status bar, a bar; in a gutter, nowhere:
+/// the hand stays, as the focus does ([`pressed_part`]).
+fn pressed_for_hand(
+    zones: &Zones,
+    editor: &crate::session::Editor,
+    apart: Option<PanelId>,
+    at: (f64, f64),
+) -> Option<Pressed> {
+    let bars = [
+        zones.left_rail,
+        zones.right_rail,
+        zones.header,
+        zones.status,
+    ];
+    match apart {
+        Some(panel) => Some(Pressed::Panel(Some(panel))),
+        None if zones.document.contains(at.0, at.1) => Some(Pressed::Document),
+        None => match zones.zone_at(at) {
+            Some(zone) => Some(Pressed::Panel(editor.open_in(zone))),
+            None => bars
+                .iter()
+                .any(|bar| bar.contains(at.0, at.1))
+                .then_some(Pressed::Bar),
+        },
+    }
+}
+
 /// The part of the frame a press at `at` gives the focus to: that of the panel pressed in, none in
 /// the document; `None` elsewhere (a rail, the header, the status bar, a gutter), where the focus
 /// stays.
@@ -8543,6 +9050,13 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<Action>, Option<Label>)> {
         Hit::Act(action @ Action::ClearLog) => (action.label(), None, Some(Label::LogClearHelp)),
         Hit::Act(action @ Action::ClearHistory) => {
             (action.label(), None, Some(Label::HistoryClearHelp))
+        }
+        // A step of the history: its row says what it did.
+        Hit::Act(Action::HistoryGo(_)) => return None,
+        // A button of a rail: the name of its panel, and the key that opens it.
+        Hit::Rail(panel) => {
+            let action = Action::Panel(panel, true);
+            (action.label(), Some(action), None)
         }
         // The chooser of the project: what its menu offers.
         Hit::Project => (Label::ProjectSwitchHint, None, None),
@@ -8577,6 +9091,7 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<Action>, Option<Label>)> {
             None,
         ),
         Hit::Colour(_) => (Label::FieldColour, None, None),
+        Hit::ActorName => (Label::FieldName, None, None),
         _ => return None,
     })
 }
@@ -8584,6 +9099,8 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<Action>, Option<Label>)> {
 /// Plays the piece `hit` the mouse released over.
 fn play(running: &mut Running, hit: Hit) {
     match hit {
+        // Forgetting the history cannot be undone: the person agrees first, in an alert.
+        Hit::Act(Action::ClearHistory) => running.ask_clear_history(),
         Hit::Act(action) => running.call(action, Source::Button),
         // A click on the icon of a rail opens its panel, or closes it.
         Hit::Rail(panel) => {
@@ -8599,6 +9116,7 @@ fn play(running: &mut Running, hit: Hit) {
         Hit::Edge(_)
         | Hit::Vector(_)
         | Hit::Search(_)
+        | Hit::ActorName
         | Hit::Colour(_)
         | Hit::Shelves
         | Hit::Tree
@@ -8643,6 +9161,7 @@ fn play(running: &mut Running, hit: Hit) {
         Hit::RecentOpen => {
             if let Some(document) = running.inputs.documents.start.picked {
                 running.inputs.documents.open_document(document);
+                running.sync_front();
                 running.layer_stale = true;
             }
         }
@@ -8665,10 +9184,10 @@ fn play(running: &mut Running, hit: Hit) {
     }
 }
 
-/// How the button of `action` looks in `frame`, read from its pixels: its ground under the
-/// middle of its top edge.
-fn look_in(ui: &Ui, frame: &Canvas, action: Action) -> Option<Look> {
-    let rect = ui.rect_of(Hit::Act(action))?;
+/// How the button `hit` looks in `frame`, read from its pixels: its ground under the middle of
+/// its top edge (a button drawn on no ground, as those of the status bar, always reads at rest).
+fn look_in(ui: &Ui, frame: &Canvas, hit: Hit) -> Option<Look> {
+    let rect = ui.rect_of(hit)?;
     let pixel = frame.pixel(rect.x + rect.width / 2, rect.y + 2)?;
     Some(if pixel == crate::theme::ACCENT {
         Look::Pressed
@@ -8941,17 +9460,19 @@ impl ApplicationHandler<Wake> for App {
                     running.modifiers = modifiers.state();
                 }
             }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                self.key_event(&event, KeysTo::Main);
+            }
+            // A key let go: the flight of the camera stops going its way.
             WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {
-                        state: ElementState::Pressed,
-                        logical_key,
+                        state: ElementState::Released,
                         physical_key,
-                        text,
                         ..
                     },
                 ..
-            } => self.key(&logical_key, physical_key, text.as_deref(), KeysTo::Main),
+            } => self.key_up(physical_key),
             WindowEvent::CursorMoved { position, .. } => {
                 let at = input::cursor_in_image(position);
                 // Over a window not in front, the pointer only goes: its controls are told once
@@ -8970,16 +9491,17 @@ impl ApplicationHandler<Wake> for App {
                 }
             }
             WindowEvent::CursorLeft { .. } => self.cursor_moved(None),
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } => self.left_button(state),
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Right,
-                ..
-            } => self.right_button(),
+            WindowEvent::MouseInput { state, button, .. } => {
+                let button = match button {
+                    MouseButton::Left => Some(ViewButton::Left),
+                    MouseButton::Middle => Some(ViewButton::Middle),
+                    MouseButton::Right => Some(ViewButton::Right),
+                    _ => None,
+                };
+                if let Some(button) = button {
+                    self.view_button(button, state);
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
             WindowEvent::RedrawRequested => self.draw_or_fail(event_loop),
             // Drawn at once at the new size: while the system resizes the window by hand, it
@@ -9054,7 +9576,7 @@ impl ApplicationHandler<Wake> for App {
         if let (Some(spin), Some(running)) = (self.options.spin, self.running.as_mut())
             && running.showing()
         {
-            running.call(Action::Camera(spin as f32, 0.0, 0.0), Source::Mouse);
+            running.call_step(Action::Camera(spin as f32, 0.0, 0.0), Source::Mouse);
             self.cadence.spinning(now, self.stats.presented);
         }
         let testing = self.self_test.is_some();
@@ -9511,10 +10033,164 @@ fn apply(window: &Window, order: WindowOrder) {
     }
 }
 
+/// What the line of a vector made of an event ([`play_vector`]): what it meant, whether it took
+/// the event, its values after it, and whether it is to be drawn again.
+struct VectorPlayed {
+    intent: widgets::VectorIntent,
+    taken: bool,
+    to: Vec3,
+    redrawn: bool,
+}
+
+/// Gives `event` to the line of the vector of place `place` in `inputs`, laid where `ui` drew it:
+/// one not drawn (scrolled out of view) is laid nowhere, and so still ends a value typed, as
+/// leaving it does, validated and never lost. A vector the engine does not move only unfolds: a
+/// press elsewhere than on its name is taken and not given to it. Whether it took the event: a key or a text only while a value is typed
+/// (else it is a shortcut). None for no vector of that place.
+fn play_vector(
+    inputs: &mut Inputs,
+    ui: &Ui,
+    (place, event): (u8, widgets::Event<'_>),
+    text: &Text,
+) -> Option<VectorPlayed> {
+    let block = ui.rect_of(Hit::Vector(place)).unwrap_or_default();
+    let look = inputs.look;
+    let line = panels::vector_line(&look, block);
+    let live = inputs.vector_live(place);
+    let field = inputs.vectors.get_mut(usize::from(place))?;
+    let values = |field: &widgets::VectorField| {
+        let [x, y, z] = field.values().map(|value| value as f32);
+        Vec3::new(x, y, z)
+    };
+    if !live
+        && let widgets::Event::Down(point, _) = event
+        && !line.label.contains(point)
+    {
+        return Some(VectorPlayed {
+            intent: widgets::VectorIntent::None,
+            taken: true,
+            to: values(field),
+            redrawn: false,
+        });
+    }
+    let lit = field.lit();
+    let typing = field.editing().is_some();
+    let intent = field.event_line(event, &line, &VECTOR_SPEC, (&look, text));
+    Some(VectorPlayed {
+        intent,
+        taken: typing
+            || field.editing().is_some()
+            || !matches!(event, widgets::Event::Key(..) | widgets::Event::Text(_)),
+        to: values(field),
+        redrawn: intent != widgets::VectorIntent::None
+            || field.lit() != lit
+            || !matches!(event, widgets::Event::Move(..)),
+    })
+}
+
+/// Whether the control `focus` lets the focus go when what edits the world is given up
+/// ([`give_up_edits`]): those whose edit it gives up, and those alone.
+fn given_up_with_edits(focus: Hit) -> bool {
+    WORLD_FIELDS.contains(&focus)
+}
+
 /// The entity whose handles are armed in the view: the one chosen, with the tool that moves; none
 /// with the tool that chooses, as the web editor's (a click picks, a drag moves nothing).
 fn armed(editor: &crate::session::Editor) -> Option<EntityHandle> {
-    editor.chosen.filter(|_| editor.moving)
+    editor
+        .chosen
+        .filter(|_| editor.moving && editor.edits_refused().is_none())
+}
+
+/// The red, green and blue of `pixel`, as the commands of a colour take them.
+fn rgb_of([blue, green, red, _]: crate::canvas::Pixel) -> [u8; 3] {
+    [red, green, blue]
+}
+
+/// What edits the world under way, beside the fields ([`give_up_edits`]): the gesture of the field
+/// of the position, a drag, the colour of the entity before its field changed it, and the entity
+/// chosen.
+struct UnderWay<'a> {
+    gesture: &'a mut Option<(EntityHandle, Vec3, Vec3)>,
+    drag: &'a mut Option<Drag>,
+    colour_before: &'a mut Option<(EntityHandle, [u8; 3])>,
+    chosen: Option<EntityHandle>,
+}
+
+/// What the edits given up showed of the world, to put back: the entity the field of its position
+/// or a handle of the view moved and where it stood, the entity its colour field changed and the
+/// colour it had.
+#[derive(Debug, PartialEq)]
+struct GivenUp {
+    position: Option<(EntityHandle, Vec3)>,
+    handle: Option<(EntityHandle, Vec3)>,
+    colour: Option<(EntityHandle, [u8; 3])>,
+}
+
+impl GivenUp {
+    /// Puts back in `swarm` what the edits given up showed of it, as it was, no step of undo: on
+    /// the world itself, by no command, so that nothing else reaches the world between the start of
+    /// a world and the rule that refuses its edits. The entities whose values are put back.
+    fn put_back(&self, swarm: &mut Swarm) -> [Option<EntityHandle>; 3] {
+        let place = |swarm: &mut Swarm, placed: Option<(EntityHandle, Vec3)>| {
+            placed.map(|(entity, at)| {
+                swarm.place(entity, at);
+                entity
+            })
+        };
+        let colour = self.colour.map(|(entity, [red, green, blue])| {
+            swarm.paint(entity, swarm::Tint { red, green, blue });
+            entity
+        });
+        [
+            place(swarm, self.position),
+            place(swarm, self.handle),
+            colour,
+        ]
+    }
+}
+
+/// Gives up, in `inputs` and `under_way`, all that edits the world under way, as a world being
+/// made refuses it from now: the position dragged in its field, the colour chosen in its picker, a
+/// handle of the view dragged; a text typed after the world was called, in the same image (what
+/// was typed before is validated at that call, [`Running::leave_typed_edits`]): the name in the
+/// details or over a row of the tree, the position or the colour ([`WORLD_FIELDS`]). Each is left
+/// as it was before, no step of undo; what it showed of the world on the way is to be put back by
+/// what it gives ([`GivenUp::put_back`]). The one writing of that moment.
+fn give_up_edits(inputs: &mut Inputs, under_way: UnderWay<'_>) -> GivenUp {
+    inputs.actor_name.give_up();
+    inputs.rename.give_up();
+    inputs.renaming = None;
+    if let Some(field) = inputs.vectors.get_mut(usize::from(panels::VECTOR_POSITION)) {
+        field.give_up();
+    }
+    let position = under_way
+        .gesture
+        .take()
+        .map(|(entity, from, _)| (entity, from));
+    let handle = match under_way.drag.take() {
+        Some(Drag::Axis { entity, from, .. }) => Some((entity, from)),
+        other => {
+            *under_way.drag = other;
+            None
+        }
+    };
+    let given_up = inputs
+        .colours
+        .get_mut(usize::from(panels::ENTITY_COLOUR))
+        .map_or(widgets::ColorIntent::None, widgets::ColorField::give_up);
+    let shown_on = under_way.colour_before.take().map(|(entity, _)| entity);
+    let colour = match given_up {
+        widgets::ColorIntent::Cancelled(colour) => shown_on
+            .or(under_way.chosen)
+            .map(|entity| (entity, rgb_of(colour))),
+        _ => None,
+    };
+    GivenUp {
+        position,
+        handle,
+        colour,
+    }
 }
 
 /// What the controls of a window are told when the pointer leaves it, `open` whether a menu or a
@@ -9672,8 +10348,26 @@ fn restore_shortcuts(
     events: &mut EventsLog,
 ) {
     let named = ("the shortcuts", Label::ShortcutsUnread);
-    if let Some(kept) = read_kept(path, command::Shortcuts::read, named, log, events) {
-        *shortcuts = kept;
+    let (log, language) = log;
+    let Some((kept, left_out)) = read_kept(
+        path,
+        command::Shortcuts::read,
+        named,
+        (&mut *log, language),
+        events,
+    ) else {
+        return;
+    };
+    *shortcuts = kept;
+    // A combination of the file another row keeps, taken from another action, or one the flight
+    // may not hold: said, with why and the action that loses it, as the window of the shortcuts
+    // would say it.
+    for (combination, action, why) in left_out {
+        let keys = command::combination_words(combination);
+        log.noted(
+            [why.text(language), &keys, action.label().text(language)],
+            (command::LogLevel::Warning, command::LogTopic::Shell),
+        );
     }
 }
 
@@ -9777,6 +10471,60 @@ fn api_name(api: ApiPath) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The frame of the editor at its opening (its rails and its status bar) painted at 2 pixels
+    /// a point with `hovered` and `pressed` under the pointer, as the self-test reads it: the look
+    /// the probe of the self-test reads of `hit`.
+    fn probed(hit: Hit, (hovered, pressed): (bool, bool)) -> Option<Look> {
+        let scale = 2.0;
+        let editor = crate::session::Editor::new(crate::history::DEPTH);
+        let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
+        let zones = editor::arrange(size, scale, &editor, crate::editor::Sizes::OPENING);
+        let text = crate::widgets::test_kit::text(scale);
+        let mut canvas = Canvas::with_capacity((size.0 * size.1) as usize);
+        canvas.resize(size.0, size.1);
+        let mut ui = Ui::new();
+        ui.hovered = hovered.then_some(hit);
+        ui.pressed = pressed.then_some(hit);
+        let mut inputs = Inputs::new();
+        inputs.look = widgets::Look::chart(scale);
+        let state = FrameState {
+            editor: &editor,
+            project: "sample-project",
+            scene: "Main",
+            counts: "",
+        };
+        let mut paint = Paint {
+            canvas: &mut canvas,
+            text: &text,
+            scale,
+            language: Language::French,
+            ui: &mut ui,
+            inputs: &mut inputs,
+        };
+        shell::rails(
+            &mut paint,
+            (zones.left_rail, zones.right_rail),
+            &editor,
+            None,
+        );
+        shell::status(&mut paint, zones.status, &state);
+        look_in(&ui, &canvas, hit)
+    }
+
+    /// The probe of the self-test reads the look a button of a rail is drawn in: at rest,
+    /// pointed at, held.
+    #[test]
+    fn the_probe_of_the_self_test_reads_the_look_a_button_of_a_rail_is_drawn_in() {
+        let log = Hit::Rail(PanelId::Log);
+        assert_eq!(probed(log, (false, false)), Some(Look::Resting));
+        assert_eq!(probed(log, (true, false)), Some(Look::Hovered));
+        assert_eq!(probed(log, (true, true)), Some(Look::Pressed));
+        // The button of the log of the status bar shows its state by its ink alone, as the web
+        // editor's: no ground the probe could read.
+        let status = Hit::Act(Action::Panel(PanelId::Log, true));
+        assert_eq!(probed(status, (true, false)), Some(Look::Resting));
+    }
 
     #[test]
     fn a_second_press_is_a_double_click_in_the_same_window_soon_enough_and_near_enough() {
@@ -9909,6 +10657,60 @@ mod tests {
         assert_eq!(log.version, quiet + 1);
     }
 
+    /// A world begun lets go of the focus of the controls whose edit it gives up (the name, the
+    /// colour and the position of the entity chosen), and of those alone: the colour of the
+    /// ground of the view, typed, keeps its keys.
+    #[test]
+    fn a_world_begun_lets_go_of_the_focus_of_the_controls_it_gives_up_alone() {
+        for hit in [
+            Hit::ActorName,
+            Hit::Colour(panels::ENTITY_COLOUR),
+            Hit::Vector(panels::VECTOR_POSITION),
+        ] {
+            assert!(given_up_with_edits(hit), "{hit:?}");
+        }
+        for hit in [
+            Hit::Colour(panels::VIEWPORT_COLOUR),
+            Hit::Vector(panels::VECTOR_ROTATION),
+            Hit::Vector(panels::VECTOR_SCALE),
+            Hit::Shelves,
+        ] {
+            assert!(!given_up_with_edits(hit), "{hit:?}");
+        }
+    }
+
+    /// The line of the position scrolled out of view while a value is typed in it: leaving it, as
+    /// a world called does, still validates the value typed, never lost.
+    #[test]
+    fn a_position_typed_out_of_view_is_validated_as_it_is_left() {
+        let look = widgets::Look::chart(1.0);
+        let text = crate::widgets::test_kit::text(1.0);
+        let mut inputs = Inputs::new();
+        inputs.look = look;
+        let line = panels::vector_line(&look, Rect::new(0, 0, 400, look.control));
+        let field = &mut inputs.vectors[usize::from(panels::VECTOR_POSITION)];
+        field.start_typing(false, &VECTOR_SPEC, &look);
+        field.event_line(
+            widgets::Event::Text("5"),
+            &line,
+            &VECTOR_SPEC,
+            (&look, &text),
+        );
+        let ui = Ui::new();
+        assert_eq!(ui.rect_of(Hit::Vector(panels::VECTOR_POSITION)), None);
+        let played = play_vector(
+            &mut inputs,
+            &ui,
+            (panels::VECTOR_POSITION, widgets::Event::FocusLost),
+            &text,
+        );
+        assert_eq!(
+            played.map(|played| played.intent),
+            Some(widgets::VectorIntent::Axis(0, Intent::Committed(5.0)))
+        );
+        assert_eq!(inputs.vectors[0].editing(), None, "the typing ended");
+    }
+
     #[test]
     fn the_list_of_the_categories_to_place_has_its_bubble_in_the_web_editors_words() {
         let scale = 2.0;
@@ -9927,7 +10729,8 @@ mod tests {
             ui: &mut ui,
             inputs: &mut inputs,
         };
-        panels::palette(&mut paint, Rect::new(0, 0, 1000, 1300));
+        let editor = crate::session::Editor::new(crate::history::DEPTH);
+        panels::palette(&mut paint, Rect::new(0, 0, 1000, 1300), &editor);
         let Some(shelves) = ui.rect_of(Hit::Shelves) else {
             panic!("the panel of things to place is laid");
         };
@@ -10187,6 +10990,11 @@ mod tests {
         // skipped image making one of them twice as long.
         assert_eq!(stats.intervals, 119 + 8);
         assert_eq!(stats.worst, 2 * step, "the worst is the skipped image's");
+        assert_eq!(stats.worst_of_all(), 2 * step);
+        // An image whose presentation waited a second, the window covered: the worst says it.
+        stats.took(Duration::from_secs(1));
+        stats.count(Shown::NoImage, at);
+        assert_eq!(stats.worst_of_all(), Duration::from_secs(1));
         let rate = stats.per_second();
         assert!((115.0..121.0).contains(&rate), "{rate}");
         let mean = millis(stats.mean());
@@ -10269,6 +11077,141 @@ mod tests {
         );
         editor.chosen = None;
         assert_eq!(armed(editor), None, "nothing chosen, nothing armed");
+        // While a world is being made, no handle: it would move what the world refuses to move.
+        editor.chosen = Some(cube);
+        editor.making = Some(1);
+        assert_eq!(armed(editor), None, "a world being made: nothing armed");
+    }
+
+    /// As a world starts to be made, what edits the world under way is given up: the name typed
+    /// in the details and over a row of the tree, the position typed or dragged, the colour typed,
+    /// a handle dragged. What they showed is put back on the world, no step of undo, while the
+    /// rule that refuses edits already holds: a call waiting then is refused. A drag of another
+    /// sort goes on.
+    #[test]
+    fn what_edits_the_world_under_way_is_given_up_and_put_back_as_a_world_starts_to_be_made() {
+        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(message) => panic!("{message}"),
+        };
+        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(message) => panic!("{message}"),
+        };
+        let mut cube = None;
+        let walked = session.swarm.visit(|entity, seen| {
+            if seen.kind == EntityKind::Cube {
+                cube = Some(entity);
+            }
+        });
+        assert!(walked.is_ok());
+        let Some(cube) = cube else {
+            panic!("the box of the scene");
+        };
+        let read = |session: &mut Session| match session.swarm.read(cube) {
+            Some(values) => (values.position.at, values.tint),
+            None => panic!("the box is there"),
+        };
+        let (from, tint) = read(&mut session);
+        let mut play = |session: &mut Session, action: Action| {
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name} taken");
+            host.boundary(session);
+            while host.answer().is_some() {}
+        };
+        // The box dragged by the field of its position, shown in red by its field of colour.
+        let to = from + Vec3::X;
+        play(&mut session, Action::Place(cube, to));
+        play(&mut session, Action::ColourShown(cube, [255, 0, 0]));
+        let depths = session.editor.history.depths();
+        let look = widgets::Look::chart(1.0);
+        let text = crate::widgets::test_kit::text(1.0);
+        let mut inputs = Inputs::new();
+        inputs.actor_name.start_selected();
+        inputs.rename.open("Box");
+        inputs.renaming = Some(cube);
+        let spec = widgets::NumberSpec::new(theme::POSITION_STEP, theme::POSITION_DECIMALS);
+        inputs.vectors[usize::from(panels::VECTOR_POSITION)].start_typing(false, &spec, &look);
+        let colour = &mut inputs.colours[usize::from(panels::ENTITY_COLOUR)];
+        colour.set(crate::canvas::rgb(tint.red, tint.green, tint.blue));
+        colour.start_typing();
+        let rect = widgets::Rect::new(0, 0, 400, look.control);
+        let typed = colour.event_field(widgets::Event::Text("#FF0000"), rect, &look, &text);
+        assert!(
+            matches!(typed, widgets::ColorIntent::Changed(_)),
+            "{typed:?}"
+        );
+        let mut gesture = Some((cube, from, to));
+        let mut colour_before = Some((cube, [tint.red, tint.green, tint.blue]));
+        let mut drag = Some(Drag::Axis {
+            entity: cube,
+            axis: 0,
+            from,
+            grab: 0.0,
+        });
+        let given_up = give_up_edits(
+            &mut inputs,
+            UnderWay {
+                gesture: &mut gesture,
+                drag: &mut drag,
+                colour_before: &mut colour_before,
+                chosen: Some(cube),
+            },
+        );
+        let place = Some((cube, from));
+        let shown = Some((cube, [tint.red, tint.green, tint.blue]));
+        assert_eq!(
+            given_up,
+            GivenUp {
+                position: place,
+                handle: place,
+                colour: shown,
+            }
+        );
+        assert!(drag.is_none() && gesture.is_none() && colour_before.is_none());
+        assert!(!inputs.actor_name.is_editing(), "the name typed");
+        assert!(inputs.renaming.is_none(), "the name typed over a row");
+        assert_eq!(inputs.vectors[0].editing(), None, "the position typed");
+        assert!(!inputs.colours[0].is_typing(), "the colour typed");
+        // Put back on the world while the world asked already refuses edits: as it was, no step;
+        // a call waiting at that moment, a second world or an edit, is refused at its boundary.
+        session.editor.asked_world = Some(1);
+        for (name, args) in [("preview.swarm.add", "{}"), ("preview.entity.create", "{}")] {
+            assert!(host.call_json(name, args).is_none(), "{name} taken");
+        }
+        assert_eq!(given_up.put_back(&mut session.swarm), [Some(cube); 3]);
+        assert_eq!(read(&mut session), (from, tint));
+        assert_eq!(session.editor.history.depths(), depths, "no step of undo");
+        let entities = session.swarm.entities();
+        host.boundary(&mut session);
+        let mut refused = 0;
+        while let Some(envelope) = host.answer() {
+            assert_ne!(envelope.status, t3dd_command::Status::Done, "{envelope:?}");
+            refused += 1;
+        }
+        assert_eq!(refused, 2, "both answered");
+        assert_eq!(session.editor.asked_world, Some(1), "no second world");
+        assert_eq!(session.swarm.entities(), entities, "no edit");
+        // Nothing under way: nothing to put back. A drag of a handle between zones goes on.
+        let mut drag = Some(Drag::Edge(Edge::ALL[0]));
+        let given_up = give_up_edits(
+            &mut inputs,
+            UnderWay {
+                gesture: &mut None,
+                drag: &mut drag,
+                colour_before: &mut None,
+                chosen: Some(cube),
+            },
+        );
+        assert_eq!(
+            given_up,
+            GivenUp {
+                position: None,
+                handle: None,
+                colour: None,
+            }
+        );
+        assert!(matches!(drag, Some(Drag::Edge(_))));
     }
 
     #[test]
@@ -10339,6 +11282,18 @@ mod tests {
             tip_of(Hit::Refused(Label::HistoryClearNone)),
             Some((Label::HistoryClearNone, None, None))
         );
+        // A row of the history says what it did itself: no bubble over it.
+        assert_eq!(tip_of(Hit::Act(Action::HistoryGo(0))), None);
+    }
+
+    /// A button of a rail has its bubble: the name of its panel and the key that opens it.
+    #[test]
+    fn a_button_of_a_rail_says_its_panel() {
+        let open = Action::Panel(PanelId::Log, true);
+        assert_eq!(
+            tip_of(Hit::Rail(PanelId::Log)),
+            Some((open.label(), Some(open), None))
+        );
     }
 
     #[test]
@@ -10347,6 +11302,7 @@ mod tests {
         let state = crate::scene_menu::SceneState {
             shown: true,
             locked: false,
+            refused: None,
         };
         let shortcuts = command::Shortcuts::new();
         let lines = crate::scene_menu::lines(Language::French, state, &shortcuts);
@@ -10411,6 +11367,57 @@ mod tests {
         );
         assert_eq!(pressed_part(&zones, middle(zones.view)), Some(None));
         assert_eq!(pressed_part(&zones, middle(zones.right_rail)), None);
+    }
+
+    /// After a press in the body of the details, Delete still removes the actor chosen; after one
+    /// in the content browser, it does not; a press in the view gives the view the hand back with
+    /// all its keys; after a button of a rail, of the status bar or of the header, Delete plays and
+    /// the letters of the tools wait for a press in the view.
+    #[test]
+    fn delete_plays_after_a_press_in_the_details_and_not_after_one_in_the_content_browser() {
+        let editor = crate::session::Editor::new(crate::history::DEPTH);
+        let zones =
+            crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::OPENING);
+        let middle = |rect: crate::ui::Rect| middle_of(rect.control());
+        let in_zone = |panel: PanelId| {
+            let zone = editor.layout.zone(panel);
+            let Some(rect) = zones.of(zone) else {
+                panic!("{panel:?} shown at the opening");
+            };
+            assert_eq!(editor.open_in(zone), Some(panel));
+            middle(rect)
+        };
+        let press = |at| match pressed_for_hand(&zones, &editor, None, at) {
+            Some(pressed) => Hand::after_press(pressed),
+            None => panic!("{at:?} gives the hand"),
+        };
+        let details = press(in_zone(PanelId::Properties));
+        assert!(details.hears(Action::Remove), "Delete from the details");
+        assert!(!details.hears(Action::ToolMove), "G is the view's");
+        let browser = press(in_zone(PanelId::Files));
+        assert!(!browser.hears(Action::Remove), "Delete kept by the browser");
+        assert_eq!(press(middle(zones.view)), Hand::View);
+        for bar in [zones.right_rail, zones.status, zones.header] {
+            let after = press(middle(bar));
+            assert!(after.hears(Action::Remove), "Delete after a bar");
+            assert!(!after.hears(Action::ToolMove), "G waits for the view");
+        }
+        let apart = pressed_for_hand(&zones, &editor, Some(PanelId::Properties), (0.0, 0.0));
+        assert!(apart.is_some_and(|apart| Hand::after_press(apart).hears(Action::Remove)));
+        // The gutter between the view and the column of the right: the hand stays, as the focus.
+        let Some(right) = zones.right_top else {
+            panic!("the right column at the opening");
+        };
+        let gutter = (
+            ((zones.view.x + zones.view.width + right.x) / 2) as f64,
+            middle(right).1,
+        );
+        assert_eq!(pressed_part(&zones, gutter), None, "the focus stays");
+        assert_eq!(
+            pressed_for_hand(&zones, &editor, None, gutter),
+            None,
+            "the hand stays"
+        );
     }
 
     #[test]
@@ -10531,6 +11538,8 @@ mod tests {
         assert_eq!(scene.explains, Label::SceneSearchHelp.text(language));
         let files = search_tip(panels::BAR_FILES, language);
         assert_eq!(files.explains, Label::FilesSearchHelp.text(language));
+        let library = search_tip(panels::BAR_LIBRARY, language);
+        assert_eq!(library.explains, Label::LibrarySearchHelp.text(language));
     }
 
     #[test]

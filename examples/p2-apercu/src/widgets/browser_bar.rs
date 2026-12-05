@@ -214,10 +214,18 @@ impl BarView<'_> {
         i64::try_from(count.count()).unwrap_or(i64::MAX)
     }
 
-    /// The rank past which nothing more folds.
+    /// Whether the order shows: a collection with orders to choose (a library has none).
+    fn orders_shown(&self) -> bool {
+        !self.orders.is_empty()
+    }
+
+    /// The rank past which nothing more folds: none for a bar with nothing that folds (a search
+    /// alone, as a library's).
     fn most_rank(&self) -> u8 {
         if self.switches() {
             self.views_rank()
+        } else if !self.orders_shown() && self.tools.iter().all(|tool| tool.folds.is_none()) {
+            0
         } else {
             self.views_rank() - 1
         }
@@ -389,7 +397,9 @@ impl BrowserBar {
         // On a line of its own as in a line of title, the gap of a row between every two parts,
         // the two sizes as two buttons (`gap-2`).
         let gap = look.gap;
-        let order = MenuButton::width(text, look, view.order_label());
+        let order = view
+            .orders_shown()
+            .then(|| MenuButton::width(text, look, view.order_label()));
         // Each tool a button, the gap of a row after it.
         let step = side + gap;
         let sizes = if view.sizes() { 2 * step } else { 0 };
@@ -400,7 +410,7 @@ impl BrowserBar {
             let shown = |end: bool| step * view.shown_tools(end, folded);
             let mut ends = shown(true);
             if folded < ORDER_RANK {
-                ends += order + gap + sizes;
+                ends += order.map_or(0, |order| order + gap) + sizes;
             }
             if folded < views_rank && view.switches() {
                 ends += 2 * step;
@@ -452,7 +462,7 @@ impl BrowserBar {
         // The caller's tools of the end, then the bar's own.
         let ends_at = place(step * view.shown_tools(true, folded) - gap, gap);
         let first = folded < ORDER_RANK;
-        let order = first.then(|| place(order, gap));
+        let order = order.filter(|_| first).map(|order| place(order, gap));
         let switches = folded < views_rank && view.switches();
         let views = switches.then(|| [place(side, gap), place(side, gap)]);
         let sizes = (first && view.sizes()).then(|| [place(side, gap), place(side, gap)]);

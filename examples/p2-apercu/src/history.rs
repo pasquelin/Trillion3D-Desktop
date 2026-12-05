@@ -59,33 +59,70 @@ impl Edit {
     }
 }
 
-/// The two piles: the edits to undo, the newest last, and those undone that can be redone.
+/// The two piles of the scene: the edits to undo, the newest last, and those undone that can be
+/// redone; and whether the scene is the document in front, the one Undo and Redo act on (charte
+/// §5.6): while another is, they have nothing to act on.
 #[derive(Debug)]
 pub(crate) struct History {
     done: VecDeque<Edit>,
     undone: VecDeque<Edit>,
     depth: usize,
+    in_front: bool,
+    /// Whether an edit done was forgotten since the opening (past the room of the pile, with the
+    /// boxes of a world made again, or by clearing the history): undoing everything no longer goes
+    /// back to the scene as it opened. Clearing never sets it back.
+    trimmed: bool,
 }
 
 impl History {
-    /// Empty piles of `depth` edits at most (one at least), their room reserved once.
+    /// Empty piles of `depth` edits at most (one at least), their room reserved once; the scene
+    /// in front, as the editor opens on it.
     pub(crate) fn new(depth: usize) -> Self {
         let depth = depth.max(1);
         Self {
             done: VecDeque::with_capacity(depth),
             undone: VecDeque::with_capacity(depth),
             depth,
+            in_front: true,
+            trimmed: false,
         }
+    }
+
+    /// Whether an edit done was forgotten since the opening: the oldest step kept is then not the
+    /// scene as it opened.
+    pub(crate) fn trimmed(&self) -> bool {
+        self.trimmed
+    }
+
+    /// Whether the scene was edited and not saved since: an edit is left to undo, or one done was
+    /// forgotten (the preview saves nothing yet). The one rule the header and the tab of the scene
+    /// read for their mark.
+    pub(crate) fn unsaved(&self) -> bool {
+        !self.done.is_empty() || self.trimmed
+    }
+
+    /// Whether the scene, whose edits these are, is the document in front.
+    pub(crate) fn in_front(&self) -> bool {
+        self.in_front
+    }
+
+    /// The scene is the document in front (`in_front`), or another is, or the welcome; whether
+    /// that changed.
+    pub(crate) fn set_in_front(&mut self, in_front: bool) -> bool {
+        std::mem::replace(&mut self.in_front, in_front) != in_front
     }
 
     /// An edit made by a command: it can be undone; what was undone can no longer be redone.
     pub(crate) fn record(&mut self, edit: Edit) {
         self.undone.clear();
-        push_bounded(&mut self.done, edit, self.depth);
+        self.trimmed |= push_bounded(&mut self.done, edit, self.depth);
     }
 
-    /// Every edit forgotten, to undo and to redo; their room is kept.
+    /// Every edit forgotten, to undo and to redo; their room is kept. The scene as it stands is
+    /// the oldest step from now: an edit done forgotten leaves it apart from the scene as it
+    /// opened.
     pub(crate) fn clear(&mut self) {
+        self.trimmed |= !self.done.is_empty();
         self.done.clear();
         self.undone.clear();
     }
@@ -107,7 +144,7 @@ impl History {
 
     /// The edit redone, as played again: it can be undone, and the rest stays to redo.
     pub(crate) fn redone(&mut self, edit: Edit) {
-        push_bounded(&mut self.done, edit, self.depth);
+        self.trimmed |= push_bounded(&mut self.done, edit, self.depth);
     }
 
     /// An entity removed was made again under the handle `new` in place of `old`: every edit
@@ -124,7 +161,7 @@ impl History {
         &mut self,
         kept: impl Fn(EntityHandle) -> Option<EntityHandle>,
     ) -> usize {
-        let before = self.done.len() + self.undone.len();
+        let (done, before) = (self.done.len(), self.done.len() + self.undone.len());
         for pile in [&mut self.done, &mut self.undone] {
             pile.retain_mut(|edit| match kept(edit.entity()) {
                 Some(new) => {
@@ -134,6 +171,7 @@ impl History {
                 None => false,
             });
         }
+        self.trimmed |= self.done.len() < done;
         before - self.done.len() - self.undone.len()
     }
 
@@ -153,12 +191,14 @@ impl History {
 }
 
 /// Pushes `edit` on `pile`, the oldest forgotten past `depth`: never beyond its room, and
-/// without moving the others.
-fn push_bounded(pile: &mut VecDeque<Edit>, edit: Edit, depth: usize) {
-    if pile.len() >= depth {
+/// without moving the others. Whether one was forgotten.
+fn push_bounded(pile: &mut VecDeque<Edit>, edit: Edit, depth: usize) -> bool {
+    let full = pile.len() >= depth;
+    if full {
         pile.pop_front();
     }
     pile.push_back(edit);
+    full
 }
 
 #[cfg(test)]
@@ -194,6 +234,17 @@ mod tests {
     }
 
     #[test]
+    fn the_scene_is_in_front_at_the_opening_and_says_when_that_changes() {
+        let mut history = History::new(DEPTH);
+        assert!(history.in_front());
+        assert!(!history.set_in_front(true), "no change");
+        assert!(history.set_in_front(false));
+        assert!(!history.in_front());
+        assert!(!history.set_in_front(false));
+        assert!(history.set_in_front(true));
+    }
+
+    #[test]
     fn an_entity_made_again_keeps_its_edits() -> Result<(), String> {
         let mut swarm = crate::swarm::Swarm::new(crate::swarm::BASE_ENTITIES, Some(120))?;
         let old = swarm.create(&EntityValues::newborn(0))?;
@@ -221,5 +272,53 @@ mod tests {
         assert_eq!(history.depths(), (DEPTH, 0));
         assert_eq!(history.done.capacity(), room, "never grown");
         assert_eq!(history.undo(), Some(edit(depth + 9)));
+    }
+
+    #[test]
+    fn the_history_says_when_its_oldest_steps_were_forgotten() {
+        let mut history = History::new(2);
+        history.record(edit(1));
+        history.record(edit(2));
+        assert!(
+            !history.trimmed(),
+            "the scene as it opened is still reached"
+        );
+        history.record(edit(3));
+        assert!(history.trimmed(), "the first edit forgotten past the room");
+        history.undo();
+        history.undo();
+        assert!(
+            history.unsaved(),
+            "all undone, the scene still apart from the one opened"
+        );
+        let mut history = History::new(2);
+        history.record(edit(4));
+        assert_eq!(history.carry_over(|_| None), 1);
+        assert!(
+            history.trimmed(),
+            "an edit done forgotten with a world made again"
+        );
+        assert!(history.unsaved());
+    }
+
+    #[test]
+    fn clearing_the_history_keeps_the_scene_unsaved_when_it_was_edited() {
+        let mut history = History::new(DEPTH);
+        history.record(edit(1));
+        if let Some(undone) = history.undo() {
+            history.undone(undone);
+        }
+        history.clear();
+        assert!(
+            !history.unsaved() && !history.trimmed(),
+            "all undone then cleared: the scene as it opened"
+        );
+        history.record(edit(2));
+        history.clear();
+        assert!(history.unsaved(), "edited then cleared: still not saved");
+        assert!(
+            history.trimmed(),
+            "its oldest step is no longer the scene as it opened"
+        );
     }
 }

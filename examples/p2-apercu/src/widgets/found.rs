@@ -1,6 +1,7 @@
 //! The filter of a list by the words typed: the lines that hold them, letters of either case
 //! alike, kept from one read to the next and searched again only when the words or the lines
-//! change. The list of a file, and every list that searches, read their lines through it.
+//! change. The list of a file, and every list that searches (the panels, the window of settings,
+//! the window of the modules), read their lines through it ([`holds`]).
 
 use std::cell::{Ref, RefCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -81,9 +82,9 @@ pub(super) fn digest(query: &str) -> u64 {
     digest.finish()
 }
 
-/// Whether `name` holds the words of `query` (letters of either case alike); an empty query is
-/// held by every name.
-pub(super) fn holds(name: &str, query: &str) -> bool {
+/// Whether `name` holds the words of `query` (letters of either case alike, the spaces around the
+/// words left out); an empty query is held by every name. No allocation.
+pub(crate) fn holds(name: &str, query: &str) -> bool {
     #[cfg(test)]
     READ.with(|read| read.set(read.get() + 1));
     let query = query.trim();

@@ -695,6 +695,61 @@ fn a_search_opens_every_section_shows_what_it_finds_and_the_arrows_walk_it() {
     );
 }
 
+/// A search or the arrows move the lines under a pointer that stays: drawn again, the thing it
+/// met is under it no more, and no bubble hangs from where it lay; the line come under it is.
+#[test]
+fn a_line_moved_from_under_a_pointer_that_stays_is_under_it_no_more_once_drawn() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, body) = panel_rect(&look);
+    let draw = |panel: &mut Shelves, shelf: &Shelf| {
+        let mut canvas = canvas(300, 600);
+        panel.draw(&mut canvas, (&text, &look), rect, shelf, "");
+    };
+    let line = |index: i64| {
+        (
+            150.0,
+            (body + look.control + index * pitch(&look) + look.tile_row / 2) as f32,
+        )
+    };
+    // The search: the sphere, found alone, rises to the first line.
+    let shapes = shelf(0);
+    let mut panel = Shelves::new(3, 64);
+    let play = |panel: &mut Shelves, event| panel.event(event, (&text, &look), rect, &shapes);
+    for event in click((150.0, (look.gap + look.control / 2) as f32)) {
+        play(&mut panel, event);
+    }
+    play(&mut panel, Event::Move(line(1), NONE));
+    draw(&mut panel, &shapes);
+    assert_eq!(
+        panel.hovered(),
+        Some((0, 1)),
+        "drawn where the pointer met it"
+    );
+    play(&mut panel, Event::Text("sph"));
+    draw(&mut panel, &shapes);
+    assert_eq!(
+        panel.hovered(),
+        None,
+        "the sphere rose from under the pointer"
+    );
+    // The arrows: the list scrolls to the line lit, the one met moved away.
+    let many = shelf(40);
+    let mut panel = Shelves::new(1, 64);
+    let play = |panel: &mut Shelves, event| panel.event(event, (&text, &look), rect, &many);
+    play(&mut panel, Event::Move(line(1), NONE));
+    for _ in 0..12 {
+        play(&mut panel, Event::Key(Key::Down, NONE));
+    }
+    draw(&mut panel, &many);
+    let come = panel.hovered();
+    assert!(
+        come.is_some_and(|at| at != (0, 1)),
+        "scrolled from under the pointer, another line under it: {come:?}"
+    );
+    play(&mut panel, Event::Move(line(1), NONE));
+    assert_eq!(panel.hovered(), come, "the line the pointer meets there");
+}
+
 #[test]
 fn a_panel_of_ten_thousand_things_reads_only_those_in_view() {
     let (look, text) = (Look::chart(1.0), text(1.0));
@@ -1813,7 +1868,7 @@ fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
     };
     // The switch, then its default back by the button at the end of its line.
     let switch = form_line(&look, 0);
-    let at = Toggle::at_end(&look, switch.control, 0);
+    let at = Checkbox::at_start(&look, switch.control);
     assert_eq!(
         clicked(&mut form, Rect::middle(at)),
         FormIntent::Committed(0)
@@ -2007,7 +2062,7 @@ fn a_span_opened_by_its_switch_reads_its_word_at_its_far_end_and_takes_nothing_t
     };
     assert_eq!(cursor(&form), Cursor::ResizeHorizontal, "off: its number");
     let off = drawn(&mut form);
-    let switch = Toggle::at_end(&look, form_line(&look, 0).control, 0);
+    let switch = Checkbox::at_start(&look, form_line(&look, 0).control);
     for event in click(Rect::middle(switch)) {
         form.event_form(event, (&text, &look), rect, &fields);
     }
@@ -2170,15 +2225,14 @@ fn a_choice_of_a_model_opens_walks_what_can_be_chosen_and_takes_it() {
     // A click on a refused line does nothing; on another, takes it.
     play(&mut choice, down);
     play(&mut choice, up);
-    assert_eq!(
-        in_list(&mut choice, Event::Down(line(2), NONE)),
-        ModelIntent::None
-    );
+    let [on_refused, off_refused] = click(line(2));
+    in_list(&mut choice, on_refused);
+    assert_eq!(in_list(&mut choice, off_refused), ModelIntent::None);
     assert!(choice.is_open());
-    assert_eq!(
-        in_list(&mut choice, Event::Down(line(1), NONE)),
-        ModelIntent::Chosen(1)
-    );
+    // Taken at the release, as every line of a list.
+    let [press, release] = click(line(1));
+    assert_eq!(in_list(&mut choice, press), ModelIntent::None);
+    assert_eq!(in_list(&mut choice, release), ModelIntent::Chosen(1));
     // Escape, or a press in the window that opened it, closes.
     play(&mut choice, down);
     play(&mut choice, up);
@@ -2234,6 +2288,238 @@ fn a_long_list_of_models_reads_only_its_lines_in_view_and_draws_again_without_al
     choice.draw_surface(&mut canvas, (&text, &look), &none, "", (2, 2));
 }
 
+/// A choice of `models` opened by the keys under the control of `model_places`, and the size of
+/// its surface.
+fn opened_models(look: &Look, text: &Text, models: &Studio) -> (ModelChoice, (i64, i64)) {
+    let (rect, _) = model_places(look);
+    let mut choice = ModelChoice::new(64);
+    let down = Event::Key(Key::Down, NONE);
+    choice.event_field(down, (text, look), (rect, models), (0, 0));
+    let size = model_size(&choice, look, rect, models);
+    (choice, size)
+}
+
+#[test]
+fn a_press_on_the_bar_of_the_models_released_over_a_line_chooses_nothing() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (_, line) = model_places(&look);
+    let models = studio(5_000);
+    let (mut choice, size) = opened_models(&look, &text, &models);
+    let mut play = |event| choice.event_surface(event, (&text, &look), &models, size);
+    // The thumb, at the end of the list, at its top.
+    let thumb = (
+        (size.0 - look.menu_padding - look.scroll_room / 2) as f32,
+        line(0).1,
+    );
+    play(Event::Move(line(1), NONE));
+    play(Event::Down(thumb, NONE));
+    play(Event::Move(line(2), NONE));
+    assert_eq!(play(Event::Up(line(2), NONE)), ModelIntent::None);
+    assert!(choice.is_open());
+}
+
+/// A move of the pointer over a long list of models reads the one model under it, not every line
+/// in view.
+#[test]
+fn a_move_over_the_models_reads_only_the_line_under_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (_, line) = model_places(&look);
+    let models = studio(5_000);
+    let (mut choice, size) = opened_models(&look, &text, &models);
+    for place in [3, 4] {
+        models.reads.set(0);
+        choice.event_surface(
+            Event::Move(line(place), NONE),
+            (&text, &look),
+            &models,
+            size,
+        );
+        assert!(models.reads.get() <= 1, "{} read", models.reads.get());
+    }
+}
+
+/// A button held in the list, the pointer gone from the window: what it lit in the search goes
+/// out too (its button that empties it).
+#[test]
+fn the_pointer_gone_puts_out_the_search_of_the_models_while_the_list_holds_a_press() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (_, line) = model_places(&look);
+    let models = studio(5_000);
+    let (mut choice, size) = opened_models(&look, &text, &models);
+    choice.event_surface(Event::Text("a"), (&text, &look), &models, size);
+    let y = (look.menu_padding + look.control / 2) as f32;
+    let over_clear = (0..size.0).rev().map(|x| (x as f32, y)).find(|point| {
+        choice.event_surface(Event::Move(*point, NONE), (&text, &look), &models, size);
+        choice.surface_cursor(&look, &models, (size, *point)) == super::Cursor::Pointer
+    });
+    let Some(over_clear) = over_clear else {
+        panic!("the button that empties the search");
+    };
+    choice.event_surface(Event::Down(line(1), NONE), (&text, &look), &models, size);
+    let gone = crate::widgets::pointer_gone(NONE);
+    choice.event_surface(gone, (&text, &look), &models, size);
+    assert_eq!(
+        choice.surface_cursor(&look, &models, (size, over_clear)),
+        super::Cursor::Text,
+        "the button of the search put out"
+    );
+}
+
+#[test]
+fn the_thumb_of_the_models_is_let_go_with_the_focus() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (_, line) = model_places(&look);
+    let models = studio(5_000);
+    // The bar pressed then let go by a release, or by the loss of the focus; then a move with no
+    // button held drags nothing, and a click takes the same line.
+    let [released, lost] = [Event::Up(line(0), NONE), Event::FocusLost].map(|ended| {
+        let (mut choice, size) = opened_models(&look, &text, &models);
+        let mut play = |event| choice.event_surface(event, (&text, &look), &models, size);
+        let x = (size.0 - look.menu_padding - look.scroll_room / 2) as f32;
+        // The thumb, at the top of the list.
+        let top = line(0).1 - (look.tile_row / 2) as f32 + 1.0;
+        play(Event::Down((x, top), NONE));
+        play(ended);
+        play(Event::Move((x, line(6).1), NONE));
+        play(Event::Down(line(1), NONE));
+        play(Event::Up(line(1), NONE))
+    });
+    assert!(matches!(released, ModelIntent::Chosen(_)));
+    assert_eq!(lost, released);
+}
+
+#[test]
+fn a_press_in_the_search_or_the_margin_released_over_a_line_chooses_nothing_nor_does_its_wheel_close()
+ {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (_, line) = model_places(&look);
+    let models = studio(0);
+    let (mut choice, size) = opened_models(&look, &text, &models);
+    let pad = look.menu_padding;
+    let in_search = ((pad + 20) as f32, (pad + look.control / 2) as f32);
+    let in_margin = ((size.0 - 1) as f32, (pad / 2) as f32);
+    for from in [in_search, in_margin] {
+        let mut play = |event| choice.event_surface(event, (&text, &look), &models, size);
+        play(Event::Down(from, NONE));
+        play(Event::Move(line(1), NONE));
+        assert_eq!(play(Event::Up(line(1), NONE)), ModelIntent::None);
+        assert!(choice.is_open(), "{from:?}");
+    }
+    let mut play = |event| choice.event_surface(event, (&text, &look), &models, size);
+    assert_eq!(play(Event::Wheel(in_search, 40.0)), ModelIntent::None);
+    assert!(choice.is_open(), "the wheel over the search keeps the list");
+    // A click on a line still takes it.
+    let mut play = |event| choice.event_surface(event, (&text, &look), &models, size);
+    play(Event::Down(line(1), NONE));
+    assert_eq!(play(Event::Up(line(1), NONE)), ModelIntent::Chosen(1));
+}
+
+#[test]
+fn page_down_by_the_keys_alone_moves_a_page_and_a_search_takes_the_list_back_to_its_top() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, line) = model_places(&look);
+    let models = studio(5_000);
+    let (mut choice, size) = opened_models(&look, &text, &models);
+    let key = |key| Event::Key(key, NONE);
+    let play = |choice: &mut ModelChoice, event| {
+        choice.event_field(event, (&text, &look), (rect, &models), size)
+    };
+    play(&mut choice, key(Key::PageDown));
+    let ModelIntent::Chosen(paged) = play(&mut choice, key(Key::Enter)) else {
+        panic!("a model lit by Page Down");
+    };
+    let page = usize::try_from(look.flyout_height / look.tile_row).unwrap_or(0);
+    assert!(
+        paged > 0 && paged <= page,
+        "a page down, not the last: {paged}"
+    );
+    // Scrolled far and a line lit, then a search: back at the top, nothing lit.
+    play(&mut choice, key(Key::Down));
+    let rows = (300 * look.tile_row) as f32;
+    choice.event_surface(Event::Wheel(line(0), rows), (&text, &look), &models, size);
+    play(&mut choice, key(Key::Down));
+    play(&mut choice, Event::Text("a"));
+    assert_eq!(
+        play(&mut choice, key(Key::Enter)),
+        ModelIntent::None,
+        "nothing lit"
+    );
+    // Drawn as a list opened and searched at once: from its top.
+    let (mut fresh, _) = opened_models(&look, &text, &models);
+    play(&mut fresh, Event::Text("a"));
+    let drawn = |choice: &mut ModelChoice| {
+        let mut list = super::test_kit::canvas(size.0 as u32, size.1 as u32);
+        choice.draw_surface(&mut list, (&text, &look), &models, "", size);
+        (0..size.1)
+            .map(|y| list.pixel(size.0 / 3, y))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        drawn(&mut choice) == drawn(&mut fresh),
+        "scrolled back to the top"
+    );
+}
+
+#[test]
+fn the_bar_of_the_models_shows_after_the_wheel_hides_at_its_clock_and_lines_never_cover_the_edge() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (_, line) = model_places(&look);
+    let models = studio(5_000);
+    let (mut choice, size) = opened_models(&look, &text, &models);
+    let half = (look.tile_row / 2) as f32;
+    choice.event_surface(Event::Wheel(line(0), half), (&text, &look), &models, size);
+    assert!(choice.lingers(), "the bar shows after the wheel");
+    let mut list = super::test_kit::canvas(size.0 as u32, size.1 as u32);
+    choice.draw_surface(&mut list, (&text, &look), &models, "", size);
+    // Scrolled by half a line, the last line seen is cut at the margin: the edge stays whole.
+    let bottom = size.1 - 1;
+    for x in [size.0 / 4, size.0 / 2] {
+        assert_eq!(list.pixel(x, bottom), Some(look.border), "the edge at {x}");
+        assert_eq!(
+            list.pixel(x, bottom - 1),
+            Some(look.surface),
+            "the margin at {x}"
+        );
+    }
+    let late = Event::Tick(look.scroll_linger * 10);
+    choice.event_surface(late, (&text, &look), &models, size);
+    assert!(!choice.lingers(), "hidden at its clock");
+}
+
+#[test]
+fn a_line_hidden_in_the_margin_of_the_models_is_neither_lit_nor_chosen_nor_read() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, line) = model_places(&look);
+    let models = studio(5_000);
+    let (mut choice, size) = opened_models(&look, &text, &models);
+    let (pad, row) = (look.menu_padding, look.tile_row);
+    // The lines start under the search; scrolled so that one starts just inside the margin at the
+    // bottom, which shows no line.
+    let top = pad + look.control + look.gap;
+    let shown_end = size.1 - pad;
+    let first_past = (shown_end - top + row - 1) / row;
+    let offset = top + first_past * row - shown_end;
+    let wheel = Event::Wheel(line(0), offset as f32);
+    choice.event_surface(wheel, (&text, &look), &models, size);
+    let in_margin = (100.0, (size.1 - pad / 2) as f32);
+    let mut play = |event| choice.event_surface(event, (&text, &look), &models, size);
+    play(Event::Move(in_margin, NONE));
+    play(Event::Down(in_margin, NONE));
+    assert_eq!(play(Event::Up(in_margin, NONE)), ModelIntent::None);
+    let enter = Event::Key(Key::Enter, NONE);
+    assert_eq!(
+        choice.event_field(enter, (&text, &look), (rect, &models), size),
+        ModelIntent::None,
+        "nothing lit by the pointer over the margin"
+    );
+    // Drawn: the lines seen above the margin are read, each once, never the one under it.
+    let mut list = super::test_kit::canvas(size.0 as u32, size.1 as u32);
+    models.reads.set(0);
+    choice.draw_surface(&mut list, (&text, &look), &models, "", size);
+    let seen = usize::try_from(first_past - offset / row).unwrap_or(0);
+    assert_eq!(models.reads.get(), seen);
+}
+
 #[test]
 fn a_search_among_models_reads_them_once_and_keeps_the_keys_after_tab_or_a_press_in_its_margin() {
     let (look, text) = (Look::chart(1.0), text(1.0));
@@ -2254,6 +2540,10 @@ fn a_search_among_models_reads_them_once_and_keeps_the_keys_after_tab_or_a_press
     in_list(&mut choice, Event::Text("a"));
     let rows = (200 * look.tile_row) as f32;
     in_list(&mut choice, Event::Wheel(line(0), rows));
+    assert!(
+        choice.lingers(),
+        "the bar of the list shows a moment after the wheel"
+    );
     let mut list = super::test_kit::canvas(size.0 as u32, size.1 as u32);
     models.reads.set(0);
     choice.draw_surface(&mut list, (&text, &look), &models, "", size);
@@ -2933,6 +3223,43 @@ fn a_tree_of_twenty_thousand_rows_reads_only_those_in_view() {
     assert_eq!(counted.count_total, 0, "{counted:?}");
 }
 
+/// The eyes of the rows drawn are told where they lie as the rows are laid for the drawing, each
+/// row read once, and cut to the tree: a row half scrolled out gives only the part in view.
+#[test]
+fn the_eyes_told_are_those_drawn_each_row_read_once_and_cut_to_the_tree() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = tree_rect(&look);
+    let forest = Forest::new(100);
+    let mut tree = ScrolledTree::default();
+    tree.scroll_to(look.control / 2);
+    let mut canvas = canvas(300, 400);
+    let mut eyes = Vec::new();
+    let mut tell = |eye: Rect| eyes.push(eye);
+    tree.draw_telling_eyes(
+        &mut canvas,
+        (&text, &look),
+        (rect, &forest),
+        None,
+        &mut tell,
+    );
+    let seen = tree.in_view(&look, rect, forest.count);
+    assert_eq!(forest.reads.get(), seen.len(), "each row read once");
+    assert_eq!(eyes.len(), seen.len(), "an eye a row seen");
+    let inside = |eye: &Rect| {
+        eye.x >= rect.x
+            && eye.y >= rect.y
+            && eye.right() <= rect.right()
+            && eye.bottom() <= rect.bottom()
+    };
+    assert!(eyes.iter().all(inside), "{eyes:?} within {rect:?}");
+    assert!(eyes.iter().all(|eye| eye.w > 0 && eye.h > 0));
+    let side = look.control_inline;
+    assert!(
+        eyes.first().is_some_and(|eye| eye.h < side),
+        "the first, cut"
+    );
+}
+
 #[test]
 fn a_tree_goes_where_a_command_asks_and_says_where_its_rows_lie() {
     let look = Look::chart(1.0);
@@ -2944,6 +3271,28 @@ fn a_tree_goes_where_a_command_asks_and_says_where_its_rows_lie() {
     assert_eq!(tree.row_rect(&look, rect, (1000, 101)).y, look.control);
     // Past its end, it shows its last rows.
     assert_eq!(tree.in_view(&look, rect, 50), 40..50);
+}
+
+/// The eyes greyed show and hide nothing; played again, they toggle.
+#[test]
+fn an_eye_greyed_toggles_nothing() {
+    let look = Look::chart(1.0);
+    let rect = tree_rect(&look);
+    let forest = Forest::new(30);
+    let mut tree = ScrolledTree::default();
+    let end = rect.w - look.scroll_room - look.row_padding - look.control_inline / 2;
+    let eye = (end as f32, on_row(&look, rect, 1).1);
+    for (greyed, wanted) in [
+        (true, TreeIntent::None),
+        (false, TreeIntent::Row(1, RowIntent::Show(false))),
+    ] {
+        tree.grey_eyes(greyed);
+        tree.event(Event::Down(eye, NONE), &look, rect, &forest);
+        assert_eq!(
+            tree.event(Event::Up(eye, NONE), &look, rect, &forest),
+            wanted
+        );
+    }
 }
 
 #[test]

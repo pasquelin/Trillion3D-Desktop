@@ -136,7 +136,7 @@ pub(crate) enum ToolIntent {
 }
 
 /// The state of a bar of tools, kept by the caller.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Toolbar {
     /// The state of each item, its button and its list (a rule keeps one unused).
     items: Vec<MenuButton>,

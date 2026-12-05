@@ -35,6 +35,14 @@ use crate::text::{Cut, Style, Text};
 /// The columns a flat tree is drawn under, and where they lie.
 type HeadOfColumns<'a> = (&'a [Column<'a>], &'a Spans);
 
+/// What the rows are drawn with besides their source: the row renamed and its field, the head of
+/// columns, and who is told where each eye lies.
+type RowsDrawn<'f, 'c, 'e> = (
+    Option<(usize, &'f mut TextField)>,
+    Option<HeadOfColumns<'c>>,
+    Option<&'e mut dyn FnMut(Rect)>,
+);
+
 /// What a row shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TreeSpec<'a> {
@@ -262,6 +270,7 @@ impl TreeRow {
 
     /// Draws the row at `rect` showing `spec`, with the button of `action` at its end if given
     /// (always there, muted, raised under the pointer); its name is `rename` while it is renamed.
+    /// Where its parts lie, laid once for the drawing.
     pub(crate) fn draw_with(
         &self,
         canvas: &mut Canvas,
@@ -269,7 +278,7 @@ impl TreeRow {
         rect: Rect,
         (spec, action): (&TreeSpec<'_>, Option<Icon>),
         rename: Option<&mut TextField>,
-    ) {
+    ) -> RowParts {
         let parts = Self::parts(look, rect, (spec, action));
         if spec.chosen {
             paint::chosen_line(canvas, look, rect);
@@ -364,6 +373,7 @@ impl TreeRow {
                 (false, false, None),
             );
         }
+        parts
     }
 }
 
@@ -423,6 +433,8 @@ pub(crate) struct ScrolledTree {
     lead: Option<usize>,
     /// Whether a double click on a row asks to rename it rather than to open it.
     double_renames: bool,
+    /// Whether the eyes of its rows are greyed: they show and hide nothing for now.
+    eyes_greyed: bool,
 }
 
 impl ScrolledTree {
@@ -433,6 +445,18 @@ impl ScrolledTree {
             double_renames: true,
             ..self
         }
+    }
+
+    /// Greys the eyes of its rows (`greyed`), or plays them again: greyed, they show and hide
+    /// nothing, and the caller says why.
+    pub(crate) fn grey_eyes(&mut self, greyed: bool) {
+        self.eyes_greyed = greyed;
+    }
+
+    /// The state of a row, its eye greyed with the others.
+    fn row_state(&self, mut row: TreeRow) -> TreeRow {
+        row.eye.disabled = self.eyes_greyed;
+        row
     }
 
     /// What the pointer looks like at `point` over the tree at `rect` showing `branches`: the
@@ -646,9 +670,10 @@ impl ScrolledTree {
             Event::Up(..) => self.pressed = false,
             _ => {}
         }
-        let Some((index, mut row)) = self.under.filter(|(index, _)| *index < rows.count) else {
+        let Some((index, row)) = self.under.filter(|(index, _)| *index < rows.count) else {
             return TreeIntent::None;
         };
+        let mut row = self.row_state(row);
         let spec = branches.row(index);
         let button = branches.action(index);
         // A double click whose first press chose another row (the border between two rows
@@ -685,7 +710,21 @@ impl ScrolledTree {
         branches: &B,
         renamed: Option<(usize, &mut TextField)>,
     ) {
-        self.draw_rows(canvas, (text, look), rect, branches, (renamed, None));
+        self.draw_rows(canvas, (text, look), rect, branches, (renamed, None, None));
+    }
+
+    /// [`Self::draw`], each eye of the rows drawn told to `eye` where it lies within `rect`, as
+    /// it is laid for the drawing: where a caller that greys them ([`Self::grey_eyes`]) says why.
+    pub(crate) fn draw_telling_eyes<B: Branches + ?Sized>(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (rect, branches): (Rect, &B),
+        renamed: Option<(usize, &mut TextField)>,
+        eye: &mut dyn FnMut(Rect),
+    ) {
+        let parts = (renamed, None, Some(eye));
+        self.draw_rows(canvas, (text, look), rect, branches, parts);
     }
 
     /// Draws the tree at `rect` showing `branches` flat under a head of `columns` laid at `spans`
@@ -705,28 +744,27 @@ impl ScrolledTree {
             (text, look),
             rect,
             branches,
-            (None, Some((columns, spans))),
+            (None, Some((columns, spans)), None),
         );
     }
 
     /// Draws the rows in view and the bar, with the field of the row renamed, under columns if
-    /// given.
+    /// given; each eye drawn told to `eyes`, if given, cut to `rect`.
     fn draw_rows<B: Branches + ?Sized>(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         rect: Rect,
         branches: &B,
-        (mut renamed, columns): (Option<(usize, &mut TextField)>, Option<HeadOfColumns<'_>>),
+        (mut renamed, columns, mut eyes): RowsDrawn<'_, '_, '_>,
     ) {
         let rows = self.rows(look, rect, branches);
-        let rest = TreeRow::default();
         let before = paint::clip(canvas, rect);
         for index in rows.seen() {
-            let state = match &self.under {
-                Some((at, row)) if *at == index => row,
-                _ => &rest,
-            };
+            let state = &self.row_state(match self.under {
+                Some((at, row)) if at == index => row,
+                _ => TreeRow::default(),
+            });
             let field = match renamed.as_mut() {
                 Some((at, field)) if *at == index => Some(&mut **field),
                 _ => None,
@@ -734,7 +772,7 @@ impl ScrolledTree {
             let spec = branches.row(index);
             let line = rows.place(index);
             let action = branches.action(index);
-            match columns {
+            let parts = match columns {
                 None => state.draw_with(canvas, (text, look), line, (&spec, action), field),
                 Some((columns, spans)) => {
                     let row = (line, index, spec.chosen);
@@ -745,8 +783,13 @@ impl ScrolledTree {
                         chosen: false,
                         ..spec
                     };
-                    state.draw_with(canvas, (text, look), name, (&spec, action), field);
+                    state.draw_with(canvas, (text, look), name, (&spec, action), field)
                 }
+            };
+            if let Some(tell) = eyes.as_mut()
+                && let Some(eye) = parts.eye.and_then(|eye| eye.cut_to(rect))
+            {
+                tell(eye);
             }
         }
         canvas.restore(before);

@@ -1,19 +1,20 @@
 //! The choice of a model (to generate, to animate): a control that shows the model in use, its
 //! picture and its name, and opens under it, without leaving the panel, a list that floats with
 //! its search at its head and a line per model (its picture, its name, where it runs). A model
-//! that cannot be chosen says why on its line, greyed. The arrows walk the models that can be
-//! chosen, Enter takes the one lit, Escape or a press outside closes; only the lines in view are
-//! drawn.
+//! that cannot be chosen says why on its line, greyed. The list is the one floating list of the
+//! widgets ([`super::menu`]), as a list of pictures with its bar: the arrows walk the models that
+//! can be chosen, Enter takes the one lit, Escape or a press outside closes; only the lines in view
+//! are drawn.
 
 use std::cell::Ref;
 
 use super::empty::Align;
 use super::found::{Finds, holds};
-use super::scroll::{Rows, Scroller};
+use super::menu::{Lines, Menu, MenuEntry, MenuItem, Pictures};
 use super::surface::{Closes, Side, Surface};
 use super::tile::draw_picture_line;
 use super::{ButtonState, Event, FieldKind, Intent, Key, Look, Rect, TextField, TileSpec, paint};
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
 use crate::text::Text;
 
@@ -40,21 +41,94 @@ pub(crate) enum ModelIntent {
     Chosen(usize),
 }
 
+/// The models found by the search, as the lines of the floating list: each its picture, its name
+/// over where it runs, or greyed over why it cannot be chosen.
+struct Listed<'a, M: Models + ?Sized> {
+    /// Every model.
+    models: &'a M,
+    /// The indices among all of the models found; `None` without a search, every model found.
+    kept: Option<Ref<'a, Vec<usize>>>,
+}
+
+impl<M: Models + ?Sized> Listed<'_, M> {
+    /// The index among all of the model at `place` among those found.
+    fn source(&self, place: usize) -> Option<usize> {
+        match &self.kept {
+            Some(kept) => kept.get(place).copied(),
+            None => (place < self.models.count()).then_some(place),
+        }
+    }
+
+    /// The line of the model at `index` among all, and its picture: its name over where it runs,
+    /// or greyed over why it cannot be chosen; the model read once.
+    fn line(&self, index: usize) -> (MenuItem<'_>, (Icon, Pixel)) {
+        let model = self.models.model(index);
+        let refusal = self.models.refusal(index);
+        let item = MenuItem {
+            disabled: refusal.is_some(),
+            sentence: refusal.unwrap_or(model.sentence),
+            ..MenuItem::new(model.title)
+        };
+        (item, model.kind)
+    }
+}
+
+impl<M: Models + ?Sized> Lines for Listed<'_, M> {
+    fn count(&self) -> usize {
+        self.kept
+            .as_ref()
+            .map_or_else(|| self.models.count(), |kept| kept.len())
+    }
+
+    fn entry(&self, place: usize) -> MenuEntry<'_> {
+        match self.source(place) {
+            Some(index) => MenuEntry::Item(self.line(index).0),
+            None => MenuEntry::Separator,
+        }
+    }
+
+    fn pictured(&self) -> bool {
+        true
+    }
+}
+
+impl<M: Models + ?Sized> Pictures for Listed<'_, M> {
+    fn picture_line(&self, place: usize) -> Option<(MenuItem<'_>, (Icon, Pixel))> {
+        self.source(place).map(|index| self.line(index))
+    }
+}
+
+/// Where the press under way on the open list went down: what it ends on is given to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pressed {
+    /// On the search.
+    Search,
+    /// On the list (its lines, its bar).
+    List,
+    /// In the margin of the frame: its release does nothing.
+    Margin,
+}
+
+impl Pressed {
+    /// Whether what the press went down on is the search, and whether it is the list.
+    fn goes_to(self) -> (bool, bool) {
+        (self == Self::Search, self == Self::List)
+    }
+}
+
 /// The state of the choice of a model, kept by the caller.
 #[derive(Clone, Debug)]
 pub(crate) struct ModelChoice {
     /// The control.
     button: ButtonState,
-    /// Whether its list is open.
-    open: bool,
+    /// The list, when open, with its bar.
+    list: Menu,
     /// The search at the head of the list.
     search: TextField,
-    /// The model lit, by its index among all.
-    lit: Option<usize>,
-    /// The place of the lines of the list and its bar.
-    scroll: Scroller,
     /// The models found by the search.
     finds: Finds,
+    /// Where the press under way on the open list went down, if one is under way.
+    pressed: Option<Pressed>,
 }
 
 impl ModelChoice {
@@ -62,29 +136,45 @@ impl ModelChoice {
     pub(crate) fn new(capacity: usize) -> Self {
         Self {
             button: ButtonState::default(),
-            open: false,
+            list: Menu::barred(),
             search: TextField::new(FieldKind::Search, "", capacity),
-            lit: None,
-            scroll: Scroller::default(),
             finds: Finds::default(),
+            pressed: None,
         }
     }
 
     /// Whether its list is open: the tests read it.
     #[cfg(test)]
     pub(crate) fn is_open(&self) -> bool {
-        self.open
+        self.list.is_open()
     }
 
     /// Whether the bar of its open list still shows a moment after a scroll: the host then gives
     /// it the clock when the bars hide.
     pub(crate) fn lingers(&self) -> bool {
-        self.scroll.lingers()
+        self.list.lingers()
     }
 
     /// What the pointer looks like over its control: the hand, a click opening its list.
     pub(crate) fn cursor(&self) -> super::Cursor {
         self.button.cursor()
+    }
+
+    /// The models of `models` found by the search `query` in `finds`, as lines of the list:
+    /// searched again only when the words or the models change, never at each image.
+    fn listed<'a, M: Models + ?Sized>(
+        finds: &'a Finds,
+        query: &str,
+        models: &'a M,
+    ) -> Listed<'a, M> {
+        let source = (
+            std::ptr::from_ref(models).cast::<()>().addr(),
+            models.count(),
+        );
+        let kept = finds.kept(source, query, |index| {
+            holds(models.model(index).title, query)
+        });
+        Listed { models, kept }
     }
 
     /// What the pointer looks like at `point` of the surface of its open list of `models`, `size`
@@ -96,38 +186,12 @@ impl ModelChoice {
         models: &M,
         (size, point): ((i64, i64), (f32, f32)),
     ) -> super::Cursor {
-        let (_, search, view) = Self::inside(look, Rect::new(0, 0, size.0, size.1));
+        let (_, search, list) = Self::inside(look, Rect::new(0, 0, size.0, size.1));
         if search.contains(point) {
             return self.search.cursor();
         }
-        let rows = self.rows(look, view, self.found_count(models));
-        match rows
-            .at(point)
-            .and_then(|place| self.nth_found(models, place))
-        {
-            Some(index) => super::Cursor::hand(models.refusal(index).is_some()),
-            None => super::Cursor::Default,
-        }
-    }
-
-    /// The models of `models` found by the search, by their index among all, searched again only
-    /// when the words or the models change, never at each image; `None` without a search, when
-    /// every model is found and none is read to know it.
-    fn kept<M: Models + ?Sized>(&self, models: &M) -> Option<Ref<'_, Vec<usize>>> {
-        let query = self.search.text();
-        let source = (
-            std::ptr::from_ref(models).cast::<()>().addr(),
-            models.count(),
-        );
-        self.finds.kept(source, query, |index| {
-            holds(models.model(index).title, query)
-        })
-    }
-
-    /// The count of models found.
-    fn found_count<M: Models + ?Sized>(&self, models: &M) -> usize {
-        self.kept(models)
-            .map_or_else(|| models.count(), |kept| kept.len())
+        let listed = Self::listed(&self.finds, self.search.text(), models);
+        self.list.cursor_framed(look, &listed, (list, point))
     }
 
     /// The surface of a list of `found` lines under the control at `rect`: as tall as its search
@@ -151,7 +215,8 @@ impl ModelChoice {
         }
     }
 
-    /// The search and the view of the lines of the list at `frame`.
+    /// The frame of the surface at `frame`, its search, and where the floating list lies under the
+    /// search (its lines start a gap under the search, within the margin of the frame).
     fn inside(look: &Look, frame: Rect) -> (Rect, Rect, Rect) {
         let pad = look.menu_padding;
         let search = Rect::new(
@@ -160,72 +225,26 @@ impl ModelChoice {
             (frame.w - 2 * pad).max(0),
             look.control,
         );
-        let view_y = search.bottom() + look.gap;
-        let view = Rect::new(
-            frame.x + pad,
-            view_y,
-            (frame.w - 2 * pad).max(0),
-            (frame.bottom() - pad - view_y).max(0),
+        // The list lays its lines a margin within its frame: its frame starts a margin above them.
+        let list_y = search.bottom() + look.gap - pad;
+        let list = Rect::new(
+            frame.x,
+            list_y,
+            (frame.w - pad).max(0),
+            (frame.bottom() - list_y).max(0),
         );
-        (frame, search, view)
-    }
-
-    /// The `found` lines in `view`.
-    fn rows(&self, look: &Look, view: Rect, found: usize) -> Rows {
-        let rows = Rows {
-            view: Rect::new(view.x, view.y, (view.w - look.scroll_room).max(0), view.h),
-            pitch: look.tile_row,
-            count: found,
-            offset: self.scroll.offset,
-        };
-        Rows {
-            offset: rows.within(),
-            ..rows
-        }
-    }
-
-    /// The model at `place` among those found, by its index among all.
-    fn nth_found<M: Models + ?Sized>(&self, models: &M, place: usize) -> Option<usize> {
-        match self.kept(models) {
-            Some(kept) => kept.get(place).copied(),
-            None => (place < models.count()).then_some(place),
-        }
-    }
-
-    /// The model that can be chosen after (`forward`) or before the one lit, among those found;
-    /// the first or the last when none is lit. Gives it and its place among those found.
-    fn step<M: Models + ?Sized>(&self, models: &M, forward: bool) -> Option<(usize, usize)> {
-        let kept = self.kept(models);
-        let count = kept
-            .as_ref()
-            .map_or_else(|| models.count(), |kept| kept.len());
-        let index = |place: usize| kept.as_ref().map_or(place, |kept| kept[place]);
-        let mut choosable = (0..count)
-            .map(|place| (index(place), place))
-            .filter(|(index, _)| models.refusal(*index).is_none());
-        let lit = self.lit;
-        if forward {
-            match lit {
-                None => choosable.next(),
-                Some(lit) => choosable.find(|(index, _)| *index > lit),
-            }
-        } else {
-            choosable
-                .take_while(|(index, _)| lit.is_none_or(|lit| *index < lit))
-                .last()
-        }
+        (frame, search, list)
     }
 
     /// Closes the list and clears its search.
     fn close(&mut self) {
-        self.open = false;
-        self.lit = None;
-        self.scroll.offset = 0;
+        self.list.close();
+        self.pressed = None;
         // Emptied even while it is edited: the next opening starts from every model.
         self.search.replace("");
     }
 
-    /// Opens the list at Enter, Space, Down or a click on the control at `rect`.
+    /// Opens the list at Down or a click on the control at `rect`.
     fn open_at(
         &mut self,
         event: Event<'_>,
@@ -235,7 +254,7 @@ impl ModelChoice {
         let opens = matches!(event, Event::Key(Key::Down, _))
             || self.button.event(event, rect) == Intent::Pressed;
         if opens {
-            self.open = true;
+            self.list.open_under(rect, None);
             self.search.start(Rect::default(), look, text, 0.0);
             return ModelIntent::Opened;
         }
@@ -253,7 +272,7 @@ impl ModelChoice {
         (rect, models): (Rect, &M),
         size: (i64, i64),
     ) -> ModelIntent {
-        if !self.open {
+        if !self.list.is_open() {
             return self.open_at(event, (text, look), rect);
         }
         match event {
@@ -278,8 +297,10 @@ impl ModelChoice {
         rect: Rect,
         models: &M,
     ) -> Option<Surface> {
-        self.open
-            .then(|| Self::surface_of(look, rect, self.found_count(models)))
+        self.list.is_open().then(|| {
+            let found = Self::listed(&self.finds, self.search.text(), models).count();
+            Self::surface_of(look, rect, found)
+        })
     }
 
     /// Takes `event`, in the pixels of the surface of its list (`size` large).
@@ -290,82 +311,102 @@ impl ModelChoice {
         models: &M,
         size: (i64, i64),
     ) -> ModelIntent {
-        if !self.open {
+        if !self.list.is_open() {
             return ModelIntent::None;
         }
         let parts = Self::inside(look, Rect::new(0, 0, size.0, size.1));
         self.play(event, (text, look), models, parts)
     }
 
-    /// Takes `event` for the open list whose frame, search and view of lines are `parts`.
+    /// What `intent` of the list of the models found means: a choice closes the list.
+    fn meant<M: Models + ?Sized>(&mut self, intent: Intent, models: &M) -> ModelIntent {
+        match intent {
+            Intent::Chosen(place) => {
+                let index = Self::listed(&self.finds, self.search.text(), models).source(place);
+                self.close();
+                index.map_or(ModelIntent::Closed, ModelIntent::Chosen)
+            }
+            Intent::Closed => {
+                self.close();
+                ModelIntent::Closed
+            }
+            _ => ModelIntent::None,
+        }
+    }
+
+    /// Takes `event` for the open list whose frame, search and list are `parts`: the keys that
+    /// walk and choose go to the list, the rest of the keys and the text to the search; a press
+    /// goes to what it went down on, and so do its moves and its release; the wheel goes to the
+    /// list only over it; a move with no press lights both (the button of the search, a line), and
+    /// the pointer gone from the window puts both out.
     fn play<M: Models + ?Sized>(
         &mut self,
         event: Event<'_>,
         (text, look): (&Text, &Look),
         models: &M,
-        (frame, search, view): (Rect, Rect, Rect),
+        (frame, search, list): (Rect, Rect, Rect),
     ) -> ModelIntent {
-        let found = self.found_count(models);
-        // Already within the content: the bar below brings its place within it the same way.
-        let rows = self.rows(look, view, found);
-        if self.scroll.event(event, look, view, rows.content()) {
-            return ModelIntent::None;
-        }
-        match event {
+        let (to_search, to_list) = match event {
             Event::Key(Key::Escape, _) => {
                 self.close();
                 return ModelIntent::Closed;
             }
-            Event::Key(key @ (Key::Up | Key::Down), _) => {
-                if let Some((index, place)) = self.step(models, key == Key::Down) {
-                    self.lit = Some(index);
-                    self.scroll.offset = rows.reveal(place);
-                }
-                return ModelIntent::None;
+            // Tab would validate the search and leave the typing nowhere while the list stays
+            // open: the search keeps the keys.
+            Event::Key(Key::Tab, _) => return ModelIntent::None,
+            Event::Key(Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Enter, _) => {
+                (false, true)
             }
-            Event::Key(Key::Enter, _) => {
-                return match self.lit {
-                    Some(index) => {
-                        self.close();
-                        ModelIntent::Chosen(index)
-                    }
-                    None => ModelIntent::None,
-                };
+            Event::Key(..) | Event::Text(_) => (true, false),
+            // A press under way ends with the focus: its release will never come; the thumb of
+            // the list it held is let go.
+            Event::FocusLost => {
+                self.pressed = None;
+                (true, true)
             }
             Event::Down(point, _) if !frame.contains(point) => {
                 self.close();
                 return ModelIntent::Closed;
             }
-            Event::Down(point, _) if view.contains(point) => {
-                let index = rows
-                    .at(point)
-                    .and_then(|place| self.nth_found(models, place));
-                return match index {
-                    Some(index) if models.refusal(index).is_none() => {
-                        self.close();
-                        ModelIntent::Chosen(index)
-                    }
-                    _ => ModelIntent::None,
+            Event::Down(point, _) => {
+                let pressed = if search.contains(point) {
+                    Pressed::Search
+                } else if list.contains(point) {
+                    Pressed::List
+                } else {
+                    Pressed::Margin
                 };
+                self.pressed = Some(pressed);
+                pressed.goes_to()
             }
-            Event::Move(point, _) if view.contains(point) => {
-                self.lit = rows
-                    .at(point)
-                    .and_then(|place| self.nth_found(models, place))
-                    .filter(|index| models.refusal(*index).is_none())
-                    .or(self.lit);
-            }
-            // Tab, or a press in the margin of the frame, would validate the search and leave
-            // the typing nowhere while the list stays open: the search keeps the keys.
-            Event::Key(Key::Tab, _) => return ModelIntent::None,
-            Event::Down(point, _) if !search.contains(point) => return ModelIntent::None,
-            _ => {}
+            // The pointer gone from the window puts out what it lit in both, a press held or not.
+            Event::Move(..) if event.is_pointer_gone() => (true, true),
+            Event::Move(..) => self.pressed.map_or((true, true), Pressed::goes_to),
+            Event::Up(..) => self.pressed.take().map_or((false, false), Pressed::goes_to),
+            Event::Wheel(point, _) => (false, list.contains(point)),
+            Event::Tick(_) => (false, true),
+            _ => (false, false),
+        };
+        let mut meant = ModelIntent::None;
+        if to_list {
+            let listed = Self::listed(&self.finds, self.search.text(), models);
+            let intent = if let Event::Key(..) = event {
+                // The lines a page moves by, measured before a key that no pointer measured.
+                self.list.fit_page(look, &listed, list);
+                self.list.event_opener(event, &listed)
+            } else {
+                self.list.event_framed(event, look, &listed, list)
+            };
+            drop(listed);
+            meant = self.meant(intent, models);
         }
-        if self.search.event(event, search, look, text) == Intent::Edited {
-            self.lit = None;
-            self.scroll.offset = 0;
+        if to_search
+            && self.list.is_open()
+            && self.search.event(event, search, look, text) == Intent::Edited
+        {
+            self.list.back_to_top();
         }
-        ModelIntent::None
+        meant
     }
 
     /// The height of the control: its picture as high as a control, the space of a line of a list
@@ -407,49 +448,13 @@ impl ModelChoice {
         placeholder: &str,
         size: (i64, i64),
     ) {
-        if !self.open {
+        if !self.list.is_open() {
             return;
         }
-        let (frame, search, view) = Self::inside(look, Rect::new(0, 0, size.0, size.1));
+        let (frame, search, list) = Self::inside(look, Rect::new(0, 0, size.0, size.1));
         paint::surface_frame(canvas, look, frame);
-        self.draw_inside(canvas, (text, look), models, (search, view), placeholder);
-    }
-
-    /// Draws the search at `search` and the lines in view at `view` of its open list.
-    fn draw_inside<M: Models + ?Sized>(
-        &mut self,
-        canvas: &mut Canvas,
-        (text, look): (&Text, &Look),
-        models: &M,
-        (search, view): (Rect, Rect),
-        placeholder: &str,
-    ) {
         self.search.draw(canvas, text, look, search, placeholder);
-        let kept = self.kept(models);
-        let found = kept
-            .as_ref()
-            .map_or_else(|| models.count(), |kept| kept.len());
-        let rows = self.rows(look, view, found);
-        let before = paint::clip(canvas, view);
-        // Only the lines in view are read: the models found before them are stepped over.
-        for place in rows.seen() {
-            let index = kept.as_ref().map_or(place, |kept| kept[place]);
-            let line = rows.place(place);
-            let refusal = models.refusal(index);
-            let spec = match refusal {
-                Some(why) => TileSpec {
-                    sentence: why,
-                    ..models.model(index)
-                },
-                None => models.model(index),
-            };
-            draw_picture_line(canvas, (text, look), line, &spec, self.lit == Some(index));
-            if refusal.is_some() {
-                // Greyed over the ground of the list.
-                paint::grey(canvas, look, line, look.surface);
-            }
-        }
-        canvas.restore(before);
-        self.scroll.draw(canvas, look, view, rows.content());
+        let listed = Self::listed(&self.finds, self.search.text(), models);
+        self.list.draw_pictures(canvas, (text, look), &listed, list);
     }
 }

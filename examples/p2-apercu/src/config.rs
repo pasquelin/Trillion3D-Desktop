@@ -52,10 +52,6 @@ const REPLACED_SHORTCUT: &str = "shortcut.replaced";
 const TEXT_BYTES: usize = 256;
 const SEARCH_BYTES: usize = 64;
 
-/// The room of the search in small letters: a letter in small letters takes at most half again
-/// its bytes, so three times holds it with room to spare.
-const QUERY_BYTES: usize = 3 * SEARCH_BYTES;
-
 /// A page: what names it, on the command line (`--settings`) and in the list, what it is for, the
 /// settings of the engine it shows (by the first segment of their names).
 struct PageDecl {
@@ -172,12 +168,14 @@ fn slot_rects(control: Rect, look: &Look) -> [Rect; SLOTS] {
     ]
 }
 
-/// What holds a combination a capture is given: the line of another command, or a row of the
-/// menus of the system, which keeps it ([`crate::sysmenu::kept_by_bar`]).
+/// What keeps a combination a capture is given from its place: the line of another command that
+/// holds it, a row of the menus of the system, which keeps it ([`crate::sysmenu::kept_by_bar`]),
+/// or the flight, which takes a key alone ([`command::may_hold`]).
 #[derive(Debug, Clone, Copy)]
 enum Holder {
     Line(usize),
     Menu(&'static crate::shell::Line),
+    KeyAlone,
 }
 
 /// A combination pressed in a capture that another command holds, or given back by the button that
@@ -228,7 +226,7 @@ struct Row {
     name: Cow<'static, str>,
     title: Cow<'static, str>,
     help: &'static str,
-    /// Its title and name in small letters, for the search.
+    /// Its title and name, for the search ([`widgets::holds`], letters of either case alike).
     words: String,
     source: Source,
     control: Control,
@@ -352,9 +350,6 @@ pub(crate) struct Config {
     /// was laid out with (a look changed lays it out again).
     layout: Layout,
     laid_for: Option<Look>,
-    /// The words of the search in small letters, in their own room: what the lines are searched
-    /// for.
-    query: String,
     /// The items the view shows, whole or in part, with their rectangles, in their own storage;
     /// and the scroll they were placed at, none once the items or the layout changed.
     visible: Vec<(Item, Rect)>,
@@ -539,7 +534,6 @@ impl Config {
             content: 0.0,
             layout: Layout::default(),
             laid_for: None,
-            query: String::with_capacity(QUERY_BYTES),
             visible: Vec::new(),
             placed: None,
             scroll: ScrollBar::default(),
@@ -710,7 +704,7 @@ impl Config {
                 name: Cow::Borrowed(row.name),
                 title: Cow::Borrowed(title),
                 help: row.help.map_or("", |help| help.text(language)),
-                words: format!("{} {}", title.to_lowercase(), row.name),
+                words: format!("{title} {}", row.name),
                 source: Source::Sample(rank),
                 control,
                 staged: None,
@@ -727,7 +721,7 @@ impl Config {
     fn add_specials(&mut self) {
         let language = self.language;
         let mut shown = |page, title: Cow<'static, str>, help: &'static str, control| {
-            let words = title.to_lowercase();
+            let words = title.to_string();
             self.rows.push(Row {
                 page,
                 section: None,
@@ -786,6 +780,7 @@ impl Config {
             let scope = match context {
                 KeyContext::View => Label::ScopeScene,
                 KeyContext::Everywhere => Label::ScopeGlobal,
+                KeyContext::Flight => Label::ScopeFlight,
             };
             shown(
                 PageId::Shortcuts,
@@ -889,7 +884,7 @@ impl Config {
             self.rows.push(Row {
                 page,
                 section: Some(section),
-                words: name.to_lowercase(),
+                words: name.to_owned(),
                 title: Cow::Owned(name.to_owned()),
                 name: Cow::Owned(name.to_owned()),
                 help,
@@ -981,12 +976,9 @@ impl Config {
     fn show(&mut self, text: &Text, look: &Look) {
         self.items.clear();
         if self.searching() {
-            self.query.clear();
-            for letter in self.search.text().trim().chars() {
-                self.query.extend(letter.to_lowercase());
-            }
+            let searched = self.search.text();
             for (index, row) in self.rows.iter().enumerate() {
-                if row.source != Source::Shown && row.words.contains(self.query.as_str()) {
+                if row.source != Source::Shown && widgets::holds(&row.words, searched) {
                     self.items.push(Item::Row(index));
                 }
             }
@@ -1549,7 +1541,8 @@ impl Config {
     }
 
     /// Shows the warning that `holder` holds `combination` (the command of a line, or a row of the
-    /// menus of the system, named), under the line `index`, for its place `slot`.
+    /// menus of the system, named; or the flight, which takes a key alone), under the line
+    /// `index`, for its place `slot`.
     fn warn_held(
         &mut self,
         (index, slot): (usize, usize),
@@ -1558,19 +1551,17 @@ impl Config {
         (text, look): (&Text, &Look),
     ) {
         let mut words = String::new();
-        let menu_row;
-        let name = match holder {
-            Holder::Line(line) => self.rows.get(line).map_or("", |row| &*row.title),
-            Holder::Menu(row) => {
-                menu_row = row.text(self.language);
-                &menu_row
+        let taken = Label::ShortcutTaken.text(self.language);
+        match holder {
+            Holder::Line(line) => {
+                let name = self.rows.get(line).map_or("", |row| &*row.title);
+                crate::labels::fill(&mut words, taken, &[name]);
             }
-        };
-        crate::labels::fill(
-            &mut words,
-            Label::ShortcutTaken.text(self.language),
-            &[name],
-        );
+            Holder::Menu(row) => {
+                crate::labels::fill(&mut words, taken, &[row.text(self.language).as_str()])
+            }
+            Holder::KeyAlone => words.push_str(Label::ShortcutKeyAlone.text(self.language)),
+        }
         self.conflict = Some(Conflict {
             row: index,
             slot,
@@ -1596,7 +1587,7 @@ impl Config {
         let Some(Control::Capture(shortcut)) = self.rows.get(index).map(|row| &row.control) else {
             return;
         };
-        let context = shortcut.context;
+        let (action, context) = (shortcut.action, shortcut.context);
         let waiting = shortcut.waiting();
         let mut captures = shortcut.captures;
         let rects = slot_rects(control, look);
@@ -1618,7 +1609,9 @@ impl Config {
         }
         // Kept by a row of the menus of the system first, another command holding it too or not
         // (a file of an earlier version may give it one): the system would play that row, never
-        // this command, and nothing takes it from there. Else held by another command.
+        // this command, and nothing takes it from there. Then keys held with a key, or a sign
+        // Shift makes another, which a way of the flight never holds. Else held by another
+        // command.
         let held = outcome.and_then(|(slot, intent)| {
             let (combination, line) = match intent {
                 CaptureIntent::Captured(key, mods) => ((key, mods), None),
@@ -1629,6 +1622,7 @@ impl Config {
             };
             let holder = crate::sysmenu::kept_by_bar(combination)
                 .map(Holder::Menu)
+                .or_else(|| (!command::may_hold(action, combination)).then_some(Holder::KeyAlone))
                 .or(line.map(Holder::Line))?;
             Some((slot, holder, combination))
         });
@@ -2425,8 +2419,9 @@ impl Config {
                                 row,
                                 (&conflict.words, replace),
                             ),
-                            // Nothing takes it from a row of the menus of the system.
-                            Holder::Menu(_) => {
+                            // Nothing takes it from a row of the menus of the system, nor
+                            // gives the flight keys held with a key.
+                            Holder::Menu(_) | Holder::KeyAlone => {
                                 AlertLine::draw_alone(canvas, (text, look), row, &conflict.words);
                             }
                         }
@@ -3822,6 +3817,44 @@ mod tests {
         // Escape closes the warning: the place is as it was.
         let _ = config.event(Event::Key(Key::Escape, Mods::default()), setup, &session);
         assert_eq!(config.capture_seen(Action::Undo), before);
+    }
+
+    /// A way of the flight takes a key alone: Option and ↑ captured for it is not taken, its
+    /// warning says so with no button to replace it, and nothing is told to the session; I alone
+    /// is taken.
+    #[test]
+    fn a_way_of_the_flight_captures_a_key_alone_and_warns_of_keys_held_with_it() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Shortcuts);
+        let Some(&way) = command::BOUND
+            .iter()
+            .find(|action| action.context() == KeyContext::Flight)
+        else {
+            panic!("a way of the flight on the page");
+        };
+        let before = config.capture_seen(way);
+        assert!(config.press_shortcut((way, 0), setup, &session));
+        let option_up = Event::Key(Key::Up, Mods::NONE.with_alt(true));
+        let told = config.event(option_up, setup, &session);
+        assert_eq!(told, ConfigIntent::None, "nothing told to the session");
+        let words = config
+            .conflict
+            .as_ref()
+            .map(|conflict| conflict.words.as_str());
+        assert_eq!(words, Some(Label::ShortcutKeyAlone.text(Language::French)));
+        assert!(
+            !config.press_replace(setup, &session),
+            "no button to replace"
+        );
+        let _ = config.event(Event::Key(Key::Escape, Mods::default()), setup, &session);
+        assert_eq!(config.capture_seen(way), before);
+        assert!(config.press_shortcut((way, 0), setup, &session));
+        let _ = config.event(Event::Key(Key::Letter('i'), Mods::NONE), setup, &session);
+        assert!(config.conflict.is_none(), "I alone is taken");
+        assert_ne!(config.capture_seen(way), before);
     }
 
     /// A file of an earlier version gives a command a combination a row of the menus of the

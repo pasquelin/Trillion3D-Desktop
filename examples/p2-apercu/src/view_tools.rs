@@ -1,6 +1,6 @@
 //! The bars of tools over the view of the scene (`docs/references/trillion3d-interface.md`
 //! §4.11, §7.2): the column of tools at its top left and the bar beside it, each the component of
-//! a bar of tools ([`widgets::Toolbar`]); here only what they hold. The column: the tools that add
+//! a bar of tools (`widgets::Toolbar`); here only what they hold. The column: the tools that add
 //! (their kinds a list of modes), choose and move (the one armed in the accent), and those the
 //! engine has not yet, greyed; while an entity is chosen, the tools that act on it too (delete and
 //! frame play their commands), which leave it while nothing is; in a view too low for it, it wraps
@@ -44,12 +44,17 @@ impl Bar {
     }
 }
 
-/// What the column knows of the editor: whether the tool that moves is armed, and the entity
-/// chosen, if one is.
+/// What the bars know of the editor: whether the tool that moves is armed, the entity chosen, if
+/// one is, whether the scene is the document in front, the speed of the camera, in metres a
+/// second, and why what edits the world is refused for now, if it is
+/// ([`crate::session::Editor::edits_refused`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Held {
     pub(crate) moving: bool,
     pub(crate) chosen: Option<EntityHandle>,
+    pub(crate) in_front: bool,
+    pub(crate) speed: f32,
+    pub(crate) refused: Option<Label>,
 }
 
 impl Held {
@@ -58,6 +63,9 @@ impl Held {
         Self {
             moving: editor.moving,
             chosen: editor.chosen,
+            in_front: editor.history.in_front(),
+            speed: editor.camera.speed(),
+            refused: editor.edits_refused(),
         }
     }
 }
@@ -141,6 +149,28 @@ const COLUMN_CHOSEN: [Slot; 25] = [
     Slot::Views,
 ];
 
+impl Slot {
+    /// The command whose rule the tool of the place plays by, if it plays one: the rule its key
+    /// and its row of a menu play by.
+    fn rule(self) -> Option<Action> {
+        match self {
+            Self::AddShape => Some(Action::CreateBox),
+            Self::Choose => Some(Action::ToolSelect),
+            Self::Move => Some(Action::ToolMove),
+            Self::Delete => Some(Action::Remove),
+            Self::Frame => Some(Action::FrameChosen),
+            Self::Hide => Some(Action::HideChosen),
+            _ => None,
+        }
+    }
+
+    /// Why its tool waits, greyed, as `held` holds, if it does: it edits the world while one is
+    /// being made, which its command refuses ([`Action::waits_for`]).
+    fn waits(self, held: Held) -> Option<Label> {
+        self.rule()?.waits_for(held.refused)
+    }
+}
+
 /// The places of the column, an entity `chosen` or not.
 fn column(chosen: bool) -> &'static [Slot] {
     if chosen { &COLUMN_CHOSEN } else { &COLUMN_BARE }
@@ -180,11 +210,14 @@ const NUMBERS: [usize; NUMBER_LISTS] = [2, 3, 7, 8, 9];
 const SURFACE: usize = 5;
 const ENDING: usize = 3;
 /// The list of the speed of the camera in the bar.
-pub(crate) const SPEED: usize = NUMBERS[0];
-/// Among the lists of numbers, the one of the field of view and the one of the step of the grid
-/// (see [`numbers`]).
+pub(crate) const SPEED: usize = NUMBERS[SPEED_LIST];
+/// Among the lists of numbers, the one of the speed of the camera, the one of the field of view,
+/// the one of the step of the grid, and those the engine does not use yet, greyed: the steps of an
+/// angle and of a scale, whose tools are not in the engine (see [`numbers`]).
+const SPEED_LIST: usize = 0;
 const FIELD_LIST: usize = 1;
 const GRID_LIST: usize = 2;
+const UNUSED_LISTS: [usize; 2] = [3, 4];
 
 /// The lists of numbers of the bar: the speed of the camera, the field of view, the steps of the
 /// grid, of an angle, of a scale.
@@ -225,6 +258,9 @@ const OBJECTS: [Label; 13] = [
 const MODES: [Label; 3] = [Label::ModeSelect, Label::ModeTerrain, Label::ModePlants];
 /// How what is moved lies on a surface.
 const SURFACES: [Label; 2] = [Label::Oriented, Label::SurfaceFlat];
+/// The line the list of [`SURFACES`] shows: the first, the list greyed while nothing moved lies on
+/// a surface.
+const SURFACE_SHOWN: usize = 0;
 /// The count of the views of the engine in each of its families, family after family in the order
 /// of its table (their words: [`Label::EngineViewFamily`], [`Label::EngineView`]).
 const VIEW_FAMILIES: [usize; ENGINE_VIEW_FAMILY_COUNT] = [1, 9, 4, 11, 6, 12, 4, 9, 8, 12, 7];
@@ -245,7 +281,7 @@ enum Unit {
 /// the one it starts on (the default of its setting).
 fn numbers(list: usize) -> (&'static [f64], Unit, f64) {
     match list {
-        0 => (&theme::CAMERA_SPEEDS, Unit::Speed, theme::CAMERA_SPEED),
+        SPEED_LIST => (&theme::CAMERA_SPEEDS, Unit::Speed, theme::CAMERA_SPEED),
         FIELD_LIST => (
             &theme::FIELDS_OF_VIEW,
             Unit::Degrees,
@@ -307,28 +343,65 @@ impl Words {
             let drawn = index == VIEW_DRAWN;
             *slot = line(Label::EngineView(index).text(language), Some(drawn), !drawn);
         }
-        let sign = crate::labels::decimal_sign();
         for (list, words) in self.numbers.iter_mut().enumerate() {
             let (values, unit, _) = numbers(list);
             words.clear();
             for value in values {
                 let mut word = String::new();
-                if matches!(unit, Unit::Times) {
-                    word.push('×');
-                }
-                let _ = write_number(&mut word, *value, decimals(*value, unit), sign);
-                match unit {
-                    Unit::Speed => word.push_str(" m/s"),
-                    Unit::Degrees => word.push('°'),
-                    Unit::Metres => {
-                        word.push(' ');
-                        word.push_str(Label::Metres.text(language));
-                    }
-                    Unit::Times => {}
-                }
+                write_value(&mut word, *value, unit, language);
                 words.push(word);
             }
         }
+    }
+}
+
+/// Writes `value` in `unit` in `word`, as a line of a list of numbers of the bar writes it in
+/// `language`.
+fn write_value(word: &mut String, value: f64, unit: Unit, language: Language) {
+    if matches!(unit, Unit::Times) {
+        word.push('×');
+    }
+    let sign = crate::labels::decimal_sign();
+    let _ = write_number(word, value, decimals(value, unit), sign);
+    match unit {
+        Unit::Speed => word.push_str(" m/s"),
+        Unit::Degrees => word.push('°'),
+        Unit::Metres => {
+            word.push(' ');
+            word.push_str(Label::Metres.text(language));
+        }
+        Unit::Times => {}
+    }
+}
+
+/// The line of the list of the speeds of the camera that is `speed` metres a second, if one is:
+/// the one it shows ticked.
+fn speed_line(speed: f32) -> Option<usize> {
+    theme::CAMERA_SPEEDS
+        .iter()
+        .position(|value| (value - f64::from(speed)).abs() < theme::NUMBER_EPSILON)
+}
+
+/// The line of the list of the speeds of the camera that has its speed ([`speed_line`]), and the
+/// words of a speed no line has (one a terminal gave): both found again only when the speed or the
+/// language changes, never at an image.
+#[derive(Debug, Default)]
+struct SpeedWord {
+    written: Option<(f32, Language)>,
+    line: Option<usize>,
+    word: String,
+}
+
+impl SpeedWord {
+    /// The line of `speed` and its words in `language`, found again only when either changed.
+    fn of(&mut self, speed: f32, language: Language) -> (Option<usize>, &str) {
+        if self.written != Some((speed, language)) {
+            self.written = Some((speed, language));
+            self.line = speed_line(speed);
+            self.word.clear();
+            write_value(&mut self.word, f64::from(speed), Unit::Speed, language);
+        }
+        (self.line, &self.word)
     }
 }
 
@@ -342,17 +415,28 @@ fn line(label: &str, tick: Option<bool>, disabled: bool) -> MenuEntry<'_> {
     })
 }
 
-/// What the lists chose.
+/// What the lists chose (the list of the surface, greyed, chooses nothing: [`SURFACE_SHOWN`]).
 #[derive(Debug, Clone, Copy)]
 struct Chosen {
     mode: usize,
     numbers: [usize; NUMBER_LISTS],
-    surface: usize,
+}
+
+impl Chosen {
+    /// What the lists chose, the list of the speeds on `line`, that of the camera's speed (none
+    /// when no line has it).
+    fn with_speed(self, line: Option<usize>) -> Self {
+        let mut numbers = self.numbers;
+        numbers[SPEED_LIST] = line.unwrap_or(usize::MAX);
+        Self { numbers, ..self }
+    }
 }
 
 /// The lines of every list of the bars, and the value each list shows.
 struct Lines<'a> {
     shapes: [MenuEntry<'a>; SHAPES.len()],
+    /// The same, all greyed: the list of the tool that adds while it waits ([`Slot::waits`]).
+    shapes_waiting: [MenuEntry<'a>; SHAPES.len()],
     lights: [MenuEntry<'a>; LIGHTS.len()],
     objects: [MenuEntry<'a>; OBJECTS.len()],
     modes: [MenuEntry<'a>; MODES.len()],
@@ -386,7 +470,10 @@ fn view_families<'a>(
 }
 
 impl<'a> Lines<'a> {
-    fn new(words: &'a Words, chosen: Chosen, language: Language) -> Self {
+    /// The lines of the lists of `words` in `language`, those `chosen` ticked; the speed of the
+    /// camera on the line of the list that has it, else none ticked and `speed` shown, the words
+    /// of the speed no line has.
+    fn new(words: &'a Words, chosen: Chosen, (language, speed): (Language, &'a str)) -> Self {
         let tick = |index: usize, at: usize| Some(index == at);
         let numbers = std::array::from_fn(|list| {
             let words = &words.numbers[list];
@@ -397,15 +484,17 @@ impl<'a> Lines<'a> {
             (lines, words.len().min(LINES_MOST))
         });
         let shown_number = |list: usize| {
+            let odd = if list == SPEED_LIST { speed } else { "" };
             words.numbers[list]
                 .get(chosen.numbers[list])
-                .map_or("", String::as_str)
+                .map_or(odd, String::as_str)
         };
         let word = |labels: &[Label], at: usize| labels.get(at).map_or("", |l| l.text(language));
         Self {
             shapes: std::array::from_fn(|index| {
                 line(SHAPES[index].text(language), None, index != 0)
             }),
+            shapes_waiting: SHAPES.map(|label| line(label.text(language), None, true)),
             lights: LIGHTS.map(|label| line(label.text(language), None, true)),
             objects: OBJECTS.map(|label| line(label.text(language), None, true)),
             modes: std::array::from_fn(|index| {
@@ -418,32 +507,37 @@ impl<'a> Lines<'a> {
             surfaces: std::array::from_fn(|index| {
                 line(
                     SURFACES[index].text(language),
-                    tick(index, chosen.surface),
+                    tick(index, SURFACE_SHOWN),
                     false,
                 )
             }),
             numbers,
             shown: (
                 word(&MODES, chosen.mode),
-                word(&SURFACES, chosen.surface),
+                word(&SURFACES, SURFACE_SHOWN),
                 std::array::from_fn(shown_number),
             ),
             views: view_families(&words.views, language),
         }
     }
 
-    /// The item of the place `slot` of the column; `moving` whether the tool that moves is armed.
-    /// The tools the engine has not yet are greyed: they do nothing.
-    fn column_item(&'a self, slot: Slot, moving: bool) -> ToolItem<'a> {
+    /// The item of the place `slot` of the column, as `held` holds (whether the tool that moves
+    /// is armed). The tools the engine has not yet are greyed: they do nothing; those that edit
+    /// the world too, while one is being made ([`Slot::waits`]).
+    fn column_item(&'a self, slot: Slot, held: Held) -> ToolItem<'a> {
+        let moving = held.moving;
+        let waits = slot.waits(held).is_some();
         let off = |icon| ToolItem::button(icon, false, true);
         let with_modes = |icon, modes| {
             ToolItem::Tool(Tool {
                 modes,
+                disabled: waits,
                 ..Tool::new(icon)
             })
         };
         match slot {
             Slot::Rule => ToolItem::Separator,
+            Slot::AddShape if waits => with_modes(Icon::Shapes, &self.shapes_waiting),
             Slot::AddShape => with_modes(Icon::Shapes, &self.shapes),
             Slot::AddLight => with_modes(Icon::Bulb, &self.lights),
             Slot::AddObject => with_modes(Icon::PlaceShapes, &self.objects),
@@ -456,12 +550,12 @@ impl<'a> Lines<'a> {
             Slot::HandleSpace => off(Icon::AxesLocked),
             Slot::Duplicate => off(Icon::Copy),
             Slot::Group => off(Icon::FolderPlus),
-            Slot::Delete => ToolItem::button(Icon::Trash, false, false),
+            Slot::Delete => ToolItem::button(Icon::Trash, false, waits),
             Slot::Display => off(Icon::Hexagon),
             Slot::Quad => off(Icon::Grid),
             Slot::Frame => ToolItem::button(Icon::CropFree, false, false),
             Slot::Isolate => off(Icon::EyeCheck),
-            Slot::Hide => off(Icon::EyeOff),
+            Slot::Hide => ToolItem::button(Icon::EyeOff, false, waits),
             Slot::Views => with_modes(Icon::LayersSearch, &self.views),
         }
     }
@@ -474,35 +568,42 @@ impl<'a> Lines<'a> {
             Bar::Column => {
                 let slots = column(held.chosen.is_some());
                 for (item, slot) in items.iter_mut().zip(slots) {
-                    *item = self.column_item(*slot, held.moving);
+                    *item = self.column_item(*slot, held);
                 }
                 (items, slots.len())
             }
             Bar::Row => {
-                let list = |icon, value, lines: &'a [MenuEntry<'a>]| {
+                // A list whose choice nothing uses yet is greyed, its tooltip says why: what is
+                // moved does not lie on a surface, nothing pivots nor scales.
+                let list = |icon, value, lines: &'a [MenuEntry<'a>], disabled| {
                     ToolItem::List(ToolList {
                         icon: Some(icon),
                         value,
                         lines,
-                        disabled: false,
+                        disabled,
                     })
                 };
                 let (mode, surface, numbers) = self.shown;
                 let number = |at: usize, icon| {
                     let (lines, count) = &self.numbers[at];
-                    list(icon, numbers[at], &lines[..*count])
+                    list(
+                        icon,
+                        numbers[at],
+                        &lines[..*count],
+                        UNUSED_LISTS.contains(&at),
+                    )
                 };
                 let row: [ToolItem<'a>; ROW_ITEMS] = [
-                    list(Icon::SelectBox, mode, &self.modes),
+                    list(Icon::SelectBox, mode, &self.modes, false),
                     ToolItem::Separator,
-                    number(0, Icon::Walk),
-                    number(1, Icon::Aperture),
+                    number(SPEED_LIST, Icon::Walk),
+                    number(FIELD_LIST, Icon::Aperture),
                     ToolItem::Separator,
-                    list(Icon::Anchor, surface, &self.surfaces),
+                    list(Icon::Anchor, surface, &self.surfaces, true),
                     ToolItem::Separator,
-                    number(2, Icon::Grid),
-                    number(3, Icon::Angle),
-                    number(4, Icon::Scale),
+                    number(GRID_LIST, Icon::Grid),
+                    number(UNUSED_LISTS[0], Icon::Angle),
+                    number(UNUSED_LISTS[1], Icon::Scale),
                     ToolItem::Separator,
                     // Play in green, Stop in red, as the web editor's transport.
                     ToolItem::Tool(Tool {
@@ -543,7 +644,9 @@ pub(crate) enum ToolAsk {
 pub(crate) struct ViewTools {
     bars: [Toolbar; 2],
     words: Words,
+    /// What the lists chose; the speed of the camera is the camera's, never kept here.
     chosen: Chosen,
+    speed_word: SpeedWord,
     /// The top left of each bar's frame, and its size, where it was last drawn (none: not drawn).
     frames: [Option<Rect>; 2],
     /// The items of the bar kept before those that end it, where it was last drawn; and as many
@@ -587,11 +690,8 @@ impl ViewTools {
                 Toolbar::new(ROW_ITEMS, ToolHost::Bar, Lay::Row),
             ],
             words: Words::new(),
-            chosen: Chosen {
-                mode: 0,
-                numbers,
-                surface: 0,
-            },
+            chosen: Chosen { mode: 0, numbers },
+            speed_word: SpeedWord::default(),
             frames: [None; 2],
             keep: ROW_ITEMS - ENDING,
             kept: ROW_ITEMS - ENDING,
@@ -621,11 +721,13 @@ impl ViewTools {
             bars,
             words,
             chosen,
+            speed_word,
             frames,
             keep,
             ..
         } = self;
-        let lines = Lines::new(words, *chosen, language);
+        let (line, speed) = speed_word.of(held.speed, language);
+        let lines = Lines::new(words, chosen.with_speed(line), (language, speed));
         let (items, count) = lines.items(bar, held, *keep);
         let at = frames[bar.index()].map_or((0, 0), |frame| (frame.x, frame.y));
         with(&mut bars[bar.index()], &items[..count], at)
@@ -769,25 +871,47 @@ impl ViewTools {
         })
     }
 
-    /// What the tooltip of the item `index` of the bar `bar` as last drawn says, an entity
-    /// `chosen` or not: its name, and for a tool that acts on what is chosen what it does (and the
-    /// shortcut of its command, if it plays one); else that the engine has it not yet. An item that
-    /// ends the bar is named by its place in the whole bar, whatever gave way before it.
-    pub(crate) fn tip_of(&self, bar: Bar, drawn: usize, chosen: bool) -> ToolTip {
+    /// What the tooltip of the item `drawn` of the bar `bar` as last drawn says, as `held` holds:
+    /// its name, and for a tool that acts on what is chosen what it does (and the shortcut of its
+    /// command, if it plays one); else that the engine has it not yet. A tool that waits while a
+    /// world is being made says why instead of what it does ([`Slot::waits`]). An item that ends
+    /// the bar is named by its place in the whole bar, whatever gave way before it.
+    pub(crate) fn tip_of(&self, bar: Bar, drawn: usize, held: Held) -> ToolTip {
         let index = match bar {
             Bar::Row if drawn >= self.kept => drawn - self.kept + ROW_ITEMS - ENDING,
             _ => drawn,
         };
+        let chosen = held.chosen.is_some();
+        let said = Self::said(bar, index, chosen);
+        let why = match bar {
+            Bar::Column => column(chosen).get(index).and_then(|slot| slot.waits(held)),
+            Bar::Row => None,
+        };
+        ToolTip {
+            explains: why.or(said.explains),
+            ..said
+        }
+    }
+
+    /// What the tooltip of the item at `index` of the whole bar `bar` says, an entity `chosen` or
+    /// not, whatever is refused for now ([`Self::tip_of`]).
+    fn said(bar: Bar, index: usize, chosen: bool) -> ToolTip {
         let acts = |name, explains, action: Option<Action>| ToolTip {
             name,
             explains: Some(explains),
             action,
         };
+        // A tool whose key plays it names that key, read from the shortcuts of the session.
+        let keyed = |name, action| ToolTip {
+            name,
+            explains: None,
+            action: Some(action),
+        };
         let name = match (bar, index) {
             (Bar::Column, _) => match column(chosen).get(index) {
                 Some(Slot::AddShape) => Label::GroupShapes,
-                Some(Slot::Choose) => Label::ToolSelect,
-                Some(Slot::Move) => Label::ToolMove,
+                Some(Slot::Choose) => return keyed(Label::ToolSelect, Action::ToolSelect),
+                Some(Slot::Move) => return keyed(Label::ToolMove, Action::ToolMove),
                 Some(Slot::Views) => Label::EngineViews,
                 Some(Slot::Duplicate) => {
                     return acts(Label::ToolDuplicate, Label::ToolDuplicateHelp, None);
@@ -797,15 +921,21 @@ impl ViewTools {
                     let remove = Some(Action::Remove);
                     return acts(Label::ToolDelete, Label::ToolDeleteHelp, remove);
                 }
-                Some(Slot::Frame) => return acts(Label::ToolFrame, Label::ToolFrameHelp, None),
+                Some(Slot::Frame) => {
+                    let frame = Some(Action::FrameChosen);
+                    return acts(Label::ToolFrame, Label::ToolFrameHelp, frame);
+                }
                 Some(Slot::Isolate) => {
                     return acts(Label::ToolIsolate, Label::ToolIsolateHelp, None);
                 }
-                Some(Slot::Hide) => return acts(Label::ToolHide, Label::ToolHideHelp, None),
+                Some(Slot::Hide) => {
+                    let hide = Some(Action::HideChosen);
+                    return acts(Label::ToolHide, Label::ToolHideHelp, hide);
+                }
                 _ => Label::NotYet,
             },
             (Bar::Row, MODE) => Label::ModeSelect,
-            (Bar::Row, SURFACE) => Label::Oriented,
+            (Bar::Row, SPEED) => Label::RowFlySpeed,
             _ => Label::NotYet,
         };
         ToolTip {
@@ -842,11 +972,13 @@ impl ViewTools {
             bars,
             words,
             chosen,
+            speed_word,
             frames,
             keep,
             ..
         } = self;
-        let lines = Lines::new(words, *chosen, language);
+        let (line, speed) = speed_word.of(held.speed, language);
+        let lines = Lines::new(words, chosen.with_speed(line), (language, speed));
         for bar in Bar::ALL {
             if let Some(frame) = frames[bar.index()] {
                 let (items, count) = lines.items(bar, held, *keep);
@@ -904,25 +1036,47 @@ impl ViewTools {
     /// What the intent `intent` of the bar `bar` asks, as `held` holds: a tool armed, a box
     /// added, what is chosen removed or framed, a line kept.
     fn chose(&mut self, bar: Bar, intent: ToolIntent, held: Held) -> ToolAsk {
+        // A tool of the column plays by the rule its key and its row of a menu play by (the scene
+        // in front, something chosen for what acts on it, the world not being made for what edits
+        // it): one rule for the three.
+        let by_rule = |action: Action, rule: Action| {
+            if rule.key_heard(held.in_front, held.chosen.is_some())
+                && rule.waits_for(held.refused).is_none()
+            {
+                ToolAsk::Play(action)
+            } else {
+                ToolAsk::None
+            }
+        };
         match (bar, intent) {
+            // The tool that adds opens its list at a press: its line of the box plays.
             (Bar::Column, ToolIntent::Pressed(index)) => {
-                match (column(held.chosen.is_some()).get(index), held.chosen) {
-                    (Some(Slot::Choose), _) => ToolAsk::Play(Action::ToolSelect),
-                    (Some(Slot::Move), _) => ToolAsk::Play(Action::ToolMove),
-                    (Some(Slot::Delete), Some(_)) => ToolAsk::Play(Action::Remove),
-                    (Some(Slot::Frame), Some(entity)) => ToolAsk::Play(Action::Frame(entity)),
-                    _ => ToolAsk::None,
+                let rule = column(held.chosen.is_some())
+                    .get(index)
+                    .and_then(|slot| slot.rule());
+                match (rule, held.chosen) {
+                    (Some(Action::CreateBox) | None, _) | (Some(Action::FrameChosen), None) => {
+                        ToolAsk::None
+                    }
+                    (Some(Action::FrameChosen), Some(entity)) => {
+                        by_rule(Action::Frame(entity), Action::FrameChosen)
+                    }
+                    (Some(rule), _) => by_rule(rule, rule),
                 }
             }
-            (Bar::Column, ToolIntent::Chosen(ADD_SHAPE, 0)) => ToolAsk::Play(Action::CreateBox),
+            (Bar::Column, ToolIntent::Chosen(ADD_SHAPE, 0)) => {
+                by_rule(Action::CreateBox, Action::CreateBox)
+            }
             (Bar::Row, ToolIntent::Chosen(MODE, line)) => {
                 self.chosen.mode = line;
                 ToolAsk::None
             }
-            (Bar::Row, ToolIntent::Chosen(SURFACE, line)) => {
-                self.chosen.surface = line;
-                ToolAsk::None
-            }
+            // The speed is the camera's: its command sets it.
+            (Bar::Row, ToolIntent::Chosen(SPEED, line)) => theme::CAMERA_SPEEDS
+                .get(line)
+                .map_or(ToolAsk::None, |speed| {
+                    ToolAsk::Play(Action::CameraSpeed(*speed as f32))
+                }),
             (Bar::Row, ToolIntent::Chosen(item, line)) => {
                 if let Some(list) = NUMBERS.iter().position(|at| *at == item) {
                     self.chosen.numbers[list] = line;
@@ -942,19 +1096,19 @@ impl ViewTools {
             "views" => (Bar::Column, views(chosen)),
             "mode" => (Bar::Row, MODE),
             "surface" => (Bar::Row, SURFACE),
-            "speed" => (Bar::Row, NUMBERS[0]),
-            "field" => (Bar::Row, NUMBERS[1]),
-            "grid" => (Bar::Row, NUMBERS[2]),
-            "angle" => (Bar::Row, NUMBERS[3]),
-            "scale" => (Bar::Row, NUMBERS[4]),
+            "speed" => (Bar::Row, SPEED),
+            "field" => (Bar::Row, NUMBERS[FIELD_LIST]),
+            "grid" => (Bar::Row, NUMBERS[GRID_LIST]),
+            "angle" => (Bar::Row, NUMBERS[UNUSED_LISTS[0]]),
+            "scale" => (Bar::Row, NUMBERS[UNUSED_LISTS[1]]),
             _ => return None,
         })
     }
 
-    /// The line chosen in the list of numbers at `item` of the bar, if it is one.
-    pub(crate) fn number_chosen(&self, item: usize) -> Option<usize> {
-        let list = NUMBERS.iter().position(|at| *at == item)?;
-        Some(self.chosen.numbers[list])
+    /// The line of the list of the speeds that has the camera's `speed`, if one does, as the bar
+    /// shows it in `language`: looked for again only when either changed.
+    pub(crate) fn speed_line(&mut self, speed: f32, language: Language) -> Option<usize> {
+        self.speed_word.of(speed, language).0
     }
 
     /// The value chosen in the list of numbers `list` (see [`numbers`]).
@@ -986,12 +1140,18 @@ mod tests {
     const BARE: Held = Held {
         moving: false,
         chosen: None,
+        in_front: true,
+        speed: theme::CAMERA_SPEED as f32,
+        refused: None,
     };
 
     /// The tool that chooses armed, an entity chosen.
     const CHOSEN: Held = Held {
         moving: false,
         chosen: Some(EntityHandle::DANGLING),
+        in_front: true,
+        speed: theme::CAMERA_SPEED as f32,
+        refused: None,
     };
 
     #[test]
@@ -1022,7 +1182,7 @@ mod tests {
     fn the_transport_plays_in_green_and_stops_in_red_at_the_end_of_the_row() {
         let mut words = Words::new();
         words.write(Language::French);
-        let lines = Lines::new(&words, ViewTools::new().chosen, Language::French);
+        let lines = Lines::new(&words, ViewTools::new().chosen, (Language::French, ""));
         let (items, count) = lines.items(Bar::Row, BARE, ROW_ITEMS);
         let tone = |item: ToolItem<'_>| match item {
             ToolItem::Tool(tool) => (tool.icon, tool.tone),
@@ -1054,7 +1214,7 @@ mod tests {
     fn column_glyphs(held: Held) -> Vec<Option<(Icon, bool)>> {
         let mut words = Words::new();
         words.write(Language::French);
-        let lines = Lines::new(&words, ViewTools::new().chosen, Language::French);
+        let lines = Lines::new(&words, ViewTools::new().chosen, (Language::French, ""));
         let (items, count) = lines.items(Bar::Column, held, 0);
         items[..count]
             .iter()
@@ -1089,7 +1249,7 @@ mod tests {
         ];
         assert_eq!(column_glyphs(BARE), bare);
         // An entity chosen: duplicate, group (greyed, the engine has them not) and delete after
-        // the space of the handles; frame, then isolate and hide (greyed) after the four views.
+        // the space of the handles; frame, isolate (greyed) and hide after the four views.
         assert!(
             !bare.contains(&off(Icon::Person)),
             "the figures, which nothing adds yet, are not shown"
@@ -1106,7 +1266,7 @@ mod tests {
             None,
             on(Icon::CropFree),
             off(Icon::EyeCheck),
-            off(Icon::EyeOff),
+            on(Icon::EyeOff),
             None,
             on(Icon::LayersSearch),
         ]);
@@ -1127,7 +1287,7 @@ mod tests {
         // neither a shape nor a light, in its order; greyed, the engine places none yet.
         let mut words = Words::new();
         words.write(Language::French);
-        let lines = Lines::new(&words, ViewTools::new().chosen, Language::French);
+        let lines = Lines::new(&words, ViewTools::new().chosen, (Language::French, ""));
         let (items, _) = lines.items(Bar::Column, BARE, 0);
         let ToolItem::Tool(tool) = items[ADD_SHAPE + 2] else {
             panic!("the tool that places an object");
@@ -1180,7 +1340,7 @@ mod tests {
     }
 
     #[test]
-    fn delete_and_frame_play_their_commands_on_what_is_chosen_and_the_tools_greyed_play_nothing() {
+    fn delete_frame_and_hide_play_their_commands_on_what_is_chosen_and_the_tools_greyed_nothing() {
         let mut tools = ViewTools::new();
         let press = |tools: &mut ViewTools, index| {
             tools.chose(Bar::Column, ToolIntent::Pressed(index), CHOSEN)
@@ -1194,24 +1354,108 @@ mod tests {
             press(&mut tools, at(Slot::Frame)),
             ToolAsk::Play(Action::Frame(EntityHandle::DANGLING))
         );
-        for slot in [Slot::Duplicate, Slot::Group, Slot::Isolate, Slot::Hide] {
+        assert_eq!(
+            press(&mut tools, at(Slot::Hide)),
+            ToolAsk::Play(Action::HideChosen),
+            "as Window › Hide the selection and H"
+        );
+        for slot in [Slot::Duplicate, Slot::Group, Slot::Isolate] {
             assert_eq!(press(&mut tools, at(slot)), ToolAsk::None, "{slot:?}");
         }
+        // The scene not in front: no tool plays, as neither its key nor its row of a menu does.
+        let behind = Held {
+            in_front: false,
+            ..CHOSEN
+        };
+        for slot in [Slot::Delete, Slot::Frame, Slot::Hide, Slot::Move] {
+            let ask = tools.chose(Bar::Column, ToolIntent::Pressed(at(slot)), behind);
+            assert_eq!(ask, ToolAsk::None, "{slot:?} behind");
+        }
+        // While a world is being made, what edits it plays nothing, as neither its key nor its row
+        // of a menu does; the rest plays.
+        let making = Held {
+            refused: Some(Label::RefusedMaking),
+            ..CHOSEN
+        };
+        for slot in [Slot::Delete, Slot::Hide] {
+            let ask = tools.chose(Bar::Column, ToolIntent::Pressed(at(slot)), making);
+            assert_eq!(ask, ToolAsk::None, "{slot:?} while making");
+        }
+        let frame = tools.chose(Bar::Column, ToolIntent::Pressed(at(Slot::Frame)), making);
+        assert_eq!(frame, ToolAsk::Play(Action::Frame(EntityHandle::DANGLING)));
+        let add = tools.chose(Bar::Column, ToolIntent::Chosen(ADD_SHAPE, 0), making);
+        assert_eq!(add, ToolAsk::None, "a box added while making");
         // Nothing chosen, the same places are other tools: none plays the commands of a choice.
         for index in 0..COLUMN_BARE.len() {
             let ask = tools.chose(Bar::Column, ToolIntent::Pressed(index), BARE);
             assert!(
-                !matches!(ask, ToolAsk::Play(Action::Remove | Action::Frame(_))),
+                !matches!(
+                    ask,
+                    ToolAsk::Play(Action::Remove | Action::Frame(_) | Action::HideChosen)
+                ),
                 "{index}"
             );
         }
+    }
+
+    /// The list of the speeds plays the command of the speed of the camera, and shows the speed of
+    /// the camera, ticked on its line, or written when no line has it; the lists whose choice
+    /// nothing uses yet (how what is moved lies on a surface, the steps of an angle and of a
+    /// scale) are greyed and say so.
+    #[test]
+    fn the_speed_plays_its_command_and_the_lists_nothing_uses_are_greyed_and_say_why() {
+        let mut tools = ViewTools::new();
+        for (line, speed) in theme::CAMERA_SPEEDS.iter().enumerate() {
+            let chose = ToolIntent::Chosen(SPEED, line);
+            assert_eq!(
+                tools.chose(Bar::Row, chose, BARE),
+                ToolAsk::Play(Action::CameraSpeed(*speed as f32))
+            );
+        }
+        assert_eq!(speed_line(8.0), Some(3));
+        assert_eq!(speed_line(3.0), None);
+        let words = {
+            let mut words = Words::new();
+            words.write(Language::French);
+            words
+        };
+        let chosen = ViewTools::new().chosen;
+        let mut odd = SpeedWord::default();
+        let (line, speed) = odd.of(3.0, Language::French);
+        let lines = Lines::new(&words, chosen.with_speed(line), (Language::French, speed));
+        let (items, count) = lines.items(Bar::Row, BARE, ROW_ITEMS - ENDING);
+        let list = |index: usize| match items[..count].get(index) {
+            Some(ToolItem::List(list)) => *list,
+            other => panic!("{index}: {other:?}"),
+        };
+        let mut three = String::new();
+        write_value(&mut three, 3.0, Unit::Speed, Language::French);
+        assert!(three.starts_with('3') && three.ends_with(" m/s"), "{three}");
+        assert_eq!(list(SPEED).value, three);
+        assert!(!list(SPEED).disabled);
+        let ticked = list(SPEED).lines.iter().any(|line| {
+            matches!(
+                line,
+                MenuEntry::Item(MenuItem {
+                    tick: Some(true),
+                    ..
+                })
+            )
+        });
+        assert!(!ticked, "no line is the speed of the camera");
+        for index in [SURFACE, NUMBERS[UNUSED_LISTS[0]], NUMBERS[UNUSED_LISTS[1]]] {
+            assert!(list(index).disabled, "{index} greyed");
+            assert_eq!(tools.tip_of(Bar::Row, index, BARE).name, Label::NotYet);
+        }
+        assert!(!list(NUMBERS[FIELD_LIST]).disabled && !list(NUMBERS[GRID_LIST]).disabled);
+        assert_eq!(tools.tip_of(Bar::Row, SPEED, BARE).name, Label::RowFlySpeed);
     }
 
     #[test]
     fn the_tools_that_act_on_what_is_chosen_say_their_name_and_what_they_do_in_their_bubbles() {
         let at = |slot| COLUMN_CHOSEN.iter().position(|s| *s == slot).unwrap_or(0);
         let tools = ViewTools::new();
-        let tip = |slot| tools.tip_of(Bar::Column, at(slot), true);
+        let tip = |slot| tools.tip_of(Bar::Column, at(slot), CHOSEN);
         let french = |label: Option<Label>| label.map(|label| label.text(Language::French));
         let delete = tip(Slot::Delete);
         assert_eq!(
@@ -1242,8 +1486,64 @@ mod tests {
         }
         // The menu of the views at the foot of either column.
         for chosen in [false, true] {
-            let foot = tools.tip_of(Bar::Column, views(chosen), chosen);
+            let held = if chosen { CHOSEN } else { BARE };
+            let foot = tools.tip_of(Bar::Column, views(chosen), held);
             assert_eq!(foot.name, Label::EngineViews);
+        }
+    }
+
+    /// While a world is being made, the tools of the column that edit it (add a box, delete,
+    /// hide) are greyed by the rule their keys and rows play by, their bubbles saying why; the
+    /// others stay as they are.
+    #[test]
+    fn the_tools_that_edit_the_world_are_greyed_and_say_why_while_one_is_being_made() {
+        let words = {
+            let mut words = Words::new();
+            words.write(Language::French);
+            words
+        };
+        let chosen = ViewTools::new().chosen;
+        let mut odd = SpeedWord::default();
+        let (line, speed) = odd.of(3.0, Language::French);
+        let lines = Lines::new(&words, chosen.with_speed(line), (Language::French, speed));
+        let at = |slot| COLUMN_CHOSEN.iter().position(|s| *s == slot).unwrap_or(0);
+        // A tool greyed, and its list, if it has one, with no line played.
+        let greyed = |held: Held, slot| {
+            let (items, _) = lines.items(Bar::Column, held, ROW_ITEMS - ENDING);
+            match items[at(slot)] {
+                ToolItem::Tool(tool) => {
+                    let lines_greyed = tool.modes.iter().all(|line| match line {
+                        MenuEntry::Item(item) => item.disabled,
+                        _ => true,
+                    });
+                    tool.disabled && lines_greyed
+                }
+                other => panic!("{slot:?}: {other:?}"),
+            }
+        };
+        let making = Held {
+            refused: Some(Label::RefusedMaking),
+            ..CHOSEN
+        };
+        let tools = ViewTools::new();
+        for slot in [Slot::AddShape, Slot::Delete, Slot::Hide] {
+            assert!(!greyed(CHOSEN, slot), "{slot:?} plays");
+            assert!(greyed(making, slot), "{slot:?} greyed while making");
+            let said = tools.tip_of(Bar::Column, at(slot), making);
+            assert_eq!(said.explains, Some(Label::RefusedMaking), "{slot:?}");
+            assert_ne!(
+                tools.tip_of(Bar::Column, at(slot), CHOSEN).explains,
+                said.explains
+            );
+        }
+        for slot in [Slot::Choose, Slot::Move, Slot::Frame] {
+            assert!(!greyed(making, slot), "{slot:?} plays while making");
+            let said = tools.tip_of(Bar::Column, at(slot), making);
+            assert_eq!(
+                said,
+                tools.tip_of(Bar::Column, at(slot), CHOSEN),
+                "{slot:?}"
+            );
         }
     }
 
@@ -1257,10 +1557,7 @@ mod tests {
         let mut canvas = Canvas::with_capacity(1);
         canvas.resize(1, 1);
         let view = Rect::new(0, 0, 1600, 900);
-        let held = Held {
-            moving: false,
-            chosen: None,
-        };
+        let held = BARE;
         let mut draw = |tools: &mut ViewTools, view, state| {
             tools.draw(&mut canvas, (&text, &look), (view, 8), state);
         };
@@ -1301,13 +1598,13 @@ mod tests {
             narrowed += usize::from(tools.kept <= SURFACE);
             for drawn in tools.kept..tools.kept + ENDING {
                 assert_eq!(
-                    tools.tip_of(Bar::Row, drawn, true).name,
+                    tools.tip_of(Bar::Row, drawn, CHOSEN).name,
                     Label::NotYet,
                     "{width}: the item {drawn} that ends the bar"
                 );
             }
             if tools.kept > MODE {
-                assert_eq!(tools.tip_of(Bar::Row, MODE, true).name, Label::ModeSelect);
+                assert_eq!(tools.tip_of(Bar::Row, MODE, CHOSEN).name, Label::ModeSelect);
             }
         }
         assert!(narrowed > 0, "a bar narrowed past the surface list");
@@ -1359,7 +1656,7 @@ mod tests {
         assert_eq!(VIEW_FAMILIES.iter().sum::<usize>(), ENGINE_VIEW_COUNT);
         let mut words = Words::new();
         words.write(Language::French);
-        let lines = Lines::new(&words, ViewTools::new().chosen, Language::French);
+        let lines = Lines::new(&words, ViewTools::new().chosen, (Language::French, ""));
         let (items, _) = lines.items(Bar::Column, BARE, 0);
         let foot = views(false);
         let ToolItem::Tool(tool) = items[foot] else {
@@ -1491,7 +1788,7 @@ mod tests {
     fn what_gives_way_leaves_no_rule_and_keeps_play_and_stop() {
         let words = Words::new();
         let chosen = ViewTools::new().chosen;
-        let lines = Lines::new(&words, chosen, Language::French);
+        let lines = Lines::new(&words, chosen, (Language::French, ""));
         for keep in 0..=ROW_ITEMS - ENDING {
             let (items, count) = lines.items(Bar::Row, BARE, keep);
             let kept = &items[..count - ENDING];

@@ -36,7 +36,7 @@ struct Held {
 }
 
 /// The state of a button with a menu, kept by the caller.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct MenuButton {
     /// The button.
     button: ButtonState,

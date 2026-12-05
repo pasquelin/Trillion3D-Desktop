@@ -315,9 +315,9 @@ pub(crate) const ICON_EMPTY: f64 = 32.0;
 /// A bubble of help: the space between it and its control, the space inside it across and down,
 /// the widest it grows (its padding and its edges in).
 pub(crate) const TOOLTIP: (f64, f64, f64, f64) = (8.0, 8.0, 4.0, 291.0);
-/// The milliseconds the pointer rests on a control before its bubble of help shows (about half a
-/// second, as measured on the web editor).
-pub(crate) const TOOLTIP_DELAY: u64 = 500;
+/// The milliseconds the pointer rests on a control before its bubble of help shows: a second, as
+/// the chart says (§4.14) and the maintainer chose (DEC-287).
+pub(crate) const TOOLTIP_DELAY: u64 = 1_000;
 /// A menu: its least width, and its most height (beyond, it scrolls).
 pub(crate) const MENU_LEAST: f64 = 176.0;
 pub(crate) const MENU_MOST: f64 = 512.0;
@@ -330,8 +330,6 @@ pub(crate) const MENU_PADDING: f64 = 4.0;
 /// most the menus of macOS show of one (a larger one is shrunk to it); its glyph is
 /// [`ICON_SMALL`], at its middle.
 pub(crate) const SYSTEM_MENU_PICTURE: f64 = 18.0;
-/// A search in a line of title, at most.
-pub(crate) const HEADER_SEARCH: f64 = 260.0;
 /// A button of a glyph with its words: the room at each end, and between the glyph and the words.
 pub(crate) const LABELLED_TOOL: (f64, f64) = (6.0, 6.0);
 /// A list of a bar of tools (`px-1`, `gap-0.5`): the room at each end, and between its glyph, its
@@ -370,8 +368,9 @@ pub(crate) const BAR_INLINE: (f64, f64) = (8.0, 6.0);
 /// The step of a field of a position, in metres per point dragged, and its decimals.
 pub(crate) const POSITION_STEP: f64 = 0.01;
 pub(crate) const POSITION_DECIMALS: usize = 2;
-/// The values the bar of the view shows of what the engine does not do yet (the speed of a
-/// camera that flies, the steps of an angle and of a scale): the defaults of their settings.
+/// The values the bar of the view starts on: the speed of the camera that flies and walks, in
+/// metres a second (the web editor's), and the steps of an angle and of a scale, which the engine
+/// does not use yet: the defaults of their settings.
 pub(crate) const CAMERA_SPEED: f64 = 4.0;
 pub(crate) const ANGLE_STEP: f64 = 15.0;
 pub(crate) const SCALE_STEP: f64 = 0.1;
@@ -383,17 +382,32 @@ pub(crate) const FIELD_OF_VIEW_DEGREES: f64 = 50.0;
 /// point it turns around at the start, in metres; its turn around the vertical axis and its height
 /// as an angle above the floor at the start, in radians, and its distance then, in metres; the
 /// highest and lowest it goes, in radians (never straight above nor below); the nearest and
-/// farthest it goes from its target, in metres; the turn of a drag, in radians a point; the
-/// factor of its distance at a step closer (a key, a line of the wheel); the half side of the box
-/// an entity with no shape is framed in, in metres.
+/// farthest it goes from its target, in metres; the factor of its distance at a step closer (a
+/// key, a line of the wheel); the half side of the box an entity with no shape is framed in, in
+/// metres.
 pub(crate) const VIEW_NEAR: f64 = 0.1;
 pub(crate) const CAMERA_TARGET: (f64, f64, f64) = (0.0, 0.5, 0.0);
 pub(crate) const CAMERA_START: (f64, f64, f64) = (0.65, 0.38, 12.0);
 pub(crate) const CAMERA_PITCH_MOST: f64 = 1.45;
 pub(crate) const CAMERA_DISTANCES: (f64, f64) = (0.5, 150.0);
-pub(crate) const CAMERA_DRAG_TURN: f64 = 0.006;
 pub(crate) const CAMERA_ZOOM_FACTOR: f64 = 1.12;
 pub(crate) const FRAME_SHAPELESS_HALF: f64 = 0.25;
+/// How the mouse and the keys drive the camera, as the web editor's navigation does: the turn
+/// around a drag of the whole height of the view (a full turn), in radians; the turn of the head
+/// at a point dragged, in radians; the seconds of flight a point dragged walks (a hundred points
+/// go as far as a second); the points dragged that bring the camera one step closer; how many
+/// times faster Shift flies; the longest a step of a flight counts, in seconds (an image late
+/// does not throw the camera away); the least and the most speed, in metres a second.
+pub(crate) const ORBIT_TURN_PER_HEIGHT: f64 = std::f64::consts::TAU;
+pub(crate) const LOOK_TURN_PER_POINT: f64 = 0.005;
+pub(crate) const WALK_SECONDS_PER_POINT: f64 = 0.01;
+pub(crate) const DOLLY_POINTS_PER_STEP: f64 = 60.0;
+pub(crate) const FLY_BOOST: f64 = 3.0;
+pub(crate) const FLY_STEP_MOST: f64 = 0.1;
+pub(crate) const CAMERA_SPEED_BOUNDS: (f64, f64) = (0.5, 200.0);
+/// The farthest the camera travels at a call of a command, each way, in metres: farther than any
+/// world of the preview is wide (its floor ends long before).
+pub(crate) const CAMERA_TRAVEL_MOST: f64 = 1.0e6;
 /// The view in space: the height of the lines of the floor above the ground, in metres; where the
 /// fixed light comes from (towards it) when the scene has no sun; past how many entities each is
 /// drawn as a dot rather than a box (the boxes of millions, filled by the processor, would take
@@ -476,6 +490,10 @@ pub(crate) const EDGE: f64 = 1.0;
 /// header), in points: the space on each side of it, and its length across the row; an edge wide,
 /// as the web editor's (`mx-1 h-4 w-px`).
 pub(crate) const PARTING: (f64, f64) = (4.0, 16.0);
+
+/// The share of the width of a list its rule between two groups of lines takes, centred, as a
+/// fraction: as the web editor's (`w-4/5`).
+pub(crate) const MENU_RULE_SHARE: (i64, i64) = (4, 5);
 
 /// The share of the width of a line of property its name takes, and at most, in points.
 pub(crate) const LABEL_SHARE: f64 = 0.3;
@@ -615,21 +633,15 @@ pub(crate) const EMPTY_WIDTH: f64 = 224.0;
 pub(crate) const SETTING_PADDING: f64 = 12.0;
 /// The diameter of the mark of a value changed from its default.
 pub(crate) const MODIFIED_MARK: f64 = 6.0;
-/// The space at each end of a chip; across and down inside a tag.
+/// The space at each end of a chip.
 pub(crate) const CHIP_PADDING: f64 = 8.0;
-pub(crate) const TAG_PADDING: (f64, f64) = (8.0, 4.0);
 /// The widest the legend of a page runs before it wraps.
 pub(crate) const LEGEND_WIDTH: f64 = 512.0;
-/// A dialog: its width, and the space inside it.
-pub(crate) const DIALOG: (f64, f64) = (420.0, 16.0);
-/// The side of a swatch of a palette.
-pub(crate) const PALETTE_SWATCH: f64 = 20.0;
+/// The space inside a dialog.
+pub(crate) const DIALOG_PADDING: f64 = 16.0;
 /// A tile of a grid: its side, its least and its greatest, and the step a press on smaller or
 /// larger changes it by.
 pub(crate) const TILE: (f64, f64, f64) = (96.0, 64.0, 208.0);
 pub(crate) const TILE_STEP: f64 = 24.0;
 /// The search in the title of a panel: its width, and the least it shrinks to.
 pub(crate) const PANEL_SEARCH: (f64, f64) = (280.0, 140.0);
-/// The outline of a zone of a list a drag is over (also the rule of insertion), besides the edge of
-/// a place.
-pub(crate) const DROP_EDGE: f64 = 2.0;

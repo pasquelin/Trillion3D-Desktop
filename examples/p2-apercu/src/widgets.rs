@@ -41,7 +41,8 @@
 //! | `ColorField` | a swatch, its value, its picker | `event_field` → `ColorIntent`; `draw`; its picker, in a window of its own, one open at a time: `window_size`, `event_window`, `draw_window`, `close_window` |
 //! | `AssetField` | a file of the project | `event_field` → `AssetIntent`; `draw`; its search and list: `surface`, `event_surface`, `draw_surface` |
 //! | `Button`, `ToolButton`, `ButtonState` | a button with words, with a glyph | `ButtonState::event` → `Pressed` |
-//! | `Toggle` | on or off | `event` → `Toggled` |
+//! | `Toggle` | on or off, acting where it stands | `event` → `Toggled` |
+//! | `Checkbox` | a box to check: a value on or off of a form | `event` → `Toggled`; `at_start`; `draw` |
 //! | `RadioList` | a question of a window: one answer out of a column of rounds, each with what it does under it | `event` → `Chosen`; `height`, `cursor_at` |
 //! | `BrowserBar` | the bar of a collection: the caller's tools, search, order, icons, list, tile size, « ⋯ » where each folds at its rank | `event_bar` → `BarIntent`; its menus: `surface`, `event_surface`, `draw_surface`; `search_tip_at` |
 //! | `ModelChoice` (with `Models`) | the model in use, and the list that floats to change it | `event_field` → `ModelIntent`; `draw`; its list: `surface`, `event_surface`, `draw_surface` |
@@ -89,7 +90,8 @@
 //! of text, which the number, the value of a color and a renamed name use bare); the pointer over
 //! a part (`pointer`); one answer out of several (`choice`); the frame of a field and the surface
 //! of what floats (`paint`); the floating list (`menu`: the context menu, a submenu, the list of
-//! a select, the list of a file, the proposals of a field); the filter of a list by the words
+//! a select, the list of a file, the list of pictures of a model, the flyout of the status bar);
+//! the clipboard of the system (`clipboard`); the filter of a list by the words
 //! typed (`found::Found`); the lines in view of a list, a table, a tree, a grid (`scroll::Rows`).
 //!
 //! Drawing a control already seen allocates nothing; the text a field edits lives in storage
@@ -105,6 +107,7 @@ mod capture;
 mod category;
 mod chip;
 mod choice;
+mod clipboard;
 mod color;
 mod crumbs;
 mod dialog;
@@ -157,6 +160,8 @@ pub(crate) use capture::{
     CaptureIntent, KeyCapture, KeyWords, capital_letter, shortcut_words, single_key, small_letter,
 };
 pub(crate) use category::{Catalog, ShelfIntent, Shelves};
+#[cfg(test)]
+pub(crate) use category::{ShelfPart, WALKS};
 pub(crate) use chip::Chip;
 pub(crate) use choice::{Answer, RadioList, Round};
 pub(crate) use color::{ColorField, ColorIntent};
@@ -167,6 +172,7 @@ pub(crate) use field::{FieldFace, FieldKind, TextField};
 pub(crate) use file_name::FileNameField;
 pub(crate) use folders::{FolderColumns, FolderTree};
 pub(crate) use form::{Form, FormField, FormKind, FormValue};
+pub(crate) use found::holds;
 pub(crate) use log_bar::{FACETS, Facet, LogBar, LogIntent, LogWords, bit};
 pub(crate) use marks::{
     Glyph, Ground, Rule, Tagged, Words, draw_page_title, draw_value, page_title_height,
@@ -196,7 +202,7 @@ pub(crate) use status::{StatusFlyout, StatusLine};
 pub(crate) use surface::Surface;
 pub(crate) use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
 pub(crate) use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabStrip};
-pub(crate) use tick::Toggle;
+pub(crate) use tick::{Checkbox, Toggle};
 pub(crate) use tile::{TileCard, TileIntent, TileLay, TileSpec, Tiles};
 pub(crate) use toolbar::{Lay, Tool, ToolIntent, ToolItem, ToolList, Toolbar};
 pub(crate) use tooltip::{Placement, Tip, Tooltip};
@@ -259,6 +265,16 @@ impl Rect {
             side,
             side,
         )
+    }
+
+    /// The part of it inside `bounds`, if it has one.
+    pub(crate) fn cut_to(self, bounds: Self) -> Option<Self> {
+        let (x, y) = (self.x.max(bounds.x), self.y.max(bounds.y));
+        let (right, bottom) = (
+            self.right().min(bounds.right()),
+            self.bottom().min(bounds.bottom()),
+        );
+        (right > x && bottom > y).then(|| Self::new(x, y, right - x, bottom - y))
     }
 
     /// Moved the least to lie inside `bounds`: its start kept when it is larger than them.
@@ -363,7 +379,8 @@ pub(crate) enum Key {
     PageDown,
     /// A space: presses a button, a switch.
     Space,
-    /// A letter with Command: select all (`a`), copy (`c`), cut (`x`). Pasting is text given.
+    /// A letter with Command: select all (`a`), copy (`c`), cut (`x`), paste (`v`) in a field
+    /// edited; any other control takes it as the key it is.
     Letter(char),
     /// Rename what is chosen (F2).
     Rename,
@@ -385,7 +402,8 @@ pub(crate) enum Event<'a> {
     Wheel((f32, f32), f32),
     /// A key went down (to the control that has the focus).
     Key(Key, Mods),
-    /// Text was typed or pasted (to the control that has the focus).
+    /// Text was typed (to the control that has the focus); a paste comes as its key, Command-V,
+    /// which a field edited reads from the clipboard ([`Key::Letter`]).
     Text(&'a str),
     /// The control lost the focus to something else.
     FocusLost,
@@ -439,11 +457,6 @@ pub(crate) enum Intent {
     Submitted,
     /// The edit of a text was undone, its text put back.
     Reverted,
-    /// The selection of a field was copied: put the clip of the field on the clipboard.
-    Copy,
-    /// The selection of a field was cut: put the clip of the field on the clipboard; the text
-    /// changed.
-    Cut,
     /// A list opened, or a section unfolded.
     Opened,
     /// A list closed, or a section folded.
@@ -588,6 +601,8 @@ pub(crate) struct Look {
     pub(crate) panel_head_rule: (i64, i64),
     /// The side of a box to check.
     pub(crate) tick: i64,
+    /// The side of the mark of a box to check, at its middle.
+    pub(crate) tick_mark: i64,
     /// The width and the height of a switch.
     pub(crate) toggle: (i64, i64),
     /// The small radius: a field, a box, a row.
@@ -708,22 +723,16 @@ pub(crate) struct Look {
     pub(crate) menu_style: Style,
     /// The style of the title of a section.
     pub(crate) section_style: Style,
-    /// The accent written as text: a link.
-    pub(crate) accent_ink: Pixel,
     /// A refusal, an error.
     pub(crate) danger: Pixel,
     /// A warning, a document not saved.
     pub(crate) warning: Pixel,
-    /// A success.
-    pub(crate) success: Pixel,
     /// The colors of the axes x, y and z.
     pub(crate) axes: [Pixel; 3],
     /// The shadow of a bar of tools, its alpha its opacity, and its blur and drop.
     pub(crate) furniture_shadow: (Pixel, i64, i64),
     /// The space at the start of a band of tabs, and between two panels.
     pub(crate) gutter: i64,
-    /// The height of the band of the tabs of documents.
-    pub(crate) tab_band: i64,
     /// The space around a tab, down and across.
     pub(crate) tab_margin: (i64, i64),
     /// The space inside a tab, across.
@@ -766,8 +775,6 @@ pub(crate) struct Look {
     pub(crate) empty_width: i64,
     /// The pixels the keys move a bar between two panels.
     pub(crate) sash_step: i64,
-    /// The milliseconds of one turn of a spinner.
-    pub(crate) spinner_period: u64,
     /// The height of the bar of the title of a window, of a header of a panel.
     pub(crate) title_bar: i64,
     /// The room the title of a window other than the main one keeps clear at each end of its bar.
@@ -806,28 +813,18 @@ pub(crate) struct Look {
     pub(crate) modified_mark: i64,
     /// The space at each end of a chip.
     pub(crate) chip_padding: i64,
-    /// The space across and down inside a tag.
-    pub(crate) tag_padding: (i64, i64),
     /// The style of the word of a chip.
     pub(crate) chip_style: Style,
-    /// The style of the word of a tag.
-    pub(crate) tag_style: Style,
     /// The style of the keys on the button of a shortcut.
     pub(crate) shortcut_style: Style,
     /// A quiet button under the pointer (its ground at rest the panel's).
     pub(crate) quiet_hover: Pixel,
-    /// The danger under the pointer.
-    pub(crate) danger_hover: Pixel,
     /// What is written on the danger's color.
     pub(crate) danger_content: Pixel,
     /// The widest the legend of a page runs before it wraps.
     pub(crate) legend_width: i64,
-    /// The width of a dialog, and the space inside it.
-    pub(crate) dialog_width: i64,
     /// The space inside a dialog.
     pub(crate) dialog_padding: i64,
-    /// The side of a swatch of a palette.
-    pub(crate) palette_swatch: i64,
     /// The height of a line with a tile (a picture, a title, a sentence).
     pub(crate) tile_row: i64,
     /// The side of the tile of such a line, and of its glyph.
@@ -863,10 +860,6 @@ pub(crate) struct Look {
     pub(crate) bar_list: (i64, i64),
     /// The space between the end of the words of the closed box of a list and its chevron.
     pub(crate) list_chevron_gap: i64,
-    /// The outline of a place a drag is over, and of a zone of a list (also the rule of insertion).
-    pub(crate) drop_edge: (i64, i64),
-    /// The milliseconds a drag rests on a folded folder before it opens.
-    pub(crate) drop_open_delay: u64,
     /// The width of a list to choose from at the end of a bar (the category of a panel of things
     /// to add).
     pub(crate) category_width: i64,
@@ -874,8 +867,6 @@ pub(crate) struct Look {
     pub(crate) axis_mark: AxisMarkLook,
 }
 
-/// Default (setting): the danger under the pointer, a little lighter.
-const DANGER_HOVER: Pixel = crate::canvas::rgb(0xff, 0x8a, 0x78);
 /// Default (setting): the shadow of a bar of tools, black at 25 % (the chart's `0 1px 2px`).
 const FURNITURE_SHADOW: Pixel = [0, 0, 0, 64];
 /// Default (setting): the accent under the pointer, as the chart gives it.
@@ -899,10 +890,6 @@ const SUBMENU_DELAY: u64 = 100;
 /// button and the menu, as the web editor waits: the pointer crosses from the button to the menu,
 /// a window of its own, in a few milliseconds; a menu left behind closes almost at once.
 const MENU_GRACE: u64 = 50;
-/// Default (setting): the milliseconds of one turn of a spinner.
-const SPINNER_PERIOD: u64 = 900;
-/// Default (setting): the milliseconds a drag rests on a folded folder before it opens.
-const DROP_OPEN_DELAY: u64 = 600;
 /// Default (setting): the steps a key moves a slider without a step across its whole length.
 const SLIDER_KEYBOARD_STEPS: f64 = 100.0;
 /// Default (setting): the most steps a bounded number of a form shows a slider for; beyond, it is
@@ -912,6 +899,9 @@ const SLIDER_MOST_STEPS: f64 = 1000.0;
 const SETTING_SHARE: i64 = 400;
 /// Default (setting): the side of a box to check, and the height of a switch, in points.
 const TICK: f64 = 16.0;
+/// Default (setting): the side of the mark of a box to check, in points: the box of the web editor
+/// keeps a quarter of its side around its mark (`p-1` in a box of 16).
+const TICK_MARK: f64 = 8.0;
 /// Default (setting): the size of a flyout of the status bar, in points: its width, and the
 /// tallest it, or a list of models, grows before it scrolls.
 const FLYOUT: f64 = 320.0;
@@ -951,6 +941,7 @@ impl Look {
             panel_head_gap: px(theme::PANEL_HEAD_GAP),
             panel_head_rule: (px(theme::PANEL_HEAD_RULE.0), px(theme::PANEL_HEAD_RULE.1)),
             tick: px(TICK),
+            tick_mark: px(TICK_MARK),
             toggle: (px(theme::TOGGLE_WIDTH), px(TICK)),
             radius_small: px(theme::RADIUS_SMALL),
             radius_middle: px(theme::RADIUS_MIDDLE),
@@ -1022,10 +1013,8 @@ impl Look {
             button_style: Style::Button,
             menu_style: Style::Label,
             section_style: Style::Section,
-            accent_ink: theme::ACCENT_INK,
             danger: theme::DANGER,
             warning: theme::WARNING,
-            success: theme::SUCCESS,
             axes: [theme::AXIS_X, theme::AXIS_Y, theme::AXIS_Z],
             furniture_shadow: (
                 FURNITURE_SHADOW,
@@ -1033,7 +1022,6 @@ impl Look {
                 px(theme::FURNITURE_SHADOW_DROP),
             ),
             gutter: px(theme::GUTTER),
-            tab_band: px(theme::TAB),
             tab_margin: (px(theme::TAB_MARGIN.0), px(theme::TAB_MARGIN.1)),
             tab_padding: px(theme::TAB_PADDING),
             tab_close: (px(theme::TAB_CLOSE.0), px(theme::TAB_CLOSE.1)),
@@ -1063,7 +1051,6 @@ impl Look {
             empty_glyph: (px(theme::ICON_EMPTY), EMPTY_GLYPH_OPACITY),
             empty_width: px(theme::EMPTY_WIDTH),
             sash_step: px(theme::SASH_STEP),
-            spinner_period: SPINNER_PERIOD,
             title_bar: px(theme::TITLE_BAR),
             window_title_room: px(theme::WINDOW_TITLE_ROOM),
             window_bar: 0,
@@ -1094,17 +1081,12 @@ impl Look {
             folder_columns: (px(theme::FOLDER_COLUMNS.0), px(theme::FOLDER_COLUMNS.1)),
             modified_mark: px(theme::MODIFIED_MARK),
             chip_padding: px(theme::CHIP_PADDING),
-            tag_padding: (px(theme::TAG_PADDING.0), px(theme::TAG_PADDING.1)),
             chip_style: Style::Row,
-            tag_style: Style::Label,
             shortcut_style: Style::Shortcut,
             quiet_hover: crate::canvas::mix(theme::PANEL, rgb(0, 0, 0), theme::QUIET_HOVER_SHARE),
-            danger_hover: DANGER_HOVER,
             danger_content: theme::DANGER_CONTENT,
             legend_width: px(theme::LEGEND_WIDTH),
-            dialog_width: px(theme::DIALOG.0),
-            dialog_padding: px(theme::DIALOG.1),
-            palette_swatch: px(theme::PALETTE_SWATCH),
+            dialog_padding: px(theme::DIALOG_PADDING),
             tile_row: px(theme::TILE_ROW),
             tile_mark: (px(theme::TILE_MARK.0), px(theme::TILE_MARK.1)),
             row_gap: px(theme::ROW_GAP),
@@ -1121,8 +1103,6 @@ impl Look {
             labelled_tool: (px(theme::LABELLED_TOOL.0), px(theme::LABELLED_TOOL.1)),
             bar_list: (px(theme::BAR_LIST.0), px(theme::BAR_LIST.1)),
             list_chevron_gap: px(theme::LIST_CHEVRON_GAP),
-            drop_edge: (px(theme::EDGE), px(theme::DROP_EDGE)),
-            drop_open_delay: DROP_OPEN_DELAY,
             category_width: px(theme::CATEGORY_WIDTH),
             axis_mark: AxisMarkLook {
                 arm: (theme::AXIS_MARK_ARM * scale) as f32,

@@ -25,10 +25,6 @@ pub(crate) enum Row {
     Panel(PanelId),
     /// The window of settings opened on the page of the shortcuts.
     Shortcuts,
-    /// The system's box to choose files to import.
-    Import,
-    /// The system's box to choose where to save the scene.
-    SaveAs,
     /// Not in the engine yet: greyed, as the editor of the style greys a row it cannot play.
     Inert,
     /// A switch not in the engine yet: greyed, ticked as the editor of the style ticks it at the
@@ -53,8 +49,11 @@ pub(crate) struct Line {
     pub(crate) words: Label,
     /// The digit its words hold (`{}`), for a row of a bookmark.
     pub(crate) digit: Option<u8>,
-    /// Its keys, written as the editor of the style writes them (`Shift+Meta+KeyS`); empty when
-    /// it has none.
+    /// The keys of a row that plays no action of the shortcuts of the session, written as the
+    /// editor of the style writes them (`Shift+Meta+KeyS`): those of a box of the system, and those
+    /// a row the engine cannot play yet keeps for itself (no other action ever plays them); empty
+    /// when it has none. A row that plays an action has none here: its keys are the shortcuts' of
+    /// the session, written once in `command.rs`.
     pub(crate) keys: &'static str,
 }
 
@@ -68,9 +67,9 @@ const fn does(row: Row, words: Label, keys: &'static str) -> Line {
     }
 }
 
-/// A row that plays `action`.
-const fn act(action: Action, words: Label, keys: &'static str) -> Line {
-    does(Row::Act(action), words, keys)
+/// A row that plays `action`, its keys those of the shortcuts of the session.
+const fn act(action: Action, words: Label) -> Line {
+    does(Row::Act(action), words, "")
 }
 
 /// A row the engine cannot play yet.
@@ -133,7 +132,7 @@ const NEW_FILE: &[Line] = &[
 const SHOW: &[Line] = &[
     switch(Label::MenuGameView, false, "Shift+KeyG"),
     switch(Label::MenuImmersive, false, "Ctrl+F11"),
-    act(Action::ToggleMaximize, Label::MenuMaximize, "Shift+Space"),
+    act(Action::ToggleMaximize, Label::MenuMaximize),
     switch(Label::MenuGrid, true, ""),
     switch(Label::RowStats, false, ""),
     switch(Label::ViewIcons, true, ""),
@@ -183,15 +182,11 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
     (
         Label::Brand,
         &[
-            act(
-                Action::Window(WindowKind::About, true),
-                Label::MenuAbout,
-                "",
-            ),
+            act(Action::Window(WindowKind::About, true), Label::MenuAbout),
             RULE,
             does(Row::Shortcuts, Label::MenuShortcuts, ""),
             RULE,
-            act(Action::Quit, Label::Quit, "Meta+KeyQ"),
+            act(Action::Quit, Label::Quit),
         ],
     ),
     (
@@ -200,7 +195,6 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             act(
                 Action::Window(WindowKind::NewDocument, true),
                 Label::MenuNewDocument,
-                "",
             ),
             inert(Label::ProjectNew, "Alt+Meta+KeyN"),
             sub(Label::MenuNewFile, NEW_FILE),
@@ -212,19 +206,19 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             inert(Label::MenuImportProject, ""),
             RULE,
             inert(Label::Save, "Meta+KeyS"),
-            does(Row::SaveAs, Label::SaveSceneAs, "Shift+Meta+KeyS"),
+            inert(Label::SaveSceneAs, "Shift+Meta+KeyS"),
             RULE,
-            does(Row::Import, Label::ImportFiles, "Meta+KeyI"),
+            inert(Label::ImportFiles, "Meta+KeyI"),
             RULE,
-            act(Action::Settings(true), Label::SetTitle, "Meta+Comma"),
+            act(Action::Settings(true), Label::SetTitle),
             inert(Label::ProjectClose, ""),
         ],
     ),
     (
         Label::MenuEdit,
         &[
-            act(Action::Undo, Label::Undo, "Meta+KeyZ"),
-            act(Action::Redo, Label::Redo, "Shift+Meta+KeyZ"),
+            act(Action::Undo, Label::Undo),
+            act(Action::Redo, Label::Redo),
             RULE,
             inert(Label::MenuCut, "Meta+KeyX"),
             inert(Label::McpCopy, "Meta+KeyC"),
@@ -237,19 +231,18 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             inert(Label::MenuSnapToFloor, "End"),
             inert(Label::MenuSnapToView, ""),
             inert(Label::MenuLockMovement, ""),
-            act(Action::Remove, Label::Delete, "Delete"),
+            act(Action::Remove, Label::Delete),
             RULE,
             inert(Label::MenuSelectAll, "Meta+KeyA"),
             inert(Label::MenuSelectChildren, "Ctrl+Alt+KeyD"),
             inert(Label::MenuSelectDescendants, "Shift+Meta+KeyD"),
             inert(Label::MenuSelectSameKind, "Shift+Meta+KeyA"),
-            act(Action::ChooseNone, Label::MenuDeselect, "Escape"),
+            act(Action::ChooseNone, Label::MenuDeselect),
             inert(Label::MenuFindInFiles, "Meta+KeyB"),
             RULE,
             act(
                 Action::Window(WindowKind::Modules, true),
                 Label::MenuModules,
-                "",
             ),
         ],
     ),
@@ -258,7 +251,7 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
         Label::MenuActor,
         &[
             heading(Label::GroupShapes),
-            act(Action::CreateBox, Label::NewCube, ""),
+            act(Action::CreateBox, Label::NewCube),
             inert(Label::PlaceSphere, ""),
             inert(Label::PlaceCylinder, ""),
             inert(Label::PlaceCone, ""),
@@ -304,15 +297,15 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             panel(PanelId::Problems),
             panel(PanelId::History),
             RULE,
-            inert(Label::MenuFrame, "KeyF"),
+            act(Action::FrameChosen, Label::MenuFrame),
             switch(Label::MenuFollow, false, "Shift+KeyF"),
             inert(Label::MenuPilot, "Shift+Meta+KeyP"),
             switch(Label::MenuProjection, false, "KeyO"),
             inert(Label::MenuIsolate, "Slash"),
-            inert(Label::MenuHide, "KeyH"),
+            act(Action::HideChosen, Label::MenuHide),
             inert(Label::MenuShowAll, "Alt+KeyH"),
-            act(Action::ToolSelect, Label::ToolSelect, "KeyV"),
-            act(Action::ToolMove, Label::ToolMove, "KeyG"),
+            act(Action::ToolSelect, Label::ToolSelect),
+            act(Action::ToolMove, Label::ToolMove),
             inert(Label::ToolRotate, "KeyR"),
             inert(Label::FieldScale, "KeyS"),
             switch(Label::MenuLocalSpace, false, "KeyL"),
@@ -323,7 +316,7 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             sub(Label::MenuBookmarkSet, MARK_SET),
             sub(Label::MenuBookmarkJump, MARK_JUMP),
             RULE,
-            act(Action::ResetLayout, Label::MenuResetLayout, ""),
+            act(Action::ResetLayout, Label::MenuResetLayout),
         ],
     ),
     (
@@ -355,11 +348,7 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             RULE,
             does(Row::Shortcuts, Label::MenuShortcuts, ""),
             RULE,
-            act(
-                Action::Window(WindowKind::Licences, true),
-                Label::Licences,
-                "",
-            ),
+            act(Action::Window(WindowKind::Licences, true), Label::Licences),
         ],
     ),
 ];
@@ -373,10 +362,7 @@ impl Row {
             Self::Panel(panel) => Some(Action::PanelShow(panel)),
             // The window of settings, whose page the menu chooses first.
             Self::Shortcuts => Some(Action::Settings(true)),
-            // A box of the system, which the menu asks.
-            Self::Import
-            | Self::SaveAs
-            | Self::Inert
+            Self::Inert
             | Self::Switch(_)
             | Self::Heading
             | Self::Separator
@@ -432,21 +418,17 @@ pub(crate) struct FrameState<'a> {
     pub(crate) counts: &'a str,
 }
 
-/// The most folders the chooser of the project keeps among its recent projects, besides the one
-/// open.
-pub(crate) const RECENT_MOST: usize = 5;
+/// The lines of the menu of the chooser of the project.
+const PROJECT_LINES: usize = 7;
 
-/// The most lines of the menu of the chooser of the project.
-const PROJECT_LINES: usize = RECENT_MOST + 7;
+/// The line of the menu of the chooser of the project that makes one.
+const PROJECT_CREATE_LINE: usize = 4;
 
-/// The lines of the menu of the chooser of the project, and their count, as the web editor's:
-/// the projects known (`project`, the one open, ticked; then the folders chosen by the system's
-/// box, `recent`); closing the one open, between two rules; making one, opening one, the list of
-/// them all. What the engine does not do yet is greyed.
-pub(crate) fn project_lines<'a>(
-    language: Language,
-    (project, recent): (&'a str, &'a [String]),
-) -> ([MenuEntry<'a>; PROJECT_LINES], usize) {
+/// The lines of the menu of the chooser of the project, as the web editor's: the project open
+/// (`project`, ticked); closing it, between two rules; making one, opening one, the list of them
+/// all. What the engine does not do yet is greyed: it opens no other project, so no recent one is
+/// listed either.
+pub(crate) fn project_lines(language: Language, project: &str) -> [MenuEntry<'_>; PROJECT_LINES] {
     let item = |label: Label, icon: Icon, disabled: bool| {
         MenuEntry::Item(MenuItem {
             icon: Some((icon, None)),
@@ -454,65 +436,28 @@ pub(crate) fn project_lines<'a>(
             ..MenuItem::new(label.text(language))
         })
     };
-    let folder = |name: &'a str, open: bool| {
+    [
         MenuEntry::Item(MenuItem {
-            tick: Some(open),
+            tick: Some(true),
             icon: Some((Icon::Folder, None)),
-            // The engine opens no other project yet.
-            disabled: !open,
-            ..MenuItem::new(name)
-        })
-    };
-    let mut lines = [MenuEntry::Separator; PROJECT_LINES];
-    let mut count = 0;
-    let recents = recent
-        .iter()
-        .take(RECENT_MOST)
-        .map(|name| folder(name, false));
-    let head = [folder(project, true)];
-    let tail = [
+            ..MenuItem::new(project)
+        }),
         MenuEntry::Separator,
         // The engine closes no project yet.
         item(Label::ProjectCloseOpen, Icon::FolderRemove, true),
         MenuEntry::Separator,
         item(Label::ProjectCreate, Icon::FolderPlus, false),
-        item(Label::ProjectOpen, Icon::FolderOpen, false),
+        // The engine opens no other project yet.
+        item(Label::ProjectOpen, Icon::FolderOpen, true),
         // No window lists the projects yet.
         item(Label::ProjectManage, Icon::FolderStack, true),
-    ];
-    for (slot, line) in lines
-        .iter_mut()
-        .zip(head.into_iter().chain(recents).chain(tail))
-    {
-        *slot = line;
-        count += 1;
-    }
-    (lines, count)
+    ]
 }
 
-/// What a line of the menu of the chooser of the project asks.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum ProjectAsk {
-    /// The command of this action.
-    Play(Action),
-    /// The system's box to choose a folder: a project, or a folder of the disk.
-    Folder,
-}
-
-/// What the line `line` of the menu of the chooser of the project asks, `recent` folders listed
-/// in it, if anything.
-pub(crate) fn project_ask(line: usize, recent: usize) -> Option<ProjectAsk> {
-    // The project open, the recent folders, a rule, closing, a rule: then what to do.
-    let first = 4 + recent.min(RECENT_MOST);
-    match line.checked_sub(first)? {
-        // A new project: the window of a new document.
-        0 => Some(ProjectAsk::Play(Action::Window(
-            WindowKind::NewDocument,
-            true,
-        ))),
-        1 => Some(ProjectAsk::Folder),
-        _ => None,
-    }
+/// The command the line `line` of the menu of the chooser of the project plays, if any: making a
+/// project opens the window of a new document.
+pub(crate) fn project_action(line: usize) -> Option<Action> {
+    (line == PROJECT_CREATE_LINE).then_some(Action::Window(WindowKind::NewDocument, true))
 }
 
 /// Paints the header at `rect` (§1.3): the mark, and at its end the project, the scene and the
@@ -552,7 +497,7 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         paint.p(theme::HEADER_SPACES.1),
     );
     // The scene not saved since its last edit: the mark of a document not saved after its name.
-    if state.editor.history.depths().0 > 0 {
+    if state.editor.history.unsaved() {
         let look = paint.inputs.look;
         let mark = look.modified_mark;
         let center = ((right - mark / 2) as f32, (row.y + row.height / 2) as f32);
@@ -1774,12 +1719,12 @@ mod tests {
     #[test]
     fn the_menu_of_the_project_lists_the_projects_then_closing_then_making_opening_and_managing() {
         // As the web editor's: the projects (the one open ticked), a rule, close the project, a
-        // rule, make one, open one, manage them; each line with its glyph, no heading.
-        let recent = ["Other".to_owned()];
-        let (lines, count) = project_lines(Language::French, ("sample-project", &recent));
+        // rule, make one, open one, manage them; each line with its glyph, no heading. The engine
+        // opens no other project yet: opening one is greyed, and no recent one is listed.
+        let lines = project_lines(Language::French, "sample-project");
         // A line: its words, its glyph, its tick, whether it is greyed; none for a rule.
         type Seen<'a> = Option<(&'a str, Option<Icon>, Option<bool>, bool)>;
-        let seen: Vec<Seen<'_>> = lines[..count]
+        let seen: Vec<Seen<'_>> = lines
             .iter()
             .map(|line| match line {
                 MenuEntry::Item(item) => Some((
@@ -1795,32 +1740,26 @@ mod tests {
             seen,
             [
                 Some(("sample-project", Some(Icon::Folder), Some(true), false)),
-                Some(("Other", Some(Icon::Folder), Some(false), true)),
                 None,
                 Some(("Fermer le projet", Some(Icon::FolderRemove), None, true)),
                 None,
                 Some(("Créer un projet", Some(Icon::FolderPlus), None, false)),
-                Some(("Ouvrir un projet", Some(Icon::FolderOpen), None, false)),
+                Some(("Ouvrir un projet", Some(Icon::FolderOpen), None, true)),
                 Some(("Gérer les projets…", Some(Icon::FolderStack), None, true)),
             ]
         );
-        let new = Some(ProjectAsk::Play(Action::Window(
-            WindowKind::NewDocument,
-            true,
-        )));
-        assert_eq!(project_ask(5, 1), new);
-        assert_eq!(project_ask(6, 1), Some(ProjectAsk::Folder));
-        assert_eq!(project_ask(7, 1), None);
-        assert_eq!(project_ask(3, 1), None);
+        let new = Some(Action::Window(WindowKind::NewDocument, true));
+        assert_eq!(project_action(4), new);
+        for line in [0, 2, 5, 6] {
+            assert_eq!(project_action(line), None, "the line {line}");
+        }
     }
 
     #[test]
     fn each_line_of_the_menu_of_the_project_lies_where_the_menu_finds_it() {
         // Its rules are thinner than a line: a line after them is not a pitch of lines lower.
         let look = crate::widgets::Look::chart(2.0);
-        let recent = ["Other".to_owned()];
-        let (lines, count) = project_lines(Language::French, ("sample-project", &recent));
-        let lines = &lines[..count];
+        let lines = &project_lines(Language::French, "sample-project");
         let mut menu = crate::widgets::Menu::default();
         menu.open_under(crate::widgets::Rect::new(0, 0, 200, 40), None);
         let size = (400, 600);
@@ -1834,9 +1773,9 @@ mod tests {
             }
         }
         // A pitch of lines from the top does not find « Ouvrir un projet » past two rules.
-        let pitched = (look.menu_padding + 6 * look.control + look.control / 2) as f32;
+        let pitched = (look.menu_padding + 5 * look.control + look.control / 2) as f32;
         let found = menu.line_at(&look, lines, (size, (100.0, pitched)));
-        assert_ne!(found.map(|(at, _)| at), Some(6));
+        assert_ne!(found.map(|(at, _)| at), Some(5));
     }
 
     #[test]
@@ -1902,8 +1841,6 @@ mod tests {
                             | Row::Switch(_)
                             | Row::Heading
                             | Row::Separator
-                            | Row::Import
-                            | Row::SaveAs
                             | Row::Sub(_)
                             | Row::Recent
                     ),

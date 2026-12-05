@@ -43,6 +43,11 @@ impl NameEdit {
         self.field.replace(name);
     }
 
+    /// Gives up the name typed over: it is left as it was.
+    pub(crate) fn give_up(&mut self) {
+        self.field.give_up();
+    }
+
     /// The field the name is typed in, to be drawn where the name was.
     pub(crate) fn field(&mut self) -> &mut TextField {
         &mut self.field

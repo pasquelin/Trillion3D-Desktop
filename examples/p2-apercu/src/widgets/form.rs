@@ -15,8 +15,8 @@ use super::Cursor;
 use super::paint;
 use super::property::draw_alert;
 use super::{
-    ColorField, Event, FieldKind, Intent, Look, NumberField, NumberSpec, PropertyLine, Rect,
-    ResetButton, Small, TextField, Toggle,
+    Checkbox, ColorField, Event, FieldKind, Intent, Look, NumberField, NumberSpec, PropertyLine,
+    Rect, ResetButton, Small, TextField,
 };
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
@@ -37,7 +37,7 @@ pub(crate) enum FormKind {
     Text(usize, u8),
     /// A colour: its swatch, which opens its picker, and its value in hexadecimal.
     Colour,
-    /// A span between two numbers of `spec` read as a sentence, « from [256] m to [512] m »: in
+    /// A span between two numbers of `spec` read as a sentence, « from \[256\] m to \[512\] m »: in
     /// each half of the control its word (« from », « to »), its number, its unit (the third word).
     Span(NumberSpec, [&'static str; 3]),
 }
@@ -98,8 +98,9 @@ pub(crate) enum FormIntent {
 /// The control of a field, holding its value.
 #[derive(Clone, Debug)]
 enum Control {
-    /// A switch, and whether on.
-    Switch(Toggle, bool),
+    /// On or off: a box to check at the start of the control, as the web editor's property that is
+    /// on or off, and whether ticked.
+    Switch(Checkbox, bool),
     /// A number, and whether it is drawn as the box of a slider.
     Number(NumberField, bool),
     /// A line of text.
@@ -294,7 +295,7 @@ impl Form {
                     }
                     // The switch: the value fits its field, every other kind is above.
                     (_, value) => {
-                        Control::Switch(Toggle::new(), matches!(value, FormValue::On(true)))
+                        Control::Switch(Checkbox::new(), matches!(value, FormValue::On(true)))
                     }
                 }
             })
@@ -510,10 +511,8 @@ impl Form {
         // A far end opened by its switch is a word, typed nowhere.
         let played = 2 - usize::from(self.open_word(index).is_some());
         match self.controls.get(index) {
-            Some(Control::Switch(toggle, _))
-                if Toggle::at_end(look, control, 0).contains(point) =>
-            {
-                toggle.cursor()
+            Some(Control::Switch(tick, _)) if Checkbox::at_start(look, control).contains(point) => {
+                tick.cursor()
             }
             Some(Control::Number(number, _)) if control.contains(point) => number.cursor(),
             Some(Control::Text(text)) if control.contains(point) => text.cursor(),
@@ -635,9 +634,9 @@ impl Form {
         };
         let rect = line.control;
         let intent = match (control, field.kind) {
-            (Control::Switch(toggle, on), _) => {
-                let at = Toggle::at_end(look, rect, 0);
-                match toggle.event(event, at, *on) {
+            (Control::Switch(tick, on), _) => {
+                let at = Checkbox::at_start(look, rect);
+                match tick.event(event, at, *on) {
                     Intent::Toggled(value) => {
                         *on = value;
                         Intent::Committed(0.0)
@@ -773,8 +772,8 @@ impl Form {
         let rect = line.control;
         let open_word = self.open_word(index);
         match (&mut self.controls[index], field.kind) {
-            (Control::Switch(toggle, on), _) => {
-                toggle.draw(canvas, look, Toggle::at_end(look, rect, 0), *on);
+            (Control::Switch(tick, on), _) => {
+                tick.draw(canvas, (text, look), Checkbox::at_start(look, rect), *on);
             }
             (Control::Number(number, true), FormKind::Number(spec)) => {
                 number.draw_box(canvas, (text, look), &spec, rect);

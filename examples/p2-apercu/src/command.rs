@@ -19,6 +19,7 @@ use t3dd_reflect::Reflect;
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
 use crate::labels::{Label, Language};
+use crate::navigation::Way;
 use crate::session::{PanelId, PanelZone, WindowKind};
 
 /// The bounds of the numbers the arguments carry, read from the lists they name: the last panel,
@@ -98,6 +99,72 @@ pub struct CameraArgs {
     pub across: f32,
     pub up: f32,
     pub closer: f32,
+}
+
+/// The most a turn of the head of the camera goes at a call, each way, in radians: a full turn.
+const TURN_LEAST: f32 = -std::f32::consts::TAU;
+const TURN_MOST: f32 = std::f32::consts::TAU;
+
+/// The most the camera travels at a call, each way, in metres.
+const TRAVEL_LEAST: f32 = -TRAVEL_MOST;
+const TRAVEL_MOST: f32 = crate::theme::CAMERA_TRAVEL_MOST as f32;
+
+/// The least and the most a way of a flight weighs, each way.
+const WAY_LEAST: f32 = -1.0;
+const WAY_MOST: f32 = 1.0;
+
+/// The least and the most speed of the camera, in metres a second.
+const SPEED_LEAST: f32 = crate::theme::CAMERA_SPEED_BOUNDS.0 as f32;
+const SPEED_MOST: f32 = crate::theme::CAMERA_SPEED_BOUNDS.1 as f32;
+
+/// A turn of the head of the camera where it stands, across (to the left for more) and up, in
+/// radians; then a walk along the floor the way it looks, in metres (back when negative).
+#[t3dd_command::command_args]
+#[reflect(name = "preview.look_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LookArgs {
+    #[reflect(range(TURN_LEAST..=TURN_MOST))]
+    pub across: f32,
+    #[reflect(range(TURN_LEAST..=TURN_MOST))]
+    pub up: f32,
+    #[reflect(range(TRAVEL_LEAST..=TRAVEL_MOST))]
+    pub forward: f32,
+}
+
+/// A flight of the camera: the ways it goes, each weighed from -1 to 1 (forward where it looks,
+/// to its right, straight up), and the metres it travels along their sum.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.fly_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FlyArgs {
+    #[reflect(range(WAY_LEAST..=WAY_MOST))]
+    pub forward: f32,
+    #[reflect(range(WAY_LEAST..=WAY_MOST))]
+    pub right: f32,
+    #[reflect(range(WAY_LEAST..=WAY_MOST))]
+    pub rise: f32,
+    #[reflect(range(TRAVEL_LEAST..=TRAVEL_MOST))]
+    pub metres: f32,
+}
+
+/// A slide of the camera in the plane of its view: metres to its right and to its top.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.slide_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SlideArgs {
+    #[reflect(range(TRAVEL_LEAST..=TRAVEL_MOST))]
+    pub right: f32,
+    #[reflect(range(TRAVEL_LEAST..=TRAVEL_MOST))]
+    pub up: f32,
+}
+
+/// The speed the camera flies and walks at, in metres a second.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.speed_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpeedArgs {
+    #[reflect(range(SPEED_LEAST..=SPEED_MOST))]
+    pub speed: f32,
 }
 
 /// A window of the editor, by its number, opened or closed.
@@ -310,6 +377,15 @@ pub(crate) mod codes {
         pub NOTHING_TO_REDO = "preview.nothing_to_redo"
     );
     t3dd_base::error_code!(
+        /// The document in front keeps no history to undo or redo: the welcome, or a document
+        /// the engine does not edit yet.
+        pub NO_HISTORY = "preview.no_history"
+    );
+    t3dd_base::error_code!(
+        /// A flight of the camera given no way to go: forward, right and up all naught.
+        pub NO_WAY = "preview.no_way"
+    );
+    t3dd_base::error_code!(
         /// The entity named is gone.
         pub GONE = "preview.gone"
     );
@@ -357,13 +433,15 @@ pub(crate) mod codes {
 }
 
 /// Every code of the preview and the words the log writes for it.
-static REFUSALS: [(&t3dd_base::ErrorCode, Label); 14] = [
+static REFUSALS: [(&t3dd_base::ErrorCode, Label); 16] = [
     (&codes::BAD_KEYS, Label::RefusedKeys),
+    (&codes::NO_WAY, Label::RefusedNoWay),
     (&codes::AT_BOUND, Label::RefusedMost),
     (&codes::MAKING, Label::RefusedMaking),
     (&codes::NONE_CHOSEN, Label::RefusedNoneChosen),
     (&codes::NOTHING_TO_UNDO, Label::RefusedNothingToUndo),
     (&codes::NOTHING_TO_REDO, Label::RefusedNothingToRedo),
+    (&codes::NO_HISTORY, Label::RefusedNoHistory),
     (&codes::GONE, Label::RefusedGone),
     (&codes::NO_SHAPE, Label::RefusedNotMovable),
     (&codes::SETTING_REFUSED, Label::RefusedSetting),
@@ -378,16 +456,17 @@ static REFUSALS: [(&t3dd_base::ErrorCode, Label); 14] = [
 #[t3dd_command::command_set(module = "preview")]
 pub mod preview {
     use t3dd_command::{
-        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, NoResult, ObserveCtx, Plan,
+        Applied, CommandError, ControlCtx, DestroyCtx, HandlerResult, NoArgs, NoResult, ObserveCtx,
+        Plan, WorldAccess,
     };
     use t3dd_ecs::EntityHandle;
     use t3dd_math::Vec3;
 
     use super::{
-        BranchArgs, CameraArgs, ColourArgs, EntityArgs, FilterArgs, LogFilterArgs, ModuleArgs,
-        MoveArgs, NameArgs, PanelArgs, PanelMoveArgs, PartArgs, PlaceArgs, RowArgs, ScrollArgs,
-        SettingArgs, SettingNameArgs, ShortcutArgs, ShowArgs, SwitchArgs, UnbuiltField,
-        UnbuiltList, WindowArgs, codes,
+        BranchArgs, CameraArgs, ColourArgs, EntityArgs, FilterArgs, FlyArgs, LogFilterArgs,
+        LookArgs, ModuleArgs, MoveArgs, NameArgs, PanelArgs, PanelMoveArgs, PartArgs, PlaceArgs,
+        RowArgs, ScrollArgs, SettingArgs, SettingNameArgs, ShortcutArgs, ShowArgs, SlideArgs,
+        SpeedArgs, SwitchArgs, UnbuiltField, UnbuiltList, WindowArgs, codes,
     };
     use crate::engine_settings::{PreviewSettings, Refusal};
     use crate::history::Edit;
@@ -397,15 +476,17 @@ pub mod preview {
     /// The session the commands play on; its absence is a fault of the host, answered with the
     /// engine's general code.
     fn session<'a>(ctx: &'a mut ControlCtx<'_>) -> Result<&'a mut Session, CommandError> {
-        ctx.world()?
-            .as_any_mut()
-            .downcast_mut::<Session>()
-            .ok_or_else(|| {
-                refuse(
-                    &t3dd_command::codes::INTERNAL,
-                    t3dd_base::message!("the session of the preview is missing"),
-                )
-            })
+        session_in(ctx.world()?)
+    }
+
+    /// The session in `world`, the world of a command of any class ([`session`]).
+    fn session_in(world: &mut dyn WorldAccess) -> Result<&mut Session, CommandError> {
+        world.as_any_mut().downcast_mut::<Session>().ok_or_else(|| {
+            refuse(
+                &t3dd_command::codes::INTERNAL,
+                t3dd_base::message!("the session of the preview is missing"),
+            )
+        })
     }
 
     /// A refusal of `code`, saying `what`.
@@ -442,9 +523,10 @@ pub mod preview {
         )))
     }
 
-    /// A world is being made: no edit until it is ready.
-    fn not_making(session: &Session) -> Result<(), CommandError> {
-        if session.editor.making.is_some() {
+    /// A world is being made, or asked earlier in the same image: no edit until it is ready
+    /// ([`crate::session::Editor::edits_refused`]).
+    fn not_making(editor: &crate::session::Editor) -> Result<(), CommandError> {
+        if editor.edits_refused().is_some() {
             return Err(refuse(
                 &codes::MAKING,
                 t3dd_base::message!("a world is being made"),
@@ -459,7 +541,7 @@ pub mod preview {
         session: &mut Session,
         args: &ColourArgs,
     ) -> Result<(EntityHandle, crate::swarm::Tint, crate::swarm::Tint), CommandError> {
-        not_making(session)?;
+        not_making(&session.editor)?;
         let entity = handle(&args.entity)?;
         let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
         if !EntityKind::of(values.kind).has_shape() {
@@ -480,6 +562,44 @@ pub mod preview {
     /// Nothing to plan beyond the call itself: the preview plans no dry run.
     fn nothing<A>(_args: &A) -> Result<Plan, CommandError> {
         Ok(Plan::default())
+    }
+
+    /// The boxes of the world asked by more boxes (`more`) or fewer, with `session` as it stands:
+    /// ten times more by default (`preview.growth`), up to `preview.most_boxes`, or ten times
+    /// fewer, none below the first size. Refused while a world is being made, and at the bound
+    /// already. **The one rule** the commands and the caller that validates what is typed before
+    /// a world is called read ([`super::Action::asks_world`]).
+    pub(crate) fn boxes_asked(session: &Session, more: bool) -> Result<u64, CommandError> {
+        not_making(&session.editor)?;
+        let PreviewSettings {
+            most_boxes, growth, ..
+        } = *session.settings.preview();
+        let boxes = session.swarm.swarm();
+        if more {
+            if boxes >= most_boxes {
+                return Err(refuse(
+                    &codes::AT_BOUND,
+                    t3dd_base::message!("the swarm has the most boxes already"),
+                ));
+            }
+            let asked = if boxes == 0 {
+                BASE_ENTITIES
+            } else {
+                boxes.saturating_mul(growth)
+            };
+            return Ok(asked.min(most_boxes));
+        }
+        if boxes == 0 {
+            return Err(refuse(
+                &codes::AT_BOUND,
+                t3dd_base::message!("the swarm has no box"),
+            ));
+        }
+        Ok(if boxes <= BASE_ENTITIES {
+            0
+        } else {
+            boxes / growth
+        })
     }
 
     /// Stop the world: what moves stays where it is.
@@ -540,23 +660,7 @@ pub mod preview {
               example(args = "{}"))]
     fn swarm_add(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        not_making(session)?;
-        let PreviewSettings {
-            most_boxes, growth, ..
-        } = *session.settings.preview();
-        let boxes = session.swarm.swarm();
-        if boxes >= most_boxes {
-            return Err(refuse(
-                &codes::AT_BOUND,
-                t3dd_base::message!("the swarm has the most boxes already"),
-            ));
-        }
-        let asked = if boxes == 0 {
-            BASE_ENTITIES
-        } else {
-            boxes.saturating_mul(growth)
-        };
-        session.editor.asked_world = Some(asked.min(most_boxes));
+        session.editor.asked_world = Some(boxes_asked(session, true)?);
         Ok(NoResult::default())
     }
     #[plan]
@@ -571,20 +675,7 @@ pub mod preview {
               example(args = "{}"))]
     fn swarm_remove(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        not_making(session)?;
-        let boxes = session.swarm.swarm();
-        if boxes == 0 {
-            return Err(refuse(
-                &codes::AT_BOUND,
-                t3dd_base::message!("the swarm has no box"),
-            ));
-        }
-        let asked = if boxes <= BASE_ENTITIES {
-            0
-        } else {
-            boxes / session.settings.preview().growth
-        };
-        session.editor.asked_world = Some(asked);
+        session.editor.asked_world = Some(boxes_asked(session, false)?);
         Ok(NoResult::default())
     }
     #[plan]
@@ -614,6 +705,79 @@ pub mod preview {
     }
     #[plan]
     fn camera_move_plan(args: &CameraArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Turn the head of the camera where it stands, then walk it along the floor.
+    ///
+    /// `across` (to the left for more) and `up` in radians; `forward` in metres the way it looks,
+    /// never up nor down (back when negative). What it looks at goes along.
+    #[command(name = "preview.camera.move_head", effect = control,
+              example(args = r#"{"across": 0.1, "up": 0.0, "forward": 1.0}"#))]
+    fn camera_look(args: &LookArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?
+            .editor
+            .camera
+            .look(args.across, args.up, args.forward);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn camera_look_plan(args: &LookArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Fly the camera.
+    ///
+    /// `metres` along the sum of the ways given, each weighed from -1 to 1: `forward` where it
+    /// looks, `right` to its right along the floor, `rise` straight up. What it looks at goes
+    /// along. Refused with no way given (all three naught).
+    #[command(name = "preview.camera.step", effect = control, errors(codes::NO_WAY),
+              example(args = r#"{"forward": 1.0, "right": 0.0, "rise": 0.0, "metres": 2.0}"#))]
+    fn camera_fly(args: &FlyArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        if [args.forward, args.right, args.rise] == [0.0; 3] {
+            return Err(refuse(
+                &codes::NO_WAY,
+                t3dd_base::message!("no way to fly: forward, right and up are naught"),
+            ));
+        }
+        session(ctx)?
+            .editor
+            .camera
+            .fly((args.forward, args.right, args.rise), args.metres);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn camera_fly_plan(args: &FlyArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Slide the camera in the plane of its view, `right` and `up` metres, nothing turned.
+    #[command(name = "preview.camera.move_across", effect = control,
+              example(args = r#"{"right": 1.0, "up": 0.0}"#))]
+    fn camera_slide(args: &SlideArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?.editor.camera.slide(args.right, args.up);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn camera_slide_plan(args: &SlideArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// The speed the camera flies and walks at, in metres a second.
+    #[command(name = "preview.camera_speed.set", effect = control,
+              example(args = r#"{"speed": 8.0}"#))]
+    fn camera_speed_set(
+        args: &SpeedArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        session(ctx)?.editor.camera.set_speed(args.speed);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn camera_speed_set_plan(
+        args: &SpeedArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
         nothing(args)
     }
 
@@ -674,21 +838,52 @@ pub mod preview {
         nothing(args)
     }
 
-    /// Undo the last edit of the scene.
+    /// The history of the document in front can be played now: the one rule undo and redo refuse
+    /// by and their rows of a menu grey by ([`super::Action::has_work`]). Refused when the document
+    /// in front keeps none (the welcome, or a document the engine does not edit yet), so that
+    /// nothing is undone out of sight, and while a world is being made.
+    pub(crate) fn history_ready(editor: &crate::session::Editor) -> Result<(), CommandError> {
+        if !editor.history.in_front() {
+            return Err(refuse(
+                &codes::NO_HISTORY,
+                t3dd_base::message!("the document in front keeps no history"),
+            ));
+        }
+        not_making(editor)
+    }
+
+    /// Undoes (`undo`) or redoes the next step of the history, played back on the scene: whether
+    /// there was one.
+    fn replay(session: &mut Session, undo: bool) -> Result<bool, CommandError> {
+        let history = &mut session.editor.history;
+        let Some(edit) = (if undo { history.undo() } else { history.redo() }) else {
+            return Ok(false);
+        };
+        let played = play_back(session, edit, undo)?;
+        let history = &mut session.editor.history;
+        if undo {
+            history.undone(played);
+        } else {
+            history.redone(played);
+        }
+        Ok(true)
+    }
+
+    /// Undo the last edit of the document in front.
+    ///
+    /// The scene is the one document that keeps a history: refused while another is in front.
     #[command(name = "preview.edit.undo", effect = control,
-              errors(codes::MAKING, codes::NOTHING_TO_UNDO, codes::GONE),
+              errors(codes::MAKING, codes::NO_HISTORY, codes::NOTHING_TO_UNDO, codes::GONE),
               example(args = "{}"))]
     fn edit_undo(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        not_making(session)?;
-        let edit = session.editor.history.undo().ok_or_else(|| {
-            refuse(
+        history_ready(&session.editor)?;
+        if !replay(session, true)? {
+            return Err(refuse(
                 &codes::NOTHING_TO_UNDO,
                 t3dd_base::message!("nothing to undo"),
-            )
-        })?;
-        let undone = play_back(session, edit, true)?;
-        session.editor.history.undone(undone);
+            ));
+        }
         Ok(NoResult::default())
     }
     #[plan]
@@ -696,21 +891,21 @@ pub mod preview {
         nothing(args)
     }
 
-    /// Redo the last edit undone.
+    /// Redo the last edit undone of the document in front.
+    ///
+    /// Refused while it keeps no history.
     #[command(name = "preview.edit.redo", effect = control,
-              errors(codes::MAKING, codes::NOTHING_TO_REDO, codes::GONE),
+              errors(codes::MAKING, codes::NO_HISTORY, codes::NOTHING_TO_REDO, codes::GONE),
               example(args = "{}"))]
     fn edit_redo(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        not_making(session)?;
-        let edit = session.editor.history.redo().ok_or_else(|| {
-            refuse(
+        history_ready(&session.editor)?;
+        if !replay(session, false)? {
+            return Err(refuse(
                 &codes::NOTHING_TO_REDO,
                 t3dd_base::message!("nothing to redo"),
-            )
-        })?;
-        let redone = play_back(session, edit, false)?;
-        session.editor.history.redone(redone);
+            ));
+        }
         Ok(NoResult::default())
     }
     #[plan]
@@ -723,7 +918,7 @@ pub mod preview {
               example(args = "{}"))]
     fn entity_create(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        not_making(session)?;
+        not_making(&session.editor)?;
         session.editor.made += 1;
         let values = EntityValues::newborn(session.editor.made + 1);
         let entity = session.swarm.create(&values).map_err(|_| {
@@ -747,7 +942,7 @@ pub mod preview {
               example(args = "{}"))]
     fn entity_remove(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        not_making(session)?;
+        not_making(&session.editor)?;
         let entity = session
             .editor
             .chosen
@@ -877,7 +1072,7 @@ pub mod preview {
     fn position_set(args: &PlaceArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let entity = handle(&args.entity)?;
         let session = session(ctx)?;
-        not_making(session)?;
+        not_making(&session.editor)?;
         if !session
             .swarm
             .place(entity, Vec3::new(args.x, args.y, args.z))
@@ -898,7 +1093,7 @@ pub mod preview {
     fn entity_move(args: &MoveArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let entity = handle(&args.entity)?;
         let session = session(ctx)?;
-        not_making(session)?;
+        not_making(&session.editor)?;
         let from = Vec3::new(args.from_x, args.from_y, args.from_z);
         if !session
             .swarm
@@ -920,21 +1115,31 @@ pub mod preview {
 
     /// Show an entity in the view, or hide it.
     ///
-    /// One step of undo; none when it is so already.
+    /// One step of undo; none when it is so already. Hidden, it is chosen no more; undoing shows
+    /// it and chooses it again.
     #[command(name = "preview.visibility.set", effect = control,
               errors(codes::MAKING, codes::GONE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "shown": false}"#))]
     fn visibility_set(args: &ShowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let entity = handle(&args.entity)?;
         let session = session(ctx)?;
-        not_making(session)?;
+        not_making(&session.editor)?;
         let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
-        // As it stands already: no step, so that undoing never gives it the other state.
+        // As it stands already: no step, so that undoing never gives it the other state; hidden,
+        // it is chosen no more all the same.
         if values.visibility.shown == args.shown {
+            if !args.shown && session.editor.chosen == Some(entity) {
+                session.editor.chosen = None;
+            }
             return Ok(NoResult::default());
         }
         if !session.swarm.show(entity, args.shown) {
             return Err(entity_gone());
+        }
+        // What is hidden is chosen no more, in the same step: nothing then frames, removes or
+        // hides again an entity no one sees; undoing shows it and chooses it again.
+        if !args.shown && session.editor.chosen == Some(entity) {
+            session.editor.chosen = None;
         }
         session
             .editor
@@ -944,6 +1149,33 @@ pub mod preview {
     }
     #[plan]
     fn visibility_set_plan(args: &ShowArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Show the entity chosen in the view (`on`), or hide it, as `preview.visibility.set` does.
+    #[command(name = "preview.visibility.set_chosen", effect = control,
+              errors(codes::MAKING, codes::NONE_CHOSEN, codes::GONE),
+              example(args = r#"{"on": false}"#))]
+    fn visibility_set_chosen(
+        args: &SwitchArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        let entity = session
+            .editor
+            .chosen
+            .ok_or_else(|| refuse(&codes::NONE_CHOSEN, t3dd_base::message!("no entity chosen")))?;
+        let args = ShowArgs {
+            entity: super::entity_args(entity),
+            shown: args.on,
+        };
+        visibility_set(&args, ctx)
+    }
+    #[plan]
+    fn visibility_set_chosen_plan(
+        args: &SwitchArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
         nothing(args)
     }
 
@@ -960,7 +1192,7 @@ pub mod preview {
     ) -> Result<NoResult, CommandError> {
         let entity = handle(&args.entity)?;
         let session = session(ctx)?;
-        not_making(session)?;
+        not_making(&session.editor)?;
         let words = cut_name(args.name.trim());
         if words.is_empty() {
             return Err(refuse(
@@ -1223,14 +1455,52 @@ pub mod preview {
         nothing(args)
     }
 
-    /// Forget every step of undo and redo of the scene.
+    /// Go back, or forward, to a step of the history of the document in front.
     ///
-    /// The scene stays as it is, but nothing before can be undone. Refused when there is nothing
-    /// to forget.
-    #[command(name = "preview.history.clear", effect = control, errors(codes::NOTHING_TO_UNDO),
+    /// Its row in the history: 0 the oldest the history reaches (the scene as it opened, or the
+    /// oldest step kept), then a row an edit, the oldest first. The scene then stands on it, every
+    /// edit after it undone, every one up to it done, as many undos or redos as that takes, each
+    /// played as `preview.edit.undo` or `.redo` plays it. Refused while the scene is not in front,
+    /// or for a row the history does not hold.
+    #[command(name = "preview.history_step.set", effect = control,
+              errors(codes::MAKING, codes::NO_HISTORY, codes::UNKNOWN, codes::GONE),
+              example(args = r#"{"row": 0}"#))]
+    fn history_go(args: &RowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        history_ready(&session.editor)?;
+        let (done, undone) = session.editor.history.depths();
+        let wanted = usize::try_from(args.row)
+            .ok()
+            .filter(|row| *row <= done + undone)
+            .ok_or_else(|| {
+                refuse(
+                    &codes::UNKNOWN,
+                    t3dd_base::message!("no such step in the history"),
+                )
+            })?;
+        for _ in wanted..done {
+            replay(session, true)?;
+        }
+        for _ in done..wanted {
+            replay(session, false)?;
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn history_go_plan(args: &RowArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Forget every step of undo and redo of the scene: this cannot be undone.
+    ///
+    /// The scene stays as it is, but nothing before can be undone. Of the class that loses
+    /// something for good (DEC-270): called by name, a person agrees first, as the alert of the
+    /// window asks; its answer done says it cannot be undone. Refused when there is nothing to
+    /// forget.
+    #[command(name = "preview.history.clear", effect = destroy, errors(codes::NOTHING_TO_UNDO),
               example(args = "{}"))]
-    fn history_clear(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        let history = &mut session(ctx)?.editor.history;
+    fn history_clear(_args: &NoArgs, ctx: &mut DestroyCtx<'_>) -> Result<NoResult, CommandError> {
+        let history = &mut session_in(ctx.world()?)?.editor.history;
         if history.depths() == (0, 0) {
             return Err(refuse(
                 &codes::NOTHING_TO_UNDO,
@@ -1483,8 +1753,10 @@ pub mod preview {
     /// keys by default (keys the same as those by default are a combination given, read by the
     /// sign its key types). The keys pressed play it from the next press, and the menus write
     /// them. Keys a row of the menus of the system keeps (its own, or those a field of text
-    /// edits with) are refused: the system would play that row. Keys given with `default` are
-    /// refused too: one or the other. Unchanged when no place changes.
+    /// edits with) are refused: the system would play that row. A way of the flight takes a key
+    /// alone, a letter or a key of a name: keys held with it, or a sign Shift makes another, are
+    /// refused. Keys given with `default` are refused too: one or the other. Unchanged when no
+    /// place changes.
     #[command(name = "preview.shortcut.set", effect = control, errors(codes::BAD_KEYS),
               example(args = r#"{"action": 3, "slot": 0, "keys": "⌘U"}"#))]
     fn shortcut_set(
@@ -1493,6 +1765,9 @@ pub mod preview {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let keys = args.keys.trim();
+        let action = usize::try_from(args.action)
+            .ok()
+            .and_then(|rank| super::BOUND.get(rank).copied());
         // Both would leave the client believing the place holds the keys it gave.
         if args.default && !keys.is_empty() {
             return Err(refuse(
@@ -1519,11 +1794,17 @@ pub mod preview {
                     t3dd_base::message!("a row of the menus of the system keeps these keys"),
                 ));
             }
+            // Shift and Option held while it flies would make them another key.
+            if action.is_some_and(|action| !super::may_hold(action, combination)) {
+                return Err(refuse(
+                    &codes::BAD_KEYS,
+                    t3dd_base::message!(
+                        "a way of the flight takes a key alone: a letter, or a key of a name"
+                    ),
+                ));
+            }
             super::Held::Given(Some(combination))
         };
-        let action = usize::try_from(args.action)
-            .ok()
-            .and_then(|rank| super::BOUND.get(rank).copied());
         let slot = usize::try_from(args.slot).unwrap_or(usize::MAX);
         let changed = match action {
             Some(action) => session(ctx)?.shortcuts.set(action, slot, held),
@@ -1588,8 +1869,16 @@ pub mod preview {
                 Edit::Recoloured(entity, from, to)
             }
             (Edit::Shown(entity, shown), undo) => {
-                if !swarm.show(entity, shown != undo) {
+                let visible = shown != undo;
+                if !swarm.show(entity, visible) {
                     return Err(gone());
+                }
+                // Shown again, it is chosen, as an edit played back chooses its entity; hidden,
+                // it is chosen no more.
+                if visible {
+                    editor.chosen = Some(entity);
+                } else if editor.chosen == Some(entity) {
+                    editor.chosen = None;
                 }
                 Edit::Shown(entity, shown)
             }
@@ -1630,6 +1919,15 @@ pub(crate) enum Action {
     CameraBack,
     /// The camera turned, raised, brought closer.
     Camera(f32, f32, f32),
+    /// The head of the camera turned across and up where it stands, then walked forward along
+    /// the floor ([`crate::space::Camera::look`]).
+    Look(f32, f32, f32),
+    /// The camera flown: the ways forward, right and up, weighed, and the metres along their sum.
+    Fly(f32, f32, f32, f32),
+    /// The camera slid in the plane of its view, metres right and up.
+    Slide(f32, f32),
+    /// The speed of the camera, in metres a second.
+    CameraSpeed(f32),
     /// Close the editor.
     Quit,
     Undo,
@@ -1658,6 +1956,8 @@ pub(crate) enum Action {
     Move(EntityHandle, Vec3, Vec3),
     /// An entity shown or hidden.
     Show(EntityHandle, bool),
+    /// The entity chosen hidden.
+    HideChosen,
     /// A panel opened or closed.
     Panel(PanelId, bool),
     /// A panel moved to a zone, at a rank among its icons.
@@ -1704,6 +2004,9 @@ pub(crate) enum Action {
     ClearLog,
     /// Every step of undo and redo forgotten.
     ClearHistory,
+    /// The scene back, or forward, to the row of the history of this number (0: before every
+    /// edit kept; then just after the edit of that rank).
+    HistoryGo(u32),
     /// A place of the shortcut of an action a key plays (both by their numbers, [`BOUND`] and
     /// [`SLOTS`]) given a combination, emptied, or given back its keys by default.
     Shortcut(u32, u32, Held),
@@ -1757,6 +2060,28 @@ impl Action {
             Self::FewerBoxes => ("preview.swarm.remove", none()),
             Self::CameraBack => ("preview.camera.restore", none()),
             Self::Camera(across, up, closer) => ("preview.camera.move", camera(across, up, closer)),
+            Self::Look(across, up, forward) => (
+                "preview.camera.move_head",
+                Box::new(LookArgs {
+                    across,
+                    up,
+                    forward,
+                }),
+            ),
+            Self::Fly(forward, right, rise, metres) => (
+                "preview.camera.step",
+                Box::new(FlyArgs {
+                    forward,
+                    right,
+                    rise,
+                    metres,
+                }),
+            ),
+            Self::Slide(right, up) => (
+                "preview.camera.move_across",
+                Box::new(SlideArgs { right, up }),
+            ),
+            Self::CameraSpeed(speed) => ("preview.camera_speed.set", Box::new(SpeedArgs { speed })),
             Self::Quit => ("preview.app.close", none()),
             Self::Undo => ("preview.edit.undo", none()),
             Self::Redo => ("preview.edit.redo", none()),
@@ -1800,6 +2125,7 @@ impl Action {
                     shown,
                 }),
             ),
+            Self::HideChosen => ("preview.visibility.set_chosen", switch(false)),
             Self::Panel(panel, open) => ("preview.panel.set", panel_args(panel, open)),
             Self::PanelMove(panel, zone, rank) => (
                 "preview.panel.move",
@@ -1854,6 +2180,7 @@ impl Action {
             ),
             Self::ClearLog => ("preview.log.clear", none()),
             Self::ClearHistory => ("preview.history.clear", none()),
+            Self::HistoryGo(row) => ("preview.history_step.set", Box::new(RowArgs { row })),
             Self::Shortcut(action, slot, held) => (
                 "preview.shortcut.set",
                 Box::new(ShortcutArgs {
@@ -1882,6 +2209,16 @@ impl Action {
             Self::Camera(across, _, _) if across < 0.0 => Label::TurnRight,
             Self::Camera(_, up, _) if up < 0.0 => Label::TurnDown,
             Self::Camera(..) => Label::TurnUp,
+            Self::Look(..) => Label::CameraLook,
+            Self::Fly(forward, ..) if forward > 0.0 => Label::FlyForward,
+            Self::Fly(forward, ..) if forward < 0.0 => Label::FlyBack,
+            Self::Fly(_, right, ..) if right > 0.0 => Label::FlyRight,
+            Self::Fly(_, right, ..) if right < 0.0 => Label::FlyLeft,
+            Self::Fly(_, _, rise, _) if rise > 0.0 => Label::FlyUp,
+            Self::Fly(_, _, rise, _) if rise < 0.0 => Label::FlyDown,
+            Self::Fly(..) => Label::CameraFly,
+            Self::Slide(..) => Label::CameraSlide,
+            Self::CameraSpeed(_) => Label::RowFlySpeed,
             Self::Quit => Label::Quit,
             Self::Undo => Label::Undo,
             Self::Redo => Label::Redo,
@@ -1896,6 +2233,7 @@ impl Action {
             Self::ChooseNone => Label::ChooseNone,
             Self::Place(..) | Self::Move(..) => Label::MoveAlong,
             Self::Show(..) => Label::ToggleShown,
+            Self::HideChosen => Label::MenuHide,
             Self::Panel(panel, _)
             | Self::PanelMove(panel, ..)
             | Self::PanelRail(panel, _)
@@ -1915,6 +2253,7 @@ impl Action {
             Self::LogFilter(..) => Label::LogFilterHelp,
             Self::ClearLog => Label::LogClear,
             Self::ClearHistory => Label::HistoryClear,
+            Self::HistoryGo(_) => Label::PanelHistory,
             Self::Shortcut(action, ..) => usize::try_from(action)
                 .ok()
                 .and_then(|rank| BOUND.get(rank))
@@ -1978,8 +2317,8 @@ enum KeyMatch {
     /// A key that gives this sign, under the layout of the keyboard, without Command, Control
     /// nor Option (Shift may be what types it): a chord of those is another shortcut.
     Sign(&'static str),
-    /// The key at this place of the keyboard, without Command, Control nor Option: a chord of
-    /// those is another shortcut.
+    /// The key at this place of the keyboard, without Command, Control, Option nor Shift: a chord
+    /// of those is another shortcut (Shift and F follow what is chosen, F alone frames it).
     Place(KeyCode),
     /// The key at this place, with Command held (and not Shift).
     CommandPlace(KeyCode),
@@ -1999,7 +2338,9 @@ impl KeyMatch {
             Self::Sign(sign) => {
                 !chord && matches!(logical, Key::Character(text) if text.as_str() == sign)
             }
-            Self::Place(code) => !chord && physical == PhysicalKey::Code(code),
+            Self::Place(code) => {
+                !chord && !modifiers.shift_key() && physical == PhysicalKey::Code(code)
+            }
             Self::CommandPlace(code) => {
                 command && !modifiers.shift_key() && physical == PhysicalKey::Code(code)
             }
@@ -2020,7 +2361,9 @@ pub(crate) type Combination = (crate::widgets::Key, crate::widgets::Mods);
 pub(crate) const SLOTS: usize = 2;
 
 /// A step of the camera a key plays, each way: one `preview.key_turn` across or up, one
-/// `preview.key_steps` closer ([`Action::stepped`]).
+/// `preview.key_steps` closer ([`Action::stepped`]). No key plays them by default (the letters of
+/// the left hand fly the camera while a button holds it, and are the tools' otherwise): the page
+/// of the shortcuts gives them one.
 const TURN_LEFT: Action = Action::Camera(1.0, 0.0, 0.0);
 const TURN_RIGHT: Action = Action::Camera(-1.0, 0.0, 0.0);
 const TURN_UP: Action = Action::Camera(0.0, 1.0, 0.0);
@@ -2028,13 +2371,29 @@ const TURN_DOWN: Action = Action::Camera(0.0, -1.0, 0.0);
 const CLOSER: Action = Action::Camera(0.0, 0.0, 1.0);
 const FARTHER: Action = Action::Camera(0.0, 0.0, -1.0);
 
-/// The keys of each action by default, and the place of its shortcut each fills, read in this
-/// order (charte §5.4: Escape chooses nothing, Cmd+Q closes, Cmd+Z and Cmd+Shift+Z undo and redo,
-/// Delete removes, the key every keyboard has first, ⌫, then ⌦, which a laptop types with fn; F
-/// frames what is chosen, as the menu of a row of the tree says). A key and its
-/// other forms (the same key named, or at its place, or on the keypad) fill one place: a place
-/// given another combination drops them all.
-const KEYS: [(KeyMatch, Action, usize); 28] = [
+/// The shortcuts of the flight of the camera, each a way and its action: a flight that way, of no
+/// length (the flight measures its steps at each image, `navigation.rs`). Their keys fly while a
+/// button of the mouse holds the flight, and are no command's then ([`KeyContext::Flight`]).
+const FLY_WAYS: [(Way, Action); 6] = [
+    (Way::Forward, Action::Fly(1.0, 0.0, 0.0, 0.0)),
+    (Way::Back, Action::Fly(-1.0, 0.0, 0.0, 0.0)),
+    (Way::Left, Action::Fly(0.0, -1.0, 0.0, 0.0)),
+    (Way::Right, Action::Fly(0.0, 1.0, 0.0, 0.0)),
+    (Way::Up, Action::Fly(0.0, 0.0, 1.0, 0.0)),
+    (Way::Down, Action::Fly(0.0, 0.0, -1.0, 0.0)),
+];
+
+/// The keys of each action the session plays by default, and the place of its shortcut each
+/// fills, read in this order: **the one place they are written**. The menus of the system, the
+/// tooltips and the page of the shortcuts read them through the shortcuts of the session; a row of
+/// a menu the engine cannot play yet writes its own key beside it in `shell::MENUS`, which no key
+/// here ever takes (charte §5.4: Escape chooses nothing, Cmd+Q closes, Cmd+Z and Cmd+Shift+Z undo
+/// and redo, Delete removes, the key every keyboard has first, ⌫, then ⌦, which a laptop types
+/// with fn; §5.1-5.3, profile `studio`: F frames, H hides, V chooses, G moves; W or ↑, S or ↓, A
+/// or ←, D or →, E and Q fly while a button holds the flight). A key and its other forms (the same
+/// key named, or at its place, or on the keypad) fill one place: a place given another combination
+/// drops them all.
+const KEYS: &[(KeyMatch, Action, usize)] = &[
     (KeyMatch::CommandPlace(KeyCode::KeyQ), Action::Quit, 0),
     (
         KeyMatch::CommandPlace(KeyCode::Comma),
@@ -2061,33 +2420,46 @@ const KEYS: [(KeyMatch, Action, usize); 28] = [
     (KeyMatch::Place(KeyCode::KeyF), Action::FrameChosen, 0),
     (KeyMatch::Place(KeyCode::KeyC), Action::CameraBack, 0),
     (KeyMatch::Named(NamedKey::Home), Action::CameraBack, 1),
-    (KeyMatch::Place(KeyCode::KeyA), TURN_LEFT, 0),
-    (KeyMatch::Place(KeyCode::KeyD), TURN_RIGHT, 0),
-    (KeyMatch::Place(KeyCode::KeyW), TURN_UP, 0),
-    (KeyMatch::Place(KeyCode::KeyS), TURN_DOWN, 0),
-    (KeyMatch::Place(KeyCode::KeyZ), CLOSER, 0),
-    (KeyMatch::Place(KeyCode::KeyX), FARTHER, 0),
     (KeyMatch::Place(KeyCode::KeyN), Action::CreateBox, 0),
     (KeyMatch::Place(KeyCode::KeyV), Action::ToolSelect, 0),
-    (KeyMatch::Place(KeyCode::KeyM), Action::ToolMove, 0),
+    (KeyMatch::Place(KeyCode::KeyG), Action::ToolMove, 0),
     (
         KeyMatch::ShiftPlace(KeyCode::Space),
         Action::ToggleMaximize,
         0,
     ),
+    (KeyMatch::Place(KeyCode::KeyH), Action::HideChosen, 0),
+    (KeyMatch::Place(KeyCode::KeyW), FLY_WAYS[0].1, 0),
+    (KeyMatch::Named(NamedKey::ArrowUp), FLY_WAYS[0].1, 1),
+    (KeyMatch::Place(KeyCode::KeyS), FLY_WAYS[1].1, 0),
+    (KeyMatch::Named(NamedKey::ArrowDown), FLY_WAYS[1].1, 1),
+    (KeyMatch::Place(KeyCode::KeyA), FLY_WAYS[2].1, 0),
+    (KeyMatch::Named(NamedKey::ArrowLeft), FLY_WAYS[2].1, 1),
+    (KeyMatch::Place(KeyCode::KeyD), FLY_WAYS[3].1, 0),
+    (KeyMatch::Named(NamedKey::ArrowRight), FLY_WAYS[3].1, 1),
+    (KeyMatch::Place(KeyCode::KeyE), FLY_WAYS[4].1, 0),
+    (KeyMatch::Place(KeyCode::KeyQ), FLY_WAYS[5].1, 0),
 ];
 
-/// How many actions a key plays.
-const BOUND_COUNT: usize = 21;
+/// How many actions a key plays: as many as [`BOUND_LIST`] writes.
+const BOUND_COUNT: usize = BOUND_LIST.len();
 
 /// The last number of an action a key plays, and of a place of its shortcut: the bounds of the
 /// arguments of `preview.shortcut.set`.
 const LAST_BOUND: u64 = BOUND_COUNT as u64 - 1;
 const LAST_SLOT: u64 = SLOTS as u64 - 1;
 
-/// Every action a key plays, each once, in the order its first key comes in [`KEYS`]: the lines
-/// of the page of the shortcuts, and the numbers `preview.shortcut.set` names them by.
-pub(crate) const BOUND: [Action; BOUND_COUNT] = [
+/// Every action a key plays, each once: the lines of the page of the shortcuts, and the numbers
+/// `preview.shortcut.set` and the file of the shortcuts name them by, which never change (an action
+/// added comes last; the steps of the camera keep their numbers, though no key plays them by
+/// default any more).
+pub(crate) const BOUND: [Action; BOUND_COUNT] = match BOUND_LIST.first_chunk() {
+    Some(bound) => *bound,
+    None => panic!("BOUND_LIST holds BOUND_COUNT actions"),
+};
+
+/// The actions of [`BOUND`], written once: their count follows ([`BOUND_COUNT`]).
+const BOUND_LIST: &[Action] = &[
     Action::Quit,
     Action::Settings(true),
     Action::Redo,
@@ -2109,6 +2481,13 @@ pub(crate) const BOUND: [Action; BOUND_COUNT] = [
     Action::ToolSelect,
     Action::ToolMove,
     Action::ToggleMaximize,
+    Action::HideChosen,
+    FLY_WAYS[0].1,
+    FLY_WAYS[1].1,
+    FLY_WAYS[2].1,
+    FLY_WAYS[3].1,
+    FLY_WAYS[4].1,
+    FLY_WAYS[5].1,
 ];
 
 /// The place of `action` among [`BOUND`], if a key plays it.
@@ -2188,13 +2567,8 @@ pub(crate) struct Shortcuts {
 impl Shortcuts {
     /// Every action with its keys by default.
     pub(crate) fn new() -> Self {
-        Self::holding([[Held::Default; SLOTS]; BOUND_COUNT])
-    }
-
-    /// Every action holding what `held` says, by its place among [`BOUND`], its words written.
-    fn holding(held: [[Held; SLOTS]; BOUND_COUNT]) -> Self {
         let mut shortcuts = Self {
-            held,
+            held: [[Held::Default; SLOTS]; BOUND_COUNT],
             words: [crate::widgets::Small::new(); BOUND_COUNT],
             version: 0,
         };
@@ -2225,6 +2599,17 @@ impl Shortcuts {
     /// place is left empty, its other place stays. Its keys by default given back take nothing.
     /// Whether a place changed.
     pub(crate) fn set(&mut self, action: Action, slot: usize, held: Held) -> bool {
+        self.give(action, slot, held, |_| {})
+    }
+
+    /// [`Self::set`], each other action the combination given is taken from told to `lost`.
+    fn give(
+        &mut self,
+        action: Action,
+        slot: usize,
+        held: Held,
+        mut lost: impl FnMut(Action),
+    ) -> bool {
         let Some(rank) = bound_rank(action) else {
             return false;
         };
@@ -2243,6 +2628,9 @@ impl Shortcuts {
                 if drop_combination(&mut self.held[other], defaults(holder), combination, keep) {
                     self.write_words(other);
                     changed = true;
+                    if other != rank {
+                        lost(holder);
+                    }
                 }
             }
         }
@@ -2272,15 +2660,23 @@ impl Shortcuts {
         out
     }
 
-    /// The shortcuts the file of the shortcuts `text` says ([`Self::written`]), each place as it
-    /// was, two places holding one combination too; or what is wrong with it: a head of another
-    /// version, an action or a place unknown, keys no press makes. Nothing is half read.
-    pub(crate) fn read(text: &str) -> Result<Self, String> {
+    /// The shortcuts the file of the shortcuts `text` says ([`Self::written`]): every place it
+    /// writes is put first, then each combination given is taken from another place that still
+    /// holds it, as a capture takes it ([`Self::set`]), so that the order of the lines tells
+    /// nothing. A combination a row of the menus keeps ([`crate::sysmenu::kept_by_bar`]: its own
+    /// keys, those a row the engine cannot play yet keeps), or one its action may not hold
+    /// ([`may_hold`]: the flight holds a key alone), is left out, the place keeping its keys by
+    /// default. With what was left out, each combination, the action that loses it and why
+    /// ([`Label::ShortcutLeftOut`], or [`Label::ShortcutKeyAlone`] for the flight), for the log to
+    /// say. Or what is wrong with the file: a head of another version, an action or a place
+    /// unknown, keys no press makes. Nothing is half read.
+    pub(crate) fn read(text: &str) -> Result<(Self, Vec<LeftOut>), String> {
         let mut lines = text.lines();
         if lines.next() != Some(SHORTCUTS_HEAD) {
             return Err(format!("its first line is not « {SHORTCUTS_HEAD} »"));
         }
-        let mut held = [[Held::Default; SLOTS]; BOUND_COUNT];
+        let mut shortcuts = Self::new();
+        let mut left_out = Vec::new();
         for line in lines {
             let mut words = line.split_whitespace();
             if words.next() != Some("place") {
@@ -2301,9 +2697,32 @@ impl Shortcuts {
                         .ok_or_else(|| format!("« {keys} » are no keys a press makes"))?,
                 ),
             };
-            held[rank][slot] = Held::Given(combination);
+            // Put as it is read: a file wrong further down is dropped whole all the same.
+            if let Some(combination) = combination {
+                let why = if crate::sysmenu::kept_by_bar(combination).is_some() {
+                    Some(Label::ShortcutLeftOut)
+                } else {
+                    (!may_hold(BOUND[rank], combination)).then_some(Label::ShortcutKeyAlone)
+                };
+                if let Some(why) = why {
+                    left_out.push((combination, BOUND[rank], why));
+                    continue;
+                }
+            }
+            shortcuts.held[rank][slot] = Held::Given(combination);
         }
-        Ok(Self::holding(held))
+        // Every place put: a combination still held twice is taken from the other place.
+        for rank in 0..BOUND_COUNT {
+            for slot in 0..SLOTS {
+                if let given @ Held::Given(Some(combination)) = shortcuts.held[rank][slot] {
+                    shortcuts.give(BOUND[rank], slot, given, |holder| {
+                        left_out.push((combination, holder, Label::ShortcutLeftOut));
+                    });
+                }
+            }
+            shortcuts.write_words(rank);
+        }
+        Ok((shortcuts, left_out))
     }
 
     /// The words a menu or a tooltip writes beside `action`: its first combination, if a key
@@ -2332,9 +2751,57 @@ impl Shortcuts {
         physical: PhysicalKey,
         modifiers: ModifiersState,
     ) -> Option<Action> {
-        if let Some(pressed) = pressed(logical, modifiers) {
+        let pressed = pressed(logical, modifiers);
+        let played = |action: Action| action.context() != KeyContext::Flight;
+        self.action_where((logical, physical, modifiers), pressed, played)
+    }
+
+    /// The way the key `logical` at `physical`, pressed with `modifiers`, flies the camera, if a
+    /// shortcut of the flight has it: Shift (faster) and Option held or not; never with Command
+    /// or Control, which make another shortcut. A shortcut of the flight holds a key alone
+    /// ([`may_hold`]): the key pressed is read without Shift and Option. A letter typed with Option
+    /// may be another sign than the key's (on a Mac), never the one given: with Option held, a
+    /// letter is heard only when the key read with no key held (`unheld`, where the system tells
+    /// it: [`crate::input::plain_key`]) is that letter; else only the keys by default, at their
+    /// places.
+    pub(crate) fn way_of(
+        &self,
+        (logical, unheld): (&Key, Option<&Key>),
+        physical: PhysicalKey,
+        modifiers: ModifiersState,
+    ) -> Option<Way> {
+        if modifiers.super_key() || modifiers.control_key() {
+            return None;
+        }
+        let plain = modifiers - ModifiersState::SHIFT - ModifiersState::ALT;
+        let unheld = unheld.and_then(|key| pressed(key, ModifiersState::empty()));
+        let pressed = pressed(logical, plain)
+            .filter(|(key, _)| {
+                !modifiers.alt_key()
+                    || !matches!(key, crate::widgets::Key::Letter(_))
+                    || unheld.is_some_and(|(unheld, _)| unheld == *key)
+            })
+            .map(|(key, mods)| (key, mods.with_shift(false)));
+        let flies = |action: Action| action.context() == KeyContext::Flight;
+        let action = self.action_where((logical, physical, plain), pressed, flies)?;
+        FLY_WAYS
+            .iter()
+            .find(|(_, known)| *known == action)
+            .map(|(way, _)| *way)
+    }
+
+    /// The action among those `wanted` keeps whose shortcut the key `logical` at `physical`,
+    /// pressed with `modifiers`, plays: a combination given (`pressed`, as the key makes it) first,
+    /// then the keys by default of the places that keep them, in their order.
+    fn action_where(
+        &self,
+        (logical, physical, modifiers): (&Key, PhysicalKey, ModifiersState),
+        pressed: Option<Combination>,
+        wanted: impl Fn(Action) -> bool,
+    ) -> Option<Action> {
+        if let Some(pressed) = pressed {
             for (rank, places) in self.held.iter().enumerate() {
-                if places.contains(&Held::Given(Some(pressed))) {
+                if wanted(BOUND[rank]) && places.contains(&Held::Given(Some(pressed))) {
                     return Some(BOUND[rank]);
                 }
             }
@@ -2343,11 +2810,15 @@ impl Shortcuts {
             .find(|(key, action, slot)| {
                 let kept =
                     bound_rank(*action).is_some_and(|rank| self.held[rank][*slot] == Held::Default);
-                kept && key.matches(logical, physical, modifiers)
+                wanted(*action) && kept && key.matches(logical, physical, modifiers)
             })
             .map(|(_, action, _)| *action)
     }
 }
+
+/// A combination of the file of the shortcuts left out at its reading, the action that loses it,
+/// and why ([`Shortcuts::read`]).
+pub(crate) type LeftOut = (Combination, Action, Label);
 
 /// The combination a key pressed makes, as a capture reads it: a key a control reads, or the
 /// space bar, with the keys held; else the sign it types, alone or with Shift. None with Control
@@ -2365,6 +2836,23 @@ fn pressed(logical: &Key, modifiers: ModifiersState) -> Option<Combination> {
         Key::Character(text) if !mods.command => crate::widgets::single_key(text),
         _ => None,
     }
+}
+
+/// Whether a shortcut of `action` may hold `combination`: any, but a shortcut of the flight a key
+/// alone, a letter that has a capital or a key of a name (an arrow, Space). Shift (faster) and
+/// Option stay held while the camera flies, and Shift makes of a sign without a capital another
+/// one no layout tells beforehand (`1` types `!` here, another sign elsewhere): the key given
+/// would no longer be the key pressed, nor tell one way from another. What the page and the log
+/// say of a key refused ([`Label::ShortcutKeyAlone`]) names that rule.
+pub(crate) fn may_hold(action: Action, (key, mods): Combination) -> bool {
+    action.context() != KeyContext::Flight
+        || (mods == crate::widgets::Mods::NONE
+            && match key {
+                crate::widgets::Key::Letter(letter) => {
+                    crate::widgets::capital_letter(letter) != letter
+                }
+                _ => true,
+            })
 }
 
 /// Whether a key pressed makes `combination` ([`pressed`]): a shortcut given it can play. Not a
@@ -2499,7 +2987,7 @@ fn read_combination(words: &str) -> Option<Combination> {
 
 /// The words of `combination`, as the page of the shortcuts writes it ([`read_combination`]
 /// reads them back).
-fn combination_words(combination: Combination) -> String {
+pub(crate) fn combination_words(combination: Combination) -> String {
     let mut words = crate::widgets::Small::new();
     crate::widgets::shortcut_words(&mut words, combination, &KEY_WORDS);
     words.as_str().to_owned()
@@ -2567,21 +3055,24 @@ pub(crate) const KEY_WORDS: crate::widgets::KeyWords<'static> = crate::widgets::
 };
 
 /// Where the key of a command plays: everywhere in the editor, or only in the 3D view, which lies
-/// in the editor (its parent).
+/// in the editor (its parent); or while a button of the mouse holds the flight of the camera, when
+/// the keys of the flight are the camera's and no command's: it meets no other, so that a letter
+/// flies then and plays a command of the view otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KeyContext {
     Everywhere,
     View,
+    Flight,
 }
 
 impl KeyContext {
     /// Every context.
-    pub(crate) const ALL: [Self; 2] = [Self::Everywhere, Self::View];
+    pub(crate) const ALL: [Self; 3] = [Self::Everywhere, Self::View, Self::Flight];
 
     /// The context it lies in, if any.
     pub(crate) fn parent(self) -> Option<Self> {
         match self {
-            Self::Everywhere => None,
+            Self::Everywhere | Self::Flight => None,
             Self::View => Some(Self::Everywhere),
         }
     }
@@ -2612,6 +3103,9 @@ impl Action {
     pub(crate) fn context(self) -> KeyContext {
         match self {
             Self::Camera(..)
+            | Self::Look(..)
+            | Self::Slide(..)
+            | Self::CameraSpeed(_)
             | Self::CameraBack
             | Self::ToolSelect
             | Self::ToolMove
@@ -2619,22 +3113,97 @@ impl Action {
             | Self::MoreBoxes
             | Self::FewerBoxes
             | Self::Remove
-            | Self::FrameChosen => KeyContext::View,
+            | Self::FrameChosen
+            | Self::HideChosen
+            | Self::CreateBox
+            | Self::ToggleMaximize => KeyContext::View,
+            Self::Fly(..) => KeyContext::Flight,
             _ => KeyContext::Everywhere,
         }
     }
 
-    /// Whether the key of this action is heard: one of the view only while the scene is shown, as
-    /// the page of the shortcuts says; one that acts on what is chosen there only while something
-    /// is chosen too (its row of a menu is greyed otherwise, and the key of a greyed row does
-    /// nothing); any other always.
-    pub(crate) fn key_heard(self, scene_shown: bool, chosen: bool) -> bool {
+    /// Whether it acts on what is chosen in the scene: removes it, frames it, hides it, chooses
+    /// nothing instead. Its key plays from every panel of the editor of the scene (`hand.rs`).
+    pub(crate) fn acts_on_chosen(self) -> bool {
+        matches!(
+            self,
+            Self::Remove | Self::FrameChosen | Self::HideChosen | Self::ChooseNone
+        )
+    }
+
+    /// Whether it can play with the scene in front or not (`in_front`) and something chosen in it
+    /// or not (`chosen`): **the one rule** its key, its row of a menu and its button of the view
+    /// read. What acts on what is chosen, while the scene is in front and something is chosen in
+    /// it; the rest of the view while the scene is in front; any other always (undo and redo say
+    /// themselves why they refuse; their rows also want a step: [`Self::has_work`]).
+    pub(crate) fn key_heard(self, in_front: bool, chosen: bool) -> bool {
+        if self.acts_on_chosen() {
+            return in_front && chosen;
+        }
         match self.context() {
             KeyContext::Everywhere => true,
-            KeyContext::View => {
-                scene_shown && (chosen || !matches!(self, Self::Remove | Self::FrameChosen))
-            }
+            KeyContext::View | KeyContext::Flight => in_front,
         }
+    }
+
+    /// Whether its row of a menu has anything to do with `editor` as it stands: greyed otherwise
+    /// (charte §7.1). The rule of [`Self::key_heard`], undo and redo besides wanting a step to undo
+    /// or to redo.
+    pub(crate) fn has_work(self, editor: &crate::session::Editor) -> bool {
+        // Heard everywhere: undo and redo want the history they refuse without, and a step.
+        let ready = || preview::history_ready(editor).is_ok();
+        match self {
+            Self::Undo => ready() && editor.history.depths().0 > 0,
+            Self::Redo => ready() && editor.history.depths().1 > 0,
+            _ if self.waits(editor) => false,
+            _ => self.key_heard(editor.history.in_front(), editor.chosen.is_some()),
+        }
+    }
+
+    /// Whether it waits, its command refusing it for now: what edits the world while one is
+    /// being made ([`crate::session::Editor::edits_refused`]).
+    pub(crate) fn waits(self, editor: &crate::session::Editor) -> bool {
+        self.waits_for(editor.edits_refused()).is_some()
+    }
+
+    /// [`Self::waits`], `refused` saying why what edits the world is refused for now, if it is:
+    /// why it waits, if it does. For what holds that much of the editor (the bars of tools over
+    /// the view, the palette).
+    pub(crate) fn waits_for(self, refused: Option<Label>) -> Option<Label> {
+        refused.filter(|_| self.edits_the_world())
+    }
+
+    /// Whether its command asks a world to be made ([`crate::session::Editor::asked_world`]) that
+    /// `session` as it stands accepts ([`preview::boxes_asked`]): what is typed in the fields that
+    /// edit the world is validated before it is called, as leaving them does, so that the world
+    /// refuses none of it; a world refused validates nothing.
+    pub(crate) fn asks_world(self, session: &crate::session::Session) -> bool {
+        match self {
+            Self::MoreBoxes => preview::boxes_asked(session, true).is_ok(),
+            Self::FewerBoxes => preview::boxes_asked(session, false).is_ok(),
+            _ => false,
+        }
+    }
+
+    /// Whether its command edits the world, and so is refused while a world is being made: the
+    /// history played back too.
+    fn edits_the_world(self) -> bool {
+        matches!(
+            self,
+            Self::Undo
+                | Self::Redo
+                | Self::HistoryGo(_)
+                | Self::MoreBoxes
+                | Self::FewerBoxes
+                | Self::CreateBox
+                | Self::Remove
+                | Self::HideChosen
+                | Self::Colour(..)
+                | Self::ColourShown(..)
+                | Self::Place(..)
+                | Self::Move(..)
+                | Self::Show(..)
+        )
     }
 
     /// The action as it plays with `editor` as it stands: a switch of what the editor shows
@@ -2751,9 +3320,11 @@ impl LogTopic {
     pub(crate) fn of_command(name: &str) -> Self {
         let what = name.split('.').nth(1).unwrap_or_default();
         match what {
-            "world" | "swarm" | "camera" | "camera_target" | "entity" | "entity_name"
-            | "colour" | "colour_shown" | "tool" | "selection" | "position" | "visibility"
-            | "edit" | "history" | "scene_part" | "scene_root" => Self::Document,
+            "world" | "swarm" | "camera" | "camera_target" | "camera_speed" | "entity"
+            | "entity_name" | "colour" | "colour_shown" | "tool" | "selection" | "position"
+            | "visibility" | "edit" | "history" | "history_step" | "scene_part" | "scene_root" => {
+                Self::Document
+            }
             "folder" | "folder_branch" | "sort" => Self::Library,
             "module" => Self::Project,
             _ => Self::Shell,
@@ -2791,7 +3362,7 @@ impl LogLine {
     pub(crate) fn shown(&self, (levels, topics): (u32, u32), searched: &str) -> bool {
         kept(levels, self.level as usize)
             && kept(topics, self.topic as usize)
-            && crate::panels::holds(&self.text, searched.trim())
+            && crate::widgets::holds(&self.text, searched)
     }
 }
 
@@ -2803,8 +3374,9 @@ pub(crate) struct Log {
     /// The next line to write, and how many are written.
     next: usize,
     count: usize,
-    /// The sources of the calls waiting for their answers, in their order.
-    sources: std::collections::VecDeque<Source>,
+    /// The sources of the calls waiting for their answers, in their order, and whether each is a
+    /// step of a gesture ([`Self::sent`]).
+    sources: std::collections::VecDeque<(Source, bool)>,
     /// Changed since read: the panel paints again.
     pub(crate) version: u64,
     /// The count of the lines a filter keeps, with the version and the filter it was counted
@@ -2875,18 +3447,58 @@ impl Log {
         self.version += 1;
     }
 
-    /// A call by `source` waits for its answer.
-    pub(crate) fn called(&mut self, source: Source) {
+    /// A call of the command `name` by `source` was sent; `step`, a step of a gesture: a move of
+    /// the pointer that turns, slides or walks the camera, a turn of the wheel, an image of a
+    /// flight, an entity put or shown in a colour while a drag or a choice of a colour lasts. A
+    /// put back (a colour given up, a drag left) is no step. Refused at once (`refused`, its
+    /// answer), it is written now, in `language`, the calls waiting left as they are; else it
+    /// waits for its answer at the boundary ([`Self::answered`]).
+    pub(crate) fn sent(
+        &mut self,
+        (name, source, step): (&str, Source, bool),
+        refused: Option<&Envelope>,
+        language: Language,
+    ) {
+        if let Some(envelope) = refused {
+            // Refused: nothing was lost.
+            self.write((name, false), envelope, (source, step), language);
+            return;
+        }
         if self.sources.len() == self.room() {
             self.sources.pop_front();
         }
-        self.sources.push_back(source);
+        self.sources.push_back((source, step));
     }
 
-    /// Writes the answer `envelope` of the command `name`, in `language`.
-    pub(crate) fn answered(&mut self, name: &str, envelope: &Envelope, language: Language) {
-        let source = self.sources.pop_front().unwrap_or(Source::Mouse);
+    /// Writes the answer `envelope` of the command `name` of the oldest call waiting, in
+    /// `language`; done, a command that loses something for good (`for_good`,
+    /// [`crate::session::Host::loses_for_good`]) says that it cannot be undone (DEC-270).
+    pub(crate) fn answered(
+        &mut self,
+        (name, for_good): (&str, bool),
+        envelope: &Envelope,
+        language: Language,
+    ) {
+        let called = self.sources.pop_front().unwrap_or((Source::Mouse, false));
+        self.write((name, for_good), envelope, called, language);
+    }
+
+    /// Writes the answer `envelope` of the command `name` called by `source`, a step of a
+    /// gesture or not (`step`), in `language`; done, one that loses something for good
+    /// (`for_good`) says that it cannot be undone. The step of a gesture done writes nothing: one
+    /// a pointer move or an image of a flight would fill the log and paint its panel again at
+    /// every image.
+    fn write(
+        &mut self,
+        (name, for_good): (&str, bool),
+        envelope: &Envelope,
+        (source, step): (Source, bool),
+        language: Language,
+    ) {
         let refused = envelope.status != Status::Done && envelope.status != Status::Unchanged;
+        if !refused && step {
+            return;
+        }
         let level = if refused {
             LogLevel::Error
         } else {
@@ -2895,7 +3507,12 @@ impl Log {
         let text = self.start(level, LogTopic::of_command(name));
         let _ = write!(text, "{name} · {} · ", source.label().text(language));
         match envelope.error_code() {
-            None => text.push_str(Label::Done.text(language)),
+            None => {
+                text.push_str(Label::Done.text(language));
+                if for_good && envelope.status == Status::Done {
+                    let _ = write!(text, " · {}", Label::CannotBeUndone.text(language));
+                }
+            }
             Some(code) => {
                 let label = REFUSALS
                     .iter()
@@ -3042,13 +3659,50 @@ mod tests {
             key_action(&z, z_place, ModifiersState::SUPER | ModifiersState::SHIFT),
             Some(Action::Redo)
         );
-        assert_eq!(key_action(&z, z_place, none), Some(CLOSER));
+        // Z alone is the way the view draws, which the engine has not yet: nothing.
+        assert_eq!(key_action(&z, z_place, none), None);
     }
 
-    /// A key that moves the camera moves it by the steps its settings give, as the session plays
-    /// it.
+    /// The letters of the profile `studio`: V chooses, G moves, F frames, H hides; R, S, L, M
+    /// (pivot, scale, space of the handles, snapping), which the engine has not yet, play nothing,
+    /// nor do the letters that fly the camera while a button holds it (W, A, S, D, Q, E). Shift and
+    /// a letter is another shortcut.
     #[test]
-    fn a_key_of_the_camera_turns_and_brings_closer_by_its_settings() {
+    fn the_letters_of_the_tools_are_those_of_the_profile_studio() {
+        let none = ModifiersState::empty();
+        let press = |letter: &str, code, held| {
+            key_action(
+                &Key::Character(letter.into()),
+                PhysicalKey::Code(code),
+                held,
+            )
+        };
+        assert_eq!(press("v", KeyCode::KeyV, none), Some(Action::ToolSelect));
+        assert_eq!(press("g", KeyCode::KeyG, none), Some(Action::ToolMove));
+        assert_eq!(press("f", KeyCode::KeyF, none), Some(Action::FrameChosen));
+        assert_eq!(press("h", KeyCode::KeyH, none), Some(Action::HideChosen));
+        for (letter, code) in [
+            ("r", KeyCode::KeyR),
+            ("s", KeyCode::KeyS),
+            ("l", KeyCode::KeyL),
+            ("m", KeyCode::KeyM),
+            ("w", KeyCode::KeyW),
+            ("a", KeyCode::KeyA),
+            ("d", KeyCode::KeyD),
+            ("q", KeyCode::KeyQ),
+            ("e", KeyCode::KeyE),
+            ("x", KeyCode::KeyX),
+        ] {
+            assert_eq!(press(letter, code, none), None, "{letter}");
+        }
+        assert_eq!(press("F", KeyCode::KeyF, ModifiersState::SHIFT), None, "⇧F");
+        assert_eq!(press("G", KeyCode::KeyG, ModifiersState::SHIFT), None, "⇧G");
+    }
+
+    /// A step of the camera given a key moves it by the steps its settings give, as the session
+    /// plays it.
+    #[test]
+    fn a_key_given_to_the_camera_turns_and_brings_closer_by_its_settings() {
         let (mut host, mut session) = opened();
         for (name, value) in [("preview.key_turn", "0.25"), ("preview.key_steps", "2")] {
             let json = format!(r#"{{"name": "{name}", "value": "{value}"}}"#);
@@ -3057,20 +3711,33 @@ mod tests {
                 None
             );
         }
-        let press = |letter: &str, code| {
-            let logical = Key::Character(letter.into());
+        let letter = |sign: char| {
+            (
+                crate::widgets::Key::Letter(sign),
+                crate::widgets::Mods::NONE,
+            )
+        };
+        for (step, sign) in [(TURN_LEFT, 'j'), (TURN_DOWN, 'k'), (FARTHER, 'u')] {
+            assert!(
+                session
+                    .shortcuts
+                    .set(step, 0, Held::Given(Some(letter(sign))))
+            );
+        }
+        let press = |sign: &str, code| {
+            let logical = Key::Character(sign.into());
             session.key_action(&logical, PhysicalKey::Code(code), ModifiersState::empty())
         };
         assert_eq!(
-            press("a", KeyCode::KeyA),
+            press("j", KeyCode::KeyJ),
             Some(Action::Camera(0.25, 0.0, 0.0))
         );
         assert_eq!(
-            press("s", KeyCode::KeyS),
+            press("k", KeyCode::KeyK),
             Some(Action::Camera(0.0, -0.25, 0.0))
         );
         assert_eq!(
-            press("x", KeyCode::KeyX),
+            press("u", KeyCode::KeyU),
             Some(Action::Camera(0.0, 0.0, -2.0))
         );
         assert_eq!(press("n", KeyCode::KeyN), Some(Action::CreateBox));
@@ -3140,6 +3807,47 @@ mod tests {
             code_of((&mut host, &mut session), "preview.shortcut.set", &json),
             None
         );
+    }
+
+    /// A way of the flight takes a key alone: keys held with it (Option and ↑, Shift and I) or a
+    /// sign Shift makes another (`1`) are refused, the place unchanged, for Option or Shift held
+    /// while it flies would play another way; ↑ given to the flight back flies back, Option held,
+    /// never forward.
+    #[test]
+    fn a_way_of_the_flight_is_given_a_key_alone_and_flies_that_way_alone() {
+        use crate::navigation::Way;
+        let (mut host, mut session) = opened();
+        let back = FLY_WAYS[1].1;
+        let Some(rank) = bound_rank(back) else {
+            panic!("a key flies back");
+        };
+        for keys in ["⌥↑", "⇧I", "⌥I", "1"] {
+            let json = format!(r#"{{"action": {rank}, "slot": 0, "keys": "{keys}"}}"#);
+            assert_eq!(
+                code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+                Some(codes::BAD_KEYS),
+                "{keys}"
+            );
+        }
+        assert_eq!(session.shortcuts.places(back), [Held::Default; SLOTS]);
+        let json = format!(r#"{{"action": {rank}, "slot": 0, "keys": "↑"}}"#);
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+            None
+        );
+        let up = Key::Named(NamedKey::ArrowUp);
+        let up_place = PhysicalKey::Code(KeyCode::ArrowUp);
+        for held in [
+            ModifiersState::empty(),
+            ModifiersState::ALT,
+            ModifiersState::SHIFT,
+        ] {
+            assert_eq!(
+                session.shortcuts.way_of((&up, Some(&up)), up_place, held),
+                Some(Way::Back),
+                "{held:?}"
+            );
+        }
     }
 
     /// Keys given with their default are refused, the place unchanged: the client would believe
@@ -3308,11 +4016,13 @@ mod tests {
         // Every command a key plays on the view, those on what is chosen among them.
         for action in BOUND {
             let heard_off_the_scene = action.key_heard(false, true);
-            match action.context() {
-                KeyContext::View => assert!(!heard_off_the_scene, "{action:?}"),
-                KeyContext::Everywhere => assert!(heard_off_the_scene, "{action:?}"),
-            }
+            let of_the_scene =
+                action.context() != KeyContext::Everywhere || action.acts_on_chosen();
+            assert_eq!(heard_off_the_scene, !of_the_scene, "{action:?}");
         }
+        // Choosing nothing acts on what is chosen in the scene: off the scene, nothing to do.
+        assert!(!Action::ChooseNone.key_heard(false, true));
+        assert!(Action::ChooseNone.key_heard(true, true));
         // Removing what is chosen plays on the view.
         assert_eq!(Action::Remove.context(), KeyContext::View);
         assert_eq!(Action::CameraBack.context(), KeyContext::View);
@@ -3367,15 +4077,20 @@ mod tests {
             Action::ClearLog => 41,
             Action::ClearHistory => 42,
             Action::Shortcut(..) => 43,
+            Action::Look(..) => 44,
+            Action::Fly(..) => 45,
+            Action::Slide(..) => 46,
+            Action::CameraSpeed(_) => 47,
+            Action::HideChosen => 48,
+            Action::HistoryGo(_) => 49,
         }
     }
 
     /// How many kinds of actions [`kind_rank`] ranks.
-    const ACTION_KINDS: usize = 44;
+    const ACTION_KINDS: usize = 50;
 
-    #[test]
-    fn every_action_names_a_command_of_the_set() {
-        let names: Vec<&str> = preview::SET.commands.iter().map(|decl| decl.name).collect();
+    /// One action of each kind [`kind_rank`] ranks, on an entity that is not there.
+    fn one_of_each_action() -> Vec<Action> {
         let entity = EntityHandle::DANGLING;
         let frame = crate::layout::Frame {
             x: 0.0,
@@ -3383,8 +4098,7 @@ mod tests {
             width: 1.0,
             height: 1.0,
         };
-        let mut listed = [false; ACTION_KINDS];
-        for action in [
+        vec![
             Action::TogglePause,
             Action::MoreBoxes,
             Action::FewerBoxes,
@@ -3430,7 +4144,46 @@ mod tests {
             Action::ClearLog,
             Action::ClearHistory,
             Action::Shortcut(0, 0, Held::Default),
-        ] {
+            Action::Look(0.1, 0.0, 1.0),
+            Action::Fly(1.0, 0.0, 0.0, 0.5),
+            Action::Slide(1.0, 0.0),
+            Action::CameraSpeed(8.0),
+            Action::HideChosen,
+            Action::HistoryGo(0),
+        ]
+    }
+
+    /// A world is asked by the actions that say so and by those alone, when the session accepts
+    /// it: the rule by which what is typed is validated before the world is called is the rule of
+    /// the commands. A world refused (no box to remove, one being made) validates nothing.
+    #[test]
+    fn a_world_is_asked_by_the_actions_that_say_so_alone() {
+        let mut refused = 0;
+        for (boxes, making) in [(crate::swarm::BASE_ENTITIES, false), (0, false), (0, true)] {
+            for action in one_of_each_action() {
+                let (mut host, mut session) = opened_with(boxes);
+                session.editor.making = making.then_some(boxes);
+                let asks = action.asks_world(&session);
+                let (name, args) = action.request(false);
+                if host.call(name, args).is_none() {
+                    host.boundary(&mut session);
+                }
+                let asked = session.editor.asked_world.is_some();
+                assert_eq!(asked, asks, "{action:?}, {boxes} boxes, making: {making}");
+                refused += usize::from(!asked && matches!(action, Action::FewerBoxes));
+            }
+        }
+        assert_eq!(
+            refused, 2,
+            "fewer boxes refused with none and while a world is made"
+        );
+    }
+
+    #[test]
+    fn every_action_names_a_command_of_the_set() {
+        let names: Vec<&str> = preview::SET.commands.iter().map(|decl| decl.name).collect();
+        let mut listed = [false; ACTION_KINDS];
+        for action in one_of_each_action() {
             listed[kind_rank(action)] = true;
             for paused in [false, true] {
                 let (name, _) = action.request(paused);
@@ -3508,6 +4261,94 @@ mod tests {
             play(&mut session, ("preview.growth", 2)),
             (None, Some(boxes * 2)),
             "by the growth"
+        );
+    }
+
+    /// What is called before a world, within the same image, is applied before it, by the same
+    /// boundary, while no rule refuses it: the name, the colour and the position typed, validated
+    /// as the world is called, are all kept, each a step of undo, and the world is asked after
+    /// them.
+    #[test]
+    fn what_is_called_before_a_world_in_the_same_image_is_applied_before_it() {
+        let (mut host, mut session) = opened_with(crate::swarm::BASE_ENTITIES);
+        let (name, args) = Action::CreateBox.request(false);
+        assert!(host.call(name, args).is_none());
+        host.boundary(&mut session);
+        while host.answer().is_some() {}
+        let Some(entity) = session.editor.chosen else {
+            panic!("the box made is chosen");
+        };
+        let Some(from) = session.swarm.read(entity).map(|values| values.position.at) else {
+            panic!("the box made is there");
+        };
+        let to = from + Vec3::ONE;
+        let named = NameArgs {
+            entity: entity_args(entity),
+            name: "Lamp".to_owned(),
+        };
+        assert!(
+            host.call("preview.entity_name.set", Box::new(named))
+                .is_none()
+        );
+        for action in [
+            Action::Colour(entity, [255, 0, 0]),
+            Action::Move(entity, from, to),
+            Action::MoreBoxes,
+        ] {
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name} taken");
+        }
+        assert_eq!(host.boundary(&mut session), 4, "one image applies them all");
+        let codes: Vec<_> = std::iter::from_fn(|| host.answer())
+            .map(|envelope| envelope.error_code())
+            .collect();
+        assert_eq!(codes, [None; 4], "none refused");
+        assert!(
+            session.editor.asked_world.is_some(),
+            "the world asked after"
+        );
+        let Some(values) = session.swarm.read(entity) else {
+            panic!("the box is there");
+        };
+        assert_eq!(values.position.at, to);
+        let tint = [values.tint.red, values.tint.green, values.tint.blue];
+        assert_eq!(tint, [255, 0, 0]);
+        let mut name = String::new();
+        crate::panels::write_name(&mut name, values.naming, session.names.all());
+        assert_eq!(name, "Lamp");
+        assert_eq!(session.editor.history.depths(), (4, 0), "a step each");
+    }
+
+    /// A world asked is refused to what comes after it within the same image, as a world being
+    /// made: a second world asked, the other way, an edit of the world, all applied at the one
+    /// boundary of that image. The first is the one made.
+    #[test]
+    fn a_world_asked_refuses_what_follows_it_in_the_same_image() {
+        let (mut host, mut session) = opened_with(crate::swarm::BASE_ENTITIES);
+        let boxes = session.swarm.swarm();
+        let calls = [
+            "preview.swarm.add",
+            "preview.swarm.add",
+            "preview.swarm.remove",
+            "preview.entity.create",
+        ];
+        for name in calls {
+            assert!(host.call_json(name, "{}").is_none(), "{name} taken");
+        }
+        assert_eq!(host.boundary(&mut session), 4, "one image applies them all");
+        let codes: Vec<_> = std::iter::from_fn(|| host.answer())
+            .map(|envelope| envelope.error_code())
+            .collect();
+        let refused = Some(codes::MAKING);
+        assert_eq!(
+            codes,
+            [None, refused, refused, refused],
+            "the first taken, a second, the other way and an edit refused"
+        );
+        assert_eq!(
+            session.editor.asked_world,
+            Some(boxes.saturating_mul(session.settings.preview().growth)),
+            "the first is the one asked"
         );
     }
 
@@ -3928,9 +4769,94 @@ mod tests {
             LogTopic::of_command("preview.module.set"),
             LogTopic::Project
         );
+        assert_eq!(
+            LogTopic::of_command("preview.camera_speed.set"),
+            LogTopic::Document
+        );
         assert_eq!(LogTopic::of_command("preview.panel.set"), LogTopic::Shell);
         assert_eq!(LogTopic::of_command("preview.log.clear"), LogTopic::Shell);
         assert_eq!(LogTopic::of_command(""), LogTopic::Shell);
+    }
+
+    /// Forgetting the history cannot be undone (DEC-270): its command is of the class that loses
+    /// something for good, which a call by name (terminal, MCP) has a person agree to first, as
+    /// the alert of the window does; done, its line of the log says it cannot be undone. A command
+    /// undone by a step does not.
+    #[test]
+    fn forgetting_the_history_is_declared_for_good_and_says_so_once_done() {
+        let (mut host, mut session) = opened();
+        let mut log = Log::new(LOG_ROOM);
+        let french = Language::French;
+        let undone = Label::CannotBeUndone.text(french);
+        for (action, for_good) in [(Action::CreateBox, false), (Action::ClearHistory, true)] {
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name} taken");
+            host.boundary(&mut session);
+            let Some(done) = host.answer() else {
+                panic!("{name} answers");
+            };
+            assert_eq!(done.status, Status::Done, "{name}");
+            assert_eq!(host.loses_for_good(&done), for_good, "{name}");
+            log.sent((name, Source::Mouse, false), None, french);
+            log.answered((name, host.loses_for_good(&done)), &done, french);
+            let said = log
+                .lines()
+                .next_back()
+                .is_some_and(|line| line.text.contains(undone));
+            assert_eq!(said, for_good, "{name}");
+        }
+    }
+
+    /// A step of a gesture done writes no line of the log; the same command called as no step
+    /// (an entity put back where a drag left it, a colour given up) writes one, and a step
+    /// refused does too. A call refused at once is written by its own source, those that wait
+    /// keeping theirs.
+    #[test]
+    fn a_step_of_a_gesture_writes_no_line_and_a_put_back_one() {
+        let (mut host, mut session) = opened();
+        let (name, args) = Action::CreateBox.request(false);
+        assert!(host.call(name, args).is_none());
+        host.boundary(&mut session);
+        let _ = host.answer();
+        let Some(entity) = session.editor.chosen else {
+            panic!("the box made is chosen");
+        };
+        let mut answer = |action: Action, making: Option<u64>| {
+            session.editor.making = making;
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name} taken");
+            host.boundary(&mut session);
+            match host.answer() {
+                Some(envelope) => (name, envelope),
+                None => panic!("{name} answers"),
+            }
+        };
+        let mut log = Log::new(LOG_ROOM);
+        let (name, done) = answer(Action::Place(entity, Vec3::X), None);
+        log.sent((name, Source::Mouse, true), None, Language::French);
+        log.answered((name, false), &done, Language::French);
+        assert_eq!(log.kept_count((0, 0)), 0, "a step of a drag");
+        let (name, done) = answer(Action::Place(entity, Vec3::ZERO), None);
+        log.sent((name, Source::Mouse, false), None, Language::French);
+        log.answered((name, false), &done, Language::French);
+        assert_eq!(log.kept_count((0, 0)), 1, "put back");
+        let (name, refused) = answer(Action::Place(entity, Vec3::X), Some(1));
+        log.sent((name, Source::Mouse, true), None, Language::French);
+        log.answered((name, false), &refused, Language::French);
+        assert_eq!(log.kept_count((0, 0)), 2, "a step refused");
+        // A call refused at once while steps wait: written by its own source; the steps that wait
+        // keep theirs and, done, write nothing.
+        log.sent((name, Source::Mouse, true), None, Language::French);
+        log.sent((name, Source::Key, false), Some(&refused), Language::French);
+        assert_eq!(log.kept_count((0, 0)), 3, "refused at once");
+        let by_key = Source::Key.label().text(Language::French);
+        assert!(
+            log.lines()
+                .next_back()
+                .is_some_and(|line| line.text.contains(by_key))
+        );
+        log.answered((name, false), &done, Language::French);
+        assert_eq!(log.kept_count((0, 0)), 3, "the step waiting, done");
     }
 
     /// The count of the lines a filter keeps is counted once, then read while the log and the
@@ -3979,6 +4905,306 @@ mod tests {
         for (place, topic) in LogTopic::ALL.into_iter().enumerate() {
             assert_eq!(topic as usize, place, "{topic:?}");
         }
+    }
+
+    #[test]
+    fn undo_and_redo_are_refused_while_the_scene_is_not_in_front_and_their_rows_greyed() {
+        let (mut host, mut session) = opened();
+        let (name, args) = Action::CreateBox.request(false);
+        assert!(host.call(name, args).is_none());
+        host.boundary(&mut session);
+        let _ = host.answer();
+        assert_eq!(session.editor.history.depths(), (1, 0));
+        let editor = &session.editor;
+        assert!(Action::Undo.has_work(editor) && !Action::Redo.has_work(editor));
+        // The box made is chosen: what acts on it has work.
+        for action in [
+            Action::Remove,
+            Action::FrameChosen,
+            Action::HideChosen,
+            Action::ChooseNone,
+        ] {
+            assert!(action.has_work(editor), "{action:?}");
+        }
+        // The welcome, or another document, in front: Undo has nothing to act on, and says so.
+        assert!(session.editor.history.set_in_front(false));
+        let editor = &session.editor;
+        for action in [
+            Action::Undo,
+            Action::Remove,
+            Action::ToolMove,
+            Action::CreateBox,
+        ] {
+            assert!(!action.has_work(editor), "{action:?}");
+        }
+        assert!(Action::Quit.has_work(editor) && Action::Settings(true).has_work(editor));
+        for name in ["preview.edit.undo", "preview.edit.redo"] {
+            let refused = code_of((&mut host, &mut session), name, "{}");
+            assert_eq!(refused, Some(codes::NO_HISTORY), "{name}");
+        }
+        assert_eq!(
+            session.editor.history.depths(),
+            (1, 0),
+            "nothing undone out of sight"
+        );
+        // The scene in front again: undone; nothing more to undo, a step to redo.
+        session.editor.history.set_in_front(true);
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.edit.undo", "{}"),
+            None
+        );
+        let editor = &session.editor;
+        assert!(!Action::Undo.has_work(editor) && Action::Redo.has_work(editor));
+        assert!(!Action::ChooseNone.has_work(editor), "nothing chosen");
+        assert!(!Action::HideChosen.has_work(editor));
+        // A world being made: redo is refused, and its row says it by the same rule.
+        session.editor.making = Some(1);
+        assert!(
+            !Action::Redo.has_work(&session.editor),
+            "greyed while making"
+        );
+        let refused = code_of((&mut host, &mut session), "preview.edit.redo", "{}");
+        assert_eq!(refused, Some(codes::MAKING));
+    }
+
+    /// While a world is being made, every row whose command edits the world is greyed, by the
+    /// rule its command refuses with, and its key waits by the same rule: none is live and then
+    /// refused.
+    #[test]
+    fn what_edits_the_world_is_greyed_while_one_is_being_made() {
+        let (mut host, mut session) = opened();
+        let (name, args) = Action::CreateBox.request(false);
+        assert!(host.call(name, args).is_none());
+        host.boundary(&mut session);
+        let _ = host.answer();
+        let Some(entity) = session.editor.chosen else {
+            panic!("the box made is chosen");
+        };
+        session.editor.making = Some(1);
+        let edits = [
+            Action::MoreBoxes,
+            Action::FewerBoxes,
+            Action::CreateBox,
+            Action::Remove,
+            Action::HideChosen,
+            Action::Colour(entity, [1, 2, 3]),
+            Action::ColourShown(entity, [1, 2, 3]),
+            Action::Place(entity, Vec3::ZERO),
+            Action::Move(entity, Vec3::ZERO, Vec3::ONE),
+            Action::Show(entity, false),
+            Action::HistoryGo(0),
+        ];
+        for action in BOUND.into_iter().chain(edits) {
+            let live = action.has_work(&session.editor);
+            let (name, args) = action.request(false);
+            let code = match host.call(name, args) {
+                Some(envelope) => envelope.error_code(),
+                None => {
+                    host.boundary(&mut session);
+                    host.answer().and_then(|envelope| envelope.error_code())
+                }
+            };
+            if code == Some(codes::MAKING) {
+                assert!(!live, "{action:?} live, then refused");
+                // Its key, its button of the view and the palette read the same rule.
+                assert!(
+                    action.waits(&session.editor),
+                    "{action:?} played, then refused"
+                );
+            }
+            session.editor.making = Some(1);
+            session.editor.closing = false;
+        }
+    }
+
+    /// Hiding an entity hidden already makes no step, and chooses it no more all the same.
+    #[test]
+    fn hiding_an_entity_hidden_already_chooses_it_no_more() {
+        let (mut host, mut session) = opened();
+        let (name, args) = Action::CreateBox.request(false);
+        assert!(host.call(name, args).is_none());
+        host.boundary(&mut session);
+        let _ = host.answer();
+        let Some(entity) = session.editor.chosen else {
+            panic!("the box made is chosen");
+        };
+        assert!(session.swarm.show(entity, false), "hidden from outside");
+        let steps = session.editor.history.depths();
+        let (name, args) = Action::HideChosen.request(false);
+        assert!(host.call(name, args).is_none());
+        host.boundary(&mut session);
+        let _ = host.answer();
+        assert_eq!(session.editor.chosen, None, "chosen no more");
+        assert_eq!(session.editor.history.depths(), steps, "no step");
+    }
+
+    /// H hides what is chosen and chooses nothing, in one step: F, Delete and H then have nothing
+    /// to act on; undoing shows it and chooses it again.
+    #[test]
+    fn hiding_what_is_chosen_chooses_nothing_and_undoing_gives_both_back() {
+        let (mut host, mut session) = opened();
+        let mut play = |action: Action, session: &mut crate::session::Session| {
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name}");
+            host.boundary(session);
+            let _ = host.answer();
+        };
+        play(Action::CreateBox, &mut session);
+        let Some(entity) = session.editor.chosen else {
+            panic!("the box made is chosen");
+        };
+        let shown = |session: &mut crate::session::Session| {
+            session
+                .swarm
+                .read(entity)
+                .map(|values| values.visibility.shown)
+        };
+        let steps = session.editor.history.depths().0;
+        play(Action::HideChosen, &mut session);
+        assert_eq!(shown(&mut session), Some(false));
+        assert_eq!(session.editor.chosen, None, "chosen no more");
+        assert_eq!(session.editor.history.depths().0, steps + 1, "one step");
+        for action in [Action::HideChosen, Action::FrameChosen, Action::Remove] {
+            assert!(!action.has_work(&session.editor), "{action:?}");
+        }
+        play(Action::Undo, &mut session);
+        assert_eq!(shown(&mut session), Some(true));
+        assert_eq!(session.editor.chosen, Some(entity), "chosen again");
+        play(Action::Redo, &mut session);
+        assert_eq!(shown(&mut session), Some(false));
+        assert_eq!(session.editor.chosen, None);
+    }
+
+    /// Backspace removes what is chosen as Delete does, from a panel of the scene (the details)
+    /// as from the view, never from the content browser, and Cmd+Z gives the actor back.
+    #[test]
+    fn backspace_removes_what_is_chosen_from_the_details_and_undo_gives_it_back() {
+        use crate::hand::{Hand, Pressed};
+        let (mut host, mut session) = opened();
+        let mut play = |action: Action, session: &mut crate::session::Session| {
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name}");
+            host.boundary(session);
+            let _ = host.answer();
+        };
+        play(Action::CreateBox, &mut session);
+        let made = session.swarm.entities();
+        let backspace = (
+            Key::Named(NamedKey::Backspace),
+            PhysicalKey::Code(KeyCode::Backspace),
+        );
+        let pressed = session.key_action(&backspace.0, backspace.1, ModifiersState::empty());
+        assert_eq!(pressed, Some(Action::Remove));
+        let browser = Hand::after_press(Pressed::Panel(Some(PanelId::Files)));
+        assert!(!browser.hears(Action::Remove), "kept by the browser");
+        let details = Hand::after_press(Pressed::Panel(Some(PanelId::Properties)));
+        assert!(details.hears(Action::Remove), "from the details");
+        let editor = &session.editor;
+        assert!(Action::Remove.key_heard(editor.history.in_front(), editor.chosen.is_some()));
+        play(Action::Remove, &mut session);
+        assert_eq!(session.swarm.entities(), made - 1, "removed");
+        play(Action::Undo, &mut session);
+        assert_eq!(session.swarm.entities(), made, "given back");
+    }
+
+    /// Each command of the camera does what it says with what it is given: its head turned and
+    /// walked, flown, slid, its speed set within its bounds, each as the camera's own move with
+    /// those values; a flight given no way is refused and moves nothing; the entity chosen hidden
+    /// by its command, refused with none chosen.
+    #[test]
+    fn the_camera_walks_flies_and_slides_and_the_entity_chosen_hides_by_their_commands() {
+        let (mut host, mut session) = opened();
+        let mut expected = session.editor.camera;
+        /// A call of a command of the camera: its name, its arguments, and the camera's own move.
+        type Call = (&'static str, &'static str, fn(&mut crate::space::Camera));
+        let calls: [Call; 4] = [
+            (
+                "preview.camera.move_head",
+                r#"{"across": 0.1, "up": 0.0, "forward": 1.0}"#,
+                |camera| camera.look(0.1, 0.0, 1.0),
+            ),
+            (
+                "preview.camera.step",
+                r#"{"forward": 1.0, "right": 0.0, "rise": 0.0, "metres": 2.0}"#,
+                |camera| camera.fly((1.0, 0.0, 0.0), 2.0),
+            ),
+            (
+                "preview.camera.move_across",
+                r#"{"right": 1.0, "up": 0.0}"#,
+                |camera| camera.slide(1.0, 0.0),
+            ),
+            ("preview.camera_speed.set", r#"{"speed": 8.0}"#, |camera| {
+                camera.set_speed(8.0)
+            }),
+        ];
+        for (name, json, moved) in calls {
+            let before = session.editor.camera;
+            assert_eq!(
+                code_of((&mut host, &mut session), name, json),
+                None,
+                "{name}"
+            );
+            moved(&mut expected);
+            assert_ne!(session.editor.camera, before, "{name} changed it");
+            assert_eq!(session.editor.camera, expected, "{name} as asked");
+        }
+        let nowhere = r#"{"forward": 0.0, "right": 0.0, "rise": 0.0, "metres": 2.0}"#;
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.camera.step", nowhere),
+            Some(codes::NO_WAY)
+        );
+        assert_eq!(session.editor.camera, expected, "nothing moved");
+        assert_eq!(
+            code_of(
+                (&mut host, &mut session),
+                "preview.visibility.set_chosen",
+                r#"{"on": false}"#
+            ),
+            Some(codes::NONE_CHOSEN)
+        );
+        assert_eq!(session.editor.camera.speed(), 8.0);
+        assert!(
+            host.call_json("preview.camera_speed.set", r#"{"speed": 0.1}"#)
+                .is_some()
+        );
+        assert!(
+            host.call_json("preview.camera.step", r#"{"forward": 2.0, "metres": 1.0}"#)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_step_of_the_history_chosen_brings_the_scene_back_or_forward_to_just_after_it() {
+        let (mut host, mut session) = opened();
+        let mut play = |action: Action| {
+            let (name, args) = action.request(false);
+            if let Some(refused) = host.call(name, args) {
+                panic!("{name}, refused at once: {:?}", refused.status);
+            }
+            assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
+            let status = host.answer().map(|envelope| envelope.status);
+            let made = session.swarm.entities();
+            (status, session.editor.history.depths(), made)
+        };
+        let (_, _, before) = play(Action::CreateBox);
+        let opening = before - 1;
+        play(Action::CreateBox);
+        play(Action::CreateBox);
+        // Back to just after the first: two undone.
+        let (status, depths, made) = play(Action::HistoryGo(1));
+        assert_eq!((status, depths), (Some(Status::Done), (1, 2)));
+        assert_eq!(made, opening + 1, "the two last boxes undone");
+        // Forward to the last: both redone.
+        let (_, depths, made) = play(Action::HistoryGo(3));
+        assert_eq!((depths, made), ((3, 0), opening + 3));
+        // The row it stands on: nothing changes.
+        assert_eq!(play(Action::HistoryGo(3)).1, (3, 0));
+        // The first row: the scene as it opened, every edit undone.
+        let (_, depths, made) = play(Action::HistoryGo(0));
+        assert_eq!((depths, made), ((0, 3), opening));
+        let (status, depths, _) = play(Action::HistoryGo(4));
+        assert_ne!(status, Some(Status::Done), "no such row: refused");
+        assert_eq!(depths, (0, 3));
     }
 
     #[test]
@@ -4439,6 +5665,7 @@ mod capture_tests {
         Action, BOUND, BOUND_COUNT, Held, KEYS, SLOTS, Shortcuts, bound_rank, combination_words,
         control_key, defaults, mods_of, read_combination,
     };
+    use crate::labels::Label;
     use crate::widgets::{Key, Mods};
     use winit::keyboard::{Key as Logical, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
@@ -4472,19 +5699,20 @@ mod capture_tests {
         );
     }
 
-    /// The list of the actions a key plays is that of the keys, each once in its order, and
-    /// each has a combination the page of the shortcuts captures.
+    /// Every action a key plays by default is listed once on the page of the shortcuts, and has a
+    /// combination it captures; the steps of the camera are listed with none (the letters of the
+    /// left hand fly the camera while a button holds it).
     #[test]
-    fn every_action_a_key_plays_is_listed_once_in_the_order_of_its_keys_with_a_combination() {
-        let mut seen: Vec<Action> = Vec::new();
-        for (_, action, _) in &KEYS {
-            if !seen.contains(action) {
-                seen.push(*action);
-            }
+    fn every_action_a_key_plays_is_listed_once_with_a_combination() {
+        for (index, action) in BOUND.iter().enumerate() {
+            assert_eq!(bound_rank(*action), Some(index), "{action:?} listed once");
+            let keyed = KEYS.iter().any(|(_, known, _)| known == action);
+            let step = matches!(action, Action::Camera(..));
+            assert_eq!(keyed, !step, "{action:?}");
+            assert_eq!(defaults(*action) != [None, None], !step, "{action:?}");
         }
-        assert_eq!(seen, BOUND);
-        for action in BOUND {
-            assert_ne!(defaults(action), [None, None], "{action:?}");
+        for (_, action, _) in KEYS {
+            assert!(bound_rank(*action).is_some(), "{action:?}");
         }
     }
 
@@ -4605,7 +5833,7 @@ mod capture_tests {
     }
 
     /// The shortcuts written in their file read back the same, place by place: given, emptied,
-    /// two places holding one combination; their keys by default write nothing. A file of
+    /// a combination taken from another action; their keys by default write nothing. A file of
     /// another version, an action or a place unknown, keys no press makes: nothing is read.
     #[test]
     fn the_shortcuts_written_in_their_file_read_back_the_same() {
@@ -4619,13 +5847,9 @@ mod capture_tests {
             1,
             Held::Given(Some((Key::Backspace, Mods::NONE)))
         ));
-        assert!(
-            shortcuts.set(Action::Remove, 0, Held::Default),
-            "a conflict kept"
-        );
         assert!(shortcuts.set(Action::TogglePause, 0, Held::Given(None)));
         let words = shortcuts.written();
-        let read = match Shortcuts::read(&words) {
+        let (read, _) = match Shortcuts::read(&words) {
             Ok(read) => read,
             Err(why) => panic!("{why}: {words}"),
         };
@@ -4642,6 +5866,195 @@ mod capture_tests {
         ] {
             assert!(Shortcuts::read(&wrong).is_err(), "{wrong}");
         }
+    }
+
+    /// A file written before the keys of the tools gave R (free then, now kept by the row that
+    /// pivots) to the pause, and G to the undo: R is left out, the pause keeps P; G is taken from
+    /// the tool that moves, which no key plays then; both are told, with the action that loses
+    /// them. The menu and the keyboard say the same.
+    #[test]
+    fn a_file_of_earlier_keys_reads_as_a_capture_gives_them() {
+        let pause = bound_rank(Action::TogglePause).unwrap_or(usize::MAX);
+        let undo = bound_rank(Action::Undo).unwrap_or(usize::MAX);
+        let head = super::SHORTCUTS_HEAD;
+        let words = format!("{head}\nplace {pause} 0 R\nplace {undo} 1 G\n");
+        let (read, left_out) = match Shortcuts::read(&words) {
+            Ok(read) => read,
+            Err(why) => panic!("{why}: {words}"),
+        };
+        let letter = |sign| (Key::Letter(sign), Mods::NONE);
+        assert_eq!(read.places(Action::TogglePause), [Held::Default; SLOTS]);
+        assert_eq!(read.combinations(Action::Undo)[1], Some(letter('g')));
+        assert_eq!(read.combinations(Action::ToolMove), [None, None]);
+        assert_eq!(
+            left_out,
+            [
+                (letter('r'), Action::TogglePause, Label::ShortcutLeftOut),
+                (letter('g'), Action::ToolMove, Label::ShortcutLeftOut)
+            ]
+        );
+        let g = (
+            Logical::Character("g".into()),
+            PhysicalKey::Code(KeyCode::KeyG),
+        );
+        assert_eq!(
+            read.action_of(&g.0, g.1, ModifiersState::empty()),
+            Some(Action::Undo)
+        );
+    }
+
+    /// A combination moved from an action to another, the first one emptied, reads back without
+    /// a word for the log, whatever the order of their lines: only a combination still held twice
+    /// is told.
+    #[test]
+    fn a_combination_moved_to_another_action_reads_back_untold() {
+        let first = BOUND[0];
+        let Some((moved, keys)) = BOUND.into_iter().skip(1).find_map(|action| {
+            let keys = defaults(action)[0]?;
+            (action.context().meets(first.context()) && crate::sysmenu::kept_by_bar(keys).is_none())
+                .then_some((action, keys))
+        }) else {
+            panic!("an action after the first with keys of its own");
+        };
+        let mut shortcuts = Shortcuts::new();
+        assert!(shortcuts.set(first, 0, Held::Given(Some(keys))));
+        assert_eq!(
+            shortcuts.places(moved)[0],
+            Held::Given(None),
+            "taken from it"
+        );
+        let words = shortcuts.written();
+        let (read, left_out) = match Shortcuts::read(&words) {
+            Ok(read) => read,
+            Err(why) => panic!("{why}: {words}"),
+        };
+        assert_eq!(left_out, [], "nothing to tell: {words}");
+        for action in BOUND {
+            assert_eq!(read.places(action), shortcuts.places(action), "{action:?}");
+        }
+    }
+
+    /// A file that gives a way of the flight keys held with a key (Option and ↑) leaves them out,
+    /// the place keeping its keys by default, and says so: the flight takes a key alone.
+    #[test]
+    fn a_file_giving_the_flight_keys_held_with_a_key_leaves_them_out() {
+        let back = super::FLY_WAYS[1].1;
+        let Some(rank) = bound_rank(back) else {
+            panic!("a key flies back");
+        };
+        let words = format!("{}\nplace {rank} 0 ⌥↑\n", super::SHORTCUTS_HEAD);
+        let (read, left_out) = match Shortcuts::read(&words) {
+            Ok(read) => read,
+            Err(why) => panic!("{why}: {words}"),
+        };
+        let option_up = (Key::Up, Mods::NONE.with_alt(true));
+        assert_eq!(left_out, [(option_up, back, Label::ShortcutKeyAlone)]);
+        assert_eq!(read.places(back), [Held::Default; SLOTS]);
+    }
+
+    /// A letter given to a way of the flight is not heard with Option held where it types another
+    /// sign with it (a Mac): never another way; the keys by default fly at their places. Where
+    /// Alt types the letter itself (Windows, Linux), it is heard; where the system does not say
+    /// the key under Alt, it is not.
+    #[test]
+    fn a_letter_given_to_the_flight_is_heard_with_option_held_only_where_it_types_that_letter() {
+        use crate::navigation::Way;
+        let mut shortcuts = Shortcuts::new();
+        let (back, left) = (super::FLY_WAYS[1].1, super::FLY_WAYS[2].1);
+        let letter = |sign| (Key::Letter(sign), Mods::NONE);
+        assert!(shortcuts.set(back, 0, Held::Given(Some(letter('å')))));
+        assert!(shortcuts.set(left, 0, Held::Given(Some(letter('a')))));
+        // Option and A type å on a Mac.
+        let option_a = Logical::Character("å".into());
+        let a = Logical::Character("a".into());
+        let a_place = PhysicalKey::Code(KeyCode::KeyA);
+        let alt = ModifiersState::ALT;
+        assert_eq!(shortcuts.way_of((&option_a, Some(&a)), a_place, alt), None);
+        let none = ModifiersState::empty();
+        assert_eq!(
+            shortcuts.way_of((&a, Some(&a)), a_place, none),
+            Some(Way::Left)
+        );
+        let w = Logical::Character("∑".into());
+        let w_plain = Logical::Character("w".into());
+        let w_place = PhysicalKey::Code(KeyCode::KeyW);
+        assert_eq!(
+            shortcuts.way_of((&w, Some(&w_plain)), w_place, alt),
+            Some(Way::Forward)
+        );
+        // Alt and A type a on Windows and Linux: the letter given flies.
+        assert_eq!(
+            shortcuts.way_of((&a, Some(&a)), a_place, alt),
+            Some(Way::Left)
+        );
+        // The key under Alt unknown: the letter is not heard.
+        assert_eq!(shortcuts.way_of((&a, None), a_place, alt), None);
+    }
+
+    /// The keys of the flight are shortcuts of their own, on the page with the others: W or ↑
+    /// forward by default, Shift and Option held or not, never with Command or Control; out of a
+    /// flight W plays no command; a key given to a way flies it, Shift held, and W no more; a
+    /// letter of the flight given to a command of the view takes nothing from the flight.
+    #[test]
+    fn the_keys_of_the_flight_are_shortcuts_heard_without_command_nor_control() {
+        use crate::navigation::Way;
+        let mut shortcuts = Shortcuts::new();
+        let w_key = Logical::Character("w".into());
+        let up_key = Logical::Named(NamedKey::ArrowUp);
+        let w = ((&w_key, Some(&w_key)), PhysicalKey::Code(KeyCode::KeyW));
+        let up = (
+            (&up_key, Some(&up_key)),
+            PhysicalKey::Code(KeyCode::ArrowUp),
+        );
+        let none = ModifiersState::empty();
+        let forward = super::FLY_WAYS[0].1;
+        assert!(BOUND.contains(&forward), "on the page of the shortcuts");
+        assert_eq!(
+            defaults(forward),
+            [
+                Some((Key::Letter('w'), Mods::NONE)),
+                Some((Key::Up, Mods::NONE))
+            ]
+        );
+        for held in [none, ModifiersState::SHIFT, ModifiersState::ALT] {
+            assert_eq!(shortcuts.way_of(w.0, w.1, held), Some(Way::Forward));
+            assert_eq!(shortcuts.way_of(up.0, up.1, held), Some(Way::Forward));
+        }
+        for held in [ModifiersState::SUPER, ModifiersState::CONTROL] {
+            assert_eq!(shortcuts.way_of(w.0, w.1, held), None, "{held:?}");
+            assert_eq!(shortcuts.way_of(up.0, up.1, held), None, "{held:?}");
+        }
+        assert_eq!(shortcuts.action_of(&w_key, w.1, none), None, "no command");
+        // I given to the flight forward: I flies, Shift held too; W no more.
+        let Some(i) = crate::widgets::single_key("i") else {
+            panic!("i is one key");
+        };
+        assert!(shortcuts.set(forward, 0, Held::Given(Some(i))));
+        let capital = Logical::Character("I".into());
+        let small = Logical::Character("i".into());
+        let i_place = PhysicalKey::Code(KeyCode::KeyI);
+        assert_eq!(
+            shortcuts.way_of((&capital, Some(&small)), i_place, ModifiersState::SHIFT),
+            Some(Way::Forward)
+        );
+        assert_eq!(shortcuts.way_of(w.0, w.1, none), None);
+        // S given to the tool that moves: the flight keeps it.
+        let Some(s) = crate::widgets::single_key("s") else {
+            panic!("s is one key");
+        };
+        assert!(shortcuts.set(Action::ToolMove, 0, Held::Given(Some(s))));
+        let s_key = (
+            Logical::Character("s".into()),
+            PhysicalKey::Code(KeyCode::KeyS),
+        );
+        assert_eq!(
+            shortcuts.way_of((&s_key.0, Some(&s_key.0)), s_key.1, none),
+            Some(Way::Back)
+        );
+        assert_eq!(
+            shortcuts.action_of(&s_key.0, s_key.1, none),
+            Some(Action::ToolMove)
+        );
     }
 
     /// A combination given by the command is taken from the place that held it, as the page
@@ -4679,33 +6092,30 @@ mod capture_tests {
     }
 
     /// A letter captured is the sign its key types, never taken for the key by default at a
-    /// place that writes the same: on a French keyboard, « closer » captured on the key marked Z
-    /// (the place of W) plays on that key, and no longer on the place of Z, marked W.
+    /// place that writes the same: on a French keyboard, quitting captured on the key marked Q
+    /// (the place of A) plays on that key, and no longer on the place of Q, marked A.
     #[test]
     fn a_letter_captured_like_its_default_plays_on_the_key_that_types_it() {
         let mut shortcuts = Shortcuts::new();
-        let closer = super::CLOSER;
-        let Some(typed) = crate::widgets::single_key("z") else {
-            panic!("z is one key");
-        };
-        assert_eq!(Some(typed), defaults(closer)[0], "the same words");
-        assert!(shortcuts.set(closer, 0, Held::Given(Some(typed))));
-        assert_eq!(shortcuts.places(closer)[0], Held::Given(Some(typed)));
-        let none = ModifiersState::empty();
-        // The key marked Z, at the place of W, types z.
-        let marked_z = (
-            Logical::Character("z".into()),
-            PhysicalKey::Code(KeyCode::KeyW),
+        let typed = (Key::Letter('q'), Mods::NONE.with_command(true));
+        assert_eq!(Some(typed), defaults(Action::Quit)[0], "the same words");
+        assert!(shortcuts.set(Action::Quit, 0, Held::Given(Some(typed))));
+        assert_eq!(shortcuts.places(Action::Quit)[0], Held::Given(Some(typed)));
+        let command = ModifiersState::SUPER;
+        // The key marked Q, at the place of A, types q.
+        let marked_q = (
+            Logical::Character("q".into()),
+            PhysicalKey::Code(KeyCode::KeyA),
         );
         assert_eq!(
-            shortcuts.action_of(&marked_z.0, marked_z.1, none),
-            Some(closer)
+            shortcuts.action_of(&marked_q.0, marked_q.1, command),
+            Some(Action::Quit)
         );
-        // The key marked W, at the place of Z, which brought closer by default: no longer.
-        let marked_w = (
-            Logical::Character("w".into()),
-            PhysicalKey::Code(KeyCode::KeyZ),
+        // The key marked A, at the place of Q, which quit by default: no longer.
+        let marked_a = (
+            Logical::Character("a".into()),
+            PhysicalKey::Code(KeyCode::KeyQ),
         );
-        assert_eq!(shortcuts.action_of(&marked_w.0, marked_w.1, none), None);
+        assert_eq!(shortcuts.action_of(&marked_a.0, marked_a.1, command), None);
     }
 }
