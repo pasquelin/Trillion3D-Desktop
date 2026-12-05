@@ -12,22 +12,21 @@ thread that makes an image, and its answer comes when it ends. Follow it with `j
 
 ## Not wired yet
 
-- **Metal opens a device on the systems of Apple; nothing else does yet.** On macOS, iOS,
-  tvOS and visionOS, the module holds the realization of Metal, and `gpu.backend = auto` takes
-  it: the three commands above wait for, read and export what the graphics card itself holds.
-  Vulkan and Direct3D 12 are not in the module yet: on the other systems, `gpu.backend = auto`
-  refuses by its name. A binary built with the option `reference-backend` of the crate of the
-  module can still open the reference backend (`gpu.backend = reference`), which runs on the
-  processor.
-- **Under Metal, some reads are not carried yet.** A read of a part of a texture; a read of a
-  whole texture whose row is not a multiple of the alignment of the copies of the device (a
-  texture 3 texels wide in `rgba8_unorm`, rows of 12 bytes, for one), whose rows the read spaces
-  to that alignment; and any read of a texture of depth (`depth32_float`): each is skipped as a
-  path blocked (`gpu.path_blocked`, naming the capability, `read_back_texture_region` or
-  `depth_texture_copy`), counted with the commands skipped, and nothing else in the frame
+- **Metal opens a device with a graphics card of Apple at the floor; nothing else does yet.**
+  On macOS, iOS, tvOS and visionOS, the module holds the realization of Metal, and
+  `gpu.backend = auto` takes it: the three commands above wait for, read and export what the
+  graphics card itself holds. A Mac with an Intel processor is under the floor: its card is
+  refused by name (`gpu.family.apple7`), the journal says why in its line "below the floor", and
+  `gpu.backend = auto` finds no realization. Vulkan and Direct3D 12 are not in the module yet:
+  on the other systems, `gpu.backend = auto` refuses by its name. A binary built with the option
+  `reference-backend` of the crate of the module can still open the reference backend
+  (`gpu.backend = reference`), which runs on the processor.
+- **Under Metal, a read of a texture of depth is not carried yet.** A read of a texture of
+  depth (`depth32_float`) is skipped as a path blocked (`gpu.path_blocked`, naming
+  `depth_texture_read`), counted with the commands skipped, and nothing else in the frame
   changes: `gpu.resource.read` then answers `gpu.stale_handle`, saying its copy was skipped at
   its encoding. A fault of the read (its region, its use, its format, its rows) is still said
-  first, by its own code. The reference backend reads them all.
+  first, by its own code. The reference backend reads it.
 - **Metal makes no surface yet.** Its surface comes with the second part of its work; until
   then, a surface asked of Metal is refused (`gpu.path_blocked`, naming `surface`).
 
