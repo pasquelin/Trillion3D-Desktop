@@ -98,7 +98,7 @@ impl FrameTask for BoundaryReadsNode {
         let Ok(deadline) = share.resource_read_at::<BoundaryDeadline>(self.keys.deadline) else {
             return Ok(());
         };
-        let deadline = deadline.at;
+        let deadline = deadline.at();
         play_boundary_reads(&self.registry, share, blocks, deadline);
         Ok(())
     }
