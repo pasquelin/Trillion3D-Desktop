@@ -23,10 +23,9 @@ use crate::watch::Watch;
 static NEXT_DEVICE: AtomicU32 = AtomicU32::new(1);
 
 /// The default of `gpu.watch.metal_slice_us` (§9), in microseconds, which the rule of
-/// `gpu.device.metal_close_step_us` takes, until the layer declares the two settings: their
-/// declaration, given to `gpu-L3` by amendment 8 line 34, is not in `t3dd_gpu`, and the options
-/// of the opening do not carry them (stop of the author of `metal-L1`). It goes once the layer
-/// passes them; nothing else changes.
+/// `gpu.device.metal_close_step_us` takes, until the layer declares the two settings and the
+/// options of the opening carry them: `gpu-metal-accords` declares them (`docs/design/gpu.md`
+/// amendment 20 line 11). It goes then; nothing else changes.
 pub(crate) const SLICE_US_UNTIL_DECLARED: u64 = 1_000;
 
 /// Fixed (structure): the boundary opens a ring of readback slots with the device, at rank 0; the
@@ -178,10 +177,23 @@ fn nonzero(value: NonZeroU32) -> NonZeroUsize {
     NonZeroUsize::new(widen(value.get())).unwrap_or(NonZeroUsize::MIN)
 }
 
+/// Fixed (structure): the reason a path the boundary does not carry yet is refused or skipped
+/// with.
+const LATER_LOT: &str = "not carried by the boundary of Metal yet";
+
+/// The refusal of a path the boundary does not carry yet, named by its capability.
+pub(crate) const fn blocked(capability: &'static str) -> GpuError {
+    GpuError::PathBlocked {
+        capability,
+        reason: LATER_LOT,
+    }
+}
+
 /// The refusal of the layer for a refusal of the boundary, by its code. A full table, a wait not
-/// submitted and an unknown queue carry what only their caller knows: each call that may meet
-/// them says them itself (`MetalDevice::table_full`, `MetalDevice::wait_refusal`, the queues of
-/// the opening, the pools of a queue); the forms here are what is left without a caller's word.
+/// submitted, an unknown queue and a reservoir exhausted carry what only their caller knows:
+/// each call that may meet them says them itself (`MetalDevice::table_full`,
+/// `MetalDevice::wait_refusal`, the queues of the opening, `MetalDevice::pool_refusal`); the
+/// forms here are what is left without a caller's word, and name no value.
 pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
     use bridge::BridgeError as B;
     match error {
@@ -195,10 +207,9 @@ pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
         B::NotLive => GpuError::UseAfterDestroy {
             object: "an object",
         },
-        B::TableFull => GpuError::TableFull {
-            table: "native objects of the boundary",
-            capacity: 0,
-            setting: "gpu.objects.max_buffers",
+        // Without the call, neither the table, nor its size, nor its setting is known.
+        B::TableFull => GpuError::NativeRefused {
+            object: "a case of a table of the boundary, full",
         },
         B::DeviceOpensExhausted => GpuError::NativeRefused {
             object: "a device past the openings a process may make",
@@ -213,7 +224,10 @@ pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
         },
         B::ReadbackAbandoned => GpuError::ReadbackAbandoned,
         B::QueueBusy => GpuError::QueueBusy,
-        B::UnknownQueue => GpuError::UnknownQueue { queue: u32::MAX },
+        // Without the call, no rank is known.
+        B::UnknownQueue => GpuError::InvalidDescription {
+            reason: "a queue the boundary of Metal does not hold",
+        },
         // Without the waits of the call, no value is known: the refusal names none.
         B::WaitNotSubmitted => GpuError::InvalidDescription {
             reason: "a wait for a value its queue had not submitted when the call was made",
@@ -249,9 +263,9 @@ pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
             thread: "another thread than the watcher's",
         },
         B::NotResidentYet => GpuError::NotResidentYet,
-        B::PoolExhausted => GpuError::PoolExhausted {
-            reservoir: "present_reserves",
-            size: 0,
+        // Without the call, neither the reservoir nor its places are known.
+        B::PoolExhausted => GpuError::NativeRefused {
+            object: "a command pool past the reservoirs of the boundary",
         },
         B::NotMainThread => GpuError::NotMainThread { what: "a surface" },
         B::WindowKindUnsupported => GpuError::SurfaceWindowKindUnsupported { kind: "a view" },

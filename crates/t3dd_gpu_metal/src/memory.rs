@@ -14,11 +14,8 @@ use t3dd_gpu::{
 };
 use t3dd_metal_bridge as bridge;
 
-use crate::device::{MetalDevice, refusal};
+use crate::device::{MetalDevice, blocked, refusal};
 use crate::table::{BufferShape, Found, Native, widen};
-
-/// Fixed (structure): the reason a path the boundary does not carry yet is refused with.
-const LATER_LOT: &str = "not carried by the boundary of Metal yet";
 
 /// Fixed (structure): the refusal of a region asked before the device made its upload ring.
 const NO_RING: GpuError = GpuError::UsageMismatch {
@@ -197,16 +194,10 @@ pub(crate) fn format_of(format: TextureFormat) -> bridge::TextureFormat {
 /// layer and one sample; a transient one is memory of tiles, of a later lot.
 fn texture_of(desc: &TextureDesc) -> Result<bridge::TextureDesc, GpuError> {
     if desc.mips != 1 || desc.layers != 1 || desc.samples != 1 {
-        return Err(GpuError::PathBlocked {
-            capability: "texture_levels_layers_samples",
-            reason: LATER_LOT,
-        });
+        return Err(blocked("texture_levels_layers_samples"));
     }
     if desc.usage.contains(TextureUsage::TRANSIENT) {
-        return Err(GpuError::PathBlocked {
-            capability: "tile_memory",
-            reason: LATER_LOT,
-        });
+        return Err(blocked("tile_memory"));
     }
     let pairs = [
         (TextureUsage::COPY_SOURCE, bridge::TextureUsage::COPY_SOURCE),
@@ -449,10 +440,7 @@ impl MetalDevice {
                     .map_err(refused)?;
                 Ok(Native::View { slot })
             }
-            CreateRequest::Sampler { .. } => Err(GpuError::PathBlocked {
-                capability: "sampler",
-                reason: LATER_LOT,
-            }),
+            CreateRequest::Sampler { .. } => Err(blocked("sampler")),
         }
     }
 

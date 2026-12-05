@@ -988,6 +988,41 @@ fn refusals_say_what_only_their_caller_knows() {
 }
 
 #[test]
+fn a_refusal_without_its_caller_names_no_value() {
+    use bridge::BridgeError as B;
+    // A full table, an unknown queue, a reservoir exhausted: without the call that met them, no
+    // size, no rank and no table is known, and none is made up.
+    for error in [B::TableFull, B::UnknownQueue, B::PoolExhausted] {
+        let said = crate::device::refusal(error);
+        assert!(
+            !matches!(
+                said,
+                GpuError::TableFull { .. }
+                    | GpuError::UnknownQueue { .. }
+                    | GpuError::PoolExhausted { .. }
+            ),
+            "{error:?} is said {said:?}"
+        );
+    }
+    // The pools of a queue say them, as they know them.
+    let device = open(&DeviceOptions::default());
+    let metal = metal(&device);
+    let queue = device.queues().native(QueueRole::Main);
+    assert_eq!(
+        metal.pool_refusal(queue, B::TableFull),
+        GpuError::TableFull {
+            table: "command pools of a native queue",
+            capacity: metal.pools_per_queue.get(),
+            setting: "gpu.pools.max_per_queue",
+        }
+    );
+    assert_eq!(
+        metal.pool_refusal(queue, B::UnknownQueue),
+        GpuError::UnknownQueue { queue: queue.0 }
+    );
+}
+
+#[test]
 fn a_wait_refused_names_the_one_furthest_past_its_queue_or_none() {
     let card = Card::open();
     let empty = card

@@ -3,9 +3,10 @@
 //! reaches its value wakes it, or the deadline passes.
 //!
 //! A cut and a wake are marks the wait reads between its pieces: the watcher of the boundary has
-//! no call that ends its sleep from another thread (stop of the author of `metal-L1`), so the
-//! wait sleeps by pieces of at most `gpu.watch.metal_slice_us`, the bound the fallback by slices
-//! already accepts to see an end of the card; a notification still ends a piece at once.
+//! no call that ends its sleep from another thread yet (its bell comes with `metal-pont-copies`,
+//! `docs/design/gpu.md` amendment 20 line 6), so the wait sleeps by pieces of at most
+//! `gpu.watch.metal_slice_us`, the bound the fallback by slices already accepts to see an end of
+//! the card; a notification still ends a piece at once.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;

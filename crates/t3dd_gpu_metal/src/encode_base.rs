@@ -22,11 +22,8 @@ use t3dd_gpu::{
 };
 use t3dd_metal_bridge as bridge;
 
-use crate::device::{MetalDevice, refusal};
+use crate::device::{MetalDevice, blocked, refusal};
 use crate::table::{BufferShape, Found, Native, widen};
-
-/// Fixed (structure): the reason a command the boundary does not encode yet is skipped with.
-const LATER_LOT: &str = "not carried by the boundary of Metal yet";
 
 /// A batch open, in its case.
 #[derive(Debug)]
@@ -312,14 +309,6 @@ fn copy_uses(source: BufferUsage, target: NamedTexture) -> Result<(), Skip> {
         return refused("a copy of rows into a texture in upload memory");
     }
     Ok(())
-}
-
-/// The refusal of a path the boundary does not carry yet.
-const fn blocked(capability: &'static str) -> GpuError {
-    GpuError::PathBlocked {
-        capability,
-        reason: LATER_LOT,
-    }
 }
 
 /// The skip of a command the boundary does not encode yet.
@@ -743,6 +732,21 @@ impl MetalDevice {
         }
     }
 
+    /// The refusal of the layer for a refusal of the boundary on a pool of `queue`, or on a batch
+    /// opened in one: under Metal 4, a pool past the places of its queue, and the queue itself,
+    /// said by what this call knows.
+    pub(crate) fn pool_refusal(&self, queue: NativeQueue, error: bridge::BridgeError) -> GpuError {
+        match error {
+            bridge::BridgeError::TableFull => GpuError::TableFull {
+                table: "command pools of a native queue",
+                capacity: self.pools_per_queue.get(),
+                setting: "gpu.pools.max_per_queue",
+            },
+            bridge::BridgeError::UnknownQueue => GpuError::UnknownQueue { queue: queue.0 },
+            other => refusal(other),
+        }
+    }
+
     /// Opens a background batch for `queue` in a case: the case and the batch.
     fn open_background(&self, queue: NativeQueue) -> Result<(u32, OpenBatch), GpuError> {
         let native = self.native_queue(queue)?;
@@ -759,21 +763,13 @@ impl MetalDevice {
                     reservoir: "background",
                     size: u32::try_from(exhausted.size).unwrap_or(u32::MAX),
                 },
-                // Under Metal 4, a pool past the places of its queue.
-                bridge::BackgroundRefusal::Refused(bridge::BridgeError::TableFull) => {
-                    GpuError::TableFull {
-                        table: "command pools of a native queue",
-                        capacity: self.pools_per_queue.get(),
-                        setting: "gpu.pools.max_per_queue",
-                    }
-                }
-                bridge::BackgroundRefusal::Refused(error) => refusal(error),
+                bridge::BackgroundRefusal::Refused(error) => self.pool_refusal(queue, error),
             })
             .and_then(|mut pool| {
                 self.bridge
                     .open_batch(&mut pool, bridge::BatchKind::Background)
                     .map(|batch| OpenBatch { pool, batch, queue })
-                    .map_err(refusal)
+                    .map_err(|error| self.pool_refusal(queue, error))
             });
         match opened {
             Ok(open) => Ok((case, open)),
@@ -788,8 +784,9 @@ impl MetalDevice {
     /// The batch `out` names, taken out of its case for an encoding, or opened in a new case and
     /// named in `out` when `out` is empty.
     fn take_open(&self, out: &mut NativeBatch) -> Result<(u32, OpenBatch), GpuError> {
-        // The reserves of an image wait for the decision on their cases (stop of the author of
-        // `metal-L1`, `docs/design/gpu.md` amendment 10 line 218): an image batch is refused.
+        // The reserves of an image come with their cases, in the second part of this lot
+        // (`docs/design/gpu.md` amendment 20 lines 1 to 3): until then, an image batch is
+        // refused.
         if out.kind() == BatchKind::Image {
             return Err(blocked("image_batch"));
         }
