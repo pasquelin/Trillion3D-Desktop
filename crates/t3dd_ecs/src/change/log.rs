@@ -772,6 +772,8 @@ mod tests {
             }
             first = end;
         }
+        // The segments cover the ring, which the rank from its end `read_since` starts at needs.
+        assert_eq!(first, log.records.len(), "the lengths of the segments");
         found
     }
 
