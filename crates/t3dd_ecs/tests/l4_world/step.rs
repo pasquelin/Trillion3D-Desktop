@@ -312,7 +312,8 @@ fn clear_node_writes_forgets_the_declared_writers() -> Outcome {
     // writes.
     world.open_step(nodes(base), crate::track::next(&world))?;
     assert_eq!(world.clear_node_writes(), Err(EcsError::StepOpen));
-    world.written_in(nodes(base), &executed(&[]));
+    // The refusal wrote nothing in the step.
+    assert!(!world.written_in(nodes(base), &executed(&[])));
     base += STRIDE;
     assert!(write_one(&mut world, base)?);
     base += STRIDE;
@@ -320,6 +321,11 @@ fn clear_node_writes_forgets_the_declared_writers() -> Outcome {
     // Out of a step, forgotten: the same write no longer counts.
     world.clear_node_writes()?;
     assert!(!write_one(&mut world, base)?);
+    base += STRIDE;
+
+    // A new graph bound after the clear: the rank 2 declared again counts again.
+    world.declare_node_writes(NodeRank(2), &[position])?;
+    assert!(write_one(&mut world, base)?);
     Ok(())
 }
 
