@@ -5,15 +5,15 @@
 | **Chantier** | P6b |
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
-| **Date** | 2026-11-16 |
-| **Modules UE parcourus** | Engine (composants de mesh squelettique et skinné, animation, rendu de mesh squelettique, physique des squelettes), AnimGraphRuntime, AnimationCore, Renderer (extension de scène de skinning), greffons Animation (ACL, IK Rig, RigLogic, PhysicsControl, PoseSearch, UAF en survol), AnimationBudgetAllocator |
+| **Date** | 2026-11-16 ; complétée le 2026-12-05 (cinématique inverse, reciblage, visages, recherche de mouvement, déformation de la racine, mélange par couches, os virtuels) |
+| **Modules UE parcourus** | Engine (composants de mesh squelettique et skinné, animation, rendu de mesh squelettique, physique des squelettes), AnimGraphRuntime, AnimationCore, Renderer (extension de scène de skinning), greffons Animation (ACL, IK Rig et son reciblage, Full Body IK, Control Rig, RigLogic, PoseSearch, Motion Warping, Animation Warping, PhysicsControl, UAF en survol), AnimationBudgetAllocator, AnimationCore (solveurs), AnimGraphRuntime (contrôles squelettiques, mélange par couches, slots), outils de construction (activation d'ISPC par plateforme), configuration des plateformes (Nanite sur Metal) |
 | **Design associé** | `docs/design/animation.md` |
 
 ## 1. Périmètre
 
-Cette spec décrit comment Unreal 5.8 anime un personnage : les données (squelette, poses, clips, compression, courbes, événements), l'évaluation (mise à jour, mélange, machines d'état, synchronisation, threads), les économies (niveaux de détail, fréquence réduite, partage de pose, budget), la cinématique inverse et l'animation procédurale, le reciblage, le skinning et les morph targets, le couplage avec la physique (ragdoll), l'échange avec le rendu (matrices d'os, vecteurs de mouvement) et les foules. Elle recense aussi les **besoins** que couvre le graphe d'animation d'Unreal (le moteur Rust n'aura ni script visuel ni graphe de logique : seuls les besoins comptent, pas la forme).
+Cette spec décrit comment Unreal 5.8 anime un personnage : les données (squelette, poses, clips, compression, courbes, événements), l'évaluation (mise à jour, mélange, machines d'état, synchronisation, threads), les économies (niveaux de détail, fréquence réduite, partage de pose, budget), la cinématique inverse et l'animation procédurale, le reciblage, le skinning et les morph targets, le couplage avec la physique (ragdoll), l'échange avec le rendu (matrices d'os, vecteurs de mouvement) et les foules. Elle recense aussi les **besoins** que couvre le graphe d'animation d'Unreal (le moteur Rust n'aura ni script visuel ni graphe de logique : seuls les besoins comptent, pas la forme). Complétée le 2026-12-05 : les solveurs de cinématique inverse et l'ensemble d'objectifs (IK Rig), le reciblage à l'exécution, les visages (évaluation d'un rig facial), la recherche de mouvement, les déformations de la racine, le mélange par couches et les créneaux de montage, les os virtuels, et les points de plateforme (vectorisation, Nanite sur Metal) font l'objet des flux D à G et des numéros qui les suivent.
 
-Hors périmètre, couvert ailleurs : la physique en général (spec `physique`), la boucle de frame (`core-boucle-de-frame`), le modèle objet (`core-modele-objet`), le rendu en général (`renderer-*`, `geometrie-virtualisee`). Non couverts faute de lecture : les vêtements simulés (cloth), le mélangeur d'animations du séquenceur, l'audio, l'interface en jeu. Le chemin de skinning sur CPU n'est pas décrit (il existe comme repli).
+Hors périmètre, couvert ailleurs : la physique en général (spec `physique`), la boucle de frame (`core-boucle-de-frame`), le modèle objet (`core-modele-objet`), le rendu en général (`renderer-*`, `geometrie-virtualisee`). Non couverts faute de lecture : les vêtements simulés (cloth), le mélangeur d'animations du séquenceur, l'audio, l'interface en jeu, les déformateurs graphiques et par apprentissage, la capture de mouvement en direct. Le chemin de skinning sur CPU n'est pas décrit (il existe comme repli).
 
 ## 2. Rôle du système
 
@@ -57,6 +57,17 @@ Le reste du moteur en dépend : le mouvement de personnage (root motion), le gam
 | RigLogic / MetaHuman | Évaluateur de rigs faciaux : contrôles vers joints, morphs et cartes animées | Bibliothèque SIMD |
 | Anim Bank (et évaluateur de séquences GPU) | Fournisseurs de transformations d'os calculées sur GPU pour des instances nombreuses | Nouveautés de 5.8 |
 | UAF (Unreal Animation Framework) | Cadre d'animation orienté flux de données, expérimental | Désactivé par défaut |
+| Two Bone IK, FABRIK, CCD IK, Leg IK, Look At | solveurs de cinématique inverse : à deux os analytique, chaîne par aller-retour de positions, chaîne par rotations successives, plusieurs jambes avec charnière, orientation vers une cible | Contrôles squelettiques du graphe ; les trois premiers viennent d'une bibliothèque réutilisable hors graphe |
+| IK Rig | ensemble nommé d'objectifs (buts de position et de rotation attachés à des os), de chaînes d'os et de solveurs ordonnés | Greffon ; utilisable dans le graphe, par le reciblage et par le rig procédural |
+| Full Body IK | solveur du corps entier par contraintes de position, avec masses, limites et angles préférés | Greffon ; utilisé par l'ensemble d'objectifs comme un de ses solveurs |
+| Retarget Pose | pose de départ propre au reciblage, stockée par squelette source et cible (jambes écartées, bras tendus…) | Comparée à la pose de référence pour calculer les décalages |
+| Op (opération de reciblage) | étape ordonnée de la pile de reciblage : racine, bassin, chaînes FK, chaînes IK, contrainte au sol, plantage par vitesse, foulée, courbes… | Chaque opération a un seuil de LOD |
+| DNA (RigLogic) | fichier de définition d'un rig facial : contrôles, joints, morphs, cartes animées, comportements appris | Lu à l'import ; partagé entre instances |
+| Pose Search, Motion Matching | recherche, dans une base de clips indexés, de la pose la plus proche d'un état demandé (pose passée, trajectoire, vitesses) | Greffon ; nœud du graphe |
+| Motion Warping | déformation du déplacement de racine d'un clip pour atteindre une cible | Greffon ; piloté par un état de notification |
+| Animation Warping | nœuds de foulée, d'orientation, de pente, de placement des pieds, de direction | Greffon |
+| Layered Blend per Bone, Slot | mélange d'une couche sur une branche du squelette ou un masque de poids par os ; point d'insertion d'un montage dans le graphe | Nœuds du graphe |
+| Virtual Bone | os fictif défini par un lien entre deux os réels | Les clips stockent leurs pistes |
 
 ## 4. Flux de bout en bout
 
@@ -81,6 +92,41 @@ Le reste du moteur en dépend : le mouvement de personnage (root motion), le gam
 ### Flux C — foule animée sur GPU
 
 Un composant d'instances skinnées porte des milliers d'instances (transformée, index d'animation, données personnalisées). Aucun graphe ne s'exécute. Un fournisseur de transformations (banque d'animations pré-échantillonnées, ou évaluateur de séquences et de Blend Spaces sur GPU) est enregistré auprès de l'extension de scène de skinning. À chaque frame, le renderer alloue des plages dans des tampons persistants à l'échelle de la scène, envoie les en-têtes et les paramètres de lecture (temps, taux, poids) par scatter, puis des shaders de calcul évaluent la pose de chaque instance et écrivent les matrices d'os dans un tampon global lu par le vertex shader ou par Nanite. Le temps de lecture d'une animation « auto-jouée » se déduit de l'horloge du monde : aucune donnée par frame n'est envoyée.
+
+### Flux D — correction par cinématique inverse (un pied posé sur le sol, une main sur une poignée)
+
+1. **Entrées, worker.** Le jeu fournit, par copie dans le proxy de l'instance, des cibles : positions ou transformées d'effecteurs, de cibles de pôle (direction du genou ou du coude), de regard ; des alphas booléens, flottants ou issus d'une courbe ; des seuils de LOD par nœud. Rien n'est lu dans le monde depuis le worker.
+2. **Enveloppe commune, worker.** Chaque contrôle squelettique reçoit la pose locale issue du graphe, la convertit en espace composant pour les seuls os utiles, applique son solveur, mélange le résultat avec l'entrée selon l'alpha, puis reconvertit. Un nœud sous son seuil de LOD, ou d'alpha nul, ne s'exécute pas.
+3. **Solveur à deux os.** Résolution analytique d'une chaîne de trois points : racine, articulation, bout. Elle ne déplace que les **positions** ; l'orientation du dernier os est à régler à part. Une cible de pôle fixe le plan de la flexion. L'étirement est optionnel, avec un rapport de départ (1 = longueur d'origine) et une échelle maximale.
+4. **Solveurs itératifs.** Aller-retour de positions sur une chaîne, ou rotations os par os depuis le bout ; chacun s'arrête à une précision absolue ou à un nombre maximal d'itérations (valeurs du code : une unité de distance et dix itérations pour les deux ; le solveur de plusieurs jambes : un centième d'unité et douze itérations, avec une « douceur » qui adoucit l'approche de l'extension complète, désactivée par défaut). Les rotations limitées par os sont optionnelles. Le solveur de plusieurs jambes gère une charnière par genou (axe, refus du pli arrière, angle minimal, torsion pilotée par une courbe).
+5. **Ensemble d'objectifs.** Un asset séparé liste les objectifs nommés (but, os associé, alpha), les chaînes d'os et une liste ordonnée de solveurs : pôle, membre, corps entier, déplaceur de corps (translations et rotations du bassin pondérées par axe), pose forcée d'un os, membre étirable. À chaque résolution : pose locale recalculée depuis la globale, objectifs convertis en espace composant et mélangés vers la pose d'entrée selon leur alpha, solveurs exécutés dans l'ordre. Le corps entier est résolu par contraintes de position (valeurs du code : vingt itérations, zéro sous-itération, multiplicateur de masse 1, rotation maximale de trente degrés par itération, sur-relaxation 1,3, racine d'abord tirée en moyenne vers les effecteurs, étirement interdit). Un changement du jeu d'objectifs en cours de route force une réinitialisation complète **dans** la résolution, avec sauvegarde et restauration de la pose d'entrée. La sortie est copiée hors du solveur (le code porte la mention de retirer cette copie).
+6. **Rig procédural.** Un rig exécuté par une machine virtuelle sur une hiérarchie de contrôles, déclenché par des événements (construction, résolution vers l'avant, application des valeurs additives), peut être placé dans le graphe ; il s'évalue dans la tâche du worker. Il consomme les mêmes entrées (courbes, cibles) et produit une pose CPU.
+
+### Flux E — reciblage à l'exécution (un clip fait pour un squelette joué par un autre)
+
+1. **Préparation.** À l'initialisation, une paire de squelettes (source, cible) est validée ; les chaînes d'os nommées de chaque ensemble d'objectifs sont résolues en listes d'os ; les chaînes source et cible sont appariées soit par nom exact, soit par nom proche (distance d'édition entre noms, sans casse), soit à la main. L'initialisation peut échouer pour de nombreuses raisons, signalées dans un journal.
+2. **Pose source.** Le nœud du graphe lit la pose d'un **autre composant de mesh squelettique** (supposé évalué **avant** l'instance courante) ou d'un autre point du graphe. Cette pose est exprimée en espace composant, sans échelle ; une opération de mise à l'échelle de la source applique un facteur, hors du reciblage, pour ne pas le doubler.
+3. **Pile d'opérations.** Le reciblage repart de la **pose de reciblage** de la cible. Les opérations tournent dans l'ordre de la pile, chacune dans une ou plusieurs phases (avant les enfants, exécution, après le parent) et chacune avec un seuil de LOD au-delà duquel elle est sautée ; les opérations couvrent : la racine, le bassin (mouvement horizontal et vertical pondéré, contrainte au sol qui abaisse le bassin quand la source est plus basse que la pose de référence), les chaînes **FK** (sept modes de rotation : aucune, interpolée par abscisse normalisée, un-pour-un, un-pour-un inversé, calquée sur la forme, calquée avec mise à l'échelle, locale copiée ; cinq modes de translation : aucune, mise à l'échelle globale, absolue, étirement uniforme ou non uniforme de la longueur), les chaînes **IK** (but placé à l'emplacement retargeté ou mélangé vers celui du bout de la chaîne source, avec décalages statiques, échelle de la translation et de la longueur), une contrainte au sol (hauteur du but fondue vers la source sous un seuil, orteils et pied avec dimensions), un plantage par vitesse (le but ne bouge plus tant que le bout source est lent, avec un ressort critique ou un retour direct), une déformation de la foulée (échelle, écartement, rapprochement des buts, orientation déduite des buts, d'une chaîne ou de la racine), et l'exécution d'un ensemble d'objectifs complet.
+4. **Sortie.** La pose globale de la cible est rendue ; le nœud la convertit en pose locale. Le reciblage peut aussi être **exporté en clips** hors ligne par les outils (c'est le chemin sans coût à l'exécution).
+5. **Chemin ancien.** Les modes de reciblage par os du squelette (cinq modes de translation par os : celle du clip, celle fixe du squelette, celle du clip mise à l'échelle des proportions, celle du clip plus la différence avec la pose de reciblage en additif, et l'application des écarts d'orientation et d'échelle de la pose de référence) restent la méthode pour des squelettes très proches ; la section 5 décrit leurs entrées.
+
+### Flux F — visages (un rig facial avec des centaines de contrôles)
+
+1. **Entrées, worker.** Les contrôles de visage arrivent comme des **courbes nommées**, bornées entre zéro et un, issues d'un clip ou du jeu. Une table construite à partir du fichier de définition donne, pour chaque nom de courbe de contrôle, un index ; chaque image, l'union par nom des courbes d'entrée et de cette table est recalculée, sauf si le nœud est réglé pour **mettre en cache** les index, ce qui n'est sûr que si l'ordre et le nombre des courbes ne varient pas.
+2. **Calcul, worker.** Une bibliothèque autonome évalue le rig pour le LOD courant de l'instance : contrôles bruts vers contrôles dérivés, comportements appris par apprentissage automatique (option, multithread réglable), comportements à fonctions radiales, torsion et balancement de joints, tables conditionnelles `[à vérifier : ordre exact des étapes]` ; la sortie est une liste de **deltas** de joints (translation, rotation en Euler ou en quaternion, échelle), des poids de morphs et des poids de **cartes animées** (poids de textures de détail comme les rides). Les parties à charger (joints, morphs, cartes, comportements) sont des interrupteurs. Le calcul se fait en scalaire, SSE, AVX ou NEON (ou « n'importe quel vecteur »), en flottants ou en demi-flottants, au choix **par plateforme** ; des seuils d'élagage retirent les deltas négligeables.
+3. **Application.** Les deltas de joints sont appliqués à la pose locale (avec cache des correspondances d'os par LOD) ; les poids de morphs et de cartes sont écrits comme **courbes** dans la pose de sortie ; le reste de la chaîne (copie des courbes vers les poids de morphs et les paramètres de matière) est celle du flux A. Un nœud peut ne tourner que jusqu'à un LOD donné.
+4. **Données.** Le fichier de définition est lu une fois et partagé ; chaque instance garde ses tampons. Un cadre d'évaluation parallèle expérimental (UAF) reprend la même bibliothèque `[à vérifier]`.
+
+### Flux G — recherche de mouvement et déformation de la racine
+
+1. **Indexation, éditeur et cuisson.** Une base de clips est indexée selon un schéma qui liste des canaux (pose à des instants, trajectoire passée et future, vitesses, phase, distance, courbes, durées jusqu'à un événement) ; chaque clip est échantillonné à la cadence du schéma (30 Hz par défaut dans le code), éventuellement en version miroir ; l'index (vecteurs normalisés, arbre de recherche) est un résultat dérivé mis en cache d'après un hachage.
+2. **Requête, worker.** À chaque mise à jour, le nœud construit un vecteur de requête depuis l'historique de poses du personnage et la trajectoire prévue par le jeu, puis cherche : soit par parcours exhaustif, soit (défaut) par projection sur quatre composantes principales et arbre kd à feuilles de seize, avec les deux cents voisins les plus proches réévalués au coût complet ; il choisit le meilleur, en tenant compte d'un biais qui favorise la pose en cours (biais de coût négatif d'un centième par défaut, code), d'un biais de base et d'un seuil de saut. Un espacement minimal entre deux recherches existe (zéro par défaut : chaque mise à jour).
+3. **Raccord.** Le saut vers la nouvelle pose se fait par inertialisation (un nœud doit suivre) ou par une pile de mélange interne ; la durée de raccord par défaut est deux dixièmes de seconde (code).
+4. **Déformation de la racine.** Pendant la fenêtre d'une notification, le déplacement de racine d'un clip est déformé pour atteindre une cible fournie par le jeu, avec un rapport maximal de vitesse par rapport à l'original (zéro : aucune limite). Des nœuds de foulée, d'orientation, de pente, de placement des pieds et de direction existent à part `[à vérifier : leur fonctionnement interne]`.
+
+### Flux H — mélange par couches et créneau de montage
+
+Un mélange par couche d'os prend une pose de base et une ou plusieurs couches, chacune avec un masque de poids par os (ou un filtre de branches), mélange les rotations en espace composant ou local, et peut ne pas mettre à jour la base avant les couches. Un créneau de montage ne tourne que si son poids dans la frame est non nul ; sinon il passe la pose source telle quelle. Les poids sont ceux calculés par l'avance des montages du tick (INV-7).
 
 ## 5. Entrées, sorties, interfaces
 
@@ -168,6 +214,16 @@ Un composant d'instances skinnées porte des milliers d'instances (transformée,
 - **CL-15. Leader sans suiveur à jour.** La révision d'os du suiveur suit celle du chef : si le chef n'a pas fini sa finalisation à temps, le suiveur rend sa pose précédente.
 - **CL-16. Foules : animation hors champ.** Une instance sous le seuil de taille à l'écran cesse d'être animée (reste figée sur sa dernière pose) ; aucun événement d'animation, aucun os attachable, sauf option de forçage des sockets.
 
+- **CL-17. Solveur à deux os.** Il ne place que des positions : le dernier os n'est pas orienté ; sans cible de pôle, le plan de flexion est celui de la pose d'entrée, et une cible sur l'axe racine-effecteur est indéterminée.
+- **CL-18. Solveurs itératifs.** La précision est une distance absolue (une unité par défaut pour la chaîne et le CCD) et les itérations sont plafonnées (dix, douze pour plusieurs jambes) : une cible hors de portée ou un conflit de limites laisse un résidu, rendu sans erreur ; le résultat dépend du nombre d'itérations, pas seulement de la cible.
+- **CL-19. Réinitialisation en cours de frame.** Changer le jeu d'objectifs d'un ensemble d'objectifs, ou activer ou couper l'IK d'une chaîne du reciblage, réinitialise le solveur ou le reciblage au milieu de la résolution (allocations, validations, journal) : un à-coup visible à l'instant du changement.
+- **CL-20. Pose source du reciblage.** Le composant source doit être évalué avant la cible ; sinon la pose lue est celle de l'image précédente ou périmée `[à vérifier : comportement exact]`. Une pose source avec de l'échelle est signalée en éditeur : l'échelle doit être reportée dans les translations avant le reciblage.
+- **CL-21. Appariement de chaînes par nom proche.** Le nom le plus proche gagne même quand il est faux : un appariement automatique peut associer des chaînes qui ne se correspondent pas, et la validation est à la charge de la personne.
+- **CL-22. Index de courbes d'un visage.** Le cache d'index n'est valable que si l'ordre et le nombre des courbes d'entrée ne changent pas, y compris d'une image à l'autre ; si l'ordre change, la correspondance est fausse sans signal.
+- **CL-23. Recherche de mouvement approximative.** Avec l'arbre de recherche, seuls les deux cents voisins les plus proches (dans l'espace réduit) sont réévalués au coût complet ; avec un seul voisin, les valeurs complètes sont retirées de la base et la réponse est celle de l'espace réduit. Le choix change la qualité autant que la vitesse.
+- **CL-24. Os virtuels.** Un clip mémorise un identifiant de l'ensemble des os virtuels du squelette au moment de sa compression ; toute modification des os virtuels invalide les clips, qui doivent être recompressés ou recalculés avant la cuisson.
+- **CL-25. Envoi de rendu : jeu et éditeur.** En jeu, l'envoi des données dynamiques de rendu se fait par défaut en parallèle, avec l'aide du thread de jeu ; dans l'éditeur, par défaut, il se fait sur le thread de jeu seul : un coût mesuré dans l'éditeur surestime celui du jeu.
+
 ## 10. Coûts observés
 
 Constats de lecture, pas mesures.
@@ -190,6 +246,14 @@ Constats de lecture, pas mesures.
 | Skin cache : skinning par sommet, tangentes en option (passes triangle puis sommet) | travail GPU | Chaque frame par mesh activé | Sommets x influences |
 | Foules : évaluation GPU de la pose par instance, envoi des en-têtes par scatter | travail GPU, copie | Chaque frame | Instances x os |
 | Budget : tri de tous les composants par importance, chaque frame | travail (thread de jeu) | Chaque frame, greffon actif | Nombre de composants |
+| Solveurs itératifs : conversion d'espace, itérations jusqu'à la précision ou au plafond | travail | Par nœud actif, par personnage | Os de la chaîne × itérations (dix à douze) × personnages |
+| Ensemble d'objectifs : recalcul des poses locales, résolution des objectifs, solveurs en série, copie de sortie | travail, copie | Par appel, par personnage | Os du squelette × solveurs ; corps entier : vingt itérations par défaut |
+| Reciblage à l'exécution : pose source complète d'un autre personnage + pile d'opérations | travail, double évaluation | Par personnage reciblé, par évaluation | Os source + os cible × opérations |
+| Rig procédural par machine virtuelle | travail (interprétation) | Par personnage, par évaluation | Taille du rig `[à vérifier]` |
+| Rig facial : union des courbes par nom puis calcul vectorisé par LOD | travail, indirection | Par personnage à visage, par évaluation | Contrôles × joints, morphs et cartes touchés |
+| Recherche de mouvement : requête, parcours de l'arbre, réévaluation des voisins | travail | Par personnage et par mise à jour (pas d'espacement par défaut) | Taille de la base, canaux du schéma |
+| Mélange par couches : une pose par couche, masques de poids par os | travail | Par nœud actif | Couches × os |
+
 
 ## 11. Défauts identifiés
 
@@ -211,6 +275,12 @@ Constats de lecture, pas mesures.
 | `ANI-F14` | Mélange physique : par os, recherche du corps par nom dans le Physics Asset, sous verrou de lecture de la scène physique, avec un retard d'une frame et une finalisation repoussée après la physique | Couplage par os nommés, par transformées monde recomposées en local | Coût par os requis ; la pose finale dépend d'un état physique de la frame précédente (animation et simulation non pipelinées) | D3 · D2 | moyenne |
 | `ANI-F15` | Deux systèmes de reciblage disjoints (remappage par nom avec correction de pose de repos, et retargeter par chaînes) et des modes de reciblage par os dispersés (squelette, clip, GPU) | Ajouts historiques de deux générations ; le chemin GPU ne couvre que les modes par os | Comportements différents selon le chemin, configuration à plusieurs endroits | hors liste | basse |
 | `ANI-F16` | Deux cadres d'animation coexistent : le graphe d'objets historique et un cadre expérimental orienté flux de données (programme d'évaluation, poses par LOD, structure en tableaux séparés) | Refonte en cours, non activée par défaut | Preuve que le modèle historique est reconnu comme limité ; ne pas s'appuyer sur lui comme référence stable | hors liste | basse |
+| `ANI-F17` | La réinitialisation d'un ensemble d'objectifs (jeu d'objectifs modifié) ou du reciblage (IK d'une chaîne activée ou coupée) se fait au milieu d'une résolution, avec sauvegarde de la pose d'entrée ; la sortie du solveur est copiée hors de lui | Réinitialisation paresseuse, déclenchée par le premier appel qui constate le changement | À-coup à l'instant du changement ; allocations dans le chemin chaud | D4 · D16 | moyenne |
+| `ANI-F18` | Le reciblage à l'exécution évalue complètement le squelette source, puis le squelette cible, à chaque image ; la source doit être évaluée avant la cible | Le reciblage lit la pose d'un autre composant ; contrainte d'ordre entre deux composants ; chemin hors ligne (export en clips) distinct et séparé | Deux évaluations complètes par personnage reciblé, dépendance d'ordre qui sérialise des personnages, résultats hors ligne et en ligne non garantis identiques `[à vérifier]` | D2 · D16 | moyenne |
+| `ANI-F19` | Les solveurs de cinématique inverse itèrent jusqu'à une précision absolue (distance en unités du monde) ou un plafond, sans lien avec la distance à la caméra ; seule une coupure par seuil de LOD existe pour économiser | Paramètres de précision et d'itérations constants par nœud | Un personnage lointain paye autant d'itérations qu'un proche tant que son LOD n'a pas franchi le seuil ; un résidu non signalé quand le plafond est atteint | D16 | basse |
+| `ANI-F20` | Le rig facial lit ses contrôles par **nom** de courbe (union avec une table, ou cache d'index fragile), écrit ses morphs et cartes comme courbes nommées, puis le reste de la chaîne les recopie dans le tableau dense de morphs (ANI-F6) | Contrôles et sorties portés par le mécanisme de courbes nommées du mélange | Coût proportionnel au nombre de contrôles à chaque évaluation, même visage au repos ; recopies | D4 · D16 | moyenne |
+| `ANI-F21` | La recherche de mouvement tourne par personnage à chaque mise à jour, sans espacement par défaut, et sa vitesse dépend d'un compromis de qualité réglé par base (arbre approximatif, voisins réévalués) | Requête complète par personnage ; espacement de recherche à zéro par défaut | Coût par personnage non plafonné ; qualité différente selon la base ; foule impossible | D2 · D16 | moyenne |
+| `ANI-F22` | Le mélange de poses a un chemin vectorisé (compilateur de noyaux) activé dans les règles de construction de Windows, Linux et Android, pas dans celles de macOS que j'ai lues ; sur macOS le mélange tourne donc par le chemin scalaire de repli `[à vérifier : réglage d'un projet qui l'activerait]` | Activation par plateforme dans l'outil de construction ; chemin ISPC de mélange compilé seulement si activé | La même scène coûte plus cher sur macOS qu'ailleurs sans que rien ne le dise | hors liste | basse |
 
 ## 12. Comportements discutables à ne pas reproduire
 
@@ -225,6 +295,11 @@ Constats de lecture, pas mesures.
 - **Tableau de poids de morphs dense** par personnage.
 - **Plusieurs chemins de skinning** gardés pour des raisons de compatibilité (CPU, GPU en ligne, skin cache) quand un seul chemin GPU suffit sur les cibles retenues.
 - **Reciblage à deux étages** sans modèle commun.
+- **Reciblage lu sur la pose d'un autre composant**, qui impose l'ordre d'évaluation entre personnages et refait tout le travail chaque image alors qu'un export est possible.
+- **Précision des solveurs exprimée en distance absolue du monde**, sans rapport avec ce que l'œil voit.
+- **Réinitialisation paresseuse** des solveurs et du reciblage au milieu d'une résolution.
+- **Un rig facial piloté par des courbes nommées** dans le même mécanisme que les courbes de matières.
+- **Un chemin vectorisé du mélange absent d'une plateforme** sans que rien ne le signale.
 
 ## 13. Ce qu'Unreal fait bien : la barre à dépasser
 
@@ -243,6 +318,12 @@ Constats de lecture, pas mesures.
 - **Morphs compressés sur GPU** : lots creux quantifiés, mise à jour seulement quand les poids ou le LOD changent.
 - **Chemin foule 5.8** : tampons persistants à l'échelle de la scène, plages défragmentées, scatter asynchrone, évaluation GPU de séquences avec jusqu'à 4 couches (override/additif, masque d'os, mélange en espace composant), jusqu'à plusieurs échantillons de Blend Space par piste, modes de reciblage par os, envoi progressif, temps dérivé de l'horloge du monde.
 - **Outils de diagnostic** : compteurs, traces d'événements, visualisation de LOD et de la réduction de fréquence, débogage du graphe en direct (éditeur).
+- **Un ensemble d'objectifs en données** : objectifs nommés, chaînes, solveurs ordonnés, pilotables par le graphe, le reciblage et un rig procédural, avec un solveur de corps entier configurable (limites, angles préférés, force, profondeur de chaîne).
+- **La pile d'opérations de reciblage** : bassin, FK, IK, sol, plantage par vitesse, foulée, chacune avec un seuil de LOD ; un appariement de chaînes automatique ; des poses de reciblage éditables par squelette ; un export en clips.
+- **La recherche de mouvement** : un schéma de canaux lisible, des bases indexées en résultats dérivés, un arbre de recherche avec des voisins réévalués, des biais de coût par base et par notification, la version miroir.
+- **La déformation de racine** vers des cibles et les nœuds de foulée, d'orientation, de pente et de placement des pieds.
+- **Un rig facial vectorisé** : une bibliothèque indépendante du moteur, des cibles de calcul par plateforme (SSE, AVX, NEON), un stockage en demi-flottants, un élagage par seuils, un seuil de LOD.
+- **Le mélange par couches avec masques de poids par os** et le choix de l'espace des rotations.
 
 ## 14. Exigences et questions pour le design
 
@@ -270,6 +351,16 @@ Constats de lecture, pas mesures.
 - **EX-20.** Bornes de culling dépendantes de la pose (ou conservatrices et prouvées), pas figées sur le mesh.
 - **EX-21.** Toute action d'animation (jouer, arrêter, forcer un LOD, changer un poids, activer une économie, dumper une pose) est une commande (voir section 16).
 - **EX-22.** Pas de script visuel : les enchaînements d'animations sont des données ou du code Rust ; l'ensemble des besoins du graphe d'animation (mélange, états, transitions, additifs, couches, slots, événements, courbes) reste couvert.
+- **EX-23.** Solveurs de cinématique inverse : deux os avec pôle et étirement, chaîne itérative, chaînes avec limites, jambe avec charnière et approche douce, regard avec limites et interpolation, corps entier par contraintes de position avec poids par objectif ; chacun avec alpha, seuil de LOD, coût déclaré et une précision exprimée en distance visuelle ou en rapport à la distance, jamais seulement en unités du monde.
+- **EX-24.** Les objectifs d'IK sont des données du personnage (nommées, copiées par le jeu avant l'évaluation), résolues en espace composant ; aucun accès au monde depuis la résolution.
+- **EX-25.** Aucune réinitialisation, allocation ou validation au milieu d'une résolution d'IK ou de reciblage : tout changement de structure est préparé hors du chemin chaud et appliqué à un point défini.
+- **EX-26.** Un seul modèle de reciblage : chaînes, poses de reciblage, appariement automatique vérifiable, pile ordonnée d'opérations avec seuils de LOD (racine, bassin, FK, IK, sol, plantage, foulée), même résultat à l'exécution et dans l'export en clips ; l'export est le chemin par défaut des personnages principaux de la foule.
+- **EX-27.** Reciblage à l'exécution sans couplage d'ordre d'évaluation entre personnages (pose source fournie par message ou par copie), ou résultat préparé hors ligne.
+- **EX-28.** Visages : contrôles normalisés vers joints, morphs creux et cartes animées, évaluation par LOD, vectorisée sur chaque plateforme (SIMD du processeur ; GPU pour les foules s'il le faut), demi-précision au stockage, élagage par seuil, tables d'index cuites ; aucune union de noms par image.
+- **EX-29.** Recherche de mouvement : base et index cuits (hachage de contenu), requête bornée en coût par personnage, espacement de recherche réglable, qualité de recherche documentée (exacte ou approchée), version miroir, raccord par inertialisation.
+- **EX-30.** Déformation de racine vers des cibles et nœuds de foulée, d'orientation, de pente et de placement des pieds disponibles, chacun avec un coût déclaré et un seuil de LOD.
+- **EX-31.** Os virtuels : pistes calculées au cook ; une incohérence est détectée au cook (hachage) et jamais corrigée à l'exécution.
+- **EX-32.** Le mélange de poses est vectorisé sur toutes les plateformes cibles, Apple Silicon comprise, par le même code ; l'absence d'un chemin rapide sur une plateforme est signalée.
 
 ### Besoins que couvre le graphe d'animation d'Unreal (à satisfaire sous une autre forme)
 
@@ -292,33 +383,38 @@ Lecture et position de clips ; mélange à deux ou N voies ; mélange par os et 
 - **Q-13.** Comment mesurer le coût d'animation de façon réelle pour un budget (CPU workers, GPU, thread de jeu) et le réutiliser comme signal de dégradation ?
 - **Q-14.** Quelle place pour le rig procédural (visages, Control Rig) : calcul CPU par instance, évaluation SIMD par lots ou GPU ?
 - **Q-15.** Comment concilier « Animation et skinning en compute sur GPU » (brief) avec le besoin de poses CPU pour la physique, les sockets et le gameplay sans lecture GPU bloquante ?
+- **Q-16.** Un seul solveur et un seul modèle d'objectifs pour le graphe, le reciblage et le rig procédural, ou plusieurs ? Comment un rig procédural se décrit-il en Rust sans machine virtuelle ?
+- **Q-17.** Quelle précision de cinématique inverse est « visuellement exacte » à chaque distance, et comment la lier à un LOD d'animation ?
+- **Q-18.** Reciblage : à l'exécution seulement pour les personnages principaux et hors ligne pour les autres, ou l'inverse ? Comment garantir l'identité des deux chemins ?
+- **Q-19.** Où évaluer le visage : processeur vectorisé par instance, par lots, ou GPU pour la foule ? Quelle part de la qualité (comportements appris) est exigée ?
+- **Q-20.** Combien de personnages peuvent faire de la recherche de mouvement, et à quel coût maximal ? Comment la conserver cuite et rapide pour les héros sans l'imposer à la foule ?
+- **Q-21.** Comment présenter à la personne qui fabrique la pose de reciblage, l'appariement et le résultat, de façon qu'une erreur d'appariement se voie ?
 
 ## 15. Limites de cette spec
 
-Lu en profondeur : tick, mise à jour et évaluation du composant et de l'instance, proxy, machine d'état (mise à jour), synchronisation de groupes, mélange de poses, décompression de pose d'un clip, courbes, notifies, mélange physique, mise à jour des meshes côté rendu, matrices d'os, tampons GPU, shaders de morph targets et de skinning, extension de scène de skinning, fournisseurs de banque et de séquences, composant d'instances skinnées, réduction de fréquence, budget d'animation.
+Lu en profondeur (première lecture) : tick, mise à jour et évaluation du composant et de l'instance, proxy, machine d'état (mise à jour), synchronisation de groupes, mélange de poses, décompression de pose d'un clip, courbes, notifies, mélange physique, mise à jour des meshes côté rendu, matrices d'os, tampons GPU, shaders de morph targets et de skinning, extension de scène de skinning, fournisseurs de banque et de séquences, composant d'instances skinnées, réduction de fréquence, budget d'animation.
 
-Survolé ou en en-tête seulement, un point par sujet, chacun portant son propre `[à vérifier]`. Les points marqués **(frontière CPU / GPU, Metal)** pèsent sur la décision de ce qui s'évalue côté CPU et côté GPU sur Metal ; ils sont à lire d'abord pour le design. Tous les points de cette liste sont à lire avant le design de l'animation (P6b).
+Lu le 2026-12-05 (complément) : solveurs de cinématique inverse (à deux os, aller-retour de positions, rotations successives, plusieurs jambes, regard : en-têtes et valeurs du code), ensemble d'objectifs et ses solveurs (corps entier avec ses valeurs par défaut, déplaceur de corps, pôle, membre, étirement), reciblage à l'exécution (initialisation, appariement de chaînes, pile d'opérations, phases, seuils de LOD, opérations principales), rig facial (nœud, configuration, étapes par dossier, cibles de calcul, élagage), recherche de mouvement (base, schéma, modes de recherche et valeurs par défaut, biais, raccord), déformation de la racine et nœuds d'animation de foulée, d'orientation, de pente et de placement des pieds (existence et réglages, pas le calcul), mélange par couches, créneau de montage, os virtuels (définition et invalidation des clips), envoi de fin de frame en parallèle, vectorisation par plateforme, prise en charge de Nanite par plateforme. Le mouvement de personnage et la structure physique d'un squelette sont décrits par `physique` (et l'usage de la physique par l'animation reste ici) : le manque (1) et le manque (2) annoncés avant ce complément sont comblés.
 
-- Solveurs de cinématique inverse : en-têtes, pas les corps `[à vérifier]`. Ils exigent une pose CPU, donc ils pèsent sur la frontière **(frontière CPU / GPU, Metal)**.
-- IK Rig et retargeter : en-têtes `[à vérifier]`.
-- RigLogic : nœud et configuration seulement ; où s'évalue le calcul (CPU ou GPU) n'est pas établi `[à vérifier]` **(frontière CPU / GPU, Metal)**.
-- Control Rig : description seulement `[à vérifier]` ; il produit une pose CPU et pèse sur la frontière **(frontière CPU / GPU, Metal)**.
-- Cadre UAF : en-têtes et organisation, pas l'ordonnancement ni la machine virtuelle `[à vérifier]` **(frontière CPU / GPU, Metal)**.
-- Pose Search, Motion Warping, Animation Warping, BlendStack : description seulement `[à vérifier]`.
-- Déformateurs graphiques et déformateurs par apprentissage : description seulement `[à vérifier]` ; ils s'exécutent sur le GPU et pèsent sur la frontière **(frontière CPU / GPU, Metal)**.
-- Mélange par couche d'os et nœuds de slot : en-têtes survolés `[à vérifier]`.
-- ISPC : activation effective sur Apple Silicon non élucidée `[à vérifier]` **(frontière CPU / GPU, Metal)** : elle décide de la part de CPU vectorisé de l'évaluation.
-- Parallélisme de l'étape d'envoi des données dynamiques de rendu `[à vérifier]` **(frontière CPU / GPU, Metal)**.
-- Prise en charge de Nanite pour le skinning sur Metal `[à vérifier]` **(frontière CPU / GPU, Metal)** : elle conditionne le chemin de skinning GPU sur la machine de référence.
+Survolé ou en en-tête seulement, un point par sujet, chacun portant son propre `[à vérifier]` :
+
+- Rig procédural (Control Rig) : événements, nœud du graphe (évaluation sur le worker) et existence d'une machine virtuelle ; ni le jeu d'instructions, ni le coût par instance, ni la parallélisation interne `[à vérifier]`. Il produit une pose CPU et pèse sur la frontière **(frontière CPU / GPU, Metal)**.
+- Cadre UAF : en-têtes ; il porte des tableaux de transformées en deux dispositions (une structure par os, ou un tableau par composante) et des événements de « traits » ; l'ordonnancement et la machine virtuelle ne sont pas lus `[à vérifier]` **(frontière CPU / GPU, Metal)**.
+- Recherche de mouvement : coût d'une requête réelle, indexation en détail, interactions entre personnages (îlots, rôles) `[à vérifier]` ; nœud de pile de mélange (BlendStack) : nom seulement `[à vérifier]`.
+- Déformation de la racine et nœuds d'animation de foulée, d'orientation, de pente, de placement des pieds, de direction : les corps de calcul ne sont pas lus `[à vérifier]`.
+- Calcul du rig facial : étapes lues par noms de dossier et de configuration ; l'ordre et le détail numérique (comportements appris, fonctions radiales, tables conditionnelles) ne sont pas lus `[à vérifier]` ; licence de la bibliothèque non relevée `[à vérifier]` (à établir avant tout emprunt d'idée).
+- Déformateurs graphiques (graphe de noyaux de calcul) et déformateurs par apprentissage : existence seulement `[à vérifier]` ; ils s'exécutent sur le GPU et pèsent sur la frontière **(frontière CPU / GPU, Metal)**.
+- Nanite et peau sur Metal : la plateforme déclare la prise en charge de Nanite dans son profil de shaders de modèle 6 (macOS) et pas dans celui de modèle 5 ; le parcours persistant de culling est coupé sur Apple Silicon (pas de garantie de progression) ; les atomiques sur 64 bits demandent un M2 ou plus récent ; le chemin de skinning de Nanite lui-même n'a pas été suivi jusqu'à Metal `[à vérifier]` **(frontière CPU / GPU, Metal)**.
+- Vectorisation : le compilateur de noyaux est activé par les règles de construction de Windows, Linux et Android et n'apparaît pas dans celles de macOS lues ; un projet pourrait l'activer `[à vérifier]` **(frontière CPU / GPU, Metal)**. Le mélange de poses et l'accumulation ont un chemin vectorisé pour lequel le défaut du code est « actif » quand le compilateur est présent.
+- Envoi de rendu de fin de frame : le mode par défaut est parallèle avec le thread de jeu qui aide dans un jeu, sur le thread de jeu seul dans l'éditeur ; le mode entièrement asynchrone est un réglage ; le contenu exact traité en parallèle n'est pas décomposé `[à vérifier]`.
 - Algorithmes de réduction de clés et internes de ACL (compression) `[à vérifier]`.
+- Sockets (implémentation) : seule la mise à jour des enfants attachés en finalisation est lue `[à vérifier]`.
 
-Manques annoncés, qu'aucune spec ne décrit : (1) le **mouvement de personnage** (déplacement, collisions du capsule, marche, saut, chute, mouvement enraciné côté jeu) ; la mention antérieure d'une spec `monde` pour ce sujet ne mène à rien : `monde` ne le traite pas, et aucune spec dédiée n'existe : à lire avant le design de l'animation (P6b), dont l'exemple fait marcher un personnage ; (2) la **structure physique d'un squelette** (corps et contraintes, poupée de chiffon) : cette spec ne lit que l'usage de la physique par l'animation, `physique` ne la décrit pas non plus : à lire avant le design de l'animation (P6b) et celui de physique (P5) ; (3) l'**outillage d'édition** de l'animation (éditeur de graphe d'animation, aperçu, éditeur de séquences) n'a pas été lu : à lire avant le design de l'éditeur (P8).
+Non lu : vêtements simulés, séquenceur, profils de poids de peau, chemin de skinning CPU, capture de mouvement en direct (Live Link), animation pilotée par l'audio (greffon), conversion d'animation en textures de sommets (greffon), outillage d'édition de l'animation (éditeur de graphe d'animation, éditeur de séquences, éditeur de rig) : à lire avant le design de l'éditeur (P8) pour ce qui sert l'auteur ; le séquenceur est à lire avant le design de l'éditeur (P8).
 
-Non lu : vêtements simulés, séquenceur, profils de poids de peau, chemin de skinning CPU, Live Link et capture, audio-vers-animation, conversion d'animation en textures de vertex, os virtuels (implémentation), sockets (implémentation) : à lire avant le design de l'animation (P6b) pour ceux que le premier jeu d'exemple utilise ; le séquenceur est à lire avant le design de l'éditeur (P8).
+Dépend d'autres specs : le rendu des meshes squelettiques (`renderer-*`, `geometrie-virtualisee`), la physique des corps rigides, le mouvement de personnage et l'asset physique d'un squelette (`physique`), le monde (`monde`), le réseau des montages (`reseau`), le modèle objet et le ramasse-miettes (`core-modele-objet`), la boucle de frame (`core-boucle-de-frame`), les particules d'effets (`particules`).
 
-Dépend d'autres specs : le rendu des meshes squelettiques (`renderer-*`, `geometrie-virtualisee`), la physique des corps rigides (`physique`), le mouvement de personnage (**aucune spec ne le décrit**, voir ci-dessus), le réseau des montages (`reseau`), le modèle objet et le ramasse-miettes (`core-modele-objet`), la boucle de frame (`core-boucle-de-frame`).
-
-Tension avec le brief : le brief demande « animation et skinning en compute sur GPU » (SHOULD) et « SIMD sur les boucles chaudes ». La lecture montre que le chemin GPU d'Unreal n'évalue que des séquences et des Blend Spaces avec couches ; tout le reste (machines d'état, IK, physique, sockets, gameplay) exige une pose CPU. Le titre de P6b mentionne aussi l'audio et l'interface en jeu : ils ne sont pas couverts ici.
+Tension avec le brief : le brief demande « animation et skinning en compute sur GPU » (SHOULD) et « SIMD sur les boucles chaudes ». La lecture montre que le chemin GPU d'Unreal n'évalue que des séquences et des Blend Spaces avec couches ; tout le reste (machines d'état, IK, reciblage à l'exécution, rig facial, recherche de mouvement, physique, sockets, gameplay) exige une pose CPU. Le titre de P6b mentionne aussi l'audio et l'interface en jeu : ils ne sont pas couverts ici.
 
 ## 16. Actions et états pilotables
 
@@ -353,3 +449,18 @@ Les noms de variables de console et de commandes d'Unreal ne sont pas repris ; s
 | Injecter une pose ou un clip externe (capture, Live Link) | action | greffon, réseau | partiel | |
 | Événements d'animation (notifies, fin de montage, changement d'état) | événement | script, code | non | Abonnement par delegate, pas de flux externe |
 | Piloter l'animation par une API distante | action | contrôle distant (propriétés exposées) | partiel | Couvre les propriétés exposées, pas les actions de graphe |
+| Fixer la cible d'un effecteur, d'un pôle ou d'un regard ; régler l'alpha d'un contrôle | action | script, code (variables exposées du graphe) | non | Aucune commande console |
+| Régler la précision et les itérations d'un solveur itératif, le seuil de LOD d'un nœud | réglage | éditeur (asset du graphe) | non | Valeurs dans l'asset, pas modifiables à chaud sans éditeur |
+| Choisir, ajouter, activer ou désactiver un solveur ou un objectif d'un ensemble d'objectifs | action | éditeur, script | non | Déclenche une réinitialisation (ANI-F17) |
+| Choisir l'asset de reciblage, le profil de réglages et les ensembles de réglages nommés à l'exécution | action | script, code | non | Les valeurs peuvent aussi venir de variables et de courbes liées |
+| Appairer les chaînes d'os (exact, proche, aucune), éditer la pose de reciblage, exporter les clips | action | éditeur | non | Trou : rien en ligne de commande |
+| Charger ou changer un fichier de définition de rig facial, régler la cible de calcul, la précision et les interrupteurs de parties | réglage | éditeur (asset), configuration par plateforme | non | La cible de calcul est un réglage par plateforme |
+| Fixer les contrôles d'un visage (courbes nommées) | action | script, code, clip | partiel | |
+| Construire ou reconstruire la base de recherche de mouvement ; choisir le mode de recherche, les composantes, le voisinage | action, réglage | éditeur (asset), cuisson | non | Résultat dérivé mis en cache par hachage |
+| Demander une recherche, lire le coût et la pose choisie | action, lecture | script, code, traces | partiel | Les traces sont à lire dans l'outil de rejeu |
+| Armer ou couper une déformation de racine vers une cible | action | script, code (composant dédié) | non | |
+| Activer le chemin vectorisé du mélange d'une cible | réglage | configuration de la cible de construction | partiel | Compilé ou non : pas modifiable à l'exécution |
+| Choisir le mode d'envoi de rendu de fin de frame (thread de jeu, parallèle, asynchrone) | réglage | console | oui | Défauts différents en jeu et en éditeur |
+| Lire les os virtuels d'un squelette | lecture | éditeur, script | partiel | |
+
+Valeurs figées dans le code qui gênent : le seuil de poids nul d'un nœud (environ 1e-5, INV-10), la limite de trois transitions chaînées par image et de trente-deux requêtes de transition par machine, le taux d'évaluation à partir duquel l'interpolation cesse (quatre), les tranches de taille des pools de données dynamiques de rendu, la précision et les itérations par défaut des solveurs itératifs (réglables seulement dans l'asset du graphe), les valeurs par défaut du corps entier (vingt itérations, trente degrés par itération, sur-relaxation 1,3), le rééchantillonnage à 30 Hz au plus des clips GPU (réglable par console, pas par clip). La règle n°4 interdit de les figer.

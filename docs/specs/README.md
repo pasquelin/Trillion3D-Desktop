@@ -36,6 +36,9 @@ Les specs `interface-en-jeu` et `editeur` servent le chantier P3b (DEC-063) ; `e
 sert aussi P8. Le chantier P3c (DEC-065) a sa spec, `ombres-ciel-et-image`, écrite le
 2026-12-05, avant ses designs.
 
+Le 2026-12-05, pour le chantier P6b, la spec `particules` a été écrite, et `animation` et `audio` ont été
+complétées : leur section 15 ne garde que ce qui reste à lire.
+
 ## Index
 
 | Spec | Chantier | Préfixe | Défauts | dont graves | Exigences | Questions | `[à vérifier]` | Mots |
@@ -60,15 +63,16 @@ sert aussi P8. Le chantier P3c (DEC-065) a sa spec, `ombres-ciel-et-image`, écr
 | [`assets-chargement-et-streaming`](assets-chargement-et-streaming.md) | P4 | `STR-F#` | 18 | 7 | 15 | 12 | 7 | 9533 |
 | [`physique`](physique.md) | P5 | `PHY-F#` | 28 | 8 | 32 | 22 | 23 | 18899 |
 | [`monde`](monde.md) | P6 | `WLD-F#` | 20 | 5 | 39 | 25 | 10 | 13864 |
-| [`animation`](animation.md) | P6b | `ANI-F#` | 16 | 4 | 22 | 15 | 15 | 10237 |
-| [`audio`](audio.md) | P6b | `AUD-F#` | 16 | 6 | 17 | 12 | 13 | 8298 |
+| [`animation`](animation.md) | P6b | `ANI-F#` | 22 | 4 | 32 | 21 | 23 | 15086 |
+| [`audio`](audio.md) | P6b | `AUD-F#` | 22 | 7 | 26 | 19 | 31 | 12391 |
+| [`particules`](particules.md) | P6b | `PTC-F#` | 13 | 4 | 20 | 15 | 27 | 7876 |
 | [`script-et-code-de-jeu`](script-et-code-de-jeu.md) | P7 | `SCR-F#` | 14 | 6 | 22 | 12 | 12 | 8795 |
 | [`reseau`](reseau.md) | P9 | `NET-F#` | 15 | 5 | 28 | 17 | 13 | 10322 |
 | [`geometrie-virtualisee`](geometrie-virtualisee.md) | P10 | `NAN-F#` | 11 | 4 | 15 | 15 | 10 | 8602 |
 | [`ombres-virtuelles`](ombres-virtuelles.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 3 | 8382 |
 | [`illumination-globale`](illumination-globale.md) | P10 | `LUM-F#` | 15 | 6 | 15 | 12 | 7 | 7592 |
 | [`texturing-virtuel`](texturing-virtuel.md) | P10 | `VTX-F#` | 14 | 3 | 14 | 12 | 4 | 8506 |
-| **Total : 28 specs** | | | **587** | **165** | | | | **359747** |
+| **Total : 29 specs** | | | **612** | **170** | | | | **376565** |
 
 `core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux
 specs du chantier et en rassemble les défauts graves.
@@ -81,22 +85,22 @@ concernées. Un défaut de spec peut citer plusieurs références.
 | Référence | Défauts de spec | Specs concernées |
 |:---:|:---:|:---:|
 | D1 | 33 | 13 |
-| D2 | 55 | 19 |
-| D3 | 12 | 8 |
-| D4 | 52 | 20 |
+| D2 | 58 | 20 |
+| D3 | 13 | 9 |
+| D4 | 55 | 21 |
 | D5 | 13 | 7 |
-| D6 | 27 | 11 |
-| D7 | 21 | 9 |
-| D8 | 14 | 3 |
-| D9 | 7 | 3 |
+| D6 | 28 | 12 |
+| D7 | 22 | 10 |
+| D8 | 15 | 4 |
+| D9 | 8 | 4 |
 | D10 | 33 | 11 |
 | D11 | 5 | 2 |
 | D12 | 21 | 4 |
 | D13 | 21 | 9 |
 | D14 | 8 | 3 |
-| D15 | 46 | 12 |
-| D16 | 88 | 26 |
-| hors liste | 222 | |
+| D15 | 48 | 13 |
+| D16 | 95 | 27 |
+| hors liste | 233 | |
 
 Les défauts « hors liste » sont des constats de lecture qui ne relèvent d'aucun des seize
 points du brief. Ils sont légitimes : le design de leur système doit y répondre aussi.

@@ -22,6 +22,7 @@ physique
 monde
 animation
 audio
+particules
 script-et-code-de-jeu
 reseau
 geometrie-virtualisee

@@ -36,6 +36,9 @@ Les specs `interface-en-jeu` et `editeur` servent le chantier P3b (DEC-063) ; `e
 sert aussi P8. Le chantier P3c (DEC-065) a sa spec, `ombres-ciel-et-image`, écrite le
 2026-12-05, avant ses designs.
 
+Le 2026-12-05, pour le chantier P6b, la spec `particules` a été écrite, et `animation` et `audio` ont été
+complétées : leur section 15 ne garde que ce qui reste à lire.
+
 ## Index
 
 | Spec | Chantier | Préfixe | Défauts | dont graves | Exigences | Questions | `[à vérifier]` | Mots |
