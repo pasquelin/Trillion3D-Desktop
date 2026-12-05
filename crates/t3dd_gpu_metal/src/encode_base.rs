@@ -423,6 +423,12 @@ const OVERLAPPING: Skip = (
     },
 );
 
+/// Whether a region of `extent` holds no texel: a copy of it passes its checks and writes
+/// nothing, as an empty fill does, never handed to the boundary, which refuses an empty region.
+fn holds_no_texel(extent: [u32; EXTENT_AXES]) -> bool {
+    extent.contains(&0)
+}
+
 /// Whether `extent` texels from `from` and from `to`, two places of one texture, share a texel.
 fn overlap(from: [u32; PLACE_FIELDS], to: [u32; PLACE_FIELDS], extent: [u32; EXTENT_AXES]) -> bool {
     let [from_level, from_layer, from_x, from_y] = from.map(u64::from);
@@ -662,7 +668,7 @@ impl MetalDevice {
                 let named = self.texture(handles, texture)?;
                 // Every fault before a path blocked, in the order of the reference: the region
                 // inside the texture, of its one level and its one layer; the use; the format;
-                // the rows on a texel, each as long as a row of the region; the last one tight,
+                // the rows on a texel, each as long as a row of the region; the last one whole,
                 // inside the slot.
                 if !region_inside(place, extent, named.extent) {
                     return Err(OUTSIDE);
@@ -762,6 +768,9 @@ impl MetalDevice {
         if destination.format == TextureFormat::Depth32Float {
             return Err(depth_copy_blocked());
         }
+        if holds_no_texel(extent) {
+            return Ok(());
+        }
         let copy = bridge::BufferToTexture {
             source,
             source_offset: rows.1,
@@ -801,6 +810,9 @@ impl MetalDevice {
         }
         if source.format == TextureFormat::Depth32Float {
             return Err(depth_read_blocked());
+        }
+        if holds_no_texel(extent) {
+            return Ok(());
         }
         let copy = bridge::TextureToBuffer {
             source: source.slot,
@@ -852,6 +864,9 @@ impl MetalDevice {
         }
         if source.format == TextureFormat::Depth32Float {
             return Err(depth_read_blocked());
+        }
+        if holds_no_texel(extent) {
+            return Ok(());
         }
         let copy = bridge::TextureCopy {
             source: source.slot,
@@ -1108,6 +1123,8 @@ impl MetalDevice {
     /// reserve of the case of image `(queue, region, part)` taken out by its guard for the
     /// opening, then put back (`docs/design/gpu.md` amendment 20 line 2).
     fn open_image(&self, queue: NativeQueue, part: u32) -> Result<(u32, OpenBatch), GpuError> {
+        // A queue the device has not, named as `open_background` names it.
+        self.native_queue(queue)?;
         let (region, taken) = self.image_cases.held();
         // A part past those `reserve_image_pools` took: an encoding without the claim of its
         // cases, a fault of construction; before any native call.
@@ -1201,6 +1218,19 @@ impl MetalDevice {
 
 #[cfg(test)]
 impl MetalDevice {
+    /// The refusal of a batch of image opened for `queue` and the part `part`, or `None`, the
+    /// batch opened then thrown away.
+    pub(crate) fn image_open_refusal(&self, queue: NativeQueue, part: u32) -> Option<GpuError> {
+        match self.open_image(queue, part) {
+            Ok((case, mut open)) => {
+                self.discard_in(&mut open.pool, open.batch);
+                self.batches().end(case);
+                None
+            }
+            Err(error) => Some(error),
+        }
+    }
+
     /// The report of `tapes` encoded into a background batch of `queue`, thrown away after.
     pub(crate) fn encode_report(
         &self,

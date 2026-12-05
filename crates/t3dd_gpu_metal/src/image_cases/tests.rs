@@ -11,8 +11,8 @@ use std::time::Instant;
 use t3dd_base::HasErrorCode;
 use t3dd_gpu::{
     BufferId, BufferRange, BufferRef, BufferUsage, DeviceObject, DeviceOptions, GpuDevice,
-    ImageTape, MemoryKind, MetalApi, ObjectBackend, QueueRole, ReadOutcome, ReadSource, ReadTicket,
-    ReadbackRing, ResourceState, ServiceNote, SubmitBackend,
+    GpuError, ImageTape, MemoryKind, MetalApi, NativeQueue, ObjectBackend, QueueRole, ReadOutcome,
+    ReadSource, ReadTicket, ReadbackRing, ResourceState, ServiceNote, SubmitBackend,
 };
 
 use crate::table::widen;
@@ -257,6 +257,23 @@ fn an_image_case_comes_back_after_a_panic() {
         metal.reserve_image_pools(0, 1),
         Ok(1),
         "the case of region 0 holds its reserve again"
+    );
+}
+
+/// A batch of image opened for a queue the device has not is refused `gpu.unknown_queue`, as a
+/// batch of the background is, never as a case past the cells.
+#[test]
+fn an_image_batch_of_an_unknown_queue_names_the_queue() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    assert_eq!(metal.reserve_image_pools(0, 1), Ok(1), "a part claimed");
+    let unknown = NativeQueue(u32::MAX);
+    assert_eq!(
+        metal.image_open_refusal(unknown, 0),
+        Some(GpuError::UnknownQueue { queue: unknown.0 }),
+        "the queue named"
     );
 }
 

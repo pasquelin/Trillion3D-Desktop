@@ -430,6 +430,79 @@ pub(super) fn packed_last_row(stage: &mut Stage<'_>) -> Result<CaseOutcome, Case
     })
 }
 
+/// Copies of texels of each kind over an extent with no texel on one axis or both, between a
+/// copy of rows into a texture and its reading back: each passes its checks and writes nothing,
+/// nothing is skipped, and the texels read back are the ones of the first copy.
+pub(super) fn empty_texel_copies(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+    stage.open_uploads()?;
+    let format = TextureFormat::Rgba8Unorm;
+    let usage = TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION);
+    let (from, to) = (
+        stage.texture(TEXTURE_EXTENT, format, usage)?,
+        stage.texture(TEXTURE_EXTENT, format, usage)?,
+    );
+    let rows = stage.copy_buffer(BUFFER_BYTES)?;
+    let [width, height] = TEXTURE_EXTENT;
+    let row = u64::from(width) * format.texel_bytes();
+    let pitch = row.next_multiple_of(stage.device.upload_align());
+    let texels = pattern(row * u64::from(height));
+    let sent = spaced(&texels, row, pitch, u64::from(height))?;
+    let row_bytes = u32::try_from(pitch).unwrap_or(u32::MAX);
+    let empty_rows = BufferTexels {
+        range: whole(rows, BUFFER_BYTES),
+        row_bytes,
+    };
+    let source = ReadSource::Texture {
+        from: TextureRegion::corner(from),
+        extent: TEXTURE_EXTENT,
+        format,
+    };
+    let (tape, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
+        pass.cuts(&[
+            layout(from, Layout::Undefined, Layout::CopyDestination),
+            layout(to, Layout::Undefined, Layout::CopyDestination),
+        ]);
+        pass.copy_texture(&TextureCopy::BufferToTexture {
+            from: empty_rows,
+            to: TextureRegion::corner(from),
+            extent: [0, height],
+        });
+        let range = upload(pass, &sent)?;
+        pass.copy_texture(&TextureCopy::BufferToTexture {
+            from: BufferTexels { range, row_bytes },
+            to: TextureRegion::corner(from),
+            extent: TEXTURE_EXTENT,
+        });
+        pass.cuts(&[
+            AFTER_COPY,
+            layout(from, Layout::CopyDestination, Layout::CopySource),
+        ]);
+        pass.copy_texture(&TextureCopy::TextureToBuffer {
+            from: TextureRegion::corner(from),
+            to: empty_rows,
+            extent: [width, 0],
+        });
+        pass.copy_texture(&TextureCopy::TextureToTexture {
+            from: TextureRegion::corner(from),
+            to: TextureRegion::corner(to),
+            extent: [0, 0],
+        });
+        pass.cuts(&[AFTER_COPY]);
+        Ok(())
+    })?;
+    // Every command encoded: an empty copy skipped fails the case here.
+    let value = stage.run(QueueRole::Main, &[&tape])?;
+    stage.reach(QueueRole::Main, value)?;
+    let read = stage.read(ticket, row)?;
+    holds(
+        read == texels,
+        "the empty copies leave the texels of the first",
+    )?;
+    Ok(CaseOutcome::Played {
+        footprint: footprint(&read),
+    })
+}
+
 /// A range of a buffer of ranges written off the copy step, sent through the upload ring by
 /// copies between buffers, then read back: the range arrives whole.
 pub(super) fn range_off_the_copy_step(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
@@ -633,6 +706,11 @@ mod tests {
     #[test]
     fn a_range_off_the_copy_step_arrives_whole() {
         played_on_the_reference(ConformanceCase::RangeOffCopyStep);
+    }
+
+    #[test]
+    fn an_empty_copy_of_texels_does_nothing() {
+        played_on_the_reference(ConformanceCase::EmptyTexelCopies);
     }
 
     #[test]

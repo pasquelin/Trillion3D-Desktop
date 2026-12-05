@@ -92,6 +92,9 @@ pub enum ConformanceCase {
     /// A range of a buffer of ranges written off the copy step, sent by copies between
     /// buffers: it arrives whole.
     RangeOffCopyStep,
+    /// Copies of texels of each kind over an extent with no texel: nothing written, nothing
+    /// skipped, the texels around them kept.
+    EmptyTexelCopies,
     /// A write, a cut, then a copy that reads what was written, in one batch; a texture whose
     /// layout a cut changes between its copies.
     CutBetweenWriteAndRead,
@@ -135,7 +138,7 @@ pub enum ConformanceCase {
 
 impl ConformanceCase {
     /// Fixed (structure): every case, in the order the suite plays them.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::BufferCopy,
         Self::TextureCopy,
         Self::BufferFill,
@@ -145,6 +148,7 @@ impl ConformanceCase {
         Self::NarrowTextureReadWhole,
         Self::PackedLastRow,
         Self::RangeOffCopyStep,
+        Self::EmptyTexelCopies,
         Self::CutBetweenWriteAndRead,
         Self::QueueValues,
         Self::WaitAcrossQueues,
@@ -174,6 +178,7 @@ impl ConformanceCase {
             Self::NarrowTextureReadWhole => "a_narrow_texture_is_read_back_whole",
             Self::PackedLastRow => "a_packed_last_row_reaches_the_texture",
             Self::RangeOffCopyStep => "a_range_off_the_copy_step_arrives_whole",
+            Self::EmptyTexelCopies => "an_empty_copy_of_texels_does_nothing",
             Self::CutBetweenWriteAndRead => "a_cut_orders_a_write_before_its_read",
             Self::QueueValues => "queue_values_follow_their_submissions",
             Self::WaitAcrossQueues => "a_wait_orders_two_queues",
@@ -223,6 +228,7 @@ impl ConformanceCase {
             Self::NarrowTextureReadWhole => copies::narrow_texture_read_whole(stage),
             Self::PackedLastRow => copies::packed_last_row(stage),
             Self::RangeOffCopyStep => copies::range_off_the_copy_step(stage),
+            Self::EmptyTexelCopies => copies::empty_texel_copies(stage),
             Self::CutBetweenWriteAndRead => cuts::write_cut_read(stage),
             Self::QueueValues => timelines::queue_values(stage),
             Self::WaitAcrossQueues => timelines::wait_across_queues(stage),
