@@ -44,15 +44,6 @@ fn gi_get(_raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -
     Ok(Applied::Done)
 }
 
-fn gi_remove(
-    _raw: &dyn Reflect,
-    _out: &mut dyn Reflect,
-    ctx: &mut DestroyCtx<'_>,
-) -> HandlerResult {
-    world_of(ctx.world()?)?.value = 0;
-    Ok(Applied::Done)
-}
-
 static GI_DESCRIBE: CommandDecl = CommandDecl::new(
     "gi.describe",
     "Read the frozen state of the module.",
@@ -77,7 +68,7 @@ static GI_REMOVE: CommandDecl = CommandDecl::new(
     "Erase the value every track shares.",
     desc!(crate::commands::NoArgs),
     desc!(crate::commands::NoResult),
-    Entry::Destroy(gi_remove),
+    Entry::Destroy(demo_erase),
 )
 .examples(ONE)
 .plan(plan)
