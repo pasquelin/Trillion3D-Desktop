@@ -62,6 +62,7 @@ mod cpu;
 mod date;
 mod load_limit;
 mod noise;
+mod split_mix;
 mod thermal;
 mod variables;
 mod variant;
@@ -83,6 +84,7 @@ pub use noise::{
 };
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
+pub use split_mix::SplitMix64;
 pub use variables::{
     BUILD_CHANGING_VARIABLES, BUILD_LOG_VARIABLES, BUILD_SITUATING_VARIABLES,
     BUILD_VARIABLE_GROUPS, BUILD_VARIABLE_PREFIXES, C_BUILD_VARIABLES, GIT_REDIRECTING_VARIABLES,
