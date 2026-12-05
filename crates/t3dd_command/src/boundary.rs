@@ -283,11 +283,12 @@ pub struct TrackCommands {
         reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
     )]
     dated: Vec<Box<Envelope>>,
-    /// What `dated` holds, kept as it changes, so that a step with no action due walks
-    /// nothing: the earliest and the latest step aimed at by an action dated by a step
-    /// (`u64::MAX` and 0 for none), and the number of actions dated by an instant, whose
-    /// step only their time base says.
+    /// What `dated` holds of the actions dated by a step, kept as it changes, so that a step
+    /// with no action due walks nothing: the earliest and the latest step they aim at
+    /// (`u64::MAX` and 0 for none).
     dated_steps: (u64, u64),
+    /// The number of actions of `dated` dated by an instant, whose step only their time base
+    /// says, kept as it changes: at 0, `dated_steps` alone says whether a step walks `dated`.
     dated_by_instant: usize,
     /// The game actions due at the step, each with the key of its order, computed once as it
     /// enters, so that the sort compares keys and computes none.
@@ -828,17 +829,18 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         );
     }
     // 4. The other calls, in their order of arrival, under the budget. The clock is read
-    // only under a budget: the end of a call timed just before is the instant the next one
-    // is judged at, read once for both.
-    let mut last_end = None;
+    // only under a budget: the end of a call timed just before is read once its record is
+    // written and its answer put out, so that the budget counts them; the instant a call is
+    // judged at is the instant it begins at, one read for both.
+    let mut timed = false;
     while let Some(mut envelope) = commands.deferred.pop_front() {
-        let ended = last_end.take();
+        let mut now = core::mem::take(&mut timed).then(|| boundary_clock(registry));
         if let Some(budget_ns) = budget_ns
             && report.applied > 0
             && {
                 let start = began(registry, &mut start);
-                let now = ended.unwrap_or_else(|| boundary_clock(registry));
-                now.saturating_sub(start) >= budget_ns
+                let at = *now.get_or_insert_with(|| boundary_clock(registry));
+                at.saturating_sub(start) >= budget_ns
             }
         {
             commands.deferred.push_front(envelope);
@@ -944,7 +946,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 continue;
             }
         }
-        let call_began = budget_ns.map(|_| boundary_clock(registry));
+        let call_began = budget_ns.map(|_| now.unwrap_or_else(|| boundary_clock(registry)));
         let ran = apply_one(
             registry,
             &mut envelope,
@@ -963,7 +965,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         }
         if let (Some(budget_ns), Some(call_began)) = (budget_ns, call_began) {
             let call_ended = boundary_clock(registry);
-            last_end = Some(call_ended);
+            timed = true;
             if call_ended.saturating_sub(call_began) > budget_ns {
                 registry
                     .counters
