@@ -48,6 +48,8 @@ const SECOND: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 const SLICES_TO_END_A_WAIT: u32 = 20;
 /// A piece of a wait longer than any step waits: only a notification ends it.
 const LONG_PIECE: Duration = Duration::from_secs(10);
+/// The deadline of a wait for a value never submitted: many pieces of a wait long.
+const SHORT_DEADLINE: Duration = Duration::from_millis(20);
 /// How long the watch thread is given to arm and fall asleep before the value it waits for is
 /// submitted.
 const ARMED_BEFORE: Duration = Duration::from_millis(50);
@@ -1072,6 +1074,50 @@ fn a_wait_refused_names_the_one_furthest_past_its_queue_or_none() {
     assert!(
         matches!(refused, GpuError::InvalidDescription { .. }),
         "{refused:?}"
+    );
+}
+
+/// A value reached is said at once, even with no time left; a value never submitted lets the
+/// deadline pass, and never before it, though each piece of the wait is far shorter. Faults
+/// posed: the deadline read before the values, or a piece ended taken for the deadline; the test
+/// falls.
+#[test]
+fn a_wait_is_reached_at_once_and_times_out_never_before_its_deadline() {
+    let device = open(&DeviceOptions::default());
+    let metal = metal(&device);
+    let queue = device.queues().native(QueueRole::Main);
+    let value = match device.submit_background(QueueRole::Main, &[], &[], None) {
+        Ok(BackgroundSubmit::Submitted(point)) => point.value,
+        other => panic!("the main queue submits: {other:?}"),
+    };
+    let deadline = Instant::now() + PATIENCE;
+    while device.completed(QueueRole::Main) < value {
+        assert!(Instant::now() < deadline, "the card reaches its value");
+        std::thread::yield_now();
+    }
+    let reached = metal.wait_any(&[NativeWait { queue, value }], NanoDuration(0));
+    assert_eq!(
+        reached,
+        WaitOutcome::Reached,
+        "a value reached is said at once"
+    );
+    // A wake a submission posed ends a wait first: the wait is taken again, measured from its
+    // own start.
+    let never = [NativeWait {
+        queue,
+        value: value + 1_000,
+    }];
+    let short = NanoDuration(u64::try_from(SHORT_DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    let (late, took) = loop {
+        let start = Instant::now();
+        let outcome = metal.wait_any(&never, short);
+        if outcome != WaitOutcome::Woken || Instant::now() >= deadline {
+            break (outcome, start.elapsed());
+        }
+    };
+    assert!(
+        late == WaitOutcome::TimedOut && took >= SHORT_DEADLINE,
+        "the deadline passes, never before: {late:?} after {took:?}"
     );
 }
 
