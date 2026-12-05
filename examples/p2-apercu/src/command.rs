@@ -520,9 +520,10 @@ pub mod preview {
         )))
     }
 
-    /// A world is being made: no edit until it is ready.
+    /// A world is being made, or asked earlier in the same image: no edit until it is ready
+    /// ([`crate::session::Editor::edits_refused`]).
     fn not_making(editor: &crate::session::Editor) -> Result<(), CommandError> {
-        if editor.making.is_some() {
+        if editor.edits_refused().is_some() {
             return Err(refuse(
                 &codes::MAKING,
                 t3dd_base::message!("a world is being made"),
@@ -4184,6 +4185,24 @@ mod tests {
             play(&mut session, ("preview.growth", 2)),
             (None, Some(boxes * 2)),
             "by the growth"
+        );
+    }
+
+    /// A world asked is refused to what comes after it within the same image, as a world being
+    /// made: a second world asked, an edit of the world. The first is the one made.
+    #[test]
+    fn a_world_asked_refuses_what_follows_it_in_the_same_image() {
+        let (mut host, mut session) = opened_with(crate::swarm::BASE_ENTITIES);
+        let boxes = session.swarm.swarm();
+        let mut play = |name: &str| code_of((&mut host, &mut session), name, "{}");
+        assert_eq!(play("preview.swarm.add"), None, "the first is taken");
+        assert_eq!(play("preview.swarm.add"), Some(codes::MAKING), "a second");
+        assert_eq!(play("preview.swarm.remove"), Some(codes::MAKING), "the other way");
+        assert_eq!(play("preview.entity.create"), Some(codes::MAKING), "an edit");
+        assert_eq!(
+            session.editor.asked_world,
+            Some(boxes.saturating_mul(session.settings.preview().growth)),
+            "the first is the one asked"
         );
     }
 
