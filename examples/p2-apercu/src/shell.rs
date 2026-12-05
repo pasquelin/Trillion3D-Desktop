@@ -999,7 +999,7 @@ pub(crate) fn rails(
 pub(crate) fn carried_icon(paint: &mut Paint<'_>, panel: PanelId, at: (f64, f64)) {
     let look = paint.inputs.look;
     crate::widgets::RailDrag::draw_carried(
-        paint.canvas,
+        (&mut *paint.canvas, &mut paint.inputs.carried_shadow),
         (paint.text, &look),
         panel_icon(panel),
         (at.0 as i64, at.1 as i64),

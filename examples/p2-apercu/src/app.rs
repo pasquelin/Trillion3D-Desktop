@@ -13,7 +13,6 @@ use std::process::ExitCode;
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use std::time::{Duration, Instant};
 
-use raw_window_handle::HasWindowHandle;
 use t3dd_metal_bridge::{ApiPath, LayerExtent, MainThreadMarker, main_thread};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
@@ -44,7 +43,7 @@ use crate::navigation::{Flight, Gesture as CameraGesture, ViewButton};
 use crate::panels::{self, Folds, Project, PropertyTexts, TreeRows};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::picker::{PickerOwner, PickerWindow};
-use crate::presenter::{self, Gpu, Presenter, Shown, screen_period_ms};
+use crate::presenter::{self, Gpu, Presenter, ScreenOf, screen_period_ms};
 use crate::readout::{self, Readout};
 use crate::sample_data::PageId;
 use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
@@ -133,12 +132,14 @@ const READOUT_BYTES: usize = 16 * TEXT_BYTES;
 const DEGREES: f32 = 180.0 / std::f32::consts::PI;
 
 /// What wakes the loop besides the window: a row of the bar of menus of the system, a world made
-/// on its thread, the folders of a folder read on theirs.
+/// on its thread, the folders of a folder read on theirs, a thread of presentation (a surface
+/// lent, an image taken, a region free again, a failure).
 #[derive(Debug)]
 pub(crate) enum Wake {
     Menu(muda::MenuEvent),
     WorldMade,
     FoldersRead,
+    Presentation,
 }
 
 /// Runs the preview: reads the command line, opens the window, runs its loop until it closes.
@@ -208,22 +209,21 @@ pub(crate) fn run() -> ExitCode {
     app.exit_code()
 }
 
-/// The counts of the images, for the readout and the line written at the end.
+/// The counts of the images handed over to the thread of presentation of the main window, for the
+/// line written at the end.
 #[derive(Debug, Default)]
 struct Stats {
-    presented: u64,
-    in_flight: u64,
-    no_image: u64,
+    handed: u64,
     first: Option<Instant>,
     latest: Option<Instant>,
-    /// The longest time between two images presented that is the time of an image, the readout's
-    /// period: a longer one is a pause (the editor draws nothing at rest), not counted.
+    /// The longest time between two images handed over that is the time of an image, the
+    /// readout's period: a longer one is a pause (the editor draws nothing at rest), not counted.
     period: Duration,
     intervals: u64,
     total: Duration,
     worst: Duration,
-    /// The longest any image took, from its work begun to its presentation given back, whether
-    /// the screen took it or not: a presentation that waits is never hidden.
+    /// The longest any image took on the main thread, from its work begun to its hand-over, or
+    /// its refusal: a turn of the loop that waits is never hidden.
     longest: Duration,
 }
 
@@ -236,36 +236,30 @@ impl Stats {
         }
     }
 
-    /// An image composed at `now`, presented or skipped as `shown` says. The time since the image
-    /// presented before is counted whatever asked them (a command that moves the camera, something
-    /// that plays), as the readout of the header counts it.
-    fn count(&mut self, shown: Shown, now: Instant) {
-        match shown {
-            Shown::Presented => {
-                self.presented += 1;
-                if let Some(interval) = self
-                    .latest
-                    .map(|last| now.saturating_duration_since(last))
-                    .filter(|interval| *interval <= self.period)
-                {
-                    self.intervals += 1;
-                    self.total += interval;
-                    self.worst = self.worst.max(interval);
-                }
-                self.first.get_or_insert(now);
-                self.latest = Some(now);
-            }
-            Shown::InFlight => self.in_flight += 1,
-            Shown::NoImage => self.no_image += 1,
+    /// An image composed and handed over at `now`. The time since the image handed over before is
+    /// counted whatever asked them (a command that moves the camera, something that plays), as
+    /// the readout of the header counts it.
+    fn count(&mut self, now: Instant) {
+        self.handed += 1;
+        if let Some(interval) = self
+            .latest
+            .map(|last| now.saturating_duration_since(last))
+            .filter(|interval| *interval <= self.period)
+        {
+            self.intervals += 1;
+            self.total += interval;
+            self.worst = self.worst.max(interval);
         }
+        self.first.get_or_insert(now);
+        self.latest = Some(now);
     }
 
-    /// An image composed, or kept and presented again, took `time`.
+    /// An image composed took `time` on the main thread.
     fn took(&mut self, time: Duration) {
         self.longest = self.longest.max(time);
     }
 
-    /// The worst: the longest time between two images presented that follow one another, or the
+    /// The worst: the longest time between two images handed over that follow one another, or the
     /// longest any image took, every image counted.
     fn worst_of_all(&self) -> Duration {
         self.worst.max(self.longest)
@@ -652,10 +646,6 @@ struct Running {
     system_menu: SystemMenu,
     /// Whether an image is asked: an event came, a command plays, the window changed.
     woken: bool,
-    /// What the readout measured of the image last composed: whether it drew the view, if it was
-    /// measured. Read when the screen takes it later, presented again as it is from `frame` (see
-    /// the presenter).
-    kept_counted: Option<bool>,
     /// Images composed since the opening.
     composed: u64,
     drag: Option<Drag>,
@@ -681,6 +671,8 @@ struct Running {
     making: Option<Making>,
     rate_hz: Option<u32>,
     period_ms: f32,
+    /// The screen the main window was on last.
+    screen: ScreenOf,
     /// The readout of the header: its period, when the last image counted was composed (an image
     /// asked only to write it again is not one), whether it shows a rate, the memory last read,
     /// where it is written over each image, and the machine whose memory it reads.
@@ -1549,7 +1541,7 @@ impl Running {
                 bring_front(&window.pane.window, self.quiet);
             }
             window.lie_over(active);
-            if window.pane.stale {
+            if window.pane.wants_drawing(&self.gpu) {
                 window.pane.window.request_redraw();
             }
         }
@@ -1945,10 +1937,41 @@ impl Running {
             .map_or_else(|| self.bounds(), Pane::bounds)
     }
 
-    /// The images the screen did not take in the windows other than the main one, presented again
-    /// as they are when due at `now`, never composed again for that; when the next is due, if one
-    /// waits.
-    fn present_kept_panes(&mut self, now: Instant) -> Result<Option<Instant>, String> {
+    /// Follows the thread of presentation of every window, never waiting: a failure is told;
+    /// a surface lent is set to its size and sent back.
+    fn follow_presentation(&mut self) -> Result<(), String> {
+        let main = main_marker()?;
+        let size = self.window.inner_size();
+        self.follow_main(size, main)?;
+        self.for_each_pane(|pane, gpu| pane.follow(gpu, main))
+    }
+
+    /// Follows the thread of presentation of the main window at its size of `size` pixels: the
+    /// size asked first, then the surface lent followed, as for every window, so that a surface
+    /// lent for a size asked before is made at once at the newest, never at one already passed (an
+    /// output image made for nothing at each step of a window resized by hand). Never waits; off
+    /// the image when the size changed.
+    fn follow_main(
+        &mut self,
+        size: PhysicalSize<u32>,
+        main: MainThreadMarker,
+    ) -> Result<(), String> {
+        if let Some(extent) = extent_of(size)
+            && extent != self.presenter.extent()
+        {
+            let screen = presenter::screen_pixels(&self.window);
+            self.presenter.resize(&mut self.gpu, (extent, screen))?;
+            self.layer_stale = true;
+        }
+        self.presenter.follow(&mut self.gpu, main)
+    }
+
+    /// Runs `act` on every window but the main one, with the device, stopping at its first failure.
+    fn for_each_pane(
+        &mut self,
+        mut act: impl FnMut(&mut Pane, &mut Gpu) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let gpu = &mut self.gpu;
         let panes = self
             .settings_pane
             .iter_mut()
@@ -1958,12 +1981,10 @@ impl Running {
             .chain(self.surface.pane_mut())
             .chain(self.sub_surface.pane_mut())
             .chain(self.tip_surface.pane_mut());
-        let mut next = None;
         for pane in panes {
-            let due = pane.present_kept(&mut self.gpu, now)?;
-            next = [next, due].into_iter().flatten().min();
+            act(pane, gpu)?;
         }
-        Ok(next)
+        Ok(())
     }
 
     /// Draws the window of settings into its own window, if it is open and what it shows
@@ -2218,7 +2239,7 @@ impl Running {
             (opener, &floating),
             asked,
         )?;
-        self.surface.request();
+        self.surface.request(&self.gpu);
         // The submenu open from a line of the list, from the same window, at its density, at the
         // right of the list where it was placed.
         let sub = self.standing_in(apart, |running| {
@@ -2234,7 +2255,7 @@ impl Running {
             .unwrap_or_else(|| opener_of(&self.window, self.settings_pane.as_ref(), from_settings));
         self.sub_surface
             .follow((event_loop, &mut self.gpu, main), (opener, &floating), sub)?;
-        self.sub_surface.request();
+        self.sub_surface.request(&self.gpu);
         // The bubble of help of the control under the pointer, once it has rested there; while a
         // list or a menu is open over the content, only that of the line of a menu under the
         // pointer that has one.
@@ -2265,7 +2286,7 @@ impl Running {
                 (opener, &floating),
                 shown.map(|surface| (Owner::Tip, surface)),
             )?;
-            self.tip_surface.request();
+            self.tip_surface.request(&self.gpu);
             return Ok(());
         }
         // The pointer over the window of its own of a panel: the bubble of its control there,
@@ -2303,7 +2324,7 @@ impl Running {
             (opener, &floating),
             shown.map(|(asked, _)| asked),
         )?;
-        self.tip_surface.request();
+        self.tip_surface.request(&self.gpu);
         Ok(())
     }
 
@@ -5447,8 +5468,8 @@ impl Running {
 
     /// Writes the readout of the engine (once its window of time ended), the counts of the status
     /// bar, the readout of the camera and the values of the bar of the view, in their rooms, before
-    /// the image composed at `now`.
-    fn write_texts(&mut self, now: Instant) {
+    /// the image composed at `now`. Whether the period of the screen was read again.
+    fn write_texts(&mut self, now: Instant) -> bool {
         let language = self.language;
         let texts = &mut self.texts;
         // The bubble of the scene of the header: its file; written again only once the language
@@ -5461,10 +5482,10 @@ impl Running {
             );
         }
         let counted = (self.period_ms, self.session.editor.readout);
-        if self
+        let screen_read = self
             .readout
-            .follow(&mut texts.readout, now, counted, language)
-        {
+            .follow(&mut texts.readout, now, counted, language);
+        if screen_read {
             self.period_ms = screen_period_ms(&self.window);
         }
         texts.counts.clear();
@@ -5502,6 +5523,41 @@ impl Running {
             Label::Pitch.text(language),
             -pitch * DEGREES
         );
+        screen_read
+    }
+
+    /// Follows the screen of every window: the link of each asked the rate of its screen when it
+    /// changed, the main window's of period `period_ms`. On the main thread. Cost: the period of
+    /// the screen of each other window read of the system; one message to a link whose rate
+    /// changed.
+    fn follow_screens(&mut self) -> Result<(), String> {
+        let main = main_marker()?;
+        self.presenter.follow_screen(self.period_ms, main)?;
+        self.for_each_pane(|pane, _| pane.follow_screen(main))
+    }
+
+    /// Follows the screen of the window `id`, moved or of a density changed: when it changed
+    /// screen, its link asks the rate of the screen it is on now, at once, not at the next figure
+    /// of the readout ([`Self::follow_screens`] stays the net, for a screen whose rate changed).
+    /// On the main thread. Cost: the screen of the window asked of the system; a walk of the
+    /// windows; on another screen only, its period read and one message to its link if the rate
+    /// changed: nothing more at each step of a drag.
+    fn follow_screen_of(&mut self, id: WindowId) -> Result<(), String> {
+        let main = main_marker()?;
+        if id == self.window.id() {
+            let Some(period_ms) = self.screen.changed(&self.window) else {
+                return Ok(());
+            };
+            self.period_ms = period_ms;
+            return self.presenter.follow_screen(self.period_ms, main);
+        }
+        self.for_each_pane(|pane, _| {
+            if pane.id() == id {
+                pane.follow_moved(main)
+            } else {
+                Ok(())
+            }
+        })
     }
 
     /// The band kept free at the top of the window in pixels: the band of the menu bar in the
@@ -5836,7 +5892,7 @@ impl App {
             .create_window(hidden_until_ready(attributes))
             .map_err(|error| format!("the window: {error}"))?;
         let adapter = presenter::choose_adapter()?;
-        let mut gpu = Gpu::open(&adapter)?;
+        let mut gpu = Gpu::open(&adapter, self.proxy.clone())?;
         let extent = extent_of(window.inner_size())
             .ok_or_else(|| "the window opened without a size".to_owned())?;
         let largest_pixels = event_loop
@@ -5848,17 +5904,15 @@ impl App {
             .max()
             .unwrap_or_default()
             .max(pixel_count(extent.width, extent.height));
-        let handle = window
-            .window_handle()
-            .map_err(|error| format!("the handle of the window: {error}"))?;
         let presenter = Presenter::new(
             &mut gpu,
-            &handle,
+            &window,
             (extent, largest_pixels),
             &MAIN_LAYER,
             main,
         )?;
         let period_ms = screen_period_ms(&window);
+        let screen = ScreenOf::of(&window);
         let rate_hz = window
             .current_monitor()
             .and_then(|monitor| monitor.refresh_rate_millihertz())
@@ -5963,7 +6017,6 @@ impl App {
             zoom: self.options.zoom,
             system_menu,
             woken: true,
-            kept_counted: None,
             composed: 0,
             drag: None,
             arrival: None,
@@ -5976,6 +6029,7 @@ impl App {
             making: None,
             rate_hz,
             period_ms,
+            screen,
             readout: Readout::new(Duration::from_secs_f64(
                 self.options.readout_period_ms / crate::readout::MILLI,
             )),
@@ -6025,29 +6079,13 @@ impl App {
             (false, Some(reason)) => reason,
             (false, None) => "the system",
         };
-        // An image the screen did not take, nothing asking a new one: presented again as it is.
-        let live = live_reason.is_some() || self.self_test.is_some();
-        let period_ms = running.period_ms;
-        let changed = woken || live || running.layer_stale;
-        if running.showing()
-            && presenter::presents_kept(running.presenter.again_at(), Instant::now(), changed)
-        {
-            let began = Instant::now();
-            let shown =
-                running
-                    .presenter
-                    .present(&mut running.gpu, running.frame.bytes(), || period_ms)?;
-            let now = Instant::now();
-            self.stats.took(now - began);
-            if shown == Shown::Presented
-                && let Some(drew_view) = running.kept_counted
-            {
-                running.readout.presented_later(now, drew_view, period_ms);
-            }
+        // No region of the ring free for an image yet: the image waits, asked again once one is
+        // (the thread of presentation wakes the loop then). Never a wait here.
+        if running.showing() && !running.presenter.ready(&running.gpu, false) {
+            running.woken = true;
             running.events.fact(format_args!(
-                "main: the image kept presented again, {shown:?}"
+                "main: image by {cause} put off: no region of the ring free yet"
             ));
-            self.stats.count(shown, now);
             return Ok(());
         }
         // An image asked only to write the readout again is not one the readout counts.
@@ -6066,13 +6104,7 @@ impl App {
         let Some(extent) = extent_of(window_size) else {
             return Ok(());
         };
-        if extent != running.presenter.extent() {
-            let screen = presenter::screen_pixels(&running.window);
-            running
-                .presenter
-                .resize(&mut running.gpu, (extent, screen), main_marker()?)?;
-            running.layer_stale = true;
-        }
+        running.follow_main(window_size, main_marker()?)?;
         let now = Instant::now();
         running.place(extent.width, extent.height);
         let scale = running.scale();
@@ -6114,7 +6146,9 @@ impl App {
         // The view is drawn again only when what it shows changed or the world moves: only such an
         // image has a rate; one for the interface alone lays the view kept and shows the memory.
         let draws_view = running.view_kept.draws(key, (scene, moving));
-        running.write_texts(now);
+        if running.write_texts(now) {
+            running.follow_screens()?;
+        }
         let repainted = running.layer_stale;
         if repainted {
             running.paint_layer()?;
@@ -6199,11 +6233,12 @@ impl App {
             .is_some()
             .then(|| space::fingerprint(&running.frame, view));
         // A window covered is given no image by the system: the image composed is not presented.
+        // Handed over to the thread of presentation, never waiting for the screen.
         let shown = if on_screen {
             Some(
                 running
                     .presenter
-                    .present(&mut running.gpu, running.frame.bytes(), || period_ms)?,
+                    .present(&mut running.gpu, running.frame.bytes())?,
             )
         } else {
             None
@@ -6214,10 +6249,10 @@ impl App {
             "main: image by {cause}, {:.1} ms, {shown:?}",
             millis(presented - began)
         ));
-        // An image the screen did not take is kept and presented again a moment later, never
-        // composed again for that (the presenter keeps when): the screen never keeps an older
-        // state until the next event.
-        running.kept_counted = counted.then_some(draws_view);
+        // An image refused (no region of the ring free) is composed again once one is.
+        if shown == Some(false) {
+            running.woken = true;
+        }
         for (part, time) in running.parts.iter_mut().zip([
             painted - began,
             copied - painted,
@@ -6237,7 +6272,7 @@ impl App {
                 copied - painted,
                 presented - barred,
             ];
-            let was_shown = matches!(shown, Some(Shown::Presented));
+            let was_shown = shown == Some(true);
             let period_ms = running.period_ms;
             running
                 .readout
@@ -6247,9 +6282,11 @@ impl App {
         }
         if let Some(test) = self.self_test.as_mut() {
             match shown {
-                // Presented, or composed while the window is covered: checked all the same.
-                Some(Shown::Presented) | None => {
-                    let surface = running.presenter.extent();
+                // Handed over, or composed while the window is covered: checked all the same.
+                Some(true) | None => {
+                    // The size the layer took, behind the one asked while the surface is lent.
+                    let surface = running.presenter.taken();
+                    let no_image_run = running.presenter.times().longest_no_image_run;
                     let look = test
                         .watched()
                         .and_then(|action| look_in(&running.ui, &running.frame, action));
@@ -6271,6 +6308,7 @@ impl App {
                     test.composed(&Seen {
                         composed: PhysicalSize::new(running.frame.width(), running.frame.height()),
                         surface: PhysicalSize::new(surface.width, surface.height),
+                        no_image_run,
                         window: window_size,
                         showing: running.open(),
                         entities: running.session.swarm.entities(),
@@ -6355,13 +6393,11 @@ impl App {
                         pointer: running.pointer_shape,
                     });
                 }
-                Some(Shown::NoImage) => test.missed(),
-                Some(Shown::InFlight) => {}
+                Some(false) => {}
             }
         }
-        if let Some(shown) = shown {
-            let now = Instant::now();
-            self.stats.count(shown, now);
+        if shown == Some(true) {
+            self.stats.count(Instant::now());
         }
         Ok(())
     }
@@ -7319,7 +7355,8 @@ impl App {
             // The system gave the window another size: its content is drawn again at it.
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 running.host(level).touch();
-                running.host(level).request();
+                host_of(level, &mut running.surface, &mut running.sub_surface)
+                    .request(&running.gpu);
             }
             WindowEvent::MouseInput {
                 state,
@@ -8702,7 +8739,7 @@ impl App {
         // empty: a check that passes while the window shows nothing measures nothing.
         if (self.self_test.is_some() || self.options.spin.is_some())
             && let Some(message) = self.cadence.failure(
-                self.stats.presented,
+                running.presenter.times().presented,
                 running.period_ms,
                 Instant::now(),
                 &self.options.cadence,
@@ -8756,14 +8793,14 @@ impl App {
         let extent = running.presenter.extent();
         let (world_ms, drawing_ms) = running.session.swarm.mean_times_ms();
         let span = self.stats.span().as_secs_f64();
+        let times = running.presenter.times();
         println!(
-            "p2-apercu: {} images composed, {} presented in {span:.2} s ({:.1} per second while \
+            "p2-apercu: {} images composed, {} handed over in {span:.2} s ({:.1} per second while \
              they followed one another); frame time mean {:.2} ms, worst {:.2} ms (every image \
-             counted); screen period {:.2} ms; image {}x{} pixels; adapter {}; {}; skipped {} \
-             (GPU still reading), {} (no image from the surface); {} entities, world step {world_ms:.2} ms, drawing \
-             {drawing_ms:.2} ms",
+             counted, on the main thread); screen period {:.2} ms; image {}x{} pixels; adapter \
+             {}; {}; {} entities, world step {world_ms:.2} ms, drawing {drawing_ms:.2} ms",
             running.composed,
-            self.stats.presented,
+            self.stats.handed,
             self.stats.per_second(),
             millis(self.stats.mean()),
             millis(self.stats.worst_of_all()),
@@ -8772,9 +8809,21 @@ impl App {
             extent.height,
             running.adapter_name,
             api_name(running.gpu.api()),
-            self.stats.in_flight,
-            self.stats.no_image,
             running.session.swarm.entities(),
+        );
+        println!(
+            "p2-apercu: the thread of presentation of the main window: {} presented, {} replaced \
+             by a newer one, {} of a size passed, {} updates without an image; the wait of an \
+             image for the screen mean {:.2} ms, longest {:.2} ms; longest acquisition {:.3} ms; \
+             longest gap between two presentations {:.2} ms (a rest of the window included)",
+            times.presented,
+            times.replaced,
+            times.unfit,
+            times.no_image,
+            millis(times.mean_wait),
+            millis(times.longest_wait),
+            millis(times.longest_acquire),
+            millis(times.longest_gap),
         );
         let count = running.parts_count.max(1);
         let [layer, copy, view, rest] = running.parts.map(|part| millis(part / count));
@@ -8783,6 +8832,19 @@ impl App {
              {copy:.2} ms, 3D view {view:.2} ms, bars and presentation {rest:.2} ms"
         );
         let mut running = running;
+        // Every window closed by its own end: its thread ends, its surface with it, and what it
+        // holds on the device is let go, before the device ends.
+        let panes = running
+            .settings_pane
+            .take()
+            .into_iter()
+            .chain(running.windows.drain(..).map(|window| window.pane))
+            .chain(running.detached.drain(..).map(|one| one.pane));
+        for pane in panes {
+            if let Err(message) = pane.close(&mut running.gpu) {
+                eprintln!("p2-apercu: {message}");
+            }
+        }
         if let Err(message) = running.tip_surface.close(&mut running.gpu) {
             eprintln!("p2-apercu: {message}");
         }
@@ -8797,7 +8859,14 @@ impl App {
         {
             eprintln!("p2-apercu: {message}");
         }
-        drop(running);
+        // The main window's last, then the device; the window itself after its surface.
+        let Running {
+            presenter, mut gpu, ..
+        } = running;
+        if let Err(message) = presenter.close(&mut gpu) {
+            eprintln!("p2-apercu: {message}");
+        }
+        drop(gpu);
     }
 }
 
@@ -9267,6 +9336,8 @@ impl ApplicationHandler<Wake> for App {
                     window.take_read();
                 }
             }
+            // The turn of the loop that follows reads what the thread of presentation did.
+            Wake::Presentation => {}
         }
     }
 
@@ -9349,6 +9420,16 @@ impl ApplicationHandler<Wake> for App {
                 running.focused = None;
                 running.focus_lost = true;
             }
+        }
+        // A window moved, or its density changed: its link follows the screen it is on now.
+        if matches!(
+            event,
+            WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }
+        ) && let Some(running) = self.running.as_mut()
+            && let Err(message) = running.follow_screen_of(id)
+        {
+            self.fail(event_loop, message);
+            return;
         }
         // A press, the wheel or a key, in any window: the bubble of help goes until the pointer
         // leaves its control. Its own window takes no input: it is only drawn.
@@ -9597,12 +9678,15 @@ impl ApplicationHandler<Wake> for App {
             .flatten()
             .min();
         self.open_named();
-        // `--spin`: the camera turns at every image, as a drag would turn it.
+        // `--spin`: the camera turns at every image, as a drag would turn it: once the image
+        // before is taken by the screen.
         if let (Some(spin), Some(running)) = (self.options.spin, self.running.as_mut())
             && running.showing()
+            && running.presenter.ready(&running.gpu, true)
         {
             running.call_step(Action::Camera(spin as f32, 0.0, 0.0), Source::Mouse);
-            self.cadence.spinning(now, self.stats.presented);
+            self.cadence
+                .spinning(now, running.presenter.times().presented);
         }
         let testing = self.self_test.is_some();
         // The application passed to the background: what is open over the content closes. Not
@@ -9631,19 +9715,12 @@ impl ApplicationHandler<Wake> for App {
         {
             eprintln!("p2-apercu: {message}");
         }
-        // The other windows: an image their screen did not take, presented again when due.
-        let kept = self
-            .running
-            .as_mut()
-            .map(|running| running.present_kept_panes(now));
-        let panes_due = match kept {
-            Some(Err(message)) => {
-                self.fail(event_loop, message);
-                return;
-            }
-            Some(Ok(due)) => due,
-            None => None,
-        };
+        // The threads of presentation of every window: a failure ends the preview; a surface
+        // lent is set to its size and sent back. Never a wait.
+        if let Some(Err(message)) = self.running.as_mut().map(Running::follow_presentation) {
+            self.fail(event_loop, message);
+            return;
+        }
         if let Some(running) = self.running.as_mut() {
             running.follow_capture();
             running.tell_floating();
@@ -9668,7 +9745,7 @@ impl ApplicationHandler<Wake> for App {
                 running.readout.ask(now);
             }
         }
-        let Some(running) = &self.running else {
+        let Some(running) = self.running.as_mut() else {
             return;
         };
         // A bubble of help shows once the pointer has rested on its control, the readout once its
@@ -9677,28 +9754,36 @@ impl ApplicationHandler<Wake> for App {
             .readout
             .wake_at()
             .filter(|_| running.composes(testing));
-        // An image the screen did not take is presented again when due, not at once.
-        let again = running
-            .presenter
-            .again_at()
-            .filter(|_| running.composes(testing));
-        let wake = [wake, running.tip_due(), readout_due, again, panes_due]
+        let wake = [wake, running.tip_due(), readout_due]
             .into_iter()
             .flatten()
             .min();
-        // The window of settings and the other windows draw only when what they show changed.
-        if let Some(pane) = running.settings_pane.as_ref().filter(|pane| pane.stale) {
+        // The window of settings and the other windows draw only when what they show changed,
+        // once their presenter can take an image (else their thread wakes the loop when it can).
+        let gpu = &running.gpu;
+        if let Some(pane) = running.settings_pane.as_mut()
+            && pane.wants_drawing(gpu)
+        {
             pane.window.request_redraw();
         }
-        for window in running.windows.iter().filter(|window| window.pane.stale) {
-            window.pane.window.request_redraw();
+        for window in &mut running.windows {
+            if window.pane.wants_drawing(gpu) {
+                window.pane.window.request_redraw();
+            }
         }
-        for detached in running.detached.iter().filter(|one| one.pane.stale) {
-            detached.pane.window.request_redraw();
+        for detached in &mut running.detached {
+            if detached.pane.wants_drawing(gpu) {
+                detached.pane.window.request_redraw();
+            }
         }
         let live = running.live_reason().is_some() || testing;
-        let again_now = again.is_some_and(|due| due <= now);
-        if wants_image(running.woken || again_now, live, running.composes(testing)) {
+        // On the screen, an image waits for the presenter of the window: for a region of the ring
+        // free, and for the image before to be taken by the screen, so that images follow its
+        // rate (the events that came meanwhile all go into the next one), never more composed
+        // than it shows. Else its thread wakes the loop when it can.
+        let owed = wants_image(running.woken, live, running.composes(testing));
+        let takes = owed && (!running.showing() || running.presenter.ready(&running.gpu, true));
+        if takes {
             event_loop.set_control_flow(ControlFlow::Poll);
             if running.showing() {
                 running.window.request_redraw();
@@ -9723,6 +9808,10 @@ impl ApplicationHandler<Wake> for App {
                     self.fail(event_loop, message);
                 }
             }
+            // An image owed to the presenter waits for its thread, which wakes the loop once it
+            // can take one: a time already past (the readout due, a look of the self-test) would
+            // only turn the loop empty until then.
+            let wake = wake.filter(|due| !owed || *due > now);
             let until = match (wake, self.deadline) {
                 (Some(wake), Some(deadline)) => Some(wake.min(deadline)),
                 (wake, deadline) => wake.or(deadline),
@@ -10998,38 +11087,33 @@ mod tests {
     }
 
     #[test]
-    fn the_counts_say_the_rate_of_the_images_presented_whatever_asks_them_a_pause_left_out() {
+    fn the_counts_say_the_rate_of_the_images_handed_over_whatever_asks_them_a_pause_left_out() {
         let period = Duration::from_millis(200);
         let mut stats = Stats::new(period);
         let start = Instant::now();
         let step = Duration::from_micros(8_333);
         // A camera moved by the pointer, an image an event: 120 a second; then a rest of a second,
-        // and ten more, one of them skipped while the GPU still reads.
+        // and ten more, one of them refused while no region of the ring was free.
         let mut at = start;
         for _ in 0..120 {
-            stats.count(Shown::Presented, at);
+            stats.count(at);
             at += step;
         }
         at += Duration::from_secs(1);
         for index in 0..10 {
-            let shown = if index == 5 {
-                Shown::InFlight
-            } else {
-                Shown::Presented
-            };
-            stats.count(shown, at);
+            if index != 5 {
+                stats.count(at);
+            }
             at += step;
         }
-        assert_eq!(stats.presented, 129);
-        assert_eq!(stats.in_flight, 1);
-        // The times between two images presented that follow one another: the rest left out, the
-        // skipped image making one of them twice as long.
+        assert_eq!(stats.handed, 129);
+        // The times between two images handed over that follow one another: the rest left out,
+        // the refused image making one of them twice as long.
         assert_eq!(stats.intervals, 119 + 8);
-        assert_eq!(stats.worst, 2 * step, "the worst is the skipped image's");
+        assert_eq!(stats.worst, 2 * step, "the worst is the refused image's");
         assert_eq!(stats.worst_of_all(), 2 * step);
-        // An image whose presentation waited a second, the window covered: the worst says it.
+        // A turn of the loop that took a second on the main thread: the worst says it.
         stats.took(Duration::from_secs(1));
-        stats.count(Shown::NoImage, at);
         assert_eq!(stats.worst_of_all(), Duration::from_secs(1));
         let rate = stats.per_second();
         assert!((115.0..121.0).contains(&rate), "{rate}");

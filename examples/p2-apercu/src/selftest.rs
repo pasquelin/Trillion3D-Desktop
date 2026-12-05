@@ -15,8 +15,9 @@
 //! each command and its answer, and the step checks it.
 //!
 //! It fails, and the preview ends with a code other than 0, when: an image is composed or presented
-//! at another size than the window's; a size asked is not reached in time; the surface gives no
-//! image more than a few times in a row; an image is presented while the window is hidden; the loop
+//! at another size than the window's; a size asked is not reached in time, or the surface stays
+//! behind the images composed more than a few images; the surface gives no image more than a few
+//! times in a row; an image is presented while the window is hidden; the loop
 //! spins while there is nothing to show; the images do not come back once the window shows again;
 //! a zone spills over the image or two overlap, at any size; a click does not do what its button
 //! says, or does something when released off it; or the bridge refuses anything.
@@ -72,8 +73,13 @@ const WORLD_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the window stays hidden.
 const HIDDEN_HOLD: Duration = Duration::from_millis(1500);
 
-/// The images the surface may refuse in a row.
-const MAX_MISSES_IN_A_ROW: u32 = 3;
+/// Fixed (count): the updates of the screen in a row that may give no image to present into.
+const MAX_NO_IMAGES_IN_A_ROW: u64 = 3;
+
+/// Fixed (count): the images that may be composed in a row at a size the layer of the surface has
+/// not taken yet: the surface is lent for it at the next turn of its thread and comes back at the
+/// next turn of the loop, an image or two later.
+const MAX_IMAGES_BEFORE_THE_SIZE_IS_TAKEN: u32 = 3;
 
 /// The most turns a second the loop may make while nothing shows.
 const MAX_IDLE_TURNS_PER_SECOND: f64 = 30.0;
@@ -293,7 +299,11 @@ pub(crate) enum Target {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Seen {
     pub(crate) composed: PhysicalSize<u32>,
+    /// The size the layer of the surface took, behind the one composed while it is lent for it.
     pub(crate) surface: PhysicalSize<u32>,
+    /// The most updates of the screen in a row that gave no image, as the thread of presentation
+    /// measured them.
+    pub(crate) no_image_run: u64,
     pub(crate) window: PhysicalSize<u32>,
     pub(crate) showing: bool,
     pub(crate) entities: u64,
@@ -497,8 +507,9 @@ pub(crate) struct SelfTest {
     /// The images of the step under way that showed its fact, and all its images.
     held: u32,
     images: u32,
-    misses_in_a_row: u32,
     idle_turns: u32,
+    /// The images composed in a row at a size the layer has not taken yet.
+    untaken: u32,
     woken: bool,
     sizes_reached: u32,
     start: PhysicalSize<u32>,
@@ -1453,8 +1464,8 @@ impl SelfTest {
             since: now,
             held: 0,
             images: 0,
-            misses_in_a_row: 0,
             idle_turns: 0,
+            untaken: 0,
             woken: false,
             sizes_reached: 0,
             start,
@@ -1611,9 +1622,8 @@ impl SelfTest {
     /// An image composed (presented, or not presented because the window is covered), and what
     /// the loop of events saw as it was made.
     pub(crate) fn composed(&mut self, seen: &Seen) {
-        self.misses_in_a_row = 0;
         let (composed, surface, window) = (seen.composed, seen.surface, seen.window);
-        if composed != surface || surface != window {
+        if composed != window {
             self.fail(format!(
                 "an image of {}x{} for a surface of {}x{} in a window of {}x{}",
                 composed.width,
@@ -1622,6 +1632,25 @@ impl SelfTest {
                 surface.height,
                 window.width,
                 window.height
+            ));
+            return;
+        }
+        self.untaken = if surface == composed {
+            0
+        } else {
+            self.untaken + 1
+        };
+        if self.untaken > MAX_IMAGES_BEFORE_THE_SIZE_IS_TAKEN {
+            self.fail(format!(
+                "{} images in a row composed at {}x{} while the surface stays at {}x{}",
+                self.untaken, composed.width, composed.height, surface.width, surface.height
+            ));
+            return;
+        }
+        if seen.no_image_run > MAX_NO_IMAGES_IN_A_ROW {
+            self.fail(format!(
+                "the surface gave no image {} times in a row",
+                seen.no_image_run
             ));
             return;
         }
@@ -1761,16 +1790,6 @@ impl SelfTest {
         }
     }
 
-    pub(crate) fn missed(&mut self) {
-        self.misses_in_a_row += 1;
-        if self.misses_in_a_row > MAX_MISSES_IN_A_ROW {
-            self.fail(format!(
-                "the surface gave no image {} times in a row",
-                self.misses_in_a_row
-            ));
-        }
-    }
-
     /// The image composed at the end, `size` pixels: the starting size.
     pub(crate) fn check_end(&self, size: PhysicalSize<u32>) -> Result<(), String> {
         if size == self.start {
@@ -1812,6 +1831,7 @@ mod tests {
         Seen {
             composed: START,
             surface: START,
+            no_image_run: 0,
             window,
             showing: true,
             entities: 5,
@@ -1878,6 +1898,45 @@ mod tests {
         let mut test = SelfTest::new(START, 2.0, 5, now);
         assert!(matches!(test.next(now, true), Next::Apply(_)));
         test.composed(&seen_at(PhysicalSize::new(2560, 1598)));
+        assert!(matches!(test.next(now, true), Next::Failed(_)));
+    }
+
+    /// The fault: the size of the surface the self-test read was the one asked, never the one the
+    /// layer took, so that a layer that never took its size passed.
+    #[test]
+    fn images_composed_at_a_size_the_surface_never_takes_fail() {
+        let now = Instant::now();
+        let mut test = SelfTest::new(START, 2.0, 5, now);
+        assert!(matches!(test.next(now, true), Next::Apply(_)));
+        let behind = Seen {
+            surface: PhysicalSize::new(1280, 800),
+            ..seen_at(START)
+        };
+        for _ in 0..MAX_IMAGES_BEFORE_THE_SIZE_IS_TAKEN {
+            test.composed(&behind);
+        }
+        assert!(
+            !matches!(test.next(now, true), Next::Failed(_)),
+            "a surface lent for its size is behind for a few images"
+        );
+        test.composed(&behind);
+        assert!(matches!(test.next(now, true), Next::Failed(_)));
+    }
+
+    #[test]
+    fn updates_without_an_image_in_a_row_fail() {
+        let now = Instant::now();
+        let mut test = SelfTest::new(START, 2.0, 5, now);
+        assert!(matches!(test.next(now, true), Next::Apply(_)));
+        test.composed(&Seen {
+            no_image_run: MAX_NO_IMAGES_IN_A_ROW,
+            ..seen_at(START)
+        });
+        assert!(!matches!(test.next(now, true), Next::Failed(_)));
+        test.composed(&Seen {
+            no_image_run: MAX_NO_IMAGES_IN_A_ROW + 1,
+            ..seen_at(START)
+        });
         assert!(matches!(test.next(now, true), Next::Failed(_)));
     }
 
@@ -1958,16 +2017,6 @@ mod tests {
             });
         }
         assert_eq!(test.step, 1);
-    }
-
-    #[test]
-    fn refused_images_in_a_row_fail() {
-        let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 5, now);
-        for _ in 0..=MAX_MISSES_IN_A_ROW {
-            test.missed();
-        }
-        assert!(matches!(test.next(now, true), Next::Failed(_)));
     }
 
     #[test]

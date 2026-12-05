@@ -131,6 +131,8 @@ pub(crate) struct SurfaceHost {
     margins: (i64, i64, i64, i64),
     /// The surface drawn alone, before it is laid in its window with its shadow.
     content: Canvas,
+    /// Its shadow, kept while the surface keeps its size.
+    shadow: widgets::Shadow,
 }
 
 /// What places a window kept for a surface: its size, then the place of its top left corner on
@@ -384,10 +386,11 @@ impl SurfaceHost {
         }
     }
 
-    /// Asks the system to draw the surface shown, when it changed.
-    pub(crate) fn request(&self) {
-        if let (Some(_), Some((pane, _))) = (self.shown, self.pane.as_ref())
-            && pane.stale
+    /// Asks the system to draw the surface shown, when it changed and its presenter can take an
+    /// image (else the loop is woken when it can).
+    pub(crate) fn request(&mut self, gpu: &Gpu) {
+        if let (Some(_), Some((pane, _))) = (self.shown, self.pane.as_mut())
+            && pane.wants_drawing(gpu)
         {
             pane.window.request_redraw();
         }
@@ -408,8 +411,7 @@ impl SurfaceHost {
         // fills it whole, never a band of it left undrawn when the system rounded the window to
         // its points. A bubble of help casts the shadow of its own corners.
         self.drawn = Some(widgets::floating(
-            &mut pane.canvas,
-            &mut self.content,
+            (&mut pane.canvas, &mut self.content, &mut self.shadow),
             (look, shown.owner == Owner::Tip),
             draw,
         ));

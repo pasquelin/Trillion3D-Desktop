@@ -3,7 +3,7 @@
 //! center to the shape; the inside of a box away from its corners is filled row by row.
 
 use super::{Look, Rect};
-use crate::canvas::{Canvas, Pixel};
+use crate::canvas::{Canvas, Pixel, mix};
 
 /// Fixed (geometry): half a pixel, the reach of the smoothing on each side of an edge.
 const HALF: f32 = 0.5;
@@ -228,22 +228,22 @@ fn floating_frame(canvas: &mut Canvas, look: &Look, rect: Rect, radius: i64) {
 }
 
 /// Fixed (geometry): the shadow of a page fades over twice the radius of its blur, half inside
-/// the edge of its box and half outside, the reach [`shadow`] takes as its blur.
+/// the edge of its box and half outside, the reach [`Shadow::draw`] takes as its blur.
 const BLUR_REACH: i64 = 2;
 
 /// Draws a surface that floats into the whole of its window, `canvas`, by `draw` (which draws it at
 /// (0, 0) of the canvas it is given, `size` large) and gives its size. The surface is drawn into
 /// `content`, cleared first, its corners left clear; then the window is cleared, the shadow of the
-/// surface laid in the margins of [`super::Floating::margins`], and the surface laid over it, its
-/// clear pixels showing what lies under; every pixel premultiplied by its alpha, as the window,
-/// whose layer is not opaque, presents it. The shadow takes the corners of the surface: those of a
-/// bubble of help when `bubble`, of every other surface otherwise ([`corners`]).
+/// surface laid by `shadow` in the margins of [`super::Floating::margins`], and the surface laid
+/// over it, its clear pixels showing what lies under; every pixel premultiplied by its alpha, as
+/// the window, whose layer is not opaque, presents it. The shadow takes the corners of the
+/// surface: those of a bubble of help when `bubble`, of every other surface otherwise
+/// ([`corners`]).
 ///
 /// Cost: two clearings and one laying, the shadow over the window. No allocation once `content`
 /// holds the largest surface.
 pub(crate) fn floating(
-    canvas: &mut Canvas,
-    content: &mut Canvas,
+    (canvas, content, shadow): (&mut Canvas, &mut Canvas, &mut Shadow),
     (look, bubble): (&Look, bool),
     draw: impl FnOnce(&mut Canvas, (i64, i64)),
 ) -> (i64, i64) {
@@ -262,12 +262,11 @@ pub(crate) fn floating(
     canvas.fill(0, 0, whole.0, whole.1, CLEAR);
     let surface = Rect::new(left, top, size.0, size.1);
     let (color, blur, drop) = look.floating.shadow;
-    shadow(
+    shadow.draw(
         canvas,
         surface,
         corners(look, bubble),
-        blur * BLUR_REACH,
-        drop,
+        (blur * BLUR_REACH, drop),
         color,
     );
     canvas.lay_over(content, (left, top));
@@ -354,40 +353,157 @@ pub(crate) fn segment(
     }
 }
 
-/// The soft shadow of `rect` (corners of `radius`), dropped by `drop` and blurred over `blur`
-/// pixels, in `color` (its alpha the darkest it gets).
-pub(crate) fn shadow(
-    canvas: &mut Canvas,
-    rect: Rect,
+/// What a shadow is made of: the size of its box, its corners, its blur, its drop and the alpha of
+/// its colour. A shadow of the same makings is the same mask wherever it lies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ShadowMaking {
+    size: (i64, i64),
     radius: i64,
     blur: i64,
     drop: i64,
-    color: Pixel,
-) {
-    let blur = blur.max(1);
-    let center = (
-        rect.x as f32 + rect.w as f32 / 2.0,
-        (rect.y + drop) as f32 + rect.h as f32 / 2.0,
-    );
-    let half = (rect.w as f32 / 2.0, rect.h as f32 / 2.0);
-    let rows = (rect.y + drop - blur).max(0)
-        ..(rect.bottom() + drop + blur).min(i64::from(canvas.height()));
-    let columns = (rect.x - blur).max(0)..(rect.right() + blur).min(i64::from(canvas.width()));
-    let spread = blur as f32;
-    let resting = (center.0, center.1 - drop as f32);
-    for y in rows {
-        for x in columns.clone() {
-            // Under the box itself, hidden by it; under its rounded corners, shown.
-            let point = (x as f32 + HALF, y as f32 + HALF);
-            if box_distance(point, resting, half, radius as f32) < -HALF {
-                continue;
-            }
-            let distance = box_distance(point, center, half, radius as f32);
-            // A smooth fall from the edge of the box to the end of the blur.
-            let t = ((distance + spread / 2.0) / spread).clamp(0.0, 1.0);
-            let weight = 1.0 - t * t * (3.0 - 2.0 * t);
-            lay(canvas, x, y, color, weight);
+    alpha: u8,
+}
+
+/// The soft shadow of a box, one component for every shadow drawn: its mask (how much of its
+/// colour each pixel around the box takes) made once, and kept while the box keeps its size, its
+/// corners, its blur, its drop and its alpha; each image only lays the mask where the box lies.
+/// Under the box itself the mask is empty, and never walked: each row keeps the two spans where
+/// the shadow shows.
+#[derive(Debug, Default)]
+pub(crate) struct Shadow {
+    /// What the mask was made for.
+    making: Option<ShadowMaking>,
+    /// The width of the mask, in pixels: the box and its blur on each side.
+    width: i64,
+    /// The amount of the colour each pixel takes, rows packed.
+    amounts: Vec<u8>,
+    /// For each row, the two spans of columns (start, end) where some pixel takes some colour.
+    spans: Vec<[(i64, i64); 2]>,
+    /// The masks made, for the tests.
+    #[cfg(test)]
+    made: u64,
+}
+
+impl Shadow {
+    /// Lays the soft shadow of `rect` (corners of `radius`), dropped by `drop` and blurred over
+    /// `blur` pixels, in `color` (its alpha the darkest it gets), within the clip of `canvas`.
+    ///
+    /// Cost: one blending per pixel of the shadow outside the box, none under it; the mask made
+    /// again only when the makings changed (off the images then: it may allocate past the
+    /// largest mask held). No allocation otherwise.
+    pub(crate) fn draw(
+        &mut self,
+        canvas: &mut Canvas,
+        rect: Rect,
+        radius: i64,
+        (blur, drop): (i64, i64),
+        color: Pixel,
+    ) {
+        let making = ShadowMaking {
+            size: (rect.w, rect.h),
+            radius,
+            blur: blur.max(1),
+            drop,
+            alpha: color[3],
+        };
+        if self.making != Some(making) {
+            self.make(making);
         }
+        let blur = making.blur;
+        let (left, top) = (rect.x - blur, rect.y + drop - blur);
+        let width = self.width as usize;
+        for (row, spans) in self.spans.iter().enumerate() {
+            let y = top + row as i64;
+            let amounts = &self.amounts[row * width..][..width];
+            for &(start, end) in spans {
+                // The span cut to the clip once, its pixels then laid with no bound to check.
+                let Some((from, pixels)) = canvas.span_mut(y, left + start, end - start) else {
+                    continue;
+                };
+                let amounts = &amounts[(from - left) as usize..][..pixels.len()];
+                for (pixel, &amount) in pixels.iter_mut().zip(amounts) {
+                    if amount > 0 {
+                        *pixel = mix(*pixel, color, amount);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Makes the mask of `making`: each pixel of the box and its blur takes the colour by a
+    /// smooth fall from the edge of the box, dropped, to the end of the blur, none under the box
+    /// itself (its rounded corners show it).
+    fn make(&mut self, making: ShadowMaking) {
+        let ShadowMaking {
+            size: (w, h),
+            radius,
+            blur,
+            drop,
+            alpha,
+        } = making;
+        let width = (w + 2 * blur).max(0);
+        let height = (h + 2 * blur).max(0);
+        self.width = width;
+        self.amounts.clear();
+        self.amounts.resize((width * height) as usize, 0);
+        self.spans.clear();
+        // Every place below is taken from the top left corner of the box, so that a shadow of
+        // the same makings is the same wherever it lies.
+        let half = (w as f32 / 2.0, h as f32 / 2.0);
+        let center = (half.0, drop as f32 + half.1);
+        let resting = (center.0, center.1 - drop as f32);
+        let spread = blur as f32;
+        for row in 0..height {
+            let y = drop - blur + row;
+            let line = &mut self.amounts[(row * width) as usize..][..width as usize];
+            for column in 0..width {
+                let x = column - blur;
+                // Under the box itself, hidden by it; under its rounded corners, shown.
+                let point = (x as f32 + HALF, y as f32 + HALF);
+                if box_distance(point, resting, half, radius as f32) < -HALF {
+                    continue;
+                }
+                let distance = box_distance(point, center, half, radius as f32);
+                // A smooth fall from the edge of the box to the end of the blur.
+                let t = ((distance + spread / 2.0) / spread).clamp(0.0, 1.0);
+                let weight = 1.0 - t * t * (3.0 - 2.0 * t);
+                line[column as usize] = (weight.clamp(0.0, 1.0) * f32::from(alpha)).round() as u8;
+            }
+            self.spans.push(spans_of(line));
+        }
+        self.making = Some(making);
+        #[cfg(test)]
+        {
+            self.made += 1;
+        }
+    }
+}
+
+/// The two spans of `line` that hold every amount above zero: from its first to its last, the
+/// longest run of zeros between them left out (the box under it).
+fn spans_of(line: &[u8]) -> [(i64, i64); 2] {
+    let Some(first) = line.iter().position(|amount| *amount > 0) else {
+        return [(0, 0), (0, 0)];
+    };
+    let last = line.iter().rposition(|amount| *amount > 0).unwrap_or(first) + 1;
+    let (mut gap, mut run_start) = ((last, last), None);
+    for (at, amount) in line.iter().enumerate().take(last).skip(first) {
+        match (*amount == 0, run_start) {
+            (true, None) => run_start = Some(at),
+            (false, Some(from)) => {
+                if at - from > gap.1 - gap.0 {
+                    gap = (from, at);
+                }
+                run_start = None;
+            }
+            _ => {}
+        }
+    }
+    let (first, last, gap) = (first as i64, last as i64, (gap.0 as i64, gap.1 as i64));
+    if gap.0 >= last {
+        [(first, last), (last, last)]
+    } else {
+        [(first, gap.0), (gap.1, last)]
     }
 }
 
@@ -466,12 +582,11 @@ mod tests {
         assert_eq!(round.pixel(20, 30), Some(rgb(0, 0, 0)));
         let mut lit = canvas(60, 60);
         lit.fill(0, 0, 60, 60, rgb(200, 200, 200));
-        shadow(
+        Shadow::default().draw(
             &mut lit,
             Rect::new(20, 20, 20, 20),
             4,
-            10,
-            4,
+            (10, 4),
             [0, 0, 0, 140],
         );
         let near = lit.pixel(30, 44).unwrap_or_default();
@@ -507,9 +622,14 @@ mod tests {
             u32::try_from(size.1 + top + bottom).unwrap_or(1),
         );
         let mut content = canvas(1, 1);
-        let drawn = floating(&mut window, &mut content, (&look, false), |canvas, size| {
-            surface_frame(canvas, &look, Rect::new(0, 0, size.0, size.1));
-        });
+        let mut shadow = Shadow::default();
+        let drawn = floating(
+            (&mut window, &mut content, &mut shadow),
+            (&look, false),
+            |canvas, size| {
+                surface_frame(canvas, &look, Rect::new(0, 0, size.0, size.1));
+            },
+        );
         assert_eq!(drawn, size, "the surface inside the margins of its shadow");
         // The surface alone: its four corners clear, its middle the surface.
         for (x, y) in [
@@ -559,24 +679,203 @@ mod tests {
         };
         let mut window = sized();
         let mut content = canvas(1, 1);
-        floating(&mut window, &mut content, (&look, true), |canvas, size| {
-            bubble_frame(canvas, &look, Rect::new(0, 0, size.0, size.1));
-        });
+        let mut shadow = Shadow::default();
+        floating(
+            (&mut window, &mut content, &mut shadow),
+            (&look, true),
+            |canvas, size| {
+                bubble_frame(canvas, &look, Rect::new(0, 0, size.0, size.1));
+            },
+        );
         // The same bubble laid by hand over the shadow of a box of the corners of a bubble.
         let mut expected = sized();
         expected.fill(0, 0, whole.0, whole.1, CLEAR);
         let (color, blur, drop) = look.floating.shadow;
         let surface = Rect::new(left, top, size.0, size.1);
         let reach = blur * BLUR_REACH;
-        shadow(
+        Shadow::default().draw(
             &mut expected,
             surface,
             look.radius_middle,
-            reach,
-            drop,
+            (reach, drop),
             color,
         );
         expected.lay_over(&content, (left, top));
         assert!(window.bytes() == expected.bytes());
+    }
+
+    /// The shadow as it was drawn before its mask was kept: each pixel of the box and its blur
+    /// worked out at every image. The reference the kept mask must give again, byte for byte.
+    fn shadow_by_pixel(
+        canvas: &mut Canvas,
+        rect: Rect,
+        radius: i64,
+        (blur, drop): (i64, i64),
+        color: Pixel,
+    ) {
+        let blur = blur.max(1);
+        let center = (
+            rect.x as f32 + rect.w as f32 / 2.0,
+            (rect.y + drop) as f32 + rect.h as f32 / 2.0,
+        );
+        let half = (rect.w as f32 / 2.0, rect.h as f32 / 2.0);
+        let rows = (rect.y + drop - blur).max(0)
+            ..(rect.bottom() + drop + blur).min(i64::from(canvas.height()));
+        let columns = (rect.x - blur).max(0)..(rect.right() + blur).min(i64::from(canvas.width()));
+        let spread = blur as f32;
+        let resting = (center.0, center.1 - drop as f32);
+        for y in rows {
+            for x in columns.clone() {
+                let point = (x as f32 + HALF, y as f32 + HALF);
+                if box_distance(point, resting, half, radius as f32) < -HALF {
+                    continue;
+                }
+                let distance = box_distance(point, center, half, radius as f32);
+                let t = ((distance + spread / 2.0) / spread).clamp(0.0, 1.0);
+                let weight = 1.0 - t * t * (3.0 - 2.0 * t);
+                lay(canvas, x, y, color, weight);
+            }
+        }
+    }
+
+    /// The shadows the preview draws, and some at the edges of the canvas, under a clip, of odd
+    /// sizes, of corners larger than the box: the kept mask lays the same bytes as the shadow
+    /// worked out pixel by pixel, the same box moved included.
+    #[test]
+    fn a_kept_shadow_lays_the_same_bytes_as_one_worked_out_pixel_by_pixel() {
+        let look = Look::chart(2.0);
+        let (furniture, blur, drop) = look.furniture_shadow;
+        let (floating_colour, floating_blur, floating_drop) = look.floating.shadow;
+        let cases = [
+            (
+                Rect::new(40, 30, 700, 88),
+                look.radius_large,
+                (blur, drop),
+                furniture,
+            ),
+            (
+                Rect::new(-5, 50, 88, 600),
+                look.radius_large,
+                (blur, drop),
+                furniture,
+            ),
+            (
+                Rect::new(200, 120, 480, 300),
+                look.radius_middle,
+                (floating_blur * BLUR_REACH, floating_drop),
+                floating_colour,
+            ),
+            (Rect::new(790, 590, 61, 33), 40, (7, -3), [10, 20, 30, 200]),
+            (Rect::new(10, 10, 5, 3), 0, (0, 0), [0, 0, 0, 255]),
+        ];
+        let ground = |canvas: &mut Canvas| {
+            for y in 0..600 {
+                canvas.fill(0, y, 800, 1, crate::canvas::rgb((y % 256) as u8, 90, 160));
+            }
+        };
+        for (rect, radius, blur, color) in cases {
+            for clipped in [false, true] {
+                let mut kept = canvas(800, 600);
+                let mut expected = canvas(800, 600);
+                ground(&mut kept);
+                ground(&mut expected);
+                let clip = Rect::new(100, 60, 500, 400);
+                if clipped {
+                    let _ = super::clip(&mut kept, clip);
+                    let _ = super::clip(&mut expected, clip);
+                }
+                let mut shadow = Shadow::default();
+                shadow.draw(&mut kept, rect, radius, blur, color);
+                shadow_by_pixel(&mut expected, rect, radius, blur, color);
+                assert!(
+                    kept.bytes() == expected.bytes(),
+                    "{rect:?}, clipped {clipped}"
+                );
+                // The same box elsewhere: the mask kept, the same bytes.
+                let moved = Rect::new(rect.x + 37, rect.y - 11, rect.w, rect.h);
+                shadow.draw(&mut kept, moved, radius, blur, color);
+                shadow_by_pixel(&mut expected, moved, radius, blur, color);
+                assert!(
+                    kept.bytes() == expected.bytes(),
+                    "{moved:?}, clipped {clipped}"
+                );
+            }
+        }
+    }
+
+    /// The mask is made once while the box keeps its size, its corners, its blur, its drop and
+    /// its alpha, wherever it lies and whatever the canvas under it; made again when one of them
+    /// changes; and laid with no allocation.
+    #[test]
+    fn a_shadow_is_not_made_again_while_nothing_it_hangs_on_changes() {
+        let mut canvas = canvas(400, 300);
+        let mut shadow = Shadow::default();
+        let rect = Rect::new(20, 20, 200, 44);
+        let color = [0, 0, 0, 64];
+        shadow.draw(&mut canvas, rect, 20, (4, 2), color);
+        assert_eq!(shadow.made, 1);
+        let laid = allocation_counter::measure(|| {
+            for step in 0..10 {
+                let moved = Rect::new(20 + step, 20 + 2 * step, 200, 44);
+                shadow.draw(&mut canvas, moved, 20, (4, 2), [9, 9, 9, 64]);
+            }
+        });
+        assert_eq!(shadow.made, 1, "moved, its colour but alpha changed: kept");
+        assert_eq!(laid.count_total, 0, "laid with no allocation");
+        shadow.draw(&mut canvas, Rect::new(20, 20, 201, 44), 20, (4, 2), color);
+        assert_eq!(shadow.made, 2, "another size");
+        shadow.draw(
+            &mut canvas,
+            Rect::new(20, 20, 201, 44),
+            20,
+            (4, 2),
+            [0, 0, 0, 65],
+        );
+        assert_eq!(shadow.made, 3, "another alpha");
+    }
+
+    /// The time of the shadow of the bars over the view of a window filling a screen of 4112 by
+    /// 2580 pixels, and of a list floating in its window, before and after the mask is kept:
+    /// printed, not held to a bound.
+    #[test]
+    #[ignore = "a measure, run by hand"]
+    fn the_shadow_of_the_bars_of_a_full_screen_view_timed() {
+        let look = Look::chart(2.0);
+        let (color, blur, drop) = look.furniture_shadow;
+        let bars = [Rect::new(32, 140, 88, 900), Rect::new(140, 140, 1400, 88)];
+        let mut screen = canvas(4112, 2580);
+        let rounds = 1000;
+        let began = std::time::Instant::now();
+        for _ in 0..rounds {
+            for bar in bars {
+                shadow_by_pixel(&mut screen, bar, look.radius_large, (blur, drop), color);
+            }
+        }
+        let before = began.elapsed() / rounds;
+        let mut shadows = [Shadow::default(), Shadow::default()];
+        let began = std::time::Instant::now();
+        for _ in 0..rounds {
+            for (bar, shadow) in bars.into_iter().zip(&mut shadows) {
+                shadow.draw(&mut screen, bar, look.radius_large, (blur, drop), color);
+            }
+        }
+        let after = began.elapsed() / rounds;
+        println!("the shadow of the two bars: {before:?} worked out, {after:?} kept");
+        // A list floating in its window, 480 by 600 pixels, its shadow in the margins.
+        let (color, blur, drop) = look.floating.shadow;
+        let (blur, list) = (blur * BLUR_REACH, Rect::new(200, 200, 480, 600));
+        let mut window = canvas(880, 1000);
+        let began = std::time::Instant::now();
+        for _ in 0..rounds {
+            shadow_by_pixel(&mut window, list, look.radius_middle, (blur, drop), color);
+        }
+        let before = began.elapsed() / rounds;
+        let mut shadow = Shadow::default();
+        let began = std::time::Instant::now();
+        for _ in 0..rounds {
+            shadow.draw(&mut window, list, look.radius_middle, (blur, drop), color);
+        }
+        let after = began.elapsed() / rounds;
+        println!("the shadow of a floating list: {before:?} worked out, {after:?} kept");
     }
 }

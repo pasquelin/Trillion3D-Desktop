@@ -546,15 +546,15 @@ impl Toolbar {
     /// Draws the bar of `items` whose frame starts at `at`: its frame, its items.
     pub(crate) fn draw(
         &self,
-        canvas: &mut Canvas,
+        (canvas, shadow): (&mut Canvas, &mut paint::Shadow),
         (text, look): (&Text, &Look),
         at: (i64, i64),
         items: &[ToolItem<'_>],
     ) {
         let (w, h) = self.size((text, look), items);
         let frame = Rect::new(at.0, at.1, w, h);
-        let (shadow, blur, drop) = look.furniture_shadow;
-        paint::shadow(canvas, frame, look.radius_large, blur, drop, shadow);
+        let (color, blur, drop) = look.furniture_shadow;
+        shadow.draw(canvas, frame, look.radius_large, (blur, drop), color);
         paint::rounded(
             canvas,
             frame,

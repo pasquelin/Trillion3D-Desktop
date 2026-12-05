@@ -2140,7 +2140,12 @@ fn a_bar_of_tools_wears_its_frame_and_its_tool_on_in_the_accent() {
     let mut canvas = canvas(400, 100);
     canvas.fill(0, 0, 400, 100, look.panel);
     let at = (20, 20);
-    bar.draw(&mut canvas, (&text, &look), at, &TOOLS);
+    bar.draw(
+        (&mut canvas, &mut super::Shadow::default()),
+        (&text, &look),
+        at,
+        &TOOLS,
+    );
     let (w, h) = bar.size((&text, &look), &TOOLS);
     let middle = at.1 + h / 2;
     assert_eq!(
@@ -2250,7 +2255,12 @@ fn a_list_of_a_bar_shows_its_value_and_opens_its_lines_in_a_surface_of_its_own()
     let inks = |bar: &mut Toolbar| {
         let mut canvas = canvas(800, 120);
         canvas.fill(0, 0, 800, 120, look.panel);
-        bar.draw(&mut canvas, (&text, &look), at, &items);
+        bar.draw(
+            (&mut canvas, &mut super::Shadow::default()),
+            (&text, &look),
+            at,
+            &items,
+        );
         let seen = |ink| {
             (value.0..value.1)
                 .flat_map(|x| (list.y..list.bottom()).map(move |y| (x, y)))
@@ -2554,13 +2564,20 @@ fn draw_small(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut SmallSt
         ("Import de sol.png", 0.37),
     );
     y += unit + look.gap;
-    state
-        .toolbar
-        .draw(canvas, (text, look), (unit / 2, y), &TOOLS);
+    let [toolbar_shadow, lists_shadow] = &mut state.shadows;
+    state.toolbar.draw(
+        (&mut *canvas, toolbar_shadow),
+        (text, look),
+        (unit / 2, y),
+        &TOOLS,
+    );
     let lists = bar_with_lists(true);
-    state
-        .lists
-        .draw(canvas, (text, look), (8 * unit, y), &lists);
+    state.lists.draw(
+        (&mut *canvas, lists_shadow),
+        (text, look),
+        (8 * unit, y),
+        &lists,
+    );
 }
 
 /// The state of the small components drawn.
@@ -2568,6 +2585,8 @@ struct SmallState {
     button: ButtonState,
     toolbar: Toolbar,
     lists: Toolbar,
+    /// The shadows of the two bars, kept from one drawing to the next.
+    shadows: [super::Shadow; 2],
 }
 
 impl SmallState {
@@ -2576,6 +2595,7 @@ impl SmallState {
             button: ButtonState::default(),
             toolbar: Toolbar::new(TOOLS.len(), ToolHost::Bar, Lay::Row),
             lists: Toolbar::new(3, ToolHost::Bar, Lay::Row),
+            shadows: Default::default(),
         }
     }
 }

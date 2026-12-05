@@ -7,13 +7,10 @@
 //! same components as the main window, into its own canvas, and presented through the same bridge
 //! to Metal. One writing for every sort: [`Pane::open`] with a [`PaneKind`], a place and a size.
 //!
-//! A pane draws only when what it shows changed ([`Pane::stale`]); at rest it asks nothing. An
-//! image its screen did not take is presented again as it is ([`Pane::present_kept`]), by the
-//! rule of every window (`presenter.rs`).
+//! A pane draws only when what it shows changed ([`Pane::stale`]) and its presenter can take an
+//! image ([`Pane::wants_drawing`]); at rest it asks nothing. Its images are presented by its own
+//! thread of presentation, by the rule of every window (`presenter.rs`).
 
-use std::time::Instant;
-
-use raw_window_handle::HasWindowHandle;
 use t3dd_metal_bridge::{LayerExtent, MainThreadMarker};
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position};
 use winit::event_loop::ActiveEventLoop;
@@ -21,7 +18,7 @@ use winit::platform::macos::WindowAttributesExtMacOS;
 use winit::window::{Theme, Window, WindowAttributes, WindowButtons, WindowId, WindowLevel};
 
 use crate::canvas::{Canvas, pixel_count};
-use crate::presenter::{Gpu, Presenter, presents_kept, screen_period_ms};
+use crate::presenter::{Gpu, Presenter, ScreenOf, screen_period_ms};
 use crate::widgets;
 
 /// The sort of a window of the system.
@@ -90,8 +87,9 @@ pub(crate) enum Place<'w> {
 
 /// A window of the system and what draws into it.
 pub(crate) struct Pane {
-    pub(crate) window: Window,
+    /// Before its window: its thread of presentation, and its surface with it, end first.
     presenter: Presenter,
+    pub(crate) window: Window,
     /// What it shows, composed on the processor at the size of its surface.
     pub(crate) canvas: Canvas,
     /// What it shows changed: it is drawn again at the next image it is asked.
@@ -102,6 +100,8 @@ pub(crate) struct Pane {
     pub(crate) grip: Grip,
     /// The shape of the pointer it was last given.
     pointer: widgets::Cursor,
+    /// The screen its window was on last.
+    screen: ScreenOf,
 }
 
 /// The main button over a window, as its host follows it: whether it went down there and is not
@@ -242,13 +242,11 @@ impl Pane {
             width: size.width.max(1),
             height: size.height.max(1),
         };
-        let handle = window
-            .window_handle()
-            .map_err(|error| format!("the handle of a window of the system: {error}"))?;
         let pixels = pixel_count(extent.width, extent.height);
         let layer = crate::presenter::layer(kind.opaque());
-        let presenter = Presenter::new(gpu, &handle, (extent, pixels), &layer, main)?;
+        let presenter = Presenter::new(gpu, &window, (extent, pixels), &layer, main)?;
         Ok(Self {
+            screen: ScreenOf::of(&window),
             window,
             presenter,
             canvas: Canvas::with_capacity(pixels),
@@ -289,6 +287,32 @@ impl Pane {
     /// Readies its canvas at the size of the window (its surface follows a change of size); the
     /// caller draws into it, then calls [`Self::present`]. Off the image when the size changed.
     pub(crate) fn begin(&mut self, gpu: &mut Gpu, main: MainThreadMarker) -> Result<(), String> {
+        self.follow(gpu, main)?;
+        let extent = self.presenter.extent();
+        self.canvas.resize(extent.width, extent.height);
+        Ok(())
+    }
+
+    /// Hands what its canvas holds over to its thread of presentation; it is no longer stale.
+    /// When its presenter cannot take it yet, it stays stale, drawn again once it can
+    /// ([`Self::wants_drawing`]).
+    pub(crate) fn present(&mut self, gpu: &mut Gpu) -> Result<(), String> {
+        let handed = self.presenter.present(gpu, self.canvas.bytes())?;
+        self.stale = !handed;
+        Ok(())
+    }
+
+    /// Whether it is to be drawn now: what it shows changed, and its presenter can take an image,
+    /// the one before taken by the screen (else the loop is woken when it can).
+    pub(crate) fn wants_drawing(&mut self, gpu: &Gpu) -> bool {
+        self.stale && self.presenter.ready(gpu, true)
+    }
+
+    /// Follows its thread of presentation, never waiting ([`Presenter::follow`]), at the size its
+    /// window has now: asked first, so that a surface lent is made at once at the newest, never at
+    /// one already passed. Cost: the size of the window read of the system; off the image when it
+    /// changed.
+    pub(crate) fn follow(&mut self, gpu: &mut Gpu, main: MainThreadMarker) -> Result<(), String> {
         let size = self.window.inner_size();
         let extent = LayerExtent {
             width: size.width.max(1),
@@ -296,36 +320,27 @@ impl Pane {
         };
         if extent != self.presenter.extent() {
             let screen = crate::presenter::screen_pixels(&self.window);
-            self.presenter.resize(gpu, (extent, screen), main)?;
+            self.presenter.resize(gpu, (extent, screen))?;
         }
-        let extent = self.presenter.extent();
-        self.canvas.resize(extent.width, extent.height);
-        Ok(())
+        self.presenter.follow(gpu, main)
     }
 
-    /// Presents what its canvas holds; it is no longer stale, the screen taking it or not: one
-    /// the screen did not take is presented again as it is when due ([`Self::present_kept`]),
-    /// never composed again for that.
-    pub(crate) fn present(&mut self, gpu: &mut Gpu) -> Result<(), String> {
-        let window = &self.window;
-        self.presenter
-            .present(gpu, self.canvas.bytes(), || screen_period_ms(window))?;
-        self.stale = false;
-        Ok(())
+    /// Follows the screen its window is on: its link asked the rate of that screen when it
+    /// changed. On the main thread. Cost: the period of the screen read of the system.
+    pub(crate) fn follow_screen(&mut self, main: MainThreadMarker) -> Result<(), String> {
+        let period_ms = screen_period_ms(&self.window);
+        self.presenter.follow_screen(period_ms, main)
     }
 
-    /// The image the screen did not take presented again from its canvas, as it is, when due at
-    /// `now` and nothing it shows changed since ([`crate::presenter::presents_kept`]); when the
-    /// next is due, if one waits.
-    pub(crate) fn present_kept(
-        &mut self,
-        gpu: &mut Gpu,
-        now: Instant,
-    ) -> Result<Option<Instant>, String> {
-        if presents_kept(self.presenter.again_at(), now, self.stale) {
-            self.present(gpu)?;
+    /// Follows the screen its window is on, moved or of a density changed: its link asked the rate
+    /// of that screen when the window changed screen; nothing on the same screen. On the main
+    /// thread. Cost: the screen of the window asked of the system; its period read only on
+    /// another screen.
+    pub(crate) fn follow_moved(&mut self, main: MainThreadMarker) -> Result<(), String> {
+        match self.screen.changed(&self.window) {
+            Some(period_ms) => self.presenter.follow_screen(period_ms, main),
+            None => Ok(()),
         }
-        Ok(self.presenter.again_at().filter(|_| !self.stale))
     }
 }
 
