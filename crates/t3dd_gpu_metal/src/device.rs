@@ -8,25 +8,18 @@ use core::time::Duration;
 
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
-use crossbeam_utils::CachePadded;
 use t3dd_gpu::{
     DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError, ObjectSizes, QueueMap,
 };
 use t3dd_metal_bridge as bridge;
 
 use crate::encode_base::{Batches, ReadRings};
-use crate::memory::UploadRegion;
+use crate::image_cases::ImageCases;
 use crate::table::{ObjectTable, widen};
 use crate::watch::Watch;
 
 /// The tag the next device opened carries in its slots: two devices never share one.
 static NEXT_DEVICE: AtomicU32 = AtomicU32::new(1);
-
-/// The default of `gpu.watch.metal_slice_us` (§9), in microseconds, which the rule of
-/// `gpu.device.metal_close_step_us` takes, until the layer declares the two settings and the
-/// options of the opening carry them: `gpu-metal-accords` declares them (`docs/design/gpu.md`
-/// amendment 20 line 11). It goes then; nothing else changes.
-pub(crate) const SLICE_US_UNTIL_DECLARED: u64 = 1_000;
 
 /// Fixed (structure): the boundary opens a ring of readback slots with the device, at rank 0; the
 /// layer makes every ring it reads by `create_readback_ring` and never names that one, so it takes
@@ -38,20 +31,21 @@ const OPENING_RING_SLOT_BYTES: u64 = 1;
 const OPENING_RINGS: usize = 1;
 
 /// A device of Metal opened. Its fields are given back in their order: what names the objects
-/// of the boundary first (the batches, the objects, the rings), then the service point and the
+/// of the boundary first (the batches, the reserves of image, the objects, the rings), then the service point and the
 /// watcher, which give what they hold back to the device, and the device of the boundary last,
 /// whose destruction waits once for the work in flight (F3).
 #[derive(Debug)]
 pub(crate) struct MetalDevice {
     /// The cases of the batches open, and the scratch of each submission.
     pub(crate) batches: Batches,
+    /// The cases of the reserves of image, by queue, region and part.
+    pub(crate) image_cases: ImageCases,
     /// The rings of readback slots the layer made.
     pub(crate) rings: ReadRings,
     /// The upload ring the slices come from.
     pub(crate) upload: ArcSwapOption<bridge::UploadRing>,
-    /// Each region of the upload ring, on a cache line of its own: its state, its writes in
-    /// progress, its bytes taken.
-    pub(crate) upload_regions: Box<[CachePadded<UploadRegion>]>,
+    /// The regions of every upload ring: the images in flight and the regions of background.
+    pub(crate) upload_regions: NonZeroUsize,
     /// The native objects, as the layer names them.
     pub(crate) objects: ObjectTable,
     /// The service point, taken and given back by the one thread of the service point.
@@ -68,11 +62,17 @@ pub(crate) struct MetalDevice {
     pub(crate) sizes: ObjectSizes,
     /// The places of a native queue for its pools, `gpu.pools.max_per_queue`.
     pub(crate) pools_per_queue: NonZeroU32,
+    /// The largest side of a 2D texture of the adapter, in texels.
+    pub(crate) max_texture_side: u32,
 }
 
 impl DeviceBackend for MetalDevice {
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    fn set_watch_slice(&self, slice_us: u32) {
+        self.watch.set_slice(slice_us);
     }
 }
 
@@ -94,12 +94,16 @@ pub(crate) fn open(
         reason: "a device without a queue",
     })?;
     let pools = options.tapes.pool_counts()?;
+    let case_bound = options.image_case_bound()?;
+    let image_cases = options.tapes.image_cases()?;
     let max_rings = options.watch.max_rings()?;
     let api = match capabilities.api() {
         GpuApiLevel::Metal3 => bridge::ApiPath::Metal3,
         _ => bridge::ApiPath::Metal4,
     };
     let images = sizes.images_in_flight;
+    let slice_us = options.watch.metal_slice_us()?;
+    let snapshots = options.watch.snapshots()?;
     let open_options = bridge::OpenOptions {
         api,
         queues: queue_count,
@@ -108,12 +112,10 @@ pub(crate) fn open(
         max_pipelines: widen(sizes.max_pipelines),
         max_accels: widen(sizes.max_accels),
         max_heaps: widen(sizes.max_heaps),
+        table_chunk_slots: options.objects.table_chunk_slots()?,
         close_wait: Duration::from_millis(u64::from(options.watch.close_wait_ms()?)),
-        close_step: Duration::from_micros(SLICE_US_UNTIL_DECLARED),
-        // The rule of `gpu.epoch.snapshots` (§9): an epoch closes per service point, and the GPU
-        // has at most the images in flight between two, twice for the margin.
-        snapshots: NonZeroUsize::new(widen(images.saturating_add(1)).saturating_mul(2))
-            .unwrap_or(NonZeroUsize::MIN),
+        close_step: Duration::from_micros(u64::from(options.watch.metal_close_step_us()?)),
+        snapshots: NonZeroUsize::new(widen(snapshots)).unwrap_or(NonZeroUsize::MIN),
         table_cases: widen(sizes.resource_slots),
         neutral_buffer_bytes: u64::from(sizes.neutral_buffer_bytes),
         readback_slots: OPENING_RING_SLOTS,
@@ -139,6 +141,21 @@ pub(crate) fn open(
             })
         })
         .collect::<Result<Box<[_]>, _>>()?;
+    let cases = ImageCases::new(
+        &device,
+        &queues,
+        images,
+        case_bound.get(),
+        image_cases.get(),
+    )
+    .map_err(|error| match error {
+        bridge::BridgeError::TableFull => GpuError::TableFull {
+            table: "command pools of a native queue",
+            capacity: pools.max_per_queue.get(),
+            setting: "gpu.pools.max_per_queue",
+        },
+        other => refusal(other),
+    })?;
     let regions = images.saturating_add(sizes.upload_background_regions);
     // One cell per object the boundary counts, and one per case of the table of resources for
     // the views, which the boundary counts with their resource.
@@ -156,19 +173,26 @@ pub(crate) fn open(
     let _ = service.push(opened.service);
     Ok(MetalDevice {
         batches: Batches::new(tag, natives, pools.max_per_queue),
+        image_cases: cases,
         rings: ReadRings::new(max_rings),
         upload: ArcSwapOption::empty(),
-        upload_regions: (0..regions)
-            .map(|_| CachePadded::new(UploadRegion::new()))
-            .collect(),
+        upload_regions: NonZeroUsize::new(widen(regions)).ok_or(GpuError::InvalidDescription {
+            reason: "an upload ring without a region",
+        })?,
         objects: ObjectTable::new(tag, capacity),
         service,
-        watch: Watch::new(opened.watcher, natives, SLICE_US_UNTIL_DECLARED),
+        watch: Watch::new(
+            opened.watcher,
+            natives,
+            options.watch.metal_mode(),
+            slice_us,
+        ),
         bridge: device,
         queues,
         budget_bytes: profile.memory.budget_bytes,
         sizes,
         pools_per_queue: pools.max_per_queue,
+        max_texture_side: profile.limits.max_texture_2d_side,
     })
 }
 

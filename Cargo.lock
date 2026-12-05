@@ -2724,7 +2724,6 @@ dependencies = [
  "allocation-counter",
  "arc-swap",
  "crossbeam-queue",
- "crossbeam-utils",
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",

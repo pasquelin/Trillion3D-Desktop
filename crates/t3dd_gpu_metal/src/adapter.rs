@@ -3,11 +3,10 @@
 
 use core::any::Any;
 
-use t3dd_collections::intern;
 use t3dd_gpu::{
     AdapterId, AdapterKind, AdapterMemory, ApiFamily, BackendOptions, CapabilityProfile,
     DeviceBackend, DeviceOptions, DriverIdentity, FloorVerdict, GpuAdapterInfo, GpuApiLevel,
-    GpuBackend, GpuCapabilities, GpuError, GpuLimits, LinkSet, Technique,
+    GpuBackend, GpuCapabilities, GpuError, GpuLimits, LinkSet, Technique, intern_adapter_name,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -57,9 +56,11 @@ impl GpuBackend for MetalBackend {
     }
 }
 
-/// The identity and the profile of an adapter the boundary read.
+/// The identity and the profile of an adapter the boundary read. A name longer than
+/// `name.max_bytes` is cut and marked before it is interned, the adapter kept
+/// (`docs/design/gpu.md` amendment 24 line 2): only a full table of names refuses it.
 fn adapter_info(read: &bridge::AdapterInfo) -> Result<GpuAdapterInfo, GpuError> {
-    let name = intern(&read.name).map_err(|error| GpuError::NameRefused {
+    let name = intern_adapter_name(&read.name).map_err(|error| GpuError::NameRefused {
         what: "the name of an adapter",
         error,
     })?;
@@ -148,14 +149,18 @@ fn family_name(family: Option<bridge::AppleFamily>) -> &'static str {
 /// The links of the Metal column an adapter carries, technique by technique: every link of
 /// its cell, the links of Metal 4 only on an adapter that takes Metal 4, but for what its family
 /// lacks: the 64-bit atomics, whole from Apple9 on (§3.5, table of paths); the session of a
-/// headset, whose option the realization does not take.
+/// headset, whose option the realization does not take; the copies into and out of a texture of
+/// depth, which the boundary does not carry before its states of depth (`docs/design/gpu.md`
+/// amendment 22 line 6), until `metal-L2` opens them.
 fn links_of(read: &bridge::AdapterInfo) -> [LinkSet; Technique::COUNT] {
     Technique::ALL.map(|technique| {
         let lacks = match technique {
             Technique::Atomic64 => read
                 .family
                 .is_none_or(|family| family < bridge::AppleFamily::Apple9),
-            Technique::XrSession => true,
+            Technique::XrSession | Technique::DepthTextureCopy | Technique::DepthTextureRead => {
+                true
+            }
             _ => false,
         };
         if lacks {
@@ -172,12 +177,10 @@ fn links_of(read: &bridge::AdapterInfo) -> [LinkSet; Technique::COUNT] {
 }
 
 /// The profile of an adapter: the Metal column, its family, its links, its memory and the
-/// limits the boundary reads. A GPU of Apple renders by tiles; one without an Apple family is a
-/// card of a Mac with an Intel processor under macOS, which renders at once, and a GPU of Apple
-/// under its floor elsewhere. The limits the boundary does not read yet (the cases of the
-/// tables, the threads of a group, the side of a texture, which it checks at each creation) are
-/// left at the most a field holds, so that no rule of the layer is cut by a number this
-/// realization would make up.
+/// limits the boundary reads (`docs/design/gpu.md` amendment 20 line 8). A GPU of Apple renders
+/// by tiles; one without an Apple family is a card of a Mac with an Intel processor under macOS,
+/// which renders at once, and a GPU of Apple under its floor elsewhere. Metal has no heap of
+/// descriptors: its size is none.
 fn profile_of(read: &bridge::AdapterInfo) -> CapabilityProfile {
     CapabilityProfile {
         column: ApiFamily::Metal,
@@ -190,11 +193,11 @@ fn profile_of(read: &bridge::AdapterInfo) -> CapabilityProfile {
             budget_bytes: read.recommended_working_set_bytes,
         },
         limits: GpuLimits {
-            resource_slots: u32::MAX,
-            sampler_slots: u32::MAX,
+            resource_slots: read.resource_slots,
+            sampler_slots: read.sampler_slots,
             max_buffer_bytes: read.max_buffer_bytes,
-            max_texture_2d_side: u32::MAX,
-            max_group_threads: u32::MAX,
+            max_texture_2d_side: read.max_texture_2d_side,
+            max_group_threads: read.max_group_threads,
             descriptor_bytes: 0,
             upload_align_bytes: bridge::upload_slice_alignment(),
         },
@@ -217,6 +220,10 @@ mod tests {
             family,
             metal4,
             max_buffer_bytes: 1 << 30,
+            max_texture_2d_side: 16_384,
+            max_group_threads: 1_024,
+            sampler_slots: 1_024,
+            resource_slots: 1_000_000,
             recommended_working_set_bytes: 1 << 32,
             floor: match family {
                 Some(_) => bridge::FloorVerdict::Meets,

@@ -16,6 +16,7 @@
 mod adapter;
 mod device;
 mod encode_base;
+mod image_cases;
 mod memory;
 mod queue;
 mod surface;

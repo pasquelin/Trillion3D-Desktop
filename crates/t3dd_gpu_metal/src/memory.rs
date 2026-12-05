@@ -2,8 +2,6 @@
 //! heaps, buffers and textures, placed or of their own, views, the upload ring and its regions,
 //! their retirement and their release after the counters.
 
-use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 
 use crossbeam_queue::ArrayQueue;
@@ -21,108 +19,6 @@ use crate::table::{BufferShape, Found, Native, widen};
 const NO_RING: GpuError = GpuError::UsageMismatch {
     what: "a region of an upload ring not made",
 };
-
-/// Fixed (structure): the bits of the word of a region that count the writes in progress, its low
-/// half.
-const WRITERS_MASK: u64 = u32::MAX as u64;
-/// Fixed (structure): where the state of a region starts in its word, above its writers.
-const STATE_SHIFT: u32 = u32::BITS;
-/// Fixed (structure): a region closed: no slice is taken until it opens.
-const CLOSED: u64 = 0;
-/// Fixed (structure): a region open for its turn: slices are taken.
-const OPEN: u64 = 1;
-/// Fixed (structure): the mark of a region held by an opening or by the switch of the ring, over
-/// the state it had: no slice is taken, no other opening nor switch holds it.
-const HELD: u64 = 2;
-
-/// A region of the upload ring, as the layer sees it: its state and the writes in progress in one
-/// word, and the bytes taken in its turn. The boundary keeps the word of its own region, which it
-/// does not show: this one says whether the region is open, and when no write is in progress, so
-/// that the ring switches and a region opens only without a slice alive.
-#[derive(Debug)]
-pub(crate) struct UploadRegion {
-    /// Its state, shifted by [`STATE_SHIFT`], and its writes in progress.
-    word: AtomicU64,
-    /// The bytes taken in its turn, padding included.
-    taken: AtomicU64,
-}
-
-/// A write in progress in a region, counted out of its word at its end.
-struct Writing<'r>(&'r AtomicU64);
-
-impl Drop for Writing<'_> {
-    /// `Release`: the write of its slice happens before an opening or a switch that holds the
-    /// region, whose compare-and-swap reads the count with `Acquire`.
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Release);
-    }
-}
-
-impl UploadRegion {
-    /// A region closed, nothing taken.
-    pub(crate) fn new() -> Self {
-        Self {
-            word: AtomicU64::new(CLOSED << STATE_SHIFT),
-            taken: AtomicU64::new(0),
-        }
-    }
-
-    /// Whether it is open, held by nobody.
-    fn is_open(&self) -> bool {
-        self.word.load(Ordering::Acquire) >> STATE_SHIFT == OPEN
-    }
-
-    /// Counts a write in progress on the region open: one compare-and-swap (`Acquire`, which sees
-    /// the ring and the count its opening published).
-    ///
-    /// # Errors
-    ///
-    /// `gpu.usage_mismatch` for a region closed or held; `gpu.out_of_bounds` past the writes a
-    /// word counts.
-    fn enter(&self) -> Result<Writing<'_>, GpuError> {
-        self.word
-            .try_update(Ordering::Acquire, Ordering::Relaxed, |word| {
-                (word >> STATE_SHIFT == OPEN && word & WRITERS_MASK < WRITERS_MASK)
-                    .then_some(word + 1)
-            })
-            .map_err(|word| {
-                if word >> STATE_SHIFT == OPEN {
-                    GpuError::OutOfBounds {
-                        what: "the writes in progress of a region",
-                    }
-                } else {
-                    GpuError::UsageMismatch {
-                        what: "a slice of a region not open",
-                    }
-                }
-            })?;
-        Ok(Writing(&self.word))
-    }
-
-    /// Holds the region, closed or open, when no write is in progress and nobody holds it:
-    /// whether it is held now.
-    fn hold(&self) -> bool {
-        self.word
-            .try_update(Ordering::Acquire, Ordering::Relaxed, |word| {
-                let state = word >> STATE_SHIFT;
-                (word & WRITERS_MASK == 0 && state & HELD == 0)
-                    .then_some((state | HELD) << STATE_SHIFT)
-            })
-            .is_ok()
-    }
-
-    /// Lets the region held go, in the state it had.
-    fn give_back(&self) {
-        let state = self.word.load(Ordering::Relaxed) >> STATE_SHIFT;
-        self.publish(state & !HELD);
-    }
-
-    /// Lets the region held go, in `state`, nothing in progress. `Release`: a write that enters
-    /// it next sees what the holder changed.
-    fn publish(&self, state: u64) {
-        self.word.store(state << STATE_SHIFT, Ordering::Release);
-    }
-}
 
 /// The service point taken from its queue of one place, if it was there, given back to it when
 /// this goes, a panic included: a thread that waits for it never waits for ever.
@@ -362,14 +258,9 @@ impl MetalDevice {
                         what: "an upload ring placed in a heap",
                     });
                 }
-                let regions = NonZeroUsize::new(self.upload_regions.len()).ok_or(
-                    GpuError::InvalidDescription {
-                        reason: "an upload ring without a region",
-                    },
-                )?;
                 let ring = self
                     .bridge
-                    .create_upload_ring(&buffer_of(desc, true), regions)
+                    .create_upload_ring(&buffer_of(desc, true), self.upload_regions)
                     .map_err(refused)?;
                 Ok(Native::Ring {
                     ring: Arc::new(ring),
@@ -444,14 +335,16 @@ impl MetalDevice {
         }
     }
 
-    /// The region `region` of the upload ring.
-    fn region(&self, region: u32) -> Result<&UploadRegion, GpuError> {
-        self.upload_regions
-            .get(widen(region))
-            .map(|padded| &**padded)
-            .ok_or(GpuError::OutOfBounds {
+    /// `region`, checked against the regions of the upload ring, as a rank of the boundary.
+    fn region(&self, region: u32) -> Result<usize, GpuError> {
+        let rank = widen(region);
+        if rank < self.upload_regions.get() {
+            Ok(rank)
+        } else {
+            Err(GpuError::OutOfBounds {
                 what: "a region of the upload ring",
             })
+        }
     }
 }
 
@@ -547,6 +440,12 @@ impl ObjectBackend for MetalDevice {
             let _ = service.service(&self.bridge);
             self.rings.release_pending(&self.bridge, service);
         });
+        // The reserves of image a growth of the workers asked, off the image (`docs/design/
+        // gpu.md` amendment 20 line 1): a queue past the places of its pools keeps the parts
+        // made, and the image the parts it may take, encoded more in series.
+        if self.image_cases.wants_more() {
+            let _ = self.image_cases.make_wanted(&self.bridge, &self.queues);
+        }
     }
 
     fn is_ready(&self, slot: NativeSlot) -> bool {
@@ -589,7 +488,7 @@ impl ObjectBackend for MetalDevice {
         region: u32,
         after: Option<NativeWait>,
     ) -> Result<RegionOutcome, GpuError> {
-        let held = self.region(region)?;
+        let region = self.region(region)?;
         let after = after
             .map(|wait| {
                 self.native_wait(wait).map_err(|_| GpuError::OutOfBounds {
@@ -597,34 +496,16 @@ impl ObjectBackend for MetalDevice {
                 })
             })
             .transpose()?;
-        // Never submitted and open already: it stays as it is.
-        if after.is_none() && held.is_open() {
-            return Ok(RegionOutcome::Opened);
-        }
-        if !held.hold() {
-            return Ok(RegionOutcome::NotYet);
-        }
-        // Read once the region is held: no switch of the ring runs.
         let ring = self.upload.load();
         let Some(ring) = ring.as_deref() else {
-            held.give_back();
             return Err(NO_RING);
         };
-        match ring.begin_region(&self.bridge, widen(region), after) {
-            Ok(bridge::RegionOutcome::Opened) => {
-                // `Relaxed`: published by the store that opens the region.
-                held.taken.store(0, Ordering::Relaxed);
-                held.publish(OPEN);
-                Ok(RegionOutcome::Opened)
-            }
-            Ok(bridge::RegionOutcome::NotYet) => {
-                held.give_back();
-                Ok(RegionOutcome::NotYet)
-            }
-            Err(error) => {
-                held.give_back();
-                Err(self.wait_refusal(error, after.as_slice()))
-            }
+        // The word of the region is the boundary's: a live slice, or a switch of the ring in
+        // progress, makes it say not yet.
+        match ring.begin_region(&self.bridge, region, after) {
+            Ok(bridge::RegionOutcome::Opened) => Ok(RegionOutcome::Opened),
+            Ok(bridge::RegionOutcome::NotYet) => Ok(RegionOutcome::NotYet),
+            Err(error) => Err(self.wait_refusal(error, after.as_slice())),
         }
     }
 
@@ -634,10 +515,7 @@ impl ObjectBackend for MetalDevice {
         bytes: u64,
         write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<u64, GpuError> {
-        let held = self.region(region)?;
-        // Counted before the ring is read: the ring does not switch, nor the region open again,
-        // under it.
-        let _writing = held.enter()?;
+        let region = self.region(region)?;
         let ring = self.upload.load();
         let Some(ring) = ring.as_deref() else {
             return Err(NO_RING);
@@ -646,24 +524,34 @@ impl ObjectBackend for MetalDevice {
             asked: bytes,
             left: 0,
         })?;
-        // The region is open and held by nobody: a refusal is a region full.
-        let mut slice =
-            ring.upload_slice(widen(region), asked)
-                .map_err(|full| GpuError::UploadFull {
+        // The one count of a slice is the boundary's: its word counts it live, and its position
+        // the bytes taken (`docs/design/gpu.md` amendment 21 line 3).
+        let mut slice = ring
+            .upload_slice(region, asked)
+            .map_err(|refused| match refused {
+                bridge::SliceRefused::Full(full) => GpuError::UploadFull {
                     asked: bytes,
                     left: u64::try_from(full.remaining).unwrap_or(u64::MAX),
-                })?;
-        let step = bytes
-            .checked_next_multiple_of(u64::from(bridge::upload_slice_alignment()))
-            .unwrap_or(bytes);
-        held.taken.fetch_add(step, Ordering::AcqRel);
+                },
+                bridge::SliceRefused::NotOpen => GpuError::UsageMismatch {
+                    what: "a slice of a region not open",
+                },
+                bridge::SliceRefused::OutOfBounds => GpuError::OutOfBounds {
+                    what: "the live slices of a region",
+                },
+            })?;
         write(&mut UploadBytes::mapped(slice.bytes()));
         Ok(slice.offset())
     }
 
     fn upload_taken(&self, region: u32) -> Result<u64, GpuError> {
-        self.region(region)
-            .map(|held| held.taken.load(Ordering::Acquire))
+        let region = self.region(region)?;
+        // No ring made: nothing taken.
+        self.upload.load().as_deref().map_or(Ok(0), |ring| {
+            ring.taken(region)
+                .map(|taken| u64::try_from(taken).unwrap_or(u64::MAX))
+                .map_err(refusal)
+        })
     }
 
     fn switch_upload_ring(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError> {
@@ -673,24 +561,23 @@ impl ObjectBackend for MetalDevice {
                 what: "a buffer without the mark of the upload ring",
             });
         };
-        // Every region held, or none: a write in progress, an opening, or a switch on another
-        // thread leaves everything as it was.
-        for (moved, held) in self.upload_regions.iter().enumerate() {
-            if !held.hold() {
-                for back in self.upload_regions.iter().take(moved) {
-                    back.give_back();
-                }
-                return Ok(RegionOutcome::NotYet);
+        let current = self.upload.load();
+        if let Some(current) = current.as_deref() {
+            // A ring retired never opens again: the one in use is never switched to.
+            if core::ptr::eq(current, &**ring) {
+                return Err(GpuError::UsageMismatch {
+                    what: "a switch to the upload ring in use",
+                });
+            }
+            // Retired once no slice of it lives: a slice alive leaves everything as it was.
+            match current.retire(&self.bridge).map_err(refusal)? {
+                bridge::RetireOutcome::Retired => {}
+                bridge::RetireOutcome::NotYet => return Ok(RegionOutcome::NotYet),
             }
         }
-        // No slice of the ring before is alive; its memory goes with its object.
+        // Every region of the new ring is closed and never submitted; the ring before keeps its
+        // memory until its native object is released.
         self.upload.store(Some(Arc::clone(ring)));
-        for held in &self.upload_regions {
-            // `Relaxed`: published by the store that lets the region go, closed: every region
-            // of the new ring is closed and never submitted.
-            held.taken.store(0, Ordering::Relaxed);
-            held.publish(CLOSED);
-        }
         Ok(RegionOutcome::Opened)
     }
 }

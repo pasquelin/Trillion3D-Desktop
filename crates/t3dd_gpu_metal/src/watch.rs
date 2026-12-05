@@ -1,12 +1,12 @@
 //! The watch of the queues (`docs/design/gpu.md` §3.11, F19): the watcher of the boundary arms
 //! one notification per queue at the lowest value awaited, and sleeps until the first queue that
-//! reaches its value wakes it, or the deadline passes.
+//! reaches its value wakes it, its bell rings, or the deadline passes.
 //!
-//! A cut and a wake are marks the wait reads between its pieces: the watcher of the boundary has
-//! no call that ends its sleep from another thread yet (its bell comes with `metal-pont-copies`,
-//! `docs/design/gpu.md` amendment 20 line 6), so the wait sleeps by pieces of at most
-//! `gpu.watch.metal_slice_us`, the bound the fallback by slices already accepts to see an end of
-//! the card; a notification still ends a piece at once.
+//! A cut and a wake are marks the wait reads before each sleep and after each end of one: each
+//! is posed, then the bell of the watcher rung (`docs/design/gpu.md` amendment 20 line 6), which
+//! ends the sleep of the watch thread at once. In the fallback by slices
+//! (`gpu.watch.metal_mode = slices`), the wait sleeps on the oldest queue by slices of
+//! `gpu.watch.metal_slice_us`, which nothing cuts, and reads the marks between them.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use crossbeam_queue::ArrayQueue;
 use t3dd_base::NanoDuration;
-use t3dd_gpu::{NativeWait, WaitOutcome};
+use t3dd_gpu::{MetalWatchMode, NativeWait, WaitOutcome};
 use t3dd_metal_bridge as bridge;
 
 use crate::device::MetalDevice;
@@ -28,40 +28,60 @@ const NOTHING_ARMED: u64 = u64::MAX;
 pub(crate) struct Watch {
     /// The watcher, taken by the wait of the watch thread and given back after it.
     watcher: ArrayQueue<bridge::Watcher>,
+    /// The bell of the watcher, rung by a cut and a wake from any thread.
+    bell: bridge::WatchBell,
     /// For each queue, the lowest value a notification is armed at and not yet come.
     armed: Box<[AtomicU64]>,
     /// The wait is cut, for good.
     cut: AtomicBool,
-    /// A wake is posed, taken by the next end of a piece.
+    /// A wake is posed, taken by the next wait that reads it.
     woken: AtomicBool,
-    /// The longest piece of a wait.
-    piece: Duration,
+    /// How the watcher waits, `gpu.watch.metal_mode`, read at the opening.
+    mode: MetalWatchMode,
+    /// The slice of a wait in the fallback by slices, in microseconds:
+    /// `gpu.watch.metal_slice_us`, changed at a service point (`set_slice`).
+    slice_us: AtomicU64,
 }
 
 impl Watch {
-    /// The watch of `queues` queues by `watcher`, its pieces of `piece_us` microseconds.
-    pub(crate) fn new(watcher: bridge::Watcher, queues: u32, piece_us: u64) -> Self {
+    /// The watch of `queues` queues by `watcher`, waiting in `mode`, its slices of `slice_us`
+    /// microseconds in the fallback by slices.
+    pub(crate) fn new(
+        watcher: bridge::Watcher,
+        queues: u32,
+        mode: MetalWatchMode,
+        slice_us: u32,
+    ) -> Self {
+        let bell = watcher.bell();
         let cell = ArrayQueue::new(1);
         // An empty queue of one place: the push never fails.
         let _ = cell.push(watcher);
         Self {
             watcher: cell,
+            bell,
             armed: (0..queues).map(|_| AtomicU64::new(NOTHING_ARMED)).collect(),
             cut: AtomicBool::new(false),
             woken: AtomicBool::new(false),
-            piece: Duration::from_micros(piece_us),
+            mode,
+            slice_us: AtomicU64::new(u64::from(slice_us)),
         }
     }
 
-    /// Cuts the wait, for good: the wait in progress returns at the end of its piece.
-    pub(crate) fn cut(&self) {
-        self.cut.store(true, Ordering::Release);
+    /// Takes `slice_us`, a new value of `gpu.watch.metal_slice_us`: the next slice reads it.
+    pub(crate) fn set_slice(&self, slice_us: u32) {
+        self.slice_us.store(u64::from(slice_us), Ordering::Relaxed);
     }
 
-    /// Wakes the wait once: the wait in progress returns at the end of its piece, or the next
-    /// one at once.
+    /// Cuts the wait, for good: the wait in progress returns at once, and every one after.
+    pub(crate) fn cut(&self) {
+        self.cut.store(true, Ordering::Release);
+        self.bell.ring();
+    }
+
+    /// Wakes the wait once: the wait in progress returns at once, or the next one does.
     pub(crate) fn wake(&self) {
         self.woken.store(true, Ordering::Release);
+        self.bell.ring();
     }
 
     /// The mark that ends a wait, if one is posed: a cut first, which stays; a wake, taken.
@@ -113,12 +133,18 @@ impl Watch {
         let total = Duration::from_nanos(timeout.0);
         let deadline = Instant::now().checked_add(total);
         loop {
+            // The oldest queue not reached, the one the fallback by slices sleeps on.
+            let mut oldest = None;
             for wait in armed {
                 let Ok(queue) = device.native_queue(wait.queue) else {
                     continue;
                 };
                 if device.bridge.completed(queue) >= wait.value {
                     return WaitOutcome::Reached;
+                }
+                oldest.get_or_insert((queue, wait.value));
+                if self.mode == MetalWatchMode::Slices {
+                    continue;
                 }
                 let Some(lowest) = self.armed.get(widen(wait.queue.0)) else {
                     continue;
@@ -140,30 +166,59 @@ impl Watch {
             }
             // The watch thread is the bound one: a refusal is the call of another thread, which
             // the layer never makes; it is read as a wake, never as a deadline passed.
-            match watcher.wait(left.min(self.piece)) {
-                Ok(bridge::WakeOutcome::Woken) => {
-                    for (rank, lowest) in self.armed.iter().enumerate() {
-                        if device
-                            .queues
-                            .get(rank)
-                            .is_some_and(|queue| watcher.take_woken(*queue))
-                        {
-                            lowest.store(NOTHING_ARMED, Ordering::Release);
-                        }
-                    }
-                }
-                Ok(bridge::WakeOutcome::TimedOut) => {}
-                Err(_) => return WaitOutcome::Woken,
+            let slept = match self.mode {
+                MetalWatchMode::Notify => self.sleep(device, watcher, left),
+                MetalWatchMode::Slices => self.sleep_a_slice(watcher, oldest, left),
+            };
+            if slept.is_err() {
+                return WaitOutcome::Woken;
             }
+        }
+    }
+
+    /// Sleeps at most `left`, until a notification armed comes or the bell rings: the queues
+    /// whose notification came are armed at nothing again. The marks are read by the loop.
+    fn sleep(
+        &self,
+        device: &MetalDevice,
+        watcher: &bridge::Watcher,
+        left: Duration,
+    ) -> Result<(), bridge::BridgeError> {
+        if watcher.wait(left)? == bridge::WakeOutcome::Woken {
+            for (rank, lowest) in self.armed.iter().enumerate() {
+                if device
+                    .queues
+                    .get(rank)
+                    .is_some_and(|queue| watcher.take_woken(*queue))
+                {
+                    lowest.store(NOTHING_ARMED, Ordering::Release);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Sleeps one slice, at most `left`, on the value of the oldest queue, if any; without one
+    /// (no wait of a known queue), until the deadline or the bell.
+    fn sleep_a_slice(
+        &self,
+        watcher: &bridge::Watcher,
+        oldest: Option<(bridge::NativeQueue, u64)>,
+        left: Duration,
+    ) -> Result<(), bridge::BridgeError> {
+        let slice = Duration::from_micros(self.slice_us.load(Ordering::Relaxed)).min(left);
+        match oldest {
+            Some((queue, value)) => watcher.wait_slice(queue, value, slice).map(|_| ()),
+            None => watcher.wait(left).map(|_| ()),
         }
     }
 }
 
 #[cfg(test)]
 impl Watch {
-    /// The watcher, taken out for a watch of other pieces in a test; dropped before its device.
-    pub(crate) fn take_watcher(&self) -> Option<bridge::Watcher> {
-        self.watcher.pop()
+    /// Whether a wait holds the watcher now.
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.watcher.is_empty()
     }
 
     /// The lowest value a notification of `queue` is armed at and not yet come, if any: a

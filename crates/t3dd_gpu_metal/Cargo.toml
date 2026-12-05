@@ -20,8 +20,6 @@ design = "docs/design/gpu.md"
 t3dd_gpu = { path = "../t3dd_gpu" }
 # Every native call goes through the boundary: this crate holds no `unsafe` (§10).
 t3dd_metal_bridge = { path = "../t3dd_metal_bridge" }
-# The interned name of an adapter.
-t3dd_collections = { path = "../t3dd_collections" }
 # The durations of the contract.
 t3dd_base = { path = "../t3dd_base" }
 # The cells taken and given back by possession, without a lock (§3.10): a batch open, the
@@ -29,8 +27,6 @@ t3dd_base = { path = "../t3dd_base" }
 crossbeam-queue = { workspace = true }
 # The objects of the table, read on the path of an image without a lock (§3.12).
 arc-swap = { workspace = true }
-# Each region of the upload ring on a cache line of its own (amendment 10, line 162).
-crossbeam-utils = { workspace = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dev-dependencies]
 # The conformance suite of the contract (§3.23), played on this realization.
@@ -39,6 +35,7 @@ t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance"] }
 allocation-counter = { workspace = true }
 # The accounts and the names of the objects the tests make.
 t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_collections = { path = "../t3dd_collections" }
 
 [lints]
 workspace = true

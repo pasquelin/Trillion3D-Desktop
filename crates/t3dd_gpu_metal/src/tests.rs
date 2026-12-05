@@ -23,9 +23,8 @@ use t3dd_gpu::{
 
 use t3dd_metal_bridge as bridge;
 
-use crate::device::{MetalDevice, SLICE_US_UNTIL_DECLARED};
+use crate::device::MetalDevice;
 use crate::table::{BufferShape, Found, Native};
-use crate::watch::Watch;
 
 /// How long a step waits for the card.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -43,12 +42,10 @@ const READ_SLOT_BYTES: u64 = 4096;
 const FIRST: ([f32; 4], [u8; 4]) = ([1.0, 0.0, 1.0, 1.0], [255, 0, 255, 255]);
 /// The colour of a second clear.
 const SECOND: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
-/// The slices a cut or a wake from another thread may take to end a wait, its scheduling
-/// included.
-const SLICES_TO_END_A_WAIT: u32 = 20;
-/// A piece of a wait longer than any step waits: only a notification ends it.
-const LONG_PIECE: Duration = Duration::from_secs(10);
-/// The deadline of a wait for a value never submitted: many pieces of a wait long.
+/// The deadline of a wait a cut or a wake from another thread ends: a minute, far past what
+/// the test allows the end to take.
+const CUT_DEADLINE: Duration = Duration::from_secs(60);
+/// The deadline of a wait for a value never submitted.
 const SHORT_DEADLINE: Duration = Duration::from_millis(20);
 /// How soon a notification ends a wait, its scheduling included: far before its deadline.
 const WOKEN_WITHIN: Duration = Duration::from_secs(1);
@@ -543,6 +540,12 @@ fn a_copy_into_a_part_of_a_texture_checks_its_rows_first() {
     }
 }
 
+/// `a_copy_of_rows_into_a_depth_texture_is_a_blocked_path` (`docs/design/gpu.md` amendment 21
+/// line 6, amendment 22 line 6): a copy of rows into a texture of depth is a path blocked named
+/// `depth_texture_copy`; a copy out of one, into a buffer, a slot or another texture of depth, a
+/// path blocked named `depth_texture_read`; each only once its faults are checked: the same copy
+/// without its use is a fault. Fault posed: the depth refused by `copy_uses`, the first copy
+/// returns a fault, the test fails.
 #[test]
 fn a_copy_of_rows_into_a_depth_texture_is_a_blocked_path() {
     let Some(mut card) = Card::open() else {
@@ -554,6 +557,7 @@ fn a_copy_of_rows_into_a_depth_texture_is_a_blocked_path() {
         .with(TextureUsage::COPY_DESTINATION)
         .with(TextureUsage::COPY_SOURCE);
     let depth = card.texture(TextureFormat::Depth32Float, both);
+    let other = card.texture(TextureFormat::Depth32Float, both);
     let unwritable = card.texture(
         TextureFormat::Depth32Float,
         target.with(TextureUsage::COPY_SOURCE),
@@ -562,22 +566,37 @@ fn a_copy_of_rows_into_a_depth_texture_is_a_blocked_path() {
         TextureFormat::Depth32Float,
         target.with(TextureUsage::COPY_DESTINATION),
     );
-    let rows = card.buffer(BufferUsage::COPY_SOURCE);
+    let rows = card.buffer(BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION));
     card.settle();
+    let texels = BufferTexels {
+        range: BufferRange {
+            buffer: BufferRef::Buffer(rows),
+            offset: 0,
+            bytes: u64::from(EXTENT[1]) * u64::from(ROW_BYTES),
+        },
+        row_bytes: ROW_BYTES,
+    };
+    let copy = |copy: TextureCopy| card.encode_alone(|pass| pass.copy_texture(&copy));
     let copy_into = |into: TextureId| {
-        let copy = TextureCopy::BufferToTexture {
-            from: BufferTexels {
-                range: BufferRange {
-                    buffer: BufferRef::Buffer(rows),
-                    offset: 0,
-                    bytes: u64::from(EXTENT[1]) * u64::from(ROW_BYTES),
-                },
-                row_bytes: ROW_BYTES,
-            },
+        copy(TextureCopy::BufferToTexture {
+            from: texels,
             to: corner(into),
             extent: EXTENT,
-        };
-        card.encode_alone(|pass| pass.copy_texture(&copy))
+        })
+    };
+    let copy_out = |from: TextureId| {
+        copy(TextureCopy::TextureToBuffer {
+            from: corner(from),
+            to: texels,
+            extent: EXTENT,
+        })
+    };
+    let copy_between = |from: TextureId| {
+        copy(TextureCopy::TextureToTexture {
+            from: corner(from),
+            to: corner(other),
+            extent: EXTENT,
+        })
     };
     let read_of = |from: TextureId| {
         let mut ticket = None;
@@ -598,14 +617,11 @@ fn a_copy_of_rows_into_a_depth_texture_is_a_blocked_path() {
         assert_eq!(card.ring.abandon(&card.device, ticket), Ok(()));
         report
     };
-    let blocked = |report: &EncodeReport| {
+    let blocked = |report: &EncodeReport, named: &str| {
         report.skipped[SkipReason::PathBlocked as usize] == 1
             && matches!(
                 report.first_skip,
-                Some(GpuError::PathBlocked {
-                    capability: "depth_texture_copy",
-                    ..
-                })
+                Some(GpuError::PathBlocked { capability, .. }) if capability == named
             )
     };
     let faulty = |report: &EncodeReport| {
@@ -614,13 +630,17 @@ fn a_copy_of_rows_into_a_depth_texture_is_a_blocked_path() {
     };
     // Every fault checked first: a path blocked only once the copy is right.
     let rows_in = copy_into(depth);
-    assert!(blocked(&rows_in), "{rows_in:?}");
+    assert!(blocked(&rows_in, "depth_texture_copy"), "{rows_in:?}");
     let not_written = copy_into(unwritable);
     assert!(faulty(&not_written), "{not_written:?}");
-    let read_back = read_of(depth);
-    assert!(blocked(&read_back), "{read_back:?}");
-    let not_read = read_of(unreadable);
-    assert!(faulty(&not_read), "{not_read:?}");
+    for (made, refused) in [
+        (read_of(depth), read_of(unreadable)),
+        (copy_out(depth), copy_out(unreadable)),
+        (copy_between(depth), copy_between(unreadable)),
+    ] {
+        assert!(blocked(&made, "depth_texture_read"), "{made:?}");
+        assert!(faulty(&refused), "{refused:?}");
+    }
 }
 
 /// A read of a texture with several faults says the first in the order of the reference: its
@@ -724,7 +744,7 @@ fn the_upload_ring_switches_only_without_a_live_slice() {
         return;
     };
     let metal = metal(&device);
-    let regions = u64::try_from(metal.upload_regions.len()).unwrap_or(u64::MAX);
+    let regions = u64::try_from(metal.upload_regions.get()).unwrap_or(u64::MAX);
     let desc = buffer_desc(
         regions * READ_SLOT_BYTES,
         MemoryKind::Upload,
@@ -1222,67 +1242,110 @@ fn a_wait_is_reached_at_once_and_times_out_never_before_its_deadline() {
     );
 }
 
+/// The watch of `device` waiting on its main queue for a value never reached, a deadline of a
+/// minute, while this thread poses `pose` once the watch thread holds the watcher: the outcome
+/// and the time from the pose to the end of the wait.
+fn posed_from_another_thread(
+    metal: &MetalDevice,
+    armed: &[NativeWait],
+    pose: &(dyn Fn() + Sync),
+) -> (WaitOutcome, Option<Duration>) {
+    let long = NanoDuration(u64::try_from(CUT_DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    let ended = std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            let outcome = metal.wait_any(armed, long);
+            (outcome, Instant::now())
+        });
+        let in_the_box = Instant::now() + PATIENCE;
+        while !metal.watch.is_waiting() {
+            assert!(Instant::now() < in_the_box, "the watch thread waits");
+            std::thread::yield_now();
+        }
+        let posed = Instant::now();
+        pose();
+        waiter
+            .join()
+            .map(|(outcome, at)| (outcome, at.checked_duration_since(posed)))
+    });
+    ended.unwrap_or_else(|_| panic!("the watch thread ends"))
+}
+
+/// A wait for a value never submitted on the main queue of `device`.
+fn never_reached(device: &GpuDevice) -> [NativeWait; 1] {
+    [NativeWait {
+        queue: device.queues().native(QueueRole::Main),
+        value: u64::MAX,
+    }]
+}
+
+/// `a_cut_wait_returns_at_once` (`docs/design/gpu.md` amendment 21 line 8 (c)), the form of the
+/// reference: a deadline of a minute, cut from another thread: `Cut` within a second; a cut with
+/// no wait in progress: the next wait, and each one after, returns `Cut` at once. Fault posed: a
+/// cut the wait does not read (its mark posed without the bell, or never read), the wait lasts
+/// its minute, the test fails.
 #[test]
-fn a_cut_or_a_wake_from_another_thread_ends_the_wait_within_its_slices() {
+fn a_cut_wait_returns_at_once() {
     let Some(device) = open(&DeviceOptions::default()) else {
         return;
     };
     let metal = metal(&device);
-    let armed = [NativeWait {
-        queue: device.queues().native(QueueRole::Main),
-        value: u64::MAX,
-    }];
-    let long = NanoDuration(u64::try_from(PATIENCE.as_nanos()).unwrap_or(u64::MAX));
-    let bound = Duration::from_micros(SLICE_US_UNTIL_DECLARED) * SLICES_TO_END_A_WAIT;
-    // Posed from this thread while the watch thread sleeps, its one wait after the other:
-    // measured from the pose.
-    let ready = Barrier::new(2);
-    let poses: [&(dyn Fn() + Sync); 2] = [&|| metal.wake_wait(), &|| metal.cut_wait()];
-    let ends = std::thread::scope(|scope| {
-        let waiter = scope.spawn(|| {
-            poses.map(|_| {
-                ready.wait();
-                (metal.wait_any(&armed, long), Instant::now())
-            })
-        });
-        let posed = poses.map(|pose| {
-            ready.wait();
-            std::thread::sleep(bound);
-            let posed = Instant::now();
-            pose();
-            posed
-        });
-        waiter.join().map(|ends| {
-            let mut posed = posed.into_iter();
-            // A wait ended before its pose took no time: `None`, which fails below.
-            ends.map(|(outcome, at)| {
-                let took = posed
-                    .next()
-                    .and_then(|posed| at.checked_duration_since(posed));
-                (outcome, took)
-            })
-        })
-    });
-    let Ok([woken, cut]) = ends else {
-        panic!("the watch thread ends");
+    let armed = never_reached(&device);
+    let (outcome, took) = posed_from_another_thread(metal, &armed, &|| metal.cut_wait());
+    assert!(
+        outcome == WaitOutcome::Cut && took.is_some_and(|took| took < WOKEN_WITHIN),
+        "a cut ends the wait at once: {outcome:?} after {took:?}"
+    );
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
     };
-    // Ended after its pose, within the slices a wait may take, its scheduling included.
-    let within = |took: Option<Duration>| took.is_some_and(|took| took < bound);
+    let metal = self::metal(&device);
+    let armed = never_reached(&device);
+    let long = NanoDuration(u64::try_from(CUT_DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    metal.cut_wait();
+    let started = Instant::now();
+    for _ in 0..2 {
+        assert_eq!(metal.wait_any(&armed, long), WaitOutcome::Cut);
+    }
+    assert!(started.elapsed() < WOKEN_WITHIN, "{:?}", started.elapsed());
+}
+
+/// `a_wake_wait_returns_at_once` (`docs/design/gpu.md` amendment 21 line 8 (c)): a wake from
+/// another thread ends a wait of a minute: `Woken` within a second; a wake with no wait in
+/// progress: the one next wait returns `Woken`, the one after waits for its deadline. Fault
+/// posed: the wake kept after it is read, the second wait returns `Woken`, the test fails.
+#[test]
+fn a_wake_wait_returns_at_once() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let armed = never_reached(&device);
+    let (outcome, took) = posed_from_another_thread(metal, &armed, &|| metal.wake_wait());
     assert!(
-        woken.0 == WaitOutcome::Woken && within(woken.1),
-        "a wake ends the wait: {woken:?}"
+        outcome == WaitOutcome::Woken && took.is_some_and(|took| took < WOKEN_WITHIN),
+        "a wake ends the wait at once: {outcome:?} after {took:?}"
     );
+    // On a device of its own, whose watcher this thread binds.
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = self::metal(&device);
+    let armed = never_reached(&device);
+    let short = NanoDuration(u64::try_from(SHORT_DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    metal.wake_wait();
+    assert_eq!(metal.wait_any(&armed, short), WaitOutcome::Woken);
+    let started = Instant::now();
+    assert_eq!(metal.wait_any(&armed, short), WaitOutcome::TimedOut);
     assert!(
-        cut.0 == WaitOutcome::Cut && within(cut.1),
-        "a cut ends the wait: {cut:?}"
+        started.elapsed() >= SHORT_DEADLINE,
+        "{:?}",
+        started.elapsed()
     );
-    // A cut stays.
-    assert_eq!(metal.wait_any(&armed, long), WaitOutcome::Cut);
 }
 
 /// The copy queue wakes the watch while the main queue is still short of its value: one
-/// notification armed per queue, the first reached wakes it. Its pieces are longer than the
-/// deadline, so nothing but a notification ends it before. Fault posed: only the first queue of
+/// notification armed per queue, the first reached wakes it. In `notify`, the wait sleeps in one
+/// piece to its deadline, so nothing but a notification ends it before. Fault posed: only the first queue of
 /// the list armed; the wait sleeps to its deadline, and the test falls.
 #[test]
 fn metal_watch_wakes_on_first_queue() {
@@ -1316,22 +1379,19 @@ fn metal_watch_wakes_on_first_queue() {
             value: next_copy,
         },
     ];
-    let watcher = metal
-        .watch
-        .take_watcher()
-        .unwrap_or_else(|| panic!("the watcher is free"));
-    let pieces = u64::try_from(LONG_PIECE.as_micros()).unwrap_or(u64::MAX);
-    let watch = Watch::new(
-        watcher,
-        u32::try_from(metal.queues.len()).unwrap_or(u32::MAX),
-        pieces,
-    );
+    let watch = &metal.watch;
     let deadline = NanoDuration(u64::try_from(PATIENCE.as_nanos()).unwrap_or(u64::MAX));
     let ready = Barrier::new(2);
     let (ended, posed, value) = std::thread::scope(|scope| {
         let waiter = scope.spawn(|| {
             ready.wait();
-            (watch.wait_any(metal, &armed, deadline), Instant::now())
+            // The wake the submission poses ends a wait first: the wait is taken again.
+            loop {
+                let outcome = watch.wait_any(metal, &armed, deadline);
+                if outcome != WaitOutcome::Woken {
+                    break (outcome, Instant::now());
+                }
+            }
         });
         ready.wait();
         // The value is submitted once the notification of the copy queue is armed.

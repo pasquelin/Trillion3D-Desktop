@@ -17,19 +17,33 @@ use t3dd_gpu::{
     BatchKind, BatchList, BufferUsage, CommandTape, CopyKind, EXTENT_AXES, EncodeReport, GpuError,
     HandleTable, HandleWord, KeptBatch, KeptStale, LoadAction, MemoryKind, NativeBatch,
     NativeQueue, NativeWait, Opcode, PLACE_FIELDS, ReadKind, ReadRingId, Resolved, SkipReason,
-    SlotRead, StageMask, SubmitBackend, SyncCut, TextureFormat, TextureUsage, WaitOutcome,
-    read_cuts,
+    SlotRead, StageMask, SubmitBackend, SyncCut, Technique, TextureFormat, TextureUsage,
+    WaitOutcome, read_cuts,
 };
 use t3dd_metal_bridge as bridge;
 
 use crate::device::{MetalDevice, blocked, refusal};
 use crate::table::{BufferShape, Found, Native, widen};
 
+/// Where the parts of a batch come from, and go back to once it is spent.
+#[derive(Debug)]
+enum BatchPool {
+    /// A pool of the background reservoir, held by the batch until it is spent.
+    Background(bridge::BackgroundPool),
+    /// The reserve of a case of image, at `(queue, region, part)`, which stays in its case: taken
+    /// out by its guard for the opening, the end and the giving back of the batch.
+    Image {
+        queue: usize,
+        region: usize,
+        part: usize,
+    },
+}
+
 /// A batch open, in its case.
 #[derive(Debug)]
 struct OpenBatch {
-    /// The pool its parts come from, back to its reservoir once the batch is spent.
-    pool: bridge::BackgroundPool,
+    /// The pool its parts come from.
+    pool: BatchPool,
     /// The batch of the boundary.
     batch: bridge::NativeBatch,
     /// The queue of the layer it is for.
@@ -59,7 +73,7 @@ struct BatchCase {
 #[derive(Debug)]
 struct Scratch {
     batches: Vec<bridge::NativeBatch>,
-    pools: Vec<bridge::BackgroundPool>,
+    pools: Vec<BatchPool>,
     spent: Vec<bridge::SpentBatch>,
     waits: Vec<bridge::NativeWait>,
     cases: Vec<u32>,
@@ -298,15 +312,26 @@ fn skip(error: bridge::BridgeError) -> (SkipReason, GpuError) {
 /// uploads, which the boundary does not copy rows into. A texture of depth passes: its copy is a
 /// path blocked, said once every fault is checked (`docs/design/gpu.md` amendment 21 line 6).
 fn copy_uses(source: BufferUsage, target: NamedTexture) -> Result<(), Skip> {
-    let refused = |what| Err((SkipReason::Faulty, GpuError::UsageMismatch { what }));
     if !source.contains(BufferUsage::COPY_SOURCE) {
-        return refused("a copy from a resource without copy_source");
+        return Err((
+            SkipReason::Faulty,
+            GpuError::UsageMismatch {
+                what: "a copy from a resource without copy_source",
+            },
+        ));
     }
+    copy_into(target)
+}
+
+/// A copy into `target`, refused unless a copy may write it and it is outside the memory of
+/// uploads, which the boundary does not copy into.
+fn copy_into(target: NamedTexture) -> Result<(), Skip> {
+    let refused = |what| Err((SkipReason::Faulty, GpuError::UsageMismatch { what }));
     if !target.usage.contains(TextureUsage::COPY_DESTINATION) {
         return refused("a copy into a resource without copy_destination");
     }
     if target.kind == MemoryKind::Upload {
-        return refused("a copy of rows into a texture in upload memory");
+        return refused("a copy into a texture in upload memory");
     }
     Ok(())
 }
@@ -338,12 +363,50 @@ const fn later(capability: &'static str) -> (SkipReason, GpuError) {
     (SkipReason::PathBlocked, blocked(capability))
 }
 
-/// The capability of a copy with a texture of depth, which the boundary does not carry before
-/// its states of depth (`docs/design/gpu.md` amendment 21 line 6).
-const DEPTH_TEXTURE_COPY: &str = "depth_texture_copy";
+/// The skip of a copy of rows into a texture of depth, which the boundary does not carry before
+/// its states of depth (`docs/design/gpu.md` amendment 22 line 6).
+fn depth_copy_blocked() -> Skip {
+    later(Technique::DepthTextureCopy.name())
+}
+
+/// The skip of a copy out of a texture of depth, into a buffer, a slot or another texture: the
+/// same wait for the states of depth of the boundary.
+fn depth_read_blocked() -> Skip {
+    later(Technique::DepthTextureRead.name())
+}
+
+/// The fault of a copy whose source and destination share a texel of one texture.
+const OVERLAPPING: Skip = (
+    SkipReason::Faulty,
+    GpuError::OutOfBounds {
+        what: "a copy within one resource whose source and destination overlap",
+    },
+);
+
+/// Whether `extent` texels from `from` and from `to`, two places of one texture, share a texel.
+fn overlap(from: [u32; PLACE_FIELDS], to: [u32; PLACE_FIELDS], extent: [u32; EXTENT_AXES]) -> bool {
+    let [from_level, from_layer, from_x, from_y] = from.map(u64::from);
+    let [to_level, to_layer, to_x, to_y] = to.map(u64::from);
+    let [width, height] = extent.map(u64::from);
+    from_level == to_level
+        && from_layer == to_layer
+        && from_x < to_x + width
+        && to_x < from_x + width
+        && from_y < to_y + height
+        && to_y < from_y + height
+}
+
+/// The origin of a place on its one level and its one layer.
+const fn origin(place: [u32; PLACE_FIELDS]) -> [u32; EXTENT_AXES] {
+    [place[2], place[3]]
+}
 
 /// Why a command is skipped.
 type Skip = (SkipReason, GpuError);
+
+/// Fixed (platform): a fill of Metal starts and ends on a word of four bytes (macOS; `docs/
+/// design/gpu.md` amendment 10 line 206), as the reference asks of every fill.
+const FILL_ALIGN: u64 = 4;
 
 /// The skip of a command whose words do not hold its format.
 const OUTSIDE: Skip = (
@@ -452,15 +515,28 @@ impl MetalDevice {
 
     /// The colour attachments of a render pass, `colours` of them in `words`, each resolved
     /// and checked, by everything a clear of the boundary refuses, before any is cleared, its
-    /// residency included: a pass refused leaves nothing in the batch.
+    /// residency included: a pass refused leaves nothing in the batch. A pass past the colour
+    /// targets of Metal is a fault before any clear (P40; `docs/design/gpu.md` amendment 21 line
+    /// 4). The clears resolved, each slot and its colour, are kept in `clears`, on the stack: the
+    /// clears read it, never the table again.
     fn attachments(
         &self,
         handles: &HandleTable<'_>,
         mut words: t3dd_gpu::CommandWords<'_>,
         colours: u32,
+        clears: &mut [Option<(bridge::NativeSlot, [f32; 4])>; bridge::APPLE_COLOR_TARGETS_PER_PASS],
     ) -> Result<(), Skip> {
-        for _ in 0..colours {
-            let ((target, place), _, _) = words.attachment().ok_or(OUTSIDE)?;
+        let count = widen(colours);
+        if count > bridge::APPLE_COLOR_TARGETS_PER_PASS {
+            return Err((
+                SkipReason::Faulty,
+                GpuError::OutOfBounds {
+                    what: "colour attachments past the targets of a pass",
+                },
+            ));
+        }
+        for kept in clears.iter_mut().take(count) {
+            let ((target, place), load, _) = words.attachment().ok_or(OUTSIDE)?;
             let texture = self.texture(handles, target)?;
             if !texture.usage.contains(TextureUsage::RENDER_TARGET) {
                 return Err((
@@ -486,6 +562,24 @@ impl MetalDevice {
             if !self.bridge.is_ready(texture.slot).map_err(skip)? {
                 return Err((SkipReason::NotResidentYet, GpuError::NotResidentYet));
             }
+            if let LoadAction::Clear(colour) = load {
+                *kept = Some((texture.slot, colour));
+            }
+        }
+        Ok(())
+    }
+
+    /// The step of rows of a copy between a buffer and a texture of `texel` bytes, at most a row
+    /// of the largest side of a texture of the adapter (P53; `docs/design/gpu.md` amendment 21
+    /// line 5): a fault before any path blocked, and before the boundary.
+    fn row_step_within_side(&self, row_bytes: u64, texel: u64) -> Result<(), Skip> {
+        if row_bytes > texel.saturating_mul(u64::from(self.max_texture_side)) {
+            return Err((
+                SkipReason::Faulty,
+                GpuError::OutOfBounds {
+                    what: "a step of rows past a row of the largest side of a texture",
+                },
+            ));
         }
         Ok(())
     }
@@ -559,23 +653,24 @@ impl MetalDevice {
                 }
                 let texel = named.format.texel_bytes();
                 let row = u64::from(extent[0]) * texel;
-                if row_bytes < row
-                    || !row_bytes.is_multiple_of(texel)
-                    || rows_span(extent[1], row_bytes, row) > ring.slot_bytes
-                {
+                // The slot holds what the reader receives, a row per step, the last one whole
+                // (`docs/design/gpu.md` amendment 22 line 4): a defense, which the recording,
+                // refusing first, makes unreachable by a tape recorded.
+                let slot_holds = u64::from(extent[1])
+                    .checked_mul(row_bytes)
+                    .is_some_and(|bytes| bytes <= ring.slot_bytes);
+                if row_bytes < row || !row_bytes.is_multiple_of(texel) || !slot_holds {
                     return Err(OUTSIDE);
                 }
+                self.row_step_within_side(row_bytes, texel)?;
                 if named.format == TextureFormat::Depth32Float {
-                    return Err(later(DEPTH_TEXTURE_COPY));
-                }
-                // The boundary copies a whole texture, its rows packed: a part of one, or rows
-                // spaced to the alignment of the copies past their texels, waits for its call.
-                let tight = u64::from(named.extent[0]) * texel;
-                if place != [0; PLACE_FIELDS] || extent != named.extent || row_bytes != tight {
-                    return Err(later("read_back_texture_region"));
+                    return Err(depth_read_blocked());
                 }
                 bridge::ReadSource::Texture {
                     texture: named.slot,
+                    origin: origin(place),
+                    extent,
+                    bytes_per_row: row_bytes,
                 }
             }
         };
@@ -585,6 +680,217 @@ impl MetalDevice {
             .readback_slot_in(ring.native, widen(index))
             .map_err(skip)?;
         batch.read_back(&self.bridge, from, slot).map_err(skip)
+    }
+
+    /// The rows of a buffer a copy names, `rows` from `offset` for `bytes`, read `row_bytes`
+    /// apart for `extent` texels of `texel` bytes, checked in the order of the reference: the
+    /// buffer found and the range the tape declares inside it, the rows read inside that range,
+    /// each as long as a row of the region, the last one tight, their start and their step on a
+    /// texel; then the step within the largest side (P53).
+    fn rows_of(
+        &self,
+        handles: &HandleTable<'_>,
+        (rows, offset, bytes): (HandleWord, u64, u64),
+        row_bytes: u64,
+        extent: [u32; EXTENT_AXES],
+        texel: u64,
+    ) -> Result<(bridge::NativeSlot, BufferShape), Skip> {
+        let (buffer, shape) = self.buffer(handles, rows)?;
+        let row = u64::from(extent[0]) * texel;
+        let in_buffer = offset
+            .checked_add(bytes)
+            .is_some_and(|end| end <= shape.bytes);
+        let on_texel = offset.is_multiple_of(texel) && row_bytes.is_multiple_of(texel);
+        if !in_buffer
+            || row_bytes < row
+            || bytes < rows_span(extent[1], row_bytes, row)
+            || !on_texel
+        {
+            return Err(OUTSIDE);
+        }
+        self.row_step_within_side(row_bytes, texel)?;
+        Ok((buffer, shape))
+    }
+
+    /// Encodes a copy of rows of a buffer into a region of a texture. Every fault before the
+    /// path blocked of a texture of depth: the region inside the texture, of its one level and its
+    /// one layer; the rows (`rows_of`); the uses of the buffer and of the texture, and its memory.
+    fn copy_rows_in(
+        &self,
+        handles: &HandleTable<'_>,
+        mut words: t3dd_gpu::CommandWords<'_>,
+        batch: &mut bridge::NativeBatch,
+    ) -> Result<(), Skip> {
+        let (rows, row_bytes) = words.texels().ok_or(OUTSIDE)?;
+        let (texture, place) = words.region().ok_or(OUTSIDE)?;
+        let extent = [words.word(), words.word()];
+        let destination = self.texture(handles, texture)?;
+        if !region_inside(place, extent, destination.extent) {
+            return Err(OUTSIDE);
+        }
+        let row_bytes = u64::from(row_bytes);
+        let texel = destination.format.texel_bytes();
+        let (source, shape) = self.rows_of(handles, rows, row_bytes, extent, texel)?;
+        copy_uses(shape.usage, destination)?;
+        if destination.format == TextureFormat::Depth32Float {
+            return Err(depth_copy_blocked());
+        }
+        let copy = bridge::BufferToTexture {
+            source,
+            source_offset: rows.1,
+            bytes_per_row: row_bytes,
+            destination: destination.slot,
+            origin: origin(place),
+            extent,
+        };
+        batch
+            .copy_buffer_to_texture(&self.bridge, &copy)
+            .map_err(skip)
+    }
+
+    /// Encodes a copy of a region of a texture into the rows of a buffer: the region, the rows,
+    /// the uses, then the path blocked of a texture of depth.
+    fn copy_rows_out(
+        &self,
+        handles: &HandleTable<'_>,
+        mut words: t3dd_gpu::CommandWords<'_>,
+        batch: &mut bridge::NativeBatch,
+    ) -> Result<(), Skip> {
+        let (texture, place) = words.region().ok_or(OUTSIDE)?;
+        let (rows, row_bytes) = words.texels().ok_or(OUTSIDE)?;
+        let extent = [words.word(), words.word()];
+        let source = self.texture(handles, texture)?;
+        if !region_inside(place, extent, source.extent) {
+            return Err(OUTSIDE);
+        }
+        let row_bytes = u64::from(row_bytes);
+        let texel = source.format.texel_bytes();
+        let (destination, shape) = self.rows_of(handles, rows, row_bytes, extent, texel)?;
+        let refused = |what| Err((SkipReason::Faulty, GpuError::UsageMismatch { what }));
+        if !source.usage.contains(TextureUsage::COPY_SOURCE) {
+            return refused("a copy from a resource without copy_source");
+        }
+        if !shape.usage.contains(BufferUsage::COPY_DESTINATION) {
+            return refused("a copy into a resource without copy_destination");
+        }
+        if source.format == TextureFormat::Depth32Float {
+            return Err(depth_read_blocked());
+        }
+        let copy = bridge::TextureToBuffer {
+            source: source.slot,
+            origin: origin(place),
+            extent,
+            destination,
+            destination_offset: rows.1,
+            bytes_per_row: row_bytes,
+        };
+        batch
+            .copy_texture_to_buffer(&self.bridge, &copy)
+            .map_err(skip)
+    }
+
+    /// Encodes a copy between two regions of textures: each region inside its texture, one
+    /// format, the uses and the memory of the destination, two regions of one texture apart;
+    /// then the path blocked of a texture of depth.
+    fn copy_between_textures(
+        &self,
+        handles: &HandleTable<'_>,
+        mut words: t3dd_gpu::CommandWords<'_>,
+        batch: &mut bridge::NativeBatch,
+    ) -> Result<(), Skip> {
+        let (from, from_place) = words.region().ok_or(OUTSIDE)?;
+        let (to, to_place) = words.region().ok_or(OUTSIDE)?;
+        let extent = [words.word(), words.word()];
+        let source = self.texture(handles, from)?;
+        if !region_inside(from_place, extent, source.extent) {
+            return Err(OUTSIDE);
+        }
+        let destination = self.texture(handles, to)?;
+        if !region_inside(to_place, extent, destination.extent) {
+            return Err(OUTSIDE);
+        }
+        if source.format != destination.format {
+            return Err((
+                SkipReason::Faulty,
+                GpuError::InvalidDescription {
+                    reason: "a copy between textures of one format",
+                },
+            ));
+        }
+        if !source.usage.contains(TextureUsage::COPY_SOURCE) {
+            return Err((
+                SkipReason::Faulty,
+                GpuError::UsageMismatch {
+                    what: "a copy from a resource without copy_source",
+                },
+            ));
+        }
+        copy_into(destination)?;
+        if source.slot == destination.slot && overlap(from_place, to_place, extent) {
+            return Err(OVERLAPPING);
+        }
+        if source.format == TextureFormat::Depth32Float {
+            return Err(depth_read_blocked());
+        }
+        let copy = bridge::TextureCopy {
+            source: source.slot,
+            source_origin: origin(from_place),
+            destination: destination.slot,
+            destination_origin: origin(to_place),
+            extent,
+        };
+        batch.copy_texture(&self.bridge, &copy).map_err(skip)
+    }
+
+    /// Encodes a fill of a range of a buffer by a word: the range inside the buffer, on a word,
+    /// into a buffer a copy writes. Metal fills by a byte: a word whose four bytes differ is a
+    /// path blocked until the kernel of fills (`docs/design/gpu.md` amendment 20 line 5 (a)); an
+    /// empty range fills nothing.
+    fn fill(
+        &self,
+        handles: &HandleTable<'_>,
+        mut words: t3dd_gpu::CommandWords<'_>,
+        batch: &mut bridge::NativeBatch,
+    ) -> Result<(), Skip> {
+        let (target, offset, bytes) = words.range().ok_or(OUTSIDE)?;
+        let value = words.word();
+        let (buffer, shape) = self.buffer(handles, target)?;
+        if !offset
+            .checked_add(bytes)
+            .is_some_and(|end| end <= shape.bytes)
+        {
+            return Err(OUTSIDE);
+        }
+        if !offset.is_multiple_of(FILL_ALIGN) || !bytes.is_multiple_of(FILL_ALIGN) {
+            return Err((
+                SkipReason::Faulty,
+                GpuError::OutOfBounds {
+                    what: "a fill not aligned on its word",
+                },
+            ));
+        }
+        if !shape.usage.contains(BufferUsage::COPY_DESTINATION) {
+            return Err((
+                SkipReason::Faulty,
+                GpuError::UsageMismatch {
+                    what: "a fill into a buffer without copy_destination",
+                },
+            ));
+        }
+        let [byte, rest @ ..] = value.to_le_bytes();
+        if rest.iter().any(|other| *other != byte) {
+            return Err(later(Opcode::FillBuffer.as_str()));
+        }
+        if bytes == 0 {
+            return Ok(());
+        }
+        let fill = bridge::BufferFill {
+            buffer,
+            offset,
+            bytes,
+            byte,
+        };
+        batch.fill_buffer(&self.bridge, &fill).map_err(skip)
     }
 
     /// Encodes one command into `open`.
@@ -629,52 +935,12 @@ impl MetalDevice {
                 };
                 batch.copy_buffer(&self.bridge, &copy).map_err(skip)
             }
-            Opcode::CopyTexture => {
-                // The boundary copies rows of a buffer into a whole 2D texture alone.
-                if CopyKind::of(words.word()) != Some(CopyKind::BufferToTexture) {
-                    return Err(later("copy_texture"));
-                }
-                let ((rows, offset, bytes), row_bytes) = words.texels().ok_or(OUTSIDE)?;
-                let (texture, place) = words.region().ok_or(OUTSIDE)?;
-                let extent = [words.word(), words.word()];
-                let destination = self.texture(handles, texture)?;
-                // Before what the boundary does not carry yet: the region inside the texture,
-                // of its one level and its one layer, then the buffer of the rows found and the
-                // range the tape declares inside it, the rows read inside that range, each as
-                // long as a row of the region, the last one tight, their start and their step
-                // on a texel, then the uses of both, a texture of colour and its memory.
-                if !region_inside(place, extent, destination.extent) {
-                    return Err(OUTSIDE);
-                }
-                let (source, shape) = self.buffer(handles, rows)?;
-                let texel = destination.format.texel_bytes();
-                let row = u64::from(extent[0]) * texel;
-                let needed = rows_span(extent[1], u64::from(row_bytes), row);
-                let in_buffer = offset
-                    .checked_add(bytes)
-                    .is_some_and(|end| end <= shape.bytes);
-                let on_texel =
-                    offset.is_multiple_of(texel) && u64::from(row_bytes).is_multiple_of(texel);
-                if !in_buffer || u64::from(row_bytes) < row || bytes < needed || !on_texel {
-                    return Err(OUTSIDE);
-                }
-                copy_uses(shape.usage, destination)?;
-                if destination.format == TextureFormat::Depth32Float {
-                    return Err(later(DEPTH_TEXTURE_COPY));
-                }
-                if place != [0; PLACE_FIELDS] || extent != destination.extent {
-                    return Err(later("copy_texture_region"));
-                }
-                let copy = bridge::BufferToTexture {
-                    source,
-                    source_offset: offset,
-                    bytes_per_row: u64::from(row_bytes),
-                    destination: destination.slot,
-                };
-                batch
-                    .copy_buffer_to_texture(&self.bridge, &copy)
-                    .map_err(skip)
-            }
+            Opcode::CopyTexture => match CopyKind::of(words.word()).ok_or(OUTSIDE)? {
+                CopyKind::BufferToTexture => self.copy_rows_in(handles, words, batch),
+                CopyKind::TextureToBuffer => self.copy_rows_out(handles, words, batch),
+                CopyKind::TextureToTexture => self.copy_between_textures(handles, words, batch),
+            },
+            Opcode::FillBuffer => self.fill(handles, words, batch),
             Opcode::BeginRender => {
                 let counts = words.word();
                 let _flags = words.word();
@@ -682,17 +948,14 @@ impl MetalDevice {
                 if counts >> u16::BITS != 0 {
                     return Err(later("depth_attachment"));
                 }
-                // Every attachment checked first, on a copy of the words: nothing is cleared
-                // for a pass refused.
-                self.attachments(handles, words, colours)?;
-                for _ in 0..colours {
-                    let ((target, _), load, _) = words.attachment().ok_or(OUTSIDE)?;
-                    if let LoadAction::Clear(colour) = load {
-                        let slot = self.texture(handles, target)?.slot;
-                        batch
-                            .clear(&self.bridge, slot, colour.map(f64::from))
-                            .map_err(skip)?;
-                    }
+                // Every attachment checked and resolved first: nothing is cleared for a pass
+                // refused.
+                let mut clears = [None; bridge::APPLE_COLOR_TARGETS_PER_PASS];
+                self.attachments(handles, words, colours, &mut clears)?;
+                for (slot, colour) in clears.iter().flatten() {
+                    batch
+                        .clear(&self.bridge, *slot, colour.map(f64::from))
+                        .map_err(skip)?;
                 }
                 Ok(())
             }
@@ -704,7 +967,6 @@ impl MetalDevice {
             | Opcode::DrawMeshIndirect
             | Opcode::Dispatch
             | Opcode::DispatchIndirect
-            | Opcode::FillBuffer
             | Opcode::BuildAccel
             | Opcode::BeginTiming
             | Opcode::EndTiming => Err(later(opcode.as_str())),
@@ -781,7 +1043,11 @@ impl MetalDevice {
             .and_then(|mut pool| {
                 self.bridge
                     .open_batch(&mut pool, bridge::BatchKind::Background)
-                    .map(|batch| OpenBatch { pool, batch, queue })
+                    .map(|batch| OpenBatch {
+                        pool: BatchPool::Background(pool),
+                        batch,
+                        queue,
+                    })
                     .map_err(|error| self.pool_refusal(queue, error))
             });
         match opened {
@@ -796,15 +1062,12 @@ impl MetalDevice {
 
     /// The batch `out` names, taken out of its case for an encoding, or opened in a new case and
     /// named in `out` when `out` is empty.
-    fn take_open(&self, out: &mut NativeBatch) -> Result<(u32, OpenBatch), GpuError> {
-        // The reserves of an image come with their cases, in the second part of this lot
-        // (`docs/design/gpu.md` amendment 20 lines 1 to 3): until then, an image batch is
-        // refused.
-        if out.kind() == BatchKind::Image {
-            return Err(blocked("image_batch"));
-        }
+    fn take_open(&self, out: &mut NativeBatch, part: u32) -> Result<(u32, OpenBatch), GpuError> {
         let Some((case, generation, device)) = out.named() else {
-            let (case, open) = self.open_background(out.queue())?;
+            let (case, open) = match out.kind() {
+                BatchKind::Image => self.open_image(out.queue(), part)?,
+                BatchKind::Background => self.open_background(out.queue())?,
+            };
             out.fill(case, self.batches.generation(case), self.batches.device)?;
             return Ok((case, open));
         };
@@ -823,12 +1086,98 @@ impl MetalDevice {
         }
     }
 
+    /// Opens a batch of image for `queue` and the part `part` of the image, in a case: the
+    /// reserve of the case of image `(queue, region, part)` taken out by its guard for the
+    /// opening, then put back (`docs/design/gpu.md` amendment 20 line 2).
+    fn open_image(&self, queue: NativeQueue, part: u32) -> Result<(u32, OpenBatch), GpuError> {
+        let (region, taken) = self.image_cases.held();
+        // A part past those `reserve_image_pools` took: an encoding without the claim of its
+        // cases, a fault of construction; before any native call.
+        if part >= taken {
+            return Err(GpuError::UsageMismatch {
+                what: "a part of an image past the cases its claim took",
+            });
+        }
+        let rank = widen(queue.0);
+        let part = widen(part);
+        let mut reserve = self.image_cases.take(rank, region, part)?;
+        let case = self.batches.free.pop().ok_or(GpuError::TableFull {
+            table: "batches open",
+            capacity: u32::try_from(self.batches.cases.len()).unwrap_or(u32::MAX),
+            setting: "gpu.pools.max_per_queue",
+        })?;
+        match self
+            .bridge
+            .open_batch(&mut reserve, bridge::BatchKind::Frame)
+        {
+            Ok(batch) => Ok((
+                case,
+                OpenBatch {
+                    pool: BatchPool::Image {
+                        queue: rank,
+                        region,
+                        part,
+                    },
+                    batch,
+                    queue,
+                },
+            )),
+            Err(error) => {
+                // The case was free: it goes back as it was.
+                let _ = self.batches.free.push(case);
+                Err(self.pool_refusal(queue, error))
+            }
+        }
+    }
+
+    /// Throws `batch` away in `pool`, its own: the parts go back to the pool.
+    fn discard_in(&self, pool: &mut BatchPool, batch: bridge::NativeBatch) {
+        match pool {
+            // Its own pool: never refused.
+            BatchPool::Background(pool) => {
+                let _ = pool.discard(batch);
+            }
+            BatchPool::Image {
+                queue,
+                region,
+                part,
+            } => {
+                // Out of its case while a part of a later image holds it: the batch goes by its
+                // own end, which gives its parts to the guard of the boundary, never lost.
+                if let Ok(mut reserve) = self.image_cases.take(*queue, *region, *part) {
+                    let _ = reserve.discard(batch);
+                }
+            }
+        }
+    }
+
+    /// Gives `spent` back to `pool`, its own, once submitted: the pool goes back to its
+    /// reservoir, or the reserve stays in its case.
+    fn recycle_in(&self, pool: &mut BatchPool, spent: bridge::SpentBatch) {
+        match pool {
+            // Its own pool: never refused.
+            BatchPool::Background(pool) => {
+                let _ = pool.recycle(spent);
+            }
+            BatchPool::Image {
+                queue,
+                region,
+                part,
+            } => {
+                // Exchanged since its opening, the reserve refuses the parts of another: they go
+                // by their own end, to the guard of the boundary, never lost.
+                if let Ok(mut reserve) = self.image_cases.take(*queue, *region, *part) {
+                    let _ = reserve.recycle(spent);
+                }
+            }
+        }
+    }
+
     /// Ends the batches taken out of their cases for a submission refused: each thrown away in
     /// its pool, its case free again.
     fn throw_away(&self, scratch: &mut Scratch) {
         for (batch, mut pool) in scratch.batches.drain(..).zip(scratch.pools.drain(..)) {
-            // Its own pool: never refused.
-            let _ = pool.discard(batch);
+            self.discard_in(&mut pool, batch);
         }
         for case in scratch.cases.drain(..) {
             self.batches.end(case);
@@ -852,7 +1201,7 @@ impl MetalDevice {
         for tape in tapes {
             self.encode_tape(tape, handles, &mut open, &mut report);
         }
-        let _ = open.pool.discard(open.batch);
+        self.discard_in(&mut open.pool, open.batch);
         self.batches.end(case);
         report
     }
@@ -863,11 +1212,11 @@ impl SubmitBackend for MetalDevice {
         &self,
         block: &[&CommandTape],
         handles: &HandleTable<'_>,
-        _part: u32,
+        part: u32,
         out: &mut NativeBatch,
     ) -> EncodeReport {
         let mut report = EncodeReport::default();
-        let (case, mut open) = match self.take_open(out) {
+        let (case, mut open) = match self.take_open(out, part) {
             Ok(taken) => taken,
             Err(error) => {
                 report.refused = Some(error);
@@ -882,6 +1231,11 @@ impl SubmitBackend for MetalDevice {
             let _ = held.open.push(open);
         }
         report
+    }
+
+    fn reserve_image_pools(&self, region: u32, parts: u32) -> Result<u32, GpuError> {
+        self.image_cases
+            .reserve(&self.bridge, self.queues.len(), region, parts)
     }
 
     fn encode_kept(
@@ -920,8 +1274,7 @@ impl SubmitBackend for MetalDevice {
             match self.batches.case(case, generation, device) {
                 Ok(held) => {
                     if let Some(mut open) = held.open.pop() {
-                        // Its own pool: never refused.
-                        let _ = open.pool.discard(open.batch);
+                        self.discard_in(&mut open.pool, open.batch);
                     }
                     self.batches.end(case);
                 }
@@ -1112,8 +1465,7 @@ impl MetalDevice {
         {
             Ok(value) => {
                 for (spent, mut pool) in scratch.spent.drain(..).zip(scratch.pools.drain(..)) {
-                    // Its own pool: never refused. The pool goes back to its reservoir.
-                    let _ = pool.recycle(spent);
+                    self.recycle_in(&mut pool, spent);
                 }
                 for case in scratch.cases.drain(..) {
                     self.batches.end(case);

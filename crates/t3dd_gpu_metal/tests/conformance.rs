@@ -11,9 +11,7 @@
 use core::time::Duration;
 use std::time::Instant;
 
-use t3dd_gpu::conformance::{
-    CaseComparison, CaseOutcome, ConformanceCase, play, play_against_reference,
-};
+use t3dd_gpu::conformance::{CaseComparison, CaseOutcome, play, play_against_reference};
 use t3dd_gpu::{AdapterChoice, BackendOptions, DeviceOptions, GpuDevice, GpuError, GpuSystem};
 
 /// How long a case waits for the card.
@@ -50,21 +48,18 @@ const fn refusal(outcome: CaseOutcome) -> Option<GpuError> {
     }
 }
 
-/// Whether `outcome` of `case` is a refusal by name, never a wrong result: a path the boundary
-/// does not carry yet (a fill, a copy between textures or into a part of one, the kept forms,
-/// the surface of the second part of the lot); or, for the two cases that name an object of its
-/// own allocation in the image of its creation, before the service point that makes it resident,
-/// the refusal of that object, until the suite waits for the residency itself (`docs/design/
-/// gpu.md` amendment 20 line 10 (b), lot `gpu-metal-accords`).
-fn refused_by_name(case: ConformanceCase, outcome: CaseOutcome) -> bool {
-    match refusal(outcome) {
-        Some(GpuError::PathBlocked { .. }) => true,
-        Some(GpuError::NotResidentYet) => matches!(
-            case,
-            ConformanceCase::TextureClear | ConformanceCase::UploadSlices
-        ),
-        _ => false,
-    }
+/// Whether `outcome` is a refusal by name, never a wrong result: a path the boundary does not
+/// carry yet, the surface until the realization writes it, and the indirect draws of `metal-L2`
+/// (`docs/design/gpu.md` amendment 20 line 10 (d)). Every other case that does not agree with
+/// the reference is wrong.
+fn refused_by_name(outcome: CaseOutcome) -> bool {
+    matches!(
+        refusal(outcome),
+        Some(GpuError::PathBlocked {
+            capability: "surface" | "draw_indirect",
+            ..
+        })
+    )
 }
 
 /// `comparison` played again on `device` while the pools of the background run short, each
@@ -106,7 +101,7 @@ fn no_case_gives_a_wrong_result() {
         let name = comparison.case.name();
         let agrees = comparison.agrees();
         eprintln!("{name}: agrees {agrees}: {:?}", comparison.played);
-        if !agrees && !refused_by_name(comparison.case, comparison.played) {
+        if !agrees && !refused_by_name(comparison.played) {
             wrong.push((name, comparison.played));
         }
     }
