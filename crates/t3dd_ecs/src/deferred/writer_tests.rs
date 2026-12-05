@@ -1,6 +1,8 @@
 //! The deferred writer of a task: several blocks written with one borrow of the writer, and
 //! what each record costs (docs/design/ecs.md §3.8).
 
+use core::sync::atomic::Ordering;
+
 use crate::deferred::SystemId;
 use crate::deferred::lanes::{BlockSpan, WriterId};
 use crate::{
@@ -39,6 +41,91 @@ fn writes_world() -> Result<(World, WriterId), EcsError> {
     world.set_lanes(1)?;
     let writer = world.add_writer(SystemId(t3dd_tasks::NodeRank(1)))?;
     Ok((world, writer))
+}
+
+/// The mark a system sends.
+#[t3dd_command::command_args]
+#[reflect(name = "writes.mark_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MarkArgs {
+    /// The mark.
+    #[reflect(range(0..=9))]
+    pub mark: u32,
+}
+
+/// The commands of the module `writes`.
+#[t3dd_command::command_set(module = "writes")]
+pub mod marks {
+    use t3dd_command::{CommandError, NoResult, ObserveCtx, Plan, PlayCtx};
+
+    use super::MarkArgs;
+
+    /// Add a mark: nothing is run here, the commands are only recorded.
+    #[command(name = "writes.mark.add", play = input, rate = 30 per second, alloc_free,
+              example(args = r#"{"mark": 1}"#))]
+    pub fn add_mark(_args: MarkArgs, _ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
+        Ok(NoResult::default())
+    }
+
+    /// What `writes.mark.add` would change.
+    #[plan]
+    pub fn add_mark_plan(_args: &MarkArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
+    }
+}
+
+/// Whether `writer` has sent a command this round.
+fn sent(world: &World, writer: WriterId) -> Result<bool, EcsError> {
+    let table = world
+        .cells
+        .deferred
+        .writers
+        .try_borrow()
+        .map_err(|_| EcsError::Busy)?;
+    Ok(table.live(writer)?.sent.load(Ordering::Relaxed))
+}
+
+/// Lowers the mark of `writer`, as a hand from outside would: what shows whether a command
+/// writes it again.
+fn lower(world: &World, writer: WriterId) -> Result<(), EcsError> {
+    let table = world
+        .cells
+        .deferred
+        .writers
+        .try_borrow()
+        .map_err(|_| EcsError::Busy)?;
+    table.live(writer)?.sent.store(false, Ordering::Relaxed);
+    Ok(())
+}
+
+/// The first command of a task raises the mark of its writer; the next ones of the task, in
+/// its block or in its next blocks, do not write it again: the line of the writer is written
+/// once per task, not once per command.
+#[test]
+fn a_task_raises_the_sent_mark_once() -> Result<(), EcsError> {
+    let (mut world, writer) = writes_world()?;
+    world.begin_writes(writer, 2)?;
+    let mut seen = Vec::new();
+    world
+        .cells
+        .write_deferred_blocks(writer, 0, 0..2, &mut |_, deferred| {
+            deferred.send::<marks::AddMarkCommand>(MarkArgs { mark: 1 });
+            seen.push(sent(&world, writer)?);
+            lower(&world, writer)?;
+            deferred.send::<marks::AddMarkCommand>(MarkArgs { mark: 2 });
+            seen.push(sent(&world, writer)?);
+            Ok(())
+        })?;
+    assert_eq!(seen, [true, false, false, false]);
+    // A new task raises it again.
+    world
+        .cells
+        .write_deferred_blocks(writer, 0, 1..2, &mut |_, deferred| {
+            deferred.send::<marks::AddMarkCommand>(MarkArgs { mark: 3 });
+            Ok(())
+        })?;
+    assert!(sent(&world, writer)?);
+    Ok(())
 }
 
 /// The cases of the round of `writer`: (start, end) of each block, in the order of the blocks.

@@ -101,6 +101,9 @@ pub struct DeferredWriter<'w> {
     lane: &'w Lane,
     types: &'w FrozenTypes,
     sent: &'w AtomicBool,
+    /// Whether this task has seen `sent` raised: the next commands of the task leave its
+    /// line alone.
+    sent_raised: bool,
     row: u32,
     seq: u32,
     unsorted: bool,
@@ -427,7 +430,14 @@ impl<'w> DeferredWriter<'w> {
             .and_then(|queue| queue.push::<C>(args));
         match (pushed, u32::try_from(slot)) {
             (Ok(index), Ok(slot)) => {
-                self.sent.store(true, Ordering::Relaxed);
+                // Raised before the record, once per task: the line of the writer, which every
+                // task of the node reads, is written only when it is not raised yet.
+                if !self.sent_raised {
+                    if !self.sent.load(Ordering::Relaxed) {
+                        self.sent.store(true, Ordering::Relaxed);
+                    }
+                    self.sent_raised = true;
+                }
                 self.push(Op::Send { slot, index });
             }
             _ => self.refuse(),
@@ -575,11 +585,12 @@ impl WorldCells {
         // The round moves only at `begin_writes`, which the cases borrowed here refuse.
         let current = writer.round.load(Ordering::Acquire);
         let cases = writer.cases.try_borrow().map_err(|_| EcsError::Busy)?;
-        let task = TaskLane {
+        let mut task = TaskLane {
             lane,
             cases: &cases,
             types: &self.types,
             sent: &writer.sent,
+            sent_raised: false,
             participant,
             round: current,
         };
@@ -596,6 +607,8 @@ struct TaskLane<'t> {
     cases: &'t BlockOutput<BlockSpan>,
     types: &'t FrozenTypes,
     sent: &'t AtomicBool,
+    /// Whether a block of the task has seen `sent` raised.
+    sent_raised: bool,
     participant: u32,
     round: u32,
 }
@@ -604,7 +617,7 @@ impl TaskLane<'_> {
     /// Calls `f` with the deferred writer of the block `block`, then writes where the records
     /// of the block are in its case.
     fn write_block(
-        &self,
+        &mut self,
         log: &mut LaneLog,
         block: u32,
         f: &mut dyn FnMut(u32, &mut DeferredWriter<'_>) -> Result<(), EcsError>,
@@ -647,6 +660,7 @@ impl TaskLane<'_> {
             lane: self.lane,
             types: self.types,
             sent: self.sent,
+            sent_raised: self.sent_raised,
             row: taken.row,
             seq: taken.seq,
             unsorted: false,
@@ -654,6 +668,7 @@ impl TaskLane<'_> {
         };
         let ran = f(block, &mut deferred);
         let (unsorted, row, seq) = (deferred.unsorted, deferred.row, deferred.seq);
+        self.sent_raised = deferred.sent_raised;
         let end_at = log.records.len();
         let end = u32::try_from(end_at).map_err(|_| EcsError::Full)?;
         // A block written out of the order of its rows is sorted once, here, for its two
