@@ -308,7 +308,7 @@ fn service_graph_installed_between_lots() {
                 .back
                 .iter()
                 .filter_map(|bundle| bundle.graphs.as_deref())
-                .all(CompiledTrackGraphs::is_empty)
+                .all(|graphs| graphs.step.is_none() && graphs.service.is_none())
         );
     });
 }

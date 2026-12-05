@@ -19,8 +19,9 @@ use crate::step::{CompiledStep, StepBindRefused, TrackBoundary, codes as step_co
 use crate::track::{FrameError, TrackSpec};
 
 /// The graphs of a track compiled off the frame and not bound yet: its steps and its service.
-/// Either may be missing (a facade that compiled one again); a binding refused gives its graph
-/// back here, tried again at the next service.
+/// Either may be missing (a facade that compiled one again). At node S6, a binding refused gives
+/// its graph back here, tried again at the next service; at a birth, the graph refused comes back
+/// with the birth, which is spent and never tries it again.
 #[derive(Default)]
 pub struct CompiledTrackGraphs {
     /// The graph of its steps.
@@ -30,13 +31,6 @@ pub struct CompiledTrackGraphs {
     /// The mode of authority they were compiled for, when it is one the world waits for:
     /// node S6 sets it on the world before it binds them.
     pub authority: Option<AuthorityCheck>,
-}
-
-impl CompiledTrackGraphs {
-    /// Whether no graph is left.
-    pub fn is_empty(&self) -> bool {
-        self.step.is_none() && self.service.is_none()
-    }
 }
 
 /// A track to be born at node S2 of the main track's lot of service, as the work of the
@@ -114,8 +108,10 @@ pub struct BornTrack {
 /// reserved, its settings resolved and their copies installed (`track_born`), the facts of its
 /// step given (`World::apply_step_facts`), the costs of the propagation measured, its two
 /// graphs bound, the table of its commands opened, player 0 added. A refusal undoes what the
-/// registry took; a binding refused gives the graphs back to `birth`, a refusal after it drops
-/// them, the birth being spent. Off the steady state: it allocates.
+/// registry took. The birth is spent either way, its identity taken: its graphs are never tried
+/// again. A binding refused leaves in `birth` the graph refused and the one not bound yet, for
+/// the facade to see; a graph already bound, and both graphs on a refusal after the binding, go
+/// with the world. Off the steady state: it allocates.
 pub(crate) fn give_birth(
     birth: &mut TrackBirth,
     service: &mut SettingsService,
@@ -217,8 +213,9 @@ fn complete(
     ))
 }
 
-/// Binds the graph of steps and the graph of service of `graphs` to `world`; a refusal gives the
-/// graph refused back to `graphs`, with the error.
+/// Binds the graph of steps and the graph of service of `graphs` to `world`; a refusal leaves in
+/// `graphs` the graph refused and the one not bound yet, with the error, never tried again: a
+/// graph of steps already bound when the graph of service is refused goes with the world.
 fn bind_both(
     graphs: &mut CompiledTrackGraphs,
     world: &mut World,
