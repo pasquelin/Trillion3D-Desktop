@@ -120,23 +120,31 @@ impl<V: PairwiseSum> ReduceInOrder<V> {
     /// node per level, never one per rank: a plan that skips chunks allocates nothing.
     /// `NoSuchRow` when the ranks of the chunks of a group do not rise in the order of the
     /// blocks (two blocks of one chunk, or blocks out of order): their place in the tree is
-    /// not known.
+    /// not known. A block of the round that no batch wrote is refused (`NoSuchRow`), and a case
+    /// still borrowed too (`Busy`): a hole in the tree would give a wrong sum, never an empty
+    /// one (a block where no row counted writes its node, absent).
     pub fn finish(&mut self) -> Result<Option<V>, EcsError> {
-        let mut total: Option<V> = None;
-        let mut current: Option<(u32, u128)> = None;
-        let mut tree = GroupTree::new();
-        for case in self.cases.read_in_order() {
-            let Some(node) = case.value().copied().filter(|_| case.written) else {
-                continue;
-            };
-            if current != Some((node.archetype, node.group)) {
-                total = add_present(total, tree.end());
-                current = Some((node.archetype, node.group));
-            }
-            tree.push(node.chunk, node.value)?;
-        }
-        Ok(add_present(total, tree.end()))
+        end_tree(&self.cases)
     }
+}
+
+/// The tree of the nodes of `cases`, ended in the order of the blocks (`ReduceInOrder::finish`).
+fn end_tree<V: PairwiseSum>(cases: &BlockOutput<BlockNode<V>>) -> Result<Option<V>, EcsError> {
+    let mut total: Option<V> = None;
+    let mut current: Option<(u32, u128)> = None;
+    let mut tree = GroupTree::new();
+    for case in cases.read_in_order() {
+        let node = case.value().copied().ok_or(EcsError::Busy)?;
+        if !case.written {
+            return Err(EcsError::NoSuchRow);
+        }
+        if current != Some((node.archetype, node.group)) {
+            total = add_present(total, tree.end());
+            current = Some((node.archetype, node.group));
+        }
+        tree.push(node.chunk, node.value)?;
+    }
+    Ok(add_present(total, tree.end()))
 }
 
 /// Fixed (structure): the most nodes the tree of one group waits on: one per level a node over
@@ -378,7 +386,7 @@ mod tests {
                 .wrapping_add(1_442_695_040_888_963_407);
             let mut dense = [None; 64];
             let mut sum = ReduceInOrder::<f32>::with_capacity(64);
-            sum.begin(64)?;
+            sum.begin(draw.count_ones())?;
             let mut block = 0;
             for (rank, slot) in (0_u32..).zip(dense.iter_mut()) {
                 if draw >> rank & 1 == 1 {
@@ -408,6 +416,45 @@ mod tests {
             }
             assert_eq!(sum.finish(), Err(EcsError::NoSuchRow), "{ranks:?}");
         }
+        Ok(())
+    }
+
+    /// A block of the round that no batch wrote is a hole in the tree: refused, never counted
+    /// as empty, wherever it sits.
+    #[test]
+    fn a_block_not_written_is_refused() -> Result<(), EcsError> {
+        for forgotten in 0_u32..3 {
+            let mut sum = ReduceInOrder::<f32>::with_capacity(3);
+            sum.begin(3)?;
+            for block in (0_u32..3).filter(|&block| block != forgotten) {
+                sum.write_block(block, ArchetypeId(0), 0, block, &mut [1.5, 0.25])?;
+            }
+            assert_eq!(sum.finish(), Err(EcsError::NoSuchRow), "block {forgotten}");
+        }
+        // A block where no row counted writes its node, absent: not a hole.
+        let mut sum = ReduceInOrder::<f32>::with_capacity(2);
+        sum.begin(2)?;
+        sum.write_block(0, ArchetypeId(0), 0, 0, &mut [2.0])?;
+        sum.write_block(1, ArchetypeId(0), 0, 1, &mut [])?;
+        assert_eq!(sum.finish(), Ok(Some(2.0)));
+        Ok(())
+    }
+
+    /// A case still borrowed when the tree ends is refused, never skipped.
+    #[test]
+    fn a_case_borrowed_at_the_end_is_refused() -> Result<(), EcsError> {
+        let mut sum = ReduceInOrder::<f32>::with_capacity(2);
+        sum.begin(2)?;
+        for block in 0_u32..2 {
+            sum.write_block(block, ArchetypeId(0), 0, block, &mut [1.0])?;
+        }
+        // A batch still writing the case of block 1 while the tree ends.
+        let ended = sum
+            .cases
+            .write(1, |_| end_tree(&sum.cases))
+            .map_err(output_error)?;
+        assert_eq!(ended, Err(EcsError::Busy));
+        assert_eq!(sum.finish(), Ok(Some(2.0)));
         Ok(())
     }
 }
