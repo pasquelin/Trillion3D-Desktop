@@ -176,24 +176,48 @@ impl ColorField {
         self.hex.is_editing()
     }
 
-    /// Gives up its picker, if it is open, all its parts with it: the value typed in hexadecimal
-    /// and the fields of the channels let the keys go, and the picker closes on the color it
-    /// opened with. A value typed in hexadecimal while no picker is open is kept as it is typed.
+    /// Whether a text is being typed in its open picker: its value in hexadecimal, which the
+    /// picker follows, or the field of a channel.
+    pub(crate) fn typed_in_picker(&self) -> bool {
+        self.open && (self.hex.is_editing() || self.channels.iter().any(NumberField::is_editing))
+    }
+
+    /// Validates the fields of the channels typed in its open picker, as leaving them does
+    /// (`docs/specs/editeur.md`, 18.5): the color follows each. The last change, if any.
+    pub(crate) fn leave_channels(&mut self, look: &Look, text: &Text) -> ColorIntent {
+        let mut typed = ColorIntent::None;
+        for index in 0..self.channels.len() {
+            if self.channels[index].is_editing() {
+                let left = self.channel_event(index, Event::FocusLost, Rect::default(), look, text);
+                if left != ColorIntent::None {
+                    typed = left;
+                }
+            }
+        }
+        typed
+    }
+
+    /// Gives up what is under way, if anything is, all its parts with it: the value typed in
+    /// hexadecimal and the fields of the channels let the keys go, and its picker closes on the
+    /// color it opened with, or the value typed gives way to the color of before the typing.
     /// Gives [`ColorIntent::Cancelled`] when a color changed on the way is to be put back,
     /// [`ColorIntent::Dismissed`] for a picker on which nothing changed, nothing else.
-    pub(crate) fn give_up_picker(&mut self) -> ColorIntent {
-        if !self.open {
-            return ColorIntent::None;
-        }
-        self.hex.give_up();
-        self.typed_from = None;
+    pub(crate) fn give_up(&mut self) -> ColorIntent {
+        let typed = self.hex.give_up();
+        let typed_from = self.typed_from.take();
         for channel in &mut self.channels {
             channel.give_up();
         }
-        let intent = self.cancel();
-        // What the parts given up show again is the color closed on.
-        self.sync();
-        intent
+        if self.open {
+            let intent = self.cancel();
+            // What the parts given up show again is the color closed on.
+            self.sync();
+            return intent;
+        }
+        if typed {
+            return self.put_back(typed_from);
+        }
+        ColorIntent::None
     }
 
     /// Whether its value in hexadecimal can be typed: it can be played and shows more than its
@@ -612,11 +636,9 @@ impl ColorField {
         let mut typed = ColorIntent::None;
         let fields = event != Event::FocusLost;
         for (index, field_rect) in picker.channels.iter().enumerate().filter(|_| fields) {
-            let spec = channel_spec(index);
-            if let Intent::Changed(value) | Intent::Cancelled(value) | Intent::Committed(value) =
-                self.channels[index].event(event, *field_rect, &spec, look, text)
-            {
-                typed = self.channel(index, value);
+            let played = self.channel_event(index, event, *field_rect, look, text);
+            if played != ColorIntent::None {
+                typed = played;
             }
         }
         // A press away from a field typed in ends its typing and still plays where it lands: a
@@ -657,6 +679,25 @@ impl ColorField {
             Event::FocusLost => {
                 self.drag = None;
                 ColorIntent::None
+            }
+            _ => ColorIntent::None,
+        }
+    }
+
+    /// Gives `event` to the field of the channel `index` at `rect`: the color follows the value it
+    /// gives, if it gives one.
+    fn channel_event(
+        &mut self,
+        index: usize,
+        event: Event<'_>,
+        rect: Rect,
+        look: &Look,
+        text: &Text,
+    ) -> ColorIntent {
+        let spec = channel_spec(index);
+        match self.channels[index].event(event, rect, &spec, look, text) {
+            Intent::Changed(value) | Intent::Cancelled(value) | Intent::Committed(value) => {
+                self.channel(index, value)
             }
             _ => ColorIntent::None,
         }
@@ -1151,11 +1192,10 @@ mod tests {
         assert_eq!(field.close_window(), ColorIntent::Committed(rgb(0, 0, 0)));
     }
 
-    /// Given up, an open picker closes on the color it opened with, the value typed in it given up
-    /// with it: it says the color to put back, or that nothing changed. A value typed with no
-    /// picker open is kept.
+    /// Given up, an open picker closes on the color it opened with, a value typed gives way to
+    /// the color of before: each says the color to put back, or that nothing changed.
     #[test]
-    fn a_picker_given_up_puts_back_the_color_of_before_a_value_typed_alone_is_kept() {
+    fn a_picker_or_a_value_typed_given_up_puts_back_the_color_of_before() {
         let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
         let rect = Rect::new(0, 0, 220, look.control);
         let before = rgb(10, 20, 30);
@@ -1165,11 +1205,7 @@ mod tests {
         for event in test_kit::click(Rect::middle(swatch)) {
             play(&mut field, event);
         }
-        assert_eq!(
-            field.give_up_picker(),
-            ColorIntent::Dismissed,
-            "nothing changed"
-        );
+        assert_eq!(field.give_up(), ColorIntent::Dismissed, "nothing changed");
         assert!(!field.is_open());
         for event in test_kit::click(Rect::middle(swatch)) {
             play(&mut field, event);
@@ -1180,7 +1216,7 @@ mod tests {
         play(&mut field, Event::Key(Key::Letter('a'), test_kit::COMMAND));
         play(&mut field, Event::Text("#ff0000"));
         assert_eq!(
-            field.give_up_picker(),
+            field.give_up(),
             ColorIntent::Cancelled(before),
             "the picker"
         );
@@ -1190,12 +1226,12 @@ mod tests {
             "its value in hexadecimal given up with it"
         );
         assert_eq!(field.hex.text(), hex(before).as_str());
-        // A value typed while no picker is open is kept as it is typed.
         field.start_typing();
         play(&mut field, Event::Text("#00ff00"));
         assert!(field.is_typing());
-        assert_eq!(field.give_up_picker(), ColorIntent::None, "typed");
-        assert!(field.is_typing() && field.color() == rgb(0, 255, 0));
+        assert_eq!(field.give_up(), ColorIntent::Cancelled(before), "typed");
+        assert!(!field.is_typing() && field.color() == before);
+        assert_eq!(field.give_up(), ColorIntent::None, "nothing under way");
     }
 
     /// Given up, an open picker gives up each field of a channel being typed: none keeps the
@@ -1226,10 +1262,60 @@ mod tests {
             field.event_window(Event::Text("7"), (&text, &look), (size, words));
         }
         assert!(field.channels[2].is_editing(), "blue typed");
-        assert_eq!(field.give_up_picker(), ColorIntent::Cancelled(before));
+        assert_eq!(field.give_up(), ColorIntent::Cancelled(before));
         assert!(field.channels.iter().all(|channel| !channel.is_editing()));
         let channels = field.channels.each_ref().map(NumberField::value);
         assert_eq!(channels, [10.0, 20.0, 30.0]);
+    }
+
+    /// A text typed in an open picker is left as leaving its field does, never given up: the
+    /// value in hexadecimal of the field and the channel typed are validated, the color follows
+    /// them, and the picker closed keeping it gives the one step of all of it.
+    #[test]
+    fn a_text_typed_in_a_picker_is_left_validated_and_kept_at_its_closing() {
+        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let rect = Rect::new(0, 0, 220, look.control);
+        let before = rgb(10, 20, 30);
+        let mut field = ColorField::new(before, None);
+        let (swatch, hex_rect, _) = field.parts(&look, rect);
+        let play = |field: &mut ColorField, event| field.event_field(event, rect, &look, &text);
+        for event in test_kit::click(Rect::middle(swatch)) {
+            play(&mut field, event);
+        }
+        assert!(!field.typed_in_picker(), "open, nothing typed");
+        for event in test_kit::click(Rect::middle(hex_rect)) {
+            play(&mut field, event);
+        }
+        play(&mut field, Event::Key(Key::Letter('a'), test_kit::COMMAND));
+        play(&mut field, Event::Text("#ff0000"));
+        assert!(field.typed_in_picker(), "its value in hexadecimal");
+        // Left: the value in hexadecimal goes to the picker, which stays open.
+        assert_eq!(
+            play(&mut field, Event::FocusLost),
+            ColorIntent::Changed(rgb(255, 0, 0))
+        );
+        assert!(field.is_open() && !field.typed_in_picker());
+        let words = ("Valider", "Annuler");
+        let size = ColorField::window_size(&look);
+        let frame = Rect::new(0, 0, size.0, size.1);
+        let (picker, _) = ColorField::window_parts((&text, &look), frame, words);
+        for event in test_kit::click(Rect::middle(picker.channels[2])) {
+            field.event_window(event, (&text, &look), (size, words));
+        }
+        let select = Event::Key(Key::Letter('a'), test_kit::COMMAND);
+        field.event_window(select, (&text, &look), (size, words));
+        field.event_window(Event::Text("64"), (&text, &look), (size, words));
+        assert!(field.typed_in_picker(), "a channel");
+        assert_eq!(
+            field.leave_channels(&look, &text),
+            ColorIntent::Changed(rgb(255, 0, 64))
+        );
+        assert!(!field.typed_in_picker());
+        assert_eq!(
+            field.close_window(),
+            ColorIntent::Committed(rgb(255, 0, 64))
+        );
+        assert_eq!(field.color(), rgb(255, 0, 64));
     }
 
     #[test]

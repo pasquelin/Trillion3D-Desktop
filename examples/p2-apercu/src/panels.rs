@@ -3110,9 +3110,12 @@ pub(crate) fn details(
     };
     let [name, hex] = &mut texts.values;
     write_name(name, values.naming, session.names.all());
-    // While a world is being made, what edits the entity says why where it is drawn: its command
-    // would refuse it ([`crate::ui::Inputs::grey_edits`] greys it).
+    // While a world is being made, what edits the entity is greyed, an edit under way undone:
+    // its command would refuse it.
     let refused = session.editor.edits_refused();
+    if let Some(field) = paint.inputs.colours.get_mut(usize::from(ENTITY_COLOUR)) {
+        field.disabled = refused.is_some();
+    }
     let at = values.position.at;
     let step = values.velocity.per_step;
     let half = values.extent.half;
@@ -6831,8 +6834,6 @@ mod tests {
         let refused = Hit::Refused(Label::RefusedMaking);
         for making in [Some(1), None] {
             bench.session.editor.making = making;
-            // As the editor does when a world starts or ends to be made.
-            bench.inputs.grey_edits(making.is_some());
             bench.paint(PanelId::Properties);
             let waits = making.is_some();
             assert_eq!(bench.ui.rect_of(Hit::ActorName).is_none(), waits);

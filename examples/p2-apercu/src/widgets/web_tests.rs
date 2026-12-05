@@ -344,6 +344,42 @@ fn a_press_on_the_name_unfolds_a_line_per_axis_each_with_its_padlock_and_its_res
     assert_eq!(vector.height(&look, look.control), look.control);
 }
 
+/// A press on the padlock of an axis being typed is a press elsewhere: the value typed is
+/// validated first, then the axis held; none is left shown and never given.
+#[test]
+fn a_press_on_the_padlock_of_an_axis_typed_validates_it_before_it_holds_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let line = PropertyLine::at(&look, Rect::new(0, 0, 436, look.control));
+    let mut vector = VectorField::new([0.0, 0.5, 0.0], false)
+        .with_defaults([0.0; 3])
+        .with_holds();
+    let spec = NumberSpec::new(0.01, 2);
+    press(&mut vector, &line, (&look, &text), Rect::middle(line.label));
+    let x = line.below(&look, 1);
+    let play =
+        |vector: &mut VectorField, event| vector.event_line(event, &line, &spec, (&look, &text));
+    for event in click(Rect::middle(x.control)) {
+        play(&mut vector, event);
+    }
+    assert_eq!(vector.editing(), Some(0), "X typed");
+    play(&mut vector, Event::Key(Key::Letter('a'), COMMAND));
+    play(&mut vector, Event::Text("5"));
+    let intents: Vec<_> = click(Rect::middle(x.action(&look, 0)))
+        .into_iter()
+        .map(|event| play(&mut vector, event))
+        .filter(|intent| *intent != VectorIntent::None)
+        .collect();
+    assert_eq!(
+        intents,
+        [
+            VectorIntent::Axis(0, Intent::Committed(5.0)),
+            VectorIntent::Held(0, true)
+        ]
+    );
+    assert_eq!(vector.editing(), None);
+    assert_eq!(vector.values(), [5.0, 0.5, 0.0]);
+}
+
 #[test]
 fn a_held_axis_does_not_follow_the_proportions_nor_the_reset_of_its_line() {
     let (look, text) = (Look::chart(1.0), text(1.0));

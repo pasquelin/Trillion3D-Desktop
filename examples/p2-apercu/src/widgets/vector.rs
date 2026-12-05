@@ -93,8 +93,6 @@ pub(crate) struct VectorField {
     holds: Option<[ButtonState; AXES]>,
     /// The button of the default of each axis.
     resets: [ResetButton; AXES],
-    /// Whether it is greyed: it takes nothing ([`Self::grey`]).
-    greyed: bool,
 }
 
 impl VectorField {
@@ -113,7 +111,6 @@ impl VectorField {
             held: [false; AXES],
             holds: None,
             resets: [ResetButton::default(); AXES],
-            greyed: false,
         }
     }
 
@@ -176,11 +173,10 @@ impl VectorField {
         (0..AXES).any(|axis| self.moved(axis))
     }
 
-    /// Gives each value the state its held axis makes: an axis held cannot be played, nor any
-    /// while it is greyed.
+    /// Gives each value the state its held axis makes: an axis held cannot be played.
     fn sync(&mut self) {
         for (field, held) in self.fields.iter_mut().zip(self.held) {
-            field.disabled = held || self.greyed;
+            field.disabled = held;
         }
     }
 
@@ -319,32 +315,17 @@ impl VectorField {
         }
     }
 
-    /// Gives up the gesture under way in its values (a drag, a run of keys), a value typed kept as
-    /// it is typed: each shows the value it started from, the others following it as they were.
-    /// Whether one was.
-    pub(crate) fn give_up_gesture(&mut self) -> bool {
+    /// Gives up what is under way in its values (a drag, a run of keys, a typing): each shows the
+    /// value it started from, the others following it as they were. Whether one was.
+    pub(crate) fn give_up(&mut self) -> bool {
         let mut under_way = false;
         for field in &mut self.fields {
-            under_way |= field.give_up_gesture();
+            under_way |= field.give_up();
         }
-        if under_way && let Some(base) = self.base.take() {
+        if let Some(base) = self.base.take().filter(|_| under_way) {
             self.set(base);
         }
         under_way
-    }
-
-    /// Whether it is greyed ([`Self::grey`]).
-    pub(crate) fn is_greyed(&self) -> bool {
-        self.greyed
-    }
-
-    /// Greys it, or plays it again (`greyed`): greyed, it takes nothing, a value typed kept as it
-    /// is typed until it plays again ([`super::TextField`]).
-    pub(crate) fn grey(&mut self, greyed: bool) {
-        if self.greyed != greyed {
-            self.greyed = greyed;
-            self.sync();
-        }
     }
 
     /// The axis whose value is being typed, if any.
@@ -429,10 +410,6 @@ impl VectorField {
                 && holds[axis].event(event, rect) == Intent::Pressed
             {
                 self.held[axis] = !self.held[axis];
-                // Its value typed, now held, is given up: held, it would keep it greyed.
-                if self.held[axis] {
-                    self.fields[axis].give_up();
-                }
                 self.base = None;
                 self.sync();
                 return Some(VectorIntent::Held(axis, self.held[axis]));
@@ -468,9 +445,6 @@ impl VectorField {
         spec: &NumberSpec,
         (look, text): (&Look, &Text),
     ) -> VectorIntent {
-        if self.greyed {
-            return VectorIntent::None;
-        }
         if event.is_pointer()
             && let Some(intent) = self.press(event, parts)
         {

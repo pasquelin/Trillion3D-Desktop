@@ -3164,6 +3164,13 @@ impl Action {
         refused.filter(|_| self.edits_the_world())
     }
 
+    /// Whether its command asks a world to be made ([`crate::session::Editor::asked_world`]): what
+    /// is typed in the fields that edit the world is validated before it is called, as leaving them
+    /// does, so that the world refuses none of it.
+    pub(crate) fn asks_world(self) -> bool {
+        matches!(self, Self::MoreBoxes | Self::FewerBoxes)
+    }
+
     /// Whether its command edits the world, and so is refused while a world is being made: the
     /// history played back too.
     fn edits_the_world(self) -> bool {
@@ -4068,9 +4075,8 @@ mod tests {
     /// How many kinds of actions [`kind_rank`] ranks.
     const ACTION_KINDS: usize = 50;
 
-    #[test]
-    fn every_action_names_a_command_of_the_set() {
-        let names: Vec<&str> = preview::SET.commands.iter().map(|decl| decl.name).collect();
+    /// One action of each kind [`kind_rank`] ranks, on an entity that is not there.
+    fn one_of_each_action() -> Vec<Action> {
         let entity = EntityHandle::DANGLING;
         let frame = crate::layout::Frame {
             x: 0.0,
@@ -4078,8 +4084,7 @@ mod tests {
             width: 1.0,
             height: 1.0,
         };
-        let mut listed = [false; ACTION_KINDS];
-        for action in [
+        vec![
             Action::TogglePause,
             Action::MoreBoxes,
             Action::FewerBoxes,
@@ -4131,7 +4136,32 @@ mod tests {
             Action::CameraSpeed(8.0),
             Action::HideChosen,
             Action::HistoryGo(0),
-        ] {
+        ]
+    }
+
+    /// A world is asked by the actions that say so and by those alone: the rule by which what is
+    /// typed is validated before the world is called is the rule of the commands.
+    #[test]
+    fn a_world_is_asked_by_the_actions_that_say_so_alone() {
+        for action in one_of_each_action() {
+            let (mut host, mut session) = opened_with(crate::swarm::BASE_ENTITIES);
+            let (name, args) = action.request(false);
+            if host.call(name, args).is_none() {
+                host.boundary(&mut session);
+            }
+            assert_eq!(
+                session.editor.asked_world.is_some(),
+                action.asks_world(),
+                "{action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_action_names_a_command_of_the_set() {
+        let names: Vec<&str> = preview::SET.commands.iter().map(|decl| decl.name).collect();
+        let mut listed = [false; ACTION_KINDS];
+        for action in one_of_each_action() {
             listed[kind_rank(action)] = true;
             for paused in [false, true] {
                 let (name, _) = action.request(paused);
@@ -4210,6 +4240,61 @@ mod tests {
             (None, Some(boxes * 2)),
             "by the growth"
         );
+    }
+
+    /// What is called before a world, within the same image, is applied before it, by the same
+    /// boundary, while no rule refuses it: the name, the colour and the position typed, validated
+    /// as the world is called, are all kept, each a step of undo, and the world is asked after
+    /// them.
+    #[test]
+    fn what_is_called_before_a_world_in_the_same_image_is_applied_before_it() {
+        let (mut host, mut session) = opened_with(crate::swarm::BASE_ENTITIES);
+        let (name, args) = Action::CreateBox.request(false);
+        assert!(host.call(name, args).is_none());
+        host.boundary(&mut session);
+        while host.answer().is_some() {}
+        let Some(entity) = session.editor.chosen else {
+            panic!("the box made is chosen");
+        };
+        let Some(from) = session.swarm.read(entity).map(|values| values.position.at) else {
+            panic!("the box made is there");
+        };
+        let to = from + Vec3::ONE;
+        let named = NameArgs {
+            entity: entity_args(entity),
+            name: "Lamp".to_owned(),
+        };
+        assert!(
+            host.call("preview.entity_name.set", Box::new(named))
+                .is_none()
+        );
+        for action in [
+            Action::Colour(entity, [255, 0, 0]),
+            Action::Move(entity, from, to),
+            Action::MoreBoxes,
+        ] {
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name} taken");
+        }
+        assert_eq!(host.boundary(&mut session), 4, "one image applies them all");
+        let codes: Vec<_> = std::iter::from_fn(|| host.answer())
+            .map(|envelope| envelope.error_code())
+            .collect();
+        assert_eq!(codes, [None; 4], "none refused");
+        assert!(
+            session.editor.asked_world.is_some(),
+            "the world asked after"
+        );
+        let Some(values) = session.swarm.read(entity) else {
+            panic!("the box is there");
+        };
+        assert_eq!(values.position.at, to);
+        let tint = [values.tint.red, values.tint.green, values.tint.blue];
+        assert_eq!(tint, [255, 0, 0]);
+        let mut name = String::new();
+        crate::panels::write_name(&mut name, values.naming, session.names.all());
+        assert_eq!(name, "Lamp");
+        assert_eq!(session.editor.history.depths(), (4, 0), "a step each");
     }
 
     /// A world asked is refused to what comes after it within the same image, as a world being

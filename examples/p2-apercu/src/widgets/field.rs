@@ -272,10 +272,12 @@ impl TextField {
         text: &Text,
     ) -> Intent {
         if self.disabled {
-            // Greyed while it is edited, its edit is kept as it is: it takes nothing, neither a
-            // key nor its validation, and goes on once it can be played again
-            // (`docs/specs/editeur.md`, 18.5: a field is never given up behind the user's back).
-            return Intent::None;
+            // Greyed while it was edited: the edit is undone, never left open.
+            return if self.give_up() {
+                Intent::Reverted
+            } else {
+                Intent::None
+            };
         }
         let clear = self.clear_button(rect, look);
         match event {

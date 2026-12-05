@@ -1144,7 +1144,7 @@ fn a_field_of_a_number_refuses_as_typed_what_no_number_holds() {
 }
 
 #[test]
-fn a_field_greyed_while_it_is_edited_keeps_its_edit_and_refuses_its_validation() {
+fn a_field_greyed_while_it_is_edited_undoes_its_edit() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let mut field = TextField::new(FieldKind::Text, "ff8800", 64);
     play_text(
@@ -1153,26 +1153,11 @@ fn a_field_greyed_while_it_is_edited_keeps_its_edit_and_refuses_its_validation()
         &look,
         &text,
     );
-    let typed = field.text().to_owned();
     field.disabled = true;
-    let enter = Event::Key(Key::Enter, NONE);
-    let away = [
-        Event::Move((60.0, 20.0), NONE),
-        Event::Text("3"),
-        enter,
-        Event::Key(Key::Escape, NONE),
-        Event::Down((900.0, 20.0), NONE),
-        Event::FocusLost,
-    ];
-    let intents = play_text(&mut field, &away, &look, &text);
-    assert!(intents.is_empty(), "{intents:?}");
-    assert_eq!(field.text(), typed);
-    assert!(field.is_editing());
-    // Played again, it goes on from what was typed: its validation keeps it.
-    field.disabled = false;
-    let intents = play_text(&mut field, &[enter], &look, &text);
-    assert_eq!(intents, vec![Intent::Submitted]);
-    assert_eq!(field.text(), typed);
+    let intents = play_text(&mut field, &[Event::Move((60.0, 20.0), NONE)], &look, &text);
+    assert_eq!(intents, vec![Intent::Reverted]);
+    assert_eq!(field.text(), "ff8800");
+    assert!(!field.is_editing());
 }
 
 #[test]
