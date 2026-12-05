@@ -53,23 +53,26 @@ mod set {
         })
     }
 
-    /// The track `text` names, by its number or its name.
+    /// The track `text` names: the track of that exact name first, else the track of that
+    /// number, so that a track named `7` is reached by its name beside the track numbered 7.
     fn find_track(reader: &StatusReader, text: &str) -> Result<TrackRecord, CommandError> {
-        let by_number = text
-            .parse::<u16>()
-            .ok()
-            .and_then(|raw| reader.track(TrackId::from_raw(raw)));
-        let found = by_number.or_else(|| {
-            // The walk stops at the track found: the tracks after it are not read.
+        // A text never interned names no track: no walk. Else the walk stops at the track
+        // found, the tracks after it not read.
+        let by_name = t3dd_collections::find_name(text).and_then(|name| {
             reader
                 .tracks(|record| {
-                    if name_of(record.name) == text {
+                    if record.name == name.raw() {
                         ControlFlow::Break(record)
                     } else {
                         ControlFlow::Continue(())
                     }
                 })
                 .break_value()
+        });
+        let found = by_name.or_else(|| {
+            text.parse::<u16>()
+                .ok()
+                .and_then(|raw| reader.track(TrackId::from_raw(raw)))
         });
         found.ok_or_else(|| {
             CommandError::new(
@@ -486,8 +489,8 @@ mod set {
     #[reflect(name = "frame.status_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct StatusArgs {
-        /// Only this track, by its number or its name; every track when absent, the main one
-        /// marked.
+        /// Only this track, by its name or its number (the track of that exact name first,
+        /// else the track of that number); every track when absent, the main one marked.
         #[reflect(length(1..=TRACK_ARG_MAX_BYTES))]
         pub track: Option<String>,
     }
@@ -618,7 +621,8 @@ mod set {
     #[reflect(name = "frame.track_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct TrackArgs {
-        /// The track, by its number or its name, as `frame.track.list` gives them.
+        /// The track, by its name or its number, as `frame.track.list` gives them: the track
+        /// of that exact name first, else the track of that number (`7`, `007` or `+7`).
         #[reflect(length(1..=TRACK_ARG_MAX_BYTES))]
         pub track: String,
     }
