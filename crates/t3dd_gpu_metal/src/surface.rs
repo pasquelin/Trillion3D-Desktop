@@ -184,6 +184,25 @@ fn path_carried(path: FinalPath) -> Result<(), GpuError> {
     }
 }
 
+/// `mode`, if the layer is announced with it; else `gpu.invalid_description`.
+fn mode_announced(mode: PresentMode) -> Result<(), GpuError> {
+    if LAYER_MODES.contains(&mode) {
+        Ok(())
+    } else {
+        Err(GpuError::InvalidDescription {
+            reason: "a mode a layer of Metal is not announced with",
+        })
+    }
+}
+
+/// The extent of the boundary for one of the layer.
+const fn extent_of(extent: [u32; EXTENT_AXES]) -> bridge::LayerExtent {
+    bridge::LayerExtent {
+        width: extent[0],
+        height: extent[1],
+    }
+}
+
 /// The description of the layer for `desc`, on `copy`, its mode `mode`: refused by
 /// `gpu.invalid_description` for a format, a space or a mode the layer is not announced with.
 fn layer_of(desc: &SurfaceDesc, mode: PresentMode) -> Result<bridge::LayerDesc, GpuError> {
@@ -195,11 +214,7 @@ fn layer_of(desc: &SurfaceDesc, mode: PresentMode) -> Result<bridge::LayerDesc, 
             reason: "a format or a colour space a layer of Metal is not announced with",
         });
     }
-    if !LAYER_MODES.contains(&mode) {
-        return Err(GpuError::InvalidDescription {
-            reason: "a mode a layer of Metal is not announced with",
-        });
-    }
+    mode_announced(mode)?;
     Ok(bridge::LayerDesc {
         format: format_of(desc.format),
         final_copy: bridge::FinalCopy::Copy,
@@ -333,8 +348,9 @@ impl MetalSurface {
         })?;
         let kind = kind_name(&handle.as_raw());
         let queue = device.native_queue(device.main_queue)?;
+        let history_images = widen(making.history_images.get());
         let times = bridge::SurfaceTimes {
-            history_images: core::num::NonZeroUsize::new(widen(making.history_images.get()))
+            history_images: core::num::NonZeroUsize::new(history_images)
                 .unwrap_or(core::num::NonZeroUsize::MIN),
             mode: match making.presented {
                 PresentedTimes::Keep => bridge::PresentedTimesMode::Keep,
@@ -345,22 +361,17 @@ impl MetalSurface {
             queue,
             count: making.present_reserves,
         };
-        let extent = bridge::LayerExtent {
-            width: desc.extent[0],
-            height: desc.extent[1],
-        };
         let surface = bridge::create_surface(
             device.bridge(),
             &handle,
             &layer,
-            extent,
+            extent_of(desc.extent),
             times,
             reserves,
             main,
         )
         .map_err(|error| making_refusal(error, device, kind))?;
         let made = widen(surface.made_images());
-        let history_images = widen(making.history_images.get());
         Ok(Self {
             surface,
             shared: Arc::downgrade(&device.surface_shared),
@@ -516,14 +527,17 @@ impl SurfaceBackend for MetalSurface {
         let Some(image) = acquired else {
             return Ok(None);
         };
-        let Some(case) = self.cases.iter().position(Option::is_none) else {
+        let Some((case, free)) = self
+            .cases
+            .iter_mut()
+            .enumerate()
+            .find(|(_, case)| case.is_none())
+        else {
             // Never: the layer gives no more images than it has. Given back, held.
             drop(image);
             return Ok(None);
         };
-        if let Some(free) = self.cases.get_mut(case) {
-            *free = Some(image);
-        }
+        *free = Some(image);
         Ok(Some(ChainImage {
             case: u32::try_from(case).unwrap_or(u32::MAX),
             generation: self.generation,
@@ -641,9 +655,7 @@ impl SurfaceBackend for MetalSurface {
     ) -> Result<(), GpuError> {
         self.surface.recreate();
         self.generation = self.generation.wrapping_add(1);
-        for case in &mut self.cases {
-            *case = None;
-        }
+        self.cases.fill_with(|| None);
         Ok(())
     }
 
@@ -653,11 +665,9 @@ impl SurfaceBackend for MetalSurface {
         extent: [u32; EXTENT_AXES],
     ) -> Result<(), GpuError> {
         let main = main_thread()?;
-        let extent = bridge::LayerExtent {
-            width: extent[0],
-            height: extent[1],
-        };
-        self.surface.resize_layer(extent, main).map_err(refusal)
+        self.surface
+            .resize_layer(extent_of(extent), main)
+            .map_err(refusal)
     }
 
     fn presented_times(&self) -> &[PresentedTime] {
@@ -727,11 +737,7 @@ impl SurfaceBackend for MetalSurface {
         _lent: &SurfaceTarget,
         mode: PresentMode,
     ) -> Result<(), GpuError> {
-        if !LAYER_MODES.contains(&mode) {
-            return Err(GpuError::InvalidDescription {
-                reason: "a mode a layer of Metal is not announced with",
-            });
-        }
+        mode_announced(mode)?;
         let desc = self.surface.desc();
         let layer = bridge::LayerDesc {
             display_sync: mode != PresentMode::Immediate,
