@@ -76,7 +76,7 @@ pub(crate) enum PanelId {
 /// The count of the panels.
 pub(crate) const PANEL_COUNT: usize = 11;
 
-/// The branches of the column of folders of the content browser that fold: the collections (0),
+/// The branches of the column of folders of the file browser that fold: the collections (0),
 /// the project (1).
 pub(crate) const FOLDER_BRANCHES: usize = 2;
 
@@ -99,8 +99,8 @@ impl PanelId {
     /// The names of the panels on the command line, in the order of [`Self::ALL`].
     pub(crate) const NAMES: [&'static str; PANEL_COUNT] = [
         "palette",
-        "outliner",
-        "details",
+        "scene_tree",
+        "properties",
         "files",
         "log",
         "generation",
@@ -328,7 +328,7 @@ pub(crate) struct Editor {
     /// no undo.
     pub(crate) tree_first: usize,
     pub(crate) scene_open: bool,
-    /// The branches of the column of folders of the content browser open, by their number
+    /// The branches of the column of folders of the file browser open, by their number
     /// ([`FOLDER_BRANCHES`]): open at the opening, a way of looking kept for the session.
     pub(crate) folders_open: [bool; FOLDER_BRANCHES],
     /// The folder chosen in the files, by its row, and whether its list is sorted from Z to A.

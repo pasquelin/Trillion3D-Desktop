@@ -117,7 +117,7 @@ pub(crate) enum Hit {
     FoldAll(PanelId, bool),
     /// The tree of the scene: its rows, their eyes, its bar.
     Tree,
-    /// The trail of folders at the foot of the content browser.
+    /// The trail of folders at the foot of the file browser.
     Crumbs,
     /// Drags the edge of a zone to resize it.
     Edge(Edge),
@@ -125,7 +125,7 @@ pub(crate) enum Hit {
     Rail(PanelId),
     /// The head of a panel, under its buttons: a right click opens the menu of the panel.
     Head(PanelId),
-    /// A line of a vector of the actor chosen, by its place in [`Inputs::vectors`]: its name that
+    /// A line of a vector of the entity chosen, by its place in [`Inputs::vectors`]: its name that
     /// unfolds it, its values, its buttons, and the lines of its axes once unfolded.
     Vector(u8),
     /// The search of a panel, by its place in [`SEARCHES`].
@@ -146,9 +146,9 @@ pub(crate) enum Hit {
     Model,
     /// A field of a file of a panel, by its place in [`Inputs::assets`].
     Asset(u8),
-    /// The name of the actor chosen, in the details ([`Inputs::actor_name`]).
-    ActorName,
-    /// The bar of a collection, by its place in [`Inputs::bars`] (the content browser's, the tree
+    /// The name of the entity chosen, in the properties ([`Inputs::entity_name`]).
+    EntityName,
+    /// The bar of a collection, by its place in [`Inputs::bars`] (the file browser's, the tree
     /// of the scene's): its search, its order, its view, its sizes.
     Bar(u8),
     /// The bar of the log: its menus of filters, its search.
@@ -158,12 +158,12 @@ pub(crate) enum Hit {
     LogShowAll,
     /// The chooser of the project, in the header.
     Project,
-    /// The tree of the folders of the content browser: the library, the collections and their
+    /// The tree of the folders of the file browser: the library, the collections and their
     /// « + », the favourites, the project and its folders.
     Folders,
-    /// The list of the content browser shown as a list: a row per folder, under its columns.
+    /// The list of the file browser shown as a list: a row per folder, under its columns.
     FileList,
-    /// The tiles of the content browser shown as icons.
+    /// The tiles of the file browser shown as icons.
     FileTiles,
     /// A bar of tools over the view: its items and the lists they open.
     Tools(crate::view_tools::Bar),
@@ -466,22 +466,22 @@ impl LibraryView {
 }
 
 /// The controls of the window that take the keys (`widgets`): the lines of the transform of the
-/// actor chosen and the searches of the panels, and their look.
+/// entity chosen and the searches of the panels, and their look.
 pub(crate) struct Inputs {
     pub(crate) look: widgets::Look,
     pub(crate) searches: [widgets::TextField; crate::session::SEARCH_COUNT],
-    /// The name of the actor chosen, in the details: typed, it names the actor again.
-    pub(crate) actor_name: widgets::TextField,
-    /// The colour of the actor chosen; the colour of the background of the scene, which the
+    /// The name of the entity chosen, in the properties: typed, it names the entity again.
+    pub(crate) entity_name: widgets::TextField,
+    /// The colour of the entity chosen; the colour of the background of the scene, which the
     /// engine does not set yet.
     pub(crate) colours: [widgets::ColorField; 2],
-    /// The vectors of the actor chosen, by their places (`crate::panels::VECTOR_POSITION`…): its
-    /// position, its rotation, its scale, its velocity. Only the position of an actor with a
+    /// The vectors of the entity chosen, by their places (`crate::panels::VECTOR_POSITION`…): its
+    /// position, its rotation, its scale, its velocity. Only the position of an entity with a
     /// shape is moved by the engine; the others wait for it.
     pub(crate) vectors: [widgets::VectorField; 4],
-    /// Whether the position shown is one the engine moves (the actor chosen has a shape).
+    /// Whether the position shown is one the engine moves (the entity chosen has a shape).
     pub(crate) position_live: bool,
-    /// The axes of the position held, by actor: a way of editing, kept for the session, taken
+    /// The axes of the position held, by entity: a way of editing, kept for the session, taken
     /// back by no undo.
     pub(crate) held_axes: Vec<(EntityHandle, [bool; 3])>,
     /// The panel of things to place.
@@ -499,7 +499,7 @@ pub(crate) struct Inputs {
     /// The menu of a right click on a panel's icon or head, and the panel.
     pub(crate) panel_menu: widgets::Menu,
     pub(crate) panel_menu_for: Option<PanelId>,
-    /// The trail of folders at the foot of the content browser.
+    /// The trail of folders at the foot of the file browser.
     pub(crate) crumbs: widgets::Crumbs,
     /// The fields of a file of the panels (the sky of the scene, the files of the game mode), by
     /// their places, and the file of example each chose, if one.
@@ -521,7 +521,7 @@ pub(crate) struct Inputs {
     /// The bars of the collections, by their places (`crate::panels::BAR_FILES`…): their
     /// searches, orders, views, sizes.
     pub(crate) bars: [widgets::BrowserBar; crate::panels::BARS],
-    /// Whether the content browser shows icons, the side of its tiles (none: the style's), and
+    /// Whether the file browser shows icons, the side of its tiles (none: the style's), and
     /// its tiles.
     pub(crate) files_grid: bool,
     pub(crate) files_tile: Option<i64>,
@@ -530,7 +530,7 @@ pub(crate) struct Inputs {
     pub(crate) log_bar: widgets::LogBar,
     /// The menu of the chooser of the project.
     pub(crate) project_menu: widgets::MenuButton,
-    /// The tree of the folders of the content browser, its list shown as a list, and the
+    /// The tree of the folders of the file browser, its list shown as a list, and the
     /// collections made (their names), which the engine does not keep yet.
     pub(crate) folders: widgets::ScrolledTree,
     pub(crate) files_list: widgets::ScrolledTree,
@@ -550,11 +550,11 @@ pub(crate) const FORMS: usize = crate::panels::FORM_COUNT;
 const SEARCH_BYTES: usize = 64;
 
 /// Whether `hit` is a field one types in, which Tab reaches: a search of a panel, the name of the
-/// actor chosen, a line of a vector, the value of a colour.
+/// entity chosen, a line of a vector, the value of a colour.
 pub(crate) fn typed(hit: Hit) -> bool {
     matches!(
         hit,
-        Hit::Search(_) | Hit::ActorName | Hit::Vector(_) | Hit::Colour(_)
+        Hit::Search(_) | Hit::EntityName | Hit::Vector(_) | Hit::Colour(_)
     )
 }
 
@@ -573,7 +573,7 @@ impl Inputs {
                 .searches
                 .get(usize::from(place))
                 .is_some_and(|field| !field.disabled),
-            Hit::ActorName => !self.actor_name.disabled,
+            Hit::EntityName => !self.entity_name.disabled,
             Hit::Vector(place) => self.vector_live(place),
             Hit::Colour(place) => self
                 .colours
@@ -590,7 +590,7 @@ impl Inputs {
                 .searches
                 .get(usize::from(place))
                 .is_some_and(widgets::TextField::is_editing),
-            Hit::ActorName => self.actor_name.is_editing(),
+            Hit::EntityName => self.entity_name.is_editing(),
             Hit::Vector(place) => self
                 .vectors
                 .get(usize::from(place))
@@ -612,7 +612,7 @@ impl Inputs {
                     field.start_selected();
                 }
             }
-            Hit::ActorName => self.actor_name.start_selected(),
+            Hit::EntityName => self.entity_name.start_selected(),
             Hit::Vector(place) => {
                 if let Some(field) = self.vectors.get_mut(usize::from(place)) {
                     field.start_typing(backward, spec, &self.look);
@@ -650,7 +650,7 @@ impl Inputs {
             searches: std::array::from_fn(|_| {
                 widgets::TextField::new(widgets::FieldKind::Search, "", SEARCH_BYTES)
             }),
-            actor_name: widgets::TextField::new(
+            entity_name: widgets::TextField::new(
                 widgets::FieldKind::Text,
                 "",
                 crate::swarm::NAME_BYTES,
@@ -989,12 +989,12 @@ impl Paint<'_> {
         }
     }
 
-    /// The name of the actor chosen at `rect`, showing `name` unless it is being typed in (§4.3):
+    /// The name of the entity chosen at `rect`, showing `name` unless it is being typed in (§4.3):
     /// a field of text, its name typed kept by Enter, Tab or a press elsewhere; greyed while it is
     /// `refused` for now (why), an edit under way undone.
-    pub(crate) fn actor_name(&mut self, rect: Rect, name: &str, refused: Option<Label>) {
-        self.note(rect, refused.map_or(Hit::ActorName, Hit::Refused));
-        let field = &mut self.inputs.actor_name;
+    pub(crate) fn entity_name(&mut self, rect: Rect, name: &str, refused: Option<Label>) {
+        self.note(rect, refused.map_or(Hit::EntityName, Hit::Refused));
+        let field = &mut self.inputs.entity_name;
         field.disabled = refused.is_some();
         field.set(name);
         field.draw(

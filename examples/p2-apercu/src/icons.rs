@@ -231,7 +231,7 @@ pub(crate) enum Icon {
     DotGrid,
     /// Finding among the files: a folder, a lens over its corner.
     FolderSearch,
-    /// Piloting: an airplane.
+    /// Viewing through the entity chosen: an airplane.
     Airplane,
     /// Played from the eyes of the avatar: a person, an eye at its foot.
     PersonEye,

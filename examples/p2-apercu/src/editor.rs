@@ -3,7 +3,7 @@
 //! to bottom, the header (one row), the middle zone and the status bar. The middle zone has a
 //! rail of icons on the left and one on the right, always shown; between them, the left column
 //! (the palette), the document in the middle (the 3D view), the right column (the tree of the
-//! scene over the details, two halves) and the low band: the files alone under the left column
+//! scene over the properties, two halves) and the low band: the files alone under the left column
 //! and the document, the right column going down to the bottom; with the log, the problems or the
 //! history open, the band runs the whole width, the files and that panel side by side, and the
 //! right column stops above it. Each end of the band has two halves side by side, as each column
@@ -597,7 +597,7 @@ mod tests {
         // The web editor's window of 1440 by 900, at one pixel to the point.
         let mut editor = Editor::new(crate::history::DEPTH);
         let zones = arrange((1440, 900), 1.0, &editor, Sizes::OPENING);
-        let (Some(palette), Some(low), Some(tree), Some(details)) = (
+        let (Some(palette), Some(low), Some(tree), Some(properties)) = (
             zones.left,
             zones.low_start,
             zones.right_top,
@@ -616,14 +616,14 @@ mod tests {
         );
         assert_eq!((tree.x, tree.width, tree.y), (932, 460, 40));
         assert_eq!(
-            details.bottom(),
+            properties.bottom(),
             low.bottom(),
             "the right column down to the bottom"
         );
         assert_eq!(low.bottom(), zones.status.y - 6);
         editor.panels[PanelId::Problems.index()] = true;
         let zones = arrange((1440, 900), 1.0, &editor, Sizes::OPENING);
-        let (Some(low), Some(log), Some(details)) =
+        let (Some(low), Some(log), Some(properties)) =
             (zones.low_start, zones.low_end, zones.right_bottom)
         else {
             panic!("the files and the problems");
@@ -632,7 +632,7 @@ mod tests {
         assert_eq!(log.x - low.right(), 6);
         assert!((low.width - log.width).abs() <= 1, "two halves");
         assert_eq!(
-            details.bottom() + 6,
+            properties.bottom() + 6,
             low.y,
             "the right column stops above the band"
         );

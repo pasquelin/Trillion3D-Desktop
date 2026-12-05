@@ -1210,9 +1210,9 @@ mod tests {
                 .find(|line| line.row == Row::Panel(panel))
                 .unwrap_or(&window[0])
         };
-        let details = row(crate::session::PanelId::Properties);
-        assert_eq!(details.text_now(Language::French, &editor), "Détails");
-        assert!(!apart(details, &editor));
+        let properties = row(crate::session::PanelId::Properties);
+        assert_eq!(properties.text_now(Language::French, &editor), "Détails");
+        assert!(!apart(properties, &editor));
         let frame = crate::layout::Frame {
             x: 0.0,
             y: 0.0,
@@ -1222,21 +1222,21 @@ mod tests {
         editor
             .layout
             .detach(crate::session::PanelId::Properties, frame);
-        assert!(apart(details, &editor));
+        assert!(apart(properties, &editor));
         assert_eq!(
-            details.text_now(Language::French, &editor),
+            properties.text_now(Language::French, &editor),
             "Détails (fenêtre détachée)"
         );
         assert_eq!(
-            details.text_now(Language::English, &editor),
+            properties.text_now(Language::English, &editor),
             "Details (Detached Window)"
         );
         // Ticked still: its icon stays on its rail; the others say nothing more.
-        assert_eq!(details.row.ticked(&editor), Some(true));
+        assert_eq!(properties.row.ticked(&editor), Some(true));
         let log = row(crate::session::PanelId::Log);
         assert_eq!(log.text_now(Language::French, &editor), "Journal de sortie");
         editor.layout.attach(crate::session::PanelId::Properties);
-        assert_eq!(details.text_now(Language::French, &editor), "Détails");
+        assert_eq!(properties.text_now(Language::French, &editor), "Détails");
     }
 
     #[test]

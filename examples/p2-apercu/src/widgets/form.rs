@@ -1,5 +1,5 @@
-//! A form drawn from a schema (the settings of the engine, the details of a thing the editor knows
-//! only by its description): one line of property per field, its name in the column of names
+//! A form drawn from a schema (the settings of the engine, the properties of a thing the editor
+//! knows only by its description): one line of property per field, its name in the column of names
 //! (starred when the field is required), its control the one the editor draws for its kind (a
 //! switch, a number, drawn as the box of a slider when its bounds hold few enough steps, a line of
 //! text), and

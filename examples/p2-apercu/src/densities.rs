@@ -145,7 +145,7 @@ mod tests {
         let mut densities = Densities::new();
         let mut main = Main::new();
         let mut apart = main.apart(1.0, &mut densities);
-        let word = "Details";
+        let word = "Properties";
         let (line, width) = (
             main.text.line_height(Style::Body),
             main.text.width(Style::Body, word),

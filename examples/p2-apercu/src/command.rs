@@ -196,7 +196,7 @@ pub struct PartArgs {
     pub on: bool,
 }
 
-/// A branch of the column of folders of the content browser, by its number (0 the collections, 1
+/// A branch of the column of folders of the file browser, by its number (0 the collections, 1
 /// the project), opened or folded.
 #[t3dd_command::command_args]
 #[reflect(name = "preview.branch_args", default)]
@@ -1526,7 +1526,7 @@ pub mod preview {
         nothing(args)
     }
 
-    /// Open a branch of the folders of the content browser (on), or fold it.
+    /// Open a branch of the folders of the file browser (on), or fold it.
     ///
     /// Its number: 0 the collections, 1 the project; what it holds is shown under it while open.
     #[command(name = "preview.folder_branch.set", effect = control, errors(codes::UNKNOWN),
@@ -2249,7 +2249,9 @@ impl Action {
             Self::FullScreen(_) => Label::FullScreen,
             Self::Window(kind, _) => window_row(kind),
             Self::Module(..) => Label::ModulesTitle,
-            Self::Part(part, _) => crate::panels::part_title(part).unwrap_or(Label::PanelDetails),
+            Self::Part(part, _) => {
+                crate::panels::part_title(part).unwrap_or(Label::PanelProperties)
+            }
             Self::LogFilter(..) => Label::LogFilterHelp,
             Self::ClearLog => Label::LogClear,
             Self::ClearHistory => Label::HistoryClear,
@@ -2297,7 +2299,7 @@ pub(crate) const fn panel_title(panel: PanelId) -> Label {
     match panel {
         PanelId::Palette => Label::PanelPlace,
         PanelId::SceneTree => Label::PanelOutline,
-        PanelId::Properties => Label::PanelDetails,
+        PanelId::Properties => Label::PanelProperties,
         PanelId::Files => Label::PanelFiles,
         PanelId::Log => Label::PanelLog,
         PanelId::Generation => Label::PanelGeneration,
@@ -3272,7 +3274,7 @@ impl LogLevel {
 /// What a line of the log is about: what the person acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LogTopic {
-    /// The document open: its actors, the view of it, the world it plays.
+    /// The document open: its entities, the view of it, the world it plays.
     Document,
     /// The files of the project and their folders.
     Library,
@@ -5076,10 +5078,10 @@ mod tests {
         assert_eq!(session.editor.chosen, None);
     }
 
-    /// Backspace removes what is chosen as Delete does, from a panel of the scene (the details)
-    /// as from the view, never from the content browser, and Cmd+Z gives the actor back.
+    /// Backspace removes what is chosen as Delete does, from a panel of the scene (the properties)
+    /// as from the view, never from the file browser, and Cmd+Z gives the entity back.
     #[test]
-    fn backspace_removes_what_is_chosen_from_the_details_and_undo_gives_it_back() {
+    fn backspace_removes_what_is_chosen_from_the_properties_and_undo_gives_it_back() {
         use crate::hand::{Hand, Pressed};
         let (mut host, mut session) = opened();
         let mut play = |action: Action, session: &mut crate::session::Session| {
@@ -5098,8 +5100,8 @@ mod tests {
         assert_eq!(pressed, Some(Action::Remove));
         let browser = Hand::after_press(Pressed::Panel(Some(PanelId::Files)));
         assert!(!browser.hears(Action::Remove), "kept by the browser");
-        let details = Hand::after_press(Pressed::Panel(Some(PanelId::Properties)));
-        assert!(details.hears(Action::Remove), "from the details");
+        let properties = Hand::after_press(Pressed::Panel(Some(PanelId::Properties)));
+        assert!(properties.hears(Action::Remove), "from the properties");
         let editor = &session.editor;
         assert!(Action::Remove.key_heard(editor.history.in_front(), editor.chosen.is_some()));
         play(Action::Remove, &mut session);

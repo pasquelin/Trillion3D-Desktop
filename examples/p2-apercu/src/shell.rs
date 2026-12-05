@@ -248,7 +248,7 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
     ),
     // A heading per family, then what it places.
     (
-        Label::MenuActor,
+        Label::MenuEntity,
         &[
             heading(Label::GroupShapes),
             act(Action::CreateBox, Label::NewCube),
@@ -299,7 +299,7 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             RULE,
             act(Action::FrameChosen, Label::MenuFrame),
             switch(Label::MenuFollow, false, "Shift+KeyF"),
-            inert(Label::MenuPilot, "Shift+Meta+KeyP"),
+            inert(Label::MenuViewThrough, "Shift+Meta+KeyP"),
             switch(Label::MenuProjection, false, "KeyO"),
             inert(Label::MenuIsolate, "Slash"),
             act(Action::HideChosen, Label::MenuHide),
@@ -1571,7 +1571,7 @@ mod tests {
                 }
             }
         }
-        // The details carried (the first of the right column's second half): over its ghost it
+        // The properties carried (the first of the right column's second half): over its ghost it
         // aims at nothing, and let go there nothing moves. Over the game mode, two below, the
         // slot opens there: the ghost and the icon between stay, the game mode steps down.
         let (left, right) = (Rect::new(0, 46, 48, 832), Rect::new(1392, 46, 48, 832));
@@ -1673,19 +1673,22 @@ mod tests {
         let layout = Layout::OPENING;
         let reach = theme::RAIL_AIM_REACH;
         // The last icon of the right column's top group, and the first of its foot's.
-        let details = middle_of(
+        let properties = middle_of(
             &layout,
             (right, true),
             None,
             RailItem::Panel(PanelId::GameMode),
         );
         let log = middle_of(&layout, (right, true), None, RailItem::Panel(PanelId::Log));
-        assert!(log.1 - details.1 > 4.0 * reach, "a long rail between them");
+        assert!(
+            log.1 - properties.1 > 4.0 * reach,
+            "a long rail between them"
+        );
         // Halfway between, on the rail, far from every place: nothing is aimed at.
-        let between = (details.0, (details.1 + log.1) / 2.0);
+        let between = (properties.0, (properties.1 + log.1) / 2.0);
         assert_eq!(rail_aim(&layout, rails, PanelId::Palette, between), None);
         // Just within the reach of the place after the game mode: aimed at.
-        let near = (details.0, details.1 + reach);
+        let near = (properties.0, properties.1 + reach);
         assert_eq!(
             rail_aim(&layout, rails, PanelId::Palette, near),
             Some((PanelZone::RightBottom, 3))

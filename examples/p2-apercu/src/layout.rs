@@ -460,7 +460,7 @@ mod tests {
         layout.sizes.left = 412.5;
         layout.sizes.left_split = 0.3;
         layout.sizes.end_split = 0.25;
-        // The details in a window of their own, the game mode open in their zone meanwhile.
+        // The properties in a window of their own, the game mode open in their zone meanwhile.
         let frame = Frame {
             x: -1200.5,
             y: 40.0,
@@ -473,7 +473,7 @@ mod tests {
         open[PanelId::GameMode.index()] = true;
         let text = written(&layout, &open, ReadoutMode::Period);
         assert!(
-            text.contains("\nwindow details -1200.5 40 360 520.25\n"),
+            text.contains("\nwindow properties -1200.5 40 360 520.25\n"),
             "{text}"
         );
         assert_eq!(read(&text), Ok((layout, open, ReadoutMode::Period)));
@@ -499,7 +499,7 @@ mod tests {
         // Another version, a panel missing, a zone unknown, a share too large, two open in one
         // zone, a window twice or of a panel closed or with no size: refused, nothing half read.
         assert!(
-            read(&format!("{text}window details 0 0 10 10\n")).is_err(),
+            read(&format!("{text}window properties 0 0 10 10\n")).is_err(),
             "a window twice"
         );
         let flat = text.replace(" 360 520.25", " 360 0");
@@ -514,8 +514,8 @@ mod tests {
         // agree.
         let off_rail: String = text
             .lines()
-            .map(|line| match line.strip_prefix("panel details ") {
-                Some(rest) => format!("panel details {}\n", rest.replace(" 1 1", " 0 1")),
+            .map(|line| match line.strip_prefix("panel properties ") {
+                Some(rest) => format!("panel properties {}\n", rest.replace(" 1 1", " 0 1")),
                 None => format!("{line}\n"),
             })
             .collect();

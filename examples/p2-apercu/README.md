@@ -82,7 +82,7 @@ Without the option nothing is written and nothing allocated.
 - **The two rails of icons**: on the left the « + » that makes a box, the palette, and at the
   bottom the files; on the right the tree, the properties, and at the bottom the log. A button is
   raised while its panel is open; a click opens or closes it.
-- **The fields** (`src/widgets/`, the controls of the style): the position of the actor chosen
+- **The fields** (`src/widgets/`, the controls of the style): the position of the entity chosen
   takes a drag (one step of undo when released), a click and the keys (Enter keeps, Escape puts
   back); in every field of text, Command-C copies and Command-X cuts to the clipboard of the
   system, Command-V pastes from it in place of the selection (`src/widgets/clipboard.rs`; a field
@@ -98,13 +98,13 @@ Without the option nothing is written and nothing allocated.
 - **The panels** (`src/panels.rs`), each a rounded card with its line of title (its fold and its
   close): the palette « Placer des acteurs » (by category, a tile, a title and a line of help per
   row), the tree « Organiseur » (the scene, an icon per kind, an eye per row), the properties
-  « Détails » (of the scene, or of the actor chosen: sections that fold, lines of property, fields
+  « Détails » (of the scene, or of the entity chosen: sections that fold, lines of property, fields
   of the axes), the files « Navigateur de contenu » (the folders of a project read from the disk:
   `--project`, by default `sample-project/` beside the preview) and the log « Journal de sortie »
   (every command played and its answer).
 - **The document** (`src/documents.rs`, `src/view_tools.rs`): its tab, and over the 3D view the column of tools and the bar
   beside it; the tripod of the axes and the readout of the camera at the bottom right.
-- **The status bar**: the buttons of the low zone, the counts of actors.
+- **The status bar**: the buttons of the low zone, the counts of entities.
 - **The bubbles of help** (`src/widgets/tooltip.rs`): once the pointer has rested a second on
   a control, a small window of the system without a frame, drawn by the preview and that the
   pointer goes through, says what the control does (else its name) and its shortcut in brackets;
@@ -132,7 +132,7 @@ person agreed.
 ## The actions are commands of the engine
 
 The actions below are commands of the engine's registry (`t3dd_command`, module `preview`,
-`src/command.rs`), declared once with the registry's macros: choose an actor, make, remove, move,
+`src/command.rs`), declared once with the registry's macros: choose an entity, make, remove, move,
 name, colour, show or hide one, undo, redo, move the camera, take a tool, open or close a panel,
 scroll the tree, choose a folder, sort the files, the full screen, the swarm, the pause, close. A
 key, a button, a row of a menu or a gesture of the mouse calls it by its name
@@ -149,11 +149,11 @@ registry yet (both are steps of `docs/design/editeur.md` §13.1).
 |---|---|
 | `preview.selection.set`, `.clear` | a click in the view or on a row of the tree; Escape |
 | `preview.entity.create`, `.remove` | the « + » of the rail, the cube of the palette, N; Delete, « Supprimer » of the menu of a row of the tree |
-| `preview.position.set`, `preview.entity.move` | a drag on an axis of the actor chosen (its moves, then one step of undo) |
+| `preview.position.set`, `preview.entity.move` | a drag on an axis of the entity chosen (its moves, then one step of undo) |
 | `preview.colour.set`, `preview.colour_shown.set` | the field of the colour in the properties: its picker, a window of its own (the colour shown as it changes, then one step of undo), or its value typed |
 | `preview.visibility.set` | the eye of a row of the tree, the switch of the properties, « Masquer l’objet » or « Afficher l’objet » of the menu of a row |
-| `preview.visibility.set_chosen` | H, the tool « Masquer » of the column, Fenêtre › « Masquer la sélection »: the actor chosen hidden |
-| `preview.entity_name.set` | F2 on a row of the tree, or « Renommer l’objet » of its menu: its name typed over, kept by Enter or a press elsewhere, left by Escape; or the field « Nom » of the details of the actor chosen, kept by Enter, Tab or a press elsewhere |
+| `preview.visibility.set_chosen` | H, the tool « Masquer » of the column, Fenêtre › « Masquer la sélection »: the entity chosen hidden |
+| `preview.entity_name.set` | F2 on a row of the tree, or « Renommer l’objet » of its menu: its name typed over, kept by Enter or a press elsewhere, left by Escape; or the field « Nom » of the properties of the entity chosen, kept by Enter, Tab or a press elsewhere |
 | `preview.edit.undo`, `.redo` | Cmd+Z, Cmd+Shift+Z, Édition › Annuler, Rétablir: on the scene while it is the document in front; refused, saying why, while another document or the welcome is (their rows greyed, as while there is nothing to undo or redo) |
 | `preview.history_step.set` | a click on a row of the history: the scene back, or forward, to it; its first row is the scene as it opened, or « Plus ancienne étape gardée » once older steps were forgotten past the room of the history |
 | `preview.history.clear` | « Effacer l’historique » in the head of the history, once the person agreed in an alert of the system that says it cannot be undone (greyed, saying why, while it is empty); of the class that loses something for good (`destroy`), so that a call by name waits for a person's agreement too, and its line of the log says it cannot be undone |
@@ -162,13 +162,13 @@ registry yet (both are steps of `docs/design/editeur.md` §13.1).
 | `preview.camera.move_across` | a drag of the middle button, or of Shift, Option and the left button: the view slides |
 | `preview.camera.step` | while a button holds the drag (the left, or the right alone), the shortcuts of the flight (by default W or ↑ forward, S or ↓ back, A or ← left, D or → right, E up, Q down; others on the page of the shortcuts, each a key alone: a letter, or a key such as ↑), Shift held faster, never with Cmd or Control, at the speed of the camera; out of it these letters are not the camera's |
 | `preview.camera_speed.set` | the list « vitesse » of the bar of the view: the speed of a flight and of a walk |
-| `preview.camera_target.set` | Enter on a row of the tree, or « Cadrer la sélection » of its menu: the camera frames its actor |
-| `preview.camera_target.set_chosen` | F, in the tree or in the view, Fenêtre › « Cadrer la sélection »: the camera frames the actor chosen (with none chosen, or another document in front, F does nothing, as Delete) |
+| `preview.camera_target.set` | Enter on a row of the tree, or « Cadrer la sélection » of its menu: the camera frames its entity |
+| `preview.camera_target.set_chosen` | F, in the tree or in the view, Fenêtre › « Cadrer la sélection »: the camera frames the entity chosen (with none chosen, or another document in front, F does nothing, as Delete) |
 | `preview.tool.set` | the tools of the column, V and G |
 | `preview.panel.set` | the rails, the status bar, the close of a panel, the menu Fenêtre |
 | `preview.scroll.move`, `preview.folder.set`, `preview.sort.set` | the wheel over the tree, a row of the files, their order |
 | `preview.scene_root.set` | the chevron of the root « Scène » of the tree, Right and Left on it |
-| `preview.folder_branch.set` | the chevrons of the collections and of the project in the column of folders of the content browser, Right and Left on them |
+| `preview.folder_branch.set` | the chevrons of the collections and of the project in the column of folders of the file browser, Right and Left on them |
 | `preview.swarm.add`, `.remove`, `preview.world.pause`, `.resume` | `+`, `-`, P |
 | `preview.fullscreen.set` | no control of the window: the full screen is the system's (the green button of the window); the command is in the registry for the terminal to come |
 | `preview.app.close` | Quit of the menu of the system; Cmd+Q |
@@ -178,7 +178,7 @@ and the page of the shortcuts read them there. A row the engine cannot play yet 
 itself (R pivot, S scale, L the space of the handles, M snapping, O, H with Option, the digits of
 the bookmarks): no other command plays it. Where a key goes follows the hand (the zone pressed
 last): Delete, F, H and Escape, which act on what is chosen in the scene, play from the view and
-from every panel of the scene (the tree, the details, the log…), never from the content browser
+from every panel of the scene (the tree, the properties, the log…), never from the file browser
 nor the library, which keep them; the letters of the tools, the flight and the keys of the swarm
 play only from the view; Cmd+Z, Cmd+, play from everywhere. A press in the view, its bars or the
 band of the tabs gives the hand to the document, one in a panel to that panel; a button of a rail,
@@ -187,7 +187,7 @@ letters of the tools and the flight wait for the next press in the view). Backsp
 chosen as Delete does, from the same places, and Cmd+Z gives it back.
 
 Undo keeps `--history` edits (64 by default). A world made again (the swarm) carries over the
-actors that do not move, under new handles: their edits are kept; those of the boxes of the swarm
+entities that do not move, under new handles: their edits are kept; those of the boxes of the swarm
 are forgotten, and the preview says how many.
 
 ## At rest it draws nothing
@@ -221,7 +221,7 @@ the editor itself are named constants (`src/theme.rs`) and arguments of its comm
 are not settings of the registry yet.
 
 `--self-test` plays by itself what a person would do: sizes, minimized, hidden; the swarm, the pause;
-a button of a rail pointed at, held, released, released off it; a box made, undone, removed; an actor
+a button of a rail pointed at, held, released, released off it; a box made, undone, removed; an entity
 chosen by the tree and by the view; the camera; a move along an axis and a colour, undone; the tools;
 Cmd+Q. Every image is checked. Its mouse and keys are the ones it plays: those of a person at the
 machine are ignored meanwhile. When another window covers the preview, the system gives it no image

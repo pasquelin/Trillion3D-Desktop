@@ -38,7 +38,7 @@ pub(crate) struct Folds {
 
 /// The sections of the properties with no entity chosen that are folded at the opening, as the
 /// web editor's: the five parts of the sky and the HLOD.
-const DETAILS_FOLDED: u32 = 0b1111_1100;
+const PROPERTIES_FOLDED: u32 = 0b1111_1100;
 
 /// The first section of the panel of the game mode that is a group of the character: after the
 /// project and this scene.
@@ -62,7 +62,7 @@ impl Folds {
     pub(crate) const OPENING: Self = Self {
         folded: {
             let mut folded = [0; crate::session::PANEL_COUNT];
-            folded[PanelId::Properties as usize] = DETAILS_FOLDED;
+            folded[PanelId::Properties as usize] = PROPERTIES_FOLDED;
             folded[PanelId::GameMode as usize] = GAME_MODE_FOLDED;
             folded[PanelId::Quality as usize] = 1 << QUALITY_DIAGNOSTIC;
             folded
@@ -437,9 +437,9 @@ const PALETTE: [(Label, &[Placeable]); 7] = [
     ),
 ];
 
-/// The search of the details (§3.1): a line under the title, the search across it; a rule under
+/// The search of the properties (§3.1): a line under the title, the search across it; a rule under
 /// it. The body under it.
-fn details_search(paint: &mut Paint<'_>, body: Rect) -> Rect {
+fn properties_search(paint: &mut Paint<'_>, body: Rect) -> Rect {
     let line = paint.p(theme::CONTROL) + 2 * paint.p(theme::INSET);
     let (bar, rest) = body.split_top(line);
     let inset = paint.p(theme::INSET);
@@ -749,13 +749,13 @@ const LIST_TONE_MAPPING: u8 = 17;
 /// The place of the list of what follows the end of the sequence the game starts with.
 const LIST_SEQUENCE_THEN: u8 = 18;
 
-/// The names of the fields of a colour of the details, by their places in
-/// [`crate::ui::Inputs::colours`]: the colour of the actor chosen, the colour of the background of
+/// The names of the fields of a colour of the properties, by their places in
+/// [`crate::ui::Inputs::colours`]: the colour of the entity chosen, the colour of the background of
 /// the scene. The title of the window of the picker of each too.
 pub(crate) const COLOUR_LABELS: [Label; 2] = [Label::FieldColour, Label::FieldBackgroundColour];
 
-/// The default of each field of a colour of the details, by the same places, when it has one: the
-/// colour of an actor is its own and has none; the background's is the ground of the view.
+/// The default of each field of a colour of the properties, by the same places, when it has one:
+/// the colour of an entity is its own and has none; the background's is the ground of the view.
 const COLOUR_DEFAULTS: [Option<Pixel>; 2] = [None, Some(theme::VIEWPORT)];
 
 /// The places of the colour of the entity chosen and of that of the viewport among the fields of
@@ -899,12 +899,12 @@ fn mode_glyph(place: u8, chosen: usize) -> Option<Icon> {
     MODE_GLYPHS.get(mode).copied()
 }
 
-/// The place of the list of a panel named `name` (`--open`): details.background,
+/// The place of the list of a panel named `name` (`--open`): properties.background,
 /// `quality.<rank>`, quality.scope, quality.mode, generation.family, generation.operation,
 /// game.view or scene.view.
 pub(crate) fn list_named(name: &str) -> Option<u8> {
     Some(match name {
-        "details.background" => LIST_BACKGROUND,
+        "properties.background" => LIST_BACKGROUND,
         "generation.family" => LIST_GEN_FAMILY,
         "generation.operation" => LIST_GEN_OPERATION,
         "game.view" => LIST_GAME_VIEW,
@@ -1131,7 +1131,7 @@ const FORM_CHARACTER_FIRST: u8 = 1;
 const FORM_RESOLUTION: u8 = FORM_CHARACTER_FIRST + CHARACTER_GROUPS.len() as u8;
 const FORM_DIAGNOSTIC: u8 = FORM_RESOLUTION + 1;
 
-/// The places of the forms of the details of the scene, after those of the quality: its world,
+/// The places of the forms of the properties of the scene, after those of the quality: its world,
 /// then the grading, the vignette, the sharpening, the bloom and the depth of field of its image.
 const FORM_WORLD: u8 = FORM_DIAGNOSTIC + 1;
 const FORM_GRADING: u8 = FORM_WORLD + 1;
@@ -2752,7 +2752,7 @@ fn read_tree(
             rows.rows.truncate(filled);
             rows.count
         } else {
-            // Only the actors whose name holds the words of the search.
+            // Only the entities whose name holds the words of the search.
             let (mut matched, mut filled) = (0_usize, 0_usize);
             let name = &mut rows.name;
             let out = &mut rows.rows;
@@ -2890,8 +2890,8 @@ fn empty_seen() -> Seen {
 }
 
 /// The texts of the properties, written in their rooms when they change.
-pub(crate) struct DetailTexts {
-    /// The counts of the actors and of the lights of the scene; the name and the colour of the
+pub(crate) struct PropertyTexts {
+    /// The counts of the entities and of the lights of the scene; the name and the colour of the
     /// entity chosen.
     values: [String; 2],
     /// How far the properties are scrolled down.
@@ -2901,7 +2901,7 @@ pub(crate) struct DetailTexts {
 /// The room of a value, in bytes.
 const VALUE_BYTES: usize = 32;
 
-impl DetailTexts {
+impl PropertyTexts {
     pub(crate) fn new() -> Self {
         Self {
             values: std::array::from_fn(|_| String::with_capacity(VALUE_BYTES)),
@@ -2996,7 +2996,7 @@ const SCENE_SECTIONS: [SceneSection; 14] = [
 const ENTITY_FIRST: u8 = 16;
 
 /// The sections of the properties of an entity, in order, as the web editor's: the transform
-/// first, its name heading it; no line of its kind nor of its visibility (the eye of the outliner
+/// first, its name heading it; no line of its kind nor of its visibility (the eye of the scene tree
 /// says it).
 const ENTITY_SECTIONS: [Label; 3] = [
     Label::SectionTransform,
@@ -3011,21 +3011,21 @@ pub(crate) const SCENE_NAME: &str = "Main";
 pub(crate) const SCENE_FILE: &str = "Scenes/Main.scene.json";
 
 /// Paints the properties (§3.3, §4.4) at `rect`: of the entity chosen, else of the scene.
-pub(crate) fn details(
+pub(crate) fn properties(
     paint: &mut Paint<'_>,
     rect: Rect,
     session: &mut Session,
     folds: &Folds,
-    texts: &mut DetailTexts,
+    texts: &mut PropertyTexts,
 ) {
     let shown = section_folds(folds, PanelId::Properties, &session.editor);
     let body = paint.panel(
         rect,
-        (PanelId::Properties, Label::PanelDetails),
+        (PanelId::Properties, Label::PanelProperties),
         Some(shown),
         None,
     );
-    let body = details_search(paint, body);
+    let body = properties_search(paint, body);
     let area = lines_area(paint, body);
     texts.scroll.end_seen = false;
     let mut lines = Lines::new(
@@ -3085,7 +3085,7 @@ pub(crate) fn details(
                 0 => {
                     lines.text(paint, Label::FieldName, SCENE_NAME, false);
                     lines.text(paint, Label::FieldFile, SCENE_FILE, true);
-                    lines.text(paint, Label::FieldActors, &texts.values[0], false);
+                    lines.text(paint, Label::FieldEntities, &texts.values[0], false);
                     lines.text(paint, Label::FieldLights, &texts.values[1], false);
                 }
                 1 => {
@@ -3136,9 +3136,9 @@ pub(crate) fn details(
         match section {
             0 => {
                 if let Some(row) = lines.next(paint, Label::FieldName) {
-                    paint.actor_name(row, name, refused);
+                    paint.entity_name(row, name, refused);
                 }
-                // Only the position of an actor with a shape is moved by the engine.
+                // Only the position of an entity with a shape is moved by the engine.
                 let live = kind.has_shape();
                 hold_axes_of(paint, entity, live && refused.is_none());
                 let decimals = theme::POSITION_DECIMALS;
@@ -3165,19 +3165,19 @@ pub(crate) fn details(
     texts.scroll.end_seen = lines.ended();
 }
 
-/// The places of the vectors of the actor chosen in [`crate::ui::Inputs::vectors`].
+/// The places of the vectors of the entity chosen in [`crate::ui::Inputs::vectors`].
 pub(crate) const VECTOR_POSITION: u8 = 0;
 pub(crate) const VECTOR_ROTATION: u8 = 1;
 pub(crate) const VECTOR_SCALE: u8 = 2;
 const VECTOR_VELOCITY: usize = 3;
 
-/// Fixed (format): the transform that leaves an actor as it is: where its parent is, not
+/// Fixed (format): the transform that leaves an entity as it is: where its parent is, not
 /// turned, at its size.
 const STILL_PLACE: [f64; 3] = [0.0; 3];
 const STILL_SCALE: [f64; 3] = [1.0; 3];
 
 /// The vector of place `place` of [`crate::ui::Inputs::vectors`]: a line of the transform puts
-/// back the transform that leaves the actor as it is and unfolds into a line per axis, each with
+/// back the transform that leaves the entity as it is and unfolds into a line per axis, each with
 /// its padlock; the scale alone keeps its proportions on demand. The velocity is a row of three.
 pub(crate) fn vector_field(place: usize) -> crate::widgets::VectorField {
     use crate::widgets::VectorField;
@@ -3704,7 +3704,7 @@ impl Lines<'_> {
         }
     }
 
-    /// A line of the transform of the actor chosen (§4.3): the vector of place `place` in
+    /// A line of the transform of the entity chosen (§4.3): the vector of place `place` in
     /// [`crate::ui::Inputs::vectors`] named `name`, showing `values` with `decimals`; its name
     /// unfolds it into a line per axis under it, its buttons put back its defaults (and hold an
     /// axis, unfolded). When the engine does not move it (not `live`), or the edit is `refused`
@@ -3840,11 +3840,11 @@ pub(crate) fn folder_icon(name: &str) -> (Icon, Pixel) {
     }
 }
 
-/// The row of the collections in the column of folders of the content browser: its « + » makes
+/// The row of the collections in the column of folders of the file browser: its « + » makes
 /// one.
 pub(crate) const FOLDER_COLLECTIONS: usize = 1;
 
-/// Whether a list of the content browser (its folders, its files) took an event: it changed, or
+/// Whether a list of the file browser (its folders, its files) took an event: it changed, or
 /// it asks something it plays. It removes nothing yet: Delete asked of it goes on to the editor,
 /// as any key it does not move with (Command and Z).
 pub(crate) fn browser_took(changed: bool, intent: crate::widgets::TreeIntent) -> bool {
@@ -3852,7 +3852,7 @@ pub(crate) fn browser_took(changed: bool, intent: crate::widgets::TreeIntent) ->
     changed || !matches!(intent, TreeIntent::None | TreeIntent::Remove)
 }
 
-/// The rows of the column of folders of the content browser, as the tree reads them: the library,
+/// The rows of the column of folders of the file browser, as the tree reads them: the library,
 /// the collections (greyed while there is none, its « + » at its end, those made under it while
 /// it is open), the favourites (greyed: none yet), then the project under the glyph of the folder
 /// of the home, chosen (the folder shown), its folders under it while it is open.
@@ -3980,7 +3980,7 @@ impl crate::widgets::Branches for FolderBranches<'_> {
     }
 }
 
-/// The folders of the project the list of the content browser shows, in its order: their places
+/// The folders of the project the list of the file browser shows, in its order: their places
 /// among the folders of the project. Kept between two paintings; filled again without allocating
 /// once it has held as many.
 #[derive(Default)]
@@ -4012,7 +4012,7 @@ impl FileRows {
     }
 }
 
-/// The rows of the list of the content browser, as the tree reads them under its head of
+/// The rows of the list of the file browser, as the tree reads them under its head of
 /// columns: a folder each, its glyph and tint, its name, its kind (« Dossier »), and a dash for its
 /// size and its date; the folder chosen chosen.
 pub(crate) struct FileBranches<'a> {
@@ -4024,7 +4024,7 @@ pub(crate) struct FileBranches<'a> {
     pub(crate) chosen: Option<u32>,
 }
 
-/// What the list of the content browser writes for a value a folder has not (its size, its date).
+/// What the list of the file browser writes for a value a folder has not (its size, its date).
 const NO_VALUE: &str = "—";
 
 impl crate::widgets::Branches for FileBranches<'_> {
@@ -4061,7 +4061,7 @@ impl crate::widgets::Branches for FileBranches<'_> {
     }
 }
 
-/// The most tiles the content browser shows as icons.
+/// The most tiles the file browser shows as icons.
 const FILE_TILES_MOST: usize = 64;
 
 /// Paints the folders of `project` at `rows` as tiles in `list` (the browser shows icons): each
@@ -4120,7 +4120,7 @@ pub(crate) fn bar_panel(place: u8) -> PanelId {
 }
 
 /// What the search of the bar of place `place` finds, as its bubble says it under its name: in
-/// the whole project for the content browser, the entities and what holds them for the tree of
+/// the whole project for the file browser, the entities and what holds them for the tree of
 /// the scene, the templates for the library.
 pub(crate) fn search_help(place: u8) -> Label {
     match place {
@@ -4146,14 +4146,14 @@ pub(crate) struct BarSetup {
     display: bool,
     grid: bool,
     tile: i64,
-    /// Its own tools on the bar ([`BROWSER_TOOLS`] for the content browser), and their count.
+    /// Its own tools on the bar ([`BROWSER_TOOLS`] for the file browser), and their count.
     tools: [BarTool<'static>; BROWSER_TOOLS.len()],
     tool_count: usize,
 }
 
 impl BarSetup {
     /// The bar of place `place` as `inputs` hold it, in `language`; `descending`, the order of the
-    /// content browser its command keeps. The tree of the scene shows one way only: by the order
+    /// file browser its command keeps. The tree of the scene shows one way only: by the order
     /// of the scene, by name from A, from Z (its choice kept by its list).
     pub(crate) fn of(
         place: u8,
@@ -4293,7 +4293,7 @@ impl InlineLine {
 }
 
 /// Paints the bar of the collection of place `place` at `rect`; `descending`, the order of the
-/// content browser its command keeps. What it showed is given back.
+/// file browser its command keeps. What it showed is given back.
 fn draw_bar(paint: &mut Paint<'_>, rect: Rect, place: u8, descending: bool) -> BarSetup {
     paint.note(rect, Hit::Bar(place));
     let setup = BarSetup::of(place, paint.inputs, descending, paint.language);
@@ -4309,12 +4309,12 @@ fn draw_bar(paint: &mut Paint<'_>, rect: Rect, place: u8, descending: bool) -> B
     setup
 }
 
-/// A tool of the content browser on its bar: its glyph; its name as « ⋯ » writes it once folded
+/// A tool of the file browser on its bar: its glyph; its name as « ⋯ » writes it once folded
 /// (none for a tool that never folds); whether it stands after the search; the rank at which it
 /// folds as the bar narrows (none: never); whether it is a switch, and on.
 type BrowserTool = (Icon, Option<Label>, bool, Option<u8>, Option<bool>);
 
-/// The content browser's own tools on its bar, as the web editor's: add, throw away, back,
+/// The file browser's own tools on its bar, as the web editor's: add, throw away, back,
 /// forward, up and the filters before the search, the eye of the trash (the trash hidden) after
 /// it. Throw away folds at 4, the steps back and forward at 3, the eye at 2 (the order and the
 /// sizes at 1, the views last); add, up and the filters never leave the bar.
@@ -4505,7 +4505,7 @@ pub(crate) fn files(
 }
 
 /// The rule, `edge` pixels high, and the foot, `foot` pixels high, at the end of the body `body`
-/// of the content browser: the rule across the panel right above the foot, the foot at its
+/// of the file browser: the rule across the panel right above the foot, the foot at its
 /// bottom.
 fn browser_foot(body: Rect, (foot, edge): (i64, i64)) -> (Rect, Rect) {
     let foot = Rect::new(body.x, body.bottom() - foot, body.width, foot);
@@ -4513,7 +4513,7 @@ fn browser_foot(body: Rect, (foot, edge): (i64, i64)) -> (Rect, Rect) {
     (rule, foot)
 }
 
-/// Where the trail of folders lies in the foot `foot` of the content browser: from its start, a
+/// Where the trail of folders lies in the foot `foot` of the file browser: from its start, a
 /// gutter in, over the half of the foot.
 fn crumbs_rect(paint: &Paint<'_>, foot: Rect) -> Rect {
     let inset = paint.p(theme::INSET);
@@ -5062,8 +5062,8 @@ mod tests {
 
     #[test]
     fn a_light_wears_the_warning_s_ink_and_the_floor_the_tint_of_3d() {
-        // `actorIcons.ts` of the web editor: a light `text-warning` (rgb(224,163,80)), a shape
-        // `text-domain-3d` (rgb(202,159,71)), the floor being a plane.
+        // The web editor's icons of the kinds of entities: a light `text-warning`
+        // (rgb(224,163,80)), a shape `text-domain-3d` (rgb(202,159,71)), the floor being a plane.
         assert_eq!(theme::TINT_LIGHT, crate::canvas::rgb(224, 163, 80));
         assert_eq!(kind_icon(EntityKind::Sun).1, theme::TINT_LIGHT);
         assert_eq!(kind_icon(EntityKind::Ambient).1, theme::TINT_LIGHT);
@@ -5298,7 +5298,7 @@ mod tests {
         let body = Rect::new(932, 92, 460, 300);
         let line = InlineLine::at(body, (28, (8, 6), 8, 1));
         // `px-2 py-1.5`: the filter 8 from the side and 6 from the top, the bar 8 after it to 8
-        // from the other side (the search of the details of the web starts at 976, 98 too).
+        // from the other side (the search of the properties of the web starts at 976, 98 too).
         assert_eq!(line.leading, Rect::new(940, 98, 28, 28));
         assert_eq!(line.bar, Rect::new(976, 98, 1392 - 8 - 976, 28));
         // The rule under them (`border-b`, one point), across the panel; the body after it.
@@ -5335,7 +5335,7 @@ mod tests {
                 .order,
             2
         );
-        // The content browser's: in its title, shown as icons or a list, its order its command's.
+        // The file browser's: in its title, shown as icons or a list, its order its command's.
         let files = BarSetup::of(BAR_FILES, &inputs, true, Language::French);
         let view = files.view();
         assert_eq!((files.lay, view.display), (BarLay::Header, true));
@@ -5400,11 +5400,11 @@ mod tests {
         host: crate::session::Host,
         session: Session,
         folds: Folds,
-        texts: DetailTexts,
+        texts: PropertyTexts,
         quality: QualityTexts,
         /// The size of the view the quality says is drawn, if it is shown.
         drawn: Option<(i64, i64)>,
-        /// The project the content browser shows, its rows, and the words of its count.
+        /// The project the file browser shows, its rows, and the words of its count.
         files: (Project, FileRows, String),
         scroll: Scroll,
         rows: TreeRows,
@@ -5441,7 +5441,7 @@ mod tests {
                 host,
                 session,
                 folds: Folds::OPENING,
-                texts: DetailTexts::new(),
+                texts: PropertyTexts::new(),
                 quality: QualityTexts::default(),
                 drawn: None,
                 files: (
@@ -5469,7 +5469,7 @@ mod tests {
             }
         }
 
-        /// The first actor with a shape of the world chosen, every section of its properties
+        /// The first entity with a shape of the world chosen, every section of its properties
         /// open.
         fn choose_shaped(&mut self) {
             let mut shaped = None;
@@ -5478,7 +5478,7 @@ mod tests {
                     shaped = Some(entity);
                 }
             });
-            assert!(shaped.is_some(), "an actor with a shape");
+            assert!(shaped.is_some(), "an entity with a shape");
             self.session.editor.chosen = shaped;
             let panel = PanelId::Properties;
             for section in (ENTITY_FIRST..).take(ENTITY_SECTIONS.len()) {
@@ -5518,7 +5518,7 @@ mod tests {
                 }
                 PanelId::GameMode => game_mode(&mut paint, rect, &self.folds, &mut self.scroll),
                 PanelId::History => history(&mut paint, rect, &self.session.editor),
-                _ => details(
+                _ => properties(
                     &mut paint,
                     rect,
                     &mut self.session,
@@ -5832,7 +5832,7 @@ mod tests {
 
     #[test]
     fn the_properties_of_an_entity_open_on_its_transform_with_no_line_of_kind_nor_of_visibility() {
-        // Its name heads the transform; its visibility is the eye of the outliner.
+        // Its name heads the transform; its visibility is the eye of the scene tree.
         assert_eq!(
             ENTITY_SECTIONS,
             [
@@ -5873,7 +5873,7 @@ mod tests {
                 scale,
                 "place {place}"
             );
-            // At the transform that leaves the actor as it is, the reset cannot play; moved, it
+            // At the transform that leaves the entity as it is, the reset cannot play; moved, it
             // can.
             assert_eq!(over(&field, reset), Cursor::NotAllowed);
             field.set([2.0, 3.0, 4.0]);
@@ -5970,12 +5970,12 @@ mod tests {
         }
     }
 
-    /// The section decides the columns of its lists, as the web editor's: in Details, the list of
-    /// the background (whose section holds the sky, a file) keeps the box of a glyph and draws the
-    /// glyph of a choice in a list there, quiet; the curve of display of the grading (no glyph in
-    /// its section) fills its control. Narrow, the plain lists give way of their glyph and fill
-    /// their control, a list of the modes of play keeps its own, and each field of a file keeps
-    /// the room of one tool, « ⋯ ».
+    /// The section decides the columns of its lists, as the web editor's: in the properties, the
+    /// list of the background (whose section holds the sky, a file) keeps the box of a glyph and
+    /// draws the glyph of a choice in a list there, quiet; the curve of display of the grading (no
+    /// glyph in its section) fills its control. Narrow, the plain lists give way of their glyph and
+    /// fill their control, a list of the modes of play keeps its own, and each field of a file
+    /// keeps the room of one tool, « ⋯ ».
     #[test]
     fn the_section_decides_the_columns_of_its_lists_and_a_narrow_one_folds_and_gives_way() {
         use crate::widgets::ChooserColumns;
@@ -6067,10 +6067,10 @@ mod tests {
         }
     }
 
-    /// The content browser painted again writes its count of items in the room it keeps: no
+    /// The file browser painted again writes its count of items in the room it keeps: no
     /// allocation.
     #[test]
-    fn the_content_browser_painted_again_allocates_nothing() {
+    fn the_file_browser_painted_again_allocates_nothing() {
         let mut bench = FoldBench::new();
         bench.paint(PanelId::Files);
         assert!(bench.files.2.contains('2'), "{}", bench.files.2);
@@ -6380,11 +6380,11 @@ mod tests {
         assert_eq!(lines.len(), 3 + resolution, "{lines:?}");
     }
 
-    /// The details of the scene lay their sections in the order of the web editor's, the world and
-    /// the effects of the image after the sky and the HLOD, each with its lines and their
+    /// The properties of the scene lay their sections in the order of the web editor's, the world
+    /// and the effects of the image after the sky and the HLOD, each with its lines and their
     /// defaults, greyed, not developed yet; a part of the sky open while off says what to do.
     #[test]
-    fn the_details_of_the_scene_follow_the_web_editor_s_sections_to_the_image() {
+    fn the_properties_of_the_scene_follow_the_web_editor_s_sections_to_the_image() {
         let mut bench = FoldBench::new();
         let panel = PanelId::Properties;
         // The scene, its background and three effects folded, the part of the sun (off) opened.
@@ -6792,31 +6792,31 @@ mod tests {
         }
     }
 
-    /// The name of the actor chosen is a field of text one types in, holding its name; a name
-    /// being typed is not put back by the name the actor still has.
+    /// The name of the entity chosen is a field of text one types in, holding its name; a name
+    /// being typed is not put back by the name the entity still has.
     #[test]
-    fn the_name_of_the_actor_chosen_is_a_field_that_holds_its_name() {
+    fn the_name_of_the_entity_chosen_is_a_field_that_holds_its_name() {
         let mut bench = FoldBench::new();
         bench.choose_shaped();
         bench.paint(PanelId::Properties);
         assert!(
-            bench.ui.rect_of(Hit::ActorName).is_some(),
+            bench.ui.rect_of(Hit::EntityName).is_some(),
             "the name drawn as a field"
         );
-        let name = bench.inputs.actor_name.text().to_owned();
-        assert!(!name.is_empty(), "it holds the name of the actor");
-        assert!(bench.inputs.can_type(Hit::ActorName));
+        let name = bench.inputs.entity_name.text().to_owned();
+        assert!(!name.is_empty(), "it holds the name of the entity");
+        assert!(bench.inputs.can_type(Hit::EntityName));
         bench.inputs.start_typing(
-            Hit::ActorName,
+            Hit::EntityName,
             false,
             &crate::widgets::NumberSpec::new(0.1, 2),
         );
-        bench.inputs.actor_name.replace("Typed");
+        bench.inputs.entity_name.replace("Typed");
         bench.paint(PanelId::Properties);
-        assert_eq!(bench.inputs.actor_name.text(), "Typed");
+        assert_eq!(bench.inputs.entity_name.text(), "Typed");
     }
 
-    /// While a world is being made, the name, the position and the colour of the actor chosen,
+    /// While a world is being made, the name, the position and the colour of the entity chosen,
     /// the rows of the history and the eyes of the tree are greyed, their tooltip saying why, and take no typing:
     /// their commands would refuse them. Made, they play again.
     #[test]
@@ -6824,7 +6824,7 @@ mod tests {
         let mut bench = FoldBench::new();
         bench.choose_shaped();
         let Some(entity) = bench.session.editor.chosen else {
-            panic!("an actor chosen");
+            panic!("an entity chosen");
         };
         bench
             .session
@@ -6836,13 +6836,13 @@ mod tests {
             bench.session.editor.making = making;
             bench.paint(PanelId::Properties);
             let waits = making.is_some();
-            assert_eq!(bench.ui.rect_of(Hit::ActorName).is_none(), waits);
+            assert_eq!(bench.ui.rect_of(Hit::EntityName).is_none(), waits);
             assert_eq!(
                 bench.ui.rect_of(Hit::Colour(ENTITY_COLOUR)).is_none(),
                 waits
             );
             assert_eq!(bench.ui.rect_of(refused).is_some(), waits);
-            assert_eq!(bench.inputs.can_type(Hit::ActorName), !waits);
+            assert_eq!(bench.inputs.can_type(Hit::EntityName), !waits);
             assert_eq!(bench.inputs.can_type(Hit::Colour(ENTITY_COLOUR)), !waits);
             assert_eq!(bench.inputs.vector_live(VECTOR_POSITION), !waits);
             bench.paint(PanelId::History);
@@ -6855,7 +6855,7 @@ mod tests {
         }
     }
 
-    /// The colour of an actor is its own, with no default: its line has no button that puts one
+    /// The colour of an entity is its own, with no default: its line has no button that puts one
     /// back, nothing at all past its field.
     #[test]
     fn a_value_with_no_default_has_no_button_that_puts_one_back() {
@@ -6863,7 +6863,7 @@ mod tests {
         bench.choose_shaped();
         bench.paint(PanelId::Properties);
         let Some(field) = bench.ui.rect_of(Hit::Colour(0)) else {
-            panic!("the colour of the actor drawn");
+            panic!("the colour of the entity drawn");
         };
         let y = field.middle().1;
         for x in field.right()..i64::from(BENCH.0) {
@@ -6886,9 +6886,9 @@ mod tests {
             (PanelId::Properties, true),
             (PanelId::Quality, false),
         ];
-        for (panel, actor) in cases {
+        for (panel, entity) in cases {
             let mut bench = FoldBench::new();
-            if actor {
+            if entity {
                 bench.choose_shaped();
             }
             bench.height = LOW;
@@ -6910,7 +6910,7 @@ mod tests {
             let x = (bench.width / 2) as f64;
             for y in LOW..bench.height {
                 let below = bench.ui.at((x, y as f64));
-                assert_eq!(below, None, "{panel:?}, an actor {actor}: a line at {y}");
+                assert_eq!(below, None, "{panel:?}, an entity {entity}: a line at {y}");
             }
         }
     }

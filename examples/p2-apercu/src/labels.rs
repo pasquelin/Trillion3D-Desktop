@@ -216,7 +216,7 @@ pub(crate) enum Label {
     // The bar of menus.
     MenuFile,
     MenuEdit,
-    MenuActor,
+    MenuEntity,
     MenuWindow,
     MenuTools,
     MenuBuild,
@@ -248,7 +248,7 @@ pub(crate) enum Label {
     MenuFindInFiles,
     MenuFrame,
     MenuFollow,
-    MenuPilot,
+    MenuViewThrough,
     MenuProjection,
     MenuIsolate,
     MenuHide,
@@ -427,7 +427,7 @@ pub(crate) enum Label {
     ToolIsolateHelp,
     ToolHide,
     ToolHideHelp,
-    // The tools of the content browser as the menu « ⋯ » writes them once folded: throw away,
+    // The tools of the file browser as the menu « ⋯ » writes them once folded: throw away,
     // back, forward, the trash shown.
     BrowserTrash,
     BrowserBack,
@@ -480,7 +480,7 @@ pub(crate) enum Label {
     // The panels.
     PanelPlace,
     PanelOutline,
-    PanelDetails,
+    PanelProperties,
     PanelFiles,
     PanelLog,
     Search,
@@ -547,7 +547,7 @@ pub(crate) enum Label {
     // The tree of the scene.
     SceneOrder,
     SceneRoot,
-    // The details.
+    // The properties.
     SectionScene,
     SectionBackground,
     SectionAtmosphere,
@@ -584,7 +584,7 @@ pub(crate) enum Label {
     SectionMotion,
     FieldName,
     FieldFile,
-    FieldActors,
+    FieldEntities,
     FieldLights,
     FieldBackground,
     FieldSky,
@@ -617,7 +617,7 @@ pub(crate) enum Label {
     ItemOne,
     // The status bar.
     Browser,
-    ActorsSelected,
+    EntitiesChosen,
     BridgeOff,
     // The log.
     ByKey,
@@ -641,7 +641,7 @@ pub(crate) enum Label {
     RefusedSettingUnknown,
     RefusedSettingFixed,
     RefusedKeys,
-    // The rename of an actor in the tree of the scene (`scene.rename`).
+    // The rename of an entity in the tree of the scene (`scene.rename`).
     RenameObject,
     // The menu of a right click on a row of the tree of the scene: the lines the other menus do
     // not name the same, the bubbles of those the engine plays, the names of two keys.
@@ -919,8 +919,8 @@ pub(crate) enum Label {
     RowFlySpeedHelp,
     RowBoost,
     RowBoostHelp,
-    RowGizmoSize,
-    RowGizmoSizeHelp,
+    RowHandleSize,
+    RowHandleSizeHelp,
     RowSurfaceAlign,
     RowSurfaceAlignHelp,
     RowSurfaceOffset,
@@ -1225,7 +1225,7 @@ pub(crate) enum Label {
     ViewList,
     TilesSmaller,
     TilesLarger,
-    // The name a new collection of the content browser is given.
+    // The name a new collection of the file browser is given.
     CollectionNew,
     // The warning of a combination of keys another command holds, and its button.
     ShortcutTaken,
@@ -1251,14 +1251,14 @@ pub(crate) enum Label {
     EngineViews,
     EngineViewFamily(usize),
     EngineView(usize),
-    // The bubble of the crumb of the folder shown, at the foot of the content browser.
+    // The bubble of the crumb of the folder shown, at the foot of the file browser.
     CrumbHere,
-    // What the search of the content browser and the search of the tree of the scene do, in
+    // What the search of the file browser and the search of the tree of the scene do, in
     // their bubbles.
     FilesSearchHelp,
     SceneSearchHelp,
     LibrarySearchHelp,
-    // The lines of the parts of the sky of the details of the scene, as the web editor's names
+    // The lines of the parts of the sky of the properties of the scene, as the web editor's names
     // them (a list of numbers, a line per number): the atmosphere…
     SkyHazeFar,
     SkyHazeStart,
@@ -1320,9 +1320,9 @@ pub(crate) enum Label {
     HlodInfinite,
     HlodFrom,
     HlodTo,
-    // What each line of the HLOD does, after « Not developed yet » in its tooltip
-    // (`details.hlod.expertHint`, `details.hlod.stageHints.*` with the factor of the engine's
-    // chain written in, `details.hlod.foreverHint`).
+    // What each line of the HLOD does, after « Not developed yet » in its tooltip, as the web
+    // editor's hints say it for the expert mode, for each stage (with the factor of the engine's
+    // chain written in) and for « At any distance ».
     HlodExpertHelp,
     HlodObjectHelp,
     HlodGroupedHelp,
@@ -1375,8 +1375,8 @@ pub(crate) enum Label {
     SkyCloudColourHelp,
     SkyCloudSkyLightHelp,
     SkyStormHelp,
-    // The folded groups of the parts of the sky, as the web editor's names them
-    // (`details.settings.skyGroups.*`): the atmosphere's, the sun's, the light of the sky's, the
+    // The folded groups of the parts of the sky, as the web editor's titles of the groups of the
+    // settings of the sky name them: the atmosphere's, the sun's, the light of the sky's, the
     // fog's, the clouds'.
     SkyGroupAir,
     SkyGroupPlanet,
@@ -1399,7 +1399,7 @@ pub(crate) enum Label {
     SkyGroupHaze,
     SkyGroupVisibility,
     // What each folded group of the sky holds, as the web editor's sentence under its open head
-    // says it (`details.settings.skyGroupHints.*`), in the same order as their titles.
+    // says it (its hints of the groups of the sky), in the same order as their titles.
     SkyGroupAirHelp,
     SkyGroupPlanetHelp,
     SkyGroupRenderHelp,
@@ -1426,7 +1426,7 @@ pub(crate) enum Label {
     GmStartSequenceNone,
     GmStartSequenceHelp,
     // How a sequence plays, what it does to the game while it plays, what follows its end, as
-    // the web editor names the settings of a sequence played (`details.sequencePlayer.*`).
+    // the web editor names the settings of a sequence played.
     SeqPlayback,
     SeqWhilePlaying,
     SeqAtEnd,
@@ -1469,7 +1469,7 @@ impl Label {
             L::Brand => [PROGRAM_NAME; 15],
             L::MenuFile => ["Fichier", "File", "Datei", "Archivo", "फ़ाइल", "Berkas", "File", "ファイル", "파일", "Arquivo", "Файл", "Dosya", "Tệp", "文件", "ملف"],
             L::MenuEdit => ["Édition", "Edit", "Bearbeiten", "Edición", "संपादन", "Sunting", "Modifica", "編集", "편집", "Editar", "Правка", "Düzen", "Sửa", "编辑", "تحرير"],
-            L::MenuActor => ["Acteur", "Actor", "Akteur", "Actor", "एक्टर", "Aktor", "Attore", "アクター", "액터", "Ator", "Актор", "Aktör", "Tác nhân", "角色", "ممثل"],
+            L::MenuEntity => ["Acteur", "Actor", "Akteur", "Actor", "एक्टर", "Aktor", "Attore", "アクター", "액터", "Ator", "Актор", "Aktör", "Tác nhân", "角色", "ممثل"],
             L::MenuWindow => ["Fenêtre", "Window", "Fenster", "Ventana", "विंडो", "Jendela", "Finestra", "ウインドウ", "창", "Janela", "Окно", "Pencere", "Cửa sổ", "窗口", "نافذة"],
             L::MenuTools => ["Outils", "Tools", "Werkzeuge", "Herramientas", "उपकरण", "Alat", "Strumenti", "ツール", "도구", "Ferramentas", "Инструменты", "Araçlar", "Công cụ", "工具", "أدوات"],
             L::MenuBuild => ["Construire", "Build", "Erstellen", "Compilar", "बिल्ड", "Bangun", "Compila", "ビルド", "빌드", "Compilar", "Сборка", "Derle", "Dựng", "构建", "بناء"],
@@ -1498,7 +1498,7 @@ impl Label {
             L::MenuFindInFiles => ["Rechercher dans le navigateur de contenu", "Find in Content Browser", "Im Inhaltsbrowser suchen", "Buscar en el Explorador de contenido", "कंटेंट ब्राउज़र में खोजें", "Cari di Content Browser", "Cerca nel Content Browser", "コンテンツブラウザーで検索", "콘텐츠 브라우저에서 찾기", "Localizar no Navegador de conteúdo", "Найти в браузере контента", "İçerik Tarayıcısı’nda bul", "Tìm trong Trình duyệt nội dung", "在内容浏览器中查找", "البحث في متصفح المحتوى"],
             L::MenuFrame => ["Cadrer la sélection", "Frame Selection", "Auswahl einrahmen", "Encuadrar la selección", "चयन को फ़्रेम में लाएं", "Bingkai pilihan", "Inquadra la selezione", "選択をフレーム", "선택 항목에 맞추기", "Enquadrar a seleção", "Кадрировать выделение", "Seçimi çerçevele", "Căn khung vùng chọn", "框显选择内容", "تأطير التحديد"],
             L::MenuFollow => ["Suivre la sélection", "Follow the selection", "Der Auswahl folgen", "Seguir la selección", "चयन को फ़ॉलो करें", "Ikuti pilihan", "Segui la selezione", "選択を追う", "선택 항목 따라가기", "Seguir a seleção", "Следовать за выделением", "Seçimi izle", "Theo dõi vùng chọn", "跟随选择内容", "متابعة التحديد"],
-            L::MenuPilot => ["Piloter l’acteur", "Pilot actor", "Akteur steuern", "Pilotar actor", "ऐक्टर को पायलट करें", "Kendalikan aktor", "Pilota l’attore", "アクターを操縦", "액터 조종", "Pilotar o ator", "Пилотировать актора", "Aktörü yönet", "Điều khiển actor", "驾驶 Actor", "التحكم في الممثل"],
+            L::MenuViewThrough => ["Piloter l’acteur", "Pilot actor", "Akteur steuern", "Pilotar actor", "ऐक्टर को पायलट करें", "Kendalikan aktor", "Pilota l’attore", "アクターを操縦", "액터 조종", "Pilotar o ator", "Пилотировать актора", "Aktörü yönet", "Điều khiển actor", "驾驶 Actor", "التحكم في الممثل"],
             L::MenuProjection => ["Projection", "Projection", "Projektion", "Proyección", "प्रोजेक्शन", "Proyeksi", "Proiezione", "投影", "투영", "Projeção", "Проекция", "İzdüşüm", "Phép chiếu", "投影", "إسقاط"],
             L::MenuIsolate => ["Isoler la sélection", "Isolate selection", "Auswahl isolieren", "Aislar la selección", "चयन को अलग करें", "Isolasi pilihan", "Isola la selezione", "選択を分離表示", "선택 항목 격리", "Isolar a seleção", "Изолировать выделение", "Seçimi yalıt", "Cô lập vùng chọn", "隔离选择内容", "عزل التحديد"],
             L::MenuHide => ["Masquer la sélection", "Hide selection", "Auswahl ausblenden", "Ocultar la selección", "चयन छिपाएं", "Sembunyikan pilihan", "Nascondi la selezione", "選択を非表示", "선택 항목 숨기기", "Esconder a seleção", "Скрыть выделение", "Seçimi gizle", "Ẩn vùng chọn", "隐藏选择内容", "إخفاء التحديد"],
@@ -1708,7 +1708,7 @@ impl Label {
             L::UnitGibibyte => ["Gio", "GiB", "GiB", "GiB", "GiB", "GiB", "GiB", "GiB", "GiB", "GiB", "ГиБ", "GiB", "GiB", "GiB", "جيبي بايت"],
             L::PanelPlace => ["Placer des acteurs", "Place actors", "Akteure platzieren", "Colocar actores", "एक्टर रखें", "Tempatkan aktor", "Posiziona attori", "アクターを配置", "액터 배치", "Posicionar atores", "Размещение акторов", "Aktör yerleştir", "Đặt tác nhân", "放置角色", "وضع الممثلين"],
             L::PanelOutline => ["Organiseur", "Organiser", "Organisator", "Organizador", "संयोजक", "Pengatur", "Organizzatore", "オーガナイザー", "정리 도구", "Organizador", "Органайзер", "Düzenleyici", "Bộ sắp xếp", "整理器", "المنظِّم"],
-            L::PanelDetails => ["Détails", "Details", "Details", "Detalles", "विवरण", "Detail", "Dettagli", "詳細", "세부 정보", "Detalhes", "Сведения", "Ayrıntılar", "Chi tiết", "详细信息", "التفاصيل"],
+            L::PanelProperties => ["Détails", "Details", "Details", "Detalles", "विवरण", "Detail", "Dettagli", "詳細", "세부 정보", "Detalhes", "Сведения", "Ayrıntılar", "Chi tiết", "详细信息", "التفاصيل"],
             L::PanelFiles => ["Navigateur de contenu", "Content browser", "Inhaltsbrowser", "Explorador de contenido", "सामग्री ब्राउज़र", "Penjelajah konten", "Browser dei contenuti", "コンテンツブラウザ", "콘텐츠 브라우저", "Navegador de conteúdo", "Обозреватель контента", "İçerik tarayıcısı", "Trình duyệt nội dung", "内容浏览器", "متصفح المحتوى"],
             L::PanelLog => ["Journal de sortie", "Output log", "Ausgabeprotokoll", "Registro de salida", "आउटपुट लॉग", "Log keluaran", "Registro di output", "出力ログ", "출력 로그", "Registro de saída", "Журнал вывода", "Çıktı günlüğü", "Nhật ký đầu ra", "输出日志", "سجل المخرجات"],
             L::Search => ["Rechercher...", "Search...", "Suchen...", "Buscar...", "खोजें...", "Cari...", "Cerca...", "検索...", "검색...", "Pesquisar...", "Поиск...", "Ara...", "Tìm kiếm...", "搜索...", "بحث..."],
@@ -1775,7 +1775,7 @@ impl Label {
             L::SectionMotion => ["Mouvement", "Motion", "Bewegung", "Movimiento", "गति", "Gerak", "Movimento", "動き", "움직임", "Movimento", "Движение", "Hareket", "Chuyển động", "运动", "الحركة"],
             L::FieldName => ["Nom", "Name", "Name", "Nombre", "नाम", "Nama", "Nome", "名前", "이름", "Nome", "Имя", "Ad", "Tên", "名称", "الاسم"],
             L::FieldFile => ["Fichier", "File", "Datei", "Archivo", "फ़ाइल", "Berkas", "File", "ファイル", "파일", "Arquivo", "Файл", "Dosya", "Tệp", "文件", "الملف"],
-            L::FieldActors => ["Acteurs", "Actors", "Akteure", "Actores", "एक्टर", "Aktor", "Attori", "アクター", "액터", "Atores", "Акторы", "Aktörler", "Tác nhân", "角色", "الممثلون"],
+            L::FieldEntities => ["Acteurs", "Actors", "Akteure", "Actores", "एक्टर", "Aktor", "Attori", "アクター", "액터", "Atores", "Акторы", "Aktörler", "Tác nhân", "角色", "الممثلون"],
             L::FieldLights => ["Lumières", "Lights", "Lichter", "Luces", "प्रकाश", "Cahaya", "Luci", "ライト", "조명", "Luzes", "Свет", "Işıklar", "Ánh sáng", "灯光", "الأضواء"],
             L::FieldBackground => ["Fond", "Background", "Hintergrund", "Fondo", "पृष्ठभूमि", "Latar", "Sfondo", "背景", "배경", "Fundo", "Фон", "Arka plan", "Nền", "背景", "الخلفية"],
             L::FieldSky => ["Ciel", "Sky", "Himmel", "Cielo", "आकाश", "Langit", "Cielo", "空", "하늘", "Céu", "Небо", "Gök", "Bầu trời", "天空", "السماء"],
@@ -1805,7 +1805,7 @@ impl Label {
             L::Items => ["{} éléments", "{} items", "{} Elemente", "{} elementos", "{} आइटम", "{} item", "{} elementi", "{} 項目", "항목 {}개", "{} itens", "Элементов: {}", "{} öğe", "{} mục", "{} 项", "{} عنصر"],
             L::ItemOne => ["{} élément", "{} item", "{} Element", "{} elemento", "{} आइटम", "{} item", "{} elemento", "{} 項目", "항목 {}개", "{} item", "Элементов: {}", "{} öğe", "{} mục", "{} 项", "{} عنصر"],
             L::Browser => ["Navigateur", "Browser", "Browser", "Explorador", "ब्राउज़र", "Penjelajah", "Browser", "ブラウザ", "브라우저", "Navegador", "Обозреватель", "Tarayıcı", "Trình duyệt", "浏览器", "المتصفح"],
-            L::ActorsSelected => ["{} acteurs · {} sélectionnés", "{} actors · {} selected", "{} Akteure · {} ausgewählt", "{} actores · {} seleccionados", "{} एक्टर · {} चयनित", "{} aktor · {} dipilih", "{} attori · {} selezionati", "アクター {} · 選択 {}", "액터 {} · 선택 {}", "{} atores · {} selecionados", "Акторов: {} · выбрано: {}", "{} aktör · {} seçili", "{} tác nhân · {} đã chọn", "{} 个角色 · 已选 {}", "{} ممثلين · {} محدد"],
+            L::EntitiesChosen => ["{} acteurs · {} sélectionnés", "{} actors · {} selected", "{} Akteure · {} ausgewählt", "{} actores · {} seleccionados", "{} एक्टर · {} चयनित", "{} aktor · {} dipilih", "{} attori · {} selezionati", "アクター {} · 選択 {}", "액터 {} · 선택 {}", "{} atores · {} selecionados", "Акторов: {} · выбрано: {}", "{} aktör · {} seçili", "{} tác nhân · {} đã chọn", "{} 个角色 · 已选 {}", "{} ممثلين · {} محدد"],
             L::BridgeOff => ["IA : pont coupé", "AI: bridge off", "KI: Brücke getrennt", "IA: puente cortado", "एआई: पुल बंद", "AI: jembatan putus", "IA: ponte interrotto", "AI：ブリッジ切断", "AI: 브리지 끊김", "IA: ponte cortada", "ИИ: мост отключён", "YZ: köprü kapalı", "AI: cầu nối ngắt", "AI：桥接已断开", "الذكاء الاصطناعي: الجسر مقطوع"],
             L::ByKey => ["touche", "key", "Taste", "tecla", "कुंजी", "tombol", "tasto", "キー", "키", "tecla", "клавиша", "tuş", "phím", "按键", "مفتاح"],
             L::ByButton => ["bouton", "button", "Schaltfläche", "botón", "बटन", "tombol", "pulsante", "ボタン", "버튼", "botão", "кнопка", "düğme", "nút", "按钮", "زر"],
@@ -2165,8 +2165,8 @@ impl Label {
             L::RowFlySpeedHelp => ["À quelle vitesse la caméra avance quand vous volez dans la vue 3D, en mètres par seconde. Trop lent, on met dix secondes à traverser la scène ; trop rapide, on la dépasse sans la voir. La molette la change le temps d’un vol, sans toucher à ce réglage.", "How fast the camera moves when you fly through the 3D view, in metres per second. Too slow and crossing the scene takes ten seconds; too fast and you shoot past it without seeing it. The wheel changes it for one flight, leaving this setting alone.", "Wie schnell sich die Kamera bewegt, wenn Sie durch die 3D-Ansicht fliegen, in Metern pro Sekunde. Zu langsam, und das Durchqueren der Szene dauert zehn Sekunden; zu schnell, und Sie schießen daran vorbei, ohne sie zu sehen. Das Mausrad ändert sie für einen Flug, ohne diese Einstellung anzurühren.", "A qué velocidad se mueve la cámara cuando vuelas por la vista 3D, en metros por segundo. Demasiado lenta y cruzar la escena lleva diez segundos; demasiado rápida y la pasas de largo sin verla. La rueda la cambia durante un vuelo, sin tocar este ajuste.", "3D व्यू में उड़ते समय कैमरा कितनी तेज़ी से चलता है, मीटर प्रति सेकंड में। बहुत धीमा हो तो सीन पार करने में दस सेकंड लगते हैं; बहुत तेज़ हो तो आप उसे देखे बिना ही आगे निकल जाते हैं। व्हील इसे एक उड़ान के लिए बदलता है, इस सेटिंग को छुए बिना।", "Seberapa cepat kamera bergerak saat Anda terbang melalui tampilan 3D, dalam meter per detik. Terlalu lambat, menyeberangi adegan memakan waktu sepuluh detik; terlalu cepat, Anda melewatinya tanpa sempat melihat. Roda gulir mengubahnya selama satu penerbangan, tanpa mengubah pengaturan ini.", "Quanto velocemente si muove la camera quando voli nella vista 3D, in metri al secondo. Troppo lenta, attraversare la scena richiede dieci secondi; troppo rapida, la superi senza vederla. La rotellina la cambia per un solo volo, senza toccare questa impostazione.", "3Dビューを飛行するときのカメラの速度（メートル毎秒）。遅すぎるとシーンを横切るのに10秒かかり、速すぎると見る間もなく通り過ぎてしまいます。ホイールは1回の飛行の間だけ速度を変え、この設定はそのままです。", "카메라가 3D 뷰에서 날아다닐 때 움직이는 속도로, 초당 미터입니다. 너무 느리면 씬을 가로지르는 데 10초가 걸리고, 너무 빠르면 보지도 못한 채 지나칩니다. 휠은 한 번의 비행 동안만 속도를 바꾸며, 이 설정은 그대로 둡니다.", "A que velocidade a câmera se move quando você voa pela vista 3D, em metros por segundo. Lento demais e atravessar a cena leva dez segundos; rápido demais e você passa direto sem vê-la. A roda a muda durante um voo, sem tocar nesta configuração.", "С какой скоростью движется камера при полёте по 3D-виду, в метрах в секунду. Слишком медленно — пересечение сцены занимает десять секунд; слишком быстро — вы проскакиваете мимо, не увидев её. Колесо меняет её на время одного полёта, не трогая эту настройку.", "3B görünümde uçarken kameranın saniyede metre cinsinden ne kadar hızlı ilerlediği. Çok yavaşsa sahneyi geçmek on saniye sürer; çok hızlıysa görmeden yanından geçip gidersiniz. Tekerlek, bu ayara dokunmadan hızı bir uçuşluğuna değiştirir.", "Camera di chuyển nhanh đến mức nào khi bạn bay trong khung nhìn 3D, tính bằng mét trên giây. Quá chậm thì băng qua cảnh mất mười giây; quá nhanh thì bạn vọt qua mà không kịp nhìn. Con lăn đổi tốc độ cho một lần bay, không đụng tới cài đặt này.", "你在 3D 视图中飞行时相机移动的快慢，以米每秒计。太慢，穿过场景要花十秒；太快，还没看清就冲过去了。滚轮可以在一次飞行中临时改变它，不会改动这个设置。", "السرعة التي تتقدم بها الكاميرا حين تحلّق في العرض 3D، بالأمتار في الثانية. البطيئة جدًا تجعل عبور المشهد يستغرق عشر ثوانٍ؛ والسريعة جدًا تجعلك تتجاوزه دون أن تراه. والعجلة تغيّرها لتحليقة واحدة، دون المساس بهذا الإعداد."],
             L::RowBoost => ["Accélération", "Boost", "Beschleunigung", "Aceleración", "बूस्ट", "Boost", "Accelerazione", "ブースト", "가속", "Aceleração", "Ускорение", "Hızlan", "Tăng tốc", "加速", "تسريع"],
             L::RowBoostHelp => ["Par combien la vitesse est multipliée tant que vous maintenez la touche d’accélération (Maj). À 3, vous allez trois fois plus vite : de quoi traverser une grande scène sans changer le réglage du dessus.", "What the speed is multiplied by while you hold the boost key (Shift). At 3 you go three times faster — enough to cross a large scene without changing the setting above.", "Womit die Geschwindigkeit multipliziert wird, solange Sie die Beschleunigungstaste (Umschalt) halten. Bei 3 fliegen Sie dreimal so schnell — genug, um eine große Szene zu durchqueren, ohne die Einstellung darüber zu ändern.", "Por cuánto se multiplica la velocidad mientras mantienes la tecla de aceleración (Mayús). En 3 vas tres veces más rápido — suficiente para cruzar una escena grande sin cambiar el ajuste de arriba.", "बूस्ट कुंजी (Shift) दबाए रखने पर गति किससे गुणा होती है। 3 पर आप तीन गुना तेज़ चलते हैं — ऊपर की सेटिंग बदले बिना बड़े सीन को पार करने के लिए काफ़ी।", "Pengali kecepatan selama Anda menahan tombol boost (Shift). Pada 3, Anda bergerak tiga kali lebih cepat — cukup untuk menyeberangi adegan besar tanpa mengubah pengaturan di atas.", "Per quanto viene moltiplicata la velocità mentre tieni premuto il tasto di accelerazione (Maiusc). A 3 vai tre volte più veloce: abbastanza per attraversare una scena grande senza cambiare l’impostazione qui sopra.", "ブーストキー（Shift）を押している間、速度に掛ける倍率。3なら3倍速く移動します。上の設定を変えずに大きなシーンを横切るには十分です。", "가속 키(Shift)를 누르고 있는 동안 속도에 곱해지는 값입니다. 3이면 세 배 빨라지며 — 위의 설정을 바꾸지 않고도 넓은 씬을 가로지르기에 충분합니다.", "Por quanto a velocidade é multiplicada enquanto você mantém a tecla de aceleração (Shift). Em 3 você vai três vezes mais rápido — o bastante para atravessar uma cena grande sem mudar a configuração acima.", "На сколько умножается скорость, пока удерживается клавиша ускорения (Shift). При 3 движение втрое быстрее — этого хватает, чтобы пересечь большую сцену, не меняя настройку выше.", "Hızlanma tuşunu (Shift) basılı tuttuğunuz sürece hızın kaçla çarpıldığı. 3’te üç kat hızlı gidersiniz — yukarıdaki ayarı değiştirmeden büyük bir sahneyi geçmeye yeter.", "Tốc độ được nhân với bao nhiêu khi bạn giữ phím tăng tốc (Shift). Ở mức 3, bạn đi nhanh gấp ba — đủ để băng qua một cảnh lớn mà không phải đổi cài đặt phía trên.", "按住加速键（Shift）期间速度乘以多少。设为 3 就快三倍——足以穿过一个大场景而不用改上面那个设置。", "العدد الذي تُضرب فيه السرعة ما دمت ممسكًا بمفتاح التسريع (Shift). عند 3 تمضي أسرع بثلاث مرات — وهو ما يكفي لعبور مشهد كبير دون تغيير الإعداد أعلاه."],
-            L::RowGizmoSize => ["Taille des poignées", "Handle size", "Griffgröße", "Tamaño de los manipuladores", "हैंडल का आकार", "Ukuran pegangan", "Dimensione delle maniglie", "ハンドルサイズ", "핸들 크기", "Tamanho das alças", "Размер манипуляторов", "İşleyici boyutu", "Kích thước gizmo", "操纵器大小", "حجم المقابض"],
-            L::RowGizmoSizeHelp => ["La place MAXIMALE que les poignées de manipulation prennent à l’écran. Elles ne dépassent jamais l’objet qu’elles tiennent. Sur une petite pièce elles suivent sa taille, et au-delà elles s’en tiennent à cette part de la vue plutôt que de grandir sans fin.", "The MOST room the transform handles take on screen. They never grow past the object they hold: on a small part they follow its size, and beyond that they keep to this share of the view rather than growing without end.", "Der GRÖSSTE Platz, den die Transformationsgriffe auf dem Bildschirm einnehmen. Sie wachsen nie über das Objekt hinaus, das sie halten: an einem kleinen Teil folgen sie dessen Größe, und darüber hinaus halten sie sich an diesen Anteil der Ansicht, statt endlos zu wachsen.", "El espacio MÁXIMO que ocupan en pantalla los manipuladores de transformación. Nunca crecen más allá del objeto que sostienen: en una pieza pequeña siguen su tamaño, y más allá se atienen a esta parte de la vista en lugar de crecer sin fin.", "ट्रांसफ़ॉर्म हैंडल स्क्रीन पर अधिकतम कितनी जगह लेते हैं। वे जिस ऑब्जेक्ट को थामे हैं उससे कभी बड़े नहीं होते: छोटे हिस्से पर वे उसके आकार का अनुसरण करते हैं, और उससे आगे वे बिना अंत बढ़ने के बजाय व्यू के इसी हिस्से तक सीमित रहते हैं।", "Ruang PALING yang diambil pegangan transformasi di layar. Mereka tidak pernah tumbuh melampaui objek yang mereka pegang: pada bagian kecil mereka mengikuti ukurannya, dan di luar itu mereka tetap pada bagian tampilan ini daripada tumbuh tanpa henti.", "Lo spazio MASSIMO che le maniglie di trasformazione occupano sullo schermo. Non crescono mai oltre l’oggetto che tengono: su un pezzo piccolo ne seguono la dimensione, e oltre si attengono a questa quota della vista invece di crescere all’infinito.", "トランスフォームハンドルは画面上で最も多くのスペースを取ります。彼らは彼らが保つオブジェクトを決して成長する。小さな部分ではそのサイズに従います。その先に見てテーマではなく終わりなく成長するのではなく、このビューの株式に固執します。", "트랜스폼 핸들이 화면에서 차지하는 최대 공간입니다. 핸들은 잡고 있는 오브젝트보다 결코 커지지 않습니다: 작은 부품에서는 그 크기를 따르고, 그 이상에서는 끝없이 커지는 대신 뷰의 이 비율을 지킵니다.", "O espaço MÁXIMO que as alças de transformação ocupam na tela. Elas nunca crescem além do objeto que seguram: em uma peça pequena elas seguem o tamanho dela, e além disso mantêm esta fração da vista em vez de crescer sem fim.", "МАКСИМАЛЬНОЕ место, которое манипуляторы трансформации занимают на экране. Они никогда не вырастают больше объекта, который держат: на маленькой детали они следуют её размеру, а дальше держатся этой доли вида, вместо того чтобы расти без конца.", "Taşıma işleyicileri ekranda en çok yer. Tuttuğu nesneden asla büyürler: küçük bölümde boyutunu takip ederler, ve bunun ötesinde bu görünüm payını tutar, sonsuzca büyümek yerine.", "Chỗ TỐI ĐA mà các gizmo biến đổi chiếm trên màn hình. Chúng không bao giờ lớn vượt quá đối tượng chúng đang giữ: trên một chi tiết nhỏ chúng theo kích thước của nó, và ngoài mức đó chúng giữ đúng phần này của khung nhìn thay vì lớn lên vô hạn.", "变换操纵器在屏幕上占据的最大空间。它们永远不会超过所操控的对象：在一个小零件上它们跟随它的尺寸，超过之后则守住视图中的这个比例，而不是无止境地变大。", "المساحة القصوى التي تشغلها مقابض التحويل على الشاشة. وهي لا تتجاوز أبدًا الكائن الذي تمسكه: فعلى قطعة صغيرة تتبع حجمها، وفيما وراء ذلك تلتزم بهذه الحصة من العرض بدل أن تكبر بلا نهاية."],
+            L::RowHandleSize => ["Taille des poignées", "Handle size", "Griffgröße", "Tamaño de los manipuladores", "हैंडल का आकार", "Ukuran pegangan", "Dimensione delle maniglie", "ハンドルサイズ", "핸들 크기", "Tamanho das alças", "Размер манипуляторов", "İşleyici boyutu", "Kích thước gizmo", "操纵器大小", "حجم المقابض"],
+            L::RowHandleSizeHelp => ["La place MAXIMALE que les poignées de manipulation prennent à l’écran. Elles ne dépassent jamais l’objet qu’elles tiennent. Sur une petite pièce elles suivent sa taille, et au-delà elles s’en tiennent à cette part de la vue plutôt que de grandir sans fin.", "The MOST room the transform handles take on screen. They never grow past the object they hold: on a small part they follow its size, and beyond that they keep to this share of the view rather than growing without end.", "Der GRÖSSTE Platz, den die Transformationsgriffe auf dem Bildschirm einnehmen. Sie wachsen nie über das Objekt hinaus, das sie halten: an einem kleinen Teil folgen sie dessen Größe, und darüber hinaus halten sie sich an diesen Anteil der Ansicht, statt endlos zu wachsen.", "El espacio MÁXIMO que ocupan en pantalla los manipuladores de transformación. Nunca crecen más allá del objeto que sostienen: en una pieza pequeña siguen su tamaño, y más allá se atienen a esta parte de la vista en lugar de crecer sin fin.", "ट्रांसफ़ॉर्म हैंडल स्क्रीन पर अधिकतम कितनी जगह लेते हैं। वे जिस ऑब्जेक्ट को थामे हैं उससे कभी बड़े नहीं होते: छोटे हिस्से पर वे उसके आकार का अनुसरण करते हैं, और उससे आगे वे बिना अंत बढ़ने के बजाय व्यू के इसी हिस्से तक सीमित रहते हैं।", "Ruang PALING yang diambil pegangan transformasi di layar. Mereka tidak pernah tumbuh melampaui objek yang mereka pegang: pada bagian kecil mereka mengikuti ukurannya, dan di luar itu mereka tetap pada bagian tampilan ini daripada tumbuh tanpa henti.", "Lo spazio MASSIMO che le maniglie di trasformazione occupano sullo schermo. Non crescono mai oltre l’oggetto che tengono: su un pezzo piccolo ne seguono la dimensione, e oltre si attengono a questa quota della vista invece di crescere all’infinito.", "トランスフォームハンドルは画面上で最も多くのスペースを取ります。彼らは彼らが保つオブジェクトを決して成長する。小さな部分ではそのサイズに従います。その先に見てテーマではなく終わりなく成長するのではなく、このビューの株式に固執します。", "트랜스폼 핸들이 화면에서 차지하는 최대 공간입니다. 핸들은 잡고 있는 오브젝트보다 결코 커지지 않습니다: 작은 부품에서는 그 크기를 따르고, 그 이상에서는 끝없이 커지는 대신 뷰의 이 비율을 지킵니다.", "O espaço MÁXIMO que as alças de transformação ocupam na tela. Elas nunca crescem além do objeto que seguram: em uma peça pequena elas seguem o tamanho dela, e além disso mantêm esta fração da vista em vez de crescer sem fim.", "МАКСИМАЛЬНОЕ место, которое манипуляторы трансформации занимают на экране. Они никогда не вырастают больше объекта, который держат: на маленькой детали они следуют её размеру, а дальше держатся этой доли вида, вместо того чтобы расти без конца.", "Taşıma işleyicileri ekranda en çok yer. Tuttuğu nesneden asla büyürler: küçük bölümde boyutunu takip ederler, ve bunun ötesinde bu görünüm payını tutar, sonsuzca büyümek yerine.", "Chỗ TỐI ĐA mà các gizmo biến đổi chiếm trên màn hình. Chúng không bao giờ lớn vượt quá đối tượng chúng đang giữ: trên một chi tiết nhỏ chúng theo kích thước của nó, và ngoài mức đó chúng giữ đúng phần này của khung nhìn thay vì lớn lên vô hạn.", "变换操纵器在屏幕上占据的最大空间。它们永远不会超过所操控的对象：在一个小零件上它们跟随它的尺寸，超过之后则守住视图中的这个比例，而不是无止境地变大。", "المساحة القصوى التي تشغلها مقابض التحويل على الشاشة. وهي لا تتجاوز أبدًا الكائن الذي تمسكه: فعلى قطعة صغيرة تتبع حجمها، وفيما وراء ذلك تلتزم بهذه الحصة من العرض بدل أن تكبر بلا نهاية."],
             L::RowSurfaceAlign => ["Orienter selon la surface", "Align to surface", "An Oberfläche ausrichten", "Orientar según la superficie", "सतह के अनुसार संरेखित करें", "Selaraskan dengan permukaan", "Orienta secondo la superficie", "表面に配置", "표면에 정렬", "Orientar segundo a superfície", "Ориентировать по поверхности", "Yüzeye hizala", "Xoay theo bề mặt", "对齐到表面", "محاذاة إلى السطح"],
             L::RowSurfaceAlignHelp => ["Quand le magnétisme de surface est actif, ce que vous posez se couche sur la pente de ce qu’il touche. Décoché, l’objet garde son orientation et ne fait que descendre.", "While the surface snap is on, what you lay down lies along the slope it meets. Unchecked, it keeps its own orientation and only drops.", "Solange der Oberflächenfang aktiv ist, legt sich das, was Sie absetzen, an die Neigung dessen, was es berührt. Nicht angehakt, behält es seine eigene Ausrichtung und fällt nur herab.", "Mientras el magnetismo de superficie está activo, lo que colocas se tumba siguiendo la pendiente que encuentra. Desmarcado, conserva su propia orientación y solo cae.", "जब सतह स्नैप चालू हो, तो आप जो रखते हैं वह जिस ढलान से मिलता है उसी पर लेट जाता है। चेक न होने पर, वह अपनी दिशा बनाए रखता है और केवल नीचे गिरता है।", "Sementara magnet permukaan aktif, apa yang Anda letakkan terletak di sepanjang lereng yang dipenuhi. Tidak dicentang, itu mempertahankan orientasi sendiri dan hanya jatuh.", "Mentre il magnetismo di superficie è attivo, ciò che posi si adagia sulla pendenza che incontra. Deselezionato, l’oggetto mantiene il proprio orientamento e si limita a scendere.", "サーフェススナップがオンのときに、配置したものは、それが満たす傾斜に沿って横たわります。チェックなしの場合、独自の向きを保持し、低下するだけです。", "표면 스냅이 켜져 있을 때, 내려놓는 것이 닿는 면의 경사를 따라 눕습니다. 체크를 해제하면 원래 방향을 유지한 채 내려가기만 합니다.", "Enquanto o encaixe de superfície está ativo, o que você coloca se deita ao longo do declive que encontra. Desmarcado, mantém sua própria orientação e apenas desce.", "Пока включена привязка к поверхности, положенное ложится вдоль уклона того, чего оно касается. Без флажка объект сохраняет свою ориентацию и только опускается.", "Yüzey manyetizması açıkken, koyduğun şey bulduğu eğimde yatır. İşaretsiz, kendi yönünü tutar ve sadece düşer.", "Khi bắt dính bề mặt đang bật, thứ bạn đặt xuống sẽ nằm dọc theo độ dốc mà nó chạm tới. Nếu bỏ chọn, nó giữ hướng riêng và chỉ rơi xuống.", "表面吸附打开时，你放下的东西会顺着它碰到的斜面躺下。不勾选时，它保持自身的朝向，只是落下去。", "ما دام تجاذب السطح مفعّلًا، يستلقي ما تضعه على انحدار ما يلامسه. وإن أُلغي التحديد، احتفظ الكائن باتجاهه واكتفى بالنزول."],
             L::RowSurfaceOffset => ["Décalage de surface", "Surface offset", "Oberflächenversatz", "Desplazamiento de superficie", "सतह का ऑफ़सेट", "Offset permukaan", "Scostamento dalla superficie", "サーフェスオフセット", "표면 오프셋", "Deslocamento de superfície", "Смещение от поверхности", "Yüzey ofs", "Độ lệch bề mặt", "表面偏移", "إزاحة السطح"],
@@ -4878,7 +4878,7 @@ mod tests {
         out.clear();
         fill(
             &mut out,
-            Label::ActorsSelected.text(Language::French),
+            Label::EntitiesChosen.text(Language::French),
             &["5", "0"],
         );
         assert_eq!(out, "5 acteurs · 0 sélectionnés");
@@ -4915,7 +4915,7 @@ mod tests {
     fn every_label_has_its_words_in_every_language() {
         for label in [
             Label::Brand,
-            Label::PanelDetails,
+            Label::PanelProperties,
             Label::LogEmpty,
             Label::Items,
         ] {
@@ -4926,7 +4926,7 @@ mod tests {
         // A label with a number keeps its place for it in every language.
         for label in [
             Label::Items,
-            Label::ActorsSelected,
+            Label::EntitiesChosen,
             Label::RefusedMost,
             Label::ShortcutTaken,
         ] {
