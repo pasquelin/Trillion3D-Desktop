@@ -127,12 +127,8 @@ pub struct DeferredWriter<'w> {
 pub(super) const CACHED_TYPES: usize = 8;
 
 /// The entry after `slot`, until the last: a full cache gives its last entry to each new type.
-const fn next_slot(slot: usize) -> usize {
-    if slot + 1 < CACHED_TYPES {
-        slot + 1
-    } else {
-        CACHED_TYPES - 1
-    }
+fn next_slot(slot: usize) -> usize {
+    (slot + 1).min(CACHED_TYPES - 1)
 }
 
 /// The queue of the values of one type in a lane, borrowed in exclusive mode.
