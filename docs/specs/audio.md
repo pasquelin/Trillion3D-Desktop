@@ -5,8 +5,8 @@
 | **Chantier** | P6b |
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
-| **Date** | 2026-11-16 |
-| **Modules UE parcourus** | Engine (partie audio), AudioMixer, AudioMixerCore, AudioMixerCoreAudio, AudioMixerAudioUnit (survol, iOS), AudioExtensions, AudioPlatformConfiguration, SignalProcessing (en-têtes), Core (plateforme Apple, threads), Launch (démarrage) |
+| **Date** | 2026-11-16 ; complétée le 2026-12-05 (écouteurs, effet Doppler, concurrence, formats et décodeurs, rendu hors temps réel, horloges quantifiées, graphes procéduraux, spatialisation, passerelle externe, macOS) |
+| **Modules UE parcourus** | Engine (partie audio), AudioMixer, AudioMixerCore, AudioMixerCoreAudio, AudioMixerAudioUnit (survol, iOS), AudioExtensions, AudioPlatformConfiguration, SignalProcessing (en-têtes), Core (plateforme Apple, threads), Launch (démarrage) ; complément du 2026-12-05 : Engine (écouteurs, concurrence, précache), AudioMixer (sources générées, horloges quantifiées), SoundFields, ResonanceAudio, MicrosoftSpatialAudio et SteamAudio (existence), NonRealtimeAudioRenderer, AudioLink, MetaSound (générateur), AudioCapture (existence), décodeurs (Opus, Vorbis, ADPCM, Bink Audio, RAD Audio, PCM) |
 | **Design associé** | `docs/design/audio.md` |
 
 ## 1. Périmètre
@@ -25,8 +25,9 @@ Hors périmètre, couvert ailleurs : le chargement d'assets en général
 boucle de frame (`core-boucle-de-frame`). Les graphes sonores procéduraux (cues, MetaSounds,
 synthés) ne sont décrits que par leur rôle : ils produisent des « instances de lecture »
 ou des flux d'échantillons que la chaîne ci-dessous consomme. Les horloges quantifiées
-(Quartz), la capture micro, AudioLink et les formats ambisoniques sont cités mais pas
-détaillés.
+(Quartz), la capture micro, AudioLink, les graphes procéduraux, la spatialisation par greffon et les
+formats ambisoniques ont été complétés le 2026-12-05 (flux D à F, section 15) ; la capture micro
+n'est lue que par son existence.
 
 ## 2. Rôle du système
 
@@ -71,6 +72,16 @@ audio du monde (réverbération par zone).
 | Stream Caching | cache de morceaux de fichiers compressés diffusés en flux | Cache à éviction du moins récemment utilisé. |
 | Quartz | horloges et commandes quantifiées sur l'horloge audio | Rôle seulement. |
 | Audio Insights | outil d'analyse audio de l'éditeur | Graphique ; s'appuie sur des traces. |
+| Listener | écouteur : position et orientation de la personne qui entend, une par vue locale | Un par joueur local ; l'atténuation d'un son se calcule contre l'écouteur le plus proche |
+| Doppler | décalage de hauteur dû à la vitesse relative entre source et écouteur | Pas une propriété de tout son : un nœud d'un graphe sonore |
+| Sound Cue | graphe sonore ancien : nœuds (mélange, hauteur, Doppler, modulateurs) qui produisent des instances de lecture | Interprété par le thread qui met à jour les voix |
+| MetaSounds | graphes sonores procéduraux compilés, rendus en continu par le mélangeur | Source « générée » : son rendu à la volée, hors fichier |
+| Quartz | horloges et départs quantifiés (mesure, temps, fractions) comptés en échantillons du rendu | Description complétée en flux F |
+| Spatialization plugin | greffon qui spatialise une source mono (HRTF) en stéréo | Un par appareil ; appelé par source |
+| Soundfield / Ambisonics | format de champ sonore (ordre ambisonique par exemple) : encodeur par source, décodeur, convertisseur, mélangeur | Sert de format d'un sous-mix |
+| AudioLink | passerelle vers un moteur audio externe : liens par sous-mix et par source, écouteurs tamponnés | Greffon modulaire |
+| Source Data Override | greffon qui remplace la position apparente d'un son (propagation autour d'un angle) | Appelé par source avant les autres paramètres |
+| Non-realtime renderer | plateforme de rendu hors temps réel : demande N secondes, rend à pas fixe | Pour les tests et les enregistrements |
 
 ## 4. Flux de bout en bout
 
@@ -152,6 +163,29 @@ thread de rendu attend la fin de la tâche de décodage en cours quand il a beso
 suivant : si la tâche est en retard, **tout le mélange attend**, et la sous-alimentation
 au niveau du périphérique en découle. Au bout d'un délai de plusieurs secondes sans réveil
 du matériel, le mélangeur demande un échange de périphérique forcé.
+
+### Flux D — l'écouteur, le Doppler et la sélection de l'écouteur (complément 2026-12-05)
+
+1. **Thread de jeu, chaque frame, après le calcul de la vue.** Pour chaque vue locale (un joueur, ou plusieurs en écran partagé), le contrôleur donne la position de l'écouteur et un repère (devant, droite) ; si un casque de réalité virtuelle est actif, un décalage lié à la tête s'ajoute. Le pas de temps est passé avec la transformée ; il est nul quand la vue vient d'être coupée (changement de caméra). Cette étape ne se fait pas pour un jeu dont la fenêtre n'a pas le focus audio quand plusieurs mondes se partagent l'appareil principal.
+2. **Commande vers la logique audio.** Un transfert (une commande par écouteur et par frame) copie la transformée dans la structure vue par la logique de voix. Il y calcule la **vitesse de l'écouteur** (déplacement divisé par le pas, zéro si le pas est nul) et, si l'écouteur a bougé de façon notable, force une réévaluation des boucles virtualisées.
+3. **Choix de l'écouteur.** Pour chaque son, l'écouteur le plus proche (distance au carré, position de remplacement comprise : un écouteur peut déclarer une position d'atténuation différente de sa position) est choisi une fois ; il sert à l'atténuation, au panoramique, à l'occlusion, à la concurrence « plus loin » et au Doppler. Les autres écouteurs sont ignorés pour ce son : il n'y a pas de mélange du son entre écouteurs, ni de partage de la réverbération `[à vérifier : réverbération et intérieur de volume audio, lus sur l'écouteur le plus proche ou le premier]`.
+4. **Doppler.** La vitesse de la source est calculée, pour le son actif, comme son déplacement entre deux mises à jour divisé par le pas. Un nœud Doppler d'un graphe sonore multiplie la hauteur par un facteur issu des composantes de vitesse le long de la droite source-écouteur, avec une vitesse du son figée à 330 mètres par seconde (33 000 centimètres par seconde, code), une intensité de 1 par défaut et un lissage facultatif (désactivé par défaut, vitesse d'interpolation 5). Un son sans graphe, une onde jouée seule ou une source générée n'a **pas** de Doppler : dans le moteur, le mélangeur et les extensions lus, aucune autre source de Doppler n'a été trouvée `[à vérifier : MetaSounds et greffons]`.
+
+### Flux E — admission d'un son par la concurrence (complément 2026-12-05)
+
+1. Un son porte une ou plusieurs règles de concurrence (par groupe partagé, par propriétaire, par propriétaire et par son, ou par son). Chaque règle s'évalue en son groupe ; si **une seule** règle refuse, le son est refusé ; les groupes touchés par un son accepté le reçoivent tous.
+2. **Limite de redéclenchement.** Une règle peut imposer un délai minimal entre deux départs du groupe ; il se compte avec l'horloge du système, pas celle de l'audio ; le départ est enregistré dès que la règle l'autorise, **avant** l'éviction éventuelle, même si une autre règle refuse ensuite le son.
+3. **Sept règles de résolution quand un groupe est plein.** Empêcher le nouveau ; arrêter le plus ancien ; arrêter le plus loin puis, à égalité, le plus ancien ou empêcher le nouveau ; arrêter le moins prioritaire (avec ou sans « puis empêcher le nouveau ») ; arrêter le plus faible. Les quatre premières décident **avant** la création du son (l'âge et la distance sont connus) ; les trois autres laissent entrer le son, et un tri en fin de frame marque les excédents à arrêter (volume ou priorité ne sont connus qu'une fois le son en marche). À égalité de volume, les sons récents sont arrêtés d'abord, pour éviter les boucles qui alternent entre virtuelle et réelle.
+4. **Éviction.** Le son évincé est retiré du groupe tout de suite (il ne compte pas pour les sons suivants de la même frame), puis reçoit un fondu de sortie avant l'arrêt.
+5. **Atténuation par génération.** Un groupe peut baisser le volume des sons plus anciens à chaque nouvel arrivant (volume à la puissance du nombre de générations d'écart), avec un temps d'attaque et un temps de relâchement.
+
+### Flux F — départ quantifié, rendu hors temps réel, passerelle externe (complément 2026-12-05)
+
+- **Horloges quantifiées.** Chaque horloge a un tempo et une mesure ; elle avance par le **thread de rendu**, par blocs d'échantillons (compteur de trames avant l'événement). Une commande quantifiée (jouer un son, pause, etc.) se place sur une limite : mesure, temps, fractions de note (1/32 à entière), pointées, triolets, « tick » (la plus petite), ou immédiat. Elle s'exécute dans le bloc où la limite tombe, `[à vérifier : précision à l'échantillon dans le bloc]` ; l'état (position, tempo) est copié pour le thread de jeu à chaque mise à jour. Les accès de l'horloge se protègent par un verrou, pris aussi par le thread de rendu.
+- **Rendu hors temps réel.** Une plateforme de sortie particulière ne passe pas par un périphérique : on lui demande de rendre un nombre de secondes, elle avance à pas fixe (pas de fondu de sortie ni d'attente matérielle) ; les files de commandes sont vidées de façon synchrone. Le même mélangeur sert.
+- **Sources générées.** Les sons produits par un graphe procédural, un synthétiseur ou un bus sont des sources d'une plage d'identifiants distincte des ondes. Chacune est interrogée par blocs : l'appel de rendu boucle jusqu'à remplir le tampon ; une réponse vide sans fin déclarée est un silence journalisé. Le graphe procédural se construit par une tâche asynchrone ; il rapporte un coût relatif de rendu (atomique) lu par le reste du système ; la cadence interne de ses blocs est un réglage.
+- **Spatialisation par greffon.** Un greffon reçoit la source mono et sa transformée, rend en stéréo ; un indicateur dit si le greffon est un envoi externe. Un autre greffon peut remplacer la position apparente du son (propagation). Un champ sonore (par exemple ambisonique) a un encodeur (sources avec leurs positions), un décodeur (vers les haut-parleurs), un convertisseur et un mélangeur ; les encodages identiques envoyés à plusieurs sous-mix ne sont faits qu'une fois (identifiant des réglages).
+- **Passerelle externe.** Des fabriques créent des liens par sous-mix et par source ; des écouteurs tamponnés copient les échantillons par blocs et signalent la fin du flux ; une plateforme de sortie dédiée envoie le mélange à un moteur externe `[à vérifier]`.
 
 ## 5. Entrées, sorties, interfaces
 
@@ -248,7 +282,7 @@ dépendances (bus lisant une voix, voix lisant un bus) et casse les cycles.
   alloué et mis à zéro dans la tâche, puis converti en flottant. **Aucune** décompression
   complète en PCM n'est faite en cache : le mode de cache PCM est désactivé pour toutes les
   plateformes ; chaque lecture d'un son court **compressé** redécode. Un son stocké en
-  échantillons bruts n'a rien à décoder : il est lu tel quel.
+  échantillons bruts n'a rien à décompresser : il passe par un lecteur d'échantillons bruts `[à vérifier : copie ou lecture directe]`.
 - **Précache** : 2 blocs décodés conservés par onde (hors iOS) pour partir sans attente.
 - **Cache de flux** : réserve fixe de 64 Mo par défaut (valeur du code ; réglable par plateforme dans la configuration), découpée en
   morceaux compressés ; éviction du moins récemment utilisé ; certains morceaux sont
@@ -351,9 +385,24 @@ dépendances (bus lisant une voix, voix lisant un bus) et casse les cycles.
   valeurs inchangées dépend du remplissage de la file, mais le calcul du remplissage divise
   deux entiers : le seuil ne prend donc que deux valeurs (aucun remplissage, ou plein).
 
+- **CL-17 — Doppler d'une source téléportée.** La vitesse d'une source se déduit de son déplacement depuis la dernière mise à jour ; une source déplacée d'un coup (téléportation, changement de scène) a une vitesse énorme pendant une mise à jour, donc un facteur de hauteur extrême `[à vérifier : bornes de hauteur appliquées ensuite]`. Pour l'écouteur, un pas nul (coupure de caméra) annule la vitesse ; pour une source, rien d'équivalent n'a été lu.
+- **CL-18 — Plusieurs écouteurs.** Un son n'est calculé que pour l'écouteur le plus proche, y compris pour la réverbération et l'atténuation ; en écran partagé, un joueur n'entend pas ce que l'autre entend de près selon sa propre position : il y a une seule sortie mélangée.
+- **CL-19 — Éviction par le tri.** Trois règles de concurrence sur sept n'agissent qu'après la création du son : le son démarre (allocation, début de décodage), puis une frame plus tard il est arrêté ; avec des sons très fréquents, du travail est perdu.
+- **CL-20 — Redéclenchement mesuré sur l'horloge du système.** Le délai minimal entre deux sons d'un groupe ne tient compte ni de la pause du jeu ni de la dilatation du temps ; un groupe refusé par une autre règle a quand même enregistré le départ.
+- **CL-21 — Source générée qui ne rend rien.** Une source générée qui rend zéro échantillon sans se déclarer finie produit un silence et un avertissement de développement, sans fin de son.
+- **CL-22 — Précache par défaut.** Par défaut une onde compressée n'est pas décompressée en mémoire ; elle est décodée par blocs à la lecture, avec quelques blocs précalculés au premier départ ; la décompression complète en PCM ne se fait que sur demande explicite (code). Une onde marquée « diffusée en flux » passe par le cache de flux quand la plateforme le permet.
+- **CL-23 — macOS : changement de périphérique et taux d'échantillonnage.** Les deux points d'entrée prévus pour détecter un changement de périphérique et déplacer le flux vers un autre sont vides (marqués à faire, ils répondent « non »). Le flux utilise l'unité de sortie par défaut du système, qui peut suivre le périphérique par défaut d'elle-même `[à vérifier]`. La requête du taux d'échantillonnage réutilise, sans la changer, l'adresse de propriété de la requête précédente (le périphérique par défaut) : ce que le système renvoie n'est pas établi ; 48 kHz est la valeur de repli si le résultat est nul `[à vérifier à l'exécution]`. La sortie est toujours stéréo.
+- **CL-24 — Priorité du thread de rendu sur macOS.** Le thread de rendu reçoit la priorité nominale « la plus haute » et, sur plateforme Apple, un niveau 45 de priorité sur l'échelle du système, en gardant la politique d'ordonnancement qu'il avait ; aucune classe temps réel ni groupe de travail audio n'est demandé (code). Le rappel du périphérique, lui, est sur le thread temps réel du système.
+
 ## 10. Coûts observés
 
 Constats de lecture, aucune mesure.
+| Évaluation de la concurrence à la création d'un son (groupes, évictions) et tri par groupe plein en fin de frame | travail (thread de jeu ou logique audio) | À chaque demande de son, chaque frame | Sons d'un groupe × groupes par son |
+| Mise à jour de l'écouteur : une commande par écouteur et par frame, vitesse calculée | allocation (fermeture), travail | Chaque frame | Nombre d'écouteurs |
+| Rendu d'une source générée (graphe procédural) par blocs, avec coût relatif | travail | Chaque bloc, chaque source générée | Taille du graphe × sources |
+| Horloge quantifiée : tick par bloc, verrou partagé avec le jeu | verrou, travail | Chaque bloc, chaque horloge | Horloges, commandes en attente |
+| Spatialisation par greffon (HRTF) par source | travail (thread de rendu) | Chaque bloc, chaque source spatialisée | Sources |
+| Décodage en temps réel par format (Vorbis, Opus, ADPCM, Bink, RAD) | travail (pool de tâches) | Chaque bloc décodé | Voix compressées |
 
 | Coût | Nature | Quand | Passe à l'échelle avec |
 |------|--------|-------|------------------------|
@@ -367,7 +416,7 @@ Constats de lecture, aucune mesure.
 | Tâche de rendu par source plus une tâche « maître » avec attente | thread, tâche, allocation | Chaque bloc (47 fois par seconde environ) | Voix actives |
 | Remise à zéro de 3 à 4 tampons par source et par bloc | travail inutile | Chaque bloc | Voix |
 | Décodage par blocs de 4800 trames | thread (pool), allocation, conversion | Chaque 100 ms par voix en lecture | Voix compressées |
-| Redécodage à chaque lecture d'un son court compressé (pas de cache PCM ; les sons bruts n'en ont pas besoin) | travail refait | Chaque lecture | Taux de déclenchement |
+| Redécodage à chaque lecture d'un son court compressé (pas de cache PCM ; les sons bruts ont un lecteur dédié `[à vérifier]`) | travail refait | Chaque lecture | Taux de déclenchement |
 | Attente du thread de rendu sur le décodage | verrou, attente | Au changement de bloc d'une voix | Voix, charge du pool |
 | Verrou unique du cache de flux | verrou | À chaque accès de morceau par un décodeur | Voix en flux |
 | Sous-mix en série | thread | Chaque bloc | Profondeur de l'arbre, effets |
@@ -384,7 +433,7 @@ Constats de lecture, aucune mesure.
 | `AUD-F4` | Le décodage peut bloquer le mélange entier | Le thread de rendu attend la fin de la tâche de décodage d'une voix au changement de bloc ; la tâche part sur le pool général ou d'arrière-plan | Une seule voix en retard fait manquer le bloc pour toutes les autres : trou global | D13 | haute |
 | `AUD-F5` | La logique de voix tourne dans la frame de jeu dans l'éditeur, et reste liée à la frame dans un jeu | Dans le code, le thread audio est inactif par défaut ; la configuration de base livrée l'active, et le démarrage la lit hors éditeur : valeur effective **active dans un jeu, inactive dans l'éditeur**. Ce « thread » est une chaîne de tâches sérialisée sur le pool partagé, à priorité normale ; la mise à jour est appelée en fin de frame et le thread de jeu attend la fin de la précédente (synchronisation active par défaut) ; occlusion synchrone ; chaîne suspendue pendant la collecte | Dans l'éditeur, le coût audio s'ajoute à la frame et croît avec les sons : la gêne y est forte (haute pour l'éditeur) ; la gravité retenue est celle d'un jeu livré. Dans un jeu, le coût quitte le thread de jeu mais reste cadencé par la frame et dépendant du pool partagé (voir AUD-F3) : une frame longue retarde la logique de voix, la collecte la suspend | D2 | moyenne |
 | `AUD-F6` | Allocations sur le chemin chaud | Un son actif et ses instances par demande, une fermeture par paramètre et par voix, une tâche et un tampon par bloc décodé, copies de tableaux par frame, tâches lancées par bloc | Pression d'allocation proportionnelle au nombre de sons et de frames ; contention possible d'allocateur sur le thread de rendu | D4 | haute |
-| `AUD-F7` | Redécodage permanent des sons courts compressés | Le cache PCM est désactivé pour toutes les plateformes ; toute onde compressée est décodée à chaque lecture (les ondes stockées en échantillons bruts ne se décodent pas) | CPU et allocations répétés pour les effets compressés très fréquents ; le contournement (stocker brut) coûte de la mémoire et du disque | D4 | moyenne |
+| `AUD-F7` | Redécodage permanent des sons courts compressés | Le cache PCM est désactivé pour toutes les plateformes ; toute onde compressée est décodée à chaque lecture (les ondes stockées en échantillons bruts ont leur propre lecteur, enregistré avec celui de l'ADPCM, et le même chemin de blocs `[à vérifier : s'ils sont recopiés en mémoire résidente]`) | CPU et allocations répétés pour les effets compressés très fréquents ; le contournement (stocker brut) coûte de la mémoire et du disque | D4 | moyenne |
 | `AUD-F8` | Coût fixe quand rien ne joue | Flux ouvert en permanence, thread de rendu qui lance une tâche à chaque bloc, mise à jour audio par frame même sans son | Réveils continus à environ 47 Hz et travail par frame sans effet | D16 | moyenne |
 | `AUD-F9` | Rappel temps réel non strictement temps réel | Le rappel prend un verrou en essai, remet à zéro un tampon de 8 Ko, signale un événement (appel système), peut journaliser | Risque de gigue ou d'inversion dans le thread le plus sensible ; priorité de rendu non temps réel | D15 | moyenne |
 | `AUD-F10` | Support macOS incomplet | Aucun changement de périphérique, stéréo seulement, un seul périphérique, lecture du taux à vérifier | Casque ou interface branché en cours de jeu : comportement non géré ; pas de multicanal | hors liste | haute |
@@ -394,6 +443,12 @@ Constats de lecture, aucune mesure.
 | `AUD-F14` | Famine de flux traitée par du silence | Morceau absent du cache : zéros dans le flux, relèvement de priorité de lecture | Trous audibles ; verrou global du cache contesté par tous les décodeurs | D13 | moyenne |
 | `AUD-F15` | Départ non précis à l'échantillon et temps de mix cadencés par bloc | Les commandes s'appliquent au début d'un bloc ; l'horloge audio avance par bloc | Granularité de 21 ms sur les départs et les fondus de mix | D15 | basse |
 | `AUD-F16` | Tri instable et seuil de commandes binaire | Tri non stable des voix, division entière sur le remplissage de file | Permutations de voix de même priorité, comportement de régulation inattendu | hors liste | basse |
+| `AUD-F17` | Le Doppler n'est pas une propriété du son mais un nœud de graphe sonore ; la vitesse du son est écrite en dur (330 m/s) ; le lissage est désactivé par défaut | Calcul dans un nœud ; constante dans le code | Les sons joués sans graphe n'ont pas de Doppler ; la vitesse du son ne se règle pas ; un saut de position donne un à-coup de hauteur | hors liste | moyenne |
+| `AUD-F18` | Un son n'est calculé que pour l'écouteur le plus proche | Choix d'un écouteur unique par son pour l'atténuation, le panoramique, l'occlusion et le Doppler ; une seule sortie mélangée | En écran partagé, le même son n'est pas rendu pour chaque joueur ; la réverbération n'est pas par écouteur | hors liste | moyenne |
+| `AUD-F19` | La décision d'admission d'un son n'est pas atomique : le délai de redéclenchement s'inscrit avant l'éviction, et un groupe refusé par une autre règle a déjà enregistré le départ ; trois règles sur sept ne peuvent juger qu'après la création du son | Évaluation groupe par groupe avec horloge du système ; tri différé | Sons refusés qui bloquent les suivants ; sons créés puis arrêtés ; travail perdu pour des sons fréquents | hors liste | moyenne |
+| `AUD-F20` | Les horloges quantifiées prennent un verrou qui est aussi pris par le jeu, sur le thread de rendu à chaque bloc | Section critique autour de la liste d'horloges, appelée depuis le rendu et depuis le jeu | Un jeu qui manipule les horloges peut retarder un bloc de rendu | D15 | moyenne |
+| `AUD-F21` | Cinq formats et décodeurs coexistent, dont deux (Bink Audio, RAD Audio) d'éditeurs commerciaux `[à vérifier : licences]` ; le format par plateforme change (macOS : Vorbis ; base : Bink Audio) | Décodeurs enregistrés par modules ; défauts de plateforme par fichier de configuration | Des dépendances incompatibles avec une liste blanche de licences ; contenus à recompresser par plateforme | hors liste | basse |
+| `AUD-F22` | Sur macOS, la détection de changement de périphérique et le déplacement du flux sont des points d'entrée vides, la requête du taux réutilise une adresse de propriété sans la changer, la sortie est stéréo | Plateforme minimale | Voir AUD-F10 : le défaut est maintenant constaté dans le code, pas supposé | hors liste | haute |
 
 ## 12. Comportements discutables à ne pas reproduire
 
@@ -414,6 +469,13 @@ Constats de lecture, aucune mesure.
   empêche toute réverbération locale à la source.
 - **Un thread audio « logique » en tuyau de tâches suspendu par la collecte** : couple
   l'audio au ramasse-miettes.
+
+- **Le Doppler dans un nœud de graphe**, avec une vitesse du son figée : une propriété d'un son devient une brique d'un graphe.
+- **Un écouteur unique par son** : simple, mais incompatible avec l'écran partagé.
+- **Un délai de redéclenchement sur l'horloge du système**, posé avant la décision finale.
+- **Des règles de concurrence dont la moitié ne juge qu'après la création du son.**
+- **Les horloges quantifiées protégées par un verrou** pris par le thread de rendu.
+- **Des changements de périphérique non gérés par le moteur** sur macOS.
 
 ## 13. Ce qu'Unreal fait bien : la barre à dépasser
 
@@ -442,6 +504,14 @@ Constats de lecture, aucune mesure.
   rendu.
 - **Extension** : greffons de spatialisation, d'occlusion, de réverbération et de modulation
   avec des contrats clairs.
+
+- **Des horloges quantifiées** (tempo, mesure, fractions, pointées, triolets) qui font démarrer des sons sur la musique, avec état disponible pour le jeu.
+- **Des sources générées** (graphe procédural, synthétiseur, bus) au même niveau que les ondes, avec un coût relatif lisible.
+- **Une architecture d'extensions de spatialisation** par source, de remplacement de position et de champs sonores (encodeur, décodeur, convertisseur, mélangeur, déduplication des encodages), et un plugin ambisonique binaural de qualité réglable.
+- **Un rendu hors temps réel** qui réutilise le mélangeur à pas fixe.
+- **Une passerelle externe** qui laisse un moteur audio tiers entendre les sous-mix et les sources.
+- **Des règles de concurrence variées** : sept règles de résolution, quatre portées (groupe, propriétaire, propriétaire par son, son), atténuation par génération.
+- **Un lecteur de fichiers par format** enregistré (cinq formats dont les échantillons bruts), des défauts de plateforme et un précache qui choisit le décodage résident ou en flux.
 
 ## 14. Exigences et questions pour le design
 
@@ -485,6 +555,15 @@ Constats de lecture, aucune mesure.
 - **EX-17** — Toute action audio listée en section 16 est une commande enregistrée (règle
   de pilotage) ; l'état d'audio (voix actives, sous-alimentations, temps de rendu, latence)
   est interrogeable.
+- **EX-18** — Plusieurs écouteurs locaux sont pris en charge : chaque son est rendu pour l'écouteur voulu (ou pour chacun) avec sa réverbération, sans mélange arbitraire ; le choix est documenté.
+- **EX-19** — Le Doppler est une propriété de toute source spatialisée, avec une vitesse du son réglable, un lissage par défaut et une vitesse de source qui ignore les sauts de position ; il se règle par catégorie.
+- **EX-20** — La décision d'admission d'un son est atomique : rien n'est écrit si le son est refusé ; les délais de redéclenchement suivent l'horloge du jeu (pause et dilatation comprises) ; les règles dont le jugement demande le volume ou la priorité sont évaluées avant la création quand les valeurs sont prévisibles.
+- **EX-21** — Les horloges quantifiées n'ont aucun verrou sur le thread de rendu ; leurs départs sont précis à l'échantillon, mesurés par un banc ; leur état est lisible par le jeu sans verrou.
+- **EX-22** — Les sources générées sont comptées dans le budget de rendu comme les voix ; une source qui ne rend rien le signale ; aucun silence muet.
+- **EX-23** — Le moteur offre une spatialisation binaurale de base sous licence permissive et un point d'extension pour un champ sonore ; l'ordre ambisonique est un réglage.
+- **EX-24** — Un rendu hors temps réel est disponible avec la même chaîne, déterministe et à pas fixe (reprise de Q-12).
+- **EX-25** — Les décodeurs sont sous licences admises ; la décision « résident ou en flux » est un réglage par asset avec un budget de mémoire ; les ondes en échantillons bruts passent par la même chaîne de blocs.
+- **EX-26** — Sur macOS, le taux d'échantillonnage et le nombre de canaux sont lus correctement au démarrage et à chaque changement de périphérique ; le multicanal est possible.
 
 ### Questions
 
@@ -512,44 +591,48 @@ Constats de lecture, aucune mesure.
   (boucle de retour, horodatages) pour la publier avec commande, machine et commit ?
 - **Q-12** — Comment gérer l'enregistrement de l'audio en temps non réel (rendu hors-ligne,
   tests, CI) tout en gardant la même chaîne ?
+- **Q-13** — En écran partagé ou à plusieurs écouteurs, rend-on le mix pour chaque écouteur (plusieurs sorties) ou un mélange commun ? Quelle réverbération par écouteur ?
+- **Q-14** — Le Doppler est-il actif par défaut sur toute source en mouvement ? Quelle vitesse du son, quel lissage, quelle borne de hauteur ?
+- **Q-15** — Qui possède l'horloge quantifiée (rendu ou jeu) et quelle précision de départ promet-on (échantillon, bloc) ?
+- **Q-16** — Quelle spatialisation par défaut : panoramique par azimut, HRTF intégré, ambisonique ? Que laisse-t-on aux greffons ?
+- **Q-17** — Quel format de graphe sonore procédural, et sous quel budget de rendu et de mémoire ?
+- **Q-18** — Une passerelle vers un moteur audio externe est-elle utile, et pour qui (outils de studio, middleware) ?
+- **Q-19** — Quels formats de fichier et quels décodeurs, avec quelles licences, et quelle politique résident / en flux par asset ?
 
 ## 15. Limites de cette spec
 
-- Le gestionnaire de concurrence n'a été lu qu'en surface (règles, tris, paramètres) ; la
-  logique d'éviction à la création d'un son et ses cas limites ne sont pas tous vérifiés.
-  [à vérifier]
-- La politique d'ordonnancement réelle du thread de rendu sur macOS (classe temps réel,
-  groupe de travail) n'a pas été lue ; seule la valeur de priorité nominale l'a été. Les
-  décisions d'attente du système sur CoreAudio (décalage de sécurité, latence du
-  périphérique) ne sont pas dans le source lu. [à vérifier]
-- Les ondes stockées en échantillons bruts (type de tampon natif) ne se décodent pas : constat
-  de lecture sur la création du tampon, chemin de lecture complet non suivi. [à vérifier]
-- Le comportement réel de la lecture du taux d'échantillonnage macOS est à vérifier à
-  l'exécution. [à vérifier]
-- Les chiffres de latence de la section 11 sont dérivés des constantes lues (1024 trames,
-  2 blocs, 256 trames, 48 kHz) et du protocole de relève ; ils ne sont pas mesurés. Le
-  remplissage réel de la file de sortie en régime établi doit être confirmé par un banc.
-  [à vérifier]
-- Les graphes sonores (cues, MetaSounds), les horloges quantifiées, AudioLink, le champ
-  sonore ambisonique, la capture micro, le rendu hors-ligne et les décodeurs concrets
-  (Bink, Opus, ADPCM, RAD, Vorbis) n'ont pas été lus au-delà de leurs interfaces.
-- **Non lus du tout** : l'effet Doppler (et donc le calcul de la vitesse relative entre
-  source et écouteur), le rôle de plusieurs écouteurs (choix de l'écouteur qui règle un son,
-  partage de la réverbération, écran partagé), la spatialisation binaurale et le rendu
-  ambisonique. Un design qui les vise doit d'abord les faire lire.
-- Valeurs par défaut vérifiées avec leur origine : thread audio (code : inactif ;
-  configuration de base : actif ; effectif hors éditeur : actif), taille de bloc et nombre
-  de tampons macOS (code de la plateforme ; la configuration de base livrée les déclare
-  mais la plateforme ne les lit pas), nombre de voix 32 (code ; aucune configuration livrée
-  ne le surcharge), cache de flux 64 Mo (code ; la configuration de base livrée déclare la même valeur pour Windows seulement, rien pour macOS), occlusion et rayon
-  asynchrone (code ; aucune surcharge de configuration livrée lue). Le moteur de mélange
-  par blocs est annoncé comme le seul actif ; la configuration de base livrée porte pourtant
-  un réglage d'activation du mélangeur à « faux » : aucune lecture de ce réglage n'existe
-  dans le source du runtime, c'est un reste inerte.
-- Le chemin de mise à jour de l'écouteur depuis la caméra et la cadence de remontée des
-  résultats vers le thread de jeu n'ont pas été lus en détail. [à vérifier]
-- Les dépendances vers `assets-chargement-et-streaming` (lecture de morceaux, mémoire des
-  assets) et `core-taches-threads` (pool de tâches, priorités) ne sont pas répétées ici.
+Lu en première lecture : chaîne complète du jeu au rappel du périphérique macOS (flux A à C), gestion des voix côté jeu (priorités, virtualisation, atténuation, occlusion), commandes vers le mélangeur, rendu par blocs, sous-mix, décodage et flux, cache de flux, rappel de CoreAudio.
+
+Lu le 2026-12-05 (complément) :
+
+- **Écouteurs et Doppler** : mise à jour de l'écouteur depuis la vue de chaque joueur local (position, repère, décalage du casque, pas nul à la coupure de caméra), transfert vers la logique de voix, vitesse de l'écouteur, choix de l'écouteur le plus proche (positions de remplacement comprises), vitesse des sources, nœud Doppler et sa vitesse du son figée. Pas de Doppler hors de ce nœud dans le moteur, le mélangeur, les extensions et le traitement du signal lus.
+- **Concurrence** : évaluation d'admission (quatre portées, sept règles de résolution, refus par une seule règle, délai de redéclenchement, éviction immédiate pour quatre règles, tri différé pour les trois autres, atténuation par génération, fondu d'arrêt).
+- **Rendu sur macOS** : création du thread de rendu (priorité nominale la plus haute, niveau 45 de l'échelle d'Apple, politique inchangée, pas de classe temps réel ni de groupe de travail, aucune affinité par défaut), points d'entrée de la plateforme CoreAudio (changement de périphérique, déplacement du flux : vides ; stéréo ; une seule unité de sortie ; taux d'échantillonnage lu avec une adresse de propriété inchangée, repli à 48 kHz ; tampon de 1024 trames), headroom de plateforme de −6 dB déclaré en configuration `[à vérifier : où il s'applique]`.
+- **Ondes et décodeurs** : choix du type de décodage au précache (flux, temps réel, décompression complète sur demande, procédural), cinq formats enregistrés (Opus, Vorbis, ADPCM, Bink Audio, RAD Audio) plus les échantillons bruts qui ont leur lecteur (dans le module de l'ADPCM, en variante ancienne ou hybride) `[à vérifier : détail de la variante hybride]` ; formats de plateforme : Vorbis pour macOS (fichier de configuration de la plateforme), Bink Audio pour la base. **Correction** : la première lecture écrivait que les ondes en échantillons bruts « ne se décodent pas » : elles ont un lecteur enregistré ; leur chemin de lecture complet n'a pas été suivi.
+- **Horloges quantifiées** : existence, tick par le thread de rendu, commandes quantifiées, limites de quantification, verrou de la liste d'horloges.
+- **Rendu hors temps réel** : plateforme dédiée à pas fixe.
+- **Sources générées** : plage d'identifiants, appel de rendu, graphe procédural construit en tâche asynchrone, coût relatif de rendu ; le détail du graphe procédural lui-même n'est pas lu.
+- **Spatialisation par greffon et champs sonores** : interfaces (spatialiseur par source, remplacement de position, formats de champ sonore avec encodeur, décodeur, convertisseur et mélangeur) ; greffon ambisonique par défaut (ordre réglable) ; greffon binaural Google (modes : panoramique stéréo, binaural de trois qualités, salle seule) : existence et réglages ; deux autres greffons de spatialisation (Microsoft, Steam) : existence seulement.
+- **Passerelle externe** (AudioLink) : fabriques, écouteurs tamponnés, plateforme dédiée : existence et interfaces.
+- **Capture du micro** : un greffon existe ; sur macOS la configuration nomme un module de capture fondé sur une bibliothèque tierce ; pas lu.
+
+Non lu ou survolé, chacun portant son `[à vérifier]` :
+
+- Le calcul interne du Doppler pour des sources générées, des MetaSounds et des greffons `[à vérifier]`.
+- La réverbération et l'intérieur d'un volume audio avec plusieurs écouteurs `[à vérifier]`.
+- La précision d'un départ quantifié à l'intérieur d'un bloc `[à vérifier]`.
+- Le graphe procédural lui-même (nœuds, cadence de bloc par défaut, cache d'opérateurs) `[à vérifier]`.
+- La conversion de format de champ sonore et l'impact mesuré d'un décodeur ambisonique ou binaural `[à vérifier]`.
+- Les licences de Bink Audio et RAD Audio, de Resonance (Google), de Steam Audio et de Microsoft Spatial Audio `[à vérifier]` : à établir avant tout emprunt d'idée.
+- La politique d'ordonnancement réelle du rappel de CoreAudio, les décisions d'attente du système (décalage de sécurité, latence du périphérique) : le source lu n'en traite pas `[à vérifier]`.
+- Le comportement réel de la lecture du taux d'échantillonnage macOS : le code a été lu (voir ci-dessus) ; ce que le système renvoie doit être observé à l'exécution `[à vérifier]`.
+- Les chiffres de latence de la section 11 sont dérivés des constantes lues (1024 trames, 2 blocs, 256 trames, 48 kHz) et du protocole de relève ; ils ne sont pas mesurés. Le remplissage réel de la file de sortie en régime établi doit être confirmé par un banc `[à vérifier]`.
+- Le chemin de mise à jour de l'écouteur depuis la caméra est lu (flux D) ; la cadence de remontée des résultats vers le thread de jeu reste à confirmer `[à vérifier]`.
+- Les graphes sonores anciens (cues) au-delà de ce qui en traverse la chaîne, la capture micro et la plateforme mobile ne sont pas lus.
+
+Valeurs par défaut vérifiées avec leur origine : thread audio (code : inactif ; configuration de base : actif ; effectif hors éditeur : actif), taille de bloc et nombre de tampons macOS (code de la plateforme ; la configuration de base livrée les déclare mais la plateforme ne les lit pas), nombre de voix 32 (code ; aucune configuration livrée ne le surcharge), cache de flux 64 Mo (code ; la configuration de base livrée déclare la même valeur pour Windows seulement, rien pour macOS), occlusion et rayon asynchrone (code ; aucune surcharge de configuration livrée lue), vitesse du son du Doppler 33 000 cm/s, intensité 1, lissage désactivé, vitesse d'interpolation 5 (code), priorité du thread de rendu « la plus haute » (code), format de plateforme Vorbis sur macOS (configuration de plateforme). Le moteur de mélange par blocs est annoncé comme le seul actif ; la configuration de base livrée porte pourtant un réglage d'activation du mélangeur à « faux » : aucune lecture de ce réglage n'existe dans le source du runtime, c'est un reste inerte.
+
+Les dépendances vers `assets-chargement-et-streaming` (lecture de morceaux, mémoire des assets) et `core-taches-threads` (pool de tâches, priorités) ne sont pas répétées ici.
 
 ## 16. Actions et états pilotables
 
@@ -578,7 +661,18 @@ Constats de lecture, aucune mesure.
 | Sélection du périphérique de sortie | réglage | éditeur (paramètres audio), ligne de commande | partiel | Inutilisable sur macOS (un seul périphérique exposé). |
 | Fin de son, enveloppe, temps de lecture | événement | délégués script et code | non | Pas d'abonnement par commande. |
 | Latence de bout en bout | lecture | aucune | non | Aucun relevé de latence de bout en bout n'est exposé. |
+| Position et orientation de l'écouteur, position d'atténuation de remplacement d'un écouteur | action | code, script du contrôleur de joueur | non | Aucune commande console |
+| Intensité et lissage du Doppler d'un son | réglage | éditeur (nœud du graphe sonore) | non | Aucun réglage global ; vitesse du son figée dans le code |
+| Définir une règle de concurrence : groupe, portée, règle de résolution, délai de redéclenchement, atténuation par génération | réglage | éditeur (asset), configuration | non | Aucune commande équivalente : trou à ne pas reproduire |
+| Créer, démarrer, arrêter, régler le tempo d'une horloge quantifiée ; demander un départ quantifié ; s'abonner aux événements | action | script, code | non | Pas de commande console |
+| Rendre N secondes hors temps réel | action | ligne de commande ou code (plateforme dédiée) `[à vérifier : commande exacte]` | partiel | |
+| Choisir le greffon de spatialisation, le format de champ sonore d'un sous-mix, l'ordre ambisonique | réglage | éditeur (paramètres du projet, asset de sous-mix), ligne de commande | partiel | Un indicateur de diagnostic commute la spatialisation en jeu |
+| Choisir le format de compression d'une onde, sa décision résident / en flux, ses chunks | réglage | éditeur (asset, paramètres de plateforme) | non | |
+| Brancher une passerelle externe sur un sous-mix ou une source | action | script, code, éditeur | non | |
+| Démarrer une capture du micro | action | script, code | non | |
 
 Trous à ne pas reproduire : plusieurs actions n'existent qu'en script ou en code (jouer,
 mix de catégories, enregistrement), plusieurs lectures ne sont visibles que dans l'éditeur
 graphique, et la latence de bout en bout n'est pas observable du tout.
+
+Valeurs figées dans le code qui gênent (complément) : la vitesse du son du Doppler (33 000 cm/s), le fondu d'arrêt d'une voix (512 échantillons), la taille de bloc macOS (1024, en dur), la priorité nominale et le niveau de priorité Apple du thread de rendu (réglable par console pour la nominale, en dur pour la traduction du niveau), la valeur 48 kHz de repli, la stéréo seule de macOS. La règle n°4 interdit de les figer.

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P3b (l'éditeur entre dans `develop` dès sa validation, avant la porte de P2, par la décision du 2026-12-03 ; ce qui grandit ensuite suit P3b) |
-| **Statut** | BROUILLON — **à valider par le mainteneur** |
+| **Statut** | **VALIDÉ** le 2026-12-05 par le mainteneur (DEC-289) |
 | **Validation par le mainteneur** | **Réponse du mainteneur au questionnaire du 2026-12-03** : « Je valide (Recommandé) » ; et pour les bulles d'aide sous Mac : « Les garder en attendant (Recommandé) » (versé au §13.4 et au lot E2 le 2026-12-03). Le bloc « Validation » du §16 reste à remplir par lui (règle : un agent ne l'écrit jamais). |
 | **Date** | 2026-12-03 ; repris le même jour après sa conformité (`.claude/worktrees/comptes-rendus/conformite/editeur-design-conformite-2026-12-03.md` : 2 bloquants, 20 majeurs, 10 mineurs, tous versés) ; accordé le même jour avec `editeur-reglages.md` après sa seconde conformité (`.claude/worktrees/comptes-rendus/conformite/editeur-design-conformite-2-2026-12-03.md` : 4 majeurs, 3 mineurs, tous versés) |
 | **Specs d'entrée** | `docs/specs/editeur.md` (toute, §1 à §18) ; `docs/specs/interface-en-jeu.md` (ce que l'éditeur en emploie) ; à connaître : `docs/specs/pilotage-et-automatisation.md` |

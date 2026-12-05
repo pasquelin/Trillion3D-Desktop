@@ -1,7 +1,9 @@
 //! The settings of the world that the merged code reads (docs/design/ecs.md §9, amendment 25
 //! points 1, 4, 5 and 7): the chunks, the table of the entities, the application of the
-//! deferred changes, the structure log, the archetypes, the events, the authority and the
-//! depth of the walk for references, a build setting. Each is declared once, here, its
+//! deferred changes, the structure log, the archetypes, the events, the authority, and three
+//! build settings: the depth of the walk for references, the room of the verdicts kept by
+//! a judgment (docs/design/ecs.md amendment 34 point 11) and the size of the cache of the
+//! deferred writer (amendment 34 point 6). Each is declared once, here, its
 //! default and its bounds in its attributes: `EcsRules` is made from these sets
 //! (`EcsRules::from_settings`), never from a number of its own.
 //!
@@ -37,8 +39,11 @@ pub const REFERENCE_DEPTH_DEFAULT: u64 = 16;
 pub const REFERENCE_DEPTH_LEAST: u64 = 1;
 
 /// Setting bound (ecs.deferred.reference_depth): the deepest walk. The walk answers each
-/// description once, so its cost grows with the count of distinct types; this depth bounds
-/// its stack only (docs/design/ecs.md amendment 25 points 23 and 27).
+/// description once, so its cost grows with the count of distinct types. The depth bounds three
+/// things: the depth of the walk of the descriptions at the creation of the world, and, during
+/// a step, the composites a judgment enters and the chain of containers it follows; past it, a
+/// part « may hold one »: a walk more, never a wrong answer (docs/design/ecs.md amendment 25
+/// points 23 and 27, amendment 34 point 10).
 pub const REFERENCE_DEPTH_MOST: u64 = 32;
 
 /// The build setting `ecs.deferred.reference_depth`, read once, at compile time.
@@ -53,6 +58,52 @@ const REFERENCE_DEPTH_SETTING: BuildSetting = build_setting!(
 /// The depth this build was compiled with: the build setting `ecs.deferred.reference_depth`,
 /// a count of levels, read as a `u32` (a most value past it would stop the compilation).
 pub const REFERENCE_DEPTH: u32 = REFERENCE_DEPTH_SETTING.value_u32();
+
+// ----- the build setting of the room of the verdicts of a judgment ------------------------
+
+/// Setting default (ecs.deferred.judged_room): how many verdicts a judgment of a value keeps
+/// when the build says nothing.
+pub const JUDGED_ROOM_DEFAULT: u64 = 16;
+
+/// Setting bound (ecs.deferred.judged_room): the smallest room, one verdict.
+pub const JUDGED_ROOM_LEAST: u64 = 1;
+
+/// Setting bound (ecs.deferred.judged_room): the largest room. Each verdict kept is looked at
+/// for each description judged, and holds 16 bytes of the stack: 1 KiB at this bound.
+pub const JUDGED_ROOM_MOST: u64 = 64;
+
+/// The build setting `ecs.deferred.judged_room`, read once, at compile time: the replacement
+/// of the references sizes the verdicts it keeps by it (`deferred::values::JUDGED_ROOM`).
+pub(crate) const JUDGED_ROOM_SETTING: BuildSetting = build_setting!(
+    "ecs.deferred.judged_room",
+    "T3DD_ECS_DEFERRED_JUDGED_ROOM",
+    JUDGED_ROOM_DEFAULT,
+    JUDGED_ROOM_LEAST,
+    JUDGED_ROOM_MOST
+);
+
+// ----- the build setting of the cache of the deferred writer -------------------------------
+
+/// Setting default (ecs.deferred.cached_types): how many types of value a deferred writer
+/// keeps at hand when the build says nothing.
+pub const CACHED_TYPES_DEFAULT: u64 = 8;
+
+/// Setting bound (ecs.deferred.cached_types): the smallest cache, one type.
+pub const CACHED_TYPES_LEAST: u64 = 1;
+
+/// Setting bound (ecs.deferred.cached_types): the largest cache. Each record compares every
+/// entry before a hashed search; past this, the comparisons cost more than the search.
+pub const CACHED_TYPES_MOST: u64 = 32;
+
+/// The build setting `ecs.deferred.cached_types`, read once, at compile time: the deferred
+/// writer sizes its cache by it (`deferred::writer::CACHED_TYPES`).
+pub(crate) const CACHED_TYPES_SETTING: BuildSetting = build_setting!(
+    "ecs.deferred.cached_types",
+    "T3DD_ECS_DEFERRED_CACHED_TYPES",
+    CACHED_TYPES_DEFAULT,
+    CACHED_TYPES_LEAST,
+    CACHED_TYPES_MOST
+);
 
 // ----- the facts and the settings the rules read --------------------------------------------
 
@@ -440,14 +491,33 @@ pub struct EcsChangeSettings {
 #[reflect(name = "ecs.deferred_settings", version = 1, default)]
 #[settings(domain = "ecs.deferred", group = none)]
 pub struct EcsDeferredSettings {
-    /// The deepest a description is walked for a reference to an entity: deeper, a type is
-    /// said to hold one and its values are walked, never a wrong answer, only a walk more.
+    /// The deepest a description is walked for a reference to an entity, at the creation of the
+    /// world; and, during a step, the most composites a judgment enters and the longest chain
+    /// of containers it follows. Past it, a type or a part is said to hold one and its values
+    /// are walked: never a wrong answer, only a walk more.
     #[reflect(range(REFERENCE_DEPTH_LEAST..=REFERENCE_DEPTH_MOST), unit = "count(levels)")]
     #[setting(default = REFERENCE_DEPTH_DEFAULT, machine = none,
               origin = "reasoning: the descriptions of the components nest a few levels; past 16, the cost is one walk of the values more",
               writer = author,
               takes_effect = build(reason = "the walk of the descriptions reads the depth compiled in, never a setting of a world"))]
     pub reference_depth: u64,
+    /// How many verdicts a judgment of a value keeps, during a step, for the descriptions it
+    /// already judged: too small, a judgment more, never a wrong answer.
+    #[reflect(range(JUDGED_ROOM_LEAST..=JUDGED_ROOM_MOST), unit = "count(verdicts)")]
+    #[setting(default = JUDGED_ROOM_DEFAULT, machine = none,
+              origin = "to_measure: bench/ecs-structure (the case of wide fields: 10^5 creations per step of a type of 10, 20 and 40 fields of which one handle, a room of 4, 16 and 64, in ns per value placed); the room of today at the default of ecs.deferred.reference_depth, so nothing changes at the default; it holds the tests of 10 and 11 fields; it goes with the judgment during a step if a table of verdicts made with the world replaces it",
+              writer = author,
+              takes_effect = build(reason = "the room is an array of a fixed size on the stack of the replacement; a size read at run time would put it on the heap or at the most bound, a cost at each value"))]
+    pub judged_room: u64,
+    /// How many types of value a deferred writer keeps at hand, their keys for the task and
+    /// their queues for the block: past them, a type is searched again, never a wrong answer,
+    /// only a search more.
+    #[reflect(range(CACHED_TYPES_LEAST..=CACHED_TYPES_MOST), unit = "count(types)")]
+    #[setting(default = CACHED_TYPES_DEFAULT, machine = none,
+              origin = "to_measure: bench/ecs-structure (the case of a mixed bundle: bundles of 3, 8, 9 and 17 types made again and again, caches of 4, 8 and 16 entries against the hashed search alone); eight types hold a usual bundle of creation (a placement, a shape, a few values of its own); past them, a record compares more type identities than a hashed search costs",
+              writer = author,
+              takes_effect = build(reason = "the entries are two arrays of a fixed size on the stack of the task; a size read at run time would put them on the heap or at the most bound, a cost at each record"))]
+    pub cached_types: u64,
 }
 
 // ----- the whole -------------------------------------------------------------------------
@@ -785,6 +855,8 @@ mod tests {
                 u64::from(defaults.events.retention_steps),
             ),
             ("ecs.deferred.reference_depth", REFERENCE_DEPTH_DEFAULT),
+            ("ecs.deferred.judged_room", JUDGED_ROOM_DEFAULT),
+            ("ecs.deferred.cached_types", CACHED_TYPES_DEFAULT),
         ];
         for (name, default) in unsigned {
             assert_eq!(
@@ -831,6 +903,18 @@ mod tests {
                 .decl()
                 .map(|setting| setting.name),
             Some(REFERENCE_DEPTH_SETTING.key())
+        );
+        assert_eq!(
+            EcsDeferredSettings::JUDGED_ROOM
+                .decl()
+                .map(|setting| setting.name),
+            Some(JUDGED_ROOM_SETTING.key())
+        );
+        assert_eq!(
+            EcsDeferredSettings::CACHED_TYPES
+                .decl()
+                .map(|setting| setting.name),
+            Some(CACHED_TYPES_SETTING.key())
         );
         Ok(())
     }
@@ -1089,6 +1173,56 @@ mod tests {
             Err(refusal) => panic!("{}", refusal.message().as_str()),
         };
         assert_eq!(u64::from(REFERENCE_DEPTH), expected);
+    }
+
+    /// The room of the verdicts of a judgment is the build setting `ecs.deferred.judged_room`,
+    /// worked out as the depth of the walk is (above).
+    #[test]
+    fn the_judged_room_is_the_build_setting() {
+        let setting = JUDGED_ROOM_SETTING;
+        assert_eq!(setting.key(), "ecs.deferred.judged_room");
+        assert_eq!(setting.variable(), "T3DD_ECS_DEFERRED_JUDGED_ROOM");
+        assert_eq!(setting.default(), JUDGED_ROOM_DEFAULT);
+        assert_eq!(setting.bounds(), (JUDGED_ROOM_LEAST, JUDGED_ROOM_MOST));
+        let expected = match BuildSetting::declare(
+            setting.key(),
+            setting.variable(),
+            option_env!("T3DD_ECS_DEFERRED_JUDGED_ROOM"),
+            setting.default(),
+            setting.bounds(),
+        ) {
+            Ok(declared) => declared.value(),
+            Err(refusal) => panic!("{}", refusal.message().as_str()),
+        };
+        assert_eq!(
+            u64::try_from(crate::deferred::values::JUDGED_ROOM).ok(),
+            Some(expected)
+        );
+    }
+
+    /// The size of the cache of the deferred writer is the build setting
+    /// `ecs.deferred.cached_types`, worked out as the depth of the walk is (above).
+    #[test]
+    fn the_cache_size_is_the_build_setting() {
+        let setting = CACHED_TYPES_SETTING;
+        assert_eq!(setting.key(), "ecs.deferred.cached_types");
+        assert_eq!(setting.variable(), "T3DD_ECS_DEFERRED_CACHED_TYPES");
+        assert_eq!(setting.default(), CACHED_TYPES_DEFAULT);
+        assert_eq!(setting.bounds(), (CACHED_TYPES_LEAST, CACHED_TYPES_MOST));
+        let expected = match BuildSetting::declare(
+            setting.key(),
+            setting.variable(),
+            option_env!("T3DD_ECS_DEFERRED_CACHED_TYPES"),
+            setting.default(),
+            setting.bounds(),
+        ) {
+            Ok(declared) => declared.value(),
+            Err(refusal) => panic!("{}", refusal.message().as_str()),
+        };
+        assert_eq!(
+            u64::try_from(crate::deferred::CACHED_TYPES).ok(),
+            Some(expected)
+        );
     }
 
     /// The facts of a machine of a cache of 128 KiB, of pages of 4 KiB.

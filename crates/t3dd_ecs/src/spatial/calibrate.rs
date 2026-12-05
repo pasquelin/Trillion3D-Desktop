@@ -166,6 +166,7 @@ fn changed_from(clock: &dyn Fn() -> u64, before: u64) -> u64 {
         if now != before {
             return now;
         }
+        core::hint::spin_loop();
     }
 }
 
