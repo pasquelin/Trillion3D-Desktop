@@ -14,7 +14,7 @@
 use core::ops::Range;
 
 use atomic_refcell::AtomicRef;
-use t3dd_collections::{BitSet, FastSet};
+use t3dd_collections::{BitSet, FastMap, FastSet};
 use t3dd_reflect::Reflect;
 
 use crate::deferred::batch::{CreationBatch, SectionId};
@@ -27,7 +27,7 @@ use crate::entity::observer::AppliedFrom;
 use crate::entity::pairs::PairColumn;
 use crate::entity::table::{EntityTable, Location};
 use crate::entity::world::{World, WorldCells};
-use crate::registry::archetype::{Archetype, ArchetypeGraph};
+use crate::registry::archetype::Archetype;
 use crate::registry::decl::{OnTargetDestroyed, Storage};
 use crate::registry::detached::DetachedColumn;
 use crate::registry::error::{BorrowNow, EcsError};
@@ -101,55 +101,43 @@ struct Placed {
     row: u32,
 }
 
-/// The key a type of this world has in the world of arrival, looked up once per extraction.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Arrival {
-    /// Not looked up yet.
-    Unasked,
-    /// The world of arrival lacks the type.
-    Absent,
-    /// Its key there.
-    There(ComponentKey),
-}
+/// The key each type of the extraction has in the world of arrival, by its key in this world:
+/// `None` for a type the world of arrival lacks. Only the types of the sections and of the
+/// links the selection holds are looked up, each once: its room follows the selection, never
+/// the count of types of either world.
+type Arrivals = FastMap<ComponentKey, Option<ComponentKey>>;
 
 /// The key in `types`, those of the world of arrival, of the type `key` of this world: looked
-/// up by its name the first time, kept in `arrival`, indexed by the keys of this world.
-/// `None` for a type the world of arrival lacks.
+/// up by its name the first time, kept in `arrival`. `None` for a type the world of arrival
+/// lacks.
 fn ask(
-    arrival: &mut [Arrival],
+    arrival: &mut Arrivals,
     cells: &WorldCells,
     types: &FrozenTypes,
     key: ComponentKey,
 ) -> Option<ComponentKey> {
-    let slot = arrival.get_mut(key.index())?;
-    if *slot == Arrival::Unasked {
-        *slot = match types.type_by_name(cells.types.name_of(key)) {
-            Ok(there) => Arrival::There(there),
-            Err(_) => Arrival::Absent,
-        };
-    }
-    there(arrival, key)
+    *arrival
+        .entry(key)
+        .or_insert_with(|| types.type_by_name(cells.types.name_of(key)).ok())
 }
 
-/// The key in the world of arrival of the type `key` of this world, by the table `arrival`
-/// indexed by the keys of this world: `None` for a type it lacks (or not looked up).
-fn there(arrival: &[Arrival], key: ComponentKey) -> Option<ComponentKey> {
-    match arrival.get(key.index()) {
-        Some(&Arrival::There(there)) => Some(there),
-        _ => None,
-    }
+/// The key in the world of arrival of the type `key` of this world, by the table `arrival`:
+/// `None` for a type it lacks (or not looked up).
+fn there(arrival: &Arrivals, key: ComponentKey) -> Option<ComponentKey> {
+    arrival.get(&key).copied().flatten()
 }
 
-/// No section, in the table of the sections by archetype.
+/// No section, in the chains of the sections of an archetype.
 const NO_SECTION: u32 = u32::MAX;
 
 /// The sections of an extraction: one per archetype and set of keyed types held, in the order
 /// of the first entity that needs it. A section is found by its archetype, then among the
 /// sections of that archetype (one, unless keyed types tell them apart) by its keyed types.
+/// Its room follows the selection, never the count of archetypes of the world.
 #[derive(Default)]
 struct Sections {
-    /// The first section of each archetype, by its index; `NO_SECTION` for none.
-    first: Vec<u32>,
+    /// The first section of each archetype the selection meets.
+    first: FastMap<ArchetypeId, u32>,
     /// The next section of the same archetype; `NO_SECTION` for none.
     next: Vec<u32>,
     /// The archetype of each section.
@@ -165,14 +153,6 @@ struct Sections {
 }
 
 impl Sections {
-    /// The sections of the archetypes of `graph`, none yet.
-    fn new(graph: &ArchetypeGraph) -> Self {
-        Self {
-            first: vec![NO_SECTION; graph.len()],
-            ..Self::default()
-        }
-    }
-
     /// The section of the archetype `archetype` and the keyed types `keyed`, made when it is
     /// new; with the row the next entity takes in it, counted.
     fn place(
@@ -180,11 +160,7 @@ impl Sections {
         archetype: ArchetypeId,
         keyed: &[ComponentKey],
     ) -> Result<(usize, u32), EcsError> {
-        let mut at = self
-            .first
-            .get(archetype.index())
-            .copied()
-            .ok_or(EcsError::UnknownArchetype)?;
+        let mut at = self.first.get(&archetype).copied().unwrap_or(NO_SECTION);
         let mut last = NO_SECTION;
         while at != NO_SECTION {
             #[cfg(test)]
@@ -205,15 +181,15 @@ impl Sections {
             .ok()
             .filter(|&made| made != NO_SECTION)
             .ok_or(EcsError::Full)?;
-        let link = if last == NO_SECTION {
+        if last == NO_SECTION {
             self.distinct.push(archetype);
-            self.first.get_mut(archetype.index())
+            self.first.insert(archetype, made);
         } else {
-            usize::try_from(last)
+            *usize::try_from(last)
                 .ok()
                 .and_then(|last| self.next.get_mut(last))
-        };
-        *link.ok_or(EcsError::NoSuchRow)? = made;
+                .ok_or(EcsError::NoSuchRow)? = made;
+        }
         let start = self.keyed_keys.len();
         self.keyed_keys.extend_from_slice(keyed);
         self.keyed.push(start..self.keyed_keys.len());
@@ -297,7 +273,7 @@ impl World {
         let graph = cells.archetypes()?;
         // The sections: one per archetype and set of keyed types, in the order of the first
         // entity that needs it; each entity's row in its section.
-        let mut sections = Sections::new(&graph);
+        let mut sections = Sections::default();
         let mut placed: Vec<Placed> = Vec::with_capacity(chosen.len());
         {
             let entities = cells.entities()?;
@@ -332,7 +308,7 @@ impl World {
         }
         // The key in the world of arrival of each type a section or a link of the extraction
         // has, looked up once, by the key of this world.
-        let mut arrival = vec![Arrival::Unasked; cells.types.len()];
+        let mut arrival = Arrivals::default();
         // The types of each section in the world of arrival; the types it lacks, named.
         let mut types = SectionTypes {
             ids: Vec::with_capacity(sections.len()),
@@ -421,16 +397,22 @@ impl World {
                     }
                 });
             }
+            // Looked up, or named when the world of arrival lacks it, only when an entity of
+            // the selection holds such a link.
+            let Some(first) = placed
+                .iter()
+                .position(|placed| pairs.has_targets(placed.entity))
+            else {
+                continue;
+            };
             let Some(there) = ask(&mut arrival, cells, out.types(), relation) else {
-                // Named only when an entity of the selection holds such a link.
-                let held = placed.iter().any(|placed| pairs.has_targets(placed.entity));
-                if held && !out.absent.contains(&name) {
+                if !out.absent.contains(&name) {
                     out.absent.push(name);
                     report.types_absent += 1;
                 }
                 continue;
             };
-            for placed in &placed {
+            for placed in placed.get(first..).unwrap_or_default() {
                 let Some(source) = local(placed.entity) else {
                     continue;
                 };
@@ -765,7 +747,7 @@ struct MoveAll<'a> {
     placed: &'a [Placed],
     types: &'a SectionTypes,
     /// The key in the world of arrival of each type of this world, by its key here.
-    arrival: &'a [Arrival],
+    arrival: &'a Arrivals,
     out: &'a mut CreationBatch,
     local: &'a dyn Fn(EntityHandle) -> Option<(SectionId, u32)>,
     dangling: &'a mut u32,
@@ -898,8 +880,10 @@ mod counts {
     }
 }
 
-/// What an extraction costs, counted: what it looks at grows with what it takes, never with
-/// the world, the world of arrival or the rows of a marker.
+/// What an extraction costs, counted: what it looks at and the room it takes grow with what it
+/// takes (and with the keyed types holding a value and the types of link of the world, each
+/// asked about the entities taken), never with the entities, the archetypes or the other types
+/// of the world, the world of arrival or the rows of a marker.
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::Ordering;
@@ -1036,6 +1020,11 @@ mod tests {
 
     /// A world of the module `pass`, on a machine of a cache of 128 KiB.
     fn world() -> Result<World, EcsError> {
+        world_of(&[&PASS_TYPES])
+    }
+
+    /// A world of the types of `sets`, on a machine of a cache of 128 KiB.
+    fn world_of(sets: &[&'static ComponentSet]) -> Result<World, EcsError> {
         let facts = EcsFacts {
             l1d_bytes: Some(128 * 1024),
             page_bytes: 4 * 1024,
@@ -1045,7 +1034,7 @@ mod tests {
             max_backlog_ticks: 16,
             step_nanos: 8_333_333,
         };
-        World::new(&types(&[&PASS_TYPES])?, &EcsRules::with_rules(facts))
+        World::new(&types(sets)?, &EcsRules::with_rules(facts))
     }
 
     /// An entity of the types whose bits `shape` sets, in the order spot, weight, size, speed,
@@ -1149,6 +1138,23 @@ mod tests {
             bytes.push(bytes_of(&mut world, three, &arrival)?);
         }
         assert_eq!(bytes.first(), bytes.last());
+        Ok(())
+    }
+
+    /// Nor for the archetypes or the types of the world: three entities out of a world of one
+    /// archetype and the types of one module ask the same bytes as out of a world of 63
+    /// archetypes and the types of two modules.
+    #[test]
+    fn a_list_takes_room_for_the_list_not_the_archetypes_nor_the_types() -> Result<(), EcsError> {
+        let arrival = types(&[&PASS_TYPES])?;
+        let mut small = world()?;
+        let three = made(&mut small, 3, |_| 0b1)?;
+        let with_small = bytes_of(&mut small, &three, &arrival)?;
+        let mut large = world_of(&[&PASS_TYPES, &FAR_TYPES])?;
+        let three = made(&mut large, 3, |_| 0b1)?;
+        made(&mut large, 63, |at| at + 1)?;
+        let with_large = bytes_of(&mut large, &three, &arrival)?;
+        assert_eq!(with_small, with_large);
         Ok(())
     }
 
