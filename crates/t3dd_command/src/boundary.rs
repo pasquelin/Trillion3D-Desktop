@@ -597,19 +597,14 @@ fn prepared_answer_invalid() -> CommandError {
 }
 
 /// Gives the envelopes left waiting to the outbound queue, in their order, while it has room.
-/// How many it gave.
-fn flush_waiting(
-    registry: &Registry,
-    waiting: &mut VecDeque<Box<Envelope>>,
-    woke: &mut bool,
-) -> u32 {
+/// How many it gave: the endpoint was woken when one was.
+fn flush_waiting(registry: &Registry, waiting: &mut VecDeque<Box<Envelope>>) -> u32 {
     let mut given = 0_u32;
     while let Some(envelope) = waiting.pop_front() {
         if let Err(envelope) = registry.outbound.push(envelope) {
             waiting.push_front(envelope);
             break;
         }
-        *woke = true;
         given = given.saturating_add(1);
     }
     given
@@ -676,7 +671,8 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         );
     });
     // 1. The envelopes left waiting, then the reads finished by node 2.
-    report.passed_on = flush_waiting(registry, &mut commands.waiting, &mut woke);
+    report.passed_on = flush_waiting(registry, &mut commands.waiting);
+    woke |= report.passed_on > 0;
     // The reads still with node 2 hold their places: admission counts them.
     let in_flight = crate::context::with_resource::<BoundaryReads, _>(&*world, |reads| {
         while let Some(envelope) = reads.finished.pop() {
@@ -1769,7 +1765,6 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         record,
         budget,
     } = input;
-    let mut woke = false;
     // The wake asked for the global work is spent, before any of its sources is read; then room
     // made for what waited for it is taken: this pass serves it.
     registry.global_pass_begins();
@@ -1783,7 +1778,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         registry.confirmations.resize(wanted, &mut dropped);
         registry.tell_expired(dropped);
     }
-    let passed_on = flush_waiting(registry, waiting, &mut woke);
+    let passed_on = flush_waiting(registry, waiting);
     let mut pass = ServicePass::start(
         registry,
         GlobalInput {
@@ -1795,7 +1790,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             record,
             budget,
         },
-        woke,
+        passed_on > 0,
     );
     pass.report.passed_on = passed_on;
     // A retry the last deadline cut goes on first: it takes the first element of the pass.
@@ -2117,7 +2112,8 @@ impl<'w> ServicePass<'w> {
     fn has_room(&mut self) -> bool {
         let room = self.registry.global_queue.capacity();
         if self.waiting.len() >= room {
-            let given = flush_waiting(self.registry, self.waiting, &mut self.woke);
+            let given = flush_waiting(self.registry, self.waiting);
+            self.woke |= given > 0;
             self.report.passed_on = self.report.passed_on.saturating_add(given);
             if self.waiting.len() >= room {
                 self.refused_by_room = true;

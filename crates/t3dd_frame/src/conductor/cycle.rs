@@ -3079,12 +3079,14 @@ impl FrameConductor {
                     self.service_held = true;
                 }
                 if asked && !held_back {
-                    reasons = self.main_reasons_of(demand, due, now);
-                    reasons.asked = asks;
-                    reasons.retry = retry;
-                    reasons.costs_stale = costs_stale;
-                    reasons.refused = refused;
-                    reasons.returns_half = returns_half;
+                    reasons = ServiceReasons {
+                        asked: asks,
+                        retry,
+                        costs_stale,
+                        refused,
+                        returns_half,
+                        ..self.main_reasons_of(demand, due, now)
+                    };
                 }
                 asked && !held_back
             } else {
