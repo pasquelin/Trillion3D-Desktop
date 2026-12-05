@@ -11,6 +11,10 @@ mod memory;
 mod open;
 mod readback;
 mod retire;
+mod surface;
+
+#[cfg(test)]
+pub(crate) use surface::CopyStep;
 
 use core::any::Any;
 

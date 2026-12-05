@@ -5,6 +5,7 @@
 
 pub(crate) mod objects;
 pub(crate) mod submit;
+pub(crate) mod surface;
 
 use core::any::Any;
 
@@ -17,6 +18,7 @@ use crate::model::identity::GpuAdapterInfo;
 use crate::model::path::PathForces;
 use crate::settings::base::{BackendChoice, MetalApi, VulkanBinding};
 use crate::settings::memory::ObjectOptions;
+use crate::settings::surface::SurfaceOptions;
 use crate::settings::tape::TapeOptions;
 use crate::settings::watch::WatchOptions;
 
@@ -27,6 +29,13 @@ pub use objects::{
 pub use submit::{
     BatchKind, BatchList, EncodeReport, KeptBatch, KeptEntry, KeptStale, NativeBatch, ReadRingId,
     SkipReason, SlotRead, SubmitBackend, WaitOutcome,
+};
+pub use surface::{
+    ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,
+    DisplayLinkSink, FinalPath, FinalStep, FrameRateRange, HdrMetadata, LinkUpdate,
+    OutputLastWrite, PresentMode, PresentedKind, PresentedTime, RuntimeImages, SurfaceBackend,
+    SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking, SurfaceTarget,
+    SurfaceWindow, TargetTime, WindowKind,
 };
 
 /// What a runtime of a headset imposes on the device, as plain values read by the module
@@ -62,6 +71,8 @@ pub struct DeviceOptions {
     /// What the parts that watch the card read at its opening: the table of the rings of
     /// reading back.
     pub watch: WatchOptions,
+    /// The table of its surfaces, and what a creation of a surface reads.
+    pub surfaces: SurfaceOptions,
 }
 
 /// What a realization reads before it lists any adapter: one field per part of the layer that
@@ -111,7 +122,9 @@ pub trait GpuBackend: Send {
 /// The device's side of a backend: what an open device asks of its realization. It grows by
 /// supertraits, one trait per part of the layer, so that it stays one trait object and every
 /// method one indirect call.
-pub trait DeviceBackend: Send + Sync + ObjectBackend + SubmitBackend {
+pub trait DeviceBackend:
+    Send + Sync + ObjectBackend + SubmitBackend + DeviceSurfaceBackend
+{
     /// The realization's device itself, read through `GpuDevice::realization` only: cold,
     /// never on the path of an image.
     fn as_any(&self) -> &dyn Any;

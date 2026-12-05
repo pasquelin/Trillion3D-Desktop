@@ -11,7 +11,9 @@ use core::any::Any;
 use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, ErrorMessage, HasErrorCode, HostProfile, MessageTemplate, NameKey};
+use t3dd_base::{
+    EngineError, ErrorMessage, HasErrorCode, HostProfile, MessageTemplate, MonotonicClock, NameKey,
+};
 use t3dd_ecs::World;
 use t3dd_journal::{JournalLevel, journal};
 use t3dd_module::{
@@ -41,10 +43,13 @@ use crate::settings::memory::{
     GpuBindSettings, GpuFlightSettings, GpuHandleSettings, GpuHeapSettings, GpuMemorySettings,
     GpuRetireSettings, GpuTableSettings, GpuUploadSettings, ObjectOptions, carry_memory_setting,
 };
+use crate::settings::metal::GpuMetalTimesSettings;
+use crate::settings::surface::{GpuSurfaceSettings, SurfaceOptions, carry_surface_setting};
 use crate::settings::tape::{
     GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
     TapeOptions, carry_tape_setting, check_reservoir,
 };
+use crate::settings::timing::GpuTimingSettings;
 use crate::settings::watch::{
     GpuDeviceSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings, GpuWatchSettings,
     WatchOptions, carry_watch_setting,
@@ -88,6 +93,9 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
     GpuDeviceSettings::DECL,
     GpuWaitSettings::DECL,
     GpuReadSettings::DECL,
+    GpuSurfaceSettings::DECL,
+    GpuTimingSettings::DECL,
+    GpuMetalTimesSettings::DECL,
 ];
 
 /// Fixed (format): the setting that bounds how long the threads of the module take to end after
@@ -194,7 +202,8 @@ impl GpuModule {
     /// Opens the device of `values` on the first realization of `tried` that lists an adapter
     /// it may open, with what an earlier preparation of this life kept. When none does, the
     /// module is blocked by what every realization tried saw, those that listed nothing
-    /// counting none and said in the journal.
+    /// counting none and said in the journal. The system takes the clock of the engine the
+    /// values carry, which its device gives its surfaces.
     fn open(
         &self,
         values: &Values,
@@ -217,7 +226,12 @@ impl GpuModule {
                     .and_then(|backend| GpuSystem::new(backend, os_version)),
             };
             let mut system = match made {
-                Ok(system) => system,
+                Ok(mut system) => {
+                    if let Some(clock) = values.clock {
+                        system.set_clock(clock);
+                    }
+                    system
+                }
                 Err(error) => {
                     say_lists_none(realization.backend, &error.to_string());
                     continue;
@@ -436,6 +450,9 @@ struct Values {
     objects: ObjectOptions,
     tapes: TapeOptions,
     watch: WatchOptions,
+    surfaces: SurfaceOptions,
+    /// The clock of the engine the preparation gives; none outside a preparation.
+    clock: Option<MonotonicClock>,
 }
 
 impl Values {
@@ -475,6 +492,12 @@ impl Values {
                 wait: copy_of(context, GpuWaitSettings::DECL),
                 read: copy_of(context, GpuReadSettings::DECL),
             },
+            surfaces: SurfaceOptions {
+                surface: copy_of(context, GpuSurfaceSettings::DECL),
+                timing: copy_of(context, GpuTimingSettings::DECL),
+                metal: copy_of(context, GpuMetalTimesSettings::DECL),
+            },
+            clock: Some(context.clock()),
         }
     }
 
@@ -512,6 +535,7 @@ impl Values {
             objects: self.objects.clone(),
             tapes: self.tapes.clone(),
             watch: self.watch.clone(),
+            surfaces: self.surfaces.clone(),
         })
     }
 }
@@ -566,6 +590,7 @@ impl ModuleDefinition for GpuModule {
         declared.commands(&commands::SET);
         declared.commands(&commands::memory::SET);
         declared.commands(&commands::read::SET);
+        declared.commands(&commands::surface::SET);
         declared.resources(&GPU_RESOURCES);
         declared.stop_wait(STOP_WAIT);
         Ok(declared)
@@ -764,6 +789,7 @@ impl RunningModule for Running {
             carry_memory_setting(device, values);
             carry_tape_setting(device, values);
             carry_watch_setting(device, values);
+            carry_surface_setting(device, values);
         }
     }
 

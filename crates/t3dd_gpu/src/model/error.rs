@@ -237,6 +237,50 @@ pub mod codes {
         /// `gpu.upload.background_regions`.
         pub UPLOAD_REGION_BUSY = "gpu.upload_region_busy"
     );
+    t3dd_base::error_code!(
+        /// A call that touches the display layer, made off the main thread; nothing done. What
+        /// to do: call it from the main thread, with its `MainThreadToken`.
+        pub NOT_MAIN_THREAD = "gpu.not_main_thread"
+    );
+    t3dd_base::error_code!(
+        /// The window of the surface is unavailable: the system took the native window back (an
+        /// application sent to the background); nothing executed. What to do: destroy the
+        /// surface, and make it again when the window comes back.
+        pub SURFACE_WINDOW_UNAVAILABLE = "gpu.surface.window_unavailable"
+    );
+    t3dd_base::error_code!(
+        /// A window of a kind the realization does not take; nothing made. What to do: give the
+        /// window of the platform (AppKit under macOS, UIKit under the other systems of Apple).
+        pub SURFACE_WINDOW_KIND_UNSUPPORTED = "gpu.surface.window_kind_unsupported"
+    );
+    t3dd_base::error_code!(
+        /// The surface refuses the path `copy`, and no other path is left; nothing made nor
+        /// changed. What to do: read the paths tried and the refusal of each in the message;
+        /// choose a path the surface takes in `gpu.surface.final_copy`.
+        pub SURFACE_COPY_UNSUPPORTED = "gpu.surface.copy_unsupported"
+    );
+    t3dd_base::error_code!(
+        /// An image whose size, format or path are no longer those of its chain: let go, never
+        /// held.
+        /// What to do: acquire again; after a change of size, once the chain is recreated.
+        pub SURFACE_IMAGE_STALE = "gpu.surface.image_stale"
+    );
+    t3dd_base::error_code!(
+        /// A target time, or a least duration, given to a present while the surface has a live
+        /// display link, or a display link asked while a present at a time waits; nothing
+        /// presented. What to do: present without a time under a link, or end the link.
+        pub SURFACE_TARGET_TIME_WITH_LINK = "gpu.surface.target_time_with_link"
+    );
+    t3dd_base::error_code!(
+        /// A control of a display link whose surface is destroyed or whose link was replaced;
+        /// nothing done. What to do: drop the control, and use the one of the live link.
+        pub SURFACE_LINK_ENDED = "gpu.surface.link_ended"
+    );
+    t3dd_base::error_code!(
+        /// A latency or a range of rates of a display link outside what the API takes; nothing
+        /// changed. What to do: give a value within the bounds the message names.
+        pub SURFACE_LINK_OUT_OF_BOUNDS = "gpu.surface.link_out_of_bounds"
+    );
 
     /// Every code of this list, in the order above.
     pub static ALL: &[&ErrorCode] = &[
@@ -278,6 +322,14 @@ pub mod codes {
         &UNKNOWN_QUEUE,
         &WAIT_NOT_SUBMITTED,
         &UPLOAD_REGION_BUSY,
+        &NOT_MAIN_THREAD,
+        &SURFACE_WINDOW_UNAVAILABLE,
+        &SURFACE_WINDOW_KIND_UNSUPPORTED,
+        &SURFACE_COPY_UNSUPPORTED,
+        &SURFACE_IMAGE_STALE,
+        &SURFACE_TARGET_TIME_WITH_LINK,
+        &SURFACE_LINK_ENDED,
+        &SURFACE_LINK_OUT_OF_BOUNDS,
     ];
 }
 
@@ -353,6 +405,12 @@ pub enum GpuError {
     InvalidDescription {
         /// Why.
         reason: &'static str,
+    },
+    /// `gpu.invalid_description`: a configuration of a surface asks more images than the
+    /// surface was made with.
+    MoreImagesThanMade {
+        /// The images the surface was made with.
+        made: u32,
     },
     /// `gpu.usage_mismatch`: a use the resource was not made for.
     UsageMismatch {
@@ -459,9 +517,12 @@ pub enum GpuError {
     ReadbackAbandoned,
     /// `gpu.kept_tape_writes_readback`: a tape that writes a case of reading back, never kept.
     KeptTapeWritesReadback,
-    /// `gpu.pool_exhausted`: a reservoir the image needs is empty; the image is skipped.
+    /// `gpu.pool_exhausted`: a reservoir the image needs is empty; the image is skipped; or, at
+    /// `create_surface`, the reserves of presentation at their bound (`present_reserves`),
+    /// nothing made.
     PoolExhausted {
-        /// The reservoir: `image_case`, the cases where an image deposits its batches.
+        /// The reservoir: `image_case`, the cases where an image deposits its batches;
+        /// `present_reserves`, the reserves of presentation of the main queue.
         reservoir: &'static str,
         /// Its places.
         size: u32,
@@ -502,6 +563,38 @@ pub enum GpuError {
         /// The background regions of the ring, `gpu.upload.background_regions`.
         regions: u32,
     },
+    /// `gpu.not_main_thread`: a call that touches the display layer made off the main thread.
+    NotMainThread {
+        /// The call.
+        what: &'static str,
+    },
+    /// `gpu.surface.window_unavailable`: the system took the native window back.
+    SurfaceWindowUnavailable,
+    /// `gpu.surface.window_kind_unsupported`: a window of a kind the realization does not take.
+    SurfaceWindowKindUnsupported {
+        /// The kind received, in lower case (`xlib`, `win32`).
+        kind: &'static str,
+    },
+    /// `gpu.surface.copy_unsupported`: the surface refuses `copy`, and no other path is left.
+    SurfaceCopyUnsupported {
+        /// Why the surface refuses `copy`.
+        reason: &'static str,
+        /// The refusal of `direct`, when it was tried before.
+        direct: Option<ErrorCode>,
+        /// The refusal of `compose`, when it was tried.
+        compose: Option<ErrorCode>,
+    },
+    /// `gpu.surface.image_stale`: an image whose size, format or path no longer match its chain.
+    SurfaceImageStale,
+    /// `gpu.surface.target_time_with_link`: a target time under a live display link.
+    SurfaceTargetTimeWithLink,
+    /// `gpu.surface.link_ended`: a control of a display link that ended.
+    SurfaceLinkEnded,
+    /// `gpu.surface.link_out_of_bounds`: a value of a display link outside what the API takes.
+    SurfaceLinkOutOfBounds {
+        /// The value, and its bounds, in words.
+        what: &'static str,
+    },
 }
 
 impl HasErrorCode for GpuError {
@@ -518,7 +611,9 @@ impl HasErrorCode for GpuError {
             Self::AlreadyRetiring => codes::ALREADY_RETIRING,
             Self::UseAfterDestroy { .. } => codes::USE_AFTER_DESTROY,
             Self::OutOfBounds { .. } => codes::OUT_OF_BOUNDS,
-            Self::InvalidDescription { .. } => codes::INVALID_DESCRIPTION,
+            Self::InvalidDescription { .. } | Self::MoreImagesThanMade { .. } => {
+                codes::INVALID_DESCRIPTION
+            }
             Self::UsageMismatch { .. } => codes::USAGE_MISMATCH,
             Self::CaseTaken => codes::CASE_TAKEN,
             Self::UploadFull { .. } => codes::UPLOAD_FULL,
@@ -547,6 +642,14 @@ impl HasErrorCode for GpuError {
             Self::UnknownQueue { .. } => codes::UNKNOWN_QUEUE,
             Self::WaitNotSubmitted { .. } => codes::WAIT_NOT_SUBMITTED,
             Self::UploadRegionBusy { .. } => codes::UPLOAD_REGION_BUSY,
+            Self::NotMainThread { .. } => codes::NOT_MAIN_THREAD,
+            Self::SurfaceWindowUnavailable => codes::SURFACE_WINDOW_UNAVAILABLE,
+            Self::SurfaceWindowKindUnsupported { .. } => codes::SURFACE_WINDOW_KIND_UNSUPPORTED,
+            Self::SurfaceCopyUnsupported { .. } => codes::SURFACE_COPY_UNSUPPORTED,
+            Self::SurfaceImageStale => codes::SURFACE_IMAGE_STALE,
+            Self::SurfaceTargetTimeWithLink => codes::SURFACE_TARGET_TIME_WITH_LINK,
+            Self::SurfaceLinkEnded => codes::SURFACE_LINK_ENDED,
+            Self::SurfaceLinkOutOfBounds { .. } => codes::SURFACE_LINK_OUT_OF_BOUNDS,
         }
     }
 }
@@ -602,6 +705,10 @@ impl fmt::Display for GpuError {
             Self::InvalidDescription { reason } => {
                 write!(f, "{code}: the description is refused: {reason}")
             }
+            Self::MoreImagesThanMade { made } => write!(
+                f,
+                "{code}: the description is refused: more images than the {made} the surface was made with; make the surface again to go past {made}"
+            ),
             Self::UsageMismatch { what } => {
                 write!(f, "{code}: {what} asks a use the resource was not made for")
             }
@@ -720,6 +827,51 @@ impl fmt::Display for GpuError {
                 f,
                 "{code}: the {regions} background regions are leased or wait for their value; try again after the next service point, or raise gpu.upload.background_regions"
             ),
+            Self::NotMainThread { what } => write!(
+                f,
+                "{code}: {what} touches the display layer off the main thread; call it from the main thread"
+            ),
+            Self::SurfaceWindowUnavailable => write!(
+                f,
+                "{code}: the system took the window of the surface back, nothing executed; destroy the surface and make it again when the window comes back"
+            ),
+            Self::SurfaceWindowKindUnsupported { kind } => write!(
+                f,
+                "{code}: a window of kind {kind} is not taken by this realization; give the window of the platform"
+            ),
+            Self::SurfaceCopyUnsupported {
+                reason,
+                direct,
+                compose,
+            } => {
+                write!(f, "{code}: the surface refuses copy ({reason})")?;
+                if let Some(direct) = direct {
+                    write!(f, "; direct tried, refused by {direct}")?;
+                }
+                match compose {
+                    Some(compose) => write!(f, "; compose tried, refused by {compose}")?,
+                    None => write!(f, "; compose not tried")?,
+                }
+                write!(
+                    f,
+                    "; no path left, nothing made; choose a path the surface takes in gpu.surface.final_copy"
+                )
+            }
+            Self::SurfaceImageStale => write!(
+                f,
+                "{code}: the size or the format of the image are no longer those of its chain; it is let go, acquire again"
+            ),
+            Self::SurfaceTargetTimeWithLink => write!(
+                f,
+                "{code}: a target time and a live display link exclude each other; present without a time, or end the link"
+            ),
+            Self::SurfaceLinkEnded => write!(
+                f,
+                "{code}: the display link ended (its surface destroyed or its link replaced); use the control of the live link"
+            ),
+            Self::SurfaceLinkOutOfBounds { what } => {
+                write!(f, "{code}: {what} is outside what the API takes")
+            }
         }
     }
 }
@@ -824,6 +976,22 @@ mod tests {
                 submitted: 4,
             },
             GpuError::UploadRegionBusy { regions: 1 },
+            GpuError::NotMainThread {
+                what: "resize_layer",
+            },
+            GpuError::SurfaceWindowUnavailable,
+            GpuError::SurfaceWindowKindUnsupported { kind: "xlib" },
+            GpuError::SurfaceCopyUnsupported {
+                reason: "the layer is a target of rendering only",
+                direct: None,
+                compose: Some(codes::PATH_BLOCKED),
+            },
+            GpuError::SurfaceImageStale,
+            GpuError::SurfaceTargetTimeWithLink,
+            GpuError::SurfaceLinkEnded,
+            GpuError::SurfaceLinkOutOfBounds {
+                what: "a latency of 4 images (1 to 2)",
+            },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());
         for (refusal, code) in refusals.iter().zip(codes::ALL) {

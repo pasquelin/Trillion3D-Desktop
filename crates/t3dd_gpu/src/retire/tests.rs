@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex, OnceLock, PoisonError, Weak};
 
 use t3dd_alloc::{AccountsFull, MemoryAccount, declare_account};
-use t3dd_base::{HasErrorCode, NanoDuration, RawHandle};
+use t3dd_base::{FrameIndex, HasErrorCode, NanoDuration, Nanos, RawHandle};
 use t3dd_collections::{NameError, NameId, intern};
 
 use crate::backend::objects::{
@@ -18,6 +18,12 @@ use crate::backend::objects::{
 use crate::backend::submit::{
     BatchList, EncodeReport, KeptBatch, KeptStale, NativeBatch, ReadRingId, SlotRead,
     SubmitBackend, WaitOutcome,
+};
+use crate::backend::surface::{
+    ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,
+    DisplayLinkSink, FinalPath, HdrMetadata, LinkUpdate, PresentMode, PresentedTime,
+    SurfaceBackend, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking, SurfaceTarget,
+    TargetTime, WindowKind,
 };
 use crate::backend::{DeviceBackend, DeviceOptions, GpuBackend};
 use crate::binding::{SamplerDesc, ViewDesc, ViewId, ViewResource};
@@ -51,6 +57,7 @@ use crate::settings::memory::{
     RETIRE_CAPACITY_LOWEST,
 };
 use crate::system::GpuSystem;
+use crate::tape::format::EXTENT_AXES;
 use crate::tape::recorder::CommandTape;
 
 /// The reference backend over one simulated adapter of Vulkan's column.
@@ -103,7 +110,38 @@ pub(crate) struct Probe {
     kept_blocked: bool,
     /// The calls of `encode` its devices received.
     encodes: Arc<AtomicU32>,
+    /// What its devices change of the surfaces.
+    surfaces: SurfaceProbe,
+    /// The calls of their surfaces its devices received.
+    surface_calls: Arc<AtomicU32>,
+    /// The calls of `completed` its devices received.
+    completed_calls: Arc<AtomicU32>,
 }
+
+/// What a `Probe` changes of the surfaces of its devices.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SurfaceProbe {
+    /// Everything forwarded.
+    Forward,
+    /// Its devices say the current thread is never the main one.
+    OffMain,
+    /// Its devices pose neither a number of images nor a mode at a creation: refused by their
+    /// name.
+    WithoutChoices,
+    /// Its surfaces take no delay of acquisition: the layer of the API bounds the wait.
+    BoundByTheLayer,
+    /// Its surfaces refuse every acquisition: their window became unavailable.
+    AcquireRefused,
+    /// The native call of the first present of each surface fails: its image is lost, never
+    /// at the system again, until a recreation retires it.
+    FirstPresentLost,
+    /// Its surfaces announce `Fifo` alone, yet pass every mode asked to the reference: a
+    /// realization that does not refuse a mode it does not announce.
+    FifoAnnouncedOnly,
+}
+
+/// Fixed (test): the modes a surface of `SurfaceProbe::FifoAnnouncedOnly` announces.
+const FIFO_ONLY: [PresentMode; 1] = [PresentMode::Fifo];
 
 /// Fixed (test): a `Probe` refuses no step of a change of the upload ring.
 pub(crate) const RING_CHANGES: u8 = 0;
@@ -359,6 +397,9 @@ impl GpuBackend for Probe {
             rings_refused: self.rings_refused,
             kept_blocked: self.kept_blocked,
             encodes: Arc::clone(&self.encodes),
+            surfaces: self.surfaces,
+            surface_calls: Arc::clone(&self.surface_calls),
+            completed_calls: Arc::clone(&self.completed_calls),
         }))
     }
 
@@ -381,6 +422,244 @@ struct ProbeDevice {
     rings_refused: Option<&'static AtomicU8>,
     kept_blocked: bool,
     encodes: Arc<AtomicU32>,
+    surfaces: SurfaceProbe,
+    surface_calls: Arc<AtomicU32>,
+    completed_calls: Arc<AtomicU32>,
+}
+
+impl DeviceSurfaceBackend for ProbeDevice {
+    fn create_surface(
+        &self,
+        target: &SurfaceTarget,
+        desc: &SurfaceDesc,
+        path: FinalPath,
+        making: SurfaceMaking,
+    ) -> Result<Box<dyn SurfaceBackend>, GpuError> {
+        if self.surfaces == SurfaceProbe::WithoutChoices {
+            if desc.images.is_some() {
+                return Err(GpuError::PathBlocked {
+                    capability: "surface_images",
+                    reason: "not_carried",
+                });
+            }
+            if desc.present_mode.is_some() {
+                return Err(GpuError::PathBlocked {
+                    capability: "present_mode_at_creation",
+                    reason: "not_carried",
+                });
+            }
+        }
+        let inner = self.inner.create_surface(target, desc, path, making)?;
+        Ok(Box::new(CountedSurface {
+            inner,
+            calls: Arc::clone(&self.surface_calls),
+            probe: self.surfaces,
+            lost_one: false,
+        }))
+    }
+
+    fn on_main_thread(&self) -> bool {
+        self.surfaces != SurfaceProbe::OffMain && self.inner.on_main_thread()
+    }
+}
+
+/// A surface whose every call is counted, then forwarded.
+struct CountedSurface {
+    inner: Box<dyn SurfaceBackend>,
+    calls: Arc<AtomicU32>,
+    /// What it changes: no delay of acquisition taken, every acquisition refused, or its first
+    /// present lost.
+    probe: SurfaceProbe,
+    /// Whether it lost a present already.
+    lost_one: bool,
+}
+
+impl CountedSurface {
+    /// Counts a call.
+    fn called(&self) {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl Drop for CountedSurface {
+    /// Its end is counted as a call: a test reads when the native surface dropped.
+    fn drop(&mut self) {
+        self.called();
+    }
+}
+
+impl SurfaceBackend for CountedSurface {
+    fn formats(&self) -> &[SurfaceFormat] {
+        self.called();
+        self.inner.formats()
+    }
+    fn present_modes(&self) -> &[PresentMode] {
+        self.called();
+        if self.probe == SurfaceProbe::FifoAnnouncedOnly {
+            return &FIFO_ONLY;
+        }
+        self.inner.present_modes()
+    }
+    fn extent(&self) -> [u32; EXTENT_AXES] {
+        self.called();
+        self.inner.extent()
+    }
+    fn window_kind(&self) -> WindowKind {
+        self.called();
+        self.inner.window_kind()
+    }
+    fn takes_acquire_timeout(&self) -> bool {
+        self.called();
+        self.probe != SurfaceProbe::BoundByTheLayer && self.inner.takes_acquire_timeout()
+    }
+    fn case_bound(&self) -> u32 {
+        self.called();
+        self.inner.case_bound()
+    }
+    fn images(&self) -> u32 {
+        self.called();
+        self.inner.images()
+    }
+    fn present_mode(&self) -> PresentMode {
+        self.called();
+        self.inner.present_mode()
+    }
+    fn acquire(
+        &mut self,
+        lent: &SurfaceTarget,
+        timeout: NanoDuration,
+    ) -> Result<Option<ChainImage>, GpuError> {
+        self.called();
+        if self.probe == SurfaceProbe::AcquireRefused {
+            return Err(GpuError::SurfaceWindowUnavailable);
+        }
+        self.inner.acquire(lent, timeout)
+    }
+    fn abandon(&mut self, image: ChainImage) {
+        self.called();
+        self.inner.abandon(image);
+    }
+    fn present(
+        &mut self,
+        lent: &SurfaceTarget,
+        batch: &mut NativeBatch,
+        frame: FrameIndex,
+        image: ChainImage,
+        output: Option<CopiedOutput>,
+        target: Option<Nanos>,
+    ) -> Result<TargetTime, GpuError> {
+        self.called();
+        if self.probe == SurfaceProbe::FirstPresentLost && !self.lost_one {
+            self.lost_one = true;
+            return Err(GpuError::NativeRefused {
+                object: "the first present of a surface",
+            });
+        }
+        self.inner
+            .present(lent, batch, frame, image, output, target)
+    }
+    fn configure(
+        &mut self,
+        lent: &SurfaceTarget,
+        desc: &SurfaceDesc,
+        path: FinalPath,
+    ) -> Result<(), GpuError> {
+        self.called();
+        self.inner.configure(lent, desc, path)
+    }
+    fn set_hdr_metadata(
+        &mut self,
+        lent: &SurfaceTarget,
+        metadata: &HdrMetadata,
+    ) -> Result<(), GpuError> {
+        self.called();
+        self.inner.set_hdr_metadata(lent, metadata)
+    }
+    fn recreate(
+        &mut self,
+        lent: &SurfaceTarget,
+        extent: [u32; EXTENT_AXES],
+    ) -> Result<(), GpuError> {
+        self.called();
+        self.inner.recreate(lent, extent)
+    }
+    fn resize_layer(
+        &mut self,
+        lent: &SurfaceTarget,
+        extent: [u32; EXTENT_AXES],
+    ) -> Result<(), GpuError> {
+        self.called();
+        self.inner.resize_layer(lent, extent)
+    }
+    fn presented_times(&self) -> &[PresentedTime] {
+        self.called();
+        self.inner.presented_times()
+    }
+    fn counters(&self) -> SurfaceCounters {
+        self.called();
+        self.inner.counters()
+    }
+    fn display_link(
+        &mut self,
+        lent: &SurfaceTarget,
+        desc: &DisplayLinkDesc,
+        sink: DisplayLinkSink,
+    ) -> Result<Box<dyn DisplayLinkBackend>, GpuError> {
+        self.called();
+        self.inner.display_link(lent, desc, sink)
+    }
+    fn link_update(&mut self) -> Option<LinkUpdate> {
+        self.called();
+        self.inner.link_update()
+    }
+    fn wait_frame_latency(
+        &mut self,
+        lent: &SurfaceTarget,
+        timeout: NanoDuration,
+    ) -> Result<bool, GpuError> {
+        self.called();
+        self.inner.wait_frame_latency(lent, timeout)
+    }
+    fn set_present_mode(
+        &mut self,
+        lent: &SurfaceTarget,
+        mode: PresentMode,
+    ) -> Result<(), GpuError> {
+        self.called();
+        self.inner.set_present_mode(lent, mode)
+    }
+}
+
+/// A device of the reference backend opened with `options` whose surfaces are changed as
+/// `surfaces` says, and the count of the calls its surfaces receive.
+pub(crate) fn device_probing_surfaces(
+    surfaces: SurfaceProbe,
+    options: &DeviceOptions,
+) -> (GpuDevice, Arc<AtomicU32>) {
+    let calls = Arc::new(AtomicU32::new(0));
+    let device = device_on(
+        Box::new(Probe {
+            surfaces,
+            surface_calls: Arc::clone(&calls),
+            ..Probe::forwarding()
+        }),
+        options,
+    );
+    (device, calls)
+}
+
+/// A device of the reference backend opened with `options`, and the count of the calls of
+/// `completed` it receives.
+pub(crate) fn device_counting_completed(options: &DeviceOptions) -> (GpuDevice, Arc<AtomicU32>) {
+    let calls = Arc::new(AtomicU32::new(0));
+    let device = device_on(
+        Box::new(Probe {
+            completed_calls: Arc::clone(&calls),
+            ..Probe::forwarding()
+        }),
+        options,
+    );
+    (device, calls)
 }
 
 impl ProbeDevice {
@@ -447,6 +726,10 @@ impl SubmitBackend for ProbeDevice {
 
     fn cut_wait(&self) {
         self.inner.cut_wait();
+    }
+
+    fn wake_wait(&self) {
+        self.inner.wake_wait();
     }
 
     fn create_readback_ring(&self, slots: u32, slot_bytes: u64) -> Result<ReadRingId, GpuError> {
@@ -586,6 +869,7 @@ impl ObjectBackend for ProbeDevice {
     }
 
     fn completed(&self, queue: NativeQueue) -> u64 {
+        self.completed_calls.fetch_add(1, Ordering::SeqCst);
         if self
             .ends
             .as_ref()
@@ -689,6 +973,9 @@ impl Probe {
             rings_refused: None,
             kept_blocked: false,
             encodes: Arc::default(),
+            surfaces: SurfaceProbe::Forward,
+            surface_calls: Arc::default(),
+            completed_calls: Arc::default(),
         }
     }
 }

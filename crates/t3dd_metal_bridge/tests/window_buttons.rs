@@ -1209,7 +1209,8 @@ mod apple {
 
         /// The faults of the exit itself in presentation.md 16.17 (f) 1, each judged whatever the
         /// others gave, since (f) and (g) share their posed fault: (f) a call made in the
-        /// transition; the stop of (h) (5) ([`StatesSeen::out_after_the_mask`]); (g) the three
+        /// transition; a return to the full screen, or else the stop of (h) (5), which a return
+        /// leaves unjudged ([`StatesSeen::back_in_or_stop_fault`]); (g) the three
         /// buttons, the window and they still, more than [`TOLERANCE`] from `placed_before`, their
         /// place read before the entry, or one of them out of our window.
         fn faults(&self, placed_before: &ButtonsPlace) -> Vec<String> {
@@ -1223,7 +1224,7 @@ mod apple {
                 })
                 .err(),
             );
-            faults.extend(self.states.out_after_the_mask());
+            faults.extend(self.states.back_in_or_stop_fault());
             faults.extend(match self.buttons.last() {
                 None => Some("(g) the buttons never read after F35".to_owned()),
                 Some((_, _, at_the_end)) => {
@@ -1326,13 +1327,20 @@ mod apple {
             })
         }
 
-        /// The stop of presentation.md 16.17 (h) (5), one of its branches: red if winit never said
-        /// the window out, if the mask had not lost the full screen by that « out », or if the
-        /// « out » came at the turn the mask lost it (the « out » would no longer be the end).
+        /// The fault of a part of (f) 8 about its states: a return to the full screen
+        /// ([`StatesSeen::back_in_fault`]), or else, once winit said the window out, the stop
+        /// (h) (5) ([`StatesSeen::out_after_the_mask`]).
+        fn back_in_or_stop_fault(&self) -> Option<String> {
+            self.back_in_fault().or_else(|| self.out_after_the_mask())
+        }
+
+        /// The stop of presentation.md 16.17 (h) (5), one of its branches, judged once winit said
+        /// the window out: red if the mask had not lost the full screen by that « out », or if the
+        /// « out » came at the turn the mask lost it (the « out » would no longer be the end); not
+        /// judged if the mask never took the full screen (the entry failed: the mask never said it).
         fn out_after_the_mask(&self) -> Option<String> {
-            let Some((out_turn, _)) = self.out else {
-                return Some("winit never said the exit".to_owned());
-            };
+            let (out_turn, _) = self.out?;
+            self.mask_took?;
             match self.mask_lost {
                 Some((lost_turn, _)) if lost_turn < out_turn => None,
                 Some((lost_turn, _)) if lost_turn == out_turn => Some(format!(
@@ -3509,6 +3517,8 @@ mod apple {
     /// A resending, past the bound of the sending before.
     const BY_RESENDING: &str = "a resending";
     /// The second request, which never sends: a sending it made is a fault ([`KeptExit::faults`]).
+    /// The label a fault posed by hand on the second request carries (presentation.md 16.17 (f) 8):
+    /// the caller of this test never sends with it.
     const BY_SECOND_REQUEST: &str = "the second request";
 
     /// How the window enters the full screen in the parts (a) and (b) of presentation.md
@@ -3660,6 +3670,7 @@ mod apple {
         ) {
             let pass = self.pass;
             self.states.note(pass, now, winit_full, mask_full);
+            // One decision a pass, the entry pass 1's: winit full in the sending, the request waits.
             if self.asked.is_none() && (self.entry == Entry::ByWinit || winit_full) {
                 self.asked = Some((pass, now, winit_full, mask_full));
                 if winit_full && !mask_full {
@@ -3840,10 +3851,10 @@ mod apple {
         /// a sending while the mask had lost the full screen or winit said the window out; a
         /// sending answered other than `true`; more than `1 +` [`resendings_allowed`] sendings;
         /// the second request that sends; more than one request kept; the entry failed (the
-        /// request served without sending: the test would prove nothing); a return to the full
-        /// screen, or the stop (h) (5); then the end: the mask lost without the « out » of winit,
-        /// the window never out (the stop (h) (9) named only when every sending was right), or
-        /// never still.
+        /// request served without sending: the test would prove nothing); the exit asked, nothing
+        /// sent nor served; a return to the full screen, or the stop (h) (5); then the end: the
+        /// mask lost without the « out » of winit, the window never out (the stop (h) (9) named
+        /// only when a sending was made and every sending was right), or never still.
         fn faults(&self, settled: bool) -> Vec<String> {
             let not_second = || {
                 self.sends
@@ -3902,6 +3913,10 @@ mod apple {
                 check(self.kept <= 1, || {
                     format!("more than one request kept ({})", self.kept)
                 }),
+                check(
+                    self.asked.is_none() || !self.sends.is_empty() || self.served_unsent.is_some(),
+                    || "the exit asked, nothing sent nor served".to_owned(),
+                ),
                 check(self.served_unsent.is_none(), || {
                     format!(
                         "the entry failed: winit said the window out at pass {:?}, the request \
@@ -3913,23 +3928,18 @@ mod apple {
             .into_iter()
             .filter_map(Result::err)
             .collect();
-            match self.states.back_in_fault() {
-                Some(back_in) => faults.push(back_in),
-                None if self.states.out.is_some() => {
-                    faults.extend(self.states.out_after_the_mask());
-                }
-                None => {}
-            }
+            faults.extend(self.states.back_in_or_stop_fault());
             if !settled && self.states.back_in.is_none() {
                 let lost_after_a_sending = self.states.mask_lost.is_some_and(|(lost, _)| {
                     self.sends.first().is_some_and(|sent| sent.pass < lost)
                 });
                 faults.push(match (self.states.out, lost_after_a_sending) {
                     (None, true) => "the mask lost without the « out » of winit".to_owned(),
-                    (None, false) if faults.is_empty() => "never: the exit asked during the \
-                                                           entry (AppKit ignored every sending: \
-                                                           the stop (h) (9))"
-                        .to_owned(),
+                    (None, false) if faults.is_empty() => {
+                        "never: the exit asked during the entry (AppKit ignored every sending: \
+                         the stop (h) (9))"
+                            .to_owned()
+                    }
                     (None, false) => "never: the exit asked during the entry".to_owned(),
                     (Some(_), _) => "never settled: the exit asked during the entry".to_owned(),
                 });
@@ -4012,16 +4022,15 @@ mod apple {
 
         /// What AppKit did with the call of `leave_full_screen` right after the launch, for the
         /// note: nothing was sent (the mask already lost: the gap nil on this way), the window
-        /// went back in, the « out » of winit came at or before the loss of the mask, or the
-        /// sending was ignored.
+        /// went back in, winit never said the window out, the « out » of winit came at or before
+        /// the loss of the mask, or the sending was ignored.
         fn what_appkit_did(&self) -> &'static str {
             match self.right_after {
                 None => "the exit never launched",
                 Some(false) => "nothing sent: the mask already lost right after the launch",
                 Some(true) if self.states.back_in.is_some() => "the window went back in",
-                Some(true)
-                    if self.states.out.is_some() && self.states.out_after_the_mask().is_some() =>
-                {
+                Some(true) if self.states.out.is_none() => "never out",
+                Some(true) if self.states.out_after_the_mask().is_some() => {
                     "the « out » of winit came at or before the loss of the mask"
                 }
                 Some(true) => "the sending ignored",
@@ -4054,13 +4063,7 @@ mod apple {
         /// [`FULL_SCREEN_SETTLE_LIMIT`]. A red here reads « possible, not proved on the way of the
         /// person », with the mask at the first pass after (presentation.md 16.17 (h) (9)).
         fn faults(&self, settled: bool) -> Vec<String> {
-            let mut faults: Vec<String> = match self.states.back_in_fault() {
-                Some(back_in) => vec![back_in],
-                None if self.states.out.is_some() => {
-                    self.states.out_after_the_mask().into_iter().collect()
-                }
-                None => Vec::new(),
-            };
+            let mut faults: Vec<String> = self.states.back_in_or_stop_fault().into_iter().collect();
             if !settled && self.states.back_in.is_none() {
                 faults
                     .push("never out and still: the exit launched by toggleFullScreen".to_owned());
@@ -4437,15 +4440,32 @@ mod apple {
 
     /// The head of the notes of a run in shown windows, so that each journal of a pass says what
     /// ran (presentation.md 16.17 (n)): the commit of the tree of the crate and the count of the
-    /// files changed in it (a fault posed by hand shows there), the machine (its model, its
-    /// processor, the version of its system) and the command; each read from a program of the
-    /// system, « unknown » where it gives nothing.
+    /// files changed in what the test is built from (the crate, its test dependency
+    /// `t3dd_platform`, the manifest, the lock, the toolchain and the cargo configuration of the
+    /// workspace: a fault posed by hand shows there), the machine (its model, its processor, the
+    /// version of its system) and the command; each read from a program of the system, « unknown »
+    /// where it gives nothing.
     fn print_run_head() {
         let tree = env!("CARGO_MANIFEST_DIR");
         let unknown = || "unknown".to_owned();
         let commit = output_of("git", &["-C", tree, "rev-parse", "HEAD"]).unwrap_or_else(unknown);
-        let changed = output_of("git", &["-C", tree, "status", "--porcelain"])
-            .map_or_else(unknown, |changed| changed.lines().count().to_string());
+        let changed = output_of(
+            "git",
+            &[
+                "-C",
+                tree,
+                "status",
+                "--porcelain",
+                "--",
+                ".",
+                "../t3dd_platform",
+                "../../Cargo.toml",
+                "../../Cargo.lock",
+                "../../rust-toolchain.toml",
+                "../../.cargo/config.toml",
+            ],
+        )
+        .map_or_else(unknown, |changed| changed.lines().count().to_string());
         let machine = output_of(
             "sysctl",
             &[
@@ -4455,9 +4475,7 @@ mod apple {
                 "kern.osproductversion",
             ],
         )
-        .map_or_else(unknown, |machine| {
-            machine.lines().collect::<Vec<_>>().join(", ")
-        });
+        .map_or_else(unknown, |machine| machine.replace('\n', ", "));
         let command = std::env::args().collect::<Vec<_>>().join(" ");
         println!(
             "=== run: commit {commit}, {changed} files changed; machine {machine}; command \
