@@ -47,12 +47,16 @@ pub(crate) mod batch;
 mod extract;
 pub(crate) mod hooks;
 pub(crate) mod lanes;
+#[cfg(test)]
+mod lanes_tests;
 mod nodes;
 pub(crate) mod plan;
 mod reduce;
 pub(crate) mod sent;
 pub(crate) mod values;
 mod writer;
+#[cfg(test)]
+mod writer_tests;
 
 pub use batch::{BatchProgress, CreationBatch, SectionId};
 pub use extract::{ExtractMode, ExtractReport, ExtractSelection};
@@ -65,3 +69,7 @@ pub use nodes::{ApplyNodes, ApplyPoint, TrimNodes, apply_nodes, trim_nodes};
 pub use plan::ApplyReport;
 pub use reduce::{PairwiseSum, ReduceInOrder, pairwise, pairwise_present};
 pub use writer::{DeferredWriter, EntityTarget, PendingRange, QueryFilter};
+
+/// The size of the cache of the deferred writer, for the test of its build setting.
+#[cfg(test)]
+pub(crate) use writer::CACHED_TYPES;

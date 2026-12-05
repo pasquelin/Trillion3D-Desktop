@@ -1,7 +1,8 @@
 //! The settings of the world that the merged code reads (docs/design/ecs.md §9, amendment 25
 //! points 1, 4, 5 and 7): the chunks, the table of the entities, the application of the
-//! deferred changes, the structure log, the archetypes, the events, the authority and the
-//! depth of the walk for references, a build setting. Each is declared once, here, its
+//! deferred changes, the structure log, the archetypes, the events, the authority, and two
+//! build settings: the depth of the walk for references and the size of the cache of the
+//! deferred writer (docs/design/ecs.md amendment 34 point 6). Each is declared once, here, its
 //! default and its bounds in its attributes: `EcsRules` is made from these sets
 //! (`EcsRules::from_settings`), never from a number of its own.
 //!
@@ -53,6 +54,29 @@ const REFERENCE_DEPTH_SETTING: BuildSetting = build_setting!(
 /// The depth this build was compiled with: the build setting `ecs.deferred.reference_depth`,
 /// a count of levels, read as a `u32` (a most value past it would stop the compilation).
 pub const REFERENCE_DEPTH: u32 = REFERENCE_DEPTH_SETTING.value_u32();
+
+// ----- the build setting of the cache of the deferred writer -------------------------------
+
+/// Setting default (ecs.deferred.cached_types): how many types of value a deferred writer
+/// keeps at hand when the build says nothing.
+pub const CACHED_TYPES_DEFAULT: u64 = 8;
+
+/// Setting bound (ecs.deferred.cached_types): the smallest cache, one type.
+pub const CACHED_TYPES_LEAST: u64 = 1;
+
+/// Setting bound (ecs.deferred.cached_types): the largest cache. Each record compares every
+/// entry before a hashed search; past this, the comparisons cost more than the search.
+pub const CACHED_TYPES_MOST: u64 = 32;
+
+/// The build setting `ecs.deferred.cached_types`, read once, at compile time: the deferred
+/// writer sizes its cache by it (`deferred::writer::CACHED_TYPES`).
+pub(crate) const CACHED_TYPES_SETTING: BuildSetting = build_setting!(
+    "ecs.deferred.cached_types",
+    "T3DD_ECS_DEFERRED_CACHED_TYPES",
+    CACHED_TYPES_DEFAULT,
+    CACHED_TYPES_LEAST,
+    CACHED_TYPES_MOST
+);
 
 // ----- the facts and the settings the rules read --------------------------------------------
 
@@ -448,6 +472,15 @@ pub struct EcsDeferredSettings {
               writer = author,
               takes_effect = build(reason = "the walk of the descriptions reads the depth compiled in, never a setting of a world"))]
     pub reference_depth: u64,
+    /// How many types of value a deferred writer keeps at hand, their keys for the task and
+    /// their queues for the block: past them, a type is searched again, never a wrong answer,
+    /// only a search more.
+    #[reflect(range(CACHED_TYPES_LEAST..=CACHED_TYPES_MOST), unit = "count(types)")]
+    #[setting(default = CACHED_TYPES_DEFAULT, machine = none,
+              origin = "to_measure: bench/ecs-structure (the case of a mixed bundle: bundles of 3, 8, 9 and 17 types made again and again, caches of 4, 8 and 16 entries against the hashed search alone); eight types hold a usual bundle of creation (a placement, a shape, a few values of its own); past them, a record compares more type identities than a hashed search costs",
+              writer = author,
+              takes_effect = build(reason = "the entries are two arrays of a fixed size on the stack of the task; a size read at run time would put them on the heap or at the most bound, a cost at each record"))]
+    pub cached_types: u64,
 }
 
 // ----- the whole -------------------------------------------------------------------------
@@ -785,6 +818,7 @@ mod tests {
                 u64::from(defaults.events.retention_steps),
             ),
             ("ecs.deferred.reference_depth", REFERENCE_DEPTH_DEFAULT),
+            ("ecs.deferred.cached_types", CACHED_TYPES_DEFAULT),
         ];
         for (name, default) in unsigned {
             assert_eq!(
@@ -831,6 +865,12 @@ mod tests {
                 .decl()
                 .map(|setting| setting.name),
             Some(REFERENCE_DEPTH_SETTING.key())
+        );
+        assert_eq!(
+            EcsDeferredSettings::CACHED_TYPES
+                .decl()
+                .map(|setting| setting.name),
+            Some(CACHED_TYPES_SETTING.key())
         );
         Ok(())
     }
@@ -1089,6 +1129,31 @@ mod tests {
             Err(refusal) => panic!("{}", refusal.message().as_str()),
         };
         assert_eq!(u64::from(REFERENCE_DEPTH), expected);
+    }
+
+    /// The size of the cache of the deferred writer is the build setting
+    /// `ecs.deferred.cached_types`, worked out as the depth of the walk is (above).
+    #[test]
+    fn the_cache_size_is_the_build_setting() {
+        let setting = CACHED_TYPES_SETTING;
+        assert_eq!(setting.key(), "ecs.deferred.cached_types");
+        assert_eq!(setting.variable(), "T3DD_ECS_DEFERRED_CACHED_TYPES");
+        assert_eq!(setting.default(), CACHED_TYPES_DEFAULT);
+        assert_eq!(setting.bounds(), (CACHED_TYPES_LEAST, CACHED_TYPES_MOST));
+        let expected = match BuildSetting::declare(
+            setting.key(),
+            setting.variable(),
+            option_env!("T3DD_ECS_DEFERRED_CACHED_TYPES"),
+            setting.default(),
+            setting.bounds(),
+        ) {
+            Ok(declared) => declared.value(),
+            Err(refusal) => panic!("{}", refusal.message().as_str()),
+        };
+        assert_eq!(
+            u64::try_from(crate::deferred::CACHED_TYPES).ok(),
+            Some(expected)
+        );
     }
 
     /// The facts of a machine of a cache of 128 KiB, of pages of 4 KiB.
