@@ -19,13 +19,15 @@ thread that makes an image, and its answer comes when it ends. Follow it with `j
   refuses by its name. A binary built with the option `reference-backend` of the crate of the
   module can still open the reference backend (`gpu.backend = reference`), which runs on the
   processor.
-- **Under Metal, some reads are not carried yet.** A read of a part of a texture, and any read
-  of a texture of depth (`depth32_float`), is skipped as a path blocked (`gpu.path_blocked`,
-  naming the capability, `read_back_texture_region` or `depth_texture_copy`), counted with the
-  commands skipped, and nothing else in the frame changes: `gpu.resource.read` then answers
-  `gpu.stale_handle`, saying its copy was skipped at its encoding. A fault of the read (its
-  use, its region, its rows) is still said first, by its own code. The reference backend reads
-  both.
+- **Under Metal, some reads are not carried yet.** A read of a part of a texture; a read of a
+  whole texture whose row is not a multiple of the alignment of the copies of the device (a
+  texture 3 texels wide in `rgba8_unorm`, rows of 12 bytes, for one), whose rows the read spaces
+  to that alignment; and any read of a texture of depth (`depth32_float`): each is skipped as a
+  path blocked (`gpu.path_blocked`, naming the capability, `read_back_texture_region` or
+  `depth_texture_copy`), counted with the commands skipped, and nothing else in the frame
+  changes: `gpu.resource.read` then answers `gpu.stale_handle`, saying its copy was skipped at
+  its encoding. A fault of the read (its region, its use, its format, its rows) is still said
+  first, by its own code. The reference backend reads them all.
 - **Metal makes no surface yet.** Its surface comes with the second part of its work; until
   then, a surface asked of Metal is refused (`gpu.path_blocked`, naming `surface`).
 

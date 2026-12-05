@@ -568,6 +568,8 @@ impl MetalDevice {
                 if named.format == TextureFormat::Depth32Float {
                     return Err(later(DEPTH_TEXTURE_COPY));
                 }
+                // The boundary copies a whole texture, its rows packed: a part of one, or rows
+                // spaced to the alignment of the copies past their texels, waits for its call.
                 let tight = u64::from(named.extent[0]) * texel;
                 if place != [0; PLACE_FIELDS] || extent != named.extent || row_bytes != tight {
                     return Err(later("read_back_texture_region"));
