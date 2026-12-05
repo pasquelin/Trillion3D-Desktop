@@ -1332,11 +1332,13 @@ mod tests {
             );
             JUDGED.get() - before
         };
-        // The items at the head, then the colour and the wrap (the wrap read back from the
-        // judgment of the items, once it reaches the reference); kept as soon as the build
-        // gives the verdicts room for them.
+        // The items at the head, then the colour: the judgment of the items enters three
+        // composites (the item, the colour, the wrap) on its way to the reference, and the wrap
+        // is read back from it. A build that lets it enter fewer cuts it before the wrap, judged
+        // then on its own. Kept from one item to the next as soon as the build gives the
+        // verdicts the fields ask for room (two of them).
         let one = judged(1);
-        assert!(one <= 3, "{one} judgments");
+        assert_eq!(one, if REFERENCE_DEPTH >= 3 { 2 } else { 3 });
         if REFERENCE_DEPTH >= 2 {
             assert_eq!(judged(100), one);
         }
