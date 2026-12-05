@@ -245,9 +245,12 @@ impl<'a> HistorySteps<'a> {
         self.steps.iter()
     }
 
-    /// The steps from rank `from` on, oldest first; none when `from` is past the last.
-    pub fn starting_at(self, from: usize) -> vec_deque::Iter<'a, Step> {
-        self.steps.range(from.min(self.steps.len())..)
+    /// The steps numbered after `last`, oldest first, and the rank of the first of them,
+    /// found by halves: when `last` and the steps after it left by the front, they start
+    /// at the oldest still there.
+    pub fn after(self, last: StepNumber) -> (usize, vec_deque::Iter<'a, Step>) {
+        let rank = self.steps.partition_point(|step| step.number <= last);
+        (rank, self.steps.range(rank..))
     }
 
     /// The rank of the step numbered `number`, found by halves: the steps are numbered in

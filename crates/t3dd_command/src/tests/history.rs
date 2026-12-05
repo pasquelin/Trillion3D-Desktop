@@ -412,13 +412,13 @@ fn a_page_of_the_list_moves_no_step() -> Outcome {
         &registry,
         &mut track,
         &mut source,
-        CallRequest::json("history.list", r#"{"document":"0v1","limit":2,"cursor":1}"#),
+        CallRequest::json("history.list", r#"{"document":"0v1","limit":2,"cursor":7}"#),
     )?;
     let page = page
         .result_as::<crate::commands::HistoryPage>()
         .ok_or("a page")?;
     let numbers: Vec<u64> = page.steps.iter().map(|step| step.step).collect();
-    assert_eq!((numbers, page.next_cursor), (vec![8, 9], 3));
+    assert_eq!((numbers, page.next_cursor), (vec![8, 9], 9));
     // The reading laid nothing out: every step is where it was.
     assert_eq!(track.history.step_places(id), before);
     let one = call_on_track(
@@ -435,6 +435,66 @@ fn a_page_of_the_list_moves_no_step() -> Outcome {
         [10]
     );
     assert_eq!(track.history.step_places(id), before);
+    Ok(())
+}
+
+/// The numbers of the steps of a page of `history.list`, and its next cursor.
+fn list_page(
+    registry: &Registry,
+    track: &mut Track,
+    cursor: u64,
+    limit: u32,
+) -> Result<(Vec<u64>, u64), Box<dyn std::error::Error>> {
+    let mut source = interface();
+    let args = format!(r#"{{"document":"0v1","limit":{limit},"cursor":{cursor}}}"#);
+    let page = call_on_track(
+        registry,
+        track,
+        &mut source,
+        CallRequest::json("history.list", &args),
+    )?;
+    let page = page
+        .result_as::<crate::commands::HistoryPage>()
+        .ok_or("a page")?;
+    let numbers = page.steps.iter().map(|step| step.step).collect();
+    Ok((numbers, page.next_cursor))
+}
+
+#[test]
+fn the_cursor_of_the_list_skips_no_step_when_the_oldest_leaves() -> Outcome {
+    // The bound of four steps holds past each call, when the boundary gives the history
+    // its bounds from the settings.
+    let mut values = settings();
+    values.history_max_steps = 4;
+    let registry = registry_past_bounds(&values, host(true), |_| Ok(()))?;
+    let mut track = Track::open(&registry, MAIN)?;
+    track.history = HistoryStore::new(HistoryBounds {
+        max_steps: 4,
+        max_bytes: 1 << 20,
+    });
+    let id = document(0);
+    let record = |track: &mut Track, seq: u32| {
+        track.history.record(
+            &scope(seq, StepGroup::Call),
+            id,
+            Box::new(SetValue {
+                before: 0,
+                after: 1,
+            }),
+        )
+    };
+    for seq in 0..10 {
+        record(&mut track, seq)?;
+    }
+    let (first, cursor) = list_page(&registry, &mut track, 0, 2)?;
+    assert_eq!(first, [7, 8]);
+    // A new step makes the oldest leave between two pages.
+    record(&mut track, 10)?;
+    let (second, _) = list_page(&registry, &mut track, cursor, 2)?;
+    assert_eq!(second, [9, 10]);
+    // A cursor on a step that left starts at the first one still there.
+    let (from_gone, _) = list_page(&registry, &mut track, 6, 2)?;
+    assert_eq!(from_gone, [8, 9]);
     Ok(())
 }
 

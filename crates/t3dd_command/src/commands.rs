@@ -1562,8 +1562,10 @@ mod declared {
         /// gesture; its kind is read in the history.
         #[reflect(range(0..=COUNTER_MAX))]
         pub group: Option<u64>,
-        /// `history.list`: the rank to start at, from a previous page.
-        pub cursor: u32,
+        /// `history.list`: the `next_cursor` of a previous page, the number of the last step
+        /// it read; 0 for the first.
+        #[reflect(range(0..=COUNTER_MAX))]
+        pub cursor: u64,
         /// `history.list`: the size of the page; `command.list_limit` when 0, at most
         /// `command.list_limit_max`.
         pub limit: u32,
@@ -1599,8 +1601,10 @@ mod declared {
         pub revision: u64,
         /// The bytes set aside or put back.
         pub bytes: u64,
-        /// `history.list`: the cursor of the next page; 0 at the end.
-        pub next_cursor: u32,
+        /// `history.list`: the cursor of the next page, the number of the last step of this
+        /// one; 0 at the end.
+        #[reflect(range(0..=COUNTER_MAX))]
+        pub next_cursor: u64,
     }
 
     fn document_of(text: &str) -> Result<DocumentId, CommandError> {
@@ -1622,7 +1626,6 @@ mod declared {
             &registry.live.list_limit_max,
         ))
         .unwrap_or(usize::MAX);
-        let cursor = usize::try_from(args.cursor).unwrap_or(usize::MAX);
         let steps = ctx
             .site
             .steps
@@ -1643,16 +1646,18 @@ mod declared {
             }
             return Ok(());
         }
-        // The page starts at its cursor: the steps before it are neither read nor walked.
+        // The page starts after its cursor, the number of the last step read: the steps
+        // before are neither read nor walked, and a step leaving between two pages makes
+        // none skipped.
+        let (start, from) = list.after(crate::ids::StepNumber(args.cursor));
         page.steps.extend(
-            (cursor..)
-                .zip(list.starting_at(cursor))
+            (start..)
+                .zip(from)
                 .take(limit)
                 .map(|(rank, step)| entry(rank, step)),
         );
-        let end = cursor.saturating_add(limit);
-        if end < list.len() {
-            page.next_cursor = u32::try_from(end).unwrap_or(u32::MAX);
+        if start.saturating_add(limit) < list.len() {
+            page.next_cursor = page.steps.last().map_or(0, |last| last.step);
         }
         Ok(())
     }
