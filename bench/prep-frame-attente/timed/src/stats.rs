@@ -77,40 +77,6 @@ pub fn lowest_mean(sorted: &[u64], kept_percent: usize) -> f64 {
     }
 }
 
-/// SplitMix64: the pseudo-random numbers of the bench (orders of the rounds, data of part D),
-/// from a seed.
-pub struct Rng(u64);
-
-impl Rng {
-    pub fn new(seed: u64) -> Self {
-        Rng(seed)
-    }
-
-    pub fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    /// A number in [0, 1).
-    pub fn unit(&mut self) -> f64 {
-        (self.next() >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    /// The order `0..count`, shuffled (Fisher-Yates).
-    pub fn order(&mut self, count: usize) -> Vec<usize> {
-        let mut order: Vec<usize> = (0..count).collect();
-        for i in (1..count).rev() {
-            // `i + 1` fits in a u64, and the remainder is at most `i`: no loss either way.
-            let j = (self.next() % (i as u64 + 1)) as usize;
-            order.swap(i, j);
-        }
-        order
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,15 +116,5 @@ mod tests {
         assert_eq!(lowest_mean(&[10, 20, 30], 50), 15.0);
         assert_eq!(lowest_mean(&[7], 1), 7.0);
         assert_eq!(lowest_mean(&[], 99), 0.0);
-    }
-
-    #[test]
-    fn an_order_holds_every_index_once() {
-        let mut rng = Rng::new(7);
-        let mut order = rng.order(9);
-        order.sort_unstable();
-        assert_eq!(order, (0..9).collect::<Vec<_>>());
-        let u = Rng::new(1).unit();
-        assert!((0.0..1.0).contains(&u));
     }
 }

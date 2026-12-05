@@ -4599,10 +4599,27 @@ pub(crate) mod tests {
                 counted(count, "parts let go in flight, into the guard");
                 let (count, ()) = allocations(|| device.pool_home().serve_guard());
                 counted(count, "the service of a guard whose parts wait");
+                // The service points of the epochs, the GPU held on the other queue: each closes
+                // an epoch whose snapshot waits; past the entries of the ring, it is full, and
+                // the service tries to make room before the closure.
+                let mut full = false;
+                for _ in 0..=options(api).snapshots.get() {
+                    let (count, report) = allocations(|| opened.service.service(&opened.device));
+                    counted(count, "a service point whose snapshots wait");
+                    full = report.must().snapshots_full;
+                }
+                assert!(full, "{api:?}: the ring of snapshots never filled");
                 held.setSignaledValue(1);
                 wait_done(&opened, far, value);
                 // Given back, off the count: what Metal does as it lets its objects go is its own.
                 opened.device.pool_home().serve_guard();
+                // The GPU caught up: one service point lets go of every snapshot.
+                let (count, report) = allocations(|| opened.service.service(&opened.device));
+                counted(count, "a service point that lets go of the snapshots");
+                let report = report.must();
+                // The epoch just closed is two below the current one, and reached.
+                assert!(report.advanced, "{api:?}");
+                assert_eq!(report.reached + 2, report.epoch, "{api:?}");
             }
             assert!(last > 0);
         }

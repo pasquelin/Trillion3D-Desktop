@@ -158,7 +158,11 @@ impl FrameCompletionPort {
     /// the queue once more; a lot deposits, then reads it: one of the two sees the other.
     #[inline]
     pub(crate) fn set_wake_on_return(&self, kinds: LotKinds) {
-        self.wake_on_return.store(kinds.0, Ordering::SeqCst);
+        // The conductor alone writes the word and reads back its own last store; a value that
+        // is already there was stored `SeqCst`, before the next look at the queue in that order.
+        if self.wake_on_return.load(Ordering::Relaxed) != kinds.0 {
+            self.wake_on_return.store(kinds.0, Ordering::SeqCst);
+        }
     }
 
     /// The lots the queue holds at most.
@@ -257,27 +261,82 @@ mod tests {
     }
 
     /// The port wakes the conductor by the kinds it was last given: an image that did not ask
-    /// to wake it wakes it only once images are awaited.
+    /// to wake it wakes it only while images are awaited, whether the kinds were posed again
+    /// unchanged or changed: a pose that writes nothing when the value holds keeps the last one
+    /// written.
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     #[test]
     fn the_port_wakes_by_the_kinds_it_was_given() {
         let woken = Arc::new(AtomicBool::new(false));
-        let Some(capacity) = core::num::NonZeroUsize::new(4) else {
+        let Some(capacity) = core::num::NonZeroUsize::new(8) else {
             panic!("a capacity");
         };
-        let wake = WakeHandle::of_flagged_thread(Arc::clone(&woken));
-        let port = FrameCompletionPort::new(capacity, wake);
-        let image = || {
+        let port =
+            FrameCompletionPort::new(capacity, WakeHandle::of_flagged_thread(Arc::clone(&woken)));
+        let images = LotKinds::NONE.with(LotKind::Image);
+        let steps = LotKinds::NONE.with(LotKind::Step);
+        // Each pose, and whether an image that did not ask to wake the conductor wakes it.
+        for (kinds, wakes) in [
+            (LotKinds::NONE, false),
+            (images, true),
+            (images, true),
+            (steps, false),
+            (steps, false),
+            (images, true),
+        ] {
+            port.set_wake_on_return(kinds);
             let mut input = ImageInput::new(OutputId(0), PublishedCopies::default(), 1, 1);
             input.prepare(false);
-            Box::new(input)
-        };
-        port.set_wake_on_return(LotKinds::NONE.with(LotKind::Step));
-        port.finish(image(), &RunReport::default(), RunOutcome::Done);
-        assert!(!woken.load(Ordering::SeqCst), "an image not awaited");
-        port.set_wake_on_return(LotKinds::NONE.with(LotKind::Image));
-        port.finish(image(), &RunReport::default(), RunOutcome::Done);
-        assert!(woken.load(Ordering::SeqCst), "an image awaited");
+            port.finish(Box::new(input), &RunReport::default(), RunOutcome::Done);
+            assert_eq!(woken.swap(false, Ordering::SeqCst), wakes, "{kinds:?}");
+        }
         assert_eq!(port.lost(), 0);
+    }
+
+    /// An input that counts its drops, marked so that it is known when it comes back.
+    struct Marked {
+        mark: u64,
+        dropped: Arc<AtomicU64>,
+    }
+
+    impl RunInput for Marked {
+        fn as_any_mut(&mut self) -> &mut dyn core::any::Any {
+            self
+        }
+
+        fn step_mark(&self) -> u64 {
+            self.mark
+        }
+    }
+
+    impl Drop for Marked {
+        fn drop(&mut self) {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// A lot that finds the queue full is counted lost and dropped at once; the one before
+    /// stays in the queue, the only one taken.
+    #[test]
+    fn a_lot_that_finds_the_queue_full_is_counted_and_dropped() {
+        let Some(capacity) = core::num::NonZeroUsize::new(1) else {
+            panic!("a capacity");
+        };
+        let port = FrameCompletionPort::new(capacity, WakeHandle::of_current_thread());
+        let dropped = Arc::new(AtomicU64::new(0));
+        for mark in [1, 2] {
+            let input = Marked {
+                mark,
+                dropped: Arc::clone(&dropped),
+            };
+            port.finish(Box::new(input), &RunReport::default(), RunOutcome::Done);
+        }
+        assert_eq!(port.lost(), 1);
+        assert_eq!(dropped.load(Ordering::Relaxed), 1, "the second is dropped");
+        assert_eq!(port.waiting(), 1);
+        let first = port.take().map(|returned| returned.input.step_mark());
+        assert_eq!(first, Some(1), "the first is kept");
+        assert!(port.take().is_none());
+        assert_eq!(dropped.load(Ordering::Relaxed), 2);
     }
 }

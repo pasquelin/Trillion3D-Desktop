@@ -72,7 +72,7 @@ use crate::spatial::table::{
 };
 use crate::stage::{AccessKey, NeedBuild, NeedPlan, RunCtx, SystemNeed};
 use crate::storage::{
-    BlockIndex, ChunkExclusive, ChunkShared, LayoutsGuard, MetaShared, StoreGuard,
+    BlockIndex, ChunkExclusive, ChunkShared, LayoutsGuard, MetaColumn, MetaShared, StoreGuard,
 };
 
 /// The form of the trees in a run of the propagation.
@@ -713,12 +713,17 @@ fn plan_trees_of_pass(run: &Run<'_>, step: &mut StepWork, pass: u32) -> Result<u
             } = step;
             depth_chunks.clear();
             for &archetype in nodes.iter() {
-                layouts.group_chunks(archetype.id, u128::from(depth), &mut |_, block, rows| {
-                    if rows > 0 {
-                        depth_chunks.push((archetype, block));
-                    }
-                    true
-                })?;
+                layouts.group_chunks(
+                    archetype.id,
+                    u128::from(depth),
+                    0,
+                    &mut |_, block, rows| {
+                        if rows > 0 {
+                            depth_chunks.push((archetype, block));
+                        }
+                        true
+                    },
+                )?;
             }
             Ok(u32::try_from(depth_chunks.len()).unwrap_or(u32::MAX))
         }
@@ -798,20 +803,24 @@ fn plan_alone(
     }
     let StepWork { lone, alone, .. } = step;
     for &archetype in alone.iter() {
-        if !every && placement.column_version(archetype)? <= compare {
+        // The marks of the column found once for all its chunks; none read at the first run.
+        let metas = if every {
+            None
+        } else if placement.column_version(archetype)? <= compare {
             continue;
-        }
+        } else {
+            Some(placement.meta_column(archetype)?)
+        };
         let mut failure = Ok(());
         layouts.chunks_in_order(archetype, &mut |block, rows| {
             if rows == 0 || failure.is_err() {
                 return;
             }
-            let changed = if every {
-                Ok(true)
-            } else {
-                placement
-                    .chunk_meta(archetype, block)
-                    .map(|meta| meta.marks().changed_since(compare))
+            let changed = match &metas {
+                None => Ok(true),
+                Some(metas) => metas
+                    .meta(block)
+                    .map(|meta| meta.marks().changed_since(compare)),
             };
             match changed {
                 Ok(true) => lone.push((archetype, block)),
@@ -879,6 +888,11 @@ fn mark_dirty(
         if !placed_moved && !linked_moved && !depth_moved {
             continue;
         }
+        // The marks of each column that moved, found once for all the chunks of the archetype.
+        let depth_column = meta_column_if(depth_moved, &depths, id)?;
+        let placed_column = meta_column_if(placed_moved, placement, id)?;
+        let linked_column = meta_column_if(linked_moved, &parents, id)?;
+        let links_column = links.column::<HierarchyLinks>(id)?;
         let mut stop = false;
         let mut failure = Ok(());
         layouts.chunks_from(id, 0, &mut |block, rows| {
@@ -886,9 +900,9 @@ fn mark_dirty(
                 return true;
             }
             let outcome = (|| -> Result<bool, EcsError> {
-                let depth_meta = meta_if(depth_moved, &depths, id, block)?;
-                let placed_meta = meta_if(placed_moved, placement, id, block)?;
-                let linked_meta = meta_if(linked_moved, &parents, id, block)?;
+                let depth_meta = meta_if(depth_column.as_ref(), block)?;
+                let placed_meta = meta_if(placed_column.as_ref(), block)?;
+                let linked_meta = meta_if(linked_column.as_ref(), block)?;
                 let depth_marks = depth_meta.as_ref().map(|meta| meta.marks());
                 let placed_marks = placed_meta.as_ref().map(|meta| meta.marks());
                 let linked_marks = linked_meta.as_ref().map(|meta| meta.marks());
@@ -898,7 +912,7 @@ fn mark_dirty(
                 if !changed(depth_marks) && !changed(placed_marks) && !changed(linked_marks) {
                     return Ok(false);
                 }
-                let row_links = links.chunk::<HierarchyLinks>(id, block)?;
+                let row_links = links_column.chunk(block)?;
                 for (row, held) in row_links.rows().iter().enumerate() {
                     if !inputs_moved(depth_marks, placed_marks, linked_marks, row, compare) {
                         continue;
@@ -933,19 +947,26 @@ fn mark_dirty(
     Ok(union_count(table, dirty, limit))
 }
 
-/// The marks of the chunk `block` of `archetype` in `store`, borrowed only when its column
-/// `moved` past the comparison.
-fn meta_if<'g>(
+/// The marks of the column of `archetype` in `store`, found only when the column `moved` past
+/// the comparison.
+fn meta_column_if<'g>(
     moved: bool,
     store: &'g StoreGuard<'_>,
     archetype: ArchetypeId,
-    block: BlockIndex,
-) -> Result<Option<MetaShared<'g>>, EcsError> {
+) -> Result<Option<MetaColumn<'g>>, EcsError> {
     if moved {
-        store.chunk_meta(archetype, block).map(Some)
+        store.meta_column(archetype).map(Some)
     } else {
         Ok(None)
     }
+}
+
+/// The marks of the chunk `block` of `column`, borrowed only when the column moved (`Some`).
+fn meta_if<'g>(
+    column: Option<&MetaColumn<'g>>,
+    block: BlockIndex,
+) -> Result<Option<MetaShared<'g>>, EcsError> {
+    column.map(|column| column.meta(block)).transpose()
 }
 
 /// Whether one of the inputs of the row `row` changed after `compare` (docs/design/ecs.md
@@ -1409,6 +1430,7 @@ fn by_depths_from<'s>(
             trees.layouts.group_chunks(
                 archetype.id,
                 u128::from(depth),
+                0,
                 &mut |_, block, rows| {
                     if rows > 0 {
                         failure = depth_chunk(task, (archetype, block), depth, parents, ran);

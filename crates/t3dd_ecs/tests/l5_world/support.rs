@@ -10,8 +10,8 @@ pub use type_key::key;
 use t3dd_ecs::{
     BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
     EcsRules, EntityHandle, Event, EventDecl, FingerprintForm, FrozenTypes, GroupKey,
-    OnTargetDestroyed, RelationDecl, RelationOrder, RelationTargets, Resource, ResourceDecl,
-    ResourceSet, Role, StableIdentity, Storage, Tracking, TypeRegistry, World,
+    OnTargetDestroyed, QueryFilter, RelationDecl, RelationOrder, RelationTargets, Resource,
+    ResourceDecl, ResourceSet, Role, StableIdentity, Storage, Tracking, TypeRegistry, World,
 };
 use t3dd_reflect::Reflect;
 
@@ -199,6 +199,9 @@ pub static GAME_TYPES: ComponentSet = ComponentSet {
     ],
 };
 
+/// The entities with a mood, kept by key.
+pub static MOODY: QueryFilter = QueryFilter::new(&[Mood::DECL], &[]);
+
 /// An event of the game.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(name = "game.ping")]
@@ -238,6 +241,60 @@ pub static GAME_RESOURCES: ResourceSet = ResourceSet {
     resources: &[Clock::DECL, Score::DECL],
     events: &[Ping::DECL],
 };
+
+/// A chirp: an event of the module `signal`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "signal.chirp")]
+pub struct Chirp(pub u32);
+
+impl Event for Chirp {
+    const DECL: &'static EventDecl = &EventDecl::of::<Chirp>();
+}
+
+/// A hum: an event of the module `signal`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "signal.hum")]
+pub struct Hum(pub u32);
+
+impl Event for Hum {
+    const DECL: &'static EventDecl = &EventDecl::of::<Hum>();
+}
+
+/// A knock: an event of the module `signal`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "signal.knock")]
+pub struct Knock(pub u32);
+
+impl Event for Knock {
+    const DECL: &'static EventDecl = &EventDecl::of::<Knock>();
+}
+
+/// A whistle: an event of the module `signal`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "signal.whistle")]
+pub struct Whistle(pub u32);
+
+impl Event for Whistle {
+    const DECL: &'static EventDecl = &EventDecl::of::<Whistle>();
+}
+
+/// The events of the module `signal`: with `Ping`, five types of events, for the tests that
+/// fill more queues of events at once than a list gives places at its first push.
+pub static SIGNAL_EVENTS: ResourceSet = ResourceSet {
+    module: "signal",
+    resources: &[],
+    events: &[Chirp::DECL, Hum::DECL, Knock::DECL, Whistle::DECL],
+};
+
+/// The frozen types of the module `game`, with the events of the module `signal`: the other
+/// tests keep the types of `types`, and their fingerprints.
+pub fn types_with_signals() -> Result<FrozenTypes, EcsError> {
+    let mut registry = TypeRegistry::new();
+    registry.declare(&GAME_TYPES);
+    registry.declare_resources(&GAME_RESOURCES);
+    registry.declare_resources(&SIGNAL_EVENTS);
+    registry.freeze()
+}
 
 /// A type of another module, declared before the module `game` in a second set of modules:
 /// every key of type of that world differs.
@@ -343,6 +400,25 @@ pub fn read<T: Component + Reflect + Copy>(
     t3dd_reflect::value_as::<T>(&*value)
         .copied()
         .ok_or(EcsError::WrongType)
+}
+
+/// The rounds a world plays before its allocations are counted: enough for every list it keeps
+/// to reach the room the round needs.
+pub const WARM_ROUNDS: u32 = 50;
+
+/// The allocations of one `round` of `world`, played once it is warm (`WARM_ROUNDS` rounds
+/// before): what a test of a hot path asks to be zero.
+pub fn steady_allocations(
+    world: &mut World,
+    round: &mut dyn FnMut(&mut World) -> Result<(), EcsError>,
+) -> Result<u64, EcsError> {
+    for _ in 0..WARM_ROUNDS {
+        round(world)?;
+    }
+    let mut outcome = Ok(());
+    let allocations = allocation_counter::measure(|| outcome = round(world)).count_total;
+    outcome?;
+    Ok(allocations)
 }
 
 /// A mix of 32 bits, the same on every machine: what the scripts decide by.

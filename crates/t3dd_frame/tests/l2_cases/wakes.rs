@@ -21,7 +21,7 @@ use crate::l2_common::scenarios::{
 };
 use crate::l2_common::{
     ImageProbe, LotSeen, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, idle_service,
-    image_graph, locked, main_service, spec, within, within_alone,
+    image_graph, images_made, locked, main_service, spec, wait_for, within, within_alone,
 };
 
 /// The bound of a loop of these tests: long past what each needs.
@@ -124,6 +124,46 @@ fn variable_step_track_with_a_stage_keeps_running() {
         });
         assert!(probe.count_of(track) >= 30, "the steps went on");
         assert!(images.images_count() >= 30, "the images went on");
+    });
+}
+
+/// A variable step plays one step per image of the phase master, in simulated time: however
+/// many cycles at one instant, its next step waits for the next image to leave.
+#[test]
+fn a_variable_step_plays_once_per_image_of_the_master() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let spec = spec(
+            "l2.variable_once",
+            Rate::whole(120),
+            StepMode::Variable,
+            false,
+        );
+        let track = rig.add_track_with(spec, &probe, service, Vec::new());
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+        let mut now = start.0;
+        for image in 1..=4_u64 {
+            for _ in 0..8 {
+                rig.cycle(Nanos(now));
+                wait_for("the lots back", || {
+                    rig.conductor.lots_back() >= rig.conductor.in_flight()
+                });
+            }
+            assert_eq!(images_made(&rig, stage), image, "an image per period");
+            assert_eq!(
+                probe.count_of(track) as u64,
+                image,
+                "one step per image of the master"
+            );
+            // Past the period of an image at 60 per second.
+            now += 20 * MS;
+        }
+        rig.settle(Nanos(now));
     });
 }
 

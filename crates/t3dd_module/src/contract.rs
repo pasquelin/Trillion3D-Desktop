@@ -191,8 +191,10 @@ pub trait RunningModule: Send {
     /// next lot of the main track serves it, once: the due is cleared before the `serve` it
     /// causes, and this call, at the end of that `serve`, gives the next one or none. To disarm
     /// it, give `None`, or a due further away. A due never outlives the life of the module.
-    /// A due already passed, given back at each service, costs one lot of service at each cycle
-    /// of the conductor, like a service asked at each image.
+    /// A due given at the end of the service or before it is kept `module.service_min_gap_us`
+    /// after that end (one nominal step of the main track by default): such a module is served
+    /// once per gap, never at each cycle of the conductor, and `module.status` counts it in
+    /// `dues_in_past`; to be served at once, ask for it (`ServiceRequester::request`).
     fn service_due(&self) -> Option<Nanos> {
         None
     }

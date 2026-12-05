@@ -296,6 +296,8 @@ impl StepTemplate {
             check_across_phases(system, &index)?;
         }
         let mut layout = vec![FamilyNodes::default(); families.len()];
+        let mut placed_by_pass: Vec<Vec<u32>> = vec![Vec::new(); families.len()];
+        let mut pass_lists = PassLists::default();
         // The last node placed of each system, by its place in `systems`, and the places of the
         // nodes that are not systems: what a constraint reads, never a walk of every node.
         let mut last_node: Vec<Option<usize>> = vec![None; systems.len()];
@@ -344,6 +346,8 @@ impl StepTemplate {
                 index: &index,
                 families: &families,
                 layout: &mut layout,
+                placed_by_pass: &mut placed_by_pass,
+                pass_lists: &mut pass_lists,
                 written_ranks: &mut written_ranks,
                 last_node: &mut last_node,
                 foreign: &foreign,
@@ -394,7 +398,6 @@ impl StepTemplate {
                 executed,
                 sleep: SleepRule::new(sleep_decided, awake),
                 publication: publication.as_ref().map(Publication::feed),
-                clock: target.types.resources().key_of::<SimClock>(),
             }),
         ));
         if let Some(first) = spec.nodes.first_mut() {
@@ -735,6 +738,14 @@ struct OrderUnit {
     passes: u32,
 }
 
+/// The nodes placed at the pass before and at this pass of a unit: two lists made once per
+/// assembly, emptied for each unit.
+#[derive(Default)]
+struct PassLists {
+    before: Vec<usize>,
+    this: Vec<usize>,
+}
+
 /// What the placing of the systems of a step holds: the graph, its systems, the target, the
 /// families, where their nodes are, and the ranks whose writes node 10 reads.
 struct Placing<'p, 't> {
@@ -746,6 +757,11 @@ struct Placing<'p, 't> {
     index: &'p OrderIndex<'p>,
     families: &'p Families,
     layout: &'p mut [FamilyNodes],
+    /// The count of the nodes of each family placed at each pass, by the place of the family:
+    /// the rank of the next member of that pass.
+    placed_by_pass: &'p mut [Vec<u32>],
+    /// The lists of the passes of a unit, lent to each unit in turn.
+    pass_lists: &'p mut PassLists,
     written_ranks: &'p mut Vec<u32>,
     /// The last node placed of each system, by its place.
     last_node: &'p mut [Option<usize>],
@@ -760,16 +776,23 @@ impl Placing<'_, '_> {
     /// Places a unit: a system at its rank, or a family of several passes pass by pass — every
     /// node of a pass before those of the next, each after every node of the pass before.
     fn unit(&mut self, unit: &OrderUnit) -> Result<(), FrameError> {
-        let mut before: Vec<usize> = Vec::new();
+        // The nodes of the pass before and of this pass, in the two lists of the assembly,
+        // exchanged at each pass; an assembly refused drops them with it.
+        let PassLists {
+            mut before,
+            mut this,
+        } = core::mem::take(self.pass_lists);
+        before.clear();
         for pass in 0..unit.passes {
-            let mut this = Vec::new();
+            this.clear();
             for &place in &unit.members {
                 if let Some(at) = self.system(place, pass, &before)? {
                     this.push(at);
                 }
             }
-            before = this;
+            core::mem::swap(&mut before, &mut this);
         }
+        *self.pass_lists = PassLists { before, this };
         Ok(())
     }
 
@@ -849,12 +872,19 @@ impl Placing<'_, '_> {
         if let Some(family) = system.decl.family
             && let Some(place) = self.families.position(family)
             && let Some(nodes) = self.layout.get_mut(place)
+            && let Some(counts) = self.placed_by_pass.get_mut(place)
         {
             // Its rank among the members of the family placed in this world at this pass: a
             // member left out takes no place, and the members of a family of one pass, placed
-            // as units of their own, follow each other.
-            let placed = nodes.nodes.iter().filter(|node| node.pass == pass).count();
-            let member = u32::try_from(placed).map_err(|_| {
+            // as units of their own, follow each other. One read of the count of the pass.
+            let slot = usize::try_from(pass).map_err(|_| {
+                errors::of_code(t3dd_tasks::graph_codes::GRAPH_TOO_LARGE, system.decl.name)
+            })?;
+            if counts.len() <= slot {
+                counts.resize(slot.saturating_add(1), 0);
+            }
+            let member = counts[slot];
+            counts[slot] = member.checked_add(1).ok_or_else(|| {
                 errors::of_code(t3dd_tasks::graph_codes::GRAPH_TOO_LARGE, system.decl.name)
             })?;
             nodes.nodes.push(FamilyNode {
@@ -1338,12 +1368,20 @@ fn place_commands(world: &mut World, commands: Option<BoundaryCommands>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{StepTarget, StepTemplate, topological};
+    use core::num::NonZeroU32;
+
+    use t3dd_base::NameKey;
+    use t3dd_ecs::{AuthorityCheck, DeferredWriter, system};
+    use t3dd_tasks::OrderConstraint;
+
+    use super::{StepSystem, StepTarget, StepTemplate, topological};
+    use crate::family::{Families, FamilyCadence, StepQuota, SystemFamily};
     use crate::step::tests::{Outcome, scheduler, world};
 
-    /// The order of the items, as the walk of every item at each step gave it before the file
-    /// of the items ready: kept here only, to show the file gives the same order.
-    fn topological_by_walk(before: &[Vec<usize>]) -> Result<Vec<usize>, Vec<bool>> {
+    /// The order of the items by the plainest rule, written apart from `topological`: at each
+    /// step, a walk of every item takes the smallest one not placed whose items before are all
+    /// placed; the items placed when none is left to take. What `topological` is compared with.
+    fn reference_order(before: &[Vec<usize>]) -> Result<Vec<usize>, Vec<bool>> {
         let count = before.len();
         let mut placed = vec![false; count];
         let mut order = Vec::with_capacity(count);
@@ -1374,8 +1412,10 @@ mod tests {
         }
     }
 
+    /// The order `topological` gives, through its file of the items ready, is the order of the
+    /// plainest rule, on graphs drawn with and without a cycle, the first of a thousand items.
     #[test]
-    fn ready_file_orders_as_the_walk_did() {
+    fn topological_order_matches_the_reference_order() {
         let mut draw = Draw(0x5e7);
         for graph in 0..400 {
             let count = if graph == 0 { 1_000 } else { draw.below(80) };
@@ -1398,10 +1438,142 @@ mod tests {
                 .collect();
             assert_eq!(
                 topological(&before),
-                topological_by_walk(&before),
+                reference_order(&before),
                 "graph {graph}"
             );
         }
+    }
+
+    /// A member of the family of several passes of the test.
+    #[system(module = "frame_test", family = "frame_test_passes")]
+    fn passes_a(quota: StepQuota<'_>) {
+        quota.served(quota.units());
+    }
+
+    /// A member of the family of several passes of the test, of the authority: left out by a
+    /// world whose authority is elsewhere.
+    #[system(module = "frame_test", family = "frame_test_passes")]
+    fn passes_kept_out(quota: StepQuota<'_>, _deferred: &mut DeferredWriter<'_>) {
+        quota.served(quota.units());
+    }
+
+    /// A member of the family of several passes of the test.
+    #[system(module = "frame_test", family = "frame_test_passes")]
+    fn passes_b(quota: StepQuota<'_>) {
+        quota.served(quota.units());
+    }
+
+    /// A member of the family of one pass of the test.
+    #[system(module = "frame_test", family = "frame_test_once")]
+    fn once_a(quota: StepQuota<'_>) {
+        quota.served(quota.units());
+    }
+
+    /// A system of no family, placed between the members of the family of one pass.
+    #[system(module = "frame_test")]
+    fn between() {}
+
+    /// A member of the family of one pass of the test.
+    #[system(module = "frame_test", family = "frame_test_once")]
+    fn once_b(quota: StepQuota<'_>) {
+        quota.served(quota.units());
+    }
+
+    /// The family `name` of `cadence`, declared in `families`.
+    fn declare(families: &mut Families, name: &str, cadence: FamilyCadence) -> Outcome {
+        families.declare(SystemFamily {
+            name: NameKey::new(name)?,
+            cadence,
+            default_budget: t3dd_settings::key_default!(
+                t3dd_base::ModuleName("frame_test"),
+                crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
+            ),
+            passes: None,
+        })?;
+        Ok(())
+    }
+
+    /// Each node of a family takes the rank of the members of its pass placed before it: from
+    /// 0 at each pass of a family of several passes, a member left out taking none, and the
+    /// members of a family of one pass placed as units of their own, a system apart between
+    /// them, follow each other. Each node of a pass follows every node of the pass before.
+    #[test]
+    fn members_take_their_rank_in_their_pass() -> Outcome {
+        let mut families = Families::new();
+        // Four passes: the lists of a pass, exchanged, serve again from the third pass on.
+        let passes = NonZeroU32::new(4).ok_or("four passes")?;
+        declare(
+            &mut families,
+            "frame_test_passes",
+            FamilyCadence::SubSteps(passes),
+        )?;
+        declare(&mut families, "frame_test_once", FamilyCadence::EveryStep)?;
+        let systems = [
+            &PASSES_A,
+            &PASSES_KEPT_OUT,
+            &PASSES_B,
+            &ONCE_A,
+            &BETWEEN,
+            &ONCE_B,
+        ]
+        .map(|decl| StepSystem {
+            decl,
+            presence: None,
+        });
+        let probe = world(0)?;
+        let target = StepTarget {
+            authority: AuthorityCheck::Remote,
+            ..StepTarget::of(&probe)
+        };
+        let graph = StepTemplate::ordinary()
+            .with_families(families)
+            .assemble(&target, &systems)?;
+        let layout = graph.layout();
+        let of_passes = layout.first().ok_or("the family of several passes")?;
+        let placed: Vec<(u32, u32)> = of_passes
+            .nodes
+            .iter()
+            .map(|node| (node.pass, node.member))
+            .collect();
+        let expected: Vec<(u32, u32)> = (0..4).flat_map(|pass| [(pass, 0), (pass, 1)]).collect();
+        assert_eq!(placed, expected);
+        assert_eq!(of_passes.members, 2);
+        // Each node of a pass after every node of the pass before, and after no other.
+        let place_of = |rank: u32| usize::try_from(rank).unwrap_or(usize::MAX);
+        for node in &of_passes.nodes {
+            let spec = graph
+                .spec()
+                .nodes
+                .get(place_of(node.rank))
+                .ok_or("the node of the member")?;
+            let mut after: Vec<usize> = spec
+                .order
+                .iter()
+                .filter_map(|edge| match *edge {
+                    OrderConstraint::After(at) => Some(at),
+                    OrderConstraint::Before(_) => None,
+                })
+                .collect();
+            assert_eq!(after.len(), spec.order.len(), "only edges after");
+            after.sort_unstable();
+            let mut expected: Vec<usize> = of_passes
+                .nodes
+                .iter()
+                .filter(|before| node.pass.checked_sub(1) == Some(before.pass))
+                .map(|before| place_of(before.rank))
+                .collect();
+            expected.sort_unstable();
+            assert_eq!(after, expected, "pass {} member {}", node.pass, node.member);
+        }
+        let of_once = layout.get(1).ok_or("the family of one pass")?;
+        let placed: Vec<(u32, u32)> = of_once
+            .nodes
+            .iter()
+            .map(|node| (node.pass, node.member))
+            .collect();
+        assert_eq!(placed, vec![(0, 0), (0, 1)]);
+        assert_eq!(of_once.members, 2);
+        Ok(())
     }
 
     /// The graph of steps compiled by the handle of compilation holds what the handle reads of

@@ -1,7 +1,9 @@
-//! What every part shares: the settings given by the command, the pseudo-random draws, the
-//! samples bounded by time, the records of the cases, the rounds that interleave the cases of a
-//! group, and the histogram of single timings.
+//! What every part shares: the settings given by the command, the samples bounded by time, the
+//! records of the cases, the rounds that interleave the cases of a group, and the histogram of
+//! single timings. The pseudo-random draws come from `bench_runner::SplitMix64`, the generator
+//! every bench shares.
 
+use bench_runner::SplitMix64;
 use serde_json::{Map, Value, json};
 use std::fmt::Write;
 use std::hint::black_box;
@@ -89,44 +91,6 @@ impl Params {
 
     pub fn as_json(&self) -> Value {
         Value::Object(self.values.clone())
-    }
-}
-
-/// SplitMix64: the same draws on every machine for a seed and a label.
-pub struct Rng(u64);
-
-impl Rng {
-    /// A stream of its own for `label`: the seed mixed with the bytes of the label.
-    pub fn new(seed: u64, label: &str) -> Self {
-        let mut state = seed ^ 0x9E37_79B9_7F4A_7C15;
-        for byte in label.bytes() {
-            state = (state ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3);
-        }
-        Self(state)
-    }
-
-    pub fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    /// A draw in `0..bound` (`bound` at least 1); the small bias of the modulo does not matter
-    /// for an order or a choice of keys.
-    pub fn below(&mut self, bound: usize) -> usize {
-        // `bound` fits in u64 on every target this bench builds for; the remainder is below it.
-        (self.next() % bound.max(1) as u64) as usize
-    }
-
-    /// The numbers `0..n` in a shuffled order.
-    pub fn permutation(&mut self, n: usize) -> Vec<usize> {
-        let mut order: Vec<usize> = (0..n).collect();
-        for k in (1..n).rev() {
-            order.swap(k, self.below(k + 1));
-        }
-        order
     }
 }
 
@@ -372,9 +336,9 @@ pub fn interleave(
     label: &str,
     mut cases: Vec<(Record, Job<'_>)>,
 ) -> Result<Vec<Record>, String> {
-    let mut shuffle = Rng::new(order_seed, label);
+    let mut shuffle = SplitMix64::labelled(order_seed, label);
     for round in 0..rounds {
-        for k in shuffle.permutation(cases.len()) {
+        for k in shuffle.order(cases.len()) {
             let (record, job) = &mut cases[k];
             eprintln!("prep-memoire-kernels: round {round}: {}", record.id);
             job(record, round)?;
@@ -602,12 +566,5 @@ mod tests {
         assert_eq!(into, [11, 11]);
         // Laid out again within its capacity: never grown.
         assert_eq!(into.capacity(), 8);
-    }
-
-    #[test]
-    fn a_permutation_holds_every_index_once() {
-        let mut p = Rng::new(1, "x").permutation(100);
-        p.sort_unstable();
-        assert_eq!(p, (0..100).collect::<Vec<_>>());
     }
 }

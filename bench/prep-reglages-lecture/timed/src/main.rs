@@ -20,11 +20,12 @@ mod harness;
 mod params;
 mod stats;
 
+use bench_runner::SplitMix64;
 use forms::Form;
 use harness::{Column, Kept, Ran, Run, Writer, Writing, run_series};
 use params::Reader;
 use serde_json::{Value, json};
-use stats::{Rng, summary};
+use stats::summary;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -233,7 +234,7 @@ impl Pooled {
 fn measure(asked: &Asked) -> Result<(Value, Value), String> {
     let step = bench_runner::clock_step_ns(asked.clock_changes)
         .ok_or("the step of the clock cannot be read: no change asked")?;
-    let mut rng = Rng::new(asked.seed);
+    let mut rng = SplitMix64::new(asked.seed);
     let mut columns: Vec<Column> = (0..asked.readers)
         .map(|_| Column {
             // Values in [1, 2]: normal, and normal once scaled (`forms::WRITTEN`). The column

@@ -5,7 +5,7 @@
 | **Chantier** | P2 |
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
-| **Date** | 2026-11-16 |
+| **Date** | 2026-11-16 ; § 17 ajoutée le 2026-12-05 (DEC-290) |
 | **Modules UE parcourus** | ApplicationCore, Slate, Engine, Launch, RenderCore, RHI, MetalRHI, D3D12RHI, VulkanRHI, SlateRHIRenderer, plugin Reflex (NVIDIA) |
 | **Design associé** | `docs/design/presentation.md` |
 
@@ -611,13 +611,15 @@ marqueurs de présentation. Ce qui reste hors d'atteinte :
 - La rédaction du greffon d'entrée de jeu côté Windows (traitement fin des appareils) : lu
   en survol (lecture par interrogation, plusieurs lectures horodatées par frame, indice de
   synchronisation du périphérique), jamais activé par défaut.
-- La gestion du clavier sous Linux (méthodes de saisie, Wayland) et des pavés tactiles.
+- Les pavés tactiles sous Linux. (La saisie de texte, les méthodes de saisie et Wayland sont lues depuis le 5 décembre 2026 : section 17.)
 - Les consoles et mobiles (hors périmètre), ainsi que d'éventuelles implémentations
   de suivi de flip propres à ces plateformes ; le dossier des plateformes de l'arbre lu n'en
   contient aucune pour les cibles.
 - L'effet exact du pilote sur la boîte aux lettres Vulkan, qui dépend du compositeur.
 - Génération d'images : aucun greffon ni point d'accroche trouvé dans l'arbre lu ; la
   seule technologie tierce de latence est Reflex.
+
+Les autres points de cette liste (comportement du système, valeurs par défaut de l'OS, effet du pilote) dépendent du système d'exploitation et non du source du moteur : ils ne se comblent pas par lecture, seulement par banc ou par documentation de la plateforme.
 
 ### 15.2 Sources de saccades à la présentation (synthèse)
 
@@ -686,3 +688,10 @@ d'échantillonnage ne sont disponibles que par code ; le mode de présentation V
 nombre de buffers D3D12 ne se changent pas à chaud. Le moteur Rust ne doit pas reproduire
 ces trous : toute lecture de latence, de présentation et d'entrée doit être une commande
 à sortie structurée, et chaque événement doit être abonnable.
+
+## 17. Lectures complémentaires du 5 décembre 2026 (DEC-290) : clavier, méthodes de saisie et Wayland sous Linux
+
+- **Couche d'application.** Linux passe par une bibliothèque de fenêtrage multiplateforme (troisième génération) ; elle sert X11 et Wayland, choisis à l'exécution : le moteur interroge le pilote vidéo choisi pour savoir s'il est sous Wayland, avec un avertissement si la question est posée avant l'initialisation.
+- **Saisie de texte.** Elle est activée fenêtre par fenêtre, seulement pour celles qui acceptent l'entrée. Le texte arrive par l'événement de saisie de texte, transmis à l'interface un caractère à la fois ; les touches physiques arrivent à part. L'événement d'édition (composition en cours d'une méthode de saisie) n'est lu que pour retrouver la fenêtre cible : **aucun texte de pré-édition n'est transmis**, donc pas d'aperçu de composition par la couche d'application sous Linux (lecture ; le traitement côté Slate reste dans `interface-en-jeu`, § 17).
+- **Wayland.** Le compositeur possède le placement des fenêtres de haut niveau : le moteur ne peut pas les positionner et force son origine mémorisée sur celle que le système donne. Seuls les menus et infobulles, déclarés comme « popups » rattachés à une fenêtre parente, se positionnent, en coordonnées relatives au parent. Un événement du système signale la mort de la connexion d'affichage (erreur de protocole) ; la suite donnée par le moteur n'a pas été lue `[à vérifier]`.
+- **Conséquence pour la présentation.** Sous Wayland, la fenêtre ne choisit ni sa position ni parfois son rafraîchissement : le design de `presentation` ne doit pas supposer ces deux choses.

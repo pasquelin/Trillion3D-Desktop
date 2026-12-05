@@ -44,6 +44,26 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   (`quantile` de plusieurs, `Reader` et `compiled()` de leurs programmes mesurés) restent les
   leurs jusqu'à un lot de ménage.
 
+- **Le générateur pseudo-aléatoire** (`SplitMix64`, `src/split_mix.rs`) : SplitMix64, la même
+  suite pour une graine sur toute machine, écrit une fois. `new(état)` part de l'état donné (la
+  graine, ou la graine mêlée à la façon du banc) ; `labelled(graine, étiquette)` donne un flux à
+  chaque étiquette (la graine mêlée au pas du générateur, puis aux octets de l'étiquette par
+  FNV-1a) ; `next_u64`, puis les tirages communs : `below(borne)` (le reste de la division),
+  `unit()` (les 53 bits du haut, dans `[0, 1)`), `shuffle(ordre)` et `order(n)` (Fisher et
+  Yates, du dernier rang au premier, chaque rang par `below`). Les premières valeurs d'une
+  graine connue sont fixées par un essai : un chiffre publié se tire de nouveau à l'identique.
+  Ce qu'un banc en tire à sa façon (un entier par produit, un réel dans ses bornes, un mélange de
+  sa graine) reste écrit chez lui, sur ce générateur. Servent : `prep-commandes-compilation`,
+  `prep-commandes-mcp-liste` (`timed/`), `prep-commandes-recherche`, `prep-ecs` (sa commande),
+  `prep-frame-attente` (sa commande et `timed/`), `prep-memoire` (sa commande et `kernels/`),
+  `prep-ordonnanceur` (`probe/src/order.rs`, que sa commande inclut, et `probe/src/placement.rs`),
+  `prep-pistes` (`timed/`), `prep-reglages-formats` (sa commande), `prep-reglages-lecture`
+  (`timed/`), `prep-temps-rationnel` (`timed/`). Gardent leur écriture, faute de dépendre de cette
+  bibliothèque : les programmes mesurés de `prep-ecs` (`loops/`), `prep-maths` (`kernels/`),
+  `prep-reglages-formats` (`work/`) et `prep-scene-formats` (`work/`) ; la prendre unifierait
+  les options de leur `serde_json` avec celles du workspace (`preserve_order`,
+  `float_roundtrip`), ce qui change la bibliothèque que deux d'entre eux mesurent et la lecture
+  des réglages de tous.
 - **Le nom du résultat d'une variante** (`VariantOutput`, `src/variant.rs`). `main` demande le
   fichier de résultat après les réglages, sous une durée de vie `'static`. Un banc dont le nom
   dépend de ses réglages garde un `static OUTPUT: VariantOutput = VariantOutput::new("<nom

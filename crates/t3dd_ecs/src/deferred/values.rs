@@ -357,7 +357,7 @@ impl ReferenceWalk {
         self.open.push(address);
         self.seen.insert(address, Seen::Open(rank));
         let mut answer = Answer::waiting(rank);
-        for field in every_field(desc) {
+        for field in fields_of(desc) {
             let found = self.visit((field.kind)(), depth + 1);
             answer.earliest = answer.earliest.min(found.earliest);
             if found.holds {
@@ -382,6 +382,17 @@ impl ReferenceWalk {
         }
         answer
     }
+}
+
+/// The fields of `desc`, then those of each of its variants: what the walk for references and
+/// a judgment go down to.
+#[inline]
+fn fields_of(desc: &'static TypeDesc) -> impl Iterator<Item = &'static FieldDesc> {
+    desc.fields.iter().chain(
+        desc.variants
+            .iter()
+            .flat_map(|variant| variant.fields.iter()),
+    )
 }
 
 /// Replaces each reference to an entity of `value`, at any depth, by `map` of it: the pending
@@ -502,15 +513,6 @@ fn past_containers(mut desc: &'static TypeDesc) -> Option<&'static TypeDesc> {
         }
     }
     None
-}
-
-/// The fields of `desc`, then those of each of its variants.
-fn every_field(desc: &'static TypeDesc) -> impl Iterator<Item = &'static FieldDesc> {
-    desc.fields.iter().chain(
-        desc.variants
-            .iter()
-            .flat_map(|variant| variant.fields.iter()),
-    )
 }
 
 /// What a judgment says of a description.
@@ -722,7 +724,7 @@ fn judge(
     if matches!(end.value_kind, ValueKind::EntityHandle) {
         return Verdict::Yes;
     }
-    if every_field(end).next().is_none() {
+    if fields_of(end).next().is_none() {
         return Verdict::No;
     }
     let address = core::ptr::from_ref(end).addr();
@@ -741,7 +743,7 @@ fn judge(
     let here = Way { address, from: way };
     // A field whose chain is too long cuts the judgment of this composite, whose own chain was
     // followed to its end.
-    let verdict = every_field(end)
+    let verdict = fields_of(end)
         .map(
             |field| match judge(field.type_desc(), Some(&here), composites_left, judged) {
                 Verdict::Long => Verdict::Cut,
@@ -770,6 +772,12 @@ mod tests {
     /// Whether no value of `desc` holds a reference, by a judgment of its own.
     fn without_references(desc: &'static TypeDesc) -> bool {
         Judged::new().verdict(desc) == Verdict::No
+    }
+
+    /// The deepest depth the build setting `ecs.deferred.reference_depth` admits, whatever the
+    /// build.
+    fn deepest_depth() -> u32 {
+        u32::try_from(crate::settings::REFERENCE_DEPTH_MOST).unwrap_or(u32::MAX)
     }
 
     /// Where a reference may be held.
@@ -866,14 +874,12 @@ mod tests {
     /// be two descriptions: three at most, the tree twice and its list, met six times at most
     /// (each of the two trees meets the list twice, the first tree meets the second once).
     #[test]
-    fn a_type_that_contains_itself_twice_is_walked_once() -> Result<(), std::num::TryFromIntError> {
-        let deepest = u32::try_from(crate::settings::REFERENCE_DEPTH_MOST)?;
-        let mut walk = ReferenceWalk::down_to(deepest);
+    fn a_type_that_contains_itself_twice_is_walked_once() {
+        let mut walk = ReferenceWalk::down_to(deepest_depth());
         assert!(!walk.holds_at(<Tree as Reflected>::TYPE_DESC, 0));
         assert!(walk.seen.len() <= 3, "{} descriptions", walk.seen.len());
         assert!(walk.met <= 6, "{} meetings", walk.met);
         assert!(walk.open.is_empty());
-        Ok(())
     }
 
     /// A reference behind a loop of two types.
@@ -892,14 +898,34 @@ mod tests {
     }
 
     /// A type met while the one that holds the reference is still open is answered with it:
-    /// never a « no » kept before the reference is found.
+    /// never a « no » kept before the reference is found. The walk goes down to the deepest
+    /// depth the build setting admits, whatever the build, so that the reference is reached
+    /// rather than the depth: one level of a shallow build gives « may hold one » without it.
     #[test]
     fn a_loop_is_answered_with_its_reference() {
-        let mut walk = ReferenceWalk::down_to(REFERENCE_DEPTH);
+        let deepest = deepest_depth();
+        let mut walk = ReferenceWalk::down_to(deepest);
         assert!(walk.holds_at(<Holder as Reflected>::TYPE_DESC, 0));
         assert!(walk.holds_at(<Inner as Reflected>::TYPE_DESC, 0));
-        assert!(holds_references(<Inner as Reflected>::TYPE_DESC));
+        // A walk of its own reaches the reference too.
+        assert!(ReferenceWalk::down_to(deepest).holds_at(<Inner as Reflected>::TYPE_DESC, 0));
         assert!(walk.open.is_empty());
+    }
+
+    /// The walk goes down the fields of the variants of an enumeration, with an answer known by
+    /// construction. `Aim` holds its one reference in the field of a variant, which a walk of
+    /// any depth the build setting admits reaches (a reference is told before the depth): it
+    /// may hold one, in every build. `Choice` holds, in the field of a variant, a part with no
+    /// reference: walked to its end, it holds none, so a walk does not take every enumeration
+    /// for one that may hold a reference.
+    #[test]
+    fn the_walk_goes_down_the_fields_of_the_variants() {
+        let aim = <Aim as Reflected>::TYPE_DESC;
+        assert!(aim.fields.is_empty());
+        assert!(holds_references(aim));
+        let choice = <Choice as Reflected>::TYPE_DESC;
+        assert!(choice.fields.is_empty());
+        assert!(!ReferenceWalk::down_to(deepest_depth()).holds_at(choice, 0));
     }
 
     /// A number deep in a holder.
@@ -963,15 +989,12 @@ mod tests {
     /// (room for one met at two addresses), and at most two meetings per description under the
     /// first, where a walk that kept nothing made about 3 × 2³⁰.
     #[test]
-    fn a_chain_of_distinct_types_is_walked_once_per_type() -> Result<(), std::num::TryFromIntError>
-    {
-        let deepest = u32::try_from(crate::settings::REFERENCE_DEPTH_MOST)?;
-        let mut walk = ReferenceWalk::down_to(deepest);
+    fn a_chain_of_distinct_types_is_walked_once_per_type() {
+        let mut walk = ReferenceWalk::down_to(deepest_depth());
         assert!(!walk.holds_at(<C00 as Reflected>::TYPE_DESC, 0));
         let types = walk.seen.len();
         assert!(types <= 33, "{types} types met");
         assert!(walk.met <= 2 * 31, "{} meetings", walk.met);
-        Ok(())
     }
 
     /// A part several components share, without a reference.
@@ -1004,8 +1027,29 @@ mod tests {
         target: EntityHandle,
     }
 
+    /// A choice, one of whose variants holds a part two levels deep, without a reference: what
+    /// a walk reaches through the fields of a variant.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "share.choice")]
+    enum Choice {
+        #[default]
+        Nothing,
+        Deep(NumberHolder),
+    }
+
+    /// A fourth, holding the choice.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "share.fourth")]
+    struct Fourth {
+        choice: Choice,
+    }
+
     impl Component for First {
         const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<First>();
+    }
+
+    impl Component for Fourth {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Fourth>();
     }
 
     impl Component for Second {
@@ -1018,7 +1062,7 @@ mod tests {
 
     static SHARE_TYPES: ComponentSet = ComponentSet {
         module: "share",
-        components: &[First::DECL, Second::DECL, Third::DECL],
+        components: &[First::DECL, Second::DECL, Third::DECL, Fourth::DECL],
     };
 
     /// The frozen types of the socle and of the module `share`.
@@ -1043,25 +1087,67 @@ mod tests {
             {
                 continue;
             }
-            ahead.extend(every_field(desc).map(|field| (field.kind)()));
+            ahead.extend(fields_of(desc).map(|field| (field.kind)()));
         }
         seen.len()
     }
 
+    /// The levels a walk goes down to answer a value of `desc` without reaching its depth, at
+    /// most (a reference found first may end it sooner): a walk of a depth of at least this
+    /// many levels is not cut by it. A type that reaches itself never ends, `u32::MAX`. Each
+    /// description is counted once, in `known`. The limit of this count: the walk answers a
+    /// type that reaches itself, but its count, `u32::MAX`, is past every depth, so a
+    /// component that reached itself would fail the checks `<= deepest` of the tests below
+    /// wrongly; no component of these tests does.
+    fn levels(desc: &'static TypeDesc, known: &mut FastMap<usize, Option<u32>>) -> u32 {
+        if matches!(desc.value_kind, ValueKind::EntityHandle) {
+            return 0;
+        }
+        let address = core::ptr::from_ref(desc).addr();
+        match known.get(&address) {
+            Some(&Some(counted)) => return counted,
+            Some(&None) => return u32::MAX,
+            None => {}
+        }
+        known.insert(address, None);
+        let below = fields_of(desc)
+            .map(|field| levels((field.kind)(), known))
+            .max()
+            .unwrap_or(0);
+        let counted = below.saturating_add(1);
+        known.insert(address, Some(counted));
+        counted
+    }
+
+    /// The most levels a type of `types` goes down to (see `levels`).
+    fn deepest_levels(types: &FrozenTypes) -> u32 {
+        let mut known = FastMap::default();
+        types
+            .keys()
+            .filter_map(|key| types.decl(key).ok())
+            .map(|decl| levels(decl.desc, &mut known))
+            .max()
+            .unwrap_or(0)
+    }
+
     /// One walk serves every type of a world (amendment 25 point 29 (a)), through the method
     /// the creation of a world calls: each distinct description is walked once, the part the
-    /// three components share among them, where a walk per type walked it three times. No type
-    /// here is deep enough to be cut by the depth, so each answers as a walk of its own does.
+    /// three components share among them, where a walk per type walked it three times. What
+    /// is shared shows only where no type is cut by the depth: the walk goes down to the
+    /// deepest depth the build setting admits, whatever the build, which cuts none of these
+    /// types, so each answers as a walk of its own does.
     #[test]
     fn one_walk_serves_every_type() -> Result<(), EcsError> {
         let types = share_types()?;
-        let mut shared = ReferenceWalk::down_to(REFERENCE_DEPTH);
+        let deepest = deepest_depth();
+        assert!(deepest_levels(&types) <= deepest);
+        let mut shared = ReferenceWalk::down_to(deepest);
         let by_key = shared.by_key(&types);
         let distinct = distinct_descriptions(&types);
         assert_eq!(shared.walked, u64::try_from(distinct).unwrap_or(u64::MAX));
         let mut alone_walked = 0;
         for key in types.keys() {
-            let mut alone = ReferenceWalk::down_to(REFERENCE_DEPTH);
+            let mut alone = ReferenceWalk::down_to(deepest);
             let holds = types
                 .decl(key)
                 .is_ok_and(|decl| alone.holds_at(decl.desc, 0));
@@ -1092,26 +1178,56 @@ mod tests {
         Ok(())
     }
 
-    /// The answers by key that the creation of a world takes are those of a walk per type, for
-    /// types too shallow to be cut by the depth (a deeper one may be answered « no », exactly,
-    /// where a walk of its own says « may hold one »).
+    /// The answers by key that the creation of a world takes, at the depth of the build, are
+    /// those of a walk per type for each type the depth does not cut. A type it cuts may be
+    /// answered « no », exactly, where a walk of its own says « may hold one » (a part walked
+    /// to its end for an earlier type), never the reverse, never a « no » that is wrong: the
+    /// exact answer is that of a walk down to the deepest depth the build setting admits,
+    /// which cuts none of these types.
     #[test]
     fn the_answers_by_key_are_those_of_a_walk_per_type() -> Result<(), EcsError> {
         let types = share_types()?;
         let by_key = references_by_key(&types);
-        let alone: Vec<bool> = types
-            .keys()
-            .map(|key| {
-                types
-                    .decl(key)
-                    .is_ok_and(|decl| holds_references(decl.desc))
-            })
-            .collect();
-        assert_eq!(&*by_key, &alone[..]);
+        let deepest = deepest_depth();
+        let mut known = FastMap::default();
+        let mut uncut = 0;
+        for key in types.keys() {
+            let desc = types.decl(key)?.desc;
+            let shared = by_key.get(key.index()).copied();
+            let alone = holds_references(desc);
+            let reached = levels(desc, &mut known);
+            assert!(reached <= deepest, "{reached} levels");
+            let exact = ReferenceWalk::down_to(deepest).holds_at(desc, 0);
+            if reached <= REFERENCE_DEPTH {
+                uncut += 1;
+                assert_eq!(
+                    (shared, alone),
+                    (Some(exact), exact),
+                    "{}",
+                    desc.stable_name
+                );
+            } else {
+                // « Yes » orders after « no »: the shared answer lies between the exact one and
+                // that of a walk of its own.
+                assert!(
+                    shared.is_some_and(|shared| exact <= shared && shared <= alone),
+                    "{}",
+                    desc.stable_name
+                );
+            }
+        }
+        // The default of the build, the depth without a variable, cuts none of these types.
+        if option_env!("T3DD_ECS_DEFERRED_REFERENCE_DEPTH").is_none() {
+            assert_eq!(uncut, types.keys().count());
+        }
+        // The component with a reference answers « yes » at every depth; the one without
+        // answers « no » where the depth does not cut it.
         let third = types.key_of::<Third>().ok_or(EcsError::UnknownType)?;
-        let first = types.key_of::<First>().ok_or(EcsError::UnknownType)?;
         assert_eq!(by_key.get(third.index()), Some(&true));
-        assert_eq!(by_key.get(first.index()), Some(&false));
+        let first = types.key_of::<First>().ok_or(EcsError::UnknownType)?;
+        if levels(<First as Reflected>::TYPE_DESC, &mut known) <= REFERENCE_DEPTH {
+            assert_eq!(by_key.get(first.index()), Some(&false));
+        }
         Ok(())
     }
 

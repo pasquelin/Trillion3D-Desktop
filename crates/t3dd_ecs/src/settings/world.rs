@@ -154,8 +154,9 @@ pub const LOG_BYTES_MOST: u64 = 4_294_967_296;
 pub struct EcsChunkSettings {
     /// The target size of a chunk: the greatest power of two at or below `l1_fraction` times
     /// the first-level data cache of the level of the frame workers, between one page and
-    /// the upper bound of the setting. 64 KiB on a cache of 128 KiB, 16 KiB on one of 32 or
-    /// 48 KiB. Taken by the archetypes created after it changes; the others keep their chunks.
+    /// the upper bound of the setting, and never under the start of its range. 64 KiB on a
+    /// cache of 128 KiB, 16 KiB on one of 32 or 48 KiB. Taken by the archetypes created after
+    /// it changes; the others keep their chunks.
     #[reflect(range(t3dd_alloc::FALLBACK_PAGE_BYTES..=1_048_576), unit = "bytes")]
     #[setting(default = derived(chunk_target_bytes_setting_rule,
                                 reads = ["cpu.levels", "memory.page_bytes", "ecs.chunk.l1_fraction", "ecs.chunk.unread_l1d_bytes"]),
@@ -1062,16 +1063,32 @@ mod tests {
         }
     }
 
+    /// The depth of the walk is the build setting `ecs.deferred.reference_depth`: the value a
+    /// build given the variable must have is worked out apart from what the setting resolved,
+    /// from the text the test reads itself, with the default and the bounds the crate
+    /// declares (checked first), by the one reading of a build setting (the default when
+    /// nothing is given, a bound for its word, else the number).
     #[test]
     fn the_depth_of_the_walk_is_the_build_setting() {
+        let setting = REFERENCE_DEPTH_SETTING;
+        assert_eq!(setting.key(), "ecs.deferred.reference_depth");
+        assert_eq!(setting.variable(), "T3DD_ECS_DEFERRED_REFERENCE_DEPTH");
+        assert_eq!(setting.default(), REFERENCE_DEPTH_DEFAULT);
         assert_eq!(
-            REFERENCE_DEPTH_SETTING.bounds(),
+            setting.bounds(),
             (REFERENCE_DEPTH_LEAST, REFERENCE_DEPTH_MOST)
         );
-        assert_eq!(u64::from(REFERENCE_DEPTH), REFERENCE_DEPTH_SETTING.value());
-        if option_env!("T3DD_ECS_DEFERRED_REFERENCE_DEPTH").is_none() {
-            assert_eq!(REFERENCE_DEPTH_SETTING.value(), REFERENCE_DEPTH_DEFAULT);
-        }
+        let expected = match BuildSetting::declare(
+            setting.key(),
+            setting.variable(),
+            option_env!("T3DD_ECS_DEFERRED_REFERENCE_DEPTH"),
+            setting.default(),
+            setting.bounds(),
+        ) {
+            Ok(declared) => declared.value(),
+            Err(refusal) => panic!("{}", refusal.message().as_str()),
+        };
+        assert_eq!(u64::from(REFERENCE_DEPTH), expected);
     }
 
     /// The facts of a machine of a cache of 128 KiB, of pages of 4 KiB.
@@ -2226,8 +2243,8 @@ mod tests {
     }
 
     /// A new rate of the track moves the step the budget of the batches of a service is drawn
-    /// from (`deferred/batch.rs` reads it at each batch), and the window `auto` of the log
-    /// (amendment 25 point 2, `frame.md` amendment 11).
+    /// from (the budget itself is checked by `the_budget_of_a_batch_follows_the_step_taken`),
+    /// and the window `auto` of the log (amendment 25 point 2, `frame.md` amendment 11).
     #[test]
     fn step_rate_change_moves_the_step_and_the_window() -> Outcome {
         let mut world = world_of(&EcsSettings::default())?;

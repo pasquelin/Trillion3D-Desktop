@@ -430,6 +430,32 @@ fn a_round_waits_for_its_application() -> Outcome {
 }
 
 #[test]
+fn a_round_left_empty_closes_at_the_next_point() -> Outcome {
+    let (mut world, census, writers) = deferred_world(4096, 2, 1)?;
+    let (writer, other) = (writers[0], writers[1]);
+    // A round begun, its block written with nothing: still open, a second round is refused
+    // until a point of application.
+    rounds_left_empty(&mut world, &[writer])?;
+    assert_eq!(world.begin_writes(writer, 1), Err(EcsError::Busy));
+    // The point has nothing to apply; it closes the round, which begins again.
+    assert_eq!(world.write_queued_now()?, Default::default());
+    world.begin_writes(writer, 1)?;
+    // A record after the quiet point waits for the next one, which applies it.
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.create(&mut Bundle::at(1.0));
+    })?;
+    assert_eq!(world.write_queued_now()?.created, 1);
+    assert_eq!(census.live().len(), 1);
+    // A refusal alone waits as well (a type of another build): the point counts it.
+    world.begin_writes(other, 1)?;
+    world.write_deferred(other, 0, 0, &mut |deferred| {
+        deferred.unrelate::<crate::support::Tag>(EntityHandle::DANGLING, EntityHandle::DANGLING);
+    })?;
+    assert_eq!(world.write_queued_now()?.refused, 1);
+    Ok(())
+}
+
+#[test]
 fn abandon_step_empties_the_lanes() -> Outcome {
     let (mut world, census, writers) = deferred_world(4096, 1, 2)?;
     let writer = writers[0];
@@ -520,6 +546,161 @@ pub fn warm_application(
     })
     .count_total;
     Ok((allocations, outcome?))
+}
+
+/// Begins a round of each writer of `writers` and writes one block of each with nothing.
+fn rounds_left_empty(world: &mut World, writers: &[WriterId]) -> Result<(), EcsError> {
+    for &writer in writers {
+        world.begin_writes(writer, 4)?;
+        world.write_deferred(writer, 0, 0, &mut |_| {})?;
+    }
+    Ok(())
+}
+
+/// Once the world is warm, nothing allocates: a point of application of three writers on two
+/// lanes, a point of two of them whose round the third left empty, a quiet point after rounds
+/// begun and left empty, and a quiet point without a round.
+#[test]
+fn points_of_many_writers_allocate_nothing() -> Outcome {
+    let (mut world, census, writers) = deferred_world(4096, 3, 2)?;
+    let keys = Keys::of(&world)?;
+    for at in 0..256_u16 {
+        world.create_now(&mut Bundle::at(f32::from(at)))?;
+    }
+    let mut known = Vec::with_capacity(1024);
+    let (written, left_open) = writers.split_at(2);
+    for round in 0..200 {
+        for &writer in &writers {
+            cycle(&mut world, &keys, writer, &census, &mut known, round)?;
+        }
+        world.write_queued_now()?;
+        for &writer in written {
+            cycle(&mut world, &keys, writer, &census, &mut known, round)?;
+        }
+        rounds_left_empty(&mut world, left_open)?;
+        world.write_queued_now()?;
+        rounds_left_empty(&mut world, &writers)?;
+        world.write_queued_now()?;
+        world.write_queued_now()?;
+    }
+    for &writer in &writers {
+        cycle(&mut world, &keys, writer, &census, &mut known, 200)?;
+    }
+    let mut applied = Ok(Default::default());
+    let full = allocation_counter::measure(|| applied = world.write_queued_now()).count_total;
+    let applied = applied?;
+    assert!(applied.created > 0 && applied.destroyed > 0 && applied.row_moves > 0);
+    // A point of two writers written and one whose round is left open: the round closes.
+    for &writer in written {
+        cycle(&mut world, &keys, writer, &census, &mut known, 200)?;
+    }
+    rounds_left_empty(&mut world, left_open)?;
+    let mut mixed_applied = Ok(Default::default());
+    let mixed =
+        allocation_counter::measure(|| mixed_applied = world.write_queued_now()).count_total;
+    assert!(mixed_applied?.created > 0);
+    rounds_left_empty(&mut world, &writers)?;
+    let mut closed = Ok(Default::default());
+    let left_empty = allocation_counter::measure(|| closed = world.write_queued_now()).count_total;
+    assert_eq!(closed?, Default::default());
+    let mut bare = Ok(Default::default());
+    let quiet = allocation_counter::measure(|| bare = world.write_queued_now()).count_total;
+    assert_eq!(bare?, Default::default());
+    assert_eq!((full, mixed, left_empty, quiet), (0, 0, 0, 0));
+    Ok(())
+}
+
+/// One round of `writer` of one block, `write`, then its application.
+fn one_round(
+    world: &mut World,
+    writer: WriterId,
+    write: &mut dyn FnMut(&mut t3dd_ecs::DeferredWriter<'_>),
+) -> Result<t3dd_ecs::ApplyReport, EcsError> {
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, write)?;
+    world.write_queued_now()
+}
+
+/// The task of a system writes without allocating once each queue of its lane is made: a
+/// block that fills seven queues of values and five of events, made by earlier rounds that
+/// filled at most two of each at once, names each in its lane, and its records, its items
+/// and its values take the room earlier rounds left. Measured at the first block that names
+/// more queues than any before, and more than the four places a first push gives a list: a
+/// list of the queues filled, of values or of events, that grew on demand would grow here,
+/// whatever the rounds before.
+#[test]
+fn writes_of_a_system_allocate_nothing_once_its_queues_are_made() -> Outcome {
+    use crate::support::{Chirp, Hum, Knock, Ping, Whistle};
+    let types = crate::support::types_with_signals()?;
+    let (mut world, _, writers) = deferred_world_of(&types, 4096, 1, 1)?;
+    let writer = writers[0];
+    let _readers = (
+        world.add_event_reader::<Ping>("test.ping")?,
+        world.add_event_reader::<Chirp>("test.chirp")?,
+        world.add_event_reader::<Hum>("test.hum")?,
+        world.add_event_reader::<Knock>("test.knock")?,
+        world.add_event_reader::<Whistle>("test.whistle")?,
+    );
+    let mut entities = Vec::with_capacity(16);
+    for at in 0..16_u16 {
+        entities.push(world.create_now(&mut Bundle::at(f32::from(at)))?);
+    }
+    // Sixteen records, items and values of each kind written: more than the block measured.
+    one_round(&mut world, writer, &mut |deferred| {
+        for (row, &entity) in (0_u32..).zip(&entities) {
+            deferred.at_row(row);
+            deferred.insert(entity, Velocity { x: 1.0 });
+            deferred.emit(crate::support::Ping { value: 1 });
+            deferred.create(&mut Bundle::at(1.0));
+        }
+    })?;
+    // Each other queue made by a round of its own.
+    let entity = entities[0];
+    one_round(&mut world, writer, &mut |deferred| {
+        deferred.insert(entity, crate::support::Health(1));
+    })?;
+    one_round(&mut world, writer, &mut |deferred| {
+        deferred.insert(entity, crate::support::Cell(1));
+    })?;
+    one_round(&mut world, writer, &mut |deferred| {
+        deferred.insert(entity, crate::support::Mood { level: 1.0 });
+    })?;
+    one_round(&mut world, writer, &mut |deferred| {
+        deferred.insert(entity, crate::support::Aims { target: entity });
+    })?;
+    one_round(&mut world, writer, &mut |deferred| {
+        deferred.insert(entity, crate::support::Heavy::default());
+    })?;
+    one_round(&mut world, writer, &mut |deferred| deferred.emit(Chirp(1)))?;
+    one_round(&mut world, writer, &mut |deferred| deferred.emit(Hum(1)))?;
+    one_round(&mut world, writer, &mut |deferred| deferred.emit(Knock(1)))?;
+    one_round(&mut world, writer, &mut |deferred| {
+        deferred.emit(Whistle(1))
+    })?;
+    world.begin_writes(writer, 1)?;
+    let mut written = Ok(());
+    let allocations = allocation_counter::measure(|| {
+        written = world.write_deferred(writer, 0, 0, &mut |deferred| {
+            deferred.insert(entity, Velocity { x: 2.0 });
+            deferred.insert(entity, crate::support::Health(2));
+            deferred.insert(entity, crate::support::Cell(2));
+            deferred.insert(entity, crate::support::Mood { level: 2.0 });
+            deferred.insert(entity, crate::support::Aims { target: entity });
+            deferred.insert(entity, crate::support::Heavy::default());
+            deferred.emit(Ping { value: 2 });
+            deferred.emit(Chirp(2));
+            deferred.emit(Hum(2));
+            deferred.emit(Knock(2));
+            deferred.emit(Whistle(2));
+            deferred.create(&mut Bundle::at(2.0));
+        });
+    })
+    .count_total;
+    written?;
+    assert_eq!(allocations, 0);
+    let report = world.write_queued_now()?;
+    assert_eq!((report.created, report.refused), (1, 0));
+    Ok(())
 }
 
 #[test]

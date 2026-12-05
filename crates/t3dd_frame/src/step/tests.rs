@@ -321,6 +321,32 @@ fn steps_where_nothing_changes_allocate_nothing() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn each_step_closes_under_its_own_clock() -> Outcome {
+    // Lots of eight steps: each step the slot of its lot holds is closed under the clock of that
+    // step, the first of the lot as the others, never under the clock of a step before.
+    let systems = core_systems([&LOOK]);
+    let mut closed = |lot: &mut TrackLot, round: u32| -> Outcome {
+        let anchor = lot.plan.anchor;
+        let slot = lot.slot.as_ref().ok_or("the slot of the lot")?;
+        let clocks: Vec<SimClock> = slot.step_index().iter().map(|step| step.clock).collect();
+        let first = u64::from(round) * 8;
+        let expected: Vec<SimClock> = (first..first + 8)
+            .map(|tick| SimClock::of_tick(anchor, TickIndex(tick)))
+            .collect();
+        assert_eq!(clocks, expected, "round {round}");
+        Ok(())
+    };
+    counted_lots(
+        world(1)?,
+        StepTemplate::ordinary(),
+        &systems,
+        &mut nothing,
+        &mut closed,
+    )?;
+    Ok(())
+}
+
 /// Serves the marks due at this step, in a family of one step in four.
 #[system(module = "frame_test", family = "frame_test_crowd")]
 fn crowd(quota: StepQuota<'_>, mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {

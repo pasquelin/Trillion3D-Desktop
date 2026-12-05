@@ -2,6 +2,7 @@
 //! the designs; the English summaries of its commands; the intentions; the synthetic catalogue
 //! of a seeded grammar that holds the real one.
 
+use bench_runner::SplitMix64;
 use prep_commandes_recherche_ranking::{Document, Fingerprint, data_lines, words_of};
 use std::collections::{HashMap, HashSet};
 
@@ -482,24 +483,12 @@ const DRAWS_PER_COMMAND: usize = 64;
 /// The distinct names the grammar gives: every domain, object and verb, in each of the two forms.
 pub const GRAMMAR_NAMES: usize = DOMAINS.len() * OBJECTS.len() * VERBS.len() * 2;
 
-/// SplitMix64: a seeded sequence of numbers, the same on every machine.
-struct Draws(u64);
-
-impl Draws {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-
-    /// One of `count` choices.
-    fn below(&mut self, count: usize) -> usize {
-        // The remainder's bias over 2^64 for at most 60 choices is under 10^-17: nothing a
-        // catalogue of thousands shows.
-        (self.next() % count as u64) as usize
-    }
+/// One of `count` choices, drawn on the generator every bench shares: the same sequence for a
+/// seed on every machine.
+fn one_of(draws: &mut SplitMix64, count: usize) -> usize {
+    // The remainder's bias over 2^64 for at most 60 choices is under 10^-17: nothing a
+    // catalogue of thousands shows.
+    draws.below(count as u64) as usize
 }
 
 /// The synthetic catalogue: `real` first, as given, then commands drawn from the grammar
@@ -517,7 +506,7 @@ pub fn synthetic(real: &[Document], size: usize, seed: u64) -> Result<Vec<Docume
     }
     let mut names: HashSet<String> = real.iter().map(|d| d.name.clone()).collect();
     let mut catalogue = real.to_vec();
-    let mut draws = Draws(seed);
+    let mut draws = SplitMix64::new(seed);
     // At most the grammar's names times 64: no overflow.
     let budget = (size - real.len()) * DRAWS_PER_COMMAND;
     let mut left = budget;
@@ -529,10 +518,10 @@ pub fn synthetic(real: &[Document], size: usize, seed: u64) -> Result<Vec<Docume
             ));
         }
         left -= 1;
-        let domain = DOMAINS[draws.below(DOMAINS.len())];
-        let object = OBJECTS[draws.below(OBJECTS.len())];
-        let (verb, summary) = VERBS[draws.below(VERBS.len())];
-        let name = if draws.next() % 10 < SUB_DOMAIN_IN_TEN {
+        let domain = DOMAINS[one_of(&mut draws, DOMAINS.len())];
+        let object = OBJECTS[one_of(&mut draws, OBJECTS.len())];
+        let (verb, summary) = VERBS[one_of(&mut draws, VERBS.len())];
+        let name = if draws.next_u64() % 10 < SUB_DOMAIN_IN_TEN {
             format!("{domain}.{object}.{verb}")
         } else {
             format!("{domain}.{verb}_{object}")

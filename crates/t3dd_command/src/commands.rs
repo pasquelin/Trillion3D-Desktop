@@ -1562,8 +1562,12 @@ mod declared {
         /// gesture; its kind is read in the history.
         #[reflect(range(0..=COUNTER_MAX))]
         pub group: Option<u64>,
-        /// `history.list`: the rank to start at, from a previous page.
-        pub cursor: u32,
+        /// `history.list`: the `next_cursor` of a previous page, the number of the last step
+        /// it read; 0 for the first. A `history.restore` between two pages puts back at the
+        /// head steps of smaller numbers, which the next page does not give: to see them,
+        /// read the list again from 0.
+        #[reflect(range(0..=COUNTER_MAX))]
+        pub cursor: u64,
         /// `history.list`: the size of the page; `command.list_limit` when 0, at most
         /// `command.list_limit_max`.
         pub limit: u32,
@@ -1599,8 +1603,10 @@ mod declared {
         pub revision: u64,
         /// The bytes set aside or put back.
         pub bytes: u64,
-        /// `history.list`: the cursor of the next page; 0 at the end.
-        pub next_cursor: u32,
+        /// `history.list`: the cursor of the next page, the number of the last step of this
+        /// one; 0 at the end.
+        #[reflect(range(0..=COUNTER_MAX))]
+        pub next_cursor: u64,
     }
 
     fn document_of(text: &str) -> Result<DocumentId, CommandError> {
@@ -1622,7 +1628,6 @@ mod declared {
             &registry.live.list_limit_max,
         ))
         .unwrap_or(usize::MAX);
-        let cursor = usize::try_from(args.cursor).unwrap_or(usize::MAX);
         let steps = ctx
             .site
             .steps
@@ -1630,24 +1635,31 @@ mod declared {
             .and_then(|steps| steps.store())
             .ok_or_else(unknown_document)?;
         let (list, applied) = steps.steps(document).ok_or_else(unknown_document)?;
-        for (rank, step) in list.iter().enumerate() {
-            if let Some(wanted) = wanted {
-                if step.number.0 != wanted {
-                    continue;
-                }
-            } else if rank < cursor {
-                continue;
-            } else if page.steps.len() >= limit {
-                page.next_cursor = u32::try_from(rank).unwrap_or(u32::MAX);
-                break;
+        let entry = |rank: usize, step: &crate::history::Step| StepEntry {
+            step: step.number.0,
+            command: step.label.to_owned(),
+            revision: step.revision.0,
+            bytes: u64::try_from(step.entry.bytes()).unwrap_or(u64::MAX),
+            applied: rank < applied,
+        };
+        if let Some(wanted) = wanted {
+            if let Some(rank) = list.rank_of(crate::ids::StepNumber(wanted)) {
+                page.steps.push(entry(rank, &list[rank]));
             }
-            page.steps.push(StepEntry {
-                step: step.number.0,
-                command: step.label.to_owned(),
-                revision: step.revision.0,
-                bytes: u64::try_from(step.entry.bytes()).unwrap_or(u64::MAX),
-                applied: rank < applied,
-            });
+            return Ok(());
+        }
+        // The page starts after its cursor, the number of the last step read: the steps
+        // before are neither read nor walked, and a step leaving between two pages makes
+        // none skipped.
+        let (start, from) = list.after(crate::ids::StepNumber(args.cursor));
+        page.steps.extend(
+            (start..)
+                .zip(from)
+                .take(limit)
+                .map(|(rank, step)| entry(rank, step)),
+        );
+        if start.saturating_add(limit) < list.len() {
+            page.next_cursor = page.steps.last().map_or(0, |last| last.step);
         }
         Ok(())
     }

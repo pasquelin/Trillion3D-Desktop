@@ -9,6 +9,9 @@ pub use set::{
 
 #[t3dd_command::command_set]
 mod set {
+    use core::convert::Infallible;
+    use core::ops::ControlFlow;
+
     use t3dd_base::{Rate, TrackId};
     use t3dd_collections::NameId;
     use t3dd_command::{CommandError, NoArgs, ObserveCtx, published};
@@ -50,20 +53,27 @@ mod set {
         })
     }
 
-    /// The track `text` names, by its number or its name.
+    /// The track `text` names: the track of that exact name first, else the track of that
+    /// number, so that a track named `7` is reached by its name beside the track numbered 7.
     fn find_track(reader: &StatusReader, text: &str) -> Result<TrackRecord, CommandError> {
-        let by_number = text
-            .parse::<u16>()
-            .ok()
-            .and_then(|raw| reader.track(TrackId::from_raw(raw)));
-        let mut found = by_number;
-        if found.is_none() {
-            reader.tracks(|record| {
-                if found.is_none() && name_of(record.name) == text {
-                    found = Some(record);
-                }
-            });
-        }
+        // A text never interned names no track: no walk. Else the walk stops at the track
+        // found, the tracks after it not read.
+        let by_name = t3dd_collections::find_name(text).and_then(|name| {
+            reader
+                .tracks(|record| {
+                    if record.name == name.raw() {
+                        ControlFlow::Break(record)
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                })
+                .break_value()
+        });
+        let found = by_name.or_else(|| {
+            text.parse::<u16>()
+                .ok()
+                .and_then(|raw| reader.track(TrackId::from_raw(raw)))
+        });
         found.ok_or_else(|| {
             CommandError::new(
                 UNKNOWN_TRACK,
@@ -376,6 +386,9 @@ mod set {
         /// The requests of an image by the system that woke it at rest; in play, a request
         /// wakes nothing.
         pub system_image_wakes: u64,
+        /// The lots of service of the main track that came back having done nothing: a source
+        /// of lots for nothing, the first of each series said in the journal.
+        pub service_lots_idle: u64,
     }
 
     impl ConductorEntry {
@@ -432,6 +445,7 @@ mod set {
                 clock_reloads_refused: record.clock_reloads_refused,
                 system_image_requests: record.system_image_requests,
                 system_image_wakes: record.system_image_wakes,
+                service_lots_idle: record.service_lots_idle,
             }
         }
     }
@@ -479,8 +493,8 @@ mod set {
     #[reflect(name = "frame.status_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct StatusArgs {
-        /// Only this track, by its number or its name; every track when absent, the main one
-        /// marked.
+        /// Only this track, by its name or its number (the track of that exact name first,
+        /// else the track of that number); every track when absent, the main one marked.
         #[reflect(length(1..=TRACK_ARG_MAX_BYTES))]
         pub track: Option<String>,
     }
@@ -523,11 +537,20 @@ mod set {
         let conductor = conductor_of(&reader)?;
         let main = conductor.main_track;
         // Every track unless one is named: a group, or a preview beside the game, in one call.
-        let mut tracks = Vec::new();
-        match args.track.as_deref() {
-            Some(text) => tracks.push(TrackEntry::of(&find_track(&reader, text)?, main)),
-            None => reader.tracks(|record| tracks.push(TrackEntry::of(&record, main))),
-        }
+        // One track named: one entry, sized so. Every track: the board keeps no count of the
+        // tracks alive, and counting them first would read each record twice; the list grows.
+        let tracks = match args.track.as_deref() {
+            Some(text) => vec![TrackEntry::of(&find_track(&reader, text)?, main)],
+            None => {
+                let mut tracks = Vec::new();
+                let ControlFlow::<Infallible>::Continue(()) = reader.tracks(|record| {
+                    tracks.push(TrackEntry::of(&record, main));
+                    ControlFlow::Continue(())
+                });
+                tracks
+            }
+        };
+        // The board keeps no count of the stages either.
         let mut outputs = Vec::new();
         reader.outputs(|record| outputs.push(OutputEntry::of(&record)));
         Ok(FrameStatus {
@@ -585,8 +608,9 @@ mod set {
     fn frame_track_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<TrackList, CommandError> {
         let reader = reader_of(ctx)?;
         conductor_of(&reader)?;
+        // The board keeps no count of the tracks alive: the list grows.
         let mut tracks = Vec::new();
-        reader.tracks(|record| {
+        let ControlFlow::<Infallible>::Continue(()) = reader.tracks(|record| {
             tracks.push(TrackListEntry {
                 track: u32::from(record.track),
                 name: name_of(record.name).to_owned(),
@@ -596,6 +620,7 @@ mod set {
                 next_tick: record.next_tick,
                 rate: rate_text(record.rate_num, record.rate_den),
             });
+            ControlFlow::Continue(())
         });
         Ok(TrackList { tracks })
     }
@@ -605,7 +630,8 @@ mod set {
     #[reflect(name = "frame.track_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct TrackArgs {
-        /// The track, by its number or its name, as `frame.track.list` gives them.
+        /// The track, by its name or its number, as `frame.track.list` gives them: the track
+        /// of that exact name first, else the track of that number (`7`, `007` or `+7`).
         #[reflect(length(1..=TRACK_ARG_MAX_BYTES))]
         pub track: String,
     }

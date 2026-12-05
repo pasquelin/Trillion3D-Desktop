@@ -19,9 +19,9 @@ use crate::output::LeftOver;
 
 pub use set::{
     AccountEntry, BLOCKED, BlockedEntry, ChangeEntry, ChangeList, ChangesArgs, DisableArgs,
-    DueEntry, HostStatus, ModuleDescription, ModuleEntry, ModuleEventWords, ModuleList, NameArgs,
-    OutcomeArgs, SET, START_FAILED, STARTED, STOP_CANCELLED, STOP_LEFT_OVER, STOPPED,
-    SwitchOutcomeEntry, Switched, UNBLOCKED,
+    DueEntry, DueInPastEntry, HostStatus, ModuleDescription, ModuleEntry, ModuleEventWords,
+    ModuleList, NameArgs, OutcomeArgs, SET, START_FAILED, STARTED, STOP_CANCELLED, STOP_LEFT_OVER,
+    STOPPED, SwitchOutcomeEntry, Switched, UNBLOCKED,
 };
 
 /// The board of the modules, published with the registry of the commands.
@@ -234,6 +234,17 @@ pub(crate) fn status_of(board: &ModuleBoard, registry: &Registry) -> HostStatus 
             })
         })
         .collect();
+    let dues_in_past = board
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            let count = entry.dues_in_past();
+            (count > 0).then(|| DueInPastEntry {
+                module: entry.name.0.to_owned(),
+                count,
+            })
+        })
+        .collect();
     HostStatus {
         wanted_generation: wanted,
         generation_in_force: in_force,
@@ -260,6 +271,7 @@ pub(crate) fn status_of(board: &ModuleBoard, registry: &Registry) -> HostStatus 
         blocked_capabilities_not_kept: board.reasons.capabilities_not_kept(),
         blocked,
         dues,
+        dues_in_past,
     }
 }
 
@@ -1050,6 +1062,20 @@ mod set {
         pub at: u64,
     }
 
+    /// A module that gave a due of service already passed at the end of its service, as
+    /// `module.status` says it: each such due was served one gap later
+    /// (`module.service_min_gap_us`), never at each cycle.
+    #[t3dd_command::command_result]
+    #[reflect(name = "module.due_in_past_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct DueInPastEntry {
+        /// The module.
+        #[reflect(trusted)]
+        pub module: String,
+        /// The dues it gave already passed, in the life of the host.
+        pub count: u64,
+    }
+
     /// What `module.status` answers.
     #[t3dd_command::command_result]
     #[reflect(name = "module.status_result", default)]
@@ -1106,6 +1132,9 @@ mod set {
         /// The modules running that hold a due of service, each with its instant; empty when
         /// none holds one.
         pub dues: Vec<DueEntry>,
+        /// The modules that gave a due of service already passed at the end of their service,
+        /// each with how many: served one gap later each time; empty when none did.
+        pub dues_in_past: Vec<DueInPastEntry>,
     }
 
     /// The state of the host of the modules: generations, graphs in flight or refused, faults.

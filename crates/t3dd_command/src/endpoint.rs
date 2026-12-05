@@ -252,6 +252,9 @@ pub struct CallSource {
     pub(crate) nearest: Option<crate::jobs::NearestWait>,
     /// A wait registered since the last ask brought `nearest` earlier.
     pub(crate) nearest_advanced: bool,
+    /// The gate stamped a game action of this source since the flag was last taken: what a
+    /// replay reads after each call it gives, to know the tracks its end marks.
+    pub(crate) stamped_play: bool,
 }
 
 impl CallSource {
@@ -292,6 +295,7 @@ impl CallSource {
             waits: Vec::new(),
             nearest: None,
             nearest_advanced: false,
+            stamped_play: false,
         }
     }
 

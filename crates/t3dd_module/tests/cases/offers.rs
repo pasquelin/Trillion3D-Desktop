@@ -67,7 +67,7 @@ impl Seen {
     }
 
     /// Ends the thread holding the lease.
-    fn release(&self) {
+    pub(super) fn release(&self) {
         drop(
             self.release
                 .lock()
@@ -384,8 +384,8 @@ fn a_taker_restarted_waits_for_its_offer() -> Outcome {
         "prepared while its lease is out"
     );
     assert!(
-        host.board().pending(),
-        "a wait for a lease of an earlier life is not served again before its time"
+        host.service_due().is_some() && !host.board().pending(),
+        "a wait for a lease of an earlier life is looked at again at a due, never at each pass"
     );
     WAIT_SEEN.release();
     assert!(until(|| {
@@ -664,8 +664,8 @@ fn a_taker_waits_for_a_lease_held_outside_its_threads() -> Outcome {
         serve_with(&mut host, &mut ctx, &mut service);
         assert_eq!(host.board().state_of(window), Some(ModuleState::Starting));
         assert!(
-            host.board().pending(),
-            "the wait for a lease is served again"
+            host.service_due().is_some() && !host.board().pending(),
+            "the wait for a lease is looked at again at a due"
         );
     }
     // A preparation posted by these passes would have run before this job.

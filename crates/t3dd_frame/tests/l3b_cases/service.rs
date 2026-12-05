@@ -27,14 +27,13 @@ use super::boundary::AWAKE;
 use super::commands::{project_write, test_commands, test_settings_service};
 use super::trial::{
     SECOND, add_served_track, add_track, core, install_copies, main_settings, play, service_graph,
-    service_lots,
 };
 use crate::l2_common::facts::{registry_of, session_write};
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{
     Excl, INNER_LIMIT, MODULE, Rig, STEP_120, ServiceScript, locked, lot, main_graph, main_service,
-    wait_for, within,
+    service_lots, wait_for, within,
 };
 
 /// What the fan-out of the tests was told: the track, the version, the step.

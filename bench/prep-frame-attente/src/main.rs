@@ -25,7 +25,8 @@ mod rules;
 mod settings;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, Stop, VariantOutput, command_line, machine_cpu, output_of, text_in,
+    Bench, Context, CpuLevel, SplitMix64, Stop, VariantOutput, command_line, machine_cpu,
+    output_of, text_in,
 };
 use serde_json::{Map, Value, json};
 use settings::Settings;
@@ -307,26 +308,6 @@ fn watch(
     }))
 }
 
-/// The order `0..count`, shuffled from `seed`: SplitMix64 and Fisher-Yates, as `Rng::order` of
-/// the timed program (`timed/src/stats.rs`, another crate).
-fn shuffled(count: usize, seed: u64) -> Vec<usize> {
-    let mut state = seed;
-    let mut next = || {
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    };
-    let mut order: Vec<usize> = (0..count).collect();
-    for i in (1..count).rev() {
-        // `i + 1` fits in a u64, and the remainder is at most `i`: no loss either way.
-        let j = (next() % (i as u64 + 1)) as usize;
-        order.swap(i, j);
-    }
-    order
-}
-
 /// The columns asked of `top`; `read_top` reads them by these names.
 const TOP_STATS: &str = "pid,cpu,csw,idlew,instrs,cycles";
 
@@ -544,7 +525,7 @@ impl Bench for PrepFrame {
                 // The periods in an order drawn from the seed: the one with no deadline, which
                 // every other is read against, is not always first.
                 "C" => {
-                    for k in shuffled(s.c_periods_ns.len(), s.seed) {
+                    for k in SplitMix64::new(s.seed).order(s.c_periods_ns.len()) {
                         let period = s.c_periods_ns[k];
                         eprintln!("C: period {period} ns (0: no deadline)");
                         c.push(sleeper(context, s, period)?);
@@ -762,15 +743,6 @@ mod tests {
         let check = cpu_level_written(&described("aarch64", &["neon"], false), &m1);
         assert_eq!(check["level_checked_against_default"], json!(false));
         assert_eq!(check["features_differing_from_default"], json!([]));
-    }
-
-    #[test]
-    fn a_shuffled_order_holds_every_index_once_and_follows_its_seed() {
-        let mut order = shuffled(6, 20_261_117);
-        assert_eq!(order, shuffled(6, 20_261_117));
-        order.sort_unstable();
-        assert_eq!(order, (0..6).collect::<Vec<_>>());
-        assert!(shuffled(0, 1).is_empty());
     }
 
     #[test]

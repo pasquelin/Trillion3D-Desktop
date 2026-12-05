@@ -2,6 +2,8 @@
 //! set drawn from a seed, and the three forms of its time: whole ticks of the curve's rate,
 //! `f32` seconds and `f64` seconds (README.md, « Jeu de données »).
 
+use bench_runner::SplitMix64;
+
 /// A rate, `num / den` frames per second, reduced; both at least 1. The text form is the one of
 /// a document (`scene.md` §3.20): `24000/1001`, or `120` when `den` is 1.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -140,50 +142,16 @@ pub fn frame_of_seconds(seconds: f64, rate: Rate) -> Option<i64> {
     i64::try_from(frame).ok()
 }
 
-// The constants of the generator, named once: those of SplitMix64 (Steele, Lea and Flood, 2014:
-// its step, the golden ratio's 64 bits, and the multipliers and shifts of its mixing), and the
-// prime of FNV-1a (64 bits) that folds a label into the seed. Part of the generator, not
-// settings.
-
-/// SplitMix64's step, also the mask of a seed.
-const SPLITMIX_STEP: u64 = 0x9E37_79B9_7F4A_7C15;
-/// SplitMix64's mixing: shift, multiply, shift, multiply, shift.
-const SPLITMIX_MIX: [(u32, u64); 2] = [(30, 0xBF58_476D_1CE4_E5B9), (27, 0x94D0_49BB_1331_11EB)];
-const SPLITMIX_LAST_SHIFT: u32 = 31;
-/// The 64-bit prime of FNV-1a.
-const FNV_PRIME: u64 = 0x0100_0000_01B3;
-
-/// A small, fast generator (SplitMix64), seeded from a seed and a label so that each use draws
-/// its own sequence.
-pub struct Rng(u64);
-
-impl Rng {
-    pub fn new(seed: u64, label: &str) -> Self {
-        let mut state = seed ^ SPLITMIX_STEP;
-        for byte in label.bytes() {
-            state = (state ^ u64::from(byte)).wrapping_mul(FNV_PRIME);
-        }
-        Rng(state)
-    }
-
-    pub fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(SPLITMIX_STEP);
-        let mut z = self.0;
-        for (shift, multiplier) in SPLITMIX_MIX {
-            z = (z ^ (z >> shift)).wrapping_mul(multiplier);
-        }
-        z ^ (z >> SPLITMIX_LAST_SHIFT)
-    }
-
-    /// A whole number in `0..n`, `n` at least 1 (the small bias of a remainder does not matter
-    /// to a data set).
-    pub fn below(&mut self, n: u64) -> u64 {
-        self.next_u64() % n
-    }
-
+/// The draw of the bench on the generator every bench shares (`bench_runner::SplitMix64`, a
+/// stream of its own for each label): a number in a range of `f32`.
+pub trait DrawF32 {
     /// A number in `[low, high)`, from the [`F32_SIGNIFICANT_BITS`] top bits: every `f32` step of
     /// `[0, 1)` is as likely.
-    pub fn within(&mut self, (low, high): (f32, f32)) -> f32 {
+    fn within(&mut self, range: (f32, f32)) -> f32;
+}
+
+impl DrawF32 for SplitMix64 {
+    fn within(&mut self, (low, high): (f32, f32)) -> f32 {
         let top = self.next_u64() >> (u64::BITS - F32_SIGNIFICANT_BITS);
         let unit = top as f32 / (1u32 << F32_SIGNIFICANT_BITS) as f32;
         low + (high - low) * unit
@@ -327,7 +295,7 @@ impl Shape {
             ));
         }
         let label = format!("shape {} {} {seconds}", kind.name(), rate.text());
-        let mut rng = Rng::new(seed, &label);
+        let mut rng = SplitMix64::labelled(seed, &label);
         let total = curves * keys;
         let mut shape = Shape {
             keys,
@@ -509,7 +477,7 @@ mod tests {
         assert_eq!(frame_of_seconds(f64::NAN, game), None);
         assert_eq!(frame_of_seconds(1e30, game), None);
         // Against a slow exact count: frames of a float drawn below a day.
-        let mut rng = Rng::new(1, "frames");
+        let mut rng = SplitMix64::labelled(1, "frames");
         for _ in 0..1000 {
             let s = f64::from(rng.within((0.0, 86_400.0)));
             let film = rate("24000/1001");
