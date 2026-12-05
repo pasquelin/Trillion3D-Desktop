@@ -19,6 +19,7 @@ use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 
 use crate::deferred::DeferredWriter;
+use crate::deferred::lanes::{Op, Record};
 use crate::entity::world::{StorageShare, World};
 use crate::registry::error::{EcsError, RekeyRefusal};
 use crate::registry::{KeyMap, KeyTable};
@@ -226,8 +227,14 @@ impl<E: Reflected> EventValues for EventQueue<E> {
 
 /// The ring of the queues by step of one type of event, behind `Any`.
 pub(crate) trait EventRing: Any + Send + Sync {
-    /// Moves the event `index` of the lane queue `lane` into the queue of the step.
-    fn take_from(&mut self, lane: &mut dyn EventValues, index: u32) -> Result<(), EcsError>;
+    /// Moves the events of the lane queue `lane` that `records` emitted, one group of
+    /// `Op::Emit` of this type, into the queue of the step, in their order: one cast for the
+    /// group. Returns how many were moved, and the error that stopped the group, if one did.
+    fn take_group(
+        &mut self,
+        lane: &mut dyn EventValues,
+        records: &[Record],
+    ) -> (usize, Result<(), EcsError>);
     /// Ranges an event made from `value` (of the type, or of the carrier of its kind) in the
     /// queue of the step; returns its number.
     fn add_reflected(&mut self, value: &dyn Reflect) -> Result<u64, EcsError>;
@@ -274,8 +281,12 @@ pub(crate) trait EventRing: Any + Send + Sync {
 struct KeptPlace;
 
 impl EventRing for KeptPlace {
-    fn take_from(&mut self, _lane: &mut dyn EventValues, _index: u32) -> Result<(), EcsError> {
-        Err(EcsError::UnknownType)
+    fn take_group(
+        &mut self,
+        _lane: &mut dyn EventValues,
+        _records: &[Record],
+    ) -> (usize, Result<(), EcsError>) {
+        (0, Err(EcsError::UnknownType))
     }
 
     fn add_reflected(&mut self, _value: &dyn Reflect) -> Result<u64, EcsError> {
@@ -459,13 +470,39 @@ impl<E: Reflected> EventRing for Ring<E> {
         before.saturating_sub(self.held())
     }
 
-    fn take_from(&mut self, lane: &mut dyn EventValues, index: u32) -> Result<(), EcsError> {
-        let value = (lane as &mut dyn Any)
-            .downcast_mut::<EventQueue<E>>()
-            .and_then(|queue| queue.rows.get_mut(usize::try_from(index).ok()?))
-            .and_then(Option::take)
-            .ok_or(EcsError::WrongType)?;
-        self.push(value).map(|_| ())
+    fn take_group(
+        &mut self,
+        lane: &mut dyn EventValues,
+        records: &[Record],
+    ) -> (usize, Result<(), EcsError>) {
+        let Some(lane) = (lane as &mut dyn Any).downcast_mut::<EventQueue<E>>() else {
+            return (0, Err(EcsError::WrongType));
+        };
+        let Some(queue) = self.queues.get_mut(self.head) else {
+            return (0, Err(EcsError::Full));
+        };
+        queue.values.reserve(records.len());
+        let mut taken = 0_usize;
+        let mut outcome = Ok(());
+        for record in records {
+            let value = match record.op {
+                Op::Emit { index, .. } => usize::try_from(index)
+                    .ok()
+                    .and_then(|index| lane.rows.get_mut(index))
+                    .and_then(Option::take),
+                _ => None,
+            };
+            let Some(value) = value else {
+                outcome = Err(EcsError::WrongType);
+                break;
+            };
+            queue.values.push(value);
+            taken += 1;
+        }
+        self.next = self
+            .next
+            .saturating_add(u64::try_from(taken).unwrap_or(u64::MAX));
+        (taken, outcome)
     }
 
     fn add_reflected(&mut self, value: &dyn Reflect) -> Result<u64, EcsError> {
@@ -587,6 +624,9 @@ pub(crate) struct EventCells {
     /// The latest version an event was ranged at, of any type: a step that only emits events
     /// has written something (`World::written_in`).
     ranged: AtomicU64,
+    /// The borrows of a ring that ranged a group of events emitted: what a test reads.
+    #[cfg(test)]
+    group_borrows: AtomicU64,
 }
 
 impl EventCells {
@@ -599,6 +639,8 @@ impl EventCells {
                 .map(|decl| AtomicRefCell::new((decl.ops.ring)(steps)))
                 .collect(),
             ranged: AtomicU64::new(0),
+            #[cfg(test)]
+            group_borrows: AtomicU64::new(0),
         }
     }
 
@@ -620,18 +662,29 @@ impl EventCells {
             .map_err(|_| EcsError::Busy)
     }
 
-    /// Moves the event `index` of the lane queue `lane` of the type `event` into its queue of
-    /// the step, at the version `version` of the node of plan.
-    pub(crate) fn take_from(
+    /// Moves the events of the lane queue `lane` of the type `event` that `records` emitted
+    /// (consecutive `Op::Emit` of that type) into its queue of the step, at the version
+    /// `version` of the node of plan: one borrow of the ring and one mark of the version for
+    /// the group. Returns how many were moved, and the error that stopped the group, if one
+    /// did.
+    pub(crate) fn take_group(
         &self,
         event: EventKey,
         lane: &mut dyn EventValues,
-        index: u32,
+        records: &[Record],
         version: u64,
-    ) -> Result<(), EcsError> {
-        self.ring_mut(event)?.take_from(lane, index)?;
-        self.ranged.fetch_max(version, Ordering::AcqRel);
-        Ok(())
+    ) -> (usize, Result<(), EcsError>) {
+        let mut ring = match self.ring_mut(event) {
+            Ok(ring) => ring,
+            Err(error) => return (0, Err(error)),
+        };
+        #[cfg(test)]
+        self.group_borrows.fetch_add(1, Ordering::Relaxed);
+        let (taken, outcome) = ring.take_group(lane, records);
+        if taken > 0 {
+            self.ranged.fetch_max(version, Ordering::AcqRel);
+        }
+        (taken, outcome)
     }
 
     /// The latest version an event was ranged at.
@@ -991,13 +1044,79 @@ fn event_inbox<E: Event>(
 #[cfg(test)]
 mod tests {
     use t3dd_reflect::Reflect;
+    use t3dd_tasks::NodeRank;
 
     use super::*;
+    use crate::deferred::SystemId;
+    use crate::registry::frozen::TypeRegistry;
+    use crate::registry::rules::{EcsFacts, EcsRules};
+    use crate::resource::ResourceSet;
 
     /// An event of the tests.
-    #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect)]
+    #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Event)]
     #[reflect(name = "unit.tick")]
     struct Tick(u64);
+
+    /// Another event of the tests.
+    #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Event)]
+    #[reflect(name = "unit.tock")]
+    struct Tock(u64);
+
+    static UNIT_EVENTS: ResourceSet = ResourceSet {
+        module: "unit",
+        resources: &[],
+        events: &[<Tick as Event>::DECL, <Tock as Event>::DECL],
+    };
+
+    /// A world of the events of the tests.
+    fn world() -> Result<World, EcsError> {
+        let mut registry = TypeRegistry::new();
+        registry.declare_resources(&UNIT_EVENTS);
+        let types = registry.freeze()?;
+        let rules = EcsRules::with_rules(EcsFacts {
+            l1d_bytes: Some(32 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 1 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 1 << 29,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        });
+        World::new(&types, &rules)
+    }
+
+    /// The events emitted one after the other, of one type, are ranged in one borrow of their
+    /// ring, in the order they were emitted: three groups, three borrows, for six events.
+    #[test]
+    fn events_emitted_in_a_row_are_ranged_by_group() -> Result<(), EcsError> {
+        let mut world = world()?;
+        let ticks = world.add_event_reader::<Tick>("unit.ticks")?;
+        let tocks = world.add_event_reader::<Tock>("unit.tocks")?;
+        let writer = world.add_writer(SystemId(NodeRank(1)))?;
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            for at in 0..3 {
+                deferred.emit(Tick(at));
+            }
+            deferred.emit(Tock(7));
+            for at in 3..5 {
+                deferred.emit(Tick(at));
+            }
+        })?;
+        world.write_queued_now()?;
+        assert_eq!(world.cells.events.group_borrows.load(Ordering::Relaxed), 3);
+        let mut seen = Vec::new();
+        world
+            .event_inbox::<Tick>(ticks)?
+            .for_each(|tick| seen.push(tick.0));
+        assert_eq!(seen, [0, 1, 2, 3, 4]);
+        let mut heard = Vec::new();
+        world
+            .event_inbox::<Tock>(tocks)?
+            .for_each(|tock| heard.push(tock.0));
+        assert_eq!(heard, [7]);
+        Ok(())
+    }
 
     /// A ring of `Tick` of `steps` queues.
     fn ring(steps: usize) -> Ring<Tick> {

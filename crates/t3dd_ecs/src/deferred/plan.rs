@@ -35,6 +35,7 @@ use crate::entity::world::{
     World, WorldCells, changes_bits, link_records, relocate_moved, replaces_held, step_archetype,
     step_companions,
 };
+use crate::event::EventKey;
 use crate::identity::stable_index::StableIndex;
 use crate::identity::{Authority, Predicted, StableIdentity};
 use crate::registry::archetype::{ArchetypeGraph, EMPTY_ARCHETYPE};
@@ -966,11 +967,54 @@ impl Planner<'_> {
         if self.cells.deferred.any_references {
             self.resolve_values(&cx, records)?;
         }
-        for record in records.iter() {
-            self.plan_record(&cx, record.op)?;
-            *planned += 1;
+        let mut rest = records;
+        while let Some(first) = rest.first() {
+            let done = match first.op {
+                // The events emitted one after the other, of one type, are ranged together.
+                Op::Emit { event, .. } => {
+                    let group = rest
+                        .iter()
+                        .position(|record| !emits(record.op, event))
+                        .unwrap_or(rest.len());
+                    let (taken, outcome) =
+                        self.plan_emits(&cx, event, rest.get(..group).unwrap_or_default());
+                    *planned = planned.saturating_add(u32::try_from(taken).unwrap_or(u32::MAX));
+                    outcome?;
+                    group
+                }
+                op => {
+                    self.plan_record(&cx, op)?;
+                    *planned += 1;
+                    1
+                }
+            };
+            rest = rest.get(done..).unwrap_or_default();
         }
         Ok(())
+    }
+
+    /// Plans `group`, events of the type `event` emitted one after the other in the lane of
+    /// `cx`: the queue of the lane borrowed once, the ring of the type once. Returns how many
+    /// were planned, and the error that stopped the group, if one did.
+    fn plan_emits(
+        &mut self,
+        cx: &LaneCx<'_>,
+        event: EventKey,
+        group: &[Record],
+    ) -> (usize, Result<(), EcsError>) {
+        let Some(cell) = cx.lane.events.get(event.index()) else {
+            return (0, Err(EcsError::UnknownType));
+        };
+        let Ok(mut queue) = cell.try_borrow_mut() else {
+            return (0, Err(EcsError::Busy));
+        };
+        match queue.as_deref_mut() {
+            Some(queue) => {
+                let version = self.change.version();
+                self.cells.events.take_group(event, queue, group, version)
+            }
+            None => (group.len(), Ok(())),
+        }
     }
 
     /// Replaces, once for the block, the pending entities held by the values its records name,
@@ -1406,20 +1450,9 @@ impl Planner<'_> {
                     self.change_matching(cx, filter, key, None)?;
                 }
             }
-            Op::Emit { event, index } => {
-                let cell = cx
-                    .lane
-                    .events
-                    .get(event.index())
-                    .ok_or(EcsError::UnknownType)?;
-                let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-                if let Some(queue) = queue.as_deref_mut() {
-                    let version = self.change.version();
-                    self.cells.events.take_from(event, queue, index, version)?;
-                }
-            }
-            // A command waits for the boundary of the next step, in its lane.
-            Op::Send { .. } => {}
+            // An event is planned with the events of its group (`plan_emits`); a command waits
+            // for the boundary of the next step, in its lane.
+            Op::Emit { .. } | Op::Send { .. } => {}
         }
         Ok(())
     }
@@ -2757,6 +2790,11 @@ fn item_range(items: &[Item], start: u32, count: u32) -> Result<&[Item], EcsErro
 }
 
 /// The index of `entity`, as a rank of a set of bits.
+/// Whether `op` emits an event of the type `event`.
+fn emits(op: Op, event: EventKey) -> bool {
+    matches!(op, Op::Emit { event: other, .. } if other == event)
+}
+
 fn index_of(entity: EntityHandle) -> usize {
     usize::try_from(entity.raw().index()).unwrap_or(usize::MAX)
 }
