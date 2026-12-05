@@ -1391,7 +1391,19 @@ mod tests {
     /// in a table; and goes to the column of its type.
     #[test]
     fn a_moved_value_finds_its_key_of_arrival_by_the_cursor() -> Result<(), EcsError> {
-        let mut world = world()?;
+        // The types of `far` come first here: the keys here differ from those of arrival.
+        let here = [&FAR_TYPES, &PASS_TYPES];
+        let arrival = types(&[&PASS_TYPES])?;
+        let frozen_here = types(&here)?;
+        for (key_here, key_there) in [
+            (frozen_here.key_of::<Weight>(), arrival.key_of::<Weight>()),
+            (frozen_here.key_of::<Note>(), arrival.key_of::<Note>()),
+            (frozen_here.key_of::<Mark>(), arrival.key_of::<Mark>()),
+        ] {
+            assert!(key_here.is_some() && key_there.is_some());
+            assert_ne!(key_here, key_there);
+        }
+        let mut world = world_of(&here)?;
         let entities = made(&mut world, 20, |_| 0b11_1111)?;
         for (&entity, at) in entities.iter().zip(0_u32..) {
             world.insert_now(entity, Note(at))?;
@@ -1399,7 +1411,6 @@ mod tests {
                 world.insert_now(entity, Mark(at + 100))?;
             }
         }
-        let arrival = types(&[&PASS_TYPES])?;
         counts::take(&counts::ARRIVAL_LOOKS);
         let mut batch = extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
         assert_eq!(counts::take(&counts::ARRIVAL_LOOKS), 0);
@@ -1449,7 +1460,7 @@ mod tests {
     #[test]
     fn a_column_asked_out_of_order_is_the_column_of_its_type() -> Result<(), EcsError> {
         // The keys here differ from those of arrival: the types of `far` come first here.
-        let here = types(&[&PASS_TYPES, &FAR_TYPES])?;
+        let here = types(&[&FAR_TYPES, &PASS_TYPES])?;
         let arrival = types(&[&PASS_TYPES])?;
         let spot = (
             here.key_of::<Spot>().ok_or(EcsError::UnknownType)?,
@@ -1459,6 +1470,8 @@ mod tests {
             here.key_of::<Weight>().ok_or(EcsError::UnknownType)?,
             arrival.key_of::<Weight>().ok_or(EcsError::UnknownType)?,
         );
+        assert_ne!(spot.0, spot.1);
+        assert_ne!(weight.0, weight.1);
         let mut out = CreationBatch::new(&arrival);
         let made = out.section(&[spot.1, weight.1])?;
         let types = super::SectionTypes {
