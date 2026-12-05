@@ -564,6 +564,44 @@ pub mod preview {
         Ok(Plan::default())
     }
 
+    /// The boxes of the world asked by more boxes (`more`) or fewer, with `session` as it stands:
+    /// ten times more by default (`preview.growth`), up to `preview.most_boxes`, or ten times
+    /// fewer, none below the first size. Refused while a world is being made, and at the bound
+    /// already. **The one rule** the commands and the caller that validates what is typed before
+    /// a world is called read ([`super::Action::asks_world`]).
+    pub(crate) fn boxes_asked(session: &Session, more: bool) -> Result<u64, CommandError> {
+        not_making(&session.editor)?;
+        let PreviewSettings {
+            most_boxes, growth, ..
+        } = *session.settings.preview();
+        let boxes = session.swarm.swarm();
+        if more {
+            if boxes >= most_boxes {
+                return Err(refuse(
+                    &codes::AT_BOUND,
+                    t3dd_base::message!("the swarm has the most boxes already"),
+                ));
+            }
+            let asked = if boxes == 0 {
+                BASE_ENTITIES
+            } else {
+                boxes.saturating_mul(growth)
+            };
+            return Ok(asked.min(most_boxes));
+        }
+        if boxes == 0 {
+            return Err(refuse(
+                &codes::AT_BOUND,
+                t3dd_base::message!("the swarm has no box"),
+            ));
+        }
+        Ok(if boxes <= BASE_ENTITIES {
+            0
+        } else {
+            boxes / growth
+        })
+    }
+
     /// Stop the world: what moves stays where it is.
     #[command(name = "preview.world.pause", effect = control, example(args = "{}"))]
     fn pause(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -622,23 +660,7 @@ pub mod preview {
               example(args = "{}"))]
     fn swarm_add(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        not_making(&session.editor)?;
-        let PreviewSettings {
-            most_boxes, growth, ..
-        } = *session.settings.preview();
-        let boxes = session.swarm.swarm();
-        if boxes >= most_boxes {
-            return Err(refuse(
-                &codes::AT_BOUND,
-                t3dd_base::message!("the swarm has the most boxes already"),
-            ));
-        }
-        let asked = if boxes == 0 {
-            BASE_ENTITIES
-        } else {
-            boxes.saturating_mul(growth)
-        };
-        session.editor.asked_world = Some(asked.min(most_boxes));
+        session.editor.asked_world = Some(boxes_asked(session, true)?);
         Ok(NoResult::default())
     }
     #[plan]
@@ -653,20 +675,7 @@ pub mod preview {
               example(args = "{}"))]
     fn swarm_remove(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        not_making(&session.editor)?;
-        let boxes = session.swarm.swarm();
-        if boxes == 0 {
-            return Err(refuse(
-                &codes::AT_BOUND,
-                t3dd_base::message!("the swarm has no box"),
-            ));
-        }
-        let asked = if boxes <= BASE_ENTITIES {
-            0
-        } else {
-            boxes / session.settings.preview().growth
-        };
-        session.editor.asked_world = Some(asked);
+        session.editor.asked_world = Some(boxes_asked(session, false)?);
         Ok(NoResult::default())
     }
     #[plan]
@@ -3164,11 +3173,16 @@ impl Action {
         refused.filter(|_| self.edits_the_world())
     }
 
-    /// Whether its command asks a world to be made ([`crate::session::Editor::asked_world`]): what
-    /// is typed in the fields that edit the world is validated before it is called, as leaving them
-    /// does, so that the world refuses none of it.
-    pub(crate) fn asks_world(self) -> bool {
-        matches!(self, Self::MoreBoxes | Self::FewerBoxes)
+    /// Whether its command asks a world to be made ([`crate::session::Editor::asked_world`]) that
+    /// `session` as it stands accepts ([`preview::boxes_asked`]): what is typed in the fields that
+    /// edit the world is validated before it is called, as leaving them does, so that the world
+    /// refuses none of it; a world refused validates nothing.
+    pub(crate) fn asks_world(self, session: &crate::session::Session) -> bool {
+        match self {
+            Self::MoreBoxes => preview::boxes_asked(session, true).is_ok(),
+            Self::FewerBoxes => preview::boxes_asked(session, false).is_ok(),
+            _ => false,
+        }
     }
 
     /// Whether its command edits the world, and so is refused while a world is being made: the
@@ -4139,22 +4153,30 @@ mod tests {
         ]
     }
 
-    /// A world is asked by the actions that say so and by those alone: the rule by which what is
-    /// typed is validated before the world is called is the rule of the commands.
+    /// A world is asked by the actions that say so and by those alone, when the session accepts
+    /// it: the rule by which what is typed is validated before the world is called is the rule of
+    /// the commands. A world refused (no box to remove, one being made) validates nothing.
     #[test]
     fn a_world_is_asked_by_the_actions_that_say_so_alone() {
-        for action in one_of_each_action() {
-            let (mut host, mut session) = opened_with(crate::swarm::BASE_ENTITIES);
-            let (name, args) = action.request(false);
-            if host.call(name, args).is_none() {
-                host.boundary(&mut session);
+        let mut refused = 0;
+        for (boxes, making) in [(crate::swarm::BASE_ENTITIES, false), (0, false), (0, true)] {
+            for action in one_of_each_action() {
+                let (mut host, mut session) = opened_with(boxes);
+                session.editor.making = making.then_some(boxes);
+                let asks = action.asks_world(&session);
+                let (name, args) = action.request(false);
+                if host.call(name, args).is_none() {
+                    host.boundary(&mut session);
+                }
+                let asked = session.editor.asked_world.is_some();
+                assert_eq!(asked, asks, "{action:?}, {boxes} boxes, making: {making}");
+                refused += usize::from(!asked && matches!(action, Action::FewerBoxes));
             }
-            assert_eq!(
-                session.editor.asked_world.is_some(),
-                action.asks_world(),
-                "{action:?}"
-            );
         }
+        assert_eq!(
+            refused, 2,
+            "fewer boxes refused with none and while a world is made"
+        );
     }
 
     #[test]

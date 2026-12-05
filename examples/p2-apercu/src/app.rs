@@ -982,7 +982,7 @@ impl Running {
     /// Calls the command of `action`, played by `source`, a step of a gesture or not (`step`).
     fn play(&mut self, action: Action, source: Source, step: bool) {
         let action = action.now(&self.session.editor);
-        if action.asks_world() {
+        if action.asks_world(&self.session) {
             self.leave_typed_edits();
         }
         let (name, args) = action.request(self.session.swarm.paused());
