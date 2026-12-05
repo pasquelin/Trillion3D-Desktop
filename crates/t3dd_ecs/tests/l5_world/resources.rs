@@ -234,6 +234,8 @@ fn the_seed_of_the_world_makes_its_draws() -> Outcome {
     assert_ne!(draw(&one, 1, 2, 3), draw(&one, 1, 2, 4));
     assert_ne!(draw(&one, 1, 2, 3), draw(&one, 1, 3, 3));
     assert_ne!(draw(&one, 1, 2, 3), draw(&one, 2, 2, 3));
+    // The step counts by its low 32 bits.
+    assert_eq!(draw(&one, 1, 2, 3), draw(&one, 1, (7 << 32) | 2, 3));
     // From a share, the same.
     let share = one.storage_binding()?.share();
     assert_eq!(share.random().draw(1, TickIndex(2), 3), draw(&two, 1, 2, 3));
