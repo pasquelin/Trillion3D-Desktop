@@ -120,8 +120,8 @@ command (`+` and `-`, or the menu Acteur).
 of a renderer, the background and the sky, the rotation and the scale, the steps of the bar of the
 view, play and stop, the AI bridge) is drawn as the style draws it, dim, and does nothing; in the
 menus it says « pas encore dans le moteur ». In the window of settings, the settings of the engine
-are written, while the editor's own preferences (theme, density, accent, reduced motion) are kept
-but change nothing yet. The history goes back to a step at a click, and is forgotten once the
+are written, while the editor's own preferences that it does not apply yet (theme, density,
+accent, reduced motion) are greyed, and the bubble of each says so. The history goes back to a step at a click, and is forgotten once the
 person agreed.
 
 ## The actions are commands of the engine
