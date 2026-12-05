@@ -645,14 +645,16 @@ impl HistoryStore {
                 let mut outcome = HistoryOutcome::default();
                 // A document where a newer step covers the group: undoing it would be the
                 // selective path.
+                // The last applied step first: one read, which spares the walk when it is
+                // the group's or absent.
                 let covered = self.documents.iter().any(|history| {
                     history
-                        .steps
-                        .range(..history.applied)
-                        .any(|step| step.group == group)
+                        .last_applied_step()
+                        .is_some_and(|step| step.group != group)
                         && history
-                            .last_applied_step()
-                            .is_some_and(|step| step.group != group)
+                            .steps
+                            .range(..history.applied)
+                            .any(|step| step.group == group)
                 });
                 if covered {
                     return Err(selective_blocked());
