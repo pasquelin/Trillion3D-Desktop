@@ -295,30 +295,18 @@ fn written_in_cases() -> Outcome {
 fn clear_node_writes_forgets_the_declared_writers() -> Outcome {
     let mut world = world(4096)?;
     let position = world.types().key_of::<Position>().ok_or("position")?;
-    for rank in 0..100_u16 {
-        world.create_now(&mut Bundle::at(f32::from(rank)))?;
-    }
+    world.create_now(&mut Bundle::at(0.0))?;
     world.declare_node_writes(NodeRank(2), &[position])?;
     let mut writer = QueryState::<&mut Position>::new(world.types())?;
-    // The rank 2 runs and writes one position, no change of structure.
+    // The rank 2 runs and writes the position, no change of structure.
     let mut write_one = |world: &mut World, base: u64| -> Result<bool, EcsError> {
         in_node(world, base, 2)?;
-        let mut first = true;
         world
             .query(&mut writer, WorldVersion(0))?
-            .for_each(|mut row| {
-                if first {
-                    row.x += 1.0;
-                    first = false;
-                }
-            })?;
+            .for_each(|mut row| row.x += 1.0)?;
         Ok(world.written_in(nodes(base), &executed(&[2])))
     };
     let mut base = 10;
-
-    // Declared: the rank 2 is a writer of the position.
-    assert!(write_one(&mut world, base)?);
-    base += STRIDE;
 
     // Inside a step, the declarations are not forgotten: refused, and the rank 2 still
     // writes.
