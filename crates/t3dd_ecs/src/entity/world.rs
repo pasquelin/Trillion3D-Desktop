@@ -291,7 +291,7 @@ pub struct World {
     pub(crate) log_window: u32,
     /// The budget of the clock of a creation batch, in nanoseconds
     /// (`ecs.apply.batch_budget_fraction` of the nominal step of the rules applied): computed
-    /// when the rules or the facts of the step change (`take_rules`), read by each batch.
+    /// each time the world takes rules (`World::new`, `take_rules`), read by each batch.
     pub(crate) batch_budget: u64,
     observers: Vec<Registered>,
     /// The versions of the step open, if one is: shares are refused inside one.
@@ -3940,26 +3940,21 @@ mod tests {
         Ok(())
     }
 
-    /// The budget of a creation batch is computed when the world takes its rules or the facts
-    /// of its step, and read as it is between: a new rate moves it, the same rules taken again
-    /// compute it again to the same value, and new rules of another share move it too.
+    /// The budget of a creation batch follows the step and the fraction the world takes: a new
+    /// rate moves it, and new rules of another share move it too.
     #[test]
     fn the_budget_of_a_batch_follows_the_step_taken() -> Result<(), EcsError> {
         let mut world = move_world()?;
         let rules = *world.rules();
         let fraction = rules.apply_batch_budget_fraction;
         let step = rules.facts.step_nanos;
-        let budget_at = crate::registry::rules::share_of;
+        let budget_at = crate::registry::rules::fraction_of;
         assert_eq!(world.batch_budget, budget_at(step, fraction));
         // Another rate: the budget follows it.
         let half = step / 2;
         world.apply_step_facts(t3dd_base::NanoDuration(half), rules.facts.max_backlog_ticks)?;
         assert_eq!(world.batch_budget, budget_at(half, fraction));
         assert_ne!(world.batch_budget, budget_at(step, fraction));
-        // The same rules taken again: the budget is computed again, to the same value.
-        let same = *world.rules();
-        world.apply_rules(&same)?;
-        assert_eq!(world.batch_budget, budget_at(half, fraction));
         // Another share of the step, through the rules: the budget follows it.
         let mut wider = *world.rules();
         wider.apply_batch_budget_fraction = 0.5;

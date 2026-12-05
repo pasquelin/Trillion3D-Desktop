@@ -375,7 +375,7 @@ fn real(setting: SettingRef, value: f64, range: &RangeInclusive<f64>) -> Result<
 /// first-level data cache of the frame workers (`unread_l1d_bytes` when the fact is
 /// missing), between one page and the upper bound of the setting, and never under the start
 /// of its range. 64 KiB for a cache of 128 KiB at one half, 16 KiB for one of 32 or 48 KiB.
-/// The share is made whole by `share_of`, with its tolerance.
+/// The share is made whole by `fraction_of`, with its tolerance.
 pub(crate) fn chunk_target_bytes_rule(
     l1_fraction: f64,
     l1d_bytes: Option<u32>,
@@ -384,7 +384,7 @@ pub(crate) fn chunk_target_bytes_rule(
 ) -> u32 {
     let least = *EcsChunkSettings::TARGET_BYTES_RANGE.start();
     let most = *EcsChunkSettings::TARGET_BYTES_RANGE.end();
-    let wanted = share_of(
+    let wanted = fraction_of(
         u64::from(l1d_bytes.unwrap_or(unread_l1d_bytes)),
         l1_fraction,
     );
@@ -435,7 +435,7 @@ pub(crate) fn log_max_bytes_rule(
     cap_bytes: u64,
 ) -> u64 {
     // The floor last: it wins over a cap under it, which the declaration refuses.
-    share_of(allowed_bytes, memory_fraction)
+    fraction_of(allowed_bytes, memory_fraction)
         .min(cap_bytes)
         .max(floor_bytes)
 }
@@ -448,7 +448,7 @@ pub(crate) fn log_max_bytes_rule(
 /// 0; past `u64::MAX`, `u64::MAX`. `count` is read as a real exactly up to 2⁵³, rounded to the
 /// nearest real past it (`t3dd_base::noise::real`): a share of a power of two, such as the
 /// default 1/1 024 of the log, is then exact to the unit.
-pub(crate) fn share_of(count: u64, fraction: f64) -> u64 {
+pub(crate) fn fraction_of(count: u64, fraction: f64) -> u64 {
     t3dd_base::noise::whole_of(t3dd_base::noise::real(count) * fraction)
 }
 
@@ -1237,8 +1237,8 @@ mod tests {
             16 * MIB
         );
         // A product a hair under a whole number gives that number: 100 × 0.29 is 28.999…
-        assert_eq!(share_of(100, 0.29), 29);
-        assert_eq!(share_of(10_000, 0.57), 5_700);
+        assert_eq!(fraction_of(100, 0.29), 29);
+        assert_eq!(fraction_of(10_000, 0.57), 5_700);
         // The cap, then the floor.
         assert_eq!(
             log_max_bytes_rule(16 * GIB, fraction, MIB, 4 * MIB),
@@ -1253,13 +1253,13 @@ mod tests {
             8 * MIB
         );
         // Saturated at both ends.
-        assert_eq!(share_of(u64::MAX, -1.0), 0);
-        assert_eq!(share_of(u64::MAX, f64::NAN), 0);
-        assert_eq!(share_of(u64::MAX, 2.0), u64::MAX);
-        assert_eq!(share_of(1, f64::INFINITY), u64::MAX);
+        assert_eq!(fraction_of(u64::MAX, -1.0), 0);
+        assert_eq!(fraction_of(u64::MAX, f64::NAN), 0);
+        assert_eq!(fraction_of(u64::MAX, 2.0), u64::MAX);
+        assert_eq!(fraction_of(1, f64::INFINITY), u64::MAX);
         // The ends of the range of a share: none, and the whole.
-        assert_eq!(share_of(100, 0.0), 0);
-        assert_eq!(share_of(100, 1.0), 100);
+        assert_eq!(fraction_of(100, 0.0), 0);
+        assert_eq!(fraction_of(100, 1.0), 100);
     }
 
     /// The bound of the log at the limits of a count: past 2⁵³ a size is read as the nearest
@@ -1270,7 +1270,9 @@ mod tests {
     #[test]
     fn the_rule_of_the_log_holds_at_the_limits_of_a_count() {
         let reference = |allowed: u64, fraction: f64, floor: u64, cap: u64| {
-            share_of(allowed, fraction).max(floor).min(cap.max(floor))
+            fraction_of(allowed, fraction)
+                .max(floor)
+                .min(cap.max(floor))
         };
         let limits = [
             0,
