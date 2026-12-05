@@ -403,9 +403,10 @@ pub(crate) fn replace_references(
 /// Walks the parts of `value`, which is no reference and whose description was judged « may
 /// hold one », or is that of an item of a list judged so: the items of a list or of an
 /// optional value share the description judged with it, and are walked without a judgment of
-/// their own, but for a chain of containers cut by the depth; each field of a composite is judged on its own, once for the whole value
-/// (`judged`), on the description its composite names: the one the judgments meet (the
-/// compiler gives a constant no single address, so not the one the field's value gives).
+/// their own, but for a chain of containers cut by the depth; each field of a composite is
+/// judged on its own, once for the whole value (`judged`), on the description its composite
+/// names: the one the judgments meet (the compiler gives a constant no single address, so not
+/// the one the field's value gives).
 fn walk_references(
     value: &mut dyn Reflect,
     map: &dyn Fn(EntityHandle) -> EntityHandle,
@@ -424,13 +425,18 @@ fn walk_references(
         return;
     }
     let items = item.is_some();
-    // The fields the description names: those of the current variant of an enumeration.
-    let named: &'static [FieldDesc] = match value.variant_rank() {
-        Some(rank) => desc
-            .variants
-            .get(rank)
-            .map_or(&[], |variant| variant.fields),
-        None => desc.fields,
+    // The fields the description names: those of the current variant of an enumeration; none
+    // looked up for the items of a container, which are not judged.
+    let named: &'static [FieldDesc] = if items {
+        &[]
+    } else {
+        match value.variant_rank() {
+            Some(rank) => desc
+                .variants
+                .get(rank)
+                .map_or(&[], |variant| variant.fields),
+            None => desc.fields,
+        }
     };
     let mut index = 0;
     while let Some(field) = value.field_mut(index) {
@@ -461,7 +467,7 @@ fn replaced_handle(value: &mut dyn Reflect, map: &dyn Fn(EntityHandle) -> Entity
 std::thread_local! {
     /// The values `walk_references` entered on this thread: the walk a test reads.
     static VISITED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-    /// The judgments `without_references` made on this thread.
+    /// The judgments `Judged::verdict` made on this thread, the verdicts read back not counted.
     static JUDGED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
     /// The composites the judgments entered on this thread.
     static ENTERED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
@@ -531,34 +537,31 @@ impl Judged {
         }
     }
 
-    /// The verdict kept for the description at `address`.
-    fn known(&self, address: usize) -> Option<Verdict> {
+    /// The rank of the verdict kept for the description at `address`.
+    fn rank(&self, address: usize) -> Option<usize> {
         self.verdicts
             .get(..self.len)
             .unwrap_or_default()
             .iter()
-            .find(|&&(at, _)| at == address)
-            .map(|&(_, verdict)| verdict)
+            .position(|&(at, _)| at == address)
+    }
+
+    /// The verdict kept for the description at `address`.
+    fn known(&self, address: usize) -> Option<Verdict> {
+        let rank = self.rank(address)?;
+        self.verdicts.get(rank).map(|&(_, verdict)| verdict)
     }
 
     /// Keeps `verdict` for the description at `address`.
     fn keep(&mut self, address: usize, verdict: Verdict) {
-        let len = self.len;
-        if let Some(kept) = self
-            .verdicts
-            .get_mut(..len)
-            .unwrap_or_default()
-            .iter_mut()
-            .find(|(at, _)| *at == address)
-        {
-            kept.1 = verdict;
-            return;
-        }
-        if let Some(slot) = self.verdicts.get_mut(self.next) {
+        let rank = self.rank(address);
+        if let Some(slot) = self.verdicts.get_mut(rank.unwrap_or(self.next)) {
             *slot = (address, verdict);
         }
-        self.next = (self.next + 1) % JUDGED_ROOM;
-        self.len = (self.len + 1).min(JUDGED_ROOM);
+        if rank.is_none() {
+            self.next = (self.next + 1) % JUDGED_ROOM;
+            self.len = (self.len + 1).min(JUDGED_ROOM);
+        }
     }
 
     /// Whether a value of `desc` may hold a reference to an entity, judged on its description
