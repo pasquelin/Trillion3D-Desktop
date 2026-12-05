@@ -337,22 +337,23 @@ impl WatchShared {
     /// For the tests: the watcher found with nothing armed stops here while a test holds it.
     #[cfg(test)]
     fn hold_before_idle(&self) {
-        if self.hold_before_idle.load(Ordering::SeqCst) {
-            self.held_before_idle.store(true, Ordering::SeqCst);
-            while self.hold_before_idle.load(Ordering::SeqCst) {
-                thread::yield_now();
-            }
-        }
+        hold_while(&self.hold_before_idle, &self.held_before_idle);
     }
 
     /// For the tests: the watcher that ends stops here while a test holds it.
     #[cfg(test)]
     fn hold_before_done(&self) {
-        if self.hold_before_done.load(Ordering::SeqCst) {
-            self.held_before_done.store(true, Ordering::SeqCst);
-            while self.hold_before_done.load(Ordering::SeqCst) {
-                thread::yield_now();
-            }
+        hold_while(&self.hold_before_done, &self.held_before_done);
+    }
+}
+
+/// For the tests: while `hold` is set, says `held` and turns until a test lets it go.
+#[cfg(test)]
+fn hold_while(hold: &AtomicBool, held: &AtomicBool) {
+    if hold.load(Ordering::SeqCst) {
+        held.store(true, Ordering::SeqCst);
+        while hold.load(Ordering::SeqCst) {
+            thread::yield_now();
         }
     }
 }

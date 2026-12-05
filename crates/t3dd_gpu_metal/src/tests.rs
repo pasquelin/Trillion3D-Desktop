@@ -100,11 +100,12 @@ pub(crate) fn open(options: &DeviceOptions) -> Option<GpuDevice> {
         .and_then(|backend| GpuSystem::new(backend, None))
         .unwrap_or_else(|error| panic!("the adapters of Metal are listed: {error:?}"));
     let adapter = skipped_without_card(system.choose(AdapterChoice::Auto, false, None))?;
-    let takes_metal4 = system
-        .adapters()
-        .iter()
-        .any(|listed| listed.id == adapter && listed.driver.api == t3dd_gpu::GpuApiLevel::Metal4);
-    if options.metal_api == t3dd_gpu::MetalApi::Metal4 && !takes_metal4 {
+    let takes_metal4 = || {
+        system.adapters().iter().any(|listed| {
+            listed.id == adapter && listed.driver.api == t3dd_gpu::GpuApiLevel::Metal4
+        })
+    };
+    if options.metal_api == t3dd_gpu::MetalApi::Metal4 && !takes_metal4() {
         eprintln!("skipped: no Metal 4 on this adapter");
         return None;
     }
