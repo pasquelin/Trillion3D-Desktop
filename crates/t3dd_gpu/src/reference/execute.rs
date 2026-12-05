@@ -1670,7 +1670,7 @@ impl ReferenceDevice {
                 }
                 #[cfg(test)]
                 if self.execution.fills_by_bytes.load(Ordering::SeqCst)
-                    && value != u32::from_ne_bytes([value.to_le_bytes()[0]; 4])
+                    && value.rotate_left(u8::BITS) != value
                 {
                     return Err((
                         SkipReason::PathBlocked,
