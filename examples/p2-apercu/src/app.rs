@@ -5016,39 +5016,23 @@ impl Running {
     /// a key or a text only while a value is typed (else it is a shortcut).
     fn give_vector(&mut self, place: u8, event: widgets::Event<'_>) -> bool {
         use widgets::VectorIntent;
-        let Some(block) = self.ui.rect_of(Hit::Vector(place)) else {
+        let Some(VectorPlayed {
+            intent,
+            taken,
+            to,
+            redrawn,
+        }) = play_vector(&mut self.inputs, &self.ui, (place, event), &self.text)
+        else {
             return false;
         };
-        let look = self.inputs.look;
-        let line = panels::vector_line(&look, block);
-        let live = self.inputs.vector_live(place);
-        if !live
-            && let widgets::Event::Down(point, _) = event
-            && !line.label.contains(point)
-        {
-            return true;
-        }
-        let Some(field) = self.inputs.vectors.get_mut(usize::from(place)) else {
-            return false;
-        };
-        let lit = field.lit();
-        let typing = field.editing().is_some();
-        let intent = field.event_line(event, &line, &VECTOR_SPEC, (&look, &self.text));
-        let taken = typing
-            || field.editing().is_some()
-            || !matches!(event, widgets::Event::Key(..) | widgets::Event::Text(_));
-        let [x, y, z] = field.values().map(|value| value as f32);
-        if intent != VectorIntent::None
-            || field.lit() != lit
-            || !matches!(event, widgets::Event::Move(..))
-        {
+        if redrawn {
             self.layer_stale = true;
             self.woken = true;
         }
+        let live = self.inputs.vector_live(place);
         let Some(entity) = self.session.editor.chosen.filter(|_| live) else {
             return taken;
         };
-        let to = Vec3::new(x, y, z);
         let at = self
             .session
             .swarm
@@ -10045,6 +10029,61 @@ fn apply(window: &Window, order: WindowOrder) {
     }
 }
 
+/// What the line of a vector made of an event ([`play_vector`]): what it meant, whether it took
+/// the event, its values after it, and whether it is to be drawn again.
+struct VectorPlayed {
+    intent: widgets::VectorIntent,
+    taken: bool,
+    to: Vec3,
+    redrawn: bool,
+}
+
+/// Gives `event` to the line of the vector of place `place` in `inputs`, laid where `ui` drew it:
+/// one not drawn (scrolled out of view) is laid nowhere, and so still ends a value typed, as
+/// leaving it does, validated and never lost. A vector the engine does not move only unfolds: a press elsewhere than on its name is taken
+/// and not given to it. Whether it took the event: a key or a text only while a value is typed
+/// (else it is a shortcut). None for no vector of that place.
+fn play_vector(
+    inputs: &mut Inputs,
+    ui: &Ui,
+    (place, event): (u8, widgets::Event<'_>),
+    text: &Text,
+) -> Option<VectorPlayed> {
+    let block = ui.rect_of(Hit::Vector(place)).unwrap_or_default();
+    let look = inputs.look;
+    let line = panels::vector_line(&look, block);
+    let live = inputs.vector_live(place);
+    let field = inputs.vectors.get_mut(usize::from(place))?;
+    let values = |field: &widgets::VectorField| {
+        let [x, y, z] = field.values().map(|value| value as f32);
+        Vec3::new(x, y, z)
+    };
+    if !live
+        && let widgets::Event::Down(point, _) = event
+        && !line.label.contains(point)
+    {
+        return Some(VectorPlayed {
+            intent: widgets::VectorIntent::None,
+            taken: true,
+            to: values(field),
+            redrawn: false,
+        });
+    }
+    let lit = field.lit();
+    let typing = field.editing().is_some();
+    let intent = field.event_line(event, &line, &VECTOR_SPEC, (&look, text));
+    Some(VectorPlayed {
+        intent,
+        taken: typing
+            || field.editing().is_some()
+            || !matches!(event, widgets::Event::Key(..) | widgets::Event::Text(_)),
+        to: values(field),
+        redrawn: intent != widgets::VectorIntent::None
+            || field.lit() != lit
+            || !matches!(event, widgets::Event::Move(..)),
+    })
+}
+
 /// Whether the control `focus` lets the focus go when what edits the world is given up
 /// ([`give_up_edits`]): those whose edit it gives up, and those alone.
 fn given_up_with_edits(focus: Hit) -> bool {
@@ -10636,6 +10675,38 @@ mod tests {
         ] {
             assert!(!given_up_with_edits(hit), "{hit:?}");
         }
+    }
+
+    /// The line of the position scrolled out of view while a value is typed in it: leaving it, as
+    /// a world called does, still validates the value typed, never lost.
+    #[test]
+    fn a_position_typed_out_of_view_is_validated_as_it_is_left() {
+        let look = widgets::Look::chart(1.0);
+        let text = crate::widgets::test_kit::text(1.0);
+        let mut inputs = Inputs::new();
+        inputs.look = look;
+        let line = panels::vector_line(&look, Rect::new(0, 0, 400, look.control));
+        let field = &mut inputs.vectors[usize::from(panels::VECTOR_POSITION)];
+        field.start_typing(false, &VECTOR_SPEC, &look);
+        field.event_line(
+            widgets::Event::Text("5"),
+            &line,
+            &VECTOR_SPEC,
+            (&look, &text),
+        );
+        let ui = Ui::new();
+        assert_eq!(ui.rect_of(Hit::Vector(panels::VECTOR_POSITION)), None);
+        let played = play_vector(
+            &mut inputs,
+            &ui,
+            (panels::VECTOR_POSITION, widgets::Event::FocusLost),
+            &text,
+        );
+        assert_eq!(
+            played.map(|played| played.intent),
+            Some(widgets::VectorIntent::Axis(0, Intent::Committed(5.0)))
+        );
+        assert_eq!(inputs.vectors[0].editing(), None, "the typing ended");
     }
 
     #[test]
