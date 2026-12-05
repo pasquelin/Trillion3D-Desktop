@@ -63,11 +63,11 @@ impl Select {
 
     /// [`Self::event_field`] for options read one by one (`lines`, the line `chosen` ticked by
     /// them): a list whose options are not a slice of words.
-    pub(super) fn event_lines<L: Lines + ?Sized>(
+    pub(super) fn event_lines(
         &mut self,
         event: Event<'_>,
         rect: Rect,
-        (lines, chosen): (&L, usize),
+        (lines, chosen): (&dyn Lines, usize),
     ) -> Intent {
         if self.disabled {
             return self.list.close();
@@ -90,10 +90,10 @@ impl Select {
     }
 
     /// [`Self::surface`] for options read one by one.
-    pub(super) fn surface_lines<L: Lines + ?Sized>(
+    pub(super) fn surface_lines(
         &self,
         (text, look): (&Text, &Look),
-        lines: &L,
+        lines: &dyn Lines,
     ) -> Option<Surface> {
         self.list.surface((text, look), lines)
     }
@@ -121,21 +121,21 @@ impl Select {
     }
 
     /// [`Self::surface_cursor`] for options read one by one.
-    pub(super) fn surface_cursor_lines<L: Lines + ?Sized>(
+    pub(super) fn surface_cursor_lines(
         &self,
         look: &Look,
-        lines: &L,
+        lines: &dyn Lines,
         at: ((i64, i64), (f32, f32)),
     ) -> Cursor {
         self.list.cursor_at((Level::List, look), lines, at)
     }
 
     /// [`Self::event_surface`] for options read one by one.
-    pub(super) fn event_surface_lines<L: Lines + ?Sized>(
+    pub(super) fn event_surface_lines(
         &mut self,
         event: Event<'_>,
         look: &Look,
-        lines: &L,
+        lines: &dyn Lines,
         size: (i64, i64),
     ) -> Intent {
         self.list
@@ -154,11 +154,11 @@ impl Select {
     }
 
     /// [`Self::draw_surface`] for options read one by one.
-    pub(super) fn draw_surface_lines<L: Lines + ?Sized>(
+    pub(super) fn draw_surface_lines(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
-        lines: &L,
+        lines: &dyn Lines,
         size: (i64, i64),
     ) {
         self.list

@@ -13,6 +13,36 @@ use crate::text::{Cut, Style, Text};
 /// The head of a panel.
 pub struct PanelHead;
 
+/// Where the buttons of the tools of a head lie, read one by one from the first: squares of one
+/// side, a step apart, on one row.
+#[derive(Clone, Copy, Debug)]
+pub struct ToolPlaces {
+    /// The left of the next one.
+    x: i64,
+    /// Their top.
+    y: i64,
+    /// From the left of one to the left of the next.
+    step: i64,
+    /// Their side.
+    side: i64,
+    /// How many are left.
+    left: i64,
+}
+
+impl Iterator for ToolPlaces {
+    type Item = Rect;
+
+    fn next(&mut self) -> Option<Rect> {
+        if self.left <= 0 {
+            return None;
+        }
+        let place = Rect::new(self.x, self.y, self.side, self.side);
+        self.x += self.step;
+        self.left -= 1;
+        Some(place)
+    }
+}
+
 impl PanelHead {
     /// The height of a head.
     pub fn height(look: &Look) -> i64 {
@@ -21,11 +51,7 @@ impl PanelHead {
 
     /// Where its buttons lie in `rect` for `count` tools: each tool, the rule before the button
     /// that closes (when there are tools), and that button.
-    fn places(
-        look: &Look,
-        rect: Rect,
-        count: usize,
-    ) -> (impl Iterator<Item = Rect>, Option<Rect>, Rect) {
+    fn places(look: &Look, rect: Rect, count: usize) -> (ToolPlaces, Option<Rect>, Rect) {
         let (side, _) = ToolButton::sizes(look, ToolHost::Header);
         let (_, end) = look.panel_head_inset;
         let (rule_height, rule_margin) = look.panel_head_rule;
@@ -43,13 +69,19 @@ impl PanelHead {
         let step = side + look.panel_head_gap;
         let count = i64::try_from(count).unwrap_or(0);
         let first = last - count * step + look.panel_head_gap;
-        let tools = (0..count).map(move |index| Rect::new(first + index * step, y, side, side));
+        let tools = ToolPlaces {
+            x: first,
+            y,
+            step,
+            side,
+            left: count,
+        };
         (tools, rule, close)
     }
 
     /// Where the buttons of the head at `rect` with `count` tools lie: each tool, then the button
     /// that closes.
-    pub fn buttons(look: &Look, rect: Rect, count: usize) -> (impl Iterator<Item = Rect>, Rect) {
+    pub fn buttons(look: &Look, rect: Rect, count: usize) -> (ToolPlaces, Rect) {
         let (tools, _, close) = Self::places(look, rect, count);
         (tools, close)
     }

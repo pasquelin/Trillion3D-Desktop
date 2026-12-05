@@ -839,15 +839,17 @@ impl Form {
     }
 
     /// The lines in view of the form at `rect` scrolled by `offset` of `fields`, whole (from the
-    /// name to the end of the actions), each cut to `rect`: the field's index and its line.
-    pub fn lines_seen<'s>(
-        &'s self,
-        (text, look): (&Text, &'s Look),
+    /// name to the end of the actions), each cut to `rect`: the field's index and its line, written
+    /// in their order into `into`, as many as it holds. Gives how many were written. No allocation.
+    pub fn lines_seen(
+        &self,
+        (text, look): (&Text, &Look),
         (rect, offset): (Rect, i64),
-        fields: &'s [FormField<'_>],
-    ) -> impl Iterator<Item = (usize, Rect)> + 's {
+        fields: &[FormField<'_>],
+        into: &mut [(usize, Rect)],
+    ) -> usize {
         let lay = Self::lay((text, look), (rect, offset));
-        self.seen((look, lay), fields).map(move |(index, line)| {
+        let seen = self.seen((look, lay), fields).map(|(index, line)| {
             let whole = line.whole();
             let top = whole.y.max(rect.y);
             let bottom = whole.bottom().min(rect.bottom());
@@ -855,6 +857,12 @@ impl Form {
                 index,
                 Rect::new(whole.x, top, whole.w, (bottom - top).max(0)),
             )
-        })
+        });
+        let mut written = 0;
+        for (line, slot) in seen.zip(into.iter_mut()) {
+            *slot = line;
+            written += 1;
+        }
+        written
     }
 }

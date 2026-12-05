@@ -117,11 +117,7 @@ enum Things<'f> {
 
 impl<'f> Things<'f> {
     /// The things `category` of `catalog` lists, among `found` during a search.
-    fn of<C: Catalog + ?Sized>(
-        catalog: &C,
-        found: Option<&'f [(usize, usize)]>,
-        category: usize,
-    ) -> Self {
+    fn of(catalog: &dyn Catalog, found: Option<&'f [(usize, usize)]>, category: usize) -> Self {
         match found {
             None => Self::All(catalog.count(category)),
             Some(found) => {
@@ -158,16 +154,16 @@ impl<'f> Things<'f> {
 }
 
 /// The lines of the list of the categories: all of them first, then each, the one shown ticked.
-struct Categories<'c, C: ?Sized> {
+struct Categories<'c> {
     /// The catalog.
-    catalog: &'c C,
+    catalog: &'c dyn Catalog,
     /// The words of the line that keeps all of them.
     all: &'c str,
     /// The line ticked.
     chosen: usize,
 }
 
-impl<C: Catalog + ?Sized> Lines for Categories<'_, C> {
+impl Lines for Categories<'_> {
     fn count(&self) -> usize {
         self.catalog.categories() + 1
     }
@@ -280,7 +276,7 @@ impl Shelves {
     /// What the pointer looks like over it, of `catalog`: the hand over a head, which folds at a
     /// click; the arrow over a line, which a click lights and a second takes or a drag carries;
     /// not allowed over a thing that cannot be added yet.
-    pub fn cursor<C: Catalog + ?Sized>(&self, catalog: &C) -> super::Cursor {
+    pub fn cursor(&self, catalog: &dyn Catalog) -> super::Cursor {
         match self.hover {
             Some(Hover {
                 at: (category, index),
@@ -337,11 +333,11 @@ impl Shelves {
     /// view, a category left out, the list without `listed`). A line partly in view reaches past
     /// the body. The tests find every part so.
     #[cfg(test)]
-    pub fn part_rect<C: Catalog + ?Sized>(
+    pub fn part_rect(
         &self,
         look: &Look,
         (rect, listed): (Rect, bool),
-        catalog: &C,
+        catalog: &dyn Catalog,
         part: ShelfPart,
     ) -> Option<Rect> {
         let (field, list, body) = Self::parts(look, rect, listed);
@@ -357,7 +353,7 @@ impl Shelves {
     /// The thing under the pointer that cannot be added now, of `catalog`, and where it lies:
     /// what its bubble, which says why, hangs from. Kept with the thing as the pointer met it or
     /// the panel was last drawn, never laid again to be read.
-    pub fn greyed_under<C: Catalog + ?Sized>(&self, catalog: &C) -> Option<((usize, usize), Rect)> {
+    pub fn greyed_under(&self, catalog: &dyn Catalog) -> Option<((usize, usize), Rect)> {
         self.hover
             .filter(|hover| !catalog.playable(hover.at.0, hover.at.1))
             .map(|hover| (hover.at, hover.rect))
@@ -365,10 +361,10 @@ impl Shelves {
 
     /// Where `sought` lies in the body at `body` showing `catalog`, if it is shown.
     #[cfg(test)]
-    fn place_rect<C: Catalog + ?Sized>(
+    fn place_rect(
         &self,
         look: &Look,
-        (catalog, body): (&C, Rect),
+        (catalog, body): (&dyn Catalog, Rect),
         sought: Place,
     ) -> Option<Rect> {
         let mut found = None;
@@ -409,7 +405,7 @@ impl Shelves {
 
     /// The things of `catalog` found by the search, category by category in their order, searched
     /// again first if the words or the catalog changed; `None` without a search.
-    fn finds<C: Catalog + ?Sized>(&self, catalog: &C) -> Option<Ref<'_, Vec<(usize, usize)>>> {
+    fn finds(&self, catalog: &dyn Catalog) -> Option<Ref<'_, Vec<(usize, usize)>>> {
         let query = self.search.text();
         if !searches(query) {
             return None;
@@ -449,10 +445,10 @@ impl Shelves {
     /// until `visit` says to stop; gives the height of them all. The things above the view are
     /// stepped over by their count, not read; a search reads the things it found, not searched
     /// again. A category not shown is left out, and one where the search finds nothing.
-    fn walk<C: Catalog + ?Sized>(
+    fn walk(
         &self,
         look: &Look,
-        (catalog, body, all): (&C, Rect, bool),
+        (catalog, body, all): (&dyn Catalog, Rect, bool),
         mut visit: impl FnMut(Place, Rect) -> bool,
     ) -> i64 {
         #[cfg(test)]
@@ -524,7 +520,7 @@ impl Shelves {
 
     /// The thing that can be added next to the one lit, or the first (`forward`) or the last when
     /// none is lit: sought from the one lit, the things between read, none other.
-    fn next<C: Catalog + ?Sized>(&self, catalog: &C, forward: bool) -> Option<(usize, usize)> {
+    fn next(&self, catalog: &dyn Catalog, forward: bool) -> Option<(usize, usize)> {
         let finds = self.finds(catalog);
         let found = finds.as_deref().map(Vec::as_slice);
         let categories = catalog.categories();
@@ -575,10 +571,10 @@ impl Shelves {
 
     /// What lies under `point` in the body at `body` showing `catalog`, a head or a thing, and
     /// where.
-    fn under<C: Catalog + ?Sized>(
+    fn under(
         &self,
         look: &Look,
-        (catalog, body): (&C, Rect),
+        (catalog, body): (&dyn Catalog, Rect),
         point: (f32, f32),
     ) -> Option<(Place, Rect)> {
         let mut under = None;
@@ -593,10 +589,10 @@ impl Shelves {
 
     /// The thing under `point` in the body at `body` showing `catalog`, if a thing is there, and
     /// where it lies.
-    fn thing_under<C: Catalog + ?Sized>(
+    fn thing_under(
         &self,
         look: &Look,
-        (catalog, body): (&C, Rect),
+        (catalog, body): (&dyn Catalog, Rect),
         point: (f32, f32),
     ) -> Option<((usize, usize), Rect)> {
         thing_of(self.under(look, (catalog, body), point))
@@ -604,7 +600,7 @@ impl Shelves {
 
     /// Follows `catalog` as it changes: a category added has its head (folded open), and what is
     /// lit or under the pointer is let go when its thing is gone.
-    fn follow<C: Catalog + ?Sized>(&mut self, catalog: &C) {
+    fn follow(&mut self, catalog: &dyn Catalog) {
         let categories = catalog.categories();
         if self.heads.len() < categories {
             // Only when the catalog grows: its heads are made once.
@@ -616,13 +612,7 @@ impl Shelves {
     }
 
     /// The offset that brings the thing `at` wholly into view.
-    fn reveal<C: Catalog + ?Sized>(
-        &self,
-        look: &Look,
-        catalog: &C,
-        body: Rect,
-        at: (usize, usize),
-    ) -> i64 {
+    fn reveal(&self, look: &Look, catalog: &dyn Catalog, body: Rect, at: (usize, usize)) -> i64 {
         let mut place = None;
         let top = body.y - self.scroll.offset;
         let content = self.walk(look, (catalog, body, true), |seen, rect| {
@@ -655,7 +645,7 @@ impl Shelves {
     }
 
     /// The lines of the list of the categories of `catalog`, `all` the words of the first.
-    fn lines<'c, C: Catalog + ?Sized>(&self, catalog: &'c C, all: &'c str) -> Categories<'c, C> {
+    fn lines<'c>(&self, catalog: &'c dyn Catalog, all: &'c str) -> Categories<'c> {
         Categories {
             catalog,
             all,
@@ -666,12 +656,12 @@ impl Shelves {
     /// Takes `event` for the panel at `rect` showing `catalog`, with no list of categories: the
     /// tests play it so; the panel plays it with its list ([`Self::event_listed`]).
     #[cfg(test)]
-    pub fn event<C: Catalog + ?Sized>(
+    pub fn event(
         &mut self,
         event: Event<'_>,
         (text, look): (&Text, &Look),
         rect: Rect,
-        catalog: &C,
+        catalog: &dyn Catalog,
     ) -> ShelfIntent {
         let before = self.face();
         let intent = self.play(event, (text, look), (rect, None), catalog);
@@ -681,12 +671,12 @@ impl Shelves {
     /// Takes `event` for the panel at `rect` showing `catalog`, the list of its categories at the
     /// end of its bar (`all` the words of the line that keeps every category): the list opens
     /// there in a surface of its own, whose events go to [`Self::event_surface`].
-    pub fn event_listed<C: Catalog + ?Sized>(
+    pub fn event_listed(
         &mut self,
         event: Event<'_>,
         (text, look): (&Text, &Look),
         rect: Rect,
-        (catalog, all): (&C, &str),
+        (catalog, all): (&dyn Catalog, &str),
     ) -> ShelfIntent {
         let before = self.face();
         let intent = self.play(event, (text, look), (rect, Some(all)), catalog);
@@ -743,12 +733,12 @@ impl Shelves {
 
     /// Takes `event` for the panel at `rect` showing `catalog`, with the list of its categories
     /// if `all` (the words of its first line) is given.
-    fn play<C: Catalog + ?Sized>(
+    fn play(
         &mut self,
         event: Event<'_>,
         (text, look): (&Text, &Look),
         (rect, all): (Rect, Option<&str>),
-        catalog: &C,
+        catalog: &dyn Catalog,
     ) -> ShelfIntent {
         self.follow(catalog);
         let (field, list, body) = Self::parts(look, rect, all.is_some());
@@ -849,21 +839,21 @@ impl Shelves {
 
     /// What the open list of the categories of `catalog` opens over the content, hanging from
     /// the list at the end of the bar, if it is open; `all` the words of its first line.
-    pub fn surface<C: Catalog + ?Sized>(
+    pub fn surface(
         &self,
         (text, look): (&Text, &Look),
-        (catalog, all): (&C, &str),
+        (catalog, all): (&dyn Catalog, &str),
     ) -> Option<Surface> {
         self.list
             .surface_lines((text, look), &self.lines(catalog, all))
     }
 
     /// Takes `event`, in the pixels of the surface of the list of the categories (`size` large).
-    pub fn event_surface<C: Catalog + ?Sized>(
+    pub fn event_surface(
         &mut self,
         event: Event<'_>,
         look: &Look,
-        (catalog, all): (&C, &str),
+        (catalog, all): (&dyn Catalog, &str),
         size: (i64, i64),
     ) -> ShelfIntent {
         let before = self.face();
@@ -875,10 +865,10 @@ impl Shelves {
 
     /// What the pointer looks like at `point` of the surface of the list of the categories, `size`
     /// large.
-    pub fn surface_cursor<C: Catalog + ?Sized>(
+    pub fn surface_cursor(
         &self,
         look: &Look,
-        (catalog, all): (&C, &str),
+        (catalog, all): (&dyn Catalog, &str),
         at: ((i64, i64), (f32, f32)),
     ) -> super::Cursor {
         self.list
@@ -886,11 +876,11 @@ impl Shelves {
     }
 
     /// Draws the list of the categories at (0, 0) of the canvas of its surface, `size` large.
-    pub fn draw_surface<C: Catalog + ?Sized>(
+    pub fn draw_surface(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
-        (catalog, all): (&C, &str),
+        (catalog, all): (&dyn Catalog, &str),
         size: (i64, i64),
     ) {
         self.list
@@ -900,12 +890,12 @@ impl Shelves {
     /// Draws the panel at `rect` showing `catalog`, with no list of categories, `placeholder` in
     /// its empty search (it says what the search finds): the tests draw it so.
     #[cfg(test)]
-    pub fn draw<C: Catalog + ?Sized>(
+    pub fn draw(
         &mut self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         rect: Rect,
-        catalog: &C,
+        catalog: &dyn Catalog,
         placeholder: &str,
     ) {
         self.paint(canvas, (text, look), (rect, None), catalog, placeholder);
@@ -913,12 +903,12 @@ impl Shelves {
 
     /// Draws the panel at `rect` showing `catalog`, the list of its categories at the end of its
     /// bar showing the category shown or `all`, `placeholder` in its empty search.
-    pub fn draw_listed<C: Catalog + ?Sized>(
+    pub fn draw_listed(
         &mut self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         rect: Rect,
-        (catalog, all): (&C, &str),
+        (catalog, all): (&dyn Catalog, &str),
         placeholder: &str,
     ) {
         self.paint(
@@ -931,12 +921,12 @@ impl Shelves {
     }
 
     /// Draws the panel at `rect` showing `catalog`, with the list of its categories if `all`.
-    fn paint<C: Catalog + ?Sized>(
+    fn paint(
         &mut self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         (rect, all): (Rect, Option<&str>),
-        catalog: &C,
+        catalog: &dyn Catalog,
         placeholder: &str,
     ) {
         let (field, list, body) = Self::parts(look, rect, all.is_some());

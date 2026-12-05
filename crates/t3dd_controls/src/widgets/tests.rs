@@ -926,7 +926,11 @@ fn a_flat_button_of_a_menu_is_clear_at_rest_and_raised_under_the_pointer() {
         "clear at rest"
     );
     let lines = [MenuEntry::Item(MenuItem::new("Ouvrir"))];
-    button.event_button(Event::Move(Rect::middle(rect), NONE), rect, &lines);
+    button.event_button(
+        Event::Move(Rect::middle(rect), NONE),
+        rect,
+        &Entries(&lines),
+    );
     let raised = crate::canvas::mix(look.chassis, look.elevated, look.ghost_hover);
     assert_eq!(
         drawn(&button, &mut canvas),
@@ -948,7 +952,11 @@ fn a_flat_button_of_a_menu_is_clear_at_rest_and_raised_under_the_pointer() {
             .count()
     };
     let mut plain = MenuButton::default();
-    plain.event_button(Event::Move(Rect::middle(rect), NONE), rect, &lines);
+    plain.event_button(
+        Event::Move(Rect::middle(rect), NONE),
+        rect,
+        &Entries(&lines),
+    );
     canvas.fill(0, 0, 200, 40, look.chassis);
     plain.draw_flat_with(
         &mut canvas,
@@ -1340,16 +1348,16 @@ fn a_menu_a_click_opened_stays_open_when_the_pointer_leaves_its_window_for_it() 
     let mut button = MenuButton::default();
     let point = Rect::middle(rect);
     assert_eq!(
-        button.event_button(Event::Down(point, NONE), rect, &lines),
+        button.event_button(Event::Down(point, NONE), rect, &Entries(&lines)),
         Intent::Opened
     );
-    button.event_button(Event::Up(point, NONE), rect, &lines);
-    button.event_button(pointer_gone(NONE), rect, &lines);
+    button.event_button(Event::Up(point, NONE), rect, &Entries(&lines));
+    button.event_button(pointer_gone(NONE), rect, &Entries(&lines));
     assert!(
         button.is_open(),
         "the pointer gone to the menu leaves it open"
     );
-    button.event_button(Event::FocusLost, rect, &lines);
+    button.event_button(Event::FocusLost, rect, &Entries(&lines));
     assert!(!button.is_open(), "the loss of the focus closes it");
 }
 

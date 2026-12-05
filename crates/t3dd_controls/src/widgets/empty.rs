@@ -175,7 +175,7 @@ fn piece_end(words: &str, at: usize) -> usize {
 /// kana, Hangul), never before a closing mark nor after an opening one. A piece wider than the
 /// width has a line of its own. Each piece and each space between two is measured once, a line
 /// being as wide as its pieces and its spaces. No allocation.
-pub fn lines_of<'w>(
+pub(crate) fn lines_of<'w>(
     text: &'w Text,
     style: Style,
     words: &'w str,

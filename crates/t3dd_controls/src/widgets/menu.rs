@@ -123,12 +123,12 @@ pub trait Pictures: Lines {
 }
 
 /// Whether every line of `lines` lies at the same height: only the lines in view are read.
-fn even<L: Lines + ?Sized>(lines: &L) -> bool {
+fn even(lines: &dyn Lines) -> bool {
     lines.plain() || lines.pictured()
 }
 
 /// The height of a line of an even list of `lines` and the gap after it.
-fn even_pitch<L: Lines + ?Sized>(look: &Look, lines: &L) -> (i64, i64) {
+fn even_pitch(look: &Look, lines: &dyn Lines) -> (i64, i64) {
     if lines.pictured() {
         (look.tile_row, 0)
     } else {
@@ -136,23 +136,18 @@ fn even_pitch<L: Lines + ?Sized>(look: &Look, lines: &L) -> (i64, i64) {
     }
 }
 
-impl Lines for [MenuEntry<'_>] {
+/// A list written as its entries, read as the lines of a menu: a slice of entries, given by
+/// reference (`&Entries(&entries)`), so that every list a control reads is a `&dyn Lines`.
+#[derive(Clone, Copy, Debug)]
+pub struct Entries<'a>(pub &'a [MenuEntry<'a>]);
+
+impl Lines for Entries<'_> {
     fn count(&self) -> usize {
-        self.len()
+        self.0.len()
     }
 
     fn entry(&self, index: usize) -> MenuEntry<'_> {
-        self[index]
-    }
-}
-
-impl<const N: usize> Lines for [MenuEntry<'_>; N] {
-    fn count(&self) -> usize {
-        N
-    }
-
-    fn entry(&self, index: usize) -> MenuEntry<'_> {
-        self[index]
+        self.0[index]
     }
 }
 
@@ -285,7 +280,7 @@ struct Columns {
 }
 
 /// The columns the lines of `lines` use: none in an even list, which is not read for them.
-fn columns<L: Lines + ?Sized>(lines: &L) -> Columns {
+fn columns(lines: &dyn Lines) -> Columns {
     let mut columns = Columns {
         ticks: false,
         glyphs: false,
@@ -306,7 +301,7 @@ fn columns<L: Lines + ?Sized>(lines: &L) -> Columns {
 }
 
 /// The size of a list of `lines` laid whole: its width and its height.
-fn natural<L: Lines + ?Sized>(text: &Text, look: &Look, lines: &L) -> (i64, i64) {
+fn natural(text: &Text, look: &Look, lines: &dyn Lines) -> (i64, i64) {
     let columns = columns(lines);
     let style = look.menu_style;
     let mut widest = 0;
@@ -355,9 +350,9 @@ fn list_surface(look: &Look, (anchor, side, gap): (Rect, Side, i64), size: (i64,
 
 /// The entries of a list of `lines` at `menu` scrolled by `offset`, from the top, each with its
 /// index and its rectangle: each entry read once.
-fn rows<'l, L: Lines + ?Sized>(
+fn rows<'l>(
     look: &Look,
-    lines: &'l L,
+    lines: &'l dyn Lines,
     (menu, offset): (Rect, i64),
 ) -> impl Iterator<Item = (usize, MenuEntry<'l>, Rect)> {
     let (x, w) = line_span(look, menu);
@@ -389,11 +384,7 @@ fn line_span(look: &Look, menu: Rect) -> (i64, i64) {
 
 /// The places of the lines of an even list of `lines` seen at `view`, each its index and its
 /// rectangle: no line is read.
-fn seen_even<L: Lines + ?Sized>(
-    look: &Look,
-    lines: &L,
-    view: View,
-) -> impl Iterator<Item = (usize, Rect)> {
+fn seen_even(look: &Look, lines: &dyn Lines, view: View) -> impl Iterator<Item = (usize, Rect)> {
     let (pitch, gap) = even_pitch(look, lines);
     let above = (view.offset - look.menu_padding).max(0) / (pitch + gap).max(1);
     let first = usize::try_from(above).unwrap_or(0).min(lines.count());
@@ -416,7 +407,7 @@ fn even_top(look: &Look, (pitch, gap): (i64, i64), index: usize) -> i64 {
 }
 
 /// The lines of an even list of `lines` a list at `frame` shows at once, one at least.
-fn lines_in<L: Lines + ?Sized>(look: &Look, lines: &L, frame: Rect) -> usize {
+fn lines_in(look: &Look, lines: &dyn Lines, frame: Rect) -> usize {
     let (pitch, gap) = even_pitch(look, lines);
     let room = frame.h - 2 * look.menu_padding + gap;
     usize::try_from(room / (pitch + gap).max(1))
@@ -426,9 +417,9 @@ fn lines_in<L: Lines + ?Sized>(look: &Look, lines: &L, frame: Rect) -> usize {
 
 /// The entries of a list of `lines` seen at `view`, each with its index and its rectangle: in an
 /// even list, only those in view are read.
-fn seen<'l, L: Lines + ?Sized>(
+fn seen<'l>(
     look: &Look,
-    lines: &'l L,
+    lines: &'l dyn Lines,
     view: View,
 ) -> impl Iterator<Item = (usize, MenuEntry<'l>, Rect)> {
     let even = even(lines);
@@ -451,9 +442,9 @@ fn seen<'l, L: Lines + ?Sized>(
 
 /// The line of an even list of `lines` ([`even`]) seen at `view` under `point`, its index and its
 /// rectangle, found from where the point lies: no line is read. None in a gap between two lines.
-fn even_line_at<L: Lines + ?Sized>(
+fn even_line_at(
     look: &Look,
-    lines: &L,
+    lines: &dyn Lines,
     view: View,
     point: (f32, f32),
 ) -> Option<(usize, Rect)> {
@@ -472,9 +463,9 @@ fn even_line_at<L: Lines + ?Sized>(
 /// The entry of a list of `lines` seen at `view` under `point`, its index and its rectangle: only
 /// where the lines are seen ([`View::shown`]), never in the margin a line scrolls under. In an
 /// even list, only that entry is read.
-fn line_at<'l, L: Lines + ?Sized>(
+fn line_at<'l>(
     look: &Look,
-    lines: &'l L,
+    lines: &'l dyn Lines,
     view: View,
     point: (f32, f32),
 ) -> Option<(usize, MenuEntry<'l>, Rect)> {
@@ -489,9 +480,9 @@ fn line_at<'l, L: Lines + ?Sized>(
 }
 
 /// The entry of a list of `lines` seen at `view` under `point`, and its index ([`line_at`]).
-fn entry_at<'l, L: Lines + ?Sized>(
+fn entry_at<'l>(
     look: &Look,
-    lines: &'l L,
+    lines: &'l dyn Lines,
     view: View,
     point: (f32, f32),
 ) -> Option<(usize, MenuEntry<'l>)> {
@@ -499,7 +490,7 @@ fn entry_at<'l, L: Lines + ?Sized>(
 }
 
 /// The next playable entry of `lines` after `from` (before it when not `down`), turning round.
-fn step<L: Lines + ?Sized>(lines: &L, from: Option<usize>, down: bool) -> Option<usize> {
+fn step(lines: &dyn Lines, from: Option<usize>, down: bool) -> Option<usize> {
     let count = lines.count();
     if count == 0 {
         return None;
@@ -530,30 +521,33 @@ fn cursor_of(entry: Option<MenuEntry<'_>>) -> super::Cursor {
 impl Menu {
     /// What the pointer looks like at `point` of the surface of `level`, `size` large, for the
     /// list of `lines`: the hand over a line, not allowed over a line greyed.
-    pub fn cursor_at<L: Lines + ?Sized>(
+    pub fn cursor_at(
         &self,
         (level, look): (Level, &Look),
-        lines: &L,
+        lines: &dyn Lines,
         (size, point): ((i64, i64), (f32, f32)),
     ) -> super::Cursor {
         let frame = Rect::new(0, 0, size.0, size.1);
-        let entry = match level {
-            Level::List => {
-                entry_at(look, lines, self.view(look, lines, frame), point).map(|(_, entry)| entry)
-            }
-            Level::Sub => self.sub_items(lines).and_then(|(_, _, items)| {
-                entry_at(look, items, View::still(frame), point).map(|(_, entry)| entry)
-            }),
-        };
-        cursor_of(entry)
+        match level {
+            Level::List => cursor_of(
+                entry_at(look, lines, self.view(look, lines, frame), point).map(|(_, entry)| entry),
+            ),
+            Level::Sub => match self.sub_items(lines) {
+                Some((_, _, items)) => cursor_of(
+                    entry_at(look, &Entries(items), View::still(frame), point)
+                        .map(|(_, entry)| entry),
+                ),
+                None => cursor_of(None),
+            },
+        }
     }
 
     /// What the pointer looks like at `point` for the list of `lines` lying at `frame` of a
     /// surface that holds more than it (a search over it), in the pixels of that surface.
-    pub fn cursor_framed<L: Lines + ?Sized>(
+    pub fn cursor_framed(
         &self,
         look: &Look,
-        lines: &L,
+        lines: &dyn Lines,
         (frame, point): (Rect, (f32, f32)),
     ) -> super::Cursor {
         let view = self.view(look, lines, frame);
@@ -624,10 +618,10 @@ impl Menu {
     /// The line of the list of `lines` under `point` of its surface, `size` large, and where it
     /// lies there: a greyed line too, whose bubble says why it cannot be played. `None` over a
     /// rule, a margin, or off the list.
-    pub fn line_at<L: Lines + ?Sized>(
+    pub fn line_at(
         &self,
         look: &Look,
-        lines: &L,
+        lines: &dyn Lines,
         (size, point): ((i64, i64), (f32, f32)),
     ) -> Option<(usize, Rect)> {
         let view = self.view(look, lines, Rect::new(0, 0, size.0, size.1));
@@ -638,10 +632,10 @@ impl Menu {
 
     /// Where the line `index` of the list of `lines` lies in its surface, `size` large, if it is
     /// seen there (the self-test points at it).
-    pub fn line_rect<L: Lines + ?Sized>(
+    pub fn line_rect(
         &self,
         look: &Look,
-        lines: &L,
+        lines: &dyn Lines,
         (size, index): ((i64, i64), usize),
     ) -> Option<Rect> {
         self.framed_line_rect(look, lines, (Rect::new(0, 0, size.0, size.1), index))
@@ -649,10 +643,10 @@ impl Menu {
 
     /// Where the line `index` of the list of `lines` lying at `frame` of a surface that holds more
     /// than it (a search over it) lies, in the pixels of that surface, if it is seen there.
-    pub fn framed_line_rect<L: Lines + ?Sized>(
+    pub fn framed_line_rect(
         &self,
         look: &Look,
-        lines: &L,
+        lines: &dyn Lines,
         (frame, index): (Rect, usize),
     ) -> Option<Rect> {
         let view = self.view(look, lines, frame);
@@ -677,11 +671,7 @@ impl Menu {
 
     /// What the list of `lines` opens over the content, if it is open: its anchor in the pixels of
     /// the window that opened it.
-    pub fn surface<L: Lines + ?Sized>(
-        &self,
-        (text, look): (&Text, &Look),
-        lines: &L,
-    ) -> Option<Surface> {
+    pub fn surface(&self, (text, look): (&Text, &Look), lines: &dyn Lines) -> Option<Surface> {
         let anchor = self.anchor?;
         let (width, height) = natural(text, look, lines);
         Some(match anchor {
@@ -705,10 +695,10 @@ impl Menu {
 
     /// What the submenu open opens, the list of `lines` lying at `list` (where its surface was
     /// placed, in the pixels of the window that opened it): at the right of its line.
-    pub fn sub_surface<L: Lines + ?Sized>(
+    pub fn sub_surface(
         &self,
         (text, look): (&Text, &Look),
-        lines: &L,
+        lines: &dyn Lines,
         list: Rect,
     ) -> Option<Surface> {
         let (line, _) = self.sub?;
@@ -723,14 +713,14 @@ impl Menu {
         Some(list_surface(
             look,
             (row, Side::Right, look.menu_gap),
-            natural(text, look, items),
+            natural(text, look, &Entries(items)),
         ))
     }
 
     /// The submenu open: its line, its line lit, its entries.
-    fn sub_items<'e, L: Lines + ?Sized>(
+    fn sub_items<'e>(
         &self,
-        lines: &'e L,
+        lines: &'e dyn Lines,
     ) -> Option<(usize, Option<usize>, &'e [MenuEntry<'e>])> {
         let (line, lit) = self.sub?;
         if line >= lines.count() {
@@ -744,7 +734,7 @@ impl Menu {
 
     /// The list of `lines` at `rect`: how far it is scrolled, kept within its lines, and following
     /// the line lit when the keys moved it.
-    fn view<L: Lines + ?Sized>(&self, look: &Look, lines: &L, rect: Rect) -> View {
+    fn view(&self, look: &Look, lines: &dyn Lines, rect: Rect) -> View {
         let pad = look.menu_padding;
         let mut content = 2 * pad;
         let mut lit_span = None;
@@ -802,11 +792,11 @@ impl Menu {
 
     /// Takes the event of the pointer `event` for the list seen at `list` and the submenu at
     /// `sub` (where each lies, in the pixels of the event; `None` for what is not there).
-    fn pointer<L: Lines + ?Sized>(
+    fn pointer(
         &mut self,
         event: Event<'_>,
         look: &Look,
-        lines: &L,
+        lines: &dyn Lines,
         (list, sub): (Option<View>, Option<(Rect, &[MenuEntry<'_>])>),
     ) -> Intent {
         let sub_view = sub.map(|(rect, items)| (View::still(rect), items));
@@ -832,7 +822,7 @@ impl Menu {
                     // Into the submenu open: what waited loses its turn.
                     self.wanted = None;
                     if let Some((line, _)) = self.sub {
-                        let lit = entry_at(look, items, view, point)
+                        let lit = entry_at(look, &Entries(items), view, point)
                             .filter(|(_, entry)| entry.playable())
                             .map(|(index, _)| index);
                         self.sub = Some((line, lit));
@@ -882,7 +872,7 @@ impl Menu {
                     let Some((line, _)) = self.sub else {
                         return Intent::None;
                     };
-                    return match entry_at(look, items, view, point) {
+                    return match entry_at(look, &Entries(items), view, point) {
                         Some((index, entry)) if entry.chooses() => {
                             self.close();
                             Intent::ChosenIn(line, index)
@@ -913,7 +903,7 @@ impl Menu {
     /// Takes `event` of the window that opened the list of `lines` (the list lies in a surface of
     /// its own): the keys go to the list; a press or the wheel there, or the loss of the focus,
     /// close it.
-    pub fn event_opener<L: Lines + ?Sized>(&mut self, event: Event<'_>, lines: &L) -> Intent {
+    pub fn event_opener(&mut self, event: Event<'_>, lines: &dyn Lines) -> Intent {
         match event {
             Event::Key(key, _) => self.key(key, lines),
             Event::Down(..) | Event::Secondary(..) | Event::Wheel(..) | Event::FocusLost => {
@@ -925,11 +915,11 @@ impl Menu {
 
     /// Takes `event`, in the pixels of the surface of `level` (`size` large), for the list of
     /// `lines`.
-    pub fn event_surface<L: Lines + ?Sized>(
+    pub fn event_surface(
         &mut self,
         (level, event): (Level, Event<'_>),
         look: &Look,
-        lines: &L,
+        lines: &dyn Lines,
         size: (i64, i64),
     ) -> Intent {
         let frame = Rect::new(0, 0, size.0, size.1);
@@ -959,11 +949,11 @@ impl Menu {
 
     /// Takes the clock or the event of the pointer `event` for the list lying at `frame` of a
     /// surface that holds more than it (a search over it), in the pixels of that surface.
-    pub fn event_framed<L: Lines + ?Sized>(
+    pub fn event_framed(
         &mut self,
         event: Event<'_>,
         look: &Look,
-        lines: &L,
+        lines: &dyn Lines,
         frame: Rect,
     ) -> Intent {
         if let Event::Tick(now) = event {
@@ -977,18 +967,18 @@ impl Menu {
 
     /// Measures the lines of `lines` the list lying at `frame` shows at once, what Page Up and
     /// Page Down move by: before a key, which no pointer measured.
-    pub fn fit_page<L: Lines + ?Sized>(&mut self, look: &Look, lines: &L, frame: Rect) {
+    pub fn fit_page(&mut self, look: &Look, lines: &dyn Lines, frame: Rect) {
         self.page = lines_in(look, lines, frame);
     }
 
     /// Draws the lines of `lines` in view at `frame` of a surface that holds more than the list.
     /// A list of pictures is drawn by [`Self::draw_pictures`]: here its lines would show their
     /// words without their pictures.
-    pub fn draw_framed<L: Lines + ?Sized>(
+    pub fn draw_framed(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
-        lines: &L,
+        lines: &dyn Lines,
         frame: Rect,
     ) {
         let view = self.view(look, lines, frame);
@@ -998,11 +988,11 @@ impl Menu {
 
     /// Draws the lines of the list of pictures `lines` in view at `frame` of a surface that holds
     /// more than the list, each with its picture.
-    pub fn draw_pictures<L: Pictures + ?Sized>(
+    pub fn draw_pictures(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
-        lines: &L,
+        lines: &dyn Pictures,
         frame: Rect,
     ) {
         let view = self.view(look, lines, frame);
@@ -1056,7 +1046,7 @@ impl Menu {
     }
 
     /// Takes `key`, in the submenu when the keys are there.
-    fn key<L: Lines + ?Sized>(&mut self, key: Key, lines: &L) -> Intent {
+    fn key(&mut self, key: Key, lines: &dyn Lines) -> Intent {
         // The keys take over from the pointer: what waited loses its turn.
         self.wanted = None;
         if self.in_sub
@@ -1064,7 +1054,7 @@ impl Menu {
         {
             return match key {
                 Key::Up | Key::Down => {
-                    self.sub = Some((line, step(items, lit, key == Key::Down)));
+                    self.sub = Some((line, step(&Entries(items), lit, key == Key::Down)));
                     Intent::None
                 }
                 Key::Left | Key::Escape => {
@@ -1117,7 +1107,7 @@ impl Menu {
                 };
                 match lines.entry(line) {
                     MenuEntry::Submenu(_, items) => {
-                        self.sub = Some((line, step(items, None, true)));
+                        self.sub = Some((line, step(&Entries(items), None, true)));
                         self.in_sub = true;
                         Intent::None
                     }
@@ -1142,11 +1132,11 @@ impl Menu {
 
     /// Draws the surface of `level`, `size` large, from (0, 0) of its own `canvas`, for the list
     /// of `lines` (not a list of pictures: [`Self::draw_pictures`]).
-    pub fn draw_surface<L: Lines + ?Sized>(
+    pub fn draw_surface(
         &self,
         (level, canvas): (Level, &mut Canvas),
         (text, look): (&Text, &Look),
-        lines: &L,
+        lines: &dyn Lines,
         size: (i64, i64),
     ) {
         let frame = Rect::new(0, 0, size.0, size.1);
@@ -1159,7 +1149,13 @@ impl Menu {
             }
             Level::Sub => {
                 if let Some((_, lit, items)) = self.sub_items(lines) {
-                    draw_list(canvas, (text, look), items, View::still(frame), lit);
+                    draw_list(
+                        canvas,
+                        (text, look),
+                        &Entries(items),
+                        View::still(frame),
+                        lit,
+                    );
                 }
             }
         }
@@ -1168,10 +1164,10 @@ impl Menu {
 
 /// Draws the lines of `lines` seen at `view`, the line `lit` lit: only those in view, cut at its
 /// margin ([`View::shown`]).
-fn draw_list<L: Lines + ?Sized>(
+fn draw_list(
     canvas: &mut Canvas,
     (text, look): (&Text, &Look),
-    lines: &L,
+    lines: &dyn Lines,
     view: View,
     lit: Option<usize>,
 ) {

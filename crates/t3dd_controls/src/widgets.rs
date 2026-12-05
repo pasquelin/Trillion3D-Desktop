@@ -156,7 +156,9 @@ mod window;
 pub use about::{AboutCard, AboutWords};
 pub use asset::{AssetField, AssetIntent, AssetSpec};
 pub use axis_mark::{AxisMark, AxisMarkLook};
-pub use browser_bar::{BarIntent, BarLay, BarPart, BarTool, BarView, BarWords, BrowserBar};
+pub use browser_bar::{
+    BAR_MENUS, BarIntent, BarLay, BarPart, BarTool, BarView, BarWords, BrowserBar,
+};
 pub use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
 pub use capture::{
     CaptureIntent, KeyCapture, KeyWords, capital_letter, shortcut_words, single_key, small_letter,
@@ -179,14 +181,14 @@ pub use log_bar::{FACETS, Facet, LogBar, LogIntent, LogWords, bit};
 pub use marks::{
     Glyph, Ground, Rule, Tagged, Words, draw_page_title, draw_value, page_title_height,
 };
-pub use menu::{Level, Menu, MenuEntry, MenuItem};
+pub use menu::{Entries, Level, Lines, Menu, MenuEntry, MenuItem, Pictures};
 pub use menu_button::{MenuButton, OneMenu};
 pub use model::{ModelChoice, ModelIntent, Models};
 pub use module_line::{ModuleLine, ModuleWords};
 pub use name::draw_unsaved_mark;
 pub use number::{NumberField, NumberSpec};
 pub use paint::{Shadow, floating};
-pub use panel_head::PanelHead;
+pub use panel_head::{PanelHead, ToolPlaces};
 pub use progress::{draw_status_task, draw_task, status_task_width};
 pub use property::{
     AlertLine, ChooserColumns, PropertyLine, ResetButton, about_height, draw_about, draw_block,
@@ -202,7 +204,7 @@ pub use setting::SettingLine;
 pub use slider::{Slider, SliderSpec};
 pub use status::{StatusFlyout, StatusLine};
 pub use surface::Surface;
-pub use tab_walk::{tab_target, tab_way};
+pub use tab_walk::{TabPlace, tab_target, tab_way};
 pub use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
 pub use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabStrip};
 pub use tick::{Checkbox, Toggle};
@@ -583,6 +585,7 @@ pub struct Look {
     pub accent_hover: Pixel,
     /// The button that makes a project under the pointer, and the style of its words.
     pub project_hover: Pixel,
+    /// The style of the words of the button that makes a project.
     pub project_button_style: Style,
     /// The button that creates (the « + » of the rail): its ground, under the pointer, its glyph.
     pub create: (Pixel, Pixel, Pixel),
@@ -602,6 +605,7 @@ pub struct Look {
     /// The share of the ground of an empty place a rail offers, and of the veil over the zone
     /// where the panel carried would open.
     pub rail_empty_share: u8,
+    /// The share of the veil over the zone where the panel carried would open, out of 255.
     pub zone_veil_share: u8,
     /// The share of its glyph the ghost of an icon carried keeps, over the ground of its rail.
     pub rail_ghost_share: u8,
@@ -656,6 +660,7 @@ pub struct Look {
     /// The words of the shortcut of a line of a menu, and the space between them and the words of
     /// the line.
     pub menu_shortcut_style: Style,
+    /// The space between the words of the shortcut of a line of a menu and the words of the line.
     pub menu_shortcut_gap: i64,
     /// The tallest a flyout of the status bar or a list of models grows (it scrolls beyond).
     pub flyout_height: i64,
@@ -1166,6 +1171,12 @@ pub struct Small {
 /// Fixed (format): the bytes of a [`Small`]: a number of any size, with its sign and decimals.
 const SMALL_BYTES: usize = 64;
 
+impl Default for Small {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Small {
     /// An empty text.
     pub const fn new() -> Self {
@@ -1176,7 +1187,7 @@ impl Small {
     }
 
     /// `value` written whole (a count, a size): one longer than its room is cut at its end.
-    pub fn of(value: impl std::fmt::Display) -> Self {
+    pub fn of(value: &dyn std::fmt::Display) -> Self {
         use std::fmt::Write as _;
         let mut small = Self::new();
         // A number never outgrows the room: an error would only cut it.

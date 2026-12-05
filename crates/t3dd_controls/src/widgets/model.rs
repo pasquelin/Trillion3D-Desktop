@@ -43,14 +43,14 @@ pub enum ModelIntent {
 
 /// The models found by the search, as the lines of the floating list: each its picture, its name
 /// over where it runs, or greyed over why it cannot be chosen.
-struct Listed<'a, M: Models + ?Sized> {
+struct Listed<'a> {
     /// Every model.
-    models: &'a M,
+    models: &'a dyn Models,
     /// The indices among all of the models found; `None` without a search, every model found.
     kept: Option<Ref<'a, Vec<usize>>>,
 }
 
-impl<M: Models + ?Sized> Listed<'_, M> {
+impl Listed<'_> {
     /// The index among all of the model at `place` among those found.
     fn source(&self, place: usize) -> Option<usize> {
         match &self.kept {
@@ -73,7 +73,7 @@ impl<M: Models + ?Sized> Listed<'_, M> {
     }
 }
 
-impl<M: Models + ?Sized> Lines for Listed<'_, M> {
+impl Lines for Listed<'_> {
     fn count(&self) -> usize {
         self.kept
             .as_ref()
@@ -92,7 +92,7 @@ impl<M: Models + ?Sized> Lines for Listed<'_, M> {
     }
 }
 
-impl<M: Models + ?Sized> Pictures for Listed<'_, M> {
+impl Pictures for Listed<'_> {
     fn picture_line(&self, place: usize) -> Option<(MenuItem<'_>, (Icon, Pixel))> {
         self.source(place).map(|index| self.line(index))
     }
@@ -162,11 +162,7 @@ impl ModelChoice {
 
     /// The models of `models` found by the search `query` in `finds`, as lines of the list:
     /// searched again only when the words or the models change, never at each image.
-    fn listed<'a, M: Models + ?Sized>(
-        finds: &'a Finds,
-        query: &str,
-        models: &'a M,
-    ) -> Listed<'a, M> {
+    fn listed<'a>(finds: &'a Finds, query: &str, models: &'a dyn Models) -> Listed<'a> {
         let source = (
             std::ptr::from_ref(models).cast::<()>().addr(),
             models.count(),
@@ -180,10 +176,10 @@ impl ModelChoice {
     /// What the pointer looks like at `point` of the surface of its open list of `models`, `size`
     /// large: the bar of text over its search, the hand over a model, not allowed over a model
     /// that cannot be chosen.
-    pub fn surface_cursor<M: Models + ?Sized>(
+    pub fn surface_cursor(
         &self,
         look: &Look,
-        models: &M,
+        models: &dyn Models,
         (size, point): ((i64, i64), (f32, f32)),
     ) -> super::Cursor {
         let (_, search, list) = Self::inside(look, Rect::new(0, 0, size.0, size.1));
@@ -196,10 +192,10 @@ impl ModelChoice {
 
     /// Where the line `place` among the models found lies in the surface of its open list, `size`
     /// large, if it is seen there (the self-test points at it).
-    pub fn line_rect<M: Models + ?Sized>(
+    pub fn line_rect(
         &self,
         look: &Look,
-        models: &M,
+        models: &dyn Models,
         (size, place): ((i64, i64), usize),
     ) -> Option<Rect> {
         let (_, _, list) = Self::inside(look, Rect::new(0, 0, size.0, size.1));
@@ -278,11 +274,11 @@ impl ModelChoice {
     /// `size` large when open: closed, Down or a click opens it; open, what is typed searches,
     /// the arrows, Enter and Escape go to the list, and a press, the wheel or the loss of the
     /// focus there close it.
-    pub fn event_field<M: Models + ?Sized>(
+    pub fn event_field(
         &mut self,
         event: Event<'_>,
         (text, look): (&Text, &Look),
-        (rect, models): (Rect, &M),
+        (rect, models): (Rect, &dyn Models),
         size: (i64, i64),
     ) -> ModelIntent {
         if !self.list.is_open() {
@@ -304,12 +300,7 @@ impl ModelChoice {
 
     /// What its open list of `models` opens over the content, under the control at `rect`, if
     /// open.
-    pub fn surface<M: Models + ?Sized>(
-        &self,
-        look: &Look,
-        rect: Rect,
-        models: &M,
-    ) -> Option<Surface> {
+    pub fn surface(&self, look: &Look, rect: Rect, models: &dyn Models) -> Option<Surface> {
         self.list.is_open().then(|| {
             let found = Self::listed(&self.finds, self.search.text(), models).count();
             Self::surface_of(look, rect, found)
@@ -317,11 +308,11 @@ impl ModelChoice {
     }
 
     /// Takes `event`, in the pixels of the surface of its list (`size` large).
-    pub fn event_surface<M: Models + ?Sized>(
+    pub fn event_surface(
         &mut self,
         event: Event<'_>,
         (text, look): (&Text, &Look),
-        models: &M,
+        models: &dyn Models,
         size: (i64, i64),
     ) -> ModelIntent {
         if !self.list.is_open() {
@@ -332,7 +323,7 @@ impl ModelChoice {
     }
 
     /// What `intent` of the list of the models found means: a choice closes the list.
-    fn meant<M: Models + ?Sized>(&mut self, intent: Intent, models: &M) -> ModelIntent {
+    fn meant(&mut self, intent: Intent, models: &dyn Models) -> ModelIntent {
         match intent {
             Intent::Chosen(place) => {
                 let index = Self::listed(&self.finds, self.search.text(), models).source(place);
@@ -352,11 +343,11 @@ impl ModelChoice {
     /// goes to what it went down on, and so do its moves and its release; the wheel goes to the
     /// list only over it; a move with no press lights both (the button of the search, a line), and
     /// the pointer gone from the window puts both out.
-    fn play<M: Models + ?Sized>(
+    fn play(
         &mut self,
         event: Event<'_>,
         (text, look): (&Text, &Look),
-        models: &M,
+        models: &dyn Models,
         (frame, search, list): (Rect, Rect, Rect),
     ) -> ModelIntent {
         let (to_search, to_list) = match event {
@@ -431,12 +422,12 @@ impl ModelChoice {
     /// Draws the control at `rect` showing the model `chosen` of `models` (its picture, its name
     /// over where it runs), or `none` when no model serves yet. No chevron: the whole field is the
     /// button.
-    pub fn draw<M: Models + ?Sized>(
+    pub fn draw(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         rect: Rect,
-        (models, chosen): (&M, Option<usize>),
+        (models, chosen): (&dyn Models, Option<usize>),
         none: &str,
     ) {
         paint::field_frame(canvas, look, rect, self.button.disabled, None);
@@ -453,11 +444,11 @@ impl ModelChoice {
 
     /// Draws its open list of `models` at (0, 0) of the canvas of its surface, `size` large,
     /// `placeholder` in its empty search.
-    pub fn draw_surface<M: Models + ?Sized>(
+    pub fn draw_surface(
         &mut self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
-        models: &M,
+        models: &dyn Models,
         placeholder: &str,
         size: (i64, i64),
     ) {

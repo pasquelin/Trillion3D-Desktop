@@ -45,7 +45,8 @@ fn a_menu_chooses_by_keys_skips_what_cannot_play_and_opens_its_submenu() {
     let mut menu = Menu::default();
     menu.open_under(OPENER, None);
     assert!(menu.is_open());
-    let key = |menu: &mut Menu, key: Key| menu.event_opener(Event::Key(key, NONE), &ENTRIES);
+    let key =
+        |menu: &mut Menu, key: Key| menu.event_opener(Event::Key(key, NONE), &Entries(&ENTRIES));
     // Down lands on « Dupliquer » (the title is skipped), then skips « Coller », which cannot play.
     key(&mut menu, Key::Down);
     key(&mut menu, Key::Down);
@@ -62,7 +63,7 @@ fn a_menu_chooses_by_keys_skips_what_cannot_play_and_opens_its_submenu() {
     assert_eq!(key(&mut menu, Key::Escape), Intent::Closed);
     menu.open_under(OPENER, None);
     assert_eq!(
-        menu.event_opener(Event::Down((700.0, 500.0), NONE), &ENTRIES),
+        menu.event_opener(Event::Down((700.0, 500.0), NONE), &Entries(&ENTRIES)),
         Intent::Closed
     );
 }
@@ -125,7 +126,7 @@ fn a_menu_chooses_by_a_click_and_a_line_that_cannot_play_does_nothing() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let mut menu = Menu::default();
     menu.open_under(OPENER, None);
-    let Some(surface) = menu.surface((&text, &look), &ENTRIES) else {
+    let Some(surface) = menu.surface((&text, &look), &Entries(&ENTRIES)) else {
         panic!("the menu is open");
     };
     let size = surface.size;
@@ -137,7 +138,8 @@ fn a_menu_chooses_by_a_click_and_a_line_that_cannot_play_does_nothing() {
         )
     };
     let play = |menu: &mut Menu, point| {
-        click(point).map(|event| menu.event_surface((Level::List, event), &look, &ENTRIES, size))
+        click(point)
+            .map(|event| menu.event_surface((Level::List, event), &look, &Entries(&ENTRIES), size))
     };
     assert_eq!(
         play(&mut menu, line(2)),
@@ -2635,10 +2637,13 @@ fn a_button_with_a_menu_opens_it_and_chooses_a_line() {
     );
     let mut button = MenuButton::default();
     let [down, up] = click(Rect::middle(rect));
-    assert_eq!(button.event_button(down, rect, &ENTRIES), Intent::Opened);
-    button.event_button(up, rect, &ENTRIES);
-    button.event_button(Event::Key(Key::Down, NONE), rect, &ENTRIES);
-    let chosen = button.event_button(Event::Key(Key::Enter, NONE), rect, &ENTRIES);
+    assert_eq!(
+        button.event_button(down, rect, &Entries(&ENTRIES)),
+        Intent::Opened
+    );
+    button.event_button(up, rect, &Entries(&ENTRIES));
+    button.event_button(Event::Key(Key::Down, NONE), rect, &Entries(&ENTRIES));
+    let chosen = button.event_button(Event::Key(Key::Enter, NONE), rect, &Entries(&ENTRIES));
     assert_eq!(
         chosen,
         Intent::Chosen(1),
@@ -2647,10 +2652,13 @@ fn a_button_with_a_menu_opens_it_and_chooses_a_line() {
     assert!(!button.is_open());
     // A press on the button while its menu is open closes it.
     let [press, release] = click(Rect::middle(rect));
-    button.event_button(press, rect, &ENTRIES);
-    button.event_button(release, rect, &ENTRIES);
+    button.event_button(press, rect, &Entries(&ENTRIES));
+    button.event_button(release, rect, &Entries(&ENTRIES));
     assert!(button.is_open());
-    assert_eq!(button.event_button(press, rect, &ENTRIES), Intent::Closed);
+    assert_eq!(
+        button.event_button(press, rect, &Entries(&ENTRIES)),
+        Intent::Closed
+    );
     assert!(!button.is_open());
 }
 

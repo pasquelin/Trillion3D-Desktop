@@ -13,7 +13,7 @@
 //! hides it.
 
 use super::found::{Finds, Found};
-use super::menu::{Lines, Menu, MenuEntry, MenuItem};
+use super::menu::{Entries, Lines, Menu, MenuEntry, MenuItem};
 use super::pointer::Pointer;
 use super::surface::Surface;
 use super::{
@@ -147,6 +147,12 @@ const BUTTONS: [Icon; 3] = [Icon::ArrowLeft, Icon::Search, Icon::ArrowDiagonal];
 /// What each tool of the field means: take, show, open.
 const TOOL_INTENTS: [AssetIntent; 3] = [AssetIntent::Take, AssetIntent::Show, AssetIntent::Open];
 
+impl Default for AssetField {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AssetField {
     /// A field. Off the images: it allocates the storage of its search.
     pub fn new() -> Self {
@@ -238,7 +244,7 @@ impl AssetField {
             let whole = Rect::new(0, 0, size.0, size.1);
             return self
                 .list
-                .cursor_framed(look, &self.tool_lines()[..], (whole, point));
+                .cursor_framed(look, &Entries(&self.tool_lines()), (whole, point));
         }
         let (search, list) = Self::surface_parts(look, size);
         if search.contains(point) {
@@ -332,7 +338,7 @@ impl AssetField {
             return self.closed_event(event, (text, look), (rect, spec));
         }
         if self.tools_open {
-            let intent = self.list.event_opener(event, &self.tool_lines()[..]);
+            let intent = self.list.event_opener(event, &Entries(&self.tool_lines()));
             return Self::meant_tool(intent);
         }
         if Self::typed(event) {
@@ -354,7 +360,9 @@ impl AssetField {
         files: &[&str],
     ) -> Option<Surface> {
         if self.tools_open {
-            let list = self.list.surface((text, look), &self.tool_lines()[..])?;
+            let list = self
+                .list
+                .surface((text, look), &Entries(&self.tool_lines()))?;
             let more = self.parts(look, rect).1[0];
             return Some(Surface {
                 anchor: more,
@@ -396,10 +404,12 @@ impl AssetField {
         if self.tools_open {
             let lines = self.tool_lines();
             let intent = match event {
-                Event::Key(..) | Event::FocusLost => self.list.event_opener(event, &lines[..]),
+                Event::Key(..) | Event::FocusLost => {
+                    self.list.event_opener(event, &Entries(&lines))
+                }
                 _ => {
                     let whole = Rect::new(0, 0, size.0, size.1);
-                    self.list.event_framed(event, look, &lines[..], whole)
+                    self.list.event_framed(event, look, &Entries(&lines), whole)
                 }
             };
             return Self::meant_tool(intent);
@@ -434,7 +444,7 @@ impl AssetField {
         paint::surface_frame(canvas, look, whole);
         if self.tools_open {
             self.list
-                .draw_framed(canvas, (text, look), &self.tool_lines()[..], whole);
+                .draw_framed(canvas, (text, look), &Entries(&self.tool_lines()), whole);
             return;
         }
         let (search, list) = Self::surface_parts(look, size);

@@ -16,3 +16,6 @@ pub mod snapshot;
 pub mod text;
 pub mod theme;
 pub mod widgets;
+
+#[cfg(test)]
+mod public_surface_tests;

@@ -240,7 +240,7 @@ const BLUR_REACH: i64 = 2;
 pub fn floating(
     (canvas, content, shadow): (&mut Canvas, &mut Canvas, &mut Shadow),
     (look, bubble): (&Look, bool),
-    draw: impl FnOnce(&mut Canvas, (i64, i64)),
+    draw: &mut dyn FnMut(&mut Canvas, (i64, i64)),
 ) -> (i64, i64) {
     let whole = (i64::from(canvas.width()), i64::from(canvas.height()));
     let (left, top, right, bottom) = look.floating.margins();
@@ -621,7 +621,7 @@ mod tests {
         let drawn = floating(
             (&mut window, &mut content, &mut shadow),
             (&look, false),
-            |canvas, size| {
+            &mut |canvas, size| {
                 surface_frame(canvas, &look, Rect::new(0, 0, size.0, size.1));
             },
         );
@@ -678,7 +678,7 @@ mod tests {
         floating(
             (&mut window, &mut content, &mut shadow),
             (&look, true),
-            |canvas, size| {
+            &mut |canvas, size| {
                 bubble_frame(canvas, &look, Rect::new(0, 0, size.0, size.1));
             },
         );

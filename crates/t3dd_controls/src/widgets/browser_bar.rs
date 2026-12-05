@@ -72,6 +72,9 @@ pub struct BarTool<'a> {
 /// The rank at which the order and the sizes fold into « ⋯ », the first to go.
 const ORDER_RANK: u8 = 1;
 
+/// Fixed (structure): the menus of the bar, the order's and « ⋯ ».
+pub const BAR_MENUS: usize = 2;
+
 /// The words of a bar, from the table of labels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BarWords<'a> {
@@ -746,7 +749,7 @@ impl BrowserBar {
 
     /// Its menus, the order's (a list, opened by a click) and « ⋯ » (which follows the pointer):
     /// what the window gives the clock to, and the pointer over their surface.
-    pub fn menus_mut(&mut self) -> impl Iterator<Item = &mut MenuButton> {
+    pub fn menus_mut(&mut self) -> std::array::IntoIter<&mut MenuButton, BAR_MENUS> {
         [&mut self.order, &mut self.more].into_iter()
     }
 

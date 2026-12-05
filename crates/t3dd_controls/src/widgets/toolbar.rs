@@ -9,7 +9,7 @@
 //! its own ([`super::Surface`]). The item under the pointer is given with its place, for the
 //! tooltip that names it.
 
-use super::menu::{Level, MenuEntry};
+use super::menu::{Entries, Level, MenuEntry};
 use super::menu_button::{Opening, opens_at};
 use super::surface::Surface;
 use super::tooltip::Placement;
@@ -297,7 +297,7 @@ impl Toolbar {
 
     /// The buttons of its items and their lists: what the window gives the clock to, and the
     /// pointer over the surface of the list open.
-    pub fn menus_mut(&mut self) -> impl Iterator<Item = &mut MenuButton> {
+    pub fn menus_mut(&mut self) -> std::slice::IterMut<'_, MenuButton> {
         self.items.iter_mut()
     }
 
@@ -392,7 +392,12 @@ impl Toolbar {
                 Event::Down(..) | Event::Secondary(..) if !asked => {
                     let _ = self.items[open].close();
                 }
-                _ => return Self::intent(open, self.items[open].event_button(event, rect, lines)),
+                _ => {
+                    return Self::intent(
+                        open,
+                        self.items[open].event_button(event, rect, &Entries(lines)),
+                    );
+                }
             }
         }
         if !event.is_pointer() {
@@ -461,7 +466,7 @@ impl Toolbar {
     ) -> Option<Surface> {
         let open = self.open()?;
         let lines = items.get(open)?.lines()?;
-        self.items[open].surface((level, list), (text, look), lines)
+        self.items[open].surface((level, list), (text, look), &Entries(lines))
     }
 
     /// What the pointer looks like at `point` of the surface of `level`, `size` large, of the
@@ -477,7 +482,7 @@ impl Toolbar {
                 .get(open)
                 .and_then(ToolItem::lines)
                 .map_or(super::Cursor::Default, |lines| {
-                    self.items[open].surface_cursor((level, look), lines, at)
+                    self.items[open].surface_cursor((level, look), &Entries(lines), at)
                 }),
             None => super::Cursor::Default,
         }
@@ -497,7 +502,7 @@ impl Toolbar {
         let Some(lines) = items.get(open).and_then(ToolItem::lines) else {
             return Self::intent(open, self.items[open].close());
         };
-        let intent = self.items[open].event_surface((level, event), look, lines, size);
+        let intent = self.items[open].event_surface((level, event), look, &Entries(lines), size);
         Self::intent(open, intent)
     }
 
@@ -512,7 +517,7 @@ impl Toolbar {
         if let Some(open) = self.open()
             && let Some(lines) = items.get(open).and_then(ToolItem::lines)
         {
-            self.items[open].draw_surface((level, canvas), (text, look), lines, size);
+            self.items[open].draw_surface((level, canvas), (text, look), &Entries(lines), size);
         }
     }
 

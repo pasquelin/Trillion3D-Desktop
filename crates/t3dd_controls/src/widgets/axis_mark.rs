@@ -13,8 +13,11 @@ use crate::text::{Style, Text};
 pub struct AxisMarkLook {
     /// The length of an arm, the radius of a disc and of a dot, the thickness of an arm.
     pub arm: f32,
+    /// The radius of a disc.
     pub disc: f32,
+    /// The radius of a dot.
     pub dot: f32,
+    /// The thickness of an arm.
     pub line: f32,
     /// The opacity of a dot, out of 255.
     pub dot_opacity: u8,
@@ -24,6 +27,7 @@ pub struct AxisMarkLook {
     pub readout_from_end: (i64, i64),
     /// The colors of the axes x, y and z, and of their letters.
     pub colors: [Pixel; 3],
+    /// The color of their letters.
     pub letter: Pixel,
 }
 

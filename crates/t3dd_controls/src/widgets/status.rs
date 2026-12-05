@@ -137,7 +137,7 @@ impl StatusFlyout {
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
-        (lines, count): (impl Iterator<Item = StatusLine<'a>>, usize),
+        (lines, count): (&mut dyn Iterator<Item = StatusLine<'a>>, usize),
         size: (i64, i64),
     ) {
         if !self.is_open() {

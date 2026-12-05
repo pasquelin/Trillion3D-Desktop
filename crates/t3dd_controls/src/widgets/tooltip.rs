@@ -57,6 +57,12 @@ pub struct Tooltip {
     words: String,
 }
 
+impl Default for Tooltip {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Tooltip {
     /// A bubble set aside while its host reads what it should say: no room reserved.
     pub const ASIDE: Self = Self {

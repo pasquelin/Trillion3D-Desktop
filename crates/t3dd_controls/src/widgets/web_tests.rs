@@ -1015,7 +1015,12 @@ fn the_arrow_of_a_line_that_opens_a_submenu_is_in_the_muted_ink_of_a_shortcut() 
     let mut menu = super::menu::Menu::default();
     menu.open_beside(Rect::new(0, 0, 40, 40));
     let mut canvas = canvas(size.0 as u32, size.1 as u32);
-    menu.draw_surface((Level::List, &mut canvas), (&text, &look), &lines, size);
+    menu.draw_surface(
+        (Level::List, &mut canvas),
+        (&text, &look),
+        &Entries(&lines),
+        size,
+    );
     let end = size.0 - look.menu_padding - look.field_padding;
     let arrow = Rect::new(
         end - look.glyph_row,
@@ -1074,7 +1079,7 @@ fn a_menu_of_a_right_click_hangs_from_the_pointer_and_names_the_line_under_it_gr
     ];
     let mut menu = Menu::default();
     menu.open_at((300, 120));
-    let Some(surface) = menu.surface((&text, &look), &LINES) else {
+    let Some(surface) = menu.surface((&text, &look), &Entries(&LINES)) else {
         panic!("the menu is open");
     };
     // The point itself, at the top left of the menu, nothing between.
@@ -1083,21 +1088,29 @@ fn a_menu_of_a_right_click_hangs_from_the_pointer_and_names_the_line_under_it_gr
     let size = surface.size;
     let pad = look.menu_padding;
     let middle = |top: i64| ((size.0 / 2) as f32, (top + look.control / 2) as f32);
-    let first = menu.line_at(&look, &LINES, (size, middle(pad)));
+    let first = menu.line_at(&look, &Entries(&LINES), (size, middle(pad)));
     assert_eq!(first.map(|(index, _)| index), Some(0));
     let rule = pad + look.control + look.menu_gap;
     assert_eq!(
-        menu.line_at(&look, &LINES, (size, ((size.0 / 2) as f32, rule as f32))),
+        menu.line_at(
+            &look,
+            &Entries(&LINES),
+            (size, ((size.0 / 2) as f32, rule as f32))
+        ),
         None,
         "a rule names no line"
     );
     let greyed_top = rule + 2 * pad + look.edge + look.menu_gap;
-    let Some((index, row)) = menu.line_at(&look, &LINES, (size, middle(greyed_top))) else {
+    let Some((index, row)) = menu.line_at(&look, &Entries(&LINES), (size, middle(greyed_top)))
+    else {
         panic!("the greyed line is named too");
     };
     assert_eq!(index, 2);
     assert_eq!(row.y, greyed_top);
-    assert_eq!(menu.line_at(&look, &LINES, (size, (-1.0, 1.0))), None);
+    assert_eq!(
+        menu.line_at(&look, &Entries(&LINES), (size, (-1.0, 1.0))),
+        None
+    );
 }
 
 #[test]
@@ -1124,7 +1137,13 @@ fn a_menu_shows_the_hand_over_a_line_not_allowed_over_a_greyed_one_and_the_statu
     let size = (200, 200);
     let column = |menu: &Menu, level: Level| -> Vec<Cursor> {
         (0..size.1)
-            .map(|y| menu.cursor_at((level, &look), &LINES[..], (size, (100.0, y as f32))))
+            .map(|y| {
+                menu.cursor_at(
+                    (level, &look),
+                    &Entries(&LINES[..]),
+                    (size, (100.0, y as f32)),
+                )
+            })
             .collect()
     };
     let seen = column(&menu, Level::List);
@@ -1150,7 +1169,7 @@ fn a_menu_shows_the_hand_over_a_line_not_allowed_over_a_greyed_one_and_the_statu
     menu.event_surface(
         (Level::List, Event::Down(row(2), NONE)),
         &look,
-        &LINES,
+        &Entries(&LINES),
         size,
     );
     let sub = column(&menu, Level::Sub);
@@ -1200,11 +1219,16 @@ fn a_menu_keeps_8_at_its_end_for_its_bar_writes_its_shortcuts_in_10_and_grows_to
     menu.event_surface(
         (Level::List, Event::Move(middle, NONE)),
         &look,
-        &LINES,
+        &Entries(&LINES),
         size,
     );
     let mut canvas = canvas(200, 40);
-    menu.draw_surface((Level::List, &mut canvas), (&text, &look), &LINES, size);
+    menu.draw_surface(
+        (Level::List, &mut canvas),
+        (&text, &look),
+        &Entries(&LINES),
+        size,
+    );
     let y = middle.1 as i64;
     assert_eq!(canvas.pixel(look.menu_padding + 1, y), Some(look.accent));
     assert_eq!(canvas.pixel(200 - 8 - 1, y), Some(look.accent));
@@ -1229,7 +1253,7 @@ fn the_shortcut_of_a_line_of_a_menu_stands_20_after_its_words() {
     let mut menu = Menu::default();
     menu.open_beside(Rect::new(0, 0, 40, 40));
     let width = |lines: &[MenuEntry<'_>]| {
-        menu.surface((&text, &look), lines)
+        menu.surface((&text, &look), &Entries(lines))
             .map(|surface| surface.size.0)
     };
     let (Some(bare), Some(keyed)) = (width(&bare), width(&keyed)) else {

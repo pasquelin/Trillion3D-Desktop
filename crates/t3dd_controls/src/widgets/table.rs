@@ -297,12 +297,12 @@ impl Table {
 
     /// Takes `event` for the table at `rect` (its head the first line) of `columns` and `cells`:
     /// the wheel and the bar scroll its rows, a row chosen by a key is brought into view.
-    pub fn event<C: Cells + ?Sized>(
+    pub fn event(
         &mut self,
         event: Event<'_>,
         look: &Look,
         rect: Rect,
-        (columns, cells): (&[Column<'_>], &C),
+        (columns, cells): (&[Column<'_>], &dyn Cells),
     ) -> TableIntent {
         let (head, body, rows) = self.parts(look, rect, cells.rows());
         // A source that shrank: no row past its end stays chosen.
@@ -355,13 +355,13 @@ impl Table {
     }
 
     /// Draws the table at `rect` of `columns` and `cells`: only the rows in view, then their bar.
-    pub fn draw<C: Cells + ?Sized>(
+    pub fn draw(
         &self,
         canvas: &mut Canvas,
         text: &Text,
         look: &Look,
         rect: Rect,
-        (columns, cells): (&[Column<'_>], &C),
+        (columns, cells): (&[Column<'_>], &dyn Cells),
     ) {
         let (head, body, rows) = self.parts(look, rect, cells.rows());
         // The head stands across the same width as the rows: one lay of the columns for both.

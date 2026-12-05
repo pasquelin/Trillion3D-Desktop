@@ -288,12 +288,7 @@ impl MenuButton {
     /// of its own: closed, a click opens it; open, the keys go to the menu (a walk of its lines
     /// asks it by the keys), and a press, the wheel or the loss of the focus there close it.
     /// Gives [`Intent::Opened`], [`Intent::Chosen`], [`Intent::ChosenIn`] or [`Intent::Closed`].
-    pub fn event_button<L: Lines + ?Sized>(
-        &mut self,
-        event: Event<'_>,
-        rect: Rect,
-        lines: &L,
-    ) -> Intent {
+    pub fn event_button(&mut self, event: Event<'_>, rect: Rect, lines: &dyn Lines) -> Intent {
         if let Event::Tick(now) = event {
             return self.tick(now);
         }
@@ -319,11 +314,11 @@ impl MenuButton {
     /// before the move). A press on the button asks it, as a click opens it: it stays, and takes
     /// the keys. Crossed by the pointer only, it takes no key, and a press away closes it and
     /// plays where it falls ([`Intent::None`]).
-    pub fn event_hover<L: Lines + ?Sized>(
+    pub fn event_hover(
         &mut self,
         event: Event<'_>,
         rect: Rect,
-        lines: &L,
+        lines: &dyn Lines,
         grace: u64,
     ) -> Intent {
         let open = self.menu.is_open();
@@ -355,11 +350,11 @@ impl MenuButton {
 
     /// What its open menu of `lines` opens over the content (`Level::List`), or its submenu open
     /// (`Level::Sub`, the list lying at `list`, where its surface was placed).
-    pub fn surface<L: Lines + ?Sized>(
+    pub fn surface(
         &self,
         (level, list): (Level, Rect),
         (text, look): (&Text, &Look),
-        lines: &L,
+        lines: &dyn Lines,
     ) -> Option<Surface> {
         match level {
             Level::List => self.menu.surface((text, look), lines),
@@ -369,31 +364,31 @@ impl MenuButton {
 
     /// What the pointer looks like at `point` of the surface of `level`, `size` large, of its
     /// open menu of `lines`.
-    pub fn surface_cursor<L: Lines + ?Sized>(
+    pub fn surface_cursor(
         &self,
         (level, look): (Level, &Look),
-        lines: &L,
+        lines: &dyn Lines,
         at: ((i64, i64), (f32, f32)),
     ) -> super::Cursor {
         self.menu.cursor_at((level, look), lines, at)
     }
 
     /// Where the line `index` of its open menu of `lines` lies in its surface, `size` large.
-    pub fn line_rect<L: Lines + ?Sized>(
+    pub fn line_rect(
         &self,
         look: &Look,
-        lines: &L,
+        lines: &dyn Lines,
         at: ((i64, i64), usize),
     ) -> Option<Rect> {
         self.menu.line_rect(look, lines, at)
     }
 
     /// Takes `event`, in the pixels of the surface of `level` (`size` large).
-    pub fn event_surface<L: Lines + ?Sized>(
+    pub fn event_surface(
         &mut self,
         (level, event): (Level, Event<'_>),
         look: &Look,
-        lines: &L,
+        lines: &dyn Lines,
         size: (i64, i64),
     ) -> Intent {
         if let Event::Tick(now) = event
@@ -416,11 +411,11 @@ impl MenuButton {
     }
 
     /// Draws the surface of `level` at (0, 0) of its canvas, `size` large.
-    pub fn draw_surface<L: Lines + ?Sized>(
+    pub fn draw_surface(
         &self,
         (level, canvas): (Level, &mut Canvas),
         (text, look): (&Text, &Look),
-        lines: &L,
+        lines: &dyn Lines,
         size: (i64, i64),
     ) {
         self.menu

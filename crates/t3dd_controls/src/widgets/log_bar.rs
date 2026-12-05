@@ -31,8 +31,11 @@ pub fn bit(place: usize) -> u32 {
 /// values kept.
 #[derive(Clone, Copy, Debug)]
 pub struct Facet<'a> {
+    /// Its name.
     pub name: &'a str,
+    /// Its values: their words, and their glyph if they have one.
     pub values: &'a [(&'a str, Option<Icon>)],
+    /// The values kept, one bit each.
     pub chosen: u32,
 }
 
@@ -47,6 +50,7 @@ pub struct LogWords<'a> {
     pub summary: &'a str,
     /// Between two values kept but the last two, and before the last one.
     pub comma: &'a str,
+    /// Before the last value kept.
     pub or: &'a str,
 }
 
@@ -356,7 +360,7 @@ impl LogBar {
     }
 
     /// Its menus: what the window gives the clock to, and the pointer over their surface.
-    pub fn menus_mut(&mut self) -> impl Iterator<Item = &mut MenuButton> {
+    pub fn menus_mut(&mut self) -> std::slice::IterMut<'_, MenuButton> {
         self.menus.iter_mut()
     }
 

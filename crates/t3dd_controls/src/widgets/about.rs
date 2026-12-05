@@ -35,8 +35,11 @@ impl AppMark {
 /// The words of the card of « About ».
 #[derive(Debug, Clone, Copy)]
 pub struct AboutWords<'a> {
+    /// The name of the program.
     pub name: &'a str,
+    /// Its version.
     pub version: &'a str,
+    /// Its rights.
     pub rights: &'a str,
     /// The button to the licences.
     pub licences: &'a str,

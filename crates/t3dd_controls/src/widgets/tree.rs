@@ -462,11 +462,11 @@ impl ScrolledTree {
     /// What the pointer looks like at `point` over the tree at `rect` showing `branches`: the
     /// hand over a row, every row being chosen by a click, and over the button at its end; not
     /// allowed over a row greyed; the arrow under the rows.
-    pub fn cursor_at<B: Branches + ?Sized>(
+    pub fn cursor_at(
         &self,
         look: &Look,
         rect: Rect,
-        (branches, point): (&B, (f32, f32)),
+        (branches, point): (&dyn Branches, (f32, f32)),
     ) -> Cursor {
         let rows = self.rows(look, rect, branches);
         let Some(index) = rows.at(point) else {
@@ -494,7 +494,7 @@ impl ScrolledTree {
     }
 
     /// The rows of `branches` in the view at `rect`, the room of the bar kept at their end.
-    fn rows<B: Branches + ?Sized>(&self, look: &Look, rect: Rect, branches: &B) -> Rows {
+    fn rows(&self, look: &Look, rect: Rect, branches: &dyn Branches) -> Rows {
         self.rows_of(look, rect, branches.count())
     }
 
@@ -532,7 +532,7 @@ impl ScrolledTree {
     }
 
     /// The row the key `key` walks to from `from`, of `branches`.
-    fn walk<B: Branches + ?Sized>(branches: &B, from: Option<usize>, key: Key) -> Option<usize> {
+    fn walk(branches: &dyn Branches, from: Option<usize>, key: Key) -> Option<usize> {
         let last = branches.count().checked_sub(1)?;
         let from = from.map(|from| from.min(last));
         match (key, from) {
@@ -551,12 +551,12 @@ impl ScrolledTree {
     }
 
     /// Takes `event` for the tree at `rect` showing `branches`.
-    pub fn event<B: Branches + ?Sized>(
+    pub fn event(
         &mut self,
         event: Event<'_>,
         look: &Look,
         rect: Rect,
-        branches: &B,
+        branches: &dyn Branches,
     ) -> TreeIntent {
         let rows = self.rows(look, rect, branches);
         if self.scroll.event(event, look, rect, rows.content()) {
@@ -635,12 +635,12 @@ impl ScrolledTree {
 
     /// Takes the pointer `event` over `rows` of `branches`: the row it went down on keeps it
     /// until it goes up.
-    fn point<B: Branches + ?Sized>(
+    fn point(
         &mut self,
         event: Event<'_>,
         look: &Look,
         rows: Rows,
-        branches: &B,
+        branches: &dyn Branches,
     ) -> TreeIntent {
         let (Event::Down(point, _)
         | Event::Move(point, _)
@@ -702,12 +702,12 @@ impl ScrolledTree {
 
     /// Draws the tree at `rect` showing `branches`: only the rows in view, then its bar; the row
     /// `renamed`, if any, shows the one field of text.
-    pub fn draw<B: Branches + ?Sized>(
+    pub fn draw(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         rect: Rect,
-        branches: &B,
+        branches: &dyn Branches,
         renamed: Option<(usize, &mut TextField)>,
     ) {
         self.draw_rows(canvas, (text, look), rect, branches, (renamed, None, None));
@@ -715,11 +715,11 @@ impl ScrolledTree {
 
     /// [`Self::draw`], each eye of the rows drawn told to `eye` where it lies within `rect`, as
     /// it is laid for the drawing: where a caller that greys them ([`Self::grey_eyes`]) says why.
-    pub fn draw_telling_eyes<B: Branches + ?Sized>(
+    pub fn draw_telling_eyes(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
-        (rect, branches): (Rect, &B),
+        (rect, branches): (Rect, &dyn Branches),
         renamed: Option<(usize, &mut TextField)>,
         eye: &mut dyn FnMut(Rect),
     ) {
@@ -731,12 +731,12 @@ impl ScrolledTree {
     /// ([`super::ColumnHead::spans`] across the width of its rows, `rect` less the room of its
     /// bar, which the head shares): each row's name in the first column, its chosen ground across
     /// the whole row, its other cells after, quiet unless the row is chosen.
-    pub fn draw_columns<B: Branches + ?Sized>(
+    pub fn draw_columns(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         rect: Rect,
-        branches: &B,
+        branches: &dyn Branches,
         (columns, spans): (&[Column<'_>], &Spans),
     ) {
         self.draw_rows(
@@ -750,12 +750,12 @@ impl ScrolledTree {
 
     /// Draws the rows in view and the bar, with the field of the row renamed, under columns if
     /// given; each eye drawn told to `eyes`, if given, cut to `rect`.
-    fn draw_rows<B: Branches + ?Sized>(
+    fn draw_rows(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         rect: Rect,
-        branches: &B,
+        branches: &dyn Branches,
         (mut renamed, columns, mut eyes): RowsDrawn<'_, '_, '_>,
     ) {
         let rows = self.rows(look, rect, branches);
@@ -798,11 +798,11 @@ impl ScrolledTree {
 
     /// Draws the ground of the row `index` at `line` if `chosen`, and its cells past the first
     /// column, quiet unless chosen.
-    fn draw_cells<B: Branches + ?Sized>(
+    fn draw_cells(
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         (line, index, chosen): (Rect, usize, bool),
-        branches: &B,
+        branches: &dyn Branches,
         (columns, spans): (&[Column<'_>], &Spans),
     ) {
         if chosen {

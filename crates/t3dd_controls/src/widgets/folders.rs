@@ -127,11 +127,11 @@ impl FolderColumns {
     }
 
     /// The folder under `point` in the columns at `inner`, by its column and its index.
-    fn hit<F: FolderTree + ?Sized>(
+    fn hit(
         &self,
         look: &Look,
         inner: Rect,
-        folders: &F,
+        folders: &dyn FolderTree,
         point: (f32, f32),
     ) -> Option<(usize, usize)> {
         if !inner.contains(point) {
@@ -152,7 +152,7 @@ impl FolderColumns {
     }
 
     /// The deepest column that has a folder chosen, and that folder.
-    fn standing<F: FolderTree + ?Sized>(folders: &F) -> Option<(usize, usize)> {
+    fn standing(folders: &dyn FolderTree) -> Option<(usize, usize)> {
         (0..folders.columns())
             .rev()
             .find_map(|column| folders.chosen(column).map(|index| (column, index)))
@@ -160,12 +160,12 @@ impl FolderColumns {
 
     /// Takes `event` for the folders of `folders` at `rect`: [`Intent::ChosenIn`] with the column
     /// and the index of the folder chosen (the caller then gives the columns after it).
-    pub fn event<F: FolderTree + ?Sized>(
+    pub fn event(
         &mut self,
         event: Event<'_>,
         (text, look): (&Text, &Look),
         rect: Rect,
-        folders: &F,
+        folders: &dyn FolderTree,
     ) -> Intent {
         let (_, frame) = Self::split(text, look, rect);
         let inner = Self::inner(look, frame);
@@ -225,7 +225,7 @@ impl FolderColumns {
     /// Where `key` takes the choice from the folder chosen deepest: up and down its column, into
     /// the first folder of the column after it, back to the folder chosen in the column before;
     /// Enter and Space choose it again.
-    fn walk<F: FolderTree + ?Sized>(folders: &F, key: Key) -> Intent {
+    fn walk(folders: &dyn FolderTree, key: Key) -> Intent {
         let Some((column, index)) = Self::standing(folders) else {
             return if folders.count(0) > 0 && matches!(key, Key::Down | Key::Right) {
                 Intent::ChosenIn(0, 0)
@@ -252,11 +252,11 @@ impl FolderColumns {
     }
 
     /// Where the folder at `index` of `column` of `folders` lies in the whole at `rect`.
-    pub fn folder_rect<F: FolderTree + ?Sized>(
+    pub fn folder_rect(
         &self,
         (text, look): (&Text, &Look),
         rect: Rect,
-        (folders, column, index): (&F, usize, usize),
+        (folders, column, index): (&dyn FolderTree, usize, usize),
     ) -> Rect {
         let (_, frame) = Self::split(text, look, rect);
         let inner = Self::inner(look, frame);
@@ -266,11 +266,11 @@ impl FolderColumns {
     }
 
     /// What the pointer looks like over `point`: the hand over a folder, the arrow elsewhere.
-    pub fn cursor<F: FolderTree + ?Sized>(
+    pub fn cursor(
         &self,
         (text, look): (&Text, &Look),
         rect: Rect,
-        (folders, point): (&F, (f32, f32)),
+        (folders, point): (&dyn FolderTree, (f32, f32)),
     ) -> Cursor {
         let (_, frame) = Self::split(text, look, rect);
         if self
@@ -285,12 +285,12 @@ impl FolderColumns {
 
     /// Draws the folders of `folders` at `rect`, `path` above them, `empty` in a column with no
     /// folder, `reading` in one whose folders are still being read.
-    pub fn draw<F: FolderTree + ?Sized>(
+    pub fn draw(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         rect: Rect,
-        (folders, path, (empty, reading)): (&F, &str, (&str, &str)),
+        (folders, path, (empty, reading)): (&dyn FolderTree, &str, (&str, &str)),
     ) {
         let (path_rect, frame) = Self::split(text, look, rect);
         let style = look.form_style;

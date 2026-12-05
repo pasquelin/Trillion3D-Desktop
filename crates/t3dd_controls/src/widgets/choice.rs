@@ -46,7 +46,7 @@ impl Choice {
     /// (`count` for none: then every click chooses and the keys move nothing).
     /// `next` and `back` are the keys that move the choice (Down and Up for a column, Right and
     /// Left for a row). Gives [`Intent::Chosen`] for a new answer.
-    pub fn event(
+    pub(crate) fn event(
         &mut self,
         event: Event<'_>,
         (count, place): (usize, impl Fn(usize) -> Rect),
@@ -59,7 +59,7 @@ impl Choice {
 
     /// Takes `event` as [`Self::event`] does, `under` giving the answer under a point: for
     /// answers whose places are found together, in one pass.
-    pub fn event_under(
+    pub(crate) fn event_under(
         &mut self,
         event: Event<'_>,
         (count, under): (usize, impl Fn((f32, f32)) -> Option<usize>),

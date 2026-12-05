@@ -824,7 +824,7 @@ impl NavList {
             }
             let mut end = line.right() - self.line_padding(look);
             if let Some(count) = counts.get(index) {
-                let written = super::Small::of(count);
+                let written = super::Small::of(&count);
                 let figures = Style::Figures;
                 let width = text.width(figures, written.as_str());
                 let top = text.centred(figures, line.y, line.h);

@@ -702,7 +702,7 @@ impl IconCache {
 
     /// The icons its current generation holds.
     #[cfg(test)]
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.current.starts.len()
     }
 

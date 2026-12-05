@@ -11,7 +11,7 @@ use super::{
     MenuEntry, MenuItem, Rect, SYSTEM_BUTTONS, Select, StatusFlyout, StatusLine, WindowButton,
     WindowHead, WindowPart, draw_status_task, status_task_width,
 };
-use super::{ModelChoice, ModelIntent, Models, TileSpec};
+use super::{Entries, ModelChoice, ModelIntent, Models, TileSpec};
 use crate::canvas::Canvas;
 
 /// The work area of the screen, in the pixels of the window that opens (the window is 400 by
@@ -116,15 +116,30 @@ fn a_list_opens_at_the_press_a_press_on_its_button_closes_it_for_good_and_the_ar
     // A button with a menu: open at the press; a press on it open closes it, its release does
     // not open it again.
     let mut button = MenuButton::default();
-    assert_eq!(button.event_button(down, field, &ENTRIES), Intent::Opened);
-    assert_eq!(button.event_button(up, field, &ENTRIES), Intent::None);
-    assert_eq!(button.event_button(down, field, &ENTRIES), Intent::Closed);
-    assert_eq!(button.event_button(up, field, &ENTRIES), Intent::None);
+    assert_eq!(
+        button.event_button(down, field, &Entries(&ENTRIES)),
+        Intent::Opened
+    );
+    assert_eq!(
+        button.event_button(up, field, &Entries(&ENTRIES)),
+        Intent::None
+    );
+    assert_eq!(
+        button.event_button(down, field, &Entries(&ENTRIES)),
+        Intent::Closed
+    );
+    assert_eq!(
+        button.event_button(up, field, &Entries(&ENTRIES)),
+        Intent::None
+    );
     assert!(!button.is_open());
     // A press away closes it and is not swallowed: the host plays it on what is under it.
-    button.event_button(down, field, &ENTRIES);
+    button.event_button(down, field, &Entries(&ENTRIES));
     let away = Event::Down((500.0, 500.0), NONE);
-    assert_eq!(button.event_button(away, field, &ENTRIES), Intent::Closed);
+    assert_eq!(
+        button.event_button(away, field, &Entries(&ENTRIES)),
+        Intent::Closed
+    );
     // A select: the same; the wheel over it closed changes nothing; the arrows with the focus
     // change its value without opening it.
     let options = (&OPTIONS[..], 1);
@@ -260,10 +275,13 @@ fn the_mark_of_a_submenu_at_rest_is_small_and_grey_as_a_shortcut() {
     let button = Rect::new(20, 20, 80, look.control);
     let mut menu = MenuButton::default();
     for event in click(Rect::middle(button)) {
-        menu.event_button(event, button, &ENTRIES);
+        menu.event_button(event, button, &Entries(&ENTRIES));
     }
-    let Some(surface) = menu.surface((Level::List, Rect::default()), (&text, &look), &ENTRIES)
-    else {
+    let Some(surface) = menu.surface(
+        (Level::List, Rect::default()),
+        (&text, &look),
+        &Entries(&ENTRIES),
+    ) else {
         panic!("the menu opens");
     };
     let size = (surface.place(WORK).w, surface.place(WORK).h);
@@ -271,7 +289,12 @@ fn the_mark_of_a_submenu_at_rest_is_small_and_grey_as_a_shortcut() {
         u32::try_from(size.0).unwrap_or(1),
         u32::try_from(size.1).unwrap_or(1),
     );
-    menu.draw_surface((Level::List, &mut drawn), (&text, &look), &ENTRIES, size);
+    menu.draw_surface(
+        (Level::List, &mut drawn),
+        (&text, &look),
+        &Entries(&ENTRIES),
+        size,
+    );
     // The line of the submenu, second; its mark in the column at its end.
     let top = look.menu_padding + look.control + look.menu_gap;
     let column = look.glyph_row + look.gap;
@@ -308,31 +331,37 @@ fn a_menu_opens_its_submenu_in_a_surface_at_the_right_of_its_line() {
     let button = Rect::new(20, 20, 80, look.control);
     let mut menu = MenuButton::default();
     for event in click(Rect::middle(button)) {
-        menu.event_button(event, button, &ENTRIES);
+        menu.event_button(event, button, &Entries(&ENTRIES));
     }
     let no_list = Rect::default();
-    let Some(surface) = menu.surface((Level::List, no_list), (&text, &look), &ENTRIES) else {
+    let Some(surface) = menu.surface((Level::List, no_list), (&text, &look), &Entries(&ENTRIES))
+    else {
         panic!("open");
     };
     let list = surface.place(WORK);
     let size = (list.w, list.h);
     let over = line_middle(&look, 1);
     let moved = Event::Move(over, NONE);
-    menu.event_surface((Level::List, moved), &look, &ENTRIES, size);
+    menu.event_surface((Level::List, moved), &look, &Entries(&ENTRIES), size);
     // The pointer rests on the line the delay of the theme, by the clock of the caller.
     let tick = |menu: &mut MenuButton, now| {
-        menu.event_surface((Level::List, Event::Tick(now)), &look, &ENTRIES, size);
+        menu.event_surface(
+            (Level::List, Event::Tick(now)),
+            &look,
+            &Entries(&ENTRIES),
+            size,
+        );
     };
     tick(&mut menu, look.submenu_delay - 1);
     assert!(
-        menu.surface((Level::Sub, list), (&text, &look), &ENTRIES)
+        menu.surface((Level::Sub, list), (&text, &look), &Entries(&ENTRIES))
             .is_none(),
         "not before its delay"
     );
     assert_eq!(menu.due(), Some(look.submenu_delay));
     tick(&mut menu, look.submenu_delay);
     assert_eq!(menu.due(), None, "nothing waits once it opened");
-    let Some(sub) = menu.surface((Level::Sub, list), (&text, &look), &ENTRIES) else {
+    let Some(sub) = menu.surface((Level::Sub, list), (&text, &look), &Entries(&ENTRIES)) else {
         panic!("the submenu opens");
     };
     let sub = sub.place(WORK);
@@ -350,9 +379,9 @@ fn a_menu_opens_its_submenu_in_a_surface_at_the_right_of_its_line() {
     );
     let sub_size = (sub.w, sub.h);
     let [down, up] = click(line_middle(&look, 1));
-    menu.event_surface((Level::Sub, down), &look, &ENTRIES, sub_size);
+    menu.event_surface((Level::Sub, down), &look, &Entries(&ENTRIES), sub_size);
     assert_eq!(
-        menu.event_surface((Level::Sub, up), &look, &ENTRIES, sub_size),
+        menu.event_surface((Level::Sub, up), &look, &Entries(&ENTRIES), sub_size),
         Intent::ChosenIn(1, 1)
     );
     assert!(!menu.is_open());
@@ -364,20 +393,21 @@ fn a_sweep_over_a_list_opens_no_submenu_on_its_way_and_a_press_opens_one_at_once
     let button = Rect::new(20, 20, 80, look.control);
     let mut menu = MenuButton::default();
     for event in click(Rect::middle(button)) {
-        menu.event_button(event, button, &ENTRIES);
+        menu.event_button(event, button, &Entries(&ENTRIES));
     }
     let no_list = Rect::default();
-    let Some(surface) = menu.surface((Level::List, no_list), (&text, &look), &ENTRIES) else {
+    let Some(surface) = menu.surface((Level::List, no_list), (&text, &look), &Entries(&ENTRIES))
+    else {
         panic!("open");
     };
     let list = surface.place(WORK);
     let size = (list.w, list.h);
     let give = |menu: &mut MenuButton, event| {
-        menu.event_surface((Level::List, event), &look, &ENTRIES, size);
+        menu.event_surface((Level::List, event), &look, &Entries(&ENTRIES), size);
     };
     let delay = look.submenu_delay;
     let sub = |menu: &MenuButton| {
-        menu.surface((Level::Sub, list), (&text, &look), &ENTRIES)
+        menu.surface((Level::Sub, list), (&text, &look), &Entries(&ENTRIES))
             .is_some()
     };
     // Across the line of the submenu, onto a plain line before the delay: nothing opens.
@@ -410,13 +440,13 @@ fn tab_in_a_submenu_closes_the_menu() {
     let button = Rect::new(20, 20, 80, 24);
     let mut menu = MenuButton::default();
     for event in click(Rect::middle(button)) {
-        menu.event_button(event, button, &ENTRIES);
+        menu.event_button(event, button, &Entries(&ENTRIES));
     }
     for key in [Key::Down, Key::Down, Key::Right] {
-        menu.event_button(Event::Key(key, NONE), button, &ENTRIES);
+        menu.event_button(Event::Key(key, NONE), button, &Entries(&ENTRIES));
     }
     assert_eq!(
-        menu.event_button(Event::Key(Key::Tab, NONE), button, &ENTRIES),
+        menu.event_button(Event::Key(Key::Tab, NONE), button, &Entries(&ENTRIES)),
         Intent::Closed
     );
 }
@@ -1119,7 +1149,7 @@ fn a_face_of_the_status_bar_opens_its_flyout_above_it_in_a_surface_of_its_own() 
         window.bytes() == before.as_slice(),
         "nothing drawn in the window"
     );
-    let generations = || (GENERATIONS.iter().copied(), GENERATIONS.len());
+    let generations = || GENERATIONS.iter().copied();
     let Some(surface) = flyout.surface(&look, GENERATIONS.len()) else {
         panic!("open");
     };
@@ -1128,13 +1158,23 @@ fn a_face_of_the_status_bar_opens_its_flyout_above_it_in_a_surface_of_its_own() 
     assert!(placed.bottom() <= face.y, "over its face");
     let size = (placed.w, placed.h);
     let mut own = canvas(size.0 as u32, size.1 as u32);
-    flyout.draw_surface(&mut own, (&text, &look), generations(), size);
+    flyout.draw_surface(
+        &mut own,
+        (&text, &look),
+        (&mut generations(), GENERATIONS.len()),
+        size,
+    );
     assert!(holds(&own, look.accent), "the bar of the task in it");
     // The words of a long task take the room its bar of the status bar leaves: written where a
     // bar half the line wide would lie, its rail raised so that it shows on the surface.
     let long: StatusLine<'_> = ("Texte vers image en cours de génération", Some(0.4));
     let mut lined = canvas(size.0 as u32, size.1 as u32);
-    flyout.draw_surface(&mut lined, (&text, &look), (std::iter::once(long), 1), size);
+    flyout.draw_surface(
+        &mut lined,
+        (&text, &look),
+        (&mut std::iter::once(long), 1),
+        size,
+    );
     let (pad, inset) = (look.menu_padding, look.button_padding);
     let row = Rect::new(pad + inset, pad, size.0 - 2 * pad - 2 * inset, look.control);
     let figures = text.width(crate::text::Style::Figures, "100 %");
@@ -1174,7 +1214,12 @@ fn a_face_of_the_status_bar_opens_its_flyout_above_it_in_a_surface_of_its_own() 
         flyout.event_face(down_at(face), face);
         let count = GENERATIONS.len();
         flyout.event_surface(Event::Move((30.0, 20.0), NONE), &look, count, size);
-        flyout.draw_surface(&mut own, (&text, &look), generations(), size);
+        flyout.draw_surface(
+            &mut own,
+            (&text, &look),
+            (&mut generations(), GENERATIONS.len()),
+            size,
+        );
         draw_status_task(&mut window, (&text, &look), face, (words, 0.4));
         flyout.close();
     };
@@ -1196,7 +1241,8 @@ fn a_menu_that_follows_the_pointer_opens_over_its_button_and_closes_a_moment_aft
     let rect = Rect::new(20, 20, 120, look.control);
     let grace = look.menu_grace;
     let mut menu = MenuButton::default();
-    let hover = |menu: &mut MenuButton, event| menu.event_hover(event, rect, &ENTRIES, grace);
+    let hover =
+        |menu: &mut MenuButton, event| menu.event_hover(event, rect, &Entries(&ENTRIES), grace);
     let _ = menu.tick(1000);
     assert_eq!(
         hover(&mut menu, Event::Move(Rect::middle(rect), NONE)),
@@ -1264,7 +1310,7 @@ fn of_two_menus_open_the_one_opened_last_stays_and_one_the_keys_walk_keeps_the_s
     menus[0].event_hover(
         Event::Move(Rect::middle(first), NONE),
         first,
-        &ENTRIES,
+        &Entries(&ENTRIES),
         grace,
     );
     // The pointer goes on to the second button: the first waits out its grace, the second opens.
@@ -1274,13 +1320,13 @@ fn of_two_menus_open_the_one_opened_last_stays_and_one_the_keys_walk_keeps_the_s
     menus[0].event_hover(
         Event::Move(Rect::middle(second), NONE),
         first,
-        &ENTRIES,
+        &Entries(&ENTRIES),
         grace,
     );
     menus[1].event_hover(
         Event::Move(Rect::middle(second), NONE),
         second,
-        &ENTRIES,
+        &Entries(&ENTRIES),
         grace,
     );
     assert!(menus[0].is_open() && menus[1].is_open());
@@ -1292,13 +1338,13 @@ fn of_two_menus_open_the_one_opened_last_stays_and_one_the_keys_walk_keeps_the_s
         Event::Down(Rect::middle(second), NONE),
         Event::Key(Key::Down, NONE),
     ] {
-        menus[1].event_hover(event, second, &ENTRIES, grace);
+        menus[1].event_hover(event, second, &Entries(&ENTRIES), grace);
     }
     let _ = menus[0].tick(1040);
     menus[0].event_hover(
         Event::Move(Rect::middle(first), NONE),
         first,
-        &ENTRIES,
+        &Entries(&ENTRIES),
         grace,
     );
     keep_one(&mut menus);

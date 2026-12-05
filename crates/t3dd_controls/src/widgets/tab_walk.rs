@@ -21,19 +21,24 @@ pub const fn tab_way(key: Key, mods: Mods) -> Option<bool> {
     }
 }
 
-/// The field Tab gives the keys to among `fields`, each with its place in the order Tab walks (the
-/// smaller first): the next after the place `from` of the field that holds them (the one before
-/// when `backward`); past the end, the first from the other end, so that a field alone keeps them;
-/// with no field holding them (`from` none), the first, or the last going back. None when there is
-/// no field. Reads the fields once, without allocating.
-pub fn tab_target<P: Ord + Copy, F: Copy>(
-    fields: impl IntoIterator<Item = (P, F)>,
-    from: Option<P>,
+/// The place of a field in the order Tab walks, the smaller first: its row, then its column (a
+/// window whose fields stand in one column gives each its rank as its row, and 0 as its column).
+pub type TabPlace = (i64, i64);
+
+/// The field Tab gives the keys to among `fields`, each with its place in the order Tab walks
+/// ([`TabPlace`]) and the number the caller knows it by: the next after the place `from` of the
+/// field that holds them (the one before when `backward`); past the end, the first from the other
+/// end, so that a field alone keeps them; with no field holding them (`from` none), the first, or
+/// the last going back. None when there is no field. Reads the fields once, without allocating;
+/// gives the number of the field.
+pub fn tab_target(
+    fields: &mut dyn Iterator<Item = (TabPlace, usize)>,
+    from: Option<TabPlace>,
     backward: bool,
-) -> Option<F> {
+) -> Option<usize> {
     // Whether `at` comes first in the way Tab goes, before `seen`.
-    let first = |at: P, seen: P| if backward { at > seen } else { at < seen };
-    let (mut next, mut round) = (None::<(P, F)>, None::<(P, F)>);
+    let first = |at: TabPlace, seen: TabPlace| if backward { at > seen } else { at < seen };
+    let (mut next, mut round) = (None::<(TabPlace, usize)>, None::<(TabPlace, usize)>);
     for (at, field) in fields {
         if from.is_some_and(|here| first(here, at)) && next.is_none_or(|(seen, _)| first(at, seen))
         {
@@ -48,7 +53,7 @@ pub fn tab_target<P: Ord + Copy, F: Copy>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Key, Mods, tab_target, tab_way};
+    use super::{Key, Mods, TabPlace, tab_target, tab_way};
 
     #[test]
     fn only_tab_alone_or_with_shift_walks() {
@@ -67,22 +72,33 @@ mod tests {
 
     #[test]
     fn tab_walks_in_order_turns_round_keeps_a_field_alone_and_starts_at_the_ends() {
-        // Given out of their order.
-        let fields = [(30, 'c'), (10, 'a'), (20, 'b')];
-        assert_eq!(tab_target(fields, Some(10), false), Some('b'));
-        assert_eq!(tab_target(fields, Some(30), false), Some('a'), "round");
-        assert_eq!(tab_target(fields, Some(10), true), Some('c'), "round back");
-        assert_eq!(tab_target(fields, Some(20), true), Some('a'));
+        // Given out of their order, in one column: each its rank, and its number.
+        let fields = [((30, 0), 3), ((10, 0), 1), ((20, 0), 2)];
+        let target = |fields: &[(TabPlace, usize)], from: Option<i64>, backward| {
+            tab_target(
+                &mut fields.iter().copied(),
+                from.map(|row| (row, 0)),
+                backward,
+            )
+        };
+        assert_eq!(target(&fields, Some(10), false), Some(2));
+        assert_eq!(target(&fields, Some(30), false), Some(1), "round");
+        assert_eq!(target(&fields, Some(10), true), Some(3), "round back");
+        assert_eq!(target(&fields, Some(20), true), Some(1));
         // From a place between two fields (a control that is not a field held the keys).
-        assert_eq!(tab_target(fields, Some(15), false), Some('b'));
-        assert_eq!(tab_target(fields, Some(15), true), Some('a'));
-        assert_eq!(tab_target(fields, None, false), Some('a'), "the first");
-        assert_eq!(tab_target(fields, None, true), Some('c'), "the last");
-        assert_eq!(tab_target([(5, 'x')], Some(5), false), Some('x'), "alone");
-        assert_eq!(tab_target([(5, 'x')], Some(5), true), Some('x'), "alone");
+        assert_eq!(target(&fields, Some(15), false), Some(2));
+        assert_eq!(target(&fields, Some(15), true), Some(1));
+        assert_eq!(target(&fields, None, false), Some(1), "the first");
+        assert_eq!(target(&fields, None, true), Some(3), "the last");
+        assert_eq!(target(&[((5, 0), 9)], Some(5), false), Some(9), "alone");
+        assert_eq!(target(&[((5, 0), 9)], Some(5), true), Some(9), "alone");
+        assert_eq!(target(&[], None, false), None);
+        // A row, then a column: the field to the right on the same row comes first.
+        let grid = [((1, 50), 2), ((2, 0), 3), ((1, 10), 1)];
+        assert_eq!(target(&grid, None, false), Some(1));
         assert_eq!(
-            tab_target(std::iter::empty::<(u8, char)>(), None, false),
-            None
+            tab_target(&mut grid.iter().copied(), Some((1, 10)), false),
+            Some(2)
         );
     }
 }
