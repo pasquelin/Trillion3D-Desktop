@@ -47,8 +47,8 @@ mod summary;
 
 use bench_runner::{
     Bench, Context, PINNED_RELEASE, PINNED_RELEASE_STRIP, Resolved, RunFolder, SplitMix64, Stop,
-    bench_folder, command_line, given_folder, noise_rule_text, output_of, setting_text, text_in,
-    whole_setting,
+    bench_folder, command_line, given_folder, mode_setting, noise_rule_text, output_of,
+    setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -218,17 +218,6 @@ struct PrepReglagesFormats {
 
 fn main() -> ExitCode {
     bench_runner::main(&mut PrepReglagesFormats::default())
-}
-
-/// A whole-number setting whose default depends on the mode: a measure or a trial.
-fn mode_setting(
-    name: &str,
-    trial: bool,
-    measure: u64,
-    in_trial: u64,
-    least: u64,
-) -> Result<u64, Stop> {
-    whole_setting(name, if trial { in_trial } else { measure }, least)
 }
 
 /// The fewest keys of C4: two values of each kind, one with a comment at the end of its line

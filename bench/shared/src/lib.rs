@@ -632,6 +632,18 @@ pub fn whole_setting(name: &str, default: u64, least: u64) -> Result<u64, Stop> 
     whole_setting_in(&setting_text, name, default, least)
 }
 
+/// A whole-number setting whose default depends on the mode: `measure` for a measure,
+/// `in_trial` for a trial (`--trial`); at least `least`.
+pub fn mode_setting(
+    name: &str,
+    trial: bool,
+    measure: u64,
+    in_trial: u64,
+    least: u64,
+) -> Result<u64, Stop> {
+    whole_setting(name, if trial { in_trial } else { measure }, least)
+}
+
 /// [`whole_setting`], read from `lookup`.
 fn whole_setting_in(lookup: Lookup, name: &str, default: u64, least: u64) -> Result<u64, Stop> {
     let value = match lookup(name)? {
@@ -2679,6 +2691,18 @@ mod tests {
         );
         assert_eq!(r.texts("n"), Err("--params: 'n' is not a list".to_owned()));
         assert_eq!(r.text("n"), Err("--params: 'n' is not text".to_owned()));
+    }
+
+    #[test]
+    fn a_mode_setting_takes_the_default_of_its_mode() {
+        // A name no run sets: each mode's default, then refused under its least.
+        let unset = "T3DD_BENCH_RUNNER_TEST_NEVER_SET";
+        assert!(matches!(mode_setting(unset, false, 30, 3, 1), Ok(30)));
+        assert!(matches!(mode_setting(unset, true, 30, 3, 1), Ok(3)));
+        assert!(matches!(
+            mode_setting(unset, true, 30, 3, 5),
+            Err(Stop::Usage(m)) if m == format!("{unset} must be at least 5, not 3")
+        ));
     }
 
     #[test]

@@ -43,7 +43,9 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   Cargo compilant toutes les crates d'un build au même profil et aux mêmes drapeaux de cible ;
   `machine_facts()`, la machine telle que l'enveloppe d'un résultat l'écrit (`machine` : modèle,
   puce, cœurs, mémoire, système), la seule lecture de ces faits, pour l'enveloppe et pour un banc
-  qui compare un résultat à cette machine.
+  qui compare un résultat à cette machine ; `mode_setting(nom, essai, mesure, en_essai,
+  plancher)`, un réglage entier dont le défaut dépend du mode, une mesure ou un essai
+  (`prep-reglages-formats`, `prep-scene-formats`).
   Servent : `ordonnanceur` (sa commande et son programme `timed/`) ; `quantile`, la seule
   écriture du dépôt pour les bancs qui en dépendent : `prep-commandes-common`, `prep-ecs`,
   `prep-frame-attente` (`timed/`), `prep-maths`, `prep-memoire`, `prep-ordonnanceur` (sa
