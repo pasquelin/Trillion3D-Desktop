@@ -70,7 +70,7 @@ pub(crate) struct PreviewSettings {
     /// `--swarm`, takes no more.
     #[reflect(range(MOST_BOXES_LEAST..=SWARM_MOST), unit = "count(objects)")]
     #[setting(default = MOST_BOXES_DEFAULT, machine = none,
-              origin = "reasoning: four million boxes keep the preview fluid on a machine of today; more is a choice",
+              origin = "to_measure: four million boxes, the load the preview is meant to stay fluid with, not measured by a bench yet (the benches of the editor, step 1); more is a choice",
               sources = "user, session", writer = author)]
     pub(crate) most_boxes: u64,
 
