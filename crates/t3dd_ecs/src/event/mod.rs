@@ -18,6 +18,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 
+use crate::change::marks::{WORD_ROWS, bit_rank};
 use crate::deferred::DeferredWriter;
 use crate::deferred::lanes::{Op, Record};
 use crate::entity::world::{StorageShare, World};
@@ -653,20 +654,17 @@ pub(crate) struct EventCells {
     turned: AtomicU64,
 }
 
-/// The bits of a word of `EventCells::turning`.
-const TURNING_BITS: usize = u64::BITS as usize;
-
-/// The marks of `rings` rings, none set.
+/// The marks of `rings` rings, none set: a bit each, `WORD_ROWS` to a word.
 fn turning_marks(rings: usize) -> Box<[AtomicU64]> {
-    (0..rings.div_ceil(TURNING_BITS))
+    (0..rings.div_ceil(WORD_ROWS))
         .map(|_| AtomicU64::new(0))
         .collect()
 }
 
 /// The word of `marks` that holds the mark of the ring `at`, and its bit in the word.
 fn turning_bit(marks: &[AtomicU64], at: usize) -> Option<(&AtomicU64, u64)> {
-    let word = marks.get(at / TURNING_BITS)?;
-    Some((word, 1_u64 << (at % TURNING_BITS)))
+    let word = marks.get(at / WORD_ROWS)?;
+    Some((word, 1_u64 << (at % WORD_ROWS)))
 }
 
 /// Sets the mark of the ring `at` in `marks`, written only if it is not set yet.
@@ -779,9 +777,9 @@ impl EventCells {
             let mut bits = word.load(Ordering::Relaxed);
             let mut done = 0_u64;
             while bits != 0 {
-                let low = bits.trailing_zeros();
+                let low = bit_rank(bits);
                 bits &= bits - 1;
-                let index = at * TURNING_BITS + low as usize;
+                let index = at * WORD_ROWS + low;
                 let Some(ring) = self.rings.get(index) else {
                     continue;
                 };
