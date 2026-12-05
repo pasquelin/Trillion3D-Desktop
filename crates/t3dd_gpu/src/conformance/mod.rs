@@ -829,6 +829,35 @@ mod tests {
     }
 
     #[test]
+    fn only_the_fill_of_a_word_waits_for_a_fill_of_words() {
+        let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
+        let Some(reference) = device.realization().downcast_ref::<ReferenceDevice>() else {
+            panic!("a device of the reference backend");
+        };
+        // A realization that fills by bytes: the fill of words of differing bytes is skipped by
+        // its path, as the design lets it; a case that only fills to prepare its bytes is played.
+        reference.fill_by_bytes(true);
+        assert_eq!(
+            play(&device, ConformanceCase::BufferFill, PATIENCE),
+            CaseOutcome::SkippedAndCounted {
+                reason: SkipReason::PathBlocked
+            }
+        );
+        for case in [
+            ConformanceCase::BufferCopy,
+            ConformanceCase::OneByteFill,
+            ConformanceCase::OwnAllocationInItsCreationImage,
+        ] {
+            let outcome = play(&device, case, PATIENCE);
+            assert!(
+                matches!(outcome, CaseOutcome::Played { .. }),
+                "{}: {outcome:?}",
+                case.name()
+            );
+        }
+    }
+
+    #[test]
     fn every_case_agrees_with_the_reference() {
         let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
         let comparisons = play_against_reference(&device, PATIENCE)

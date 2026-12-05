@@ -17,8 +17,12 @@ use crate::tape::recorder::PassRecorder;
 
 /// Fixed (format): the bytes of the buffers of the cases of copies and fills.
 const BUFFER_BYTES: u64 = 64;
-/// Fixed (format): the word a buffer is filled with first.
+/// Fixed (format): the word a buffer is filled with first, by the case of fills.
 const FIRST_WORD: u32 = 0x5A5A_C3C3;
+/// Fixed (format): the word the case of copies fills its buffer with before them, its four
+/// bytes alike, which a realization that fills by bytes writes too: only the case of fills
+/// waits for a fill of words.
+const COPIED_OVER_WORD: u32 = 0x5A5A_5A5A;
 /// Fixed (format): the word a range of it is filled with next.
 const SECOND_WORD: u32 = 0x0F1E_2D3C;
 /// Fixed (format): where the range filled or copied over starts, and its bytes.
@@ -89,7 +93,7 @@ pub(super) fn buffer_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFail
     let sent = pattern(bytes);
     let source = ReadSource::Buffer(whole(second, BUFFER_BYTES));
     let (tape, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
-        pass.fill_buffer(whole(first, BUFFER_BYTES), FIRST_WORD);
+        pass.fill_buffer(whole(first, BUFFER_BYTES), COPIED_OVER_WORD);
         pass.cuts(&[AFTER_COPY]);
         let from = upload(pass, &sent)?;
         pass.copy_buffer(&BufferCopy {
@@ -111,7 +115,7 @@ pub(super) fn buffer_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFail
     let read = stage.read(ticket, BUFFER_BYTES)?;
     let (head, middle, tail) = around_middle(&read);
     holds(
-        every_word_is(head, FIRST_WORD),
+        every_word_is(head, COPIED_OVER_WORD),
         "the fill stays before the copy",
     )?;
     holds(
@@ -119,7 +123,7 @@ pub(super) fn buffer_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFail
         "the bytes uploaded arrive at their offset",
     )?;
     holds(
-        every_word_is(tail, FIRST_WORD),
+        every_word_is(tail, COPIED_OVER_WORD),
         "the fill stays after the copy",
     )?;
     Ok(CaseOutcome::Played {

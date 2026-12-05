@@ -706,6 +706,10 @@ pub(super) struct ReferenceExecution {
     /// For the tests: the parts the last `reserve_image_pools` was asked.
     #[cfg(test)]
     parts_asked: AtomicU32,
+    /// For the tests: whether a fill of a word whose four bytes differ is skipped by its path,
+    /// as a realization that fills by bytes does until the kernel that writes it.
+    #[cfg(test)]
+    fills_by_bytes: AtomicBool,
     /// For the tests: the steps the last present submitted noted in the case of its batch.
     #[cfg(test)]
     last_copy: Mutex<Option<[CopyStep; COPY_STEPS]>>,
@@ -849,6 +853,8 @@ impl ReferenceExecution {
             reserved_at_most: AtomicU32::new(ReferenceDevice::RESERVE_ALL),
             #[cfg(test)]
             parts_asked: AtomicU32::new(0),
+            #[cfg(test)]
+            fills_by_bytes: AtomicBool::new(false),
             #[cfg(test)]
             last_copy: Mutex::new(None),
             kept: (0..kept_tapes)
@@ -1412,6 +1418,16 @@ impl ReferenceDevice {
             .store(parts, Ordering::SeqCst);
     }
 
+    /// For the tests: from now on, a fill of a word whose four bytes differ is skipped by its
+    /// path (`gpu.path_blocked`) when `by_bytes` says so, as a realization that fills by bytes
+    /// does; executed otherwise.
+    #[cfg(test)]
+    pub(crate) fn fill_by_bytes(&self, by_bytes: bool) {
+        self.execution
+            .fills_by_bytes
+            .store(by_bytes, Ordering::SeqCst);
+    }
+
     /// For the tests: the parts the last `reserve_image_pools` was asked; 0 before any.
     #[cfg(test)]
     pub(crate) fn parts_asked(&self) -> u32 {
@@ -1651,6 +1667,18 @@ impl ReferenceDevice {
                     return Err(faulty(GpuError::UsageMismatch {
                         what: "a fill into a buffer without copy_destination",
                     }));
+                }
+                #[cfg(test)]
+                if self.execution.fills_by_bytes.load(Ordering::SeqCst)
+                    && value != u32::from_ne_bytes([value.to_le_bytes()[0]; 4])
+                {
+                    return Err((
+                        SkipReason::PathBlocked,
+                        GpuError::PathBlocked {
+                            capability: opcode.as_str(),
+                            reason: "a fill of a word whose bytes differ, under a test that fills by bytes",
+                        },
+                    ));
                 }
                 let mut sink = Recorded(out);
                 sink.word(header(opcode, length));
