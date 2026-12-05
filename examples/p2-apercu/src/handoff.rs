@@ -98,6 +98,8 @@ struct Shared {
     /// The images handed over that left the hand-off: presented, replaced by a newer one, or of a
     /// size the surface no longer has.
     taken: AtomicU64,
+    /// The updates of the screen in a row that found nothing to present: the window at rest.
+    idle_updates: AtomicU64,
     /// The images presented.
     presented: AtomicU64,
     /// The images replaced by a newer one before they were presented.
@@ -234,6 +236,12 @@ impl<S: Screen> Handoff<S> {
     /// Whether an image handed over has not left the hand-off yet.
     pub(crate) fn waiting(&self) -> bool {
         self.shared.taken.load(Ordering::SeqCst) < self.posted
+    }
+
+    /// Whether the window is at rest: no image handed over waits, and the screen gave `updates`
+    /// updates in a row, at least, with nothing to present.
+    pub(crate) fn at_rest(&self, updates: u64) -> bool {
+        !self.waiting() && self.shared.idle_updates.load(Ordering::SeqCst) >= updates
     }
 
     /// Asks the thread to wake the loop when it gives an image back, or at the next update of the
@@ -417,6 +425,9 @@ impl<I: Send + 'static> Turns<I> {
                 give_back(before.image, ends);
             }
         }
+        if updated && self.pending.is_none() {
+            ends.shared.idle_updates.fetch_add(1, Ordering::SeqCst);
+        }
         self.present(screen, ends)?;
         if updated && ends.shared.wake_main.swap(false, Ordering::SeqCst) {
             (ends.wake)();
@@ -469,6 +480,8 @@ impl<I: Send + 'static> Turns<I> {
                     .longest_acquire_ns
                     .fetch_max(nanos(acquired_in), Ordering::Relaxed);
                 shared.presented.fetch_add(1, Ordering::Relaxed);
+                // Before the image is said taken: no rest is read between the two.
+                shared.idle_updates.store(0, Ordering::SeqCst);
                 if let Some(frame) = self.pending.take() {
                     give_back(frame.image, ends);
                 }
@@ -744,6 +757,30 @@ mod tests {
         bench.update();
         assert_eq!(bench.presented().0, 4);
         assert_eq!(bench.handoff.times().unfit, 0);
+    }
+
+    /// Updates of the screen with nothing to present say the window rests; an image handed over
+    /// ends the rest, and its presentation starts the count again.
+    #[test]
+    fn updates_with_nothing_to_present_say_the_window_rests() {
+        let mut bench = Bench::new(SMALL, false);
+        assert!(!bench.handoff.at_rest(1), "no update yet");
+        bench.update();
+        assert!(
+            until(|| bench.handoff.at_rest(1)),
+            "one update with nothing"
+        );
+        bench.update();
+        assert!(until(|| bench.handoff.at_rest(2)), "two");
+        assert_eq!(bench.handoff.post(6, SMALL), Ok(()));
+        assert!(!bench.handoff.at_rest(1), "an image waits");
+        bench.update();
+        assert_eq!(bench.presented().0, 6);
+        assert!(until(|| !bench.handoff.waiting()), "taken");
+        assert!(
+            !bench.handoff.at_rest(1),
+            "counted again from the presentation"
+        );
     }
 
     /// An image of a size the surface no longer has, none asked of it, is let go and given back.

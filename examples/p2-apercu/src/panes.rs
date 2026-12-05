@@ -283,7 +283,7 @@ impl Pane {
     /// Readies its canvas at the size of the window (its surface follows a change of size); the
     /// caller draws into it, then calls [`Self::present`]. Off the image when the size changed.
     pub(crate) fn begin(&mut self, gpu: &mut Gpu, main: MainThreadMarker) -> Result<(), String> {
-        self.presenter.follow(main)?;
+        self.presenter.follow(gpu, main)?;
         let size = self.window.inner_size();
         let extent = LayerExtent {
             width: size.width.max(1),
@@ -314,8 +314,8 @@ impl Pane {
     }
 
     /// Follows its thread of presentation, never waiting ([`Presenter::follow`]).
-    pub(crate) fn follow(&mut self, main: MainThreadMarker) -> Result<(), String> {
-        self.presenter.follow(main)
+    pub(crate) fn follow(&mut self, gpu: &mut Gpu, main: MainThreadMarker) -> Result<(), String> {
+        self.presenter.follow(gpu, main)
     }
 }
 

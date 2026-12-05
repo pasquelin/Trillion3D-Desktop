@@ -1939,7 +1939,7 @@ impl Running {
     /// a surface lent is set to its size and sent back.
     fn follow_presentation(&mut self) -> Result<(), String> {
         let main = main_marker()?;
-        self.presenter.follow(main)?;
+        self.presenter.follow(&mut self.gpu, main)?;
         let panes = self
             .settings_pane
             .iter_mut()
@@ -1950,7 +1950,7 @@ impl Running {
             .chain(self.sub_surface.pane_mut())
             .chain(self.tip_surface.pane_mut());
         for pane in panes {
-            pane.follow(main)?;
+            pane.follow(&mut self.gpu, main)?;
         }
         Ok(())
     }
@@ -9683,8 +9683,9 @@ impl ApplicationHandler<Wake> for App {
         // free, and for the image before to be taken by the screen, so that images follow its
         // rate (the events that came meanwhile all go into the next one), never more composed
         // than it shows. Else its thread wakes the loop when it can.
-        let takes = !running.showing() || running.presenter.ready(&running.gpu, true);
-        if takes && wants_image(running.woken, live, running.composes(testing)) {
+        let owed = wants_image(running.woken, live, running.composes(testing));
+        let takes = owed && (!running.showing() || running.presenter.ready(&running.gpu, true));
+        if takes {
             event_loop.set_control_flow(ControlFlow::Poll);
             if running.showing() {
                 running.window.request_redraw();
@@ -9709,6 +9710,10 @@ impl ApplicationHandler<Wake> for App {
                     self.fail(event_loop, message);
                 }
             }
+            // An image owed to the presenter waits for its thread, which wakes the loop once it
+            // can take one: a time already past (the readout due, a look of the self-test) would
+            // only turn the loop empty until then.
+            let wake = wake.filter(|due| !owed || *due > now);
             let until = match (wake, self.deadline) {
                 (Some(wake), Some(deadline)) => Some(wake.min(deadline)),
                 (wake, deadline) => wake.or(deadline),

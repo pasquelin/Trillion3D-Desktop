@@ -23,12 +23,12 @@ use std::time::Instant;
 use raw_window_handle::HasWindowHandle;
 use t3dd_metal_bridge::{
     AdapterInfo, ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, BufferDesc,
-    BufferToTexture, BufferUsage, CommandPool, Cut, DisplayLinkDesc, DisplayLinkSink, FinalCopy,
-    FloorVerdict, FrameRateRange, LayerColorSpace, LayerDesc, LayerExtent, MainThreadMarker,
-    MemoryKind, NativeBatch, NativeQueue, NativeSlot, NativeWait, OpenOptions, PassStages,
-    PoolSizes, PresentReserves, PresentedTimesMode, RegionOutcome, ReleaseRefusal, ServicePoint,
-    SpentBatch, SurfaceImage, SurfaceTimes, TextureDesc, TextureFormat, TextureUsage, UploadRing,
-    Watcher, adapters, create_surface, open,
+    BufferToTexture, BufferUsage, CommandPool, Cut, DisplayLinkControl, DisplayLinkDesc,
+    DisplayLinkSink, FinalCopy, FloorVerdict, FrameRateRange, LayerColorSpace, LayerDesc,
+    LayerExtent, MainThreadMarker, MemoryKind, NativeBatch, NativeQueue, NativeSlot, NativeWait,
+    OpenOptions, PassStages, PoolSizes, PresentReserves, PresentedTimesMode, RegionOutcome,
+    ReleaseRefusal, ServicePoint, SpentBatch, SurfaceImage, SurfaceTimes, TextureDesc,
+    TextureFormat, TextureUsage, UploadRing, Watcher, adapters, create_surface, main_thread, open,
 };
 use winit::event_loop::EventLoopProxy;
 
@@ -56,6 +56,12 @@ const LAYER_FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
 /// Fixed (default): the images in flight the display link keeps, the deeper of the two a link
 /// admits, so that a late image is never shown late by more than one period.
 const LINK_LATENCY_FRAMES: u8 = 2;
+
+/// Fixed (count): the updates of the screen in a row with nothing to present after which the
+/// display link of a window pauses (its delegate, on the main thread, wakes the loop at each
+/// update): two, so that an image asked within a period of the last never waits for the link to
+/// start again. At rest, nothing wakes.
+const REST_UPDATES: u64 = 2;
 
 /// The name of the thread of presentation of a window.
 const PRESENT_THREAD: &str = "p2-apercu-present";
@@ -379,6 +385,10 @@ pub(crate) struct Presenter {
     opened: Option<Region>,
     /// What lets a ring go, for the ring this side makes.
     retirer: Retirer,
+    /// The settings of its display link, on the main thread.
+    link: DisplayLinkControl,
+    /// Whether its link is paused, the window at rest.
+    paused: bool,
 }
 
 impl Presenter {
@@ -420,8 +430,8 @@ impl Presenter {
             maximum_hz: rate_hz,
             preferred_hz: Some(rate_hz),
         };
-        // The link lives with the surface; its settings are not changed afterwards.
-        surface
+        // The link lives with the surface; only paused at rest, and started again.
+        let link = surface
             .display_link(
                 &DisplayLinkDesc {
                     latency_frames: LINK_LATENCY_FRAMES,
@@ -436,7 +446,7 @@ impl Presenter {
         let retirer = gpu.retirer();
         let ring = new_ring(device, largest_pixels.max(image_pixels(extent)), &retirer)?;
         let output = new_output(device, extent)?;
-        let flights = (0..IMAGES_IN_FLIGHT)
+        let pools = (0..IMAGES_IN_FLIGHT)
             .map(|_| {
                 device
                     .create_pool(queue)
@@ -447,9 +457,8 @@ impl Presenter {
             device: Arc::downgrade(&gpu.device),
             surface: Some(surface),
             output,
-            output_extent: extent,
             retirer: retirer.clone(),
-            pools: flights,
+            pools,
             next: 0,
             batches: Vec::with_capacity(1),
             spent: Vec::with_capacity(1),
@@ -459,9 +468,11 @@ impl Presenter {
             handoff,
             extent,
             free: Vec::with_capacity(IMAGES_IN_FLIGHT),
-            ring: Arc::clone(&ring),
+            ring,
             opened: None,
             retirer,
+            link,
+            paused: false,
         };
         presenter.fill_regions();
         Ok(presenter)
@@ -527,29 +538,70 @@ impl Presenter {
     }
 
     /// Follows its thread, never waiting, on the main thread: its failure, if it failed; its
-    /// surface lent, set to the size asked, then sent back.
+    /// surface lent, set to the size asked, with an output image of that size, then sent back,
+    /// and the service point that makes the output image resident.
     ///
-    /// Cost: two receives; for the surface lent, its layer set and one send. No allocation.
-    pub(crate) fn follow(&mut self, main: MainThreadMarker) -> Result<(), String> {
+    /// Cost: two receives; for the surface lent, its layer set, one send, and, at a new size, an
+    /// output image made and one service point. No allocation but the output image.
+    pub(crate) fn follow(&mut self, gpu: &mut Gpu, main: MainThreadMarker) -> Result<(), String> {
         let extent = self.extent;
-        self.handoff.follow(|surface| {
-            if surface.extent() != extent {
-                surface
+        let device = &*gpu.device;
+        let mut made = None;
+        self.handoff.follow(|lent| {
+            if lent.surface.extent() != extent {
+                lent.surface
                     .resize_layer(extent, main)
                     .map_err(|error| refused("the size of the layer", error))?;
-                surface.recreate();
+                lent.surface.recreate();
+                let taken = lent.surface.extent();
+                lent.output = Some(new_output(device, taken)?);
+                made = Some(taken);
             }
             Ok(())
-        })
+        })?;
+        // At rest, the link pauses: its delegate no longer wakes the loop.
+        if !self.paused && self.handoff.at_rest(REST_UPDATES) {
+            self.link
+                .set_paused(true, main)
+                .map_err(|error| refused("the pause of the display link", error))?;
+            self.paused = true;
+        }
+        match made {
+            // The size the layer took: the next images are composed at it.
+            Some(taken) => {
+                self.extent = taken;
+                gpu.service()
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Starts its link again if it is paused: an image is asked. On the main thread.
+    fn wake_link(&mut self) -> Result<(), String> {
+        if self.paused {
+            let main = main_thread().map_err(|error| refused("the main thread", error))?;
+            self.link
+                .set_paused(false, main)
+                .map_err(|error| refused("the start of the display link", error))?;
+            self.paused = false;
+        }
+        Ok(())
     }
 
     /// Whether an image can be handed over now: a region of the ring free and no longer read by
     /// the GPU, and, `paced`, none handed over still waiting for the screen (images then follow
     /// the rate of the screen). When not, the loop is woken when it can (an image given back, or
-    /// the next update of the screen); a refusal of the bridge is told by [`Self::present`].
+    /// the next update of the screen); a refusal of the bridge is told by [`Self::present`]. Asked
+    /// only when an image is: the link starts again if it rested.
     ///
-    /// Cost: a few atomic reads and receives; a region opened. No allocation.
+    /// Cost: a few atomic reads and receives; a region opened; one message to the link when it
+    /// rested. No allocation.
     pub(crate) fn ready(&mut self, gpu: &Gpu, paced: bool) -> bool {
+        // An image is asked: the link that wakes the loop runs, if it rested. A refusal is told by
+        // `present`, which starts it too.
+        if self.wake_link().is_err() {
+            return true;
+        }
         let ready = |presenter: &mut Self| {
             presenter.open_region(gpu).unwrap_or(true) && !(paced && presenter.handoff.waiting())
         };
@@ -629,6 +681,7 @@ impl Presenter {
         region.offset = slice.offset();
         drop(slice);
         self.handoff.post(region, extent)?;
+        self.wake_link()?;
         Ok(true)
     }
 
@@ -636,6 +689,14 @@ impl Presenter {
     pub(crate) fn times(&self) -> PresentTimes {
         self.handoff.times()
     }
+}
+
+/// The surface a thread of presentation lends the main thread for the size of its layer, and the
+/// output image of that size the main thread makes for it (none when the size did not change).
+#[derive(Debug)]
+pub(crate) struct LentSurface {
+    surface: BridgeSurface,
+    output: Option<NativeSlot>,
 }
 
 /// What the thread of presentation of a window holds: its surface, the output image the
@@ -647,7 +708,6 @@ struct WindowScreen {
     /// None while lent to the main thread.
     surface: Option<BridgeSurface>,
     output: NativeSlot,
-    output_extent: LayerExtent,
     retirer: Retirer,
     pools: Box<[CommandPool]>,
     next: usize,
@@ -657,7 +717,7 @@ struct WindowScreen {
 
 impl Screen for WindowScreen {
     type Image = Region;
-    type Lent = BridgeSurface;
+    type Lent = LentSurface;
 
     fn updated(&mut self) -> bool {
         self.surface
@@ -729,24 +789,23 @@ impl Screen for WindowScreen {
         Ok(Shown::Presented { acquired_in })
     }
 
-    fn lend(&mut self) -> Option<BridgeSurface> {
-        self.surface.take()
+    fn lend(&mut self) -> Option<LentSurface> {
+        self.surface.take().map(|surface| LentSurface {
+            surface,
+            output: None,
+        })
     }
 
-    /// Off the images when the size changed: it makes an output image.
-    fn take_back(&mut self, surface: BridgeSurface) -> Result<(), String> {
-        let extent = surface.extent();
-        self.surface = Some(surface);
-        if extent != self.output_extent {
-            let Some(device) = self.device.upgrade() else {
-                return Err("the device ended before its window".to_owned());
-            };
-            let output = new_output(&device, extent)?;
-            let before = core::mem::replace(&mut self.output, output);
-            self.output_extent = extent;
-            self.retirer.retire(before)?;
+    /// The output image the main thread made for a new size replaces the one before, let go.
+    fn take_back(&mut self, lent: LentSurface) -> Result<(), String> {
+        self.surface = Some(lent.surface);
+        match lent.output {
+            Some(output) => {
+                let before = core::mem::replace(&mut self.output, output);
+                self.retirer.retire(before)
+            }
+            None => Ok(()),
         }
-        Ok(())
     }
 }
 
