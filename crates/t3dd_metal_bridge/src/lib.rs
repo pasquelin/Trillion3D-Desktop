@@ -51,6 +51,7 @@
 ))]
 
 mod autorelease;
+mod budget;
 mod cut;
 mod device;
 mod encode;
@@ -70,6 +71,7 @@ mod window_buttons;
 
 // The surface of the crate: the functions of the audit it holds (F1 to F36) and the types
 // they take and give; nothing else is public.
+pub use budget::MemoryBudget;
 pub use cut::{Cut, PassStages};
 pub use device::{
     AdapterInfo, AppleFamily, BridgeDevice, DeviceId, FloorVerdict, OpenOptions, OpenedDevice,

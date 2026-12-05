@@ -522,6 +522,8 @@ fn open_on_system(
             limits,
             counts,
             close_wait: options.close_wait,
+            stop_origin: Instant::now(),
+            stop_noted: AtomicU64::new(0),
             close_step: options.close_step,
             watch,
             heap_home,
@@ -573,6 +575,11 @@ pub struct BridgeDevice {
     limits: MemoryLimits,
     counts: ObjectCounts,
     close_wait: Duration,
+    /// The origin of the instant of the stop noted: read at the opening.
+    stop_origin: Instant,
+    /// The instant of the stop (`note_stop`): the nanoseconds since `stop_origin`, plus one; 0
+    /// for none. The first note wins.
+    stop_noted: AtomicU64,
     /// The sleep of its destruction between two reads of the notifications in flight.
     close_step: Duration,
     /// What it holds of its watcher, for its destruction.
@@ -812,6 +819,34 @@ impl BridgeDevice {
             return true;
         };
         wait(deadline)
+    }
+
+    /// Notes the instant of the stop of the device, read here on the monotonic clock (F3,
+    /// `docs/design/gpu.md` amendment 26 line 1): its destruction counts `close_wait` from it,
+    /// so that a stop holds at most `close_wait` from its cut, whatever comes between the cut and
+    /// the destruction. Once: the first note wins, a note more changes nothing (a cut is final).
+    /// From any thread, without a wait, an allocation or a lock: one read of the clock and one
+    /// compare-exchange.
+    pub fn note_stop(&self) {
+        let since = u64::try_from(self.stop_origin.elapsed().as_nanos()).unwrap_or(u64::MAX - 1);
+        // Relaxed: the destruction that reads the note has the device alone, after every holder
+        // let it go; the note publishes nothing else.
+        let _ = self.stop_noted.compare_exchange(
+            0,
+            since.saturating_add(1),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    }
+
+    /// The instant the destruction counts `close_wait` from: the stop noted, else now.
+    fn close_start(&self) -> Instant {
+        // Relaxed: read by the destruction, which has the device alone (`note_stop`).
+        self.stop_noted
+            .load(Ordering::Relaxed)
+            .checked_sub(1)
+            .and_then(|since| self.stop_origin.checked_add(Duration::from_nanos(since)))
+            .unwrap_or_else(Instant::now)
     }
 
     /// The counts of the objects of each kind, against their limits.
@@ -1133,7 +1168,8 @@ impl BridgeDevice {
 
 impl Drop for BridgeDevice {
     /// Destroys the device (F3, P4), in this order: (1) the watcher arms nothing more; (2) one
-    /// wait, at most `close_wait`, that every queue reaches the last value submitted on it, that
+    /// wait, at most `close_wait` from the stop noted ([`Self::note_stop`]), else from its own
+    /// start, that every queue reaches the last value submitted on it, that
     /// every notification armed ran its block (the values armed pass none submitted), and, under
     /// Metal 4, that Metal gave the feedback of every commit (the value reached does not say Metal
     /// is done giving the memory of a command buffer back to its allocator), the last two read
@@ -1145,7 +1181,8 @@ impl Drop for BridgeDevice {
     /// listener and the blocks included, is kept until the end of the process, and counted
     /// ([`kept_at_close`]), the parts of its pools as they die, never as parts let go in flight (a
     /// close is no fault). The loss of the device, after which nothing would be awaited, is not
-    /// read yet (F4, §14).
+    /// read yet (F4, §14). A deadline already past at its start (another holder kept the device
+    /// longer than the stop) reads each wait once, without sleeping.
     ///
     /// No surface is awaited (P194): a live surface holds what it uses of the core of the device
     /// (its layer holds the native device, the queues it set the residency set of its images on,
@@ -1161,7 +1198,7 @@ impl Drop for BridgeDevice {
         self.pools.wait_begins();
         // By `checked_add`, as `Watcher::wait` computes its own: past what the clock counts, the
         // wait has no end, never a panic.
-        let deadline = Instant::now().checked_add(self.close_wait);
+        let deadline = self.close_start().checked_add(self.close_wait);
         let done = self.wait_all_done(deadline)
             && self.close_steps_done(deadline, |deadline| {
                 self.watch
@@ -3834,6 +3871,123 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    /// `the_memory_the_card_holds_rises_with_a_buffer` (F25, `docs/design/gpu.md` amendment 10 line
+    /// 211), on the machine of measure: after a buffer of 16 MiB of its own, what the device holds
+    /// rose by at least 16 MiB, and comes down by as much once it is given back; the budget is
+    /// read. Fault seen failing: what is held read on the recommended working set, which does not
+    /// move.
+    #[test]
+    fn the_memory_the_card_holds_rises_with_a_buffer() {
+        /// Fixed (test): the bytes of the buffer.
+        const BYTES: u64 = 16 << 20;
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        let mut opened = open(adapter.registry_id, &options(ApiPath::Metal3)).must();
+        let before = opened.device.memory_budget();
+        assert!(before.budget_bytes > 0, "the budget is read");
+        let desc = BufferDesc {
+            bytes: BYTES,
+            ..buffer_desc(MemoryKind::Device, BufferUsage::COPY_SOURCE)
+        };
+        let buffer = opened.device.create_buffer(&desc).must();
+        let made = opened.device.memory_budget().used_bytes;
+        assert!(
+            made >= before.used_bytes + BYTES,
+            "held: {} before, {made} after a buffer of {BYTES}",
+            before.used_bytes
+        );
+        opened.service.service(&opened.device).must();
+        opened.device.retire(buffer).must();
+        settle(&mut opened);
+        release_fully(&mut opened, buffer);
+        let given = opened.device.memory_budget().used_bytes;
+        assert!(
+            given + BYTES <= made,
+            "held: {made} with the buffer, {given} once it is given back"
+        );
+    }
+
+    /// `close_counts_its_wait_from_the_stop_noted` (F3, `docs/design/gpu.md` amendment 26 line 1),
+    /// on the machine of measure: a device opened with `close_wait` at 150 ms, its GPU held past
+    /// the wait by a batch that copies its buffers. The stop noted, then 100 ms, the destruction
+    /// ends within 50 ms and a step of the close, the objects kept and counted; a second note 100
+    /// ms after the first does not push the deadline; without a note, the destruction lasts at
+    /// least 150 ms. Fault seen failing: the deadline counted from the start of the destruction,
+    /// which then lasts 150 ms.
+    #[test]
+    fn close_counts_its_wait_from_the_stop_noted() {
+        /// Fixed (test): the wait of the destruction.
+        const CLOSE_WAIT: Duration = Duration::from_millis(150);
+        /// Fixed (test): the time between the note and the destruction.
+        const AFTER_THE_NOTE: Duration = Duration::from_millis(100);
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        let api = ApiPath::Metal3;
+        // The destruction of a device whose GPU is held past its wait, after `before` ran on it:
+        // how long it lasted, and what it kept.
+        let close_held = |before: &dyn Fn(&BridgeDevice)| {
+            let mut opened = open(
+                adapter.registry_id,
+                &OpenOptions {
+                    close_wait: CLOSE_WAIT,
+                    ..options(api)
+                },
+            )
+            .must();
+            let usage = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+            let desc = buffer_desc(MemoryKind::Device, usage);
+            let from = opened.device.create_buffer(&desc).must();
+            let to = opened.device.create_buffer(&desc).must();
+            // Resident from the service point after their creation.
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let mut pool = device.create_pool(queue).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let held = batch.hold_on_gpu(device);
+            batch.copy_buffer(device, &whole_copy(from, to)).must();
+            let submitted = send(device, batch, &[]);
+            drop((submitted, pool));
+            before(device);
+            let OpenedDevice {
+                device, service, ..
+            } = opened;
+            let began = std::time::Instant::now();
+            let kept = kept_by(|| drop(device));
+            let lasted = began.elapsed();
+            drop(service);
+            held.setSignaledValue(1);
+            // Nothing written says a queue retains the event it waits on, and the device that
+            // would await it is gone: the event is kept.
+            let _kept = objc2::rc::Retained::into_raw(held);
+            (lasted, kept)
+        };
+        let (noted, kept) = close_held(&|device| {
+            device.note_stop();
+            std::thread::sleep(AFTER_THE_NOTE);
+        });
+        let step = options(api).close_step;
+        let most = CLOSE_WAIT - AFTER_THE_NOTE + step;
+        assert!(noted <= most, "the stop noted: {noted:?}, at most {most:?}");
+        assert!(kept > 0, "what the GPU still reads is kept and counted");
+        let (noted_twice, _) = close_held(&|device| {
+            device.note_stop();
+            std::thread::sleep(AFTER_THE_NOTE);
+            device.note_stop();
+            std::thread::sleep(AFTER_THE_NOTE);
+        });
+        assert!(
+            noted_twice <= step,
+            "a second note does not push the deadline: {noted_twice:?}"
+        );
+        let (unnoted, _) = close_held(&|_| {});
+        // The wait of an event counts whole milliseconds: it may end within one of its bound.
+        let whole = Duration::from_millis(1);
+        assert!(unnoted + whole >= CLOSE_WAIT, "without a note: {unnoted:?}");
     }
 
     /// `heap_sent_to_a_kept_way_back_lives_and_is_counted_once` (P182, P183, P4): a placer let go
