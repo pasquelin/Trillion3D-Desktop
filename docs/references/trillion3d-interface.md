@@ -1419,7 +1419,9 @@ Chaque capture porte la version, la date, le thème et la densité dans son nom 
 - **EX-43.** Proposition : une bulle apparaît après un **long délai** (1 s dans l'éditeur web) et disparaît dès que le pointeur est sur une autre ancre ; elle reste ouverte sous le pointeur, se ferme à Échap et au défilement.
 - **EX-44.** Proposition : une liste d'icônes unique par **fonction** (outil, domaine, sorte de fichier), plutôt qu'un jeu de mille noms ; mille icônes ont été référencées parce que chaque domaine a la sienne, et près de la moitié ne servent qu'une fois.
 - **Q-28** : le moteur natif garde-t-il l'absence d'anneau de focus, ou donne-t-il à chaque contrôle un signe de focus (couleur, fond, trait) ? Valeur par défaut à décider avant le premier panneau.
+  Tranchée : DEC-292 — chaque contrôle montre le focus clavier, écrit une seule fois (écart voulu au web).
 - **Q-29** : les lignes de liste s'éclairent-elles au survol dans le natif (comportement d'une application de bureau) malgré le choix du web ?
+  Tranchée : DEC-292 — les lignes de liste s'éclairent au survol, comme une application de bureau (écart voulu au web).
 - **Q-30** : où range-t-on les captures de référence (§ 12.5), et qui les prend ?
 
 **À l'export web** (limites du navigateur, pas des exigences du moteur) : la valeur de réduction du mouvement à 1 ms vient de la nécessité de l'évènement de fin de transition ; la règle de focus vient de la bibliothèque de composants web ; la bulle est un composant tiers (`react-tooltip`) dont le comportement par défaut a été corrigé trois fois (opacité, fermeture, survol d'une autre ancre).

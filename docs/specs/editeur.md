@@ -1268,10 +1268,14 @@ Lu dans le chemin de destruction : **les enfants ne sont pas supprimés avec leu
 
 - Q-52 : le manipulateur a-t-il une seule implémentation, avec les modes « déplacer et tourner autour de l'axe vertical » et « deux dimensions » comme variantes de la même ? (Unreal : deux.)
 - Q-53 : la molette en perspective avance-t-elle la caméra ou règle-t-elle la vitesse ? (Unreal : avance en dehors du vol, règle la vitesse pendant.)
+  Tranchée : DEC-292 — la molette en perspective, hors vol, avance la caméra.
 - Q-54 : un signet inclut-il le champ de vision et l'exposition ? (Unreal : non.)
 - Q-55 : la restauration est-elle toujours active ou comme choix de l'utilisateur ? Quelle fréquence de copie ?
+  Tranchée : DEC-292 — la restauration après plantage est proposée par défaut.
 - Q-56 : un acteur supprimé libère-t-il ses enfants (Unreal) ou les supprime-t-il avec lui, avec un avertissement ? (Réponse à Q-51 : Unreal les libère.)
+  Tranchée : DEC-292 — un objet supprimé libère ses enfants à leur place, dans la même annulation, avec un avertissement dans l'arbre.
 - Q-57 : les signets de caméra suivent-ils la règle de DEC-291 pour la caméra des vues (réglages de la personne) ou restent-ils dans la scène, partagés (Unreal) ? Un signet de scène partagé peut être utile à une équipe : deux listes (personnelle et partagée) sont possibles.
+  Tranchée : DEC-292 — les dix signets de caméra se gardent dans la scène, comme Unreal (à la différence de la caméra des vues, DEC-291).
 
 **Actions et états pilotables des sections 20.1 à 20.7**
 

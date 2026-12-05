@@ -5,7 +5,7 @@
 | **Chantier** | P2 |
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
-| **Date** | 2026-11-16 (amendée le 2026-11-27 : relecture d'entrée de P2) |
+| **Date** | 2026-11-16 (amendée le 2026-11-27 : relecture d'entrée de P2) ; § 17 ajoutée le 2026-12-05 (DEC-290) |
 | **Modules UE parcourus** | RHI, RHICore, MetalRHI (prioritaire), D3D12RHI et VulkanRHI (survol ciblé) |
 | **Design associé** | `docs/design/gpu.md` |
 
@@ -329,11 +329,11 @@ Reste hors d'atteinte ou lu partiellement :
 - le temps réel d'attente du drawable et le délai de repli du système sont ceux de l'API Apple, non visibles dans le source lu ;
 - ray tracing : lu le 2026-11-27 au niveau de la construction, de la compaction, des tables de liaison et du lancer de rayons, sur les trois backends (voir « Ray tracing » en section 5) ; non lu : le renderer qui l'emploie, la validité des tables pour plusieurs threads de liaison, le thread qui construit la structure du haut niveau, la reconstruction de structures non compactées sous pression mémoire `[à vérifier]` ; les transitions de structures d'accélération y sont notées comme à faire côté Metal ;
 - allocation interne des tas Metal (compaction, seaux) lue au niveau des grandeurs ; le détail des algorithmes n'est pas décrit ;
-- D3D12 : allocateurs de listes natives, descripteurs hors bindless, tas de requêtes ; Vulkan : allocateurs mémoire, descripteurs hors bindless, détail des mises en page d'image : lus à l'échelle de la soumission, des barrières et du bindless seulement ;
+- D3D12 : allocateurs de listes natives, descripteurs hors bindless, tas de requêtes ; Vulkan : descripteurs hors bindless, détail des mises en page d'image (les allocateurs mémoire des deux API sont lus au niveau des tailles depuis le 5 décembre 2026, section 17) : lus à l'échelle de la soumission, des barrières et du bindless seulement ;
 - mise en œuvre précise de chaque vérification de la couche de validation (liste exhaustive) ;
 - multi-GPU, VR, mobile, shaders de travail (work graphs), « shader bundles » : ignorés par choix ;
 - chemin de dessin indirect de maillage : lu le 2026-11-27 à l'encodage sur les trois backends et chez ses trois consommateurs (géométrie virtualisée, translucidité de celle-ci, brins de cheveux), tous verrouillés par le palier un des shaders de maillage, faux sur Mac ; non exercé sur Metal ; le multi-draw à compte GPU est cherché dans les modules d'exécution et dans les plugins du source étudié : seul un test d'un plugin de tests le consulte, aucun moteur ne l'emploie (établi, 2026-11-27) ;
-- les contraintes du G-buffer et des passes sur GPU à tuiles ne sont pas lues ici ; l'interprétation de la mémoire de tuile par le pilote Apple est hors du source ;
+- l'interprétation de la mémoire de tuile par le pilote Apple est hors du source ; les contraintes du G-buffer sur GPU à tuiles sont lues depuis le 5 décembre 2026 (section 17) ;
 - aucune mesure ;
 - points non vérifiés, repris de la trace : chemin sans bindless de Metal pour les tampons d'arguments natifs ; sous-passes et détail des passes de rendu au-delà des actions de chargement et de stockage ; suivi interne de la validation au-delà des en-têtes ; définition de la résolution sur crash côté Metal ; effet exact, sur les ressources non suivies, de l'absence de fences entre encodeurs par défaut (comportement du pilote, hors du source : section 15, sous-section suivante) ; résidence et allocateurs de D3D12 et de Vulkan ; thread appelant l'acquisition du drawable, établi par la chaîne d'appels de la traduction plutôt que par une exécution.
 
@@ -403,3 +403,13 @@ Règle : `docs/regles/09-tout-pilotable.md`. Les canaux listés ici sont ceux ob
 | État de la couche de validation, erreurs détectées | lecture | journal | partiel | Texte, pas de structure |
 
 Accessible seulement par code : création et lecture de ressources, transitions, soumission, vidange, événements. Accessible surtout par l'interface : exploitation des traces et des statistiques GPU. Ces trous ne doivent pas être reproduits : le moteur Rust doit pouvoir lire en JSON les capacités, les compteurs de ressources, la mémoire, l'état de validation, le dernier diagnostic de crash, et déclencher une lecture de ressource, une capture ou une vidange par commande, sans interface graphique.
+
+## 17. Lectures complémentaires du 5 décembre 2026 (DEC-290) : pipelines de calcul et de ray tracing, mémoire de D3D12 et de Vulkan, GPU à tuiles, génération 4 de Metal
+
+Rien n'est mesuré ; les chiffres sont des valeurs du code.
+
+- **Pipelines de calcul, de ray tracing et de graphes de travail sur D3D12 et Vulkan.** Lus et décrits en détail dans `shaders-et-pipelines`, section 17.4 : cache à deux niveaux et création hors verrou sur D3D12 ; sur Vulkan, clé combinant constantes de spécialisation et identifiant du shader, avec une création possible en double par deux threads ; ray tracing assemblé à partir de collections par shader compilées en tâches puis liées, le thread créateur attendant la fin (sauf en mode partiel de préchauffage) ; graphes de travail sur D3D12 seulement.
+- **Mémoire D3D12.** Un allocateur à bassins : bassin de tampons de 32 Mio par défaut, allocation maximale de 16 Mio par bassin ; bassin de textures en lecture seule de 64 Mio. Un défragmenteur du bassin de tampons en mémoire vidéo est actif par défaut, avec un budget de copie par frame réglable. Des priorités de résidence sont posées sur les tas créés. Les tampons d'arguments indirects peuvent venir du bassin (réglage actif par défaut).
+- **Mémoire Vulkan.** Les petits tampons (128 octets à 8 Kio, six classes de taille) sont sous-alloués dans de grands tampons de 128 Kio à 1 Mio ; les pages de tas réservé au GPU font 128 Mio ; une page de 8 Mio ou moins est dite « petite » et suit d'autres seuils de remplissage ; l'extension de budget donne un budget par tas, que l'on peut réduire par un pourcentage (100 par défaut) ; un repli vers la mémoire de l'hôte et une limite artificielle (pour tester) existent en réglage.
+- **GPU à tuiles.** L'indicateur de plateforme n'est consommé que par trois endroits du source lu (fusion de passes du graphe, variante du lissage temporel, test hors cible) ; il est éteint pour Mac et pour iOS SM6. Voir `renderer-shading-et-eclairage`, section 17.4 et `render-graph`, section 17.
+- **Génération 4 de Metal.** Recherche textuelle de ses types et préfixes dans tout le backend Metal : aucune occurrence. Le backend lu emploie la génération précédente de l'API sans exception. Ce que la génération 4 apporterait reste dans les points P-6 et P-7 de la section 15.

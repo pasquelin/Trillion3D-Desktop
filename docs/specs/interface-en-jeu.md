@@ -912,10 +912,14 @@ Raison du « hors liste » : ces défauts portent sur la structure de la mise en
 **Questions pour le design.**
 
 - Q-22 : un plateau d'interface dans le monde est-il redessiné à chaque image (Unreal) ou selon un intervalle par défaut inférieur ? Quel intervalle ?
+  Tranchée : DEC-292 — les écrans d'interface placés dans le monde sont redessinés à chaque image, comme Unreal.
 - Q-23 : la justification aux deux bords est-elle offerte ? (Unreal : non.)
+  Tranchée : DEC-292 — la justification aux deux bords est offerte.
 - Q-24 : le retour à la ligne suit-il la langue du texte ou celle de la personne ? (Unreal : celle du processus.)
+  Tranchée : DEC-292 — le retour à la ligne suit la langue du texte.
 - Q-25 : quand l'interface est au repos, le moteur arrête-t-il aussi son rendu (Unreal : oui dans l'éditeur, non dans un jeu par défaut) ?
 - Q-26 : le limiteur d'activité arrête-t-il le monde de l'éditeur pendant un geste d'interface (Unreal : oui) ou ne ralentit-il que le dessin du monde ?
+  Tranchée : DEC-292 — pendant un geste d'interface, le monde de l'éditeur continue ; seul son dessin ralentit, et l'éditeur dit qui le demande.
 
 **Actions et états pilotables liés à cette section.**
 
