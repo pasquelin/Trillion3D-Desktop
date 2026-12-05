@@ -1318,10 +1318,11 @@ fn metal_watch_wakes_on_first_queue() {
 #[test]
 #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
 fn a_background_round_allocates_nothing() {
-    assert!(
-        !cfg!(debug_assertions),
-        "objc2 checks every message under debug assertions, which allocates: run under the profile bridge-alloc"
-    );
+    if cfg!(debug_assertions) {
+        panic!(
+            "objc2 checks every message under debug assertions, which allocates: run under the profile bridge-alloc"
+        );
+    }
     let mut card = Card::open();
     let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
     let (first, second) = (card.buffer(both), card.buffer(both));
