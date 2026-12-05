@@ -118,15 +118,21 @@ pub struct DeferredWriter<'w> {
 /// Fixed (structure): how many types of value a writer keeps at hand, keys and queues. Not a
 /// behavior: it changes no result, only how often a key and a queue are searched again.
 /// Eight holds every type of a usual bundle of creation (a placement, a shape, a few values of
-/// its own), so that a creation made again and again searches each type once per block; the
-/// whole cache is scanned at each record, eight comparisons of type identities, less than one
-/// hashed search in the table of the types. A ninth type replaces the oldest entry, without
-/// error.
-const CACHED_TYPES: usize = 8;
+/// its own), so that a creation made again and again searches each key once per task and
+/// borrows each queue once per block; the whole cache is scanned at each record, eight
+/// comparisons of type identities, less than one hashed search in the table of the types. Once
+/// the cache is full, a new type always takes the last entry, without error: the first seven
+/// types stay, whatever comes after them, where replacing the oldest entry would make a bundle
+/// of nine types, recorded in turn, chase out at each record the type the next one needs.
+pub(super) const CACHED_TYPES: usize = 8;
 
-/// The slot after `slot` in a cache of `CACHED_TYPES` entries, in a ring.
+/// The entry after `slot`, until the last: a full cache gives its last entry to each new type.
 const fn next_slot(slot: usize) -> usize {
-    (slot + 1) % CACHED_TYPES
+    if slot + 1 < CACHED_TYPES {
+        slot + 1
+    } else {
+        CACHED_TYPES - 1
+    }
 }
 
 /// The queue of the values of one type in a lane, borrowed in exclusive mode.
@@ -146,6 +152,15 @@ impl KeyCache {
         entries: [None; CACHED_TYPES],
         next: 0,
     };
+
+    /// The key of the type `kind`, when the cache holds it.
+    fn get(&self, kind: TypeId) -> Option<ComponentKey> {
+        self.entries
+            .iter()
+            .flatten()
+            .find(|(cached, _)| *cached == kind)
+            .map(|(_, key)| *key)
+    }
 }
 
 /// The last types of value a writer recorded: their keys, kept for the task, and their queues
@@ -179,14 +194,8 @@ impl<'w> ValueCache<'w> {
         kind: TypeId,
         search: impl FnOnce() -> Option<ComponentKey>,
     ) -> Option<ComponentKey> {
-        if let Some((_, key)) = self
-            .keys
-            .entries
-            .iter()
-            .flatten()
-            .find(|(cached, _)| *cached == kind)
-        {
-            return Some(*key);
+        if let Some(key) = self.keys.get(kind) {
+            return Some(key);
         }
         let key = search()?;
         let slot = self.keys.next;
@@ -269,6 +278,13 @@ impl<'w> DeferredWriter<'w> {
     /// Whether `pending` was created by this writer in this block.
     fn of_this_block(&self, pending: PendingEntity) -> bool {
         pending.rank() >= self.pending_start && pending.rank() < self.log.next_pending
+    }
+
+    /// Whether the next record of `T` finds its key without searching it: what the tests of
+    /// the cache count.
+    #[cfg(test)]
+    pub(super) fn keeps_key_of<T: Component>(&self) -> bool {
+        self.cache.keys.get(TypeId::of::<T>()).is_some()
     }
 
     /// The key of `T` in this build.

@@ -5,7 +5,7 @@ use core::sync::atomic::Ordering;
 
 use crate::deferred::SystemId;
 use crate::deferred::lanes::{BlockSpan, Writer, WriterId};
-use crate::deferred::writer::{KeyCache, ValueCache};
+use crate::deferred::writer::{CACHED_TYPES, KeyCache, ValueCache};
 use crate::{
     Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, ReflectedValues,
     TypeRegistry, World,
@@ -36,8 +36,13 @@ static WRITE_TYPES: ComponentSet = ComponentSet {
 
 /// A world of the module `writes`, one lane per writer, and the writer of the node of rank 1.
 fn writes_world() -> Result<(World, WriterId), EcsError> {
+    world_of(&WRITE_TYPES)
+}
+
+/// A world of the types of `set`, one lane per writer, and the writer of the node of rank 1.
+fn world_of(set: &'static ComponentSet) -> Result<(World, WriterId), EcsError> {
     let mut registry = TypeRegistry::new();
-    registry.declare(&WRITE_TYPES);
+    registry.declare(set);
     let facts = EcsFacts {
         l1d_bytes: Some(128 * 1024),
         page_bytes: 4 * 1024,
@@ -331,4 +336,187 @@ fn a_mixed_bundle_searches_each_type_once() -> Result<(), EcsError> {
         assert!(!held(spot) && !held(weight), "given back with the block");
         Ok(())
     })
+}
+
+/// A type of value that holds a count: the nine types of the test of a full cache.
+trait Count: Component + t3dd_reflect::Reflect + Copy {
+    /// The value of the count `count`.
+    fn of(count: u32) -> Self;
+    /// The count of the value.
+    fn count(&self) -> u32;
+}
+
+/// Declares each `$name`, a type of value that holds a count, reflected as `$reflected`.
+macro_rules! counts {
+    ($($name:ident = $reflected:tt),* $(,)?) => {$(
+        /// A count of its own type.
+        #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+        #[reflect(name = $reflected)]
+        struct $name(u32);
+
+        impl Component for $name {
+            const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<$name>();
+        }
+
+        impl Count for $name {
+            fn of(count: u32) -> Self {
+                Self(count)
+            }
+
+            fn count(&self) -> u32 {
+                self.0
+            }
+        }
+    )*};
+}
+
+counts!(
+    Count0 = "counts.count0",
+    Count1 = "counts.count1",
+    Count2 = "counts.count2",
+    Count3 = "counts.count3",
+    Count4 = "counts.count4",
+    Count5 = "counts.count5",
+    Count6 = "counts.count6",
+    Count7 = "counts.count7",
+    Count8 = "counts.count8",
+);
+
+static COUNT_TYPES: ComponentSet = ComponentSet {
+    module: "counts",
+    components: &[
+        Count0::DECL,
+        Count1::DECL,
+        Count2::DECL,
+        Count3::DECL,
+        Count4::DECL,
+        Count5::DECL,
+        Count6::DECL,
+        Count7::DECL,
+        Count8::DECL,
+    ],
+};
+
+/// Records a value of one type given to an entity; whether its key was searched and its
+/// queue borrowed by the record.
+type RecordCount = fn(
+    &mut crate::DeferredWriter<'_>,
+    &World,
+    WriterId,
+    crate::EntityHandle,
+    u32,
+) -> Result<(bool, bool), EcsError>;
+
+/// What the test of a full cache does with one of its types, whatever it is.
+struct CountOps {
+    /// Records the count given to an entity.
+    record: RecordCount,
+    /// Whether the queue of the type in the lane 0 is borrowed elsewhere.
+    held: fn(&World, WriterId) -> Result<bool, EcsError>,
+    /// The count of the type of an entity.
+    read: fn(&World, crate::EntityHandle) -> Result<u32, EcsError>,
+}
+
+/// The operations of the test of a full cache on `T`.
+const fn count_ops<T: Count>() -> CountOps {
+    CountOps {
+        record: record_count::<T>,
+        held: queue_held::<T>,
+        read: read_count::<T>,
+    }
+}
+
+/// Records `T::of(count)` given to `entity`; whether its key was searched and its queue
+/// borrowed by the record.
+fn record_count<T: Count>(
+    deferred: &mut crate::DeferredWriter<'_>,
+    world: &World,
+    writer: WriterId,
+    entity: crate::EntityHandle,
+    count: u32,
+) -> Result<(bool, bool), EcsError> {
+    let searched = !deferred.keeps_key_of::<T>();
+    let borrowed = !queue_held::<T>(world, writer)?;
+    deferred.insert(entity, T::of(count));
+    Ok((searched, borrowed))
+}
+
+/// The count of `T` of `entity`.
+fn read_count<T: Count>(world: &World, entity: crate::EntityHandle) -> Result<u32, EcsError> {
+    read::<T>(world, entity).map(|value| value.count())
+}
+
+/// One type more than the cache holds, recorded in turn again and again, over two blocks of
+/// one task: a full cache gives its last entry to each new type, so the first seven types keep
+/// their keys and their queues, and only the two that share the last entry are searched and
+/// borrowed again; the queue one of them chases out is given back at once. The keys go from
+/// the first block to the second: it searches only those two. Each value goes to the queue of
+/// its type and reaches its entity.
+#[test]
+fn a_full_cache_keeps_its_first_types() -> Result<(), EcsError> {
+    const ROUNDS: usize = 3;
+    const BLOCKS: usize = 2;
+    let kinds = [
+        count_ops::<Count0>(),
+        count_ops::<Count1>(),
+        count_ops::<Count2>(),
+        count_ops::<Count3>(),
+        count_ops::<Count4>(),
+        count_ops::<Count5>(),
+        count_ops::<Count6>(),
+        count_ops::<Count7>(),
+        count_ops::<Count8>(),
+    ];
+    assert_eq!(kinds.len(), CACHED_TYPES + 1);
+    // The entry the two last types share.
+    let last = CACHED_TYPES - 1;
+    // The count of the type of rank `rank` given to the entity of rank `at`.
+    let count_of = |at: usize, rank: usize| u32::try_from(at * 10 + rank).unwrap_or(u32::MAX);
+    let (mut world, writer) = world_of(&COUNT_TYPES)?;
+    let entities = (0..BLOCKS * ROUNDS)
+        .map(|_| world.create_now(&mut ReflectedValues(&[(Count0::DECL, &Count0(0))])))
+        .collect::<Result<Vec<_>, _>>()?;
+    world.begin_writes(writer, 2)?;
+    let mut searched = [0_usize; BLOCKS];
+    let mut borrowed = [0_usize; BLOCKS];
+    world
+        .cells
+        .write_deferred_blocks(writer, 0, 0..2, &mut |block, deferred| {
+            let block = usize::try_from(block).map_err(|_| EcsError::Full)?;
+            for round in 0..ROUNDS {
+                let at = block * ROUNDS + round;
+                let entity = *entities.get(at).ok_or(EcsError::NoSuchRow)?;
+                for (rank, kind) in kinds.iter().enumerate() {
+                    let (search, borrow) =
+                        (kind.record)(deferred, &world, writer, entity, count_of(at, rank))?;
+                    *searched.get_mut(block).ok_or(EcsError::NoSuchRow)? += usize::from(search);
+                    *borrowed.get_mut(block).ok_or(EcsError::NoSuchRow)? += usize::from(borrow);
+                    if rank >= last {
+                        let chased = kinds.get(2 * last + 1 - rank).ok_or(EcsError::NoSuchRow)?;
+                        assert!(
+                            !(chased.held)(&world, writer)?,
+                            "the queue chased out of the last entry is given back"
+                        );
+                    }
+                }
+            }
+            for kind in kinds.iter().take(last) {
+                assert!((kind.held)(&world, writer)?, "the first types stay held");
+            }
+            Ok(())
+        })?;
+    // First block: the nine types once, then the two of the last entry at each round. Second
+    // block: the keys kept, only the two of the last entry searched; the queues given back
+    // with the first block, all nine borrowed again once, then the two of the last entry.
+    let again = 2 * (ROUNDS - 1);
+    assert_eq!(searched, [kinds.len() + again, 2 * ROUNDS], "keys searched");
+    assert_eq!(borrowed, [kinds.len() + again; BLOCKS], "queues borrowed");
+    let report = world.write_queued_now()?;
+    assert_eq!(report.refused, 0);
+    for (at, entity) in entities.iter().enumerate() {
+        for (rank, kind) in kinds.iter().enumerate() {
+            assert_eq!((kind.read)(&world, *entity)?, count_of(at, rank));
+        }
+    }
+    Ok(())
 }
