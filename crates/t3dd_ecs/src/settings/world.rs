@@ -1062,16 +1062,32 @@ mod tests {
         }
     }
 
+    /// The depth of the walk is the build setting `ecs.deferred.reference_depth`: the value a
+    /// build given the variable must have is worked out apart from what the setting resolved,
+    /// from the text the test reads itself, with the default and the bounds the crate
+    /// declares (checked first), by the one reading of a build setting (the default when
+    /// nothing is given, a bound for its word, else the number).
     #[test]
     fn the_depth_of_the_walk_is_the_build_setting() {
+        let setting = REFERENCE_DEPTH_SETTING;
+        assert_eq!(setting.key(), "ecs.deferred.reference_depth");
+        assert_eq!(setting.variable(), "T3DD_ECS_DEFERRED_REFERENCE_DEPTH");
+        assert_eq!(setting.default(), REFERENCE_DEPTH_DEFAULT);
         assert_eq!(
-            REFERENCE_DEPTH_SETTING.bounds(),
+            setting.bounds(),
             (REFERENCE_DEPTH_LEAST, REFERENCE_DEPTH_MOST)
         );
-        assert_eq!(u64::from(REFERENCE_DEPTH), REFERENCE_DEPTH_SETTING.value());
-        if option_env!("T3DD_ECS_DEFERRED_REFERENCE_DEPTH").is_none() {
-            assert_eq!(REFERENCE_DEPTH_SETTING.value(), REFERENCE_DEPTH_DEFAULT);
-        }
+        let expected = match BuildSetting::declare(
+            setting.key(),
+            setting.variable(),
+            option_env!("T3DD_ECS_DEFERRED_REFERENCE_DEPTH"),
+            setting.default(),
+            setting.bounds(),
+        ) {
+            Ok(declared) => declared.value(),
+            Err(refusal) => panic!("{}", refusal.message().as_str()),
+        };
+        assert_eq!(u64::from(REFERENCE_DEPTH), expected);
     }
 
     /// The facts of a machine of a cache of 128 KiB, of pages of 4 KiB.
