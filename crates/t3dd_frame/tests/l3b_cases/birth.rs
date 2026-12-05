@@ -261,27 +261,7 @@ fn birth_refusals_go_back_with_the_bundle() {
 }
 
 #[test]
-fn a_birth_without_its_graphs_is_refused_by_its_code() {
-    within(|| {
-        let (mut rig, mut facade, registry) = main_rig();
-        let start = rig.conductor.time();
-        let mut lacking = birth(&rig, &registry, None);
-        lacking.graphs.service = None;
-        facade.births.push(lacking);
-        rig.settle_with(&mut facade, start);
-        let refused: Vec<_> = facade
-            .back
-            .iter()
-            .flat_map(|bundle| &bundle.births)
-            .filter_map(|birth| birth.refused.as_ref().map(|error| error.code))
-            .collect();
-        assert_eq!(refused, [codes::BIRTH_WITHOUT_GRAPHS]);
-        assert_eq!(rig.conductor.tracks().len(), 1);
-    });
-}
-
-#[test]
-fn a_birth_with_one_graph_keeps_it_when_refused() {
+fn a_birth_without_its_graphs_is_refused_by_its_code_and_keeps_the_one_it_brings() {
     within(|| {
         let (mut rig, mut facade, registry) = main_rig();
         let start = rig.conductor.time();
