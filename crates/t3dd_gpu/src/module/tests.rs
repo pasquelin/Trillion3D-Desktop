@@ -37,7 +37,9 @@ use crate::commands::status::{
 use crate::commands::{READ_THE_JOURNAL, RereadResult};
 use crate::memory::budget::MemoryPressure;
 use crate::model::capability::GpuCapabilities;
-use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo, GpuApiLevel};
+use crate::model::identity::{
+    AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo, GpuApiLevel, intern_adapter_name,
+};
 use crate::reference::{
     ALL_LINKS, REFERENCE_ADAPTER, REFERENCE_REALIZATION, ReferenceBackend, ReferenceDevice,
     SIMULATED_BUDGET_BYTES, simulated_adapter, simulated_profile,
@@ -906,6 +908,63 @@ fn a_long_adapter_name_never_cuts_a_verdict() -> Outcome {
     assert_eq!(
         records.names,
         [(false, vec![whole("vulkan"), whole("0"), whole(&name)])]
+    );
+    Ok(())
+}
+
+/// What an adapter of the test of the name past the bound misses, a reason of its own.
+const CUT_NAME_VERDICT: FloorVerdict = FloorVerdict::Below {
+    missing: "gpu.family.test9",
+    reason: "the verdict of a cut name",
+};
+
+#[test]
+fn an_adapter_name_past_the_name_bound_is_cut_and_kept() -> Outcome {
+    let FloorVerdict::Below { reason, .. } = CUT_NAME_VERDICT else {
+        return Err("the adapter of the test is under the floor".into());
+    };
+    // Three hundred bytes of characters of two bytes, past `name.max_bytes` at its default.
+    let name = "\u{e9}".repeat(150);
+    assert_eq!(name.len(), 300);
+    let max_bytes = usize::try_from(t3dd_collections::DEFAULT_NAME_MAX_BYTES)?;
+    assert!(name.len() > max_bytes);
+    // Cut at a boundary of a character, the mark of the cut counted in the bound: the
+    // characters whole, then the mark, never past the bound.
+    let interned = intern_adapter_name(&name)?;
+    let whole = "\u{e9}".repeat(126);
+    let cut = format!("{whole}\u{2026}");
+    assert_eq!(interned.text(), cut);
+    assert_eq!(cut.len(), 255);
+    assert!(cut.len() <= max_bytes);
+    // Its adapter is listed by the system and named in the line of its refusal.
+    let mut card = adapter(0x3d, AdapterKind::Discrete, CUT_NAME_VERDICT);
+    card.name = interned;
+    let system = GpuSystem::new(Box::new(ReferenceBackend::new(vec![card])), None)?;
+    assert_eq!(
+        system
+            .adapters()
+            .iter()
+            .map(|listed| listed.name.text())
+            .collect::<Vec<_>>(),
+        [cut.as_str()]
+    );
+    let before = t3dd_journal::newest_sequence();
+    say_unchosen(BackendChoice::Vulkan, &system, false);
+    journal_lines_after(before, GPU_CHANNEL, reason)?;
+    let mut records = RefusalRecords {
+        reason,
+        name: cut.clone(),
+        ..RefusalRecords::default()
+    };
+    let filter = t3dd_journal::JournalFilter {
+        channel: Some(GPU_CHANNEL),
+        ..t3dd_journal::JournalFilter::ALL
+    };
+    t3dd_journal::read_after(before, &filter, &mut records);
+    let whole = |text: &str| (text.to_owned(), false);
+    assert_eq!(
+        records.names,
+        [(false, vec![whole("vulkan"), whole("0"), whole(&cut)])]
     );
     Ok(())
 }

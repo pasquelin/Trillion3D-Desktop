@@ -119,6 +119,7 @@ pub use model::handles::{
 };
 pub use model::identity::{
     AdapterKind, ApiFamily, DriverIdentity, FloorVerdict, GpuAdapterInfo, GpuApiLevel, OsVersion,
+    intern_adapter_name,
 };
 pub use model::path::{
     BlockReason, Link, LinkSet, PathForces, PathId, PathRow, PathState, Technique,

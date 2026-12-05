@@ -18,7 +18,7 @@ pub(crate) use surface::CopyStep;
 
 use core::any::Any;
 
-use t3dd_collections::{NameError, intern};
+use t3dd_collections::NameError;
 
 use crate::backend::{BackendOptions, DeviceBackend, DeviceOptions, GpuBackend, Realization};
 use crate::memory::kinds::TextureFormat;
@@ -27,6 +27,7 @@ use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::{
     AdapterKind, ApiFamily, DriverIdentity, FloorVerdict, GpuAdapterInfo, GpuApiLevel,
+    intern_adapter_name,
 };
 use crate::model::path::{LinkSet, Technique};
 use crate::settings::base::BackendChoice;
@@ -181,7 +182,7 @@ pub fn simulated_adapter(
     Ok(GpuAdapterInfo {
         id,
         kind,
-        name: intern(SIMULATED_NAME)?,
+        name: intern_adapter_name(SIMULATED_NAME)?,
         driver: DriverIdentity {
             vendor: 0,
             device: 0,
