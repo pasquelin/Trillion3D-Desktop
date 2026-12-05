@@ -159,6 +159,8 @@ pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
 pub(crate) use capture::{
     CaptureIntent, KeyCapture, KeyWords, capital_letter, shortcut_words, single_key, small_letter,
 };
+#[cfg(test)]
+pub(crate) use category::ShelfPart;
 pub(crate) use category::{Catalog, ShelfIntent, Shelves};
 pub(crate) use chip::Chip;
 pub(crate) use choice::{Answer, RadioList, Round};

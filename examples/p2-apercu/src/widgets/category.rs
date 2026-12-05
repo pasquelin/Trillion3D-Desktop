@@ -322,6 +322,33 @@ impl Shelves {
             ShelfPart::Head(category) => Place::Head(category),
             ShelfPart::Thing(category, index) => Place::Item(category, index),
         };
+        self.place_rect(look, (catalog, body), sought)
+    }
+
+    /// The thing under the pointer that cannot be added now, of `catalog`, and where it lies in
+    /// the panel at `rect` with the list of its categories at the end of its bar: what its bubble,
+    /// which says why, hangs from. Read when a bubble is asked, never at each image.
+    pub(crate) fn greyed_under<C: Catalog + ?Sized>(
+        &self,
+        look: &Look,
+        rect: Rect,
+        catalog: &C,
+    ) -> Option<((usize, usize), Rect)> {
+        let (category, index) = self
+            .hover
+            .filter(|(category, index)| !catalog.playable(*category, *index))?;
+        let (_, _, body) = Self::parts(look, rect, true);
+        let at = self.place_rect(look, (catalog, body), Place::Item(category, index))?;
+        Some(((category, index), at))
+    }
+
+    /// Where `sought` lies in the body at `body` showing `catalog`, if it is shown.
+    fn place_rect<C: Catalog + ?Sized>(
+        &self,
+        look: &Look,
+        (catalog, body): (&C, Rect),
+        sought: Place,
+    ) -> Option<Rect> {
         let mut found = None;
         self.walk(look, (catalog, body, false), |place, at| {
             if place == sought {

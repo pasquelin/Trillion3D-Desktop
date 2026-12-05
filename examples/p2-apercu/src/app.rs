@@ -1951,7 +1951,7 @@ impl Running {
                 return Some((Owner::Tools(bar), surface, false));
             }
         }
-        let catalog = panels::Palette(self.language);
+        let catalog = panels::Palette::new(self.language, &self.session.editor);
         let all = Label::PlaceCategory.text(self.language);
         if let Some(surface) = self.inputs.shelves.surface(setup, (&catalog, all)) {
             return Some((Owner::Shelves, surface, false));
@@ -2509,7 +2509,7 @@ impl Running {
                 self.layer_stale = true;
             }
             Some(Owner::Shelves) => {
-                let catalog = panels::Palette(self.language);
+                let catalog = panels::Palette::new(self.language, &self.session.editor);
                 let all = Label::PlaceCategory.text(self.language);
                 let look = self.inputs.look;
                 let intent = self
@@ -2644,7 +2644,7 @@ impl Running {
                     .surface_cursor(&look, (&facets, &words), at)
             }
             Some(Owner::Shelves) => {
-                let catalog = panels::Palette(self.language);
+                let catalog = panels::Palette::new(self.language, &self.session.editor);
                 let all = Label::PlaceCategory.text(self.language);
                 self.inputs
                     .shelves
@@ -2798,7 +2798,7 @@ impl Running {
                 )
             }
             Some(Owner::Shelves) => {
-                let catalog = panels::Palette(self.language);
+                let catalog = panels::Palette::new(self.language, &self.session.editor);
                 let all = Label::PlaceCategory.text(self.language);
                 let shelves = &self.inputs.shelves;
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
@@ -3408,8 +3408,8 @@ impl Running {
             zones: &self.zones,
             language: self.language,
             tool: self.tool_tip.map(|(bar, index, rect)| {
-                let chosen = self.session.editor.chosen.is_some();
-                (self.tools.tip_of(bar, index, chosen), rect)
+                let held = view_tools::Held::of(&self.session.editor);
+                (self.tools.tip_of(bar, index, held), rect)
             }),
             log: self.log_tip(),
             bar: self.bar_tip(),
@@ -3425,7 +3425,23 @@ impl Running {
                         .recent_tip((&self.text, &self.inputs.look), (tiles.control(), side))
                 }),
             categories: categories_under(&self.ui, &self.inputs.look, self.cursor),
+            waiting: self.waiting_thing(),
         }
+    }
+
+    /// The thing of the panel of things to place under the pointer that waits, greyed, while a
+    /// world is being made, where it lies, and why: what its bubble says.
+    fn waiting_thing(&self) -> Option<(widgets::Rect, Label)> {
+        if self.ui.hovered != Some(Hit::Shelves) {
+            return None;
+        }
+        let shelves = self.ui.rect_of(Hit::Shelves)?.control();
+        let catalog = panels::Palette::new(self.language, &self.session.editor);
+        let ((category, index), at) =
+            self.inputs
+                .shelves
+                .greyed_under(&self.inputs.look, shelves, &catalog)?;
+        Some((at, catalog.waits(category, index)?))
     }
 
     /// The count of the tiles the library at `place` shows: its recent documents in front, theirs;
@@ -4265,7 +4281,7 @@ impl Running {
         let Some(rect) = self.ui.rect_of(Hit::Shelves) else {
             return;
         };
-        let catalog = panels::Palette(self.language);
+        let catalog = panels::Palette::new(self.language, &self.session.editor);
         let all = Label::PlaceCategory.text(self.language);
         let intent = self.inputs.shelves.event_listed(
             event,
@@ -4614,10 +4630,9 @@ impl Running {
         }
         self.layer_stale = true;
         self.woken = true;
-        // What it places waits while a world is being made, as its key does.
+        // What waits while a world is being made is greyed: never taken ([`panels::Palette`]).
         if let widgets::ShelfIntent::Take(category, index) = intent
             && let Some(action) = panels::placed(category, index)
-            && !action.waits(&self.session.editor)
         {
             self.call(action, Source::Button);
         }
@@ -5263,7 +5278,9 @@ impl Running {
             .map_or((-1.0, -1.0), |at| (at.0 as f32, at.1 as f32));
         let setup = (&self.text, &inputs.look);
         match hit {
-            Hit::Shelves => inputs.shelves.cursor(&panels::Palette(self.language)),
+            Hit::Shelves => inputs
+                .shelves
+                .cursor(&panels::Palette::new(self.language, &self.session.editor)),
             Hit::Tree => {
                 let branches = panels::SceneBranches {
                     rows: &self.tree_rows,
@@ -5639,7 +5656,7 @@ fn paint_panel(
     from: &mut PanelSources<'_>,
 ) -> Result<(), String> {
     match panel {
-        PanelId::Palette => panels::palette(paint, rect),
+        PanelId::Palette => panels::palette(paint, rect, &from.session.editor),
         PanelId::Generation => panels::generation(paint, rect, from.folds),
         PanelId::Library => panels::library(paint, rect, from.session),
         PanelId::Files => {
@@ -8742,6 +8759,8 @@ struct TipSources<'a> {
     recent: Option<(widgets::Rect, &'a str)>,
     /// The list of the categories of the things to place, if under the pointer.
     categories: Option<widgets::Rect>,
+    /// The thing to place under the pointer that waits, greyed, where it lies, and why.
+    waiting: Option<(widgets::Rect, Label)>,
 }
 
 /// The list of the categories at the end of the bar of the panel of things to place, as `ui` last
@@ -8843,6 +8862,15 @@ fn tip_asked(
             tip,
             false,
         ));
+    }
+    // A thing to place that waits while a world is being made: why, as every control that waits.
+    if let (Hit::Shelves, Some((at, why))) = (hit, sources.waiting) {
+        let tip = widgets::Tip {
+            name: why.text(sources.language),
+            shortcut: "",
+            explains: "",
+        };
+        return Some((at, widgets::Placement::Bottom, tip, false));
     }
     // The list of the categories of the things to place: what it keeps, in the web editor's words.
     if let (Hit::Shelves, Some(list)) = (hit, sources.categories) {
@@ -10518,7 +10546,8 @@ mod tests {
             ui: &mut ui,
             inputs: &mut inputs,
         };
-        panels::palette(&mut paint, Rect::new(0, 0, 1000, 1300));
+        let editor = crate::session::Editor::new(crate::history::DEPTH);
+        panels::palette(&mut paint, Rect::new(0, 0, 1000, 1300), &editor);
         let Some(shelves) = ui.rect_of(Hit::Shelves) else {
             panic!("the panel of things to place is laid");
         };

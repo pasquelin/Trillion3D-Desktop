@@ -2450,8 +2450,30 @@ fn recent_card(paint: &mut Paint<'_>, rect: Rect, document: usize) {
     }
 }
 
-/// The things to place, by category, as the panel of categories reads them.
-pub(crate) struct Palette(pub(crate) Language);
+/// The things to place, by category, as the panel of categories reads them, in a language, and
+/// why what places one waits for now, if it does ([`crate::session::Editor::edits_refused`]).
+pub(crate) struct Palette {
+    language: Language,
+    refused: Option<Label>,
+}
+
+impl Palette {
+    /// The things to place in `language`, as `editor` stands.
+    pub(crate) fn new(language: Language, editor: &crate::session::Editor) -> Self {
+        Self {
+            language,
+            refused: editor.edits_refused(),
+        }
+    }
+
+    /// Why the thing at `category`, `index` cannot be placed now, if it is the one the engine
+    /// places and it waits, by the rule its key and its row of a menu play by
+    /// ([`Action::waits_while`]).
+    pub(crate) fn waits(&self, category: usize, index: usize) -> Option<Label> {
+        let why = self.refused?;
+        placed(category, index)?.waits_while(true).then_some(why)
+    }
+}
 
 impl Catalog for Palette {
     fn categories(&self) -> usize {
@@ -2461,7 +2483,7 @@ impl Catalog for Palette {
     fn title(&self, category: usize) -> &str {
         PALETTE
             .get(category)
-            .map_or("", |(title, _)| title.text(self.0))
+            .map_or("", |(title, _)| title.text(self.language))
     }
 
     fn count(&self, category: usize) -> usize {
@@ -2478,10 +2500,15 @@ impl Catalog for Palette {
             },
             |entry| TileSpec {
                 kind: (entry.icon, entry.tint),
-                title: entry.title.text(self.0),
-                sentence: entry.help.text(self.0),
+                title: entry.title.text(self.language),
+                sentence: entry.help.text(self.language),
             },
         )
+    }
+
+    /// The thing the engine places waits, greyed, while a world is being made ([`Self::waits`]).
+    fn playable(&self, category: usize, index: usize) -> bool {
+        self.waits(category, index).is_none()
     }
 }
 
@@ -2498,8 +2525,9 @@ pub(crate) fn placed(category: usize, index: usize) -> Option<Action> {
 pub(crate) const PALETTE_CATEGORIES: usize = PALETTE.len();
 
 /// Paints the palette of what to place (§3.1 rule 5, `CategoryPanel`) at `rect`: its head, then
-/// the panel of categories (its search, a section per category, a line per thing).
-pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect) {
+/// the panel of categories (its search, a section per category, a line per thing), as `editor`
+/// stands: what places a thing greyed while a world is being made.
+pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session::Editor) {
     let shown = paint.inputs.shelves.fold_shown();
     let body = paint.panel(
         rect,
@@ -2510,7 +2538,7 @@ pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect) {
     paint.note(body, Hit::Shelves);
     let look = paint.inputs.look;
     let placeholder = paint.word(Label::Search);
-    let catalog = Palette(paint.language);
+    let catalog = Palette::new(paint.language, editor);
     let all = paint.word(Label::PlaceCategory);
     paint.inputs.shelves.draw_listed(
         paint.canvas,
@@ -4652,6 +4680,52 @@ fn empty(paint: &mut Paint<'_>, area: Rect, icon: Icon, phrase: Label) {
 mod tests {
     use super::*;
 
+    /// While a world is being made, the thing the engine places waits, greyed by the rule its key
+    /// and its row of a menu play by: a double click takes it no more, and its bubble says why;
+    /// after, it is taken again.
+    #[test]
+    fn the_thing_that_places_waits_greyed_while_a_world_is_being_made_and_says_why() {
+        use crate::widgets::{Event, Mods, Rect, ShelfIntent, ShelfPart, Shelves, test_kit};
+        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let rect = Rect::new(0, 0, 400, 4000);
+        let Some(thing) = (0..PALETTE_CATEGORIES)
+            .flat_map(|category| (0..PALETTE[category].1.len()).map(move |at| (category, at)))
+            .find(|(category, index)| placed(*category, *index).is_some())
+        else {
+            panic!("the engine places a thing");
+        };
+        let mut editor = crate::session::Editor::new(crate::history::DEPTH);
+        editor.making = Some(1);
+        let mut shelves = Shelves::new(PALETTE_CATEGORIES, 64);
+        let all = "Toutes";
+        let making = Palette::new(Language::French, &editor);
+        let part = ShelfPart::Thing(thing.0, thing.1);
+        let Some(at) = shelves.part_rect(&look, (rect, true), &making, part) else {
+            panic!("the thing is laid");
+        };
+        let play = |shelves: &mut Shelves, catalog: &Palette| {
+            let middle = Rect::middle(at);
+            let mut taken = false;
+            let moved = Event::Move(middle, Mods::NONE);
+            shelves.event_listed(moved, (&text, &look), rect, (catalog, all));
+            for _ in 0..2 {
+                for event in test_kit::click(middle) {
+                    let intent = shelves.event_listed(event, (&text, &look), rect, (catalog, all));
+                    taken |= intent == ShelfIntent::Take(thing.0, thing.1);
+                }
+            }
+            taken
+        };
+        assert!(!play(&mut shelves, &making), "taken while a world is made");
+        assert_eq!(making.waits(thing.0, thing.1), Some(Label::RefusedMaking));
+        let greyed = shelves.greyed_under(&look, rect, &making);
+        assert_eq!(greyed, Some((thing, at)), "its bubble hangs from it");
+        editor.making = None;
+        let idle = Palette::new(Language::French, &editor);
+        assert_eq!(shelves.greyed_under(&look, rect, &idle), None);
+        assert!(play(&mut shelves, &idle), "taken once the world is made");
+    }
+
     #[test]
     fn the_head_of_the_history_clears_it_or_greyed_says_there_is_nothing_to_clear() {
         assert_eq!(
@@ -5379,7 +5453,7 @@ mod tests {
                 inputs: &mut self.inputs,
             };
             match panel {
-                PanelId::Palette => palette(&mut paint, rect),
+                PanelId::Palette => palette(&mut paint, rect, &self.session.editor),
                 PanelId::SceneTree => {
                     if let Err(error) = tree(&mut paint, rect, &mut self.session, &mut self.rows) {
                         panic!("the tree: {error}");

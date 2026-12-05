@@ -1183,7 +1183,10 @@ mod tests {
             "the picker"
         );
         assert!(!field.is_open() && field.color() == before);
-        assert!(!field.is_typing(), "its value in hexadecimal given up with it");
+        assert!(
+            !field.is_typing(),
+            "its value in hexadecimal given up with it"
+        );
         assert_eq!(field.hex.text(), hex(before).as_str());
         field.start_typing();
         play(&mut field, Event::Text("#00ff00"));
@@ -1209,8 +1212,8 @@ mod tests {
         let size = ColorField::window_size(&look);
         let frame = Rect::new(0, 0, size.0, size.1);
         let (picker, _) = ColorField::window_parts((&text, &look), frame, words);
-        for index in 0..3 {
-            for event in test_kit::click(Rect::middle(picker.channels[index])) {
+        for channel in picker.channels {
+            for event in test_kit::click(Rect::middle(channel)) {
                 field.event_window(event, (&text, &look), (size, words));
             }
             field.event_window(
