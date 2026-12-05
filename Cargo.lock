@@ -2738,9 +2738,14 @@ dependencies = [
 name = "t3dd_gpu_module"
 version = "0.0.0"
 dependencies = [
+ "t3dd_base",
+ "t3dd_command",
  "t3dd_gpu",
  "t3dd_gpu_metal",
  "t3dd_module",
+ "t3dd_settings",
+ "t3dd_tasks",
+ "t3dd_topology",
 ]
 
 [[package]]
