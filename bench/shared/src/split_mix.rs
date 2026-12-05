@@ -32,7 +32,7 @@ impl SplitMix64 {
         Self(state)
     }
 
-    /// A stream of its own for `label`: the seed mixed with [`STEP`], then with the bytes of
+    /// A stream of its own for `label`: the seed mixed with `STEP`, then with the bytes of
     /// the label, one FNV-1a step each.
     pub fn labelled(seed: u64, label: &str) -> Self {
         let mut state = seed ^ STEP;
@@ -59,7 +59,7 @@ impl SplitMix64 {
         self.next_u64() % bound
     }
 
-    /// A number in `[0, 1)`, from the [`UNIT_BITS`] top bits of the next number: every step of
+    /// A number in `[0, 1)`, from the `UNIT_BITS` top bits of the next number: every step of
     /// `2⁻⁵³` is as likely.
     pub fn unit(&mut self) -> f64 {
         (self.next_u64() >> (u64::BITS - UNIT_BITS)) as f64 / (1u64 << UNIT_BITS) as f64
