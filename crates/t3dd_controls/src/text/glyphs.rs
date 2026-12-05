@@ -151,10 +151,9 @@ impl Generation {
 }
 
 /// Setting default (controls.text.cache_regrets_share): a generation where more than one glyph in
-/// this many was forgotten just
-/// before it began does not hold what is drawn: the cache grows. Scrolling through new text
-/// forgets nothing it draws again; drawing more than a generation holds, again and again,
-/// forgets what it draws next.
+/// this many was forgotten just before it began does not hold what is drawn: the cache grows.
+/// Scrolling through new text forgets nothing it draws again; drawing more than a generation
+/// holds, again and again, forgets what it draws next.
 pub const REGRETS_SHARE: u32 = 8;
 
 /// The two generations of glyphs, and their bounds.

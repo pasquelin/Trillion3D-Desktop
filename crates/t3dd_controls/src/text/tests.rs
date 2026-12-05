@@ -103,7 +103,7 @@ fn a_font_that_cannot_be_read_leaves_the_dots() {
         let Err(error) = Text::try_load(Some(path), &TextValues::default()) else {
             panic!("{} read as a font", path.display());
         };
-        assert_eq!(error.path, path);
+        assert_eq!(error.path.as_deref(), Some(path));
         assert!(!error.to_string().is_empty());
     }
 }

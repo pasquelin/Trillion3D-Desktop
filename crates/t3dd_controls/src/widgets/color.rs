@@ -52,12 +52,6 @@ const CHANNEL_FIELDS: i64 = 3;
 /// Fixed (structure): the marker of the band of hues, four edges wide.
 const HUE_MARKER_EDGES: i64 = 4;
 
-/// Fixed (format): the most value of a channel of 8 bits.
-const CHANNEL_MOST: f32 = 255.0;
-
-/// Fixed (format): the most value of a channel of 8 bits, in double precision.
-const CHANNEL_MOST_F64: f64 = 255.0;
-
 /// Fixed (format): a digit of a short hexadecimal colour stands for two equal digits: times
 /// seventeen (0x11).
 const SHORT_DIGIT: u8 = 17;
@@ -758,7 +752,7 @@ impl ColorField {
 
     /// The channel `index` set to `value`: the color changes as it goes.
     fn channel(&mut self, index: usize, value: f64) -> ColorIntent {
-        let byte = value.round().clamp(0.0, CHANNEL_MOST_F64) as u8;
+        let byte = value.round().clamp(0.0, f64::from(u8::MAX)) as u8;
         let [blue, green, red, _] = self.color;
         let mut channels = [red, green, blue];
         channels[index] = byte;
@@ -891,8 +885,9 @@ impl ColorField {
             // The pure color of the hue, made once: each pixel is it whitened by its saturation
             // and darkened by its brightness, `v · (1 − s · (1 − pure))`, one product a channel.
             let [blue, green, red, _] = from_hsv([hue, 1.0, 1.0]);
-            let pure = [red, green, blue].map(|channel| f32::from(channel) / CHANNEL_MOST);
-            let byte = |share: f32| (share * CHANNEL_MOST).round().clamp(0.0, CHANNEL_MOST) as u8;
+            let most = f32::from(u8::MAX);
+            let pure = [red, green, blue].map(|channel| f32::from(channel) / most);
+            let byte = |share: f32| (share * most).round().clamp(0.0, most) as u8;
             picture.clear();
             picture.extend((0..width * height).map(|at| {
                 let saturation = (at % width) as f32 / (width - 1).max(1) as f32;
@@ -949,7 +944,7 @@ const CHANNEL_LETTERS: [&str; 3] = ["R", "G", "B"];
 /// The number of a channel at `index`: 0 to 255 by one, its letter written.
 fn channel_spec(index: usize) -> NumberSpec {
     NumberSpec::new(1.0, 0)
-        .within(0.0, CHANNEL_MOST_F64)
+        .within(0.0, f64::from(u8::MAX))
         .letter(CHANNEL_LETTERS[index])
 }
 
@@ -988,17 +983,14 @@ pub fn parse_hex(text: &str) -> Option<Pixel> {
     if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
-    let value = |at: usize, width: usize| -> Option<u8> {
+    let value = |(at, width): (usize, usize)| -> Option<u8> {
         let part = digits.get(at..at + width)?;
         let read = u8::from_str_radix(part, 16).ok()?;
         Some(if width == 1 { read * SHORT_DIGIT } else { read })
     };
     let read = |places: [(usize, usize); RGB_CHANNELS]| {
-        Some(rgb(
-            value(places[0].0, places[0].1)?,
-            value(places[1].0, places[1].1)?,
-            value(places[2].0, places[2].1)?,
-        ))
+        let [red, green, blue] = places.map(value);
+        Some(rgb(red?, green?, blue?))
     };
     let long = LONG_HEX.iter().map(|(_, digits)| digits).sum::<usize>();
     let short = SHORT_HEX.iter().map(|(_, digits)| digits).sum::<usize>();
@@ -1011,7 +1003,7 @@ pub fn parse_hex(text: &str) -> Option<Pixel> {
 
 /// The hue (0 to 360), saturation and brightness (0 to 1) of `color`.
 fn to_hsv(color: Pixel) -> [f32; HSV_PARTS] {
-    let [blue, green, red, _] = color.map(|channel| f32::from(channel) / CHANNEL_MOST);
+    let [blue, green, red, _] = color.map(|channel| f32::from(channel) / f32::from(u8::MAX));
     let high = red.max(green).max(blue);
     let low = red.min(green).min(blue);
     let span = high - low;
@@ -1050,11 +1042,8 @@ fn from_hsv([hue, saturation, value]: [f32; HSV_PARTS]) -> Pixel {
         _ => (chroma, 0.0, second),
     };
     let lift = value - chroma;
-    let byte = |channel: f32| {
-        ((channel + lift) * CHANNEL_MOST)
-            .round()
-            .clamp(0.0, CHANNEL_MOST) as u8
-    };
+    let most = f32::from(u8::MAX);
+    let byte = |channel: f32| ((channel + lift) * most).round().clamp(0.0, most) as u8;
     rgb(byte(red), byte(green), byte(blue))
 }
 

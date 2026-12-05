@@ -391,9 +391,10 @@ pub const CACHE_COVERAGE_BYTES: u32 = 4 << 20;
 /// at a large scale of the text on a dense screen).
 pub const CACHE_GLYPHS_GROWTH: u32 = 4;
 
-/// Setting default (controls.text.light_gamma): the gamma that thickens a text lighter than what is under it. Mixed by its
-/// coverage alone, a light text on a dark ground reads thinner than the same text dark on light;
-/// the coverage of its edges is raised by this power (1 leaves it as it is).
+/// Setting default (controls.text.light_gamma): the gamma that thickens a text lighter than what
+/// is under it. Mixed by its coverage alone, a light text on a dark ground reads thinner than the
+/// same text dark on light; the coverage of its edges is raised by this power (1 leaves it as it
+/// is).
 pub const LIGHT_TEXT_GAMMA: f32 = 1.4;
 
 /// The signs rasterized for every style when a density is prepared, so that the first images do
@@ -418,23 +419,17 @@ const COVERAGE_LEVELS: usize = 256;
 /// A font that could not be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextError {
-    /// The file.
-    pub path: PathBuf,
+    /// The file; none for the sans-serif of the system, asked by its generic family.
+    pub path: Option<PathBuf>,
     /// Why it was not read.
     pub reason: String,
 }
 
 impl fmt::Display for TextError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.path.as_os_str().is_empty() {
-            write!(formatter, "the sans-serif of the system: {}", self.reason)
-        } else {
-            write!(
-                formatter,
-                "the font {}: {}",
-                self.path.display(),
-                self.reason
-            )
+        match &self.path {
+            Some(path) => write!(formatter, "the font {}: {}", path.display(), self.reason),
+            None => write!(formatter, "the sans-serif of the system: {}", self.reason),
         }
     }
 }
@@ -495,10 +490,11 @@ pub const CACHE_DIRECT: u32 = 1024;
 /// a weight each).
 pub const CACHE_HINTERS: u32 = 64;
 
-/// Setting default (controls.text.han_fallbacks): the families asked first, in this order, for the ideographs and the kana,
-/// before the fallbacks of the system; one a system lacks is passed. The first fallback a system
-/// gives can be a heavier face that calls itself regular (on macOS, Heiti SC Medium, weight 400
-/// in its table, drawn as a medium): these hold a regular face and a bold one apart.
+/// Setting default (controls.text.han_fallbacks): the families asked first, in this order, for the
+/// ideographs and the kana, before the fallbacks of the system; one a system lacks is passed. The
+/// first fallback a system gives can be a heavier face that calls itself regular (on macOS, Heiti
+/// SC Medium, weight 400 in its table, drawn as a medium): these hold a regular face and a bold one
+/// apart.
 pub const HAN_FALLBACKS: [&str; 4] = [
     "Hiragino Sans GB",
     "Noto Sans CJK SC",
@@ -600,7 +596,7 @@ impl Text {
             Some(path) => register(&mut fonts, path)?,
             None => {
                 system_family(&mut fonts, GenericFamily::SystemUi).ok_or_else(|| TextError {
-                    path: PathBuf::new(),
+                    path: None,
                     reason: String::from("the system names no sans-serif of its interface"),
                 })?
             }
@@ -1479,7 +1475,7 @@ fn monospace(fonts: &mut FontContext, named: &str) -> Option<String> {
 /// Reads the font at `path` into `fonts`: its family.
 fn register(fonts: &mut FontContext, path: &Path) -> Result<String, TextError> {
     let failed = |reason: String| TextError {
-        path: path.to_owned(),
+        path: Some(path.to_owned()),
         reason,
     };
     let bytes = std::fs::read(path).map_err(|error| failed(error.to_string()))?;

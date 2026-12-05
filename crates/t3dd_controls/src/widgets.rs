@@ -589,7 +589,7 @@ pub struct Look {
     pub accent_content: Pixel,
     /// The accent under the pointer.
     pub accent_hover: Pixel,
-    /// The button that makes a project under the pointer, and the style of its words.
+    /// The button that makes a project under the pointer.
     pub project_hover: Pixel,
     /// The style of the words of the button that makes a project.
     pub project_button_style: Style,
@@ -608,8 +608,7 @@ pub struct Look {
     /// Where the icon of a rail carried lands: its dashes and their gaps, and its ground, the
     /// accent at this share of 255.
     pub rail_slot: (i64, u8),
-    /// The share of the ground of an empty place a rail offers, and of the veil over the zone
-    /// where the panel carried would open.
+    /// The share of the ground of an empty place a rail offers, out of 255.
     pub rail_empty_share: u8,
     /// The share of the veil over the zone where the panel carried would open, out of 255.
     pub zone_veil_share: u8,
@@ -663,8 +662,7 @@ pub struct Look {
     pub menu_min_width: i64,
     /// The tallest a menu or a list grows (it scrolls beyond).
     pub menu_most: i64,
-    /// The words of the shortcut of a line of a menu, and the space between them and the words of
-    /// the line.
+    /// The words of the shortcut of a line of a menu.
     pub menu_shortcut_style: Style,
     /// The space between the words of the shortcut of a line of a menu and the words of the line.
     pub menu_shortcut_gap: i64,
@@ -910,6 +908,7 @@ impl Look {
         let v = values;
         let px = |points: f64| theme::px(points, scale);
         let color = rgb_word;
+        let axes = [color(v.axis_x), color(v.axis_y), color(v.axis_z)];
         Self {
             scale,
             chassis: color(v.chassis),
@@ -1014,7 +1013,7 @@ impl Look {
             section_style: Style::Section,
             danger: color(v.danger),
             warning: color(v.warning),
-            axes: [color(v.axis_x), color(v.axis_y), color(v.axis_z)],
+            axes,
             furniture_shadow: (
                 with_alpha(color(v.furniture_shadow), v.furniture_shadow_opacity),
                 px(v.furniture_shadow_blur),
@@ -1111,7 +1110,7 @@ impl Look {
                     px(v.camera_readout_from_right),
                     px(v.camera_readout_from_bottom),
                 ),
-                colors: [color(v.axis_x), color(v.axis_y), color(v.axis_z)],
+                colors: axes,
                 letter: color(v.accent_content),
             },
         }

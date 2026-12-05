@@ -798,7 +798,7 @@ impl IconCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::canvas::rgb;
+    use crate::canvas::{rgb, rgb_word};
     use crate::theme;
 
     fn canvas(width: u32, height: u32, color: Pixel) -> Canvas {
@@ -1056,77 +1056,39 @@ mod tests {
 
     #[test]
     fn an_icon_off_the_canvas_draws_nothing_and_does_not_fail() {
-        let mut canvas = canvas(8, 8, crate::canvas::rgb_word(theme::PANEL));
+        let (ground, ink) = (rgb_word(theme::PANEL), rgb_word(theme::TEXT));
+        let mut canvas = canvas(8, 8, ground);
         for icon in Icon::ALL {
-            draw(
-                &mut canvas,
-                icon,
-                -100,
-                -100,
-                32,
-                crate::canvas::rgb_word(theme::TEXT),
-            );
-            draw(
-                &mut canvas,
-                icon,
-                100,
-                100,
-                32,
-                crate::canvas::rgb_word(theme::TEXT),
-            );
-            draw(
-                &mut canvas,
-                icon,
-                0,
-                0,
-                0,
-                crate::canvas::rgb_word(theme::TEXT),
-            );
+            draw(&mut canvas, icon, -100, -100, 32, ink);
+            draw(&mut canvas, icon, 100, 100, 32, ink);
+            draw(&mut canvas, icon, 0, 0, 0, ink);
         }
         assert!(
-            (0..8).all(|y| (0..8)
-                .all(|x| canvas.pixel(x, y) == Some(crate::canvas::rgb_word(theme::PANEL)))),
+            (0..8).all(|y| (0..8).all(|x| canvas.pixel(x, y) == Some(ground))),
             "nothing drawn"
         );
         for icon in Icon::ALL {
-            draw(
-                &mut canvas,
-                icon,
-                -4,
-                -4,
-                16,
-                crate::canvas::rgb_word(theme::TEXT),
-            );
+            draw(&mut canvas, icon, -4, -4, 16, ink);
         }
     }
 
     #[test]
     fn an_icon_draws_only_inside_the_clip() {
-        let mut canvas = canvas(32, 32, crate::canvas::rgb_word(theme::PANEL));
+        let ground = rgb_word(theme::PANEL);
+        let mut canvas = canvas(32, 32, ground);
         let before = canvas.clip_to((8, 8, 8, 8));
         // The cross runs through the clip and past it on every side.
-        draw(
-            &mut canvas,
-            Icon::Plus,
-            0,
-            0,
-            32,
-            crate::canvas::rgb_word(theme::TEXT),
-        );
+        draw(&mut canvas, Icon::Plus, 0, 0, 32, rgb_word(theme::TEXT));
         canvas.restore(before);
         for y in 0..32 {
             for x in 0..32 {
                 let inside = (8..16).contains(&x) && (8..16).contains(&y);
                 let pixel = canvas.pixel(x, y);
-                assert!(
-                    inside || pixel == Some(crate::canvas::rgb_word(theme::PANEL)),
-                    "drew at {x}, {y}"
-                );
+                assert!(inside || pixel == Some(ground), "drew at {x}, {y}");
             }
         }
         assert!(
-            (8..16).any(|y| (8..16)
-                .any(|x| canvas.pixel(x, y) != Some(crate::canvas::rgb_word(theme::PANEL)))),
+            (8..16).any(|y| (8..16).any(|x| canvas.pixel(x, y) != Some(ground))),
             "drew inside"
         );
     }
@@ -1134,24 +1096,21 @@ mod tests {
     #[test]
     fn the_sheet_of_the_icons() {
         // Every icon at the five sizes of the chart, at the density 1 over the density 2, muted
-        // and in the color of the text, written where `T3DD_CONTROLS_ICON_SHEET` says, to be looked at.
+        // and in the color of the text, written where `T3DD_CONTROLS_ICON_SHEET` says, to be
+        // looked at.
         let columns = 6_i64;
         let (cell_width, cell_height) = (2 * 248, 128);
         let rows = (Icon::ALL.len() as i64 + columns - 1) / columns;
         let (width, height) = (columns * cell_width + 16, rows * cell_height + 16);
-        let mut canvas = canvas(
-            width as u32,
-            height as u32,
-            crate::canvas::rgb_word(theme::PANEL),
-        );
+        let mut canvas = canvas(width as u32, height as u32, rgb_word(theme::PANEL));
         for (index, icon) in (0..).zip(Icon::ALL) {
             let (left, top) = (
                 16 + (index % columns) * cell_width,
                 16 + (index / columns) * cell_height,
             );
             for (ink, shift) in [
-                (crate::canvas::rgb_word(theme::MUTED), 0),
-                (crate::canvas::rgb_word(theme::TEXT), cell_width / 2),
+                (rgb_word(theme::MUTED), 0),
+                (rgb_word(theme::TEXT), cell_width / 2),
             ] {
                 let mut x = left + shift;
                 for points in CHART {
