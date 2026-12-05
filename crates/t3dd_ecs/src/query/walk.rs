@@ -18,7 +18,7 @@ use atomic_refcell::AtomicRef;
 use t3dd_collections::InlineVec;
 
 use crate::change::WorldVersion;
-use crate::change::marks::{WORD_ROWS, bit_rank, word_rows};
+use crate::change::marks::{WORD_ROWS, WordBits, bit_rank, word_rows};
 use crate::entity::EntityHandle;
 use crate::entity::table::EntityTable;
 use crate::entity::world::{StorageShare, World, WorldCells};
@@ -443,14 +443,12 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// first: one write per walk and per type, never per row.
     fn raise_changed(&mut self) {
         // Only the ranks changed, their bits taken one by one.
-        let mut bits = core::mem::take(&mut self.changed);
-        while bits != 0 {
-            if let Some(wanted) = self.state.data.get(bit_rank(bits)) {
+        for rank in WordBits::new(core::mem::take(&mut self.changed), 0) {
+            if let Some(wanted) = self.state.data.get(rank) {
                 self.cells
                     .stores
                     .raise_type_version(wanted.key, self.version);
             }
-            bits &= bits - 1;
         }
     }
 

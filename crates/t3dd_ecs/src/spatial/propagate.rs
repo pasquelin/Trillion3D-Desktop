@@ -54,7 +54,7 @@ use atomic_refcell::{AtomicRef, AtomicRefCell};
 use t3dd_tasks::WorkPlan;
 
 use crate::change::WorldVersion;
-use crate::change::marks::ChunkMarks;
+use crate::change::marks::{ChunkMarks, WORD_ROWS, WordBits};
 use crate::entity::EntityHandle;
 use crate::entity::table::EntityTable;
 use crate::entity::world::{StorageShare, WorldCells};
@@ -304,9 +304,6 @@ impl StepWork {
     }
 }
 
-/// Fixed (format): the bits of a word of the set of the dirty nodes.
-const WORD_BITS: usize = u64::BITS as usize;
-
 /// The set of the dirty nodes, a bit each, on two levels (docs/design/ecs.md amendment 31
 /// point 5): a word of bits per 64 nodes, and a bit per word that holds one. Its walk and its
 /// clear read only the words set, found by the second level, whatever the size of the forest;
@@ -328,10 +325,10 @@ pub(crate) struct DirtyNodes {
 impl DirtyNodes {
     /// An empty set with the room of `bits` bits.
     pub(crate) fn with_capacity(bits: usize) -> Self {
-        let words = bits.div_ceil(WORD_BITS);
+        let words = bits.div_ceil(WORD_ROWS);
         Self {
             words: vec![0; words],
-            summary: vec![0; words.div_ceil(WORD_BITS)],
+            summary: vec![0; words.div_ceil(WORD_ROWS)],
             low: 0,
             high: 0,
             #[cfg(test)]
@@ -341,7 +338,7 @@ impl DirtyNodes {
 
     /// The bits it holds without growing.
     pub(crate) fn capacity(&self) -> usize {
-        self.words.len().saturating_mul(WORD_BITS)
+        self.words.len().saturating_mul(WORD_ROWS)
     }
 
     /// The bytes of its room.
@@ -355,12 +352,12 @@ impl DirtyNodes {
     /// Sets `bit`; whether it was not set. Past the room the keeper made, the set grows: a
     /// defect of the reservation, which the test of allocation would see.
     pub(crate) fn insert(&mut self, bit: usize) -> bool {
-        let word = bit / WORD_BITS;
+        let word = bit / WORD_ROWS;
         if word >= self.words.len() {
             self.words.resize(word.saturating_add(1), 0);
-            self.summary.resize(self.words.len().div_ceil(WORD_BITS), 0);
+            self.summary.resize(self.words.len().div_ceil(WORD_ROWS), 0);
         }
-        let mask = 1_u64 << (bit % WORD_BITS);
+        let mask = 1_u64 << (bit % WORD_ROWS);
         let Some(slot) = self.words.get_mut(word) else {
             return false;
         };
@@ -368,9 +365,9 @@ impl DirtyNodes {
         let first_in_word = *slot == 0;
         *slot |= mask;
         if first_in_word {
-            let above = word / WORD_BITS;
+            let above = word / WORD_ROWS;
             if let Some(summary) = self.summary.get_mut(above) {
-                *summary |= 1_u64 << (word % WORD_BITS);
+                *summary |= 1_u64 << (word % WORD_ROWS);
             }
             if self.low == self.high {
                 self.low = above;
@@ -394,8 +391,8 @@ impl DirtyNodes {
         } = self;
         if let Some(used) = summary.get_mut(*low..*high) {
             for (at, held) in used.iter_mut().enumerate() {
-                let base = low.saturating_add(at).saturating_mul(WORD_BITS);
-                for word in (WordBits { word: *held, base }) {
+                let base = low.saturating_add(at).saturating_mul(WORD_ROWS);
+                for word in WordBits::new(*held, base) {
                     if let Some(word) = words.get_mut(word) {
                         *word = 0;
                     }
@@ -415,40 +412,18 @@ impl DirtyNodes {
             .unwrap_or_default()
             .iter()
             .enumerate()
-            .flat_map(move |(at, &held)| WordBits {
-                word: held,
-                base: low.saturating_add(at).saturating_mul(WORD_BITS),
+            .flat_map(move |(at, &held)| {
+                WordBits::new(held, low.saturating_add(at).saturating_mul(WORD_ROWS))
             })
             .flat_map(move |word| {
                 #[cfg(test)]
                 self.words_read
                     .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                WordBits {
-                    word: self.words.get(word).copied().unwrap_or(0),
-                    base: word.saturating_mul(WORD_BITS),
-                }
+                WordBits::new(
+                    self.words.get(word).copied().unwrap_or(0),
+                    word.saturating_mul(WORD_ROWS),
+                )
             })
-    }
-}
-
-/// The bits set of one word, in increasing order.
-struct WordBits {
-    word: u64,
-    base: usize,
-}
-
-impl Iterator for WordBits {
-    type Item = usize;
-
-    fn next(&mut self) -> Option<usize> {
-        if self.word == 0 {
-            return None;
-        }
-        let bit = self.word.trailing_zeros();
-        self.word &= self.word.wrapping_sub(1);
-        usize::try_from(bit)
-            .ok()
-            .map(|bit| self.base.saturating_add(bit))
     }
 }
 
