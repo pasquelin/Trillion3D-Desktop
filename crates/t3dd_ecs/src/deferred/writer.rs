@@ -21,7 +21,7 @@ use crate::deferred::values::{ValueQueue, Values};
 use crate::entity::world::{StorageShare, World, WorldCells};
 use crate::entity::{BundleVisitor, ComponentBundle};
 use crate::entity::{EntityHandle, PendingEntity};
-use crate::event::{Event, EventQueue};
+use crate::event::{Event, EventKey, EventQueue};
 use crate::registry::ComponentKey;
 use crate::registry::decl::{BundleValue, Component, ComponentDecl, GroupKey};
 use crate::registry::error::EcsError;
@@ -582,31 +582,40 @@ impl<'w> DeferredWriter<'w> {
     /// Records the event `value` emitted: copied into the queue of the step at the node of
     /// plan, in the order of the key.
     pub fn emit<E: Event>(&mut self, value: E) {
-        let Some(event) = self.types.events().key_of::<E>() else {
+        let event = self.event_key::<E>();
+        self.emit_held(event, &mut None, value);
+    }
+
+    /// The key of the events of `E` in this build.
+    pub(crate) fn event_key<E: Event>(&self) -> Option<EventKey> {
+        self.types.events().key_of::<E>()
+    }
+
+    /// Records the event `value` of the key `event` (`None`: refused), pushed into `held`, the
+    /// queue of `E` in the lane, borrowed at its first use and kept by the caller: an outbox
+    /// borrows it once for its block, not once per event.
+    pub(crate) fn emit_held<E: Event>(
+        &mut self,
+        event: Option<EventKey>,
+        held: &mut Option<HeldEvents<'w, E>>,
+        value: E,
+    ) {
+        let Some(event) = event else {
             self.refuse();
             return;
         };
-        let log = &mut *self.log;
-        let pushed = self
-            .lane
-            .events
-            .get(event.index())
-            .ok_or(EcsError::UnknownType)
-            .and_then(|cell| cell.try_borrow_mut().map_err(|_| EcsError::Busy))
-            .and_then(|mut queue| {
-                let queue = match &mut *queue {
-                    Some(queue) => queue,
-                    empty => {
-                        let made = empty.insert(EventQueue::<E>::boxed());
-                        log.made_event_queue();
-                        made
-                    }
-                };
-                (&mut **queue as &mut dyn Any)
-                    .downcast_mut::<EventQueue<E>>()
-                    .ok_or(EcsError::WrongType)?
-                    .push(value)
-            });
+        if held.is_none() {
+            match self.borrow_events::<E>(event) {
+                Ok(queue) => *held = Some(queue),
+                Err(_) => {
+                    self.refuse();
+                    return;
+                }
+            }
+        }
+        let pushed = held
+            .as_mut()
+            .map_or(Err(EcsError::UnknownType), |queue| queue.push(value));
         match pushed {
             Ok(index) => {
                 self.log.filled_event(event, index);
@@ -615,7 +624,31 @@ impl<'w> DeferredWriter<'w> {
             Err(_) => self.refuse(),
         }
     }
+
+    /// The queue of the events of `event` in the lane, borrowed in exclusive mode, made at its
+    /// first use and noted then in the log.
+    fn borrow_events<E: Event>(&mut self, event: EventKey) -> Result<HeldEvents<'w, E>, EcsError> {
+        let cell = self
+            .lane
+            .events
+            .get(event.index())
+            .ok_or(EcsError::UnknownType)?;
+        let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+        if queue.is_none() {
+            *queue = Some(EventQueue::<E>::boxed());
+            self.log.made_event_queue();
+        }
+        AtomicRefMut::filter_map(queue, |queue| {
+            queue
+                .as_mut()
+                .and_then(|queue| (&mut **queue as &mut dyn Any).downcast_mut::<EventQueue<E>>())
+        })
+        .ok_or(EcsError::WrongType)
+    }
 }
+
+/// The queue of the events of one type in a lane, borrowed in exclusive mode.
+pub(crate) type HeldEvents<'w, E> = AtomicRefMut<'w, EventQueue<E>>;
 
 /// The copy of a `Copy` value.
 fn copy_of<T: Copy>(value: &T) -> T {
