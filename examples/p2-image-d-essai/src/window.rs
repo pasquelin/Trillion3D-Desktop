@@ -358,11 +358,8 @@ impl ApplicationHandler for Shown<'_> {
             window.set_minimized(phase == 1);
         }
         if let Some(session) = &mut self.session {
-            // A tool serves the host on its own: the service point is asked, then served, so
-            // that the reserves the presentations took come back to their reservoir.
-            if let Ok(device) = session.device() {
-                let _ = device.wait_service_point(NanoDuration(0));
-            }
+            // A tool serves the host on its own; each present armed the service on its value, so
+            // its reserve comes back at the service point the card's progress asks.
             session.serve();
         }
         // The loop of the window wakes for the next service point; the link wakes the thread of

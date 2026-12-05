@@ -156,6 +156,13 @@ pub(crate) struct EncodeStatus {
     /// The growths of the cases of image refused at the service point since the opening, each
     /// said in the journal (channel `gpu`).
     pub(crate) image_case_growth_refused: u64,
+    /// The images refused since the opening for a cycle of their waits on the submissions of
+    /// the image (`ImageTapes::wait_this_image`), on every realization alike.
+    pub(crate) wait_cycles: u64,
+    /// The images refused since the opening for a cycle of waits that the folding of the
+    /// queues alone makes, which separate queues would pass: the one refusal that depends on
+    /// the machine.
+    pub(crate) folded_wait_cycles: u64,
 }
 
 /// The commands skipped at their encoding since the opening, by reason; 0 without a device.
@@ -197,6 +204,8 @@ pub(crate) fn encode_status_of(device: &GpuDevice) -> EncodeStatus {
         // Relaxed: a count shown, never a proof.
         image_cases_reserved: device.image.reserved_parts.load(Ordering::Relaxed),
         image_case_growth_refused: device.image.image_case_growth_refused(),
+        wait_cycles: device.image.wait_cycles(),
+        folded_wait_cycles: device.image.folded_wait_cycles(),
     }
 }
 

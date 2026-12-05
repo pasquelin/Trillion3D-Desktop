@@ -117,7 +117,9 @@ impl GpuSurface {
         // Whoever gave the token back rereads the deposits of the queue.
         device.reread_after_token(main);
         let value = submitted?;
-        device.arm_submitted(main, value);
+        // The service armed on its own value: the point of service that comes once the card
+        // reached it gives its background reserve back, never asked before it can.
+        device.arm_service_at(main, value);
         let counters = self.backend.counters();
         self.table
             .write_present(self.record, output.raw(), frame, &counters);

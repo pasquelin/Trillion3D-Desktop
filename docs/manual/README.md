@@ -26,6 +26,7 @@ Each work package adds the pages for what it ships.
 | [Following the engine from an AI agent](mcp.md) | the topics of events as MCP resources: list, read, subscribe at both revisions, be told when they change, the settings `mcp.*` of the subscriptions |
 | [The settings host](settings-host.md) | serve every setting of the engine to an MCP client from a program without a window: launch it, read and write a setting, what takes effect when |
 | [Reading the graphics card back](gpu-readback.md) | wait for a point of the card's work, read the bytes of a buffer or a texture, write a texture into a PNG file, the refusals and the settings that bound them |
+| [The tapes of an image and their waits](gpu-tapes.md) | the two ways a queue waits for another, the order of folded queues, the cycles refused and their counts |
 | [Surfaces of presentation](gpu-surfaces.md) | what a surface does from its making to its drop, list the surfaces, write the last image a surface presented into a PNG file, the settings of the surfaces |
 | [The engine's allocator](allocator.md) | choose the global allocator per target, the one line that installs it, read back which one runs, its version and statistics, and where these are unavailable |
 

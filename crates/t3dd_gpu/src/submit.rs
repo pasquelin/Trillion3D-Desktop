@@ -48,7 +48,9 @@ use crate::backend::submit::{
     BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, NativeBatch,
 };
 use crate::device::GpuDevice;
-use crate::encode::{ENCODED_AGAIN, KeptNote, add, give_encoding_back, note_wait, queue_at};
+use crate::encode::{
+    ENCODED_AGAIN, ImageTapes, KeptNote, add, give_encoding_back, note_wait, queue_at,
+};
 use crate::memory::upload_ring::{BackgroundRegion, Lease};
 use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
@@ -501,18 +503,26 @@ impl GpuDevice {
         let mut values = [None; QueueRole::COUNT];
         // One bit per native queue whose list is deposited.
         let (mut on_main, mut deposited) = (false, 0_u32);
-        for (queue, list) in lists.iter_mut().enumerate() {
-            let Some(list) = list.as_mut().filter(|list| !list.holds_nothing()) else {
+        // In the order of the waits of this image, which the plan made: a queue after those it
+        // waits for.
+        for rank in work.native_order() {
+            let Some(list) = lists
+                .get_mut(usize::from(rank))
+                .and_then(Option::as_mut)
+                .filter(|list| !list.holds_nothing())
+            else {
                 continue;
             };
-            let queue = queue_at(queue);
+            let queue = queue_at(usize::from(rank));
             on_main |= queue == main;
             // What was deposited on the queue before goes first.
             self.drain_deposits(queue);
             let mut waits = [NativeWait { queue, value: 0 }; QueueRole::COUNT];
             let count = tapes.native_waits(self.queues(), queue, &mut waits);
+            let (count, cases) =
+                self.this_image_waits(&tapes, queue, (&values, deposited), (&mut waits, count));
             let waits = waits.get(..count).unwrap_or(&[]);
-            match self.send(queue, region, list, waits, &notes) {
+            match self.send(queue, region, list, (waits, cases), &notes) {
                 Sent::Value(value) => {
                     if let Some(sent) = values.get_mut(widen(queue.0)) {
                         *sent = Some(value);
@@ -626,15 +636,58 @@ impl GpuDevice {
         }
     }
 
-    /// Submits `list` on `queue` after `waits`, or deposits it behind a held token, or behind a
-    /// deposit still in the queue, with the parts of the kept forms `notes` names on `queue`: a
-    /// list never passes a deposit. A refusal discards it and refuses the image.
+    /// Adds to the waits of `queue`, after its `count` waits by value, those of the waits of
+    /// this image of its logical queues (`ImageTapes::wait_this_image`) on other native queues:
+    /// the value a list of the image received there (`values`), or, the list deposited there
+    /// (`deposited`, one bit per native queue), a wait by case. A queue whose list holds no tape
+    /// of the queue waited for, or whose list was refused, gives none. The count of the waits and
+    /// the bits of the waits by case.
+    fn this_image_waits(
+        &self,
+        tapes: &ImageTapes,
+        queue: NativeQueue,
+        (values, deposited): (&[Option<u64>; QueueRole::COUNT], u32),
+        (waits, mut count): (&mut [NativeWait; QueueRole::COUNT], usize),
+    ) -> (usize, u32) {
+        let queues = self.queues();
+        let mut cases = 0_u32;
+        for on in QueueRole::ALL
+            .into_iter()
+            .filter(|on| queues.native(*on) == queue)
+        {
+            for of in QueueRole::ALL {
+                let native = queues.native(of);
+                if native == queue || !tapes.holds(of) || !tapes.waits_this_image(on, of) {
+                    continue;
+                }
+                if let Some(value) = values.get(widen(native.0)).copied().flatten() {
+                    count = note_wait(
+                        waits,
+                        count,
+                        NativeWait {
+                            queue: native,
+                            value,
+                        },
+                    );
+                } else if deposited & queue_bit(native) != 0 {
+                    cases |= queue_bit(native);
+                }
+            }
+        }
+        (count, cases)
+    }
+
+    /// Submits `list` on `queue` after `waits`, by value, or deposits it behind a held token, or
+    /// behind a deposit still in the queue, or when it waits by case for a list of the image
+    /// deposited on another queue (the bits of the second of `waits`), with the parts of the
+    /// kept forms `notes` names on `queue`: a list never passes a deposit, nor waits for a value
+    /// not submitted yet. A refusal discards it and refuses the image.
     fn send(
         &self,
         queue: NativeQueue,
         region: u32,
         list: &mut BatchList,
-        waits: &[NativeWait],
+        (waits, cases): (&[NativeWait], u32),
         notes: &[KeptNote],
     ) -> Sent {
         let work = &self.image;
@@ -642,10 +695,10 @@ impl GpuDevice {
             .background
             .queue(queue)
             .is_some_and(|deposits| deposits.pending.load(Ordering::SeqCst) != 0);
-        if behind {
+        if behind || cases != 0 {
             // A deposit left after the drain (its token held, or a case it waits for not
-            // written yet): the list goes behind it.
-            return self.deposit_or_refuse(queue, region, list, (waits, 0), notes);
+            // written yet), or a list it waits for deposited: the list goes behind it.
+            return self.deposit_or_refuse(queue, region, list, (waits, cases), notes);
         }
         match self.backend_ref().submit(queue, list, waits) {
             Ok(value) => {
@@ -655,7 +708,7 @@ impl GpuDevice {
             }
             // The token held: the batches wait behind it, never thrown.
             Err(GpuError::QueueBusy) => {
-                self.deposit_or_refuse(queue, region, list, (waits, 0), notes)
+                self.deposit_or_refuse(queue, region, list, (waits, cases), notes)
             }
             Err(error) => {
                 work.discard_list(self, list);
@@ -730,7 +783,7 @@ impl GpuDevice {
         self.drain_deposits(main);
         let waits = waits.get(..count).unwrap_or(&[]);
         if deposited == 0 {
-            self.send(main, region, list, waits, &[]);
+            self.send(main, region, list, (waits, 0), &[]);
         } else {
             self.deposit_or_refuse(main, region, list, (waits, deposited), &[]);
         }
@@ -1026,17 +1079,16 @@ impl GpuDevice {
         deposits.pending_images.fetch_sub(1, Ordering::SeqCst);
         // Submitted or refused, the service is asked: what this case held is to give back.
         self.objects.ask_service();
-        let main = self.queues().native(QueueRole::Main);
-        if queue != main
-            && let Some(main_deposits) = self.background.queue(main)
-        {
-            // The barrier after the word: a drainer of the main queue that read the case still
-            // deposited passes its own before reading the mark, so one of the two sees the
-            // other.
-            fence(Ordering::SeqCst);
-            if main_deposits.pending_images.load(Ordering::SeqCst) != 0 {
-                main_deposits.resume.store(true, Ordering::SeqCst);
-                self.drain(main, main_deposits);
+        // The barrier after the word: a drainer of another queue that read the case still
+        // deposited passes its own before reading the mark, so one of the two sees the other.
+        fence(Ordering::SeqCst);
+        // Every other native queue that holds a deposit of image may wait for this case: it is
+        // resumed now, never left for the next image nor a service point.
+        for (rank, other) in self.background.queues.iter().enumerate() {
+            let other_queue = queue_at(rank);
+            if other_queue != queue && other.pending_images.load(Ordering::SeqCst) != 0 {
+                other.resume.store(true, Ordering::SeqCst);
+                self.drain(other_queue, other);
             }
         }
         true
@@ -1226,9 +1278,22 @@ impl GpuDevice {
         };
         let ticket = self.take_ticket(role, queue, deposits, case);
         let mut batch = NativeBatch::empty(BatchKind::Background, queue);
-        let report =
-            self.backend_ref()
-                .encode(tapes, &self.handles(), 0, HeadCuts::NONE, &mut batch);
+        // A wait on its own native queue (a logical queue folded on it): the first pass begins
+        // with a cut, which the boundary lets the wait go for; the wait is kept all the same, for
+        // an empty batch or a first command of another kind (§3.9).
+        let own = waits
+            .get(..count)
+            .unwrap_or(&[])
+            .iter()
+            .any(|wait| wait.queue == queue);
+        let cuts = if own {
+            HeadCuts::AT_HEAD
+        } else {
+            HeadCuts::NONE
+        };
+        let report = self
+            .backend_ref()
+            .encode(tapes, &self.handles(), 0, cuts, &mut batch);
         if let Some(error) = report.refused {
             give_encoding_back(tapes);
             // A place per case: never full.

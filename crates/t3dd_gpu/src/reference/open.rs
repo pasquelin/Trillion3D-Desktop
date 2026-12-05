@@ -103,6 +103,8 @@ impl ReferenceTrial {
                 ),
                 ..hold
             }),
+            // Its resources are ready at their creation.
+            made_ready: false,
         }
     }
 }

@@ -195,6 +195,13 @@ impl ReadbackRing {
         self.id
     }
 
+    /// Whether a tape of `device` may name it now: a realization that makes a ring resident at
+    /// the service point after its creation says so only then; the others at once. A pass that
+    /// reads into it before is skipped at its encoding. No wait, no allocation.
+    pub fn is_ready(&self, device: &GpuDevice) -> bool {
+        device.backend_ref().ring_ready(self.id)
+    }
+
     /// Its cases.
     pub const fn slots(&self) -> u32 {
         self.slots

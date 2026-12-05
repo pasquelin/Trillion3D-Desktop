@@ -283,6 +283,8 @@ pub struct PassRecorder<'d> {
     kind: PassKind,
     writes_readback: bool,
     names_upload_ring: bool,
+    /// Whether its last command is a cut, which no command of the tape follows (§3.9).
+    ends_with_cut: bool,
 }
 
 /// The words of a command being written into a chunk.
@@ -355,6 +357,7 @@ impl<'d> PassRecorder<'d> {
             kind,
             writes_readback: false,
             names_upload_ring: false,
+            ends_with_cut: false,
         };
         recorder.write_accesses(header.accesses)?;
         Ok(recorder)
@@ -441,6 +444,7 @@ impl<'d> PassRecorder<'d> {
         self.names_upload_ring |= sink.names_upload_ring;
         self.words += u64::from(1 + words);
         self.commands += 1;
+        self.ends_with_cut = opcode == Opcode::Cuts;
     }
 
     /// The tape that starts at `first` is refused for the reservoir empty: refused as
@@ -921,6 +925,7 @@ impl<'d> PassRecorder<'d> {
                 kind: self.kind,
                 writes_readback: self.writes_readback,
                 names_upload_ring: self.names_upload_ring,
+                ends_with_cut: self.ends_with_cut,
             },
             owns_chunks: true,
             encoded: AtomicBool::new(false),
@@ -1035,6 +1040,9 @@ pub(crate) struct TapeShape {
     pub(crate) writes_readback: bool,
     /// Whether it names the buffer of the upload ring.
     pub(crate) names_upload_ring: bool,
+    /// Whether it ends with a cut no command follows: noted at `finish`, so that the plan of an
+    /// image marks the head of the next block of its native queue (§3.9).
+    pub(crate) ends_with_cut: bool,
 }
 
 /// A finished tape: its chunks, its words and its pass. Thrown away, it gives its chunks back,
@@ -1091,6 +1099,17 @@ impl CommandTape {
                 .encoded
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
                 .is_ok()
+    }
+
+    /// Whether it writes a case of reading back and was encoded already: `take_encoding` would
+    /// refuse it. A read, nothing taken.
+    pub(crate) fn encoded_already(&self) -> bool {
+        self.shape.writes_readback && self.encoded.load(Ordering::Acquire)
+    }
+
+    /// Whether it ends with a cut no command of it follows.
+    pub(crate) fn ends_with_cut(&self) -> bool {
+        self.shape.ends_with_cut
     }
 
     /// Gives back the right `take_encoding` took, the encoding refused with nothing encoded:

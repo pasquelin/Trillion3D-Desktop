@@ -140,8 +140,8 @@ pub struct Footprint {
     pub align: u64,
 }
 
-/// What a service point did that the layer says: one refusal and one hold of the epochs,
-/// returned by value.
+/// What a service point did that the layer says: one refusal, one hold of the epochs and
+/// whether it made a resource ready, returned by value.
 #[must_use]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ServiceNote {
@@ -151,6 +151,11 @@ pub struct ServiceNote {
     /// batches open; `None` when they advanced, when nothing was read at this service point, and
     /// for a realization that keeps no epochs. `None` never says a hold ended.
     pub epochs_held: Option<EpochHold>,
+    /// This service point made ready at least one resource a pass of an image may name (a
+    /// buffer or a texture of the table of objects), which a caller read `AwaitingResidency`
+    /// before; a ring of reading back, a heap or a region of upload never sets it. False for a
+    /// realization whose resources are ready at their creation.
+    pub made_ready: bool,
 }
 
 /// The epochs of a realization held back by batches open (`docs/design/gpu.md` §3.12 point 3,

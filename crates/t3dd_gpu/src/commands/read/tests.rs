@@ -1,3 +1,4 @@
+use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::time::Instant;
 
@@ -257,4 +258,40 @@ fn a_read_waits_for_every_queue() {
         0,
         "nothing in flight on another queue: the copy waits for none"
     );
+}
+
+/// `a_read_waits_for_its_fresh_ring` (`docs/design/gpu.md` amendment 27 line 7): a realization
+/// that says the ring of a read not ready twice, as one that makes it resident at a service
+/// point; the read waits for two service points, then reads whole. Fault seen failing: the wait
+/// taken off, the copy skipped at its encoding, the read says `gpu.stale_handle`.
+#[test]
+fn a_read_waits_for_its_fresh_ring() {
+    use crate::retire::tests::device_with_rings_unready;
+
+    let (device, unready) = device_with_rings_unready(&DeviceOptions::default());
+    let buffer = buffer_with(&device, 16, BufferUsage::COPY_DESTINATION);
+    let what = read_of(
+        &device,
+        DeviceObject::Buffer(buffer),
+        ReadPart::Whole { mip: 0, layer: 0 },
+        u64::MAX,
+    )
+    .unwrap_or_else(|error| panic!("what to read: {error}"));
+    unready.store(2, Ordering::SeqCst);
+    // The host of the module, serving on its own thread while the read waits.
+    let done = core::sync::atomic::AtomicBool::new(false);
+    let read = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::SeqCst) {
+                service_point(&device);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let read = read_tight(&device, what, later());
+        done.store(true, Ordering::SeqCst);
+        read
+    })
+    .unwrap_or_else(|error| panic!("a read: {error:?}"));
+    assert_eq!(read.len(), 16, "read whole");
+    assert_eq!(unready.load(Ordering::SeqCst), 0, "asked twice, then ready");
 }

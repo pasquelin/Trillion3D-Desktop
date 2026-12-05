@@ -532,6 +532,7 @@ impl ObjectBackend for MetalDevice {
             ServiceNote {
                 growth_refused: self.image_cases.grow(&self.bridge, &self.queues),
                 epochs_held: report.and_then(epochs_held_of),
+                made_ready: false,
             }
         })
         .unwrap_or_default()

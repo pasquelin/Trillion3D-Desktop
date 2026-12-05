@@ -756,6 +756,24 @@ impl GpuDevice {
         shared.wake_if_sooner(self.backend_ref(), queue, value, None);
     }
 
+    /// Arms the watcher on `value` submitted on `queue`, as `arm_submitted`, and the service of
+    /// the module on it: once the card reached it, the watcher asks a service point, which gives
+    /// back what waited for it (the background reserve of a present). A service point the image
+    /// asked already takes it; never asked before the card reached the value. One wake, no
+    /// allocation.
+    pub(crate) fn arm_service_at(&self, queue: NativeQueue, value: u64) {
+        let shared = &self.watch.shared;
+        let (Some(submitted), Some(service)) = (
+            shared.submitted.get(widen(queue.0)),
+            shared.service.get(widen(queue.0)),
+        ) else {
+            return;
+        };
+        submitted.fetch_max(value, Ordering::SeqCst);
+        service.fetch_max(value, Ordering::SeqCst);
+        shared.wake_if_sooner(self.backend_ref(), queue, value, None);
+    }
+
     /// The highest value the layer submitted on `queue` since the opening; 0 for none.
     pub(crate) fn last_submitted(&self, queue: NativeQueue) -> u64 {
         self.watch
@@ -2345,6 +2363,52 @@ pub(crate) mod tests {
             "{during} service points while images passed, {after} after"
         );
         assert_eq!(at_rest, 0, "none at rest");
+        drop(device);
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// `presents_alone_give_their_reserves_back` (`docs/design/gpu.md` amendment 27 line 3):
+    /// presents without an image nor a service asked by the caller, the card held; each arms the
+    /// service on its own value, never asked before the card reached it, then asked once it did,
+    /// so that the service point gives the background reserve of the present back: one service
+    /// point at most per present. Fault seen failing: the arming taken off, no service is armed.
+    #[test]
+    fn presents_alone_give_their_reserves_back() -> Outcome {
+        use crate::surface::tests::{acquired, output, presented, surface};
+
+        /// Fixed (test): the presents of the test.
+        const PRESENTS: u64 = 8;
+        let scheduler = scheduler()?;
+        let device = watched(&options(1, HANG_MS_HIGHEST), &scheduler)?;
+        let target = output(&device, 7);
+        let mut presenting = surface(&device);
+        let main = device.queues().native(QueueRole::Main);
+        let service = device
+            .watch
+            .shared
+            .service
+            .get(widen(main.0))
+            .ok_or("the main queue")?;
+        reference(&device).hold_queue(main, true);
+        for frame in 0..PRESENTS {
+            let image = acquired(&mut presenting, &device);
+            let value = presented(&mut presenting, &device, frame, target, image)
+                .point
+                .value;
+            assert_eq!(
+                service.load(Ordering::SeqCst),
+                value,
+                "the service armed on the present {frame}, not asked before the card"
+            );
+            reference(&device).simulate_progress(main, value);
+            assert!(
+                until(|| service.load(Ordering::SeqCst) == 0),
+                "the service asked once the card reached the present {frame}"
+            );
+        }
+        reference(&device).hold_queue(main, false);
+        drop(presenting);
         drop(device);
         scheduler.stop();
         Ok(())

@@ -452,6 +452,20 @@ impl HeadCuts {
     pub fn ranks(&self) -> &[u32] {
         self.ranks.get(..usize::from(self.len)).unwrap_or(&[])
     }
+
+    /// Marks the tape of rank `rank`; a rank marked already is kept once. `false` when the
+    /// places are full, which the structure never lets happen.
+    pub(crate) fn add(&mut self, rank: u32) -> bool {
+        if self.contains(rank) {
+            return true;
+        }
+        let Some(place) = self.ranks.get_mut(usize::from(self.len)) else {
+            return false;
+        };
+        *place = rank;
+        self.len += 1;
+        true
+    }
 }
 
 /// The part of the contract of a backend that encodes, submits, waits and reads back.

@@ -390,6 +390,13 @@ pub(crate) fn read_tight(
         .create_readback_ring(1, what.case_bytes(align))
         .map_err(|error| gpu_refusal(&error))?;
     let held = HeldRing { device, ring };
+    // The ring made now and the resource read are named by the copy only once ready: under a
+    // realization that makes them resident at a service point, each turn waits for the end of
+    // the next one, then reads again (a service point in progress at the creation may not
+    // reach them). A resource gone says so at once; the deadline passed, the wait timed out.
+    while !source_ready(device, what)? || !held.ring.is_ready(device) {
+        next_service_point(device, until)?;
+    }
     let header = PassHeader {
         pass: READ_PASS,
         queue: QueueRole::Main,
@@ -444,6 +451,18 @@ pub(crate) fn read_tight(
             Err(gpu_refusal(&refused.error))
         }
     }
+}
+
+/// Whether the resource `what` reads may be named by a tape now; `gpu.stale_handle` for a
+/// resource gone.
+fn source_ready(device: &GpuDevice, what: ReadWhat) -> Result<bool, CommandError> {
+    let objects = &device.objects;
+    let live = match what {
+        ReadWhat::Buffer { buffer, .. } => objects.buffers.live(buffer.raw(), "buffer"),
+        ReadWhat::Texture { from, .. } => objects.textures.live(from.texture.raw(), "texture"),
+    };
+    let (_, native) = live.map_err(|error| gpu_refusal(&error))?;
+    Ok(device.backend_ref().is_ready(native))
 }
 
 /// What a read answers on a device lost.

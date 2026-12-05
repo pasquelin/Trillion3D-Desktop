@@ -129,6 +129,11 @@ pub(crate) struct Probe {
     surface_calls: Arc<AtomicU32>,
     /// The calls of `completed` its devices received.
     completed_calls: Arc<AtomicU32>,
+    /// The passes of the tapes `encode` was told begin with a cut, in their order, when a test
+    /// reads them.
+    cut_passes: Option<Arc<Mutex<Vec<u32>>>>,
+    /// The calls of `ring_ready` its devices answer `false` before forwarding.
+    rings_unready: Arc<AtomicU32>,
 }
 
 /// What a `Probe` changes of the surfaces of its devices.
@@ -413,6 +418,8 @@ impl GpuBackend for Probe {
             surfaces: self.surfaces,
             surface_calls: Arc::clone(&self.surface_calls),
             completed_calls: Arc::clone(&self.completed_calls),
+            cut_passes: self.cut_passes.clone(),
+            rings_unready: Arc::clone(&self.rings_unready),
         }))
     }
 
@@ -438,6 +445,8 @@ struct ProbeDevice {
     surfaces: SurfaceProbe,
     surface_calls: Arc<AtomicU32>,
     completed_calls: Arc<AtomicU32>,
+    cut_passes: Option<Arc<Mutex<Vec<u32>>>>,
+    rings_unready: Arc<AtomicU32>,
 }
 
 impl DeviceSurfaceBackend for ProbeDevice {
@@ -703,6 +712,14 @@ impl SubmitBackend for ProbeDevice {
         out: &mut NativeBatch,
     ) -> EncodeReport {
         self.encodes.fetch_add(1, Ordering::SeqCst);
+        if let Some(passes) = &self.cut_passes {
+            let mut passes = passes.lock().unwrap_or_else(PoisonError::into_inner);
+            for rank in cuts.ranks() {
+                if let Some(tape) = block.get(widen(*rank)) {
+                    passes.push(tape.header().pass);
+                }
+            }
+        }
         self.inner.encode(block, handles, part, cuts, out)
     }
 
@@ -776,7 +793,13 @@ impl SubmitBackend for ProbeDevice {
     }
 
     fn ring_ready(&self, ring: ReadRingId) -> bool {
-        self.inner.ring_ready(ring)
+        let unready = self
+            .rings_unready
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        !unready && self.inner.ring_ready(ring)
     }
 }
 
@@ -1006,6 +1029,8 @@ impl Probe {
             surfaces: SurfaceProbe::Forward,
             surface_calls: Arc::default(),
             completed_calls: Arc::default(),
+            cut_passes: None,
+            rings_unready: Arc::default(),
         }
     }
 }
@@ -1042,6 +1067,34 @@ pub(crate) fn device_counting_encodes(options: &DeviceOptions) -> (GpuDevice, Ar
         options,
     );
     (device, encodes)
+}
+
+/// A device of the reference backend opened with `options`, and the passes of the tapes its
+/// `encode` is told begin with a cut, in their order.
+pub(crate) fn device_noting_cuts(options: &DeviceOptions) -> (GpuDevice, Arc<Mutex<Vec<u32>>>) {
+    let passes = Arc::new(Mutex::new(Vec::new()));
+    let device = device_on(
+        Box::new(Probe {
+            cut_passes: Some(Arc::clone(&passes)),
+            ..Probe::forwarding()
+        }),
+        options,
+    );
+    (device, passes)
+}
+
+/// A device of the reference backend whose `ring_ready` says `false` the next times its count
+/// says, as a realization that makes a ring resident at a service point; the count.
+pub(crate) fn device_with_rings_unready(options: &DeviceOptions) -> (GpuDevice, Arc<AtomicU32>) {
+    let unready = Arc::new(AtomicU32::new(0));
+    let device = device_on(
+        Box::new(Probe {
+            rings_unready: Arc::clone(&unready),
+            ..Probe::forwarding()
+        }),
+        options,
+    );
+    (device, unready)
 }
 
 /// A device of the reference backend that carries no kept form: its `encode_kept` refuses,
