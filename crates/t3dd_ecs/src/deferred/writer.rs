@@ -110,8 +110,9 @@ pub struct DeferredWriter<'w> {
     unsorted: bool,
     /// The first pending entity of this block: a pending entity of another block is refused.
     pending_start: u32,
-    /// The last types of value recorded and their queues: the records of a bundle of several
-    /// types, made again and again, search neither their keys nor their queues again.
+    /// The first types of value recorded and their queues, and the last new type in the last
+    /// entry: the records of a bundle of several types, made again and again, search neither
+    /// their keys nor their queues again.
     cache: ValueCache<'w>,
 }
 
@@ -134,7 +135,8 @@ fn next_slot(slot: usize) -> usize {
 /// The queue of the values of one type in a lane, borrowed in exclusive mode.
 type HeldQueue<'w> = AtomicRefMut<'w, Option<Box<dyn ValueQueue>>>;
 
-/// The keys of the last types of value a task recorded, kept from one block to the next.
+/// The keys of the first types of value a task recorded, and of the last new type in the last
+/// entry, kept from one block to the next.
 #[derive(Clone, Copy)]
 pub(super) struct KeyCache {
     entries: [Option<(TypeId, ComponentKey)>; CACHED_TYPES],
@@ -159,9 +161,9 @@ impl KeyCache {
     }
 }
 
-/// The last types of value a writer recorded: their keys, kept for the task, and their queues
-/// in the lane, held for the block (given back when the block closes, or when a newer type
-/// takes the entry).
+/// The first types of value a writer recorded, and the last new type in the last entry: their
+/// keys, kept for the task, and their queues in the lane, held for the block (given back when
+/// the block closes, or when a newer type takes the last entry).
 pub(super) struct ValueCache<'w> {
     keys: KeyCache,
     held: [Option<(ComponentKey, HeldQueue<'w>)>; CACHED_TYPES],
@@ -218,16 +220,16 @@ impl<'w> ValueCache<'w> {
             Some(slot) => slot,
             None => {
                 let slot = self.next_held;
-                self.next_held = next_slot(slot);
-                let entry = self.held.get_mut(slot).ok_or(EcsError::UnknownType)?;
-                // The queue held before in this entry is given back first.
-                *entry = None;
                 let cell = lane.values.get(key.index()).ok_or(EcsError::UnknownType)?;
                 let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
                 if queue.is_none() {
                     *queue = Some((types.decl(key)?.ops().queue)());
                 }
+                // Only a queue borrowed takes the entry: a refused borrow leaves the entry and
+                // the queue it holds as they were. The queue held before is given back here.
+                let entry = self.held.get_mut(slot).ok_or(EcsError::UnknownType)?;
                 *entry = Some((key, queue));
+                self.next_held = next_slot(slot);
                 slot
             }
         };
@@ -692,8 +694,9 @@ impl WorldCells {
     /// the cases of the writer and the lane are borrowed once for all the blocks, never once
     /// per block. Stops at the first block refused or whose `f` fails. A block refused (out of
     /// the plan of the round, `NoSuchRow`; taken this round by another participant, or already
-    /// written this round on this lane but not just before, `Busy`) is left as it was and `f`
-    /// is not called for it. The block whose `f` fails has its case closed with what it wrote, and
+    /// written this round on this lane but not just before, `Busy`; this list is not the whole
+    /// of it: any other error of the cases of the writer refuses the block as `Busy` too) is
+    /// left as it was and `f` is not called for it. The block whose `f` fails has its case closed with what it wrote, and
     /// the failure of `f` is returned, unless that closing fails: its error is returned then.
     pub(crate) fn write_deferred_blocks(
         &self,
@@ -746,7 +749,8 @@ struct TaskLane<'t> {
     sent: &'t AtomicBool,
     /// Whether a block of the task has seen `sent` raised.
     sent_raised: bool,
-    /// The keys of the last types of value the blocks of the task recorded.
+    /// The keys of the first types of value the blocks of the task recorded, and of the last
+    /// new type in the last entry.
     keys: KeyCache,
     participant: u32,
     round: u32,

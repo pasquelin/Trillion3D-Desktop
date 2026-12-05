@@ -446,6 +446,52 @@ fn read_count<T: Count>(world: &World, entity: crate::EntityHandle) -> Result<u3
     read::<T>(world, entity).map(|value| value.count())
 }
 
+/// A queue whose borrow is refused (held elsewhere) takes no entry of the cache: the types
+/// recorded after it still fill every entry, none chased out of the last one.
+#[test]
+fn a_refused_borrow_takes_no_entry() -> Result<(), EcsError> {
+    let (world, writer) = world_of(&COUNT_TYPES)?;
+    let types = world.types();
+    let keys = [
+        types.key_of::<Count0>(),
+        types.key_of::<Count1>(),
+        types.key_of::<Count2>(),
+        types.key_of::<Count3>(),
+        types.key_of::<Count4>(),
+        types.key_of::<Count5>(),
+        types.key_of::<Count6>(),
+        types.key_of::<Count7>(),
+    ]
+    .into_iter()
+    .map(|key| key.ok_or(EcsError::UnknownType))
+    .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(keys.len(), CACHED_TYPES);
+    let refused = types.key_of::<Count8>().ok_or(EcsError::UnknownType)?;
+    with_writer(&world, writer, |writer| {
+        let lane = writer.lanes.first().ok_or(EcsError::Full)?;
+        let cell_of =
+            |key: crate::ComponentKey| lane.values.get(key.index()).ok_or(EcsError::UnknownType);
+        let mut cache = ValueCache::new(KeyCache::EMPTY);
+        {
+            let _elsewhere = cell_of(refused)?.try_borrow().map_err(|_| EcsError::Busy)?;
+            assert!(matches!(
+                cache.queue(lane, types, refused),
+                Err(EcsError::Busy)
+            ));
+        }
+        for key in &keys {
+            cache.queue(lane, types, *key)?;
+        }
+        for key in &keys {
+            assert!(
+                cell_of(*key)?.try_borrow().is_err(),
+                "every type recorded after the refusal keeps its entry"
+            );
+        }
+        Ok(())
+    })
+}
+
 /// One type more than the cache holds, recorded in turn again and again, over two blocks of
 /// one task: a full cache gives its last entry to each new type, so the first seven types keep
 /// their keys and their queues, and only the two that share the last entry are searched and
@@ -491,7 +537,9 @@ fn a_full_cache_keeps_its_first_types() -> Result<(), EcsError> {
                         (kind.record)(deferred, &world, writer, entity, count_of(at, rank))?;
                     *searched.get_mut(block).ok_or(EcsError::NoSuchRow)? += usize::from(search);
                     *borrowed.get_mut(block).ok_or(EcsError::NoSuchRow)? += usize::from(borrow);
-                    if rank >= last {
+                    // From the second round on: at the first, the type chased out was never
+                    // borrowed in the block yet.
+                    if round > 0 && rank >= last {
                         let chased = kinds.get(2 * last + 1 - rank).ok_or(EcsError::NoSuchRow)?;
                         assert!(
                             !(chased.held)(&world, writer)?,
