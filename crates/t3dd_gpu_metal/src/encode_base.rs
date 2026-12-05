@@ -1322,6 +1322,10 @@ impl SubmitBackend for MetalDevice {
     }
 
     fn cut_wait(&self) {
+        // The instant of the stop first, before the flag and the bell: the destruction of the
+        // boundary counts `gpu.device.close_wait_ms` from it (`docs/design/gpu.md` amendment 26
+        // line 1).
+        self.bridge.note_stop();
         self.watch.cut();
     }
 

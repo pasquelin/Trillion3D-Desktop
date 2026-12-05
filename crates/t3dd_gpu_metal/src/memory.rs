@@ -6,11 +6,12 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, TryLockError};
 
+use t3dd_base::NanoDuration;
 use t3dd_gpu::{
-    BufferDesc, BufferUsage, CreateRequest, Footprint, GpuError, MemoryKind, MemoryReading,
-    NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, RegionOutcome,
-    Released, ResourceDesc, ServiceNote, TextureDesc, TextureFormat, TextureUsage, UploadBytes,
-    ViewResource,
+    BufferDesc, BufferUsage, CreateRequest, EpochHold, Footprint, GpuError, MemoryKind,
+    MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend,
+    RegionOutcome, Released, ResourceDesc, ServiceNote, TextureDesc, TextureFormat, TextureUsage,
+    UploadBytes, ViewResource,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -523,13 +524,14 @@ impl ObjectBackend for MetalDevice {
         // The service point held by another thread: nothing to do nor to say here.
         self.try_with_service_point(|service| {
             // A second caller of the epochs returns at once: nothing to say here.
-            let _ = service.service(&self.bridge);
+            let report = service.service(&self.bridge).ok();
             self.rings.release_pending(&self.bridge, service);
             // The reserves of image a growth of the workers asked, off the image (`docs/design/
             // gpu.md` amendment 20 line 1, amendment 25 line 4): refused, the parts made are
             // kept, the image takes those, encoded more in series, and the layer says it.
             ServiceNote {
                 growth_refused: self.image_cases.grow(&self.bridge, &self.queues),
+                epochs_held: report.and_then(epochs_held_of),
             }
         })
         .unwrap_or_default()
@@ -587,10 +589,11 @@ impl ObjectBackend for MetalDevice {
     }
 
     fn memory(&self) -> MemoryReading {
-        // The use of the memory is read by F25, of a later lot of the boundary.
+        // F25: the budget and what the device holds, two messages, at the service point.
+        let read = self.bridge.memory_budget();
         MemoryReading {
-            budget_bytes: self.budget_bytes,
-            used_bytes: None,
+            budget_bytes: read.budget_bytes,
+            used_bytes: Some(read.used_bytes),
         }
     }
 
@@ -710,4 +713,21 @@ fn release_heap(
             Err(NotYet)
         }
     }
+}
+
+/// The hold of the epochs a service point of the boundary read (`docs/design/gpu.md` amendment
+/// 26 line 2 (c)): held by batches open since the instant the boundary saw them stop; `None`
+/// when they advanced, and when the ring of the snapshots is full without a batch held, which is
+/// the card late, said by `gpu.device.hung` past `gpu.watch.hang_ms`.
+pub(crate) fn epochs_held_of(report: bridge::ServiceReport) -> Option<EpochHold> {
+    if report.open_batches == 0 || report.snapshots_full {
+        return None;
+    }
+    let since = report.blocked_since?;
+    Some(EpochHold {
+        epoch: report.epoch,
+        held: NanoDuration(u64::try_from(since.elapsed().as_nanos()).unwrap_or(u64::MAX)),
+        open_batches: report.open_batches,
+        open_background: report.open_background,
+    })
 }

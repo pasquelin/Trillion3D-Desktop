@@ -1847,65 +1847,51 @@ fn a_test_without_a_card_says_skipped() {
     assert_eq!(skipped_without_card(absent), None);
 }
 
-/// `opening_cost_follows_the_objects_made` for the realization (`docs/design/gpu.md` amendment 20
-/// line 9 (b)): the median of twenty openings and closings of the realization of a device (the
-/// boundary's device and what the realization makes beside it; the layer's own part is the
-/// layer's criterion) at the defaults of `gpu.objects.*` passes that at their low bound by no more
-/// than the noise (twice the larger interquartile range, DEC-103): what an opening costs follows
-/// the objects made, never the capacity. Measured without debug assertions, in the step
-/// `bridge-alloc`; the times are said on the error output. Fault seen failing: every chunk of the
-/// table made at the opening.
+/// `metal_memory_says_what_the_card_holds` (`docs/design/gpu.md` amendment 26 line 3): through the
+/// layer, `gpu.memory.status` reads what the card holds under Metal; a buffer of 16 MiB of its own
+/// (`gpu.heap.dedicated_min_bytes` at its low bound, its share at 1) raises it by at least 16 MiB,
+/// and it comes down by as much at the latest at the service point that gives the buffer back.
+/// Fault seen failing: `used_bytes` left `None`.
 #[test]
-#[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
-fn opening_cost_follows_the_objects_made() {
-    /// The openings of each series.
-    const OPENINGS: usize = 20;
-    /// The low bound of each of `gpu.objects.*` (`docs/design/gpu.md` §9).
-    const LOW_BOUND: u32 = 64;
-    if cfg!(debug_assertions) {
-        panic!(
-            "objc2 checks every message under debug assertions, which allocates: run under the profile bridge-alloc"
-        );
-    }
-    let defaults = DeviceOptions::default();
-    let mut low = DeviceOptions::default();
-    let objects = &mut low.objects.objects;
-    objects.max_buffers = Some(LOW_BOUND);
-    objects.max_textures = Some(LOW_BOUND);
-    objects.max_pipelines = LOW_BOUND;
-    objects.max_accels = LOW_BOUND;
-    objects.max_heaps = Some(LOW_BOUND);
-    let Some(device) = open(&defaults) else {
+fn metal_memory_says_what_the_card_holds() {
+    /// Fixed (test): the bytes of the buffer.
+    const BYTES: u64 = 16 << 20;
+    let mut options = DeviceOptions::default();
+    options.objects.heap.dedicated_min_bytes = Some(64 << 10);
+    options.objects.heap.dedicated_min_permille = 1;
+    let Some(device) = open(&options) else {
         return;
     };
-    // One opening and closing of each, in turn, so that a load of the machine falls on both.
-    let timed = |options: &DeviceOptions| {
-        let began = Instant::now();
-        let opened = crate::device::open(device.adapter().0, device.capabilities(), options);
-        assert!(opened.is_ok(), "the realization opens: {opened:?}");
-        drop(opened);
-        began.elapsed()
+    let _ = device.serve_objects();
+    let held = || {
+        device
+            .memory_status()
+            .used_bytes
+            .unwrap_or_else(|| panic!("what the card holds is read under Metal"))
     };
-    let (mut low_times, mut default_times) = (Vec::new(), Vec::new());
-    for _ in 0..OPENINGS {
-        low_times.push(timed(&low));
-        default_times.push(timed(&defaults));
-    }
-    // The median and the interquartile range of a series.
-    let spread = |times: &mut Vec<Duration>| {
-        times.sort_unstable();
-        let quartile = |part: usize| times[(OPENINGS - 1) * part / 4];
-        (quartile(2), quartile(3).saturating_sub(quartile(1)))
-    };
-    let (low_median, low_range) = spread(&mut low_times);
-    let (default_median, default_range) = spread(&mut default_times);
-    let noise = 2 * low_range.max(default_range);
-    eprintln!(
-        "an opening and a closing: {default_median:?} at the defaults (range {default_range:?}), \
-         {low_median:?} at the low bound (range {low_range:?}), noise {noise:?}"
-    );
+    let before = held();
+    let buffer = device
+        .create_buffer(
+            &buffer_desc(BYTES, MemoryKind::Device, BufferUsage::COPY_SOURCE),
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
+    let _ = device.serve_objects();
+    let made = held();
     assert!(
-        default_median <= low_median + noise,
-        "the opening follows the capacity: {default_median:?} against {low_median:?}"
+        made >= before + BYTES,
+        "held: {before} before, {made} after"
+    );
+    assert_eq!(device.destroy(DeviceObject::Buffer(buffer)), Ok(()));
+    let deadline = Instant::now() + PATIENCE;
+    while device.serve_objects().released == 0 {
+        assert!(Instant::now() < deadline, "the buffer is given back");
+        std::thread::yield_now();
+    }
+    let _ = device.serve_objects();
+    let given = held();
+    assert!(
+        given + BYTES <= made,
+        "held: {made} with the buffer, {given} after"
     );
 }

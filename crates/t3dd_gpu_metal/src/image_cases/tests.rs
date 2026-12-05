@@ -22,6 +22,8 @@ use t3dd_tasks::{
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 use crate::table::widen;
+use t3dd_metal_bridge as bridge;
+
 use crate::tests::{PATIENCE, buffer_desc, metal, open};
 
 /// The bytes of the buffer an image fills: enough that the card is still at it when the next
@@ -624,4 +626,95 @@ fn epoch_advances_every_service_point_under_load() {
         released += card.device.serve_objects().released;
         std::thread::yield_now();
     }
+}
+
+/// The delay of an epoch of an image in `leaked_guard_stalls_and_is_reported`, in milliseconds.
+const LEAK_STALL_MS: u32 = 10;
+/// How long images pass after the guard is forgotten.
+const LEAK_WINDOW: core::time::Duration = core::time::Duration::from_millis(50);
+
+/// `leaked_guard_stalls_and_is_reported` (`docs/design/gpu.md` amendment 10 line 222 (1),
+/// amendment 26 line 2): the layer open under Metal, `gpu.epoch.stall_ms` at 10, a batch of an
+/// image opened and its guard kept out of it (never submitted), no destruction, then images for 50 ms with a service
+/// point after each: the layer says the epoch held once, by one batch, of the delay of an image;
+/// then a buffer destroyed is never given back. Fault seen failing: the note of the realization
+/// left empty, nothing said.
+#[test]
+fn leaked_guard_stalls_and_is_reported() {
+    let mut options = DeviceOptions::default();
+    options.watch.epoch.stall_ms = LEAK_STALL_MS;
+    let Some(mut card) = Card::open(&options) else {
+        return;
+    };
+    let realization = metal(&card.device);
+    let regions = u32::try_from(realization.image_cases.regions).unwrap_or(u32::MAX);
+    let queue = realization
+        .bridge
+        .queue(0)
+        .unwrap_or_else(|error| panic!("the main queue: {error:?}"));
+    let mut pool = realization
+        .bridge
+        .create_pool(queue)
+        .unwrap_or_else(|error| panic!("a pool: {error:?}"));
+    let leaked = realization
+        .bridge
+        .open_batch(&mut pool, bridge::BatchKind::Frame)
+        .unwrap_or_else(|error| panic!("a batch: {error:?}"));
+    // The guard is kept out of its batch: never submitted nor let go until the end of the test.
+    let first = card.device.completed(QueueRole::Main);
+    let began = Instant::now();
+    let mut said = Vec::new();
+    let mut image = 0_u32;
+    while began.elapsed() < LEAK_WINDOW {
+        card.reach((first + u64::from(image) + 1).saturating_sub(KEPT_IN_FLIGHT));
+        let _ = card.image(image % regions, 0, false);
+        said.extend(card.device.serve_objects().epoch_stalled);
+        image += 1;
+    }
+    assert_eq!(said.len(), 1, "the epoch held said once: {said:?}");
+    assert_eq!(said[0].open_batches, 1);
+    assert_eq!(said[0].open_background, 0, "the delay of an image");
+    let buffer = card
+        .device
+        .create_buffer(
+            &buffer_desc(
+                MARK_BYTES,
+                MemoryKind::Device,
+                BufferUsage::COPY_DESTINATION,
+            ),
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
+    assert_eq!(card.device.destroy(DeviceObject::Buffer(buffer)), Ok(()));
+    card.reach(first + u64::from(image));
+    for _ in 0..RETIRING_IMAGES {
+        assert_eq!(
+            card.device.serve_objects().released,
+            0,
+            "nothing given back early"
+        );
+    }
+    drop((leaked, pool));
+}
+
+/// The hold the realization reads from the boundary (`docs/design/gpu.md` amendment 26 line 2
+/// (c)): held by batches open; none when the ring of the snapshots is full without a batch open,
+/// the card late, which `gpu.device.hung` says.
+#[test]
+fn a_full_ring_of_snapshots_without_a_batch_is_not_a_hold() {
+    let report = |open_batches, snapshots_full| bridge::ServiceReport {
+        epoch: 7,
+        reached: 5,
+        advanced: false,
+        snapshots_full,
+        blocked_since: Some(Instant::now()),
+        open_batches,
+        open_background: 0,
+    };
+    assert_eq!(crate::memory::epochs_held_of(report(0, true)), None);
+    assert_eq!(crate::memory::epochs_held_of(report(1, true)), None);
+    assert_eq!(
+        crate::memory::epochs_held_of(report(1, false)).map(|hold| hold.epoch),
+        Some(7)
+    );
 }

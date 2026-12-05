@@ -66,8 +66,6 @@ pub(crate) struct MetalDevice {
     pub(crate) main_queue: NativeQueue,
     /// The native queues of the boundary, by the rank the layer gives them.
     pub(crate) queues: Box<[bridge::NativeQueue]>,
-    /// The budget of the memory read at the listing of the adapter.
-    pub(crate) budget_bytes: u64,
     /// The sizes of its tables, which a refusal of a full one names.
     pub(crate) sizes: ObjectSizes,
     /// The places of a native queue for its pools, `gpu.pools.max_per_queue`.
@@ -203,7 +201,6 @@ pub(crate) fn open(
         bridge: Arc::new(device),
         main_queue: map.native(QueueRole::Main),
         queues,
-        budget_bytes: profile.memory.budget_bytes,
         sizes,
         pools_per_queue: pools.max_per_queue,
         max_texture_side: profile.limits.max_texture_2d_side,
