@@ -20,9 +20,9 @@ const FIRST_QUEUE_BYTE: u8 = 0x0A;
 /// fills by bytes writes too.
 const EACH_BYTE: u32 = 0x0101_0101;
 
-/// The word the queue of rank 0 writes.
-fn first_queue_word() -> u32 {
-    u32::from(FIRST_QUEUE_BYTE) * EACH_BYTE
+/// The word whose four bytes are `byte`.
+fn alike(byte: u8) -> u32 {
+    u32::from(byte) * EACH_BYTE
 }
 
 impl Stage<'_> {
@@ -41,7 +41,7 @@ impl Stage<'_> {
 pub(super) fn queue_values(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     let mut read = Vec::new();
     for (byte, role) in (FIRST_QUEUE_BYTE..).zip(QueueRole::ALL) {
-        let word = u32::from(byte) * EACH_BYTE;
+        let word = alike(byte);
         let filled = stage.copy_buffer(BUFFER_BYTES)?;
         let source = ReadSource::Buffer(whole(filled, BUFFER_BYTES));
         let (tape, ticket) = stage.copies_read(role, source, |pass| {
@@ -88,7 +88,7 @@ pub(super) fn wait_across_queues(stage: &mut Stage<'_>) -> Result<CaseOutcome, C
         to: QueueRole::Copy,
     };
     let write = stage.copies(QueueRole::Main, |pass| {
-        pass.fill_buffer(whole(written, BUFFER_BYTES), first_queue_word());
+        pass.fill_buffer(whole(written, BUFFER_BYTES), alike(FIRST_QUEUE_BYTE));
         pass.cuts(&[AFTER_COPY, handoff]);
         Ok(())
     })?;
@@ -115,7 +115,7 @@ pub(super) fn wait_across_queues(stage: &mut Stage<'_>) -> Result<CaseOutcome, C
     stage.reach(QueueRole::Copy, copied_at)?;
     let bytes = stage.read(ticket, BUFFER_BYTES)?;
     holds(
-        every_word_is(&bytes, first_queue_word()),
+        every_word_is(&bytes, alike(FIRST_QUEUE_BYTE)),
         "the copy after the wait sees the fill",
     )?;
     Ok(CaseOutcome::Played {

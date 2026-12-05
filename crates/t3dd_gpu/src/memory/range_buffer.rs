@@ -91,8 +91,9 @@ impl RangeId {
 /// `GpuLimits::upload_align_bytes`: the whole span when it fits; otherwise at least one step
 /// when one step is left. It never refuses a span for being larger than the room: a lack of
 /// room says `Ok(0)`, never a refusal. What it gives back is a multiple of the copy step: every
-/// span starts and ends on it, the end of its range rounded up to it. A head of a send that takes nothing keeps its place, so a callback
-/// that took all or nothing would starve it and every range behind it.
+/// span starts and ends on it, the end of its range rounded up to it. A head of a send that
+/// takes nothing keeps its place, so a callback that took all or nothing would starve it and
+/// every range behind it.
 pub type SendSpan<'a> = dyn FnMut(u64, &[u8]) -> Result<u64, GpuError> + 'a;
 
 /// A span of bytes of the buffer, its two bounds.

@@ -18,7 +18,8 @@ use crate::tape::recorder::CommandTape;
 
 /// Fixed (format): the bytes of the buffers of the cases of retirement.
 const BUFFER_BYTES: u64 = 16;
-/// Fixed (format): the word the source of a copy holds, its four bytes alike, which a realization that fills by bytes writes too.
+/// Fixed (format): the word the source of a copy holds, its four bytes alike, which a
+/// realization that fills by bytes writes too.
 const SOURCE_WORD: u32 = 0x0505_0505;
 /// Fixed (format): the word the target of a copy holds before it, its four bytes alike.
 const TARGET_WORD: u32 = 0x0303_0303;

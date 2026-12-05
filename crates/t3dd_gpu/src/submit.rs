@@ -357,11 +357,11 @@ impl GpuDevice {
     /// # Errors
     ///
     /// `gpu.pool_exhausted` (`reservoir: image_case`) when a case still holds the image of its
-    /// turn before, which the rhythm of the images in flight never lets happen; `gpu.pool_exhausted`
-    /// (`reservoir: spare`) when the realization found no free reserve to exchange for a busy
-    /// one, or took none: either way the image is skipped before anything is recorded, counted
-    /// and said, and the region is not written. `gpu.out_of_bounds` for a region outside the ring; what else
-    /// the realization refused, counted the same way.
+    /// turn before, which the rhythm of the images in flight never lets happen;
+    /// `gpu.pool_exhausted` (`reservoir: spare`) when the realization found no free reserve to
+    /// exchange for a busy one, or took none: either way the image is skipped before anything
+    /// is recorded, counted and said, and the region is not written. `gpu.out_of_bounds` for a
+    /// region outside the ring; what else the realization refused, counted the same way.
     pub fn claim_image_cases(&self, region: u32) -> Result<(), GpuError> {
         let background = &self.background;
         for deposits in &background.queues {
@@ -397,19 +397,13 @@ impl GpuDevice {
             .max(1);
         // A realization that takes no part is read as its refusal: a part of the plan never
         // runs without its reserve.
-        let reserved = self
-            .backend_ref()
-            .reserve_image_pools(region, parts)
-            .and_then(|taken| {
-                if taken == 0 {
-                    Err(GpuError::PoolExhausted {
-                        reservoir: "spare",
-                        size: 0,
-                    })
-                } else {
-                    Ok(taken)
-                }
-            });
+        let reserved = match self.backend_ref().reserve_image_pools(region, parts) {
+            Ok(0) => Err(GpuError::PoolExhausted {
+                reservoir: "spare",
+                size: 0,
+            }),
+            reserved => reserved,
+        };
         let taken = match reserved {
             Ok(taken) => taken,
             Err(error) => {
