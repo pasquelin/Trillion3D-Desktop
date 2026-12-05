@@ -415,27 +415,31 @@ impl<E: Reflected> Ring<E> {
             .map_or(self.next, |queue| queue.first)
     }
 
-    /// Calls `f` with each event from `cursor` on, typed; the number after the last and the
-    /// events lost.
-    fn read_typed(&self, cursor: u64, f: &mut dyn FnMut(u64, &E)) -> (u64, u64) {
+    /// Calls `f` with each event from `cursor` on, typed, called directly; the number after
+    /// the last, the events lost, and the events read (counted once per queue).
+    fn read_typed<F: FnMut(u64, &E)>(&self, cursor: u64, mut f: F) -> (u64, u64, usize) {
         let oldest = self.oldest();
         let lost = oldest.saturating_sub(cursor);
         let start = cursor.max(oldest);
         let steps = self.queues.len();
+        let mut read = 0_usize;
         for step in 1..=steps {
             let Some(queue) = self.queues.get((self.head + step) % steps.max(1)) else {
                 continue;
             };
             // The events before `start` are skipped by rank, not walked.
             let skip = usize::try_from(start.saturating_sub(queue.first)).unwrap_or(usize::MAX);
-            for (rank, value) in queue.values.iter().enumerate().skip(skip) {
-                let number = queue
-                    .first
-                    .saturating_add(u64::try_from(rank).unwrap_or(u64::MAX));
+            let Some(values) = queue.values.get(skip..) else {
+                continue;
+            };
+            read = read.saturating_add(values.len());
+            let mut number = start.max(queue.first);
+            for value in values {
                 f(number, value);
+                number = number.saturating_add(1);
             }
         }
-        (self.next, lost)
+        (self.next, lost, read)
     }
 }
 
@@ -537,7 +541,8 @@ impl<E: Reflected> EventRing for Ring<E> {
     }
 
     fn read(&self, cursor: u64, f: &mut dyn FnMut(u64, &dyn Reflect)) -> (u64, u64) {
-        self.read_typed(cursor, &mut |number, value| f(number, value))
+        let (next, lost, _) = self.read_typed(cursor, |number, value| f(number, value));
+        (next, lost)
     }
 
     fn give_back(&self, rank: u32, generation: u32, cursor: u64) {
@@ -807,16 +812,12 @@ impl<E: Event> EventInbox<'_, E> {
             return 0;
         };
         let cursor = reader.cursor.load(Ordering::Acquire);
-        let mut seen = 0_u32;
-        let (next, lost) = self.ring.read_typed(cursor, &mut |_, value| {
-            seen = seen.saturating_add(1);
-            f(value);
-        });
+        let (next, lost, seen) = self.ring.read_typed(cursor, |_, value| f(value));
         reader.cursor.store(next, Ordering::Release);
         if lost > 0 {
             reader.lost.fetch_add(lost, Ordering::Relaxed);
         }
-        seen
+        u32::try_from(seen).unwrap_or(u32::MAX)
     }
 
     /// The cursor of the reader, before any read: what a run that took the inbox gives back
@@ -985,4 +986,68 @@ fn event_inbox<E: Event>(
         rank: usize::try_from(reader.rank).map_err(|_| EcsError::Full)?,
         _event: PhantomData,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_reflect::Reflect;
+
+    use super::*;
+
+    /// An event of the tests.
+    #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect)]
+    #[reflect(name = "unit.tick")]
+    struct Tick(u64);
+
+    /// A ring of `Tick` of `steps` queues.
+    fn ring(steps: usize) -> Ring<Tick> {
+        Ring {
+            queues: (0..steps)
+                .map(|_| StepQueue {
+                    first: 0,
+                    values: Vec::new(),
+                })
+                .collect(),
+            head: 0,
+            next: 0,
+            readers: Vec::new(),
+            retired_lost: 0,
+        }
+    }
+
+    /// Pushes the events numbered `from..to`, each holding its number.
+    fn push(ring: &mut Ring<Tick>, from: u64, to: u64) -> Result<(), EcsError> {
+        for number in from..to {
+            assert_eq!(ring.push(Tick(number))?, number);
+        }
+        Ok(())
+    }
+
+    /// What a read from `cursor` gives: each number with the value it holds, the number after
+    /// the last, the losses and the count read.
+    fn read(ring: &Ring<Tick>, cursor: u64) -> (Vec<(u64, u64)>, u64, u64, usize) {
+        let mut seen = Vec::new();
+        let (next, lost, count) =
+            ring.read_typed(cursor, |number, tick| seen.push((number, tick.0)));
+        (seen, next, lost, count)
+    }
+
+    /// A read from a cursor inside a queue numbers each event from it, across the queues; a
+    /// cursor older than the oldest kept counts the losses, the read starting at the oldest.
+    #[test]
+    fn a_read_numbers_its_events_and_counts_its_losses() -> Result<(), EcsError> {
+        let mut ring = ring(2);
+        push(&mut ring, 0, 3)?;
+        ring.next_step();
+        push(&mut ring, 3, 5)?;
+        let pairs = |range: core::ops::Range<u64>| range.map(|n| (n, n)).collect::<Vec<_>>();
+        assert_eq!(read(&ring, 1), (pairs(1..5), 5, 0, 4));
+        // The queue of the first step is emptied: from 1, the events 1 and 2 are lost.
+        ring.next_step();
+        push(&mut ring, 5, 6)?;
+        assert_eq!(read(&ring, 1), (pairs(3..6), 6, 2, 3));
+        assert_eq!(read(&ring, 4), (pairs(4..6), 6, 0, 2));
+        assert_eq!(read(&ring, 6), (Vec::new(), 6, 0, 0));
+        Ok(())
+    }
 }
