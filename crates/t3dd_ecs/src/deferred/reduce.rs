@@ -140,8 +140,8 @@ impl<V: PairwiseSum> ReduceInOrder<V> {
         let mut current: Option<(u32, u128)> = None;
         let mut tree = GroupTree::new();
         for case in self.cases.read_in_order() {
-            // The output reads its cases through a shared borrow only: a case it cannot lend
-            // is not a node of this round either.
+            // Under `&mut` no case can be borrowed, so every case lends its value: only a case
+            // this round did not write (`!written`) is refused here.
             let Some(&node) = case.value().filter(|_| case.written) else {
                 return Err(EcsError::NoSuchRow);
             };
@@ -610,6 +610,24 @@ mod tests {
         Ok(())
     }
 
+    /// A round smaller than the capacity: a block past the round is refused by the bound of
+    /// the round, though the capacity holds its case.
+    #[test]
+    fn a_block_past_a_round_under_the_capacity_is_refused() -> Result<(), EcsError> {
+        let mut sum = ReduceInOrder::<f32>::with_capacity(8);
+        sum.begin(5)?;
+        assert_eq!(sum.cases.capacity(), 8);
+        assert_eq!(
+            sum.write_block(5, ArchetypeId(0), 0, 5, &mut [1.0]),
+            Err(EcsError::NoSuchRow)
+        );
+        for block in 0_u32..5 {
+            sum.write_block(block, ArchetypeId(0), 0, block, &mut [1.0])?;
+        }
+        assert_eq!(sum.finish(), Ok(Some(5.0)));
+        Ok(())
+    }
+
     /// A block written while its case is still borrowed is refused, never a wait.
     #[test]
     fn a_block_written_on_a_case_borrowed_is_refused() -> Result<(), EcsError> {
@@ -632,9 +650,8 @@ mod tests {
     /// as empty, wherever it sits.
     #[test]
     fn a_block_not_written_is_refused() -> Result<(), EcsError> {
-        // The blocks written sit in group 1, at ranks 10 to 12: the case never written, in
-        // group 0 at rank 0, starts a tree of its own, so the order of the ranks never refuses
-        // it and the check of the hole alone speaks.
+        // The blocks written sit in group 1, at ranks 10 to 12; a case never written holds the
+        // node of no block (group 0, rank 0).
         for forgotten in 0_u32..3 {
             let mut sum = ReduceInOrder::<f32>::with_capacity(3);
             sum.begin(3)?;
@@ -642,6 +659,26 @@ mod tests {
                 sum.write_block(block, ArchetypeId(0), 1, 10 + block, &mut [1.5, 0.25])?;
             }
             assert_eq!(sum.finish(), Err(EcsError::NoSuchRow), "block {forgotten}");
+        }
+        // A round after a whole one: the case of the block not written keeps the node the
+        // round before wrote there, in its place in the tree, so the order of the couples and
+        // of the ranks never refuses it and the check of the hole alone speaks.
+        for forgotten in 0_u32..3 {
+            let mut sum = ReduceInOrder::<f32>::with_capacity(3);
+            sum.begin(3)?;
+            for block in 0_u32..3 {
+                sum.write_block(block, ArchetypeId(0), 1, 10 + block, &mut [1.5, 0.25])?;
+            }
+            assert_eq!(sum.finish(), Ok(Some(5.25)));
+            sum.begin(3)?;
+            for block in (0_u32..3).filter(|&block| block != forgotten) {
+                sum.write_block(block, ArchetypeId(0), 1, 10 + block, &mut [1.5, 0.25])?;
+            }
+            assert_eq!(
+                sum.finish(),
+                Err(EcsError::NoSuchRow),
+                "block {forgotten}, second round"
+            );
         }
         // A block where no row counted writes its node, absent: not a hole.
         let mut sum = ReduceInOrder::<f32>::with_capacity(2);
