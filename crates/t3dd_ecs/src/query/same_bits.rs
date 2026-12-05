@@ -133,8 +133,8 @@ impl SameBits for NameKey {
 }
 
 /// The labels of one case each: the same case. The case that names a space: the same name.
-/// Every case written, without a wildcard: a case added, or one that would carry a value,
-/// does not compile until it is compared.
+/// One arm per case of `self`, without a wildcard: a case added, or one that would carry a
+/// value, does not compile until it has its own comparison.
 impl SameBits for ColorSpace {
     #[inline]
     fn same_bits(&self, other: &Self) -> bool {
@@ -142,40 +142,34 @@ impl SameBits for ColorSpace {
             Aces20651, AcesCg, CieXyzD65, DisplayP3, LinearDisplayP3, LinearSrgb, Named,
             Rec2020Linear, Rec2100Hlg, Rec2100Pq, Srgb,
         };
-        match (self, other) {
-            (Named(left), Named(right)) => left.same_bits(right),
-            (Srgb, Srgb)
-            | (LinearSrgb, LinearSrgb)
-            | (DisplayP3, DisplayP3)
-            | (LinearDisplayP3, LinearDisplayP3)
-            | (Rec2020Linear, Rec2020Linear)
-            | (Rec2100Pq, Rec2100Pq)
-            | (Rec2100Hlg, Rec2100Hlg)
-            | (AcesCg, AcesCg)
-            | (Aces20651, Aces20651)
-            | (CieXyzD65, CieXyzD65) => true,
-            (
-                Srgb | LinearSrgb | DisplayP3 | LinearDisplayP3 | Rec2020Linear | Rec2100Pq
-                | Rec2100Hlg | AcesCg | Aces20651 | CieXyzD65 | Named(_),
-                _,
-            ) => false,
+        match self {
+            Srgb => matches!(other, Srgb),
+            LinearSrgb => matches!(other, LinearSrgb),
+            DisplayP3 => matches!(other, DisplayP3),
+            LinearDisplayP3 => matches!(other, LinearDisplayP3),
+            Rec2020Linear => matches!(other, Rec2020Linear),
+            Rec2100Pq => matches!(other, Rec2100Pq),
+            Rec2100Hlg => matches!(other, Rec2100Hlg),
+            AcesCg => matches!(other, AcesCg),
+            Aces20651 => matches!(other, Aces20651),
+            CieXyzD65 => matches!(other, CieXyzD65),
+            Named(left) => matches!(other, Named(right) if left.same_bits(right)),
         }
     }
 }
 
-/// A label of one case: the same case. Every case written, without a wildcard: a case added,
-/// or one that would carry a value, does not compile until it is compared.
+/// A label of one case: the same case. One arm per case of `self`, without a wildcard: a case
+/// added, or one that would carry a value, does not compile until it has its own comparison.
 impl SameBits for PhotometricUnit {
     #[inline]
     fn same_bits(&self, other: &Self) -> bool {
         use PhotometricUnit::{Exposure, Illuminance, Luminance, LuminousFlux, LuminousIntensity};
-        match (self, other) {
-            (LuminousFlux, LuminousFlux)
-            | (LuminousIntensity, LuminousIntensity)
-            | (Illuminance, Illuminance)
-            | (Luminance, Luminance)
-            | (Exposure, Exposure) => true,
-            (LuminousFlux | LuminousIntensity | Illuminance | Luminance | Exposure, _) => false,
+        match self {
+            LuminousFlux => matches!(other, LuminousFlux),
+            LuminousIntensity => matches!(other, LuminousIntensity),
+            Illuminance => matches!(other, Illuminance),
+            Luminance => matches!(other, Luminance),
+            Exposure => matches!(other, Exposure),
         }
     }
 }
