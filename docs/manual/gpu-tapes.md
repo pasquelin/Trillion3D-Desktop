@@ -38,6 +38,11 @@ folded with it begins with a cut that orders everything before it; a tape that e
 command follows has that cut carried to the next block of its queue. This costs nothing when no
 queue waits.
 
+A tape that writes a case of reading back is encoded once: pushed again after it was encoded, it
+is skipped and said (`gpu.usage_mismatch`, "a tape that reads back, encoded again"), and the
+order of the tapes of its queue stays that of the waits. A list of an image takes its tapes by
+value, and one tape enters it once.
+
 ## A cycle is refused
 
 Waits of this image that make a cycle (`main` waits for `copy`, and `copy` for `main`, directly

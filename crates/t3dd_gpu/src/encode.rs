@@ -3168,11 +3168,43 @@ pub(crate) mod tests {
                     .submit_background(QueueRole::Compute, &[&background], &[], None)
                     .is_ok()
             );
+            let (on, of) = (
+                device.queues().native(QueueRole::Main),
+                device.queues().native(QueueRole::Compute),
+            );
+            let aside_value = device.last_submitted(of);
             assert!(device.lend_image_tapes(lent).is_ok());
             images.run();
             assert!(device.take_back_image_tapes().is_some());
             assert_eq!(refused_images(&device), 0);
             assert_eq!(words(&device, to), [7]);
+            // The waits the last submission of the native queue of `on` received.
+            let mut received = [NativeWait {
+                queue: on,
+                value: 0,
+            }; QueueRole::COUNT];
+            let count = reference(&device).last_waits(on, &mut received);
+            let received = received.get(..count).unwrap_or(&[]);
+            if on == of {
+                // Folded: the mark at the head of `on` takes the place of the wait.
+                assert!(
+                    received.iter().all(|wait| wait.queue != on),
+                    "no wait towards its own native queue: {received:?}"
+                );
+            } else {
+                // Separate: the value the submission of `of` of this image received, past
+                // that of the background submission.
+                let image_value = device.last_submitted(of);
+                assert!(image_value > aside_value);
+                assert_eq!(
+                    received,
+                    [NativeWait {
+                        queue: of,
+                        value: image_value,
+                    }],
+                    "the wait names the submission of `of` of this image"
+                );
+            }
         }
     }
 
@@ -3359,6 +3391,78 @@ pub(crate) mod tests {
             assert_eq!(words(&device, next), [50]);
         }
         drop(leased);
+    }
+
+    /// `an_encoded_tape_pushed_again_keeps_the_order_of_its_queue` (`docs/design/gpu.md`
+    /// amendment 28 line 7): queues folded, `Main` waits for `Compute` by `wait_this_image`; the
+    /// first tape of `Main` is a tape that reads back, encoded at the image before and pushed
+    /// again, alone in its block: it is skipped and said, and the mark moves to the rank 0 of the
+    /// next block of the native queue, whose pass begins with a cut; the copy of `Main` reads what
+    /// `Compute` wrote. Fault seen failing: `enters` that ignores `encoded_already`, the mark stays
+    /// on the tape skipped and falls at the end of its block, no pass of `Main` begins with a cut.
+    #[test]
+    fn an_encoded_tape_pushed_again_keeps_the_order_of_its_queue() {
+        use crate::retire::tests::device_noting_cuts;
+
+        /// Fixed (test): the pass of the copy of the queue that waits.
+        const COPY_PASS: u32 = 60;
+        let (device, passes) = device_noting_cuts(&at_the_case_floor(DeviceOptions::default(), 6));
+        let device = Arc::new(device);
+        device.image.min_block_words.store(1, Ordering::Relaxed);
+        let mut images = Images::new(&device, 6);
+        let (first, next) = (buffer(&device, 1), buffer(&device, 1));
+        let ring = device
+            .create_readback_ring(1, 4)
+            .unwrap_or_else(|error| panic!("a ring: {error}"));
+        // The image before: the read encoded once.
+        let (read, _ticket) = read_word(&device, &ring, first);
+        lend(&device, vec![read]);
+        images.run();
+        let read = taken_back(&device)
+            .pop()
+            .unwrap_or_else(|| panic!("the read given back"));
+        let faulty = || device.image.skipped()[SkipReason::Faulty as usize];
+        let before = faulty();
+        passes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        let copy = tape_on(&device, QueueRole::Main, COPY_PASS, |pass| {
+            pass.copy_buffer(&crate::tape::format::BufferCopy {
+                from: word_of(first),
+                to: next,
+                to_offset: 0,
+            });
+        });
+        run_waiting(
+            &device,
+            &mut images,
+            vec![
+                fill_on(&device, QueueRole::Compute, first, 30),
+                ImageTape::Recorded(read),
+                ImageTape::Recorded(copy),
+            ],
+            &[(QueueRole::Main, QueueRole::Compute)],
+        );
+        assert_eq!(refused_images(&device), 0);
+        assert_eq!(
+            blocks_of(&device),
+            [(0, 0), (1, 1), (2, 2)],
+            "one tape a block"
+        );
+        assert_eq!(faulty(), before + 1, "the read skipped and said");
+        assert_eq!(
+            *passes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            [COPY_PASS],
+            "the mark moves to the rank 0 of the next block of the queue"
+        );
+        assert_eq!(
+            words(&device, next),
+            [30],
+            "the copy reads what Compute wrote"
+        );
     }
 
     #[test]
