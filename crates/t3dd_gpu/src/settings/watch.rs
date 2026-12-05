@@ -53,7 +53,9 @@ pub struct GpuWatchSettings {
     pub metal_mode: MetalWatchMode,
 
     /// Under Metal, in the fallback `slices`, the slice of the wait of the watcher: an armed
-    /// queue that is not the oldest is seen at most one slice after its end.
+    /// queue that is not the oldest is seen at most one slice after its end. A slice is never
+    /// longer than `gpu.device.close_wait_ms` (the lesser of the two holds), and it is waited in
+    /// whole milliseconds rounded up: never a wait of 0 ms.
     #[reflect(range(METAL_SLICE_US_LOWEST..=METAL_SLICE_US_HIGHEST), unit = "us")]
     #[setting(default = 1_000, machine = none,
               origin = "reasoning: in the fallback slices, an armed queue that is not the oldest is seen at most a millisecond after its end, the period of a screen at 1 000 Hz; to_measure: bench/gpu-soumission",
