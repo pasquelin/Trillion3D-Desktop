@@ -9,9 +9,9 @@ use std::time::Instant;
 
 use t3dd_base::ModuleName;
 use t3dd_gpu::{
-    BufferId, BufferRange, BufferRef, BufferUsage, DeviceOptions, GpuDevice, ImageTape, MemoryKind,
-    MetalApi, NativeEncodeTask, PassHeader, PassRegion, QueueRole, ReadOutcome, ReadSource,
-    ReadTicket, ReadbackRing, ResourceState, SubmitBackend, SubmitTask,
+    BufferId, BufferRange, BufferRef, BufferUsage, DeviceObject, DeviceOptions, GpuDevice,
+    ImageTape, MemoryKind, MetalApi, NativeEncodeTask, PassHeader, PassRegion, QueueRole,
+    ReadOutcome, ReadSource, ReadTicket, ReadbackRing, ResourceState, SubmitBackend, SubmitTask,
 };
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, Count, ExclusiveTask, GraphSlot,
@@ -34,6 +34,12 @@ const STEADY_IMAGES: u32 = 100;
 /// The images a test keeps in flight: one fewer than the regions, as the rhythm of the images
 /// does.
 const KEPT_IN_FLIGHT: u64 = 2;
+/// The images of the test of the epochs, one object retired by each.
+const RETIRING_IMAGES: u32 = 60;
+/// The requests a service point may leave waiting under load: those of the images in flight,
+/// the one just submitted, and the one whose value the card reached since the snapshot of the
+/// epochs.
+const WAITING_AT_MOST: u32 = 4;
 /// The cases of image a device opens with when it grows them.
 const FEW_CASES: u32 = 1;
 /// The parts the workers ask when they grow from half as many.
@@ -225,6 +231,12 @@ impl Card {
     /// The tape of an image encoded and submitted, its cases claimed already.
     fn run(&mut self, value: u8, read: bool) -> Option<ReadTicket> {
         let (tape, ticket) = self.tape(value, read);
+        self.submit(tape);
+        ticket
+    }
+
+    /// `tape` encoded and submitted as an image, its cases claimed already.
+    fn submit(&mut self, tape: ImageTape) {
         let mut tapes = self.device.new_image_tapes();
         assert!(tapes.push(tape).is_ok(), "a tape of the image");
         assert!(
@@ -236,7 +248,6 @@ impl Card {
             self.device.take_back_image_tapes().is_some(),
             "the tapes taken back"
         );
-        ticket
     }
 
     /// The word `ticket` read back, once its image is done.
@@ -450,5 +461,99 @@ fn reserves_stay_within_max_per_queue_on_both_paths() {
             pools.max_per_queue
         );
         assert_eq!(widen(bound.get()), cases.bound, "{api:?}: the cells of B");
+    }
+}
+
+/// `epoch_advances_every_service_point_under_load` (`docs/design/gpu.md` §3.12, amendment 20 line
+/// 12): images encoded on the workers of a scheduler, one object retired by each, two in flight,
+/// a service point after each: the requests left waiting never pass those of the images in
+/// flight, and every object is given back once the card reached the last. Fault seen failing:
+/// the epochs of the boundary never served, every request stays waiting.
+#[test]
+fn epoch_advances_every_service_point_under_load() {
+    let Some(mut card) = Card::open(&DeviceOptions::default()) else {
+        return;
+    };
+    let regions = u32::try_from(metal(&card.device).image_cases.regions).unwrap_or(u32::MAX);
+    let retired: Vec<BufferId> = (0..RETIRING_IMAGES)
+        .map(|_| {
+            card.device
+                .create_buffer(
+                    &buffer_desc(
+                        MARK_BYTES,
+                        MemoryKind::Device,
+                        BufferUsage::COPY_DESTINATION,
+                    ),
+                    None,
+                )
+                .unwrap_or_else(|error| panic!("a buffer: {error:?}"))
+        })
+        .collect();
+    let deadline = Instant::now() + PATIENCE;
+    while retired
+        .iter()
+        .any(|buffer| card.device.buffer_state(*buffer) != ResourceState::Ready)
+    {
+        assert!(Instant::now() < deadline, "the buffers become resident");
+        let _ = card.device.serve_objects();
+        std::thread::yield_now();
+    }
+    let first = card.device.completed(QueueRole::Main);
+    let mut released = 0;
+    for (image, buffer) in (0..RETIRING_IMAGES).zip(&retired) {
+        card.reach((first + u64::from(image) + 1).saturating_sub(KEPT_IN_FLIGHT));
+        assert_eq!(card.device.claim_image_cases(image % regions), Ok(()));
+        let header = PassHeader {
+            pass: 1,
+            queue: QueueRole::Main,
+            region: PassRegion::without(),
+            accesses: &[],
+        };
+        let mut pass = card
+            .device
+            .begin_copy(&header)
+            .unwrap_or_else(|error| panic!("a pass: {error:?}"));
+        pass.fill_buffer(
+            BufferRange {
+                buffer: BufferRef::Buffer(card.long),
+                offset: 0,
+                bytes: LONG_FILL_BYTES,
+            },
+            0,
+        );
+        pass.fill_buffer(
+            BufferRange {
+                buffer: BufferRef::Buffer(*buffer),
+                offset: 0,
+                bytes: MARK_BYTES,
+            },
+            0,
+        );
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
+        card.submit(ImageTape::Recorded(tape));
+        assert_eq!(
+            card.device.destroy(DeviceObject::Buffer(*buffer)),
+            Ok(()),
+            "the object of image {image} retired"
+        );
+        let report = card.device.serve_objects();
+        released += report.released;
+        assert!(
+            report.waiting <= WAITING_AT_MOST,
+            "image {image}: {} requests waiting",
+            report.waiting
+        );
+    }
+    card.reach(first + u64::from(RETIRING_IMAGES));
+    let deadline = Instant::now() + PATIENCE;
+    while released < RETIRING_IMAGES {
+        assert!(
+            Instant::now() < deadline,
+            "{released} objects given back of {RETIRING_IMAGES}"
+        );
+        released += card.device.serve_objects().released;
+        std::thread::yield_now();
     }
 }

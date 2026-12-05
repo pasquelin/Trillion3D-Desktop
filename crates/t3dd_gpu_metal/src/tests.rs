@@ -1512,8 +1512,8 @@ fn a_wake_wait_returns_at_once() {
 
 /// The copy queue wakes the watch while the main queue is still short of its value: one
 /// notification armed per queue, the first reached wakes it. In `notify`, the wait sleeps in one
-/// piece to its deadline, so nothing but a notification ends it before. Fault posed: only the first queue of
-/// the list armed; the wait sleeps to its deadline, and the test falls.
+/// piece to its deadline, so nothing but a notification ends it before. Fault posed: only the
+/// first queue of the list armed; the wait sleeps to its deadline, and the test falls.
 #[test]
 fn metal_watch_wakes_on_first_queue() {
     let Some(device) = open(&DeviceOptions::default()) else {
