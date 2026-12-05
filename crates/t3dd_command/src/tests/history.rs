@@ -636,8 +636,15 @@ fn step_revision_is_the_document_revision() -> Outcome {
 
 #[test]
 fn total_bound_trims_the_histories_of_a_track_to_their_share() -> Outcome {
+    let step = SetValue {
+        before: 0,
+        after: 1,
+    };
+    let step_bytes = u64::try_from(step.bytes())?;
+    // Room for one step of each of the two documents.
+    let bound = 2 * step_bytes;
     let mut values = settings();
-    values.history_max_total_bytes = 32;
+    values.history_max_total_bytes = bound;
     let registry = registry_past_bounds(&values, host(true), |_| Ok(()))?;
     let trimmed = registry.topic("history.trimmed").ok_or("a topic")?;
     registry
@@ -656,10 +663,10 @@ fn total_bound_trims_the_histories_of_a_track_to_their_share() -> Outcome {
             }),
         )?;
     }
-    assert_eq!(track.history.total_bytes(), 64);
+    assert_eq!(track.history.total_bytes(), 4 * step_bytes);
     let documents = registry.hold_history_share(MAIN, TickIndex(0), &mut track.history);
     assert_eq!(documents, 2);
-    assert!(track.history.total_bytes() <= 32);
+    assert!(track.history.total_bytes() <= bound);
     registry.sort_events(&mut sorter);
     assert_eq!(registry.read_events(&[trimmed], 0, 16).events.len(), 2);
     // Under the bound: nothing more goes.
