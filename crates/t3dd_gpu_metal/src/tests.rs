@@ -757,7 +757,9 @@ fn a_copy_of_rows_into_a_depth_texture_is_a_blocked_path() {
 
 /// A read of a texture with several faults says the first in the order of the reference: its
 /// region, its use `copy_source`, its format. Fault posed: the format checked first, and the test
-/// falls.
+/// falls. The two checks of the encoding that come after (the step of the rows, the case of the
+/// ring) are out of reach of a tape recorded: the recording computes the step and checks the
+/// case (`docs/design/gpu.md` amendment 22 line 9 (d)); the encoding keeps them as a defense.
 #[test]
 fn a_read_of_a_texture_says_its_faults_in_the_order_of_the_reference() {
     let Some(mut card) = Card::open() else {
@@ -1265,6 +1267,10 @@ fn refusals_say_what_only_their_caller_knows() {
     );
 }
 
+/// `a_refusal_without_its_caller_names_no_value` (`docs/design/gpu.md` amendment 22 line 9 (a)): a
+/// full table, an unknown queue and an exhausted reservoir refused by the boundary are said
+/// without a size, a rank or a table when no call says them, and with them by the call that
+/// knows them. Fault posed: `refusal` saying a full table with a size made up, the test falls.
 #[test]
 fn a_refusal_without_its_caller_names_no_value() {
     use bridge::BridgeError as B;

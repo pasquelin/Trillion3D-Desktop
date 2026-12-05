@@ -286,6 +286,10 @@ mod tests {
         assert_eq!(listed.profile.family == "mac2", macos);
     }
 
+    /// `only_a_gpu_of_apple_renders_by_tiles` (`docs/design/gpu.md` §3.6, amendment 22 line 9
+    /// (a)): an adapter of an Apple family renders by tiles; one without, under macOS a card of
+    /// Intel or AMD, at once. Fault posed: every adapter of Metal said to render by tiles, the
+    /// test falls under macOS.
     #[test]
     fn only_a_gpu_of_apple_renders_by_tiles() {
         assert!(profile_of(&read(Some(bridge::AppleFamily::Apple8), true)).tile_based);
