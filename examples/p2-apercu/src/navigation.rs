@@ -339,9 +339,9 @@ mod tests {
     }
 
     /// The keys fly only while a button holds the flight: out of it they are not taken (S kept
-    /// then by a row the engine has not yet); held, they are, each image steps the ways held as far as the speed for the time
-    /// passed (Shift faster, as held at the image, never more than the longest step); the flight
-    /// ends with the button that holds it, not with another.
+    /// then by a row the engine has not yet); held, they are, each image steps the ways held as
+    /// far as the speed for the time passed (Shift faster, as held at the image, never more than
+    /// the longest step); the flight ends with the button that holds it, not with another.
     #[test]
     fn the_keys_fly_only_while_a_button_holds_the_flight() {
         let start = Instant::now();
