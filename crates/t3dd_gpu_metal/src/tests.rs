@@ -1836,6 +1836,70 @@ fn background_wait_on_its_own_queue_begins_with_a_cut() {
     }
 }
 
+/// `export_after_a_fresh_ring_is_read_whole` (`docs/design/gpu.md` amendment 27 line 7): a
+/// hundred reads of a texture, each by a ring made fresh, recorded and submitted as soon as the
+/// realization says the ring may be named (`ReadbackRing::is_ready`, its `ring_ready`), the way
+/// the read of a tool does, its only waits the service points it asks while the ring is not
+/// ready: every read comes back written, whole and right. Fault seen failing: `ring_ready` that
+/// says true at once, a read is skipped at its encoding and comes back unwritten.
+#[test]
+fn export_after_a_fresh_ring_is_read_whole() {
+    /// Fixed (test): the reads, each by a fresh ring.
+    const READS: usize = 100;
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    let texture = card.texture(
+        TextureFormat::Rgba8Unorm,
+        TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+    );
+    card.settle();
+    let clear = card.render(&[ColorAttachment {
+        target: corner(texture),
+        load: LoadAction::Clear(FIRST.0),
+        store: StoreAction::Store,
+    }]);
+    card.run(&[&clear]);
+    let mut waited = 0_usize;
+    for read in 0..READS {
+        let ring = card
+            .device
+            .create_readback_ring(1, READ_SLOT_BYTES)
+            .unwrap_or_else(|error| panic!("a fresh ring: {error:?}"));
+        let deadline = Instant::now() + PATIENCE;
+        while !ring.is_ready(&card.device) {
+            assert!(Instant::now() < deadline, "the ring becomes ready");
+            waited += 1;
+            let _ = card.device.serve_objects();
+        }
+        let mut pass = card
+            .device
+            .begin_copy(&header(2))
+            .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+        pass.cuts(&[AFTER_COLOUR]);
+        let ticket = pass
+            .read_back(
+                &ring,
+                ReadSource::Texture {
+                    from: corner(texture),
+                    extent: EXTENT,
+                    format: TextureFormat::Rgba8Unorm,
+                },
+            )
+            .unwrap_or_else(|error| panic!("a read back: {error:?}"));
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
+        card.run(&[&tape]);
+        let mut bytes = Vec::new();
+        let outcome = ring.try_take(&card.device, ticket, &mut |case| bytes = case.to_vec());
+        assert_eq!(outcome, Ok(ReadOutcome::Ready), "read {read} written");
+        assert!(all_texels(&bytes, FIRST.1), "read {read} whole and right");
+        assert_eq!(card.device.release_readback_ring(&ring), Ok(()));
+    }
+    assert!(waited > 0, "a fresh ring waits for its service point");
+}
+
 /// A round on the path of an image allocates nothing: a clear by a render pass, a copy between
 /// buffers, a copy of rows into a texture, a read back, each encoded (none skipped, the read
 /// comes back written), their submission, the value read, a wait reached; then the reading
