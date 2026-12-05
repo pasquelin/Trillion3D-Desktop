@@ -909,6 +909,13 @@ impl HistoryStore {
             .retain(|history| history.document != Some(document));
     }
 
+    /// Gives the steps of `document` room for exactly `capacity` steps before its first, so
+    /// that a test knows where the ring wraps however the standard library grows a queue.
+    #[cfg(test)]
+    pub(crate) fn reserve_steps(&mut self, document: DocumentId, capacity: usize) {
+        self.history_or_new(document).steps.reserve_exact(capacity);
+    }
+
     /// Where each step of `document` lies in memory, oldest first, read without laying the
     /// ring out: a step that moves changes its place.
     #[cfg(test)]

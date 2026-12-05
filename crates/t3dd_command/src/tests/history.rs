@@ -391,7 +391,10 @@ fn a_page_of_the_list_moves_no_step() -> Outcome {
         max_bytes: 1 << 20,
     });
     let id = document(0);
-    // Ten steps under a bound of four: the oldest left by the front, the ring wrapped.
+    // Room for eight, never more than five at once (the new one before the trim): the
+    // ring never grows. Ten steps under a bound of four: the oldest left by the front,
+    // the first kept at place 6, the ring wrapped.
+    track.history.reserve_steps(id, 8);
     for seq in 0..10 {
         track.history.record(
             &scope(seq, StepGroup::Call),
@@ -419,7 +422,9 @@ fn a_page_of_the_list_moves_no_step() -> Outcome {
         .ok_or("a page")?;
     let numbers: Vec<u64> = page.steps.iter().map(|step| step.step).collect();
     assert_eq!((numbers, page.next_cursor), (vec![8, 9], 9));
-    // The reading laid nothing out: every step is where it was.
+    // A page that ends just on the last step is the last page.
+    assert_eq!(list_page(&registry, &mut track, 8, 2)?, (vec![9, 10], 0));
+    // The readings laid nothing out: every step is where it was.
     assert_eq!(track.history.step_places(id), before);
     let one = call_on_track(
         &registry,
