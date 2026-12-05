@@ -405,9 +405,7 @@ impl<T> NativeTable<T> {
             exhausted: AtomicU64::new(0),
         };
         // The first chunk, made at the opening: its ranks are the first fresh ones.
-        if let Some(first) = table.chunks.first() {
-            table.chunk(first, 0);
-        }
+        table.make_chunk(0);
         Ok(table)
     }
 
@@ -422,24 +420,23 @@ impl<T> NativeTable<T> {
                 (given < capacity).then_some(given + 1)
             })
             .ok()?;
-        let (index, _) = self.split.split(rank);
-        self.chunks
-            .get(index)
-            .map(|place| self.chunk(place, index))?;
+        self.make_chunk(self.split.split(rank).0);
         Some(rank_of(rank))
     }
 
-    /// The chunk at `place`, of index `index`, made here if it was not: by "the first wins"
-    /// (`OnceBox::get_or_init`, one compare-and-swap that publishes it with `Release`), so that
-    /// a creation never waits for another that makes the same chunk. Of two that make it at
+    /// Makes the chunk of index `index`, below the count of chunks, if it was not: by "the first
+    /// wins" (`OnceBox::get_or_init`, one compare-and-swap that publishes it with `Release`), so
+    /// that a creation never waits for another that makes the same chunk. Of two that make it at
     /// once, the second gives its own back, unused: an allocation lost, rare (two creations at
     /// the first fresh ranks of one chunk), off the image.
-    fn chunk<'t>(&self, place: &'t ChunkPlace<T>, index: usize) -> &'t [Slot<T>] {
-        place.get_or_init(|| {
-            let first = index * self.split.slots;
-            let length = self.split.slots.min(self.capacity - first);
-            Box::new((0..length).map(|_| Slot::vacant()).collect())
-        })
+    fn make_chunk(&self, index: usize) {
+        if let Some(place) = self.chunks.get(index) {
+            place.get_or_init(|| {
+                let first = index * self.split.slots;
+                let length = self.split.slots.min(self.capacity - first);
+                Box::new((0..length).map(|_| Slot::vacant()).collect())
+            });
+        }
     }
 
     /// The slot of rank `rank`, once its chunk is made: one comparison, the chunk and the place
@@ -1480,10 +1477,10 @@ mod tests {
 
     /// `a_nearly_full_table_refuses_no_creation_it_can_hold` (`docs/design/gpu.md` amendment 20
     /// line 9 (b)): tables of a few chunks of a few slots, filled by eight threads together to
-    /// their last slot, two thousand times: no creation is refused (`gpu.table_full`) while a slot is left, every
-    /// rank is given once, and the creation past the last is refused. Fault seen failing: a
-    /// creation that finds the free stack empty and every chunk taken refused while another
-    /// creation still makes its chunk.
+    /// their last slot, two thousand times: no creation is refused (`gpu.table_full`) while a slot
+    /// is left, every rank is given once, and the creation past the last is refused. Fault seen
+    /// failing: a creation that finds the free stack empty and every chunk taken refused while
+    /// another creation still makes its chunk.
     #[test]
     fn a_nearly_full_table_refuses_no_creation_it_can_hold() {
         /// The threads that create together.

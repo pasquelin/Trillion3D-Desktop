@@ -1471,8 +1471,9 @@ impl BatchNative {
                 // buffers placed in one heap may share its memory (the boundary keeps no map of
                 // the placements): their overlap is the caller's charge, bytes Metal leaves
                 // undefined, never an access outside the heap, each range being inside its buffer
-                // and each buffer inside its heap (P10); P56 — the uses are present; P68 — both buffers are live slots of this device, read in
-                // the batch's open guard, so alive until the GPU is done (invariant 1).
+                // and each buffer inside its heap (P10); P56 — the uses are present; P68 — both
+                // buffers are live slots of this device, read in the batch's open guard, so alive
+                // until the GPU is done (invariant 1).
                 // P139 — the order with the other commands on the same resources is given by the
                 // cuts of the caller, which the boundary writes (see `impl BatchNative`): without
                 // one, a wrong image, never an access outside these ranges.
@@ -1528,10 +1529,10 @@ impl BatchNative {
                 // its caller); P55 — a texture and a buffer placed in one heap may share its
                 // memory: their overlap is the caller's charge, bytes Metal leaves undefined,
                 // never an access outside the heap (P10); P56 — the texture has the use of a copy
-                // source, the buffer that of
-                // a copy destination, or it is the device's readback ring, made for this; P68 —
-                // the texture is a live slot read in the open guard, the buffer a live slot read
-                // in it too, or the readback ring, alive with its slots, which the batch holds.
+                // source, the buffer that of a copy destination, or it is the device's readback
+                // ring, made for this; P68 — the texture is a live slot read in the open guard,
+                // the buffer a live slot read in it too, or the readback ring, alive with its
+                // slots, which the batch holds.
                 // P139 — the order with the other commands on the same resources is given by the
                 // cuts of the caller, which the boundary writes (see `impl BatchNative`): without
                 // one, a wrong image, never an access outside these ranges.
@@ -1629,8 +1630,8 @@ impl BatchNative {
                 // in one heap may share its memory (the boundary keeps no map of the placements):
                 // their overlap is the caller's charge, texels Metal leaves undefined, never an
                 // access outside the heap, each region being inside its texture and each texture
-                // inside its heap (P10); P54 — the same format and the same count of samples; P56 — the uses are present; P68 — both are
-                // live slots read in the open guard.
+                // inside its heap (P10); P54 — the same format and the same count of samples; P56
+                // — the uses are present; P68 — both are live slots read in the open guard.
                 // P139 — the order with the other commands on the same resources is given by the
                 // cuts of the caller, which the boundary writes (see `impl BatchNative`): without
                 // one, a wrong image, never an access outside the two regions.
