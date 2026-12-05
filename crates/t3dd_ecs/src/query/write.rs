@@ -194,39 +194,28 @@ impl<T: Copy + SameBits> ChunkWrite<'_, T> {
     /// values marks nothing, and raises no version. A type marked by chunk has no offset to
     /// set: one pass, its chunk marked when a row changed.
     pub fn write_tracked(&mut self, f: impl Fn(&T) -> T) {
-        let mut any = false;
-        if !self.marks.marks().by_row() {
-            for value in self.rows.iter_mut() {
-                let new = f(value);
-                any |= !new.same_bits(value);
-                *value = new;
-            }
-            self.note(any);
-            return;
-        }
-        let Some(offset) = self.offset(|rows| rows.iter().any(|row| !f(row).same_bits(row))) else {
-            return;
-        };
-        let end = self.start.saturating_add(self.rows.len());
-        let marks = self.marks.marks_mut().offsets_mut(self.start, end);
-        for (value, mark) in self.rows.iter_mut().zip(marks.iter_mut()) {
-            let new = f(value);
-            let changed = !new.same_bits(value);
-            *value = new;
-            *mark = if changed { offset } else { *mark };
-            any |= changed;
-        }
-        self.note(any);
+        let len = self.rows.len();
+        self.write_tracked_rows(len, |_, value| f(value));
     }
 
     /// The tracked slice, each row written from itself and the row of the same rank in
     /// `other` (another column of the same run): as `write_tracked`. Rows past the end of
     /// `other` are left as they are.
     pub fn write_tracked_with<U>(&mut self, other: &[U], f: impl Fn(&T, &U) -> T) {
+        let len = self.rows.len().min(other.len());
+        // Invariant: `at < len <= other.len()`, the ranks the helper gives.
+        self.write_tracked_rows(len, |at, value| f(value, &other[at]));
+    }
+
+    /// The one writing of the tracked slices: the first `len` rows of the run, each written
+    /// with `f` of its rank and its value, marked only when its bits changed, by a selection
+    /// without a branch.
+    fn write_tracked_rows(&mut self, len: usize, mut f: impl FnMut(usize, &T) -> T) {
         let mut any = false;
         if !self.marks.marks().by_row() {
-            for (value, other) in self.rows.iter_mut().zip(other) {
-                let new = f(value, other);
+            let rows = self.rows.get_mut(..len).unwrap_or_default();
+            for (at, value) in rows.iter_mut().enumerate() {
+                let new = f(at, value);
                 any |= !new.same_bits(value);
                 *value = new;
             }
@@ -234,16 +223,19 @@ impl<T: Copy + SameBits> ChunkWrite<'_, T> {
             return;
         }
         let Some(offset) = self.offset(|rows| {
-            rows.iter()
-                .zip(other)
-                .any(|(row, other)| !f(row, other).same_bits(row))
+            rows.get(..len)
+                .unwrap_or_default()
+                .iter()
+                .enumerate()
+                .any(|(at, row)| !f(at, row).same_bits(row))
         }) else {
             return;
         };
         let end = self.start.saturating_add(self.rows.len());
         let marks = self.marks.marks_mut().offsets_mut(self.start, end);
-        for ((value, mark), other) in self.rows.iter_mut().zip(marks.iter_mut()).zip(other) {
-            let new = f(value, other);
+        let rows = self.rows.get_mut(..len).unwrap_or_default();
+        for (at, (value, mark)) in rows.iter_mut().zip(marks.iter_mut()).enumerate() {
+            let new = f(at, value);
             let changed = !new.same_bits(value);
             *value = new;
             *mark = if changed { offset } else { *mark };
