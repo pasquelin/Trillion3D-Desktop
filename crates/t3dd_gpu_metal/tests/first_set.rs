@@ -1,7 +1,7 @@
 //! The first set of commands of Metal played on the card of the machine (`docs/design/gpu.md`
 //! §3.23, lot `metal-L1`), through the layer: a buffer copied into another, a texture cleared by a
-//! pass, each read back; the values of a queue, the wait of the watcher. Its cut and its wake
-//! from another thread are tried inside the crate, against the slices of its wait.
+//! pass, each read back; the values of a queue. What needs the realization itself (the wait of
+//! the watcher, the allocations of a round) is tried inside the crate.
 //!
 //! The objects are made, then a service point makes them resident before the first batch names
 //! them: an allocation of its own under Metal is nameable from the service point after its
@@ -18,17 +18,14 @@ use core::time::Duration;
 use std::time::Instant;
 
 use t3dd_alloc::declare_account;
-use t3dd_base::NanoDuration;
 use t3dd_collections::intern;
 use t3dd_gpu::{
     AccessMask, AdapterChoice, BackendOptions, BackgroundSubmit, BufferCopy, BufferDesc, BufferId,
     BufferRange, BufferRef, BufferUsage, ColorAttachment, CommandTape, DeviceObject, DeviceOptions,
-    GpuDevice, GpuError, GpuSystem, LoadAction, MemoryKind, NativeWait, PassHeader, PassRegion,
-    QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing, RenderPassDesc, ResourceState,
-    StageMask, StoreAction, SubmitBackend, SyncCut, TextureDesc, TextureFormat, TextureId,
-    TextureRegion, TextureUsage, WaitOutcome,
+    GpuDevice, GpuError, GpuSystem, LoadAction, MemoryKind, PassHeader, PassRegion, QueueRole,
+    ReadOutcome, ReadSource, ReadTicket, ReadbackRing, RenderPassDesc, ResourceState, StageMask,
+    StoreAction, SyncCut, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
 };
-use t3dd_gpu_metal::MetalDevice;
 
 /// How long a step waits for the card.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -40,15 +37,6 @@ const EXTENT: [u32; 2] = [4, 4];
 const CLEAR_COLOUR: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
 /// That colour as texels of `rgba8_unorm`.
 const CLEARED_TEXEL: [u8; 4] = [255, 0, 255, 255];
-/// The allocations the submission of the boundary makes each time (`t3dd_metal_bridge`,
-/// `BridgeDevice::submit`, measured here): none in this crate, none in the layer; reported by the
-/// author of `metal-L1` to be removed at the boundary. Compared for equality, so that the day it
-/// goes this test says so and the count comes to zero.
-const BOUNDARY_SUBMIT_ALLOCATIONS: u64 = 1;
-/// The rounds that warm the pools before the round counted.
-const WARM_ROUNDS: usize = 8;
-/// How long service points give the pool of a round back.
-const SETTLE: Duration = Duration::from_millis(20);
 /// The cases of the ring of reading back.
 const READ_SLOTS: u32 = 4;
 /// The bytes of a case of the ring of reading back.
@@ -365,128 +353,6 @@ fn queue_values_follow_their_submissions() {
         }
         if bench.device.completed(QueueRole::Main) < second {
             return Err("the value reached is read".into());
-        }
-        bench.close()
-    });
-    assert_eq!(played, Ok(()));
-}
-
-/// The realization under `device`.
-fn metal(device: &GpuDevice) -> Outcome<&MetalDevice> {
-    device
-        .realization()
-        .downcast_ref()
-        .ok_or_else(|| "the realization is Metal".into())
-}
-
-#[test]
-fn metal_watch_wakes_on_first_queue() {
-    let played = Bench::open().and_then(|bench| {
-        let metal = metal(&bench.device)?;
-        let native = bench.device.queues().native(QueueRole::Main);
-        let value = bench.run(&[])?;
-        // Reached already: at once.
-        let reached = metal.wait_any(
-            &[NativeWait {
-                queue: native,
-                value,
-            }],
-            NanoDuration(0),
-        );
-        if reached != WaitOutcome::Reached {
-            return Err(format!("a value reached is said at once: {reached:?}"));
-        }
-        // A value never submitted: the deadline, never before it; a wake the submission posed
-        // ends a wait first, as the loop of the watcher takes it.
-        let timeout = Duration::from_millis(20);
-        let start = Instant::now();
-        let late = loop {
-            let outcome = metal.wait_any(
-                &[NativeWait {
-                    queue: native,
-                    value: value + 1_000,
-                }],
-                NanoDuration(u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX)),
-            );
-            if outcome != WaitOutcome::Woken || start.elapsed() >= PATIENCE {
-                break outcome;
-            }
-        };
-        if late != WaitOutcome::TimedOut || start.elapsed() < timeout {
-            return Err(format!(
-                "the deadline passes: {late:?} after {:?}",
-                start.elapsed()
-            ));
-        }
-        bench.close()
-    });
-    assert_eq!(played, Ok(()));
-}
-
-#[test]
-fn a_background_round_allocates_nothing() {
-    let played = Bench::open().and_then(|mut bench| {
-        let (first, second) = (bench.buffer()?, bench.buffer()?);
-        bench.settle()?;
-        let record = |bench: &Bench| -> Outcome<CommandTape> {
-            let mut pass = bench
-                .device
-                .begin_copy(&header(1))
-                .map_err(failed("a pass of copies begins"))?;
-            pass.copy_buffer(&BufferCopy {
-                from: whole(first),
-                to: second,
-                to_offset: 0,
-            });
-            pass.cuts(&[AFTER_COPY]);
-            pass.finish().map_err(failed("the pass ends"))
-        };
-        // Warmed: the parts of the batches of a pool are made at its first opening, and the
-        // reservoir grows at the service point after a refusal; each pool, taken in turn, comes
-        // back to it after its round.
-        for _ in 0..WARM_ROUNDS {
-            let tape = record(&bench)?;
-            bench.run(&[&tape])?;
-            let settled = Instant::now();
-            while settled.elapsed() < SETTLE {
-                let _ = bench.device.serve_objects();
-                std::thread::yield_now();
-            }
-        }
-        let tape = record(&bench)?;
-        let metal = metal(&bench.device)?;
-        let native = bench.device.queues().native(QueueRole::Main);
-        // The path of a submission alone: an encoding, a submission, the value read, a wait
-        // already reached; the service point is off the image.
-        // The first wait binds the watch thread, once.
-        let _ = metal.wait_any(
-            &[NativeWait {
-                queue: native,
-                value: 0,
-            }],
-            NanoDuration(0),
-        );
-        let mut submitted = None;
-        let counted = allocation_counter::measure(|| {
-            submitted = Some(
-                bench
-                    .device
-                    .submit_background(QueueRole::Main, &[&tape], &[], None),
-            );
-            let _ = bench.device.completed(QueueRole::Main);
-            let _ = metal.wait_any(
-                &[NativeWait {
-                    queue: native,
-                    value: 0,
-                }],
-                NanoDuration(0),
-            );
-        });
-        if !matches!(submitted, Some(Ok(BackgroundSubmit::Submitted(_)))) {
-            return Err(format!("the round is submitted: {submitted:?}"));
-        }
-        if counted.count_total != BOUNDARY_SUBMIT_ALLOCATIONS {
-            return Err(format!("a round allocated {} times", counted.count_total));
         }
         bench.close()
     });

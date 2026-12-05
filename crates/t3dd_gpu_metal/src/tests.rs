@@ -25,6 +25,7 @@ use t3dd_metal_bridge as bridge;
 
 use crate::device::{MetalDevice, SLICE_US_UNTIL_DECLARED};
 use crate::table::{BufferShape, Found, Native};
+use crate::watch::Watch;
 
 /// How long a step waits for the card.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -45,6 +46,17 @@ const SECOND: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 /// The slices a cut or a wake from another thread may take to end a wait, its scheduling
 /// included.
 const SLICES_TO_END_A_WAIT: u32 = 20;
+/// A piece of a wait longer than any step waits: only a notification ends it.
+const LONG_PIECE: Duration = Duration::from_secs(10);
+/// How long the watch thread is given to arm and fall asleep before the value it waits for is
+/// submitted.
+const ARMED_BEFORE: Duration = Duration::from_millis(50);
+/// How soon a notification ends a wait, its scheduling included: far before its deadline.
+const WOKEN_WITHIN: Duration = Duration::from_secs(1);
+/// The rounds that warm the pools before the round counted.
+const WARM_ROUNDS: usize = 8;
+/// How long service points give the pool of a round back.
+const SETTLE: Duration = Duration::from_millis(20);
 
 /// The writes of colour made visible to the copies that follow.
 const AFTER_COLOUR: SyncCut = SyncCut::Stages {
@@ -1082,4 +1094,214 @@ fn a_cut_or_a_wake_from_another_thread_ends_the_wait_within_its_slices() {
     );
     // A cut stays.
     assert_eq!(metal.wait_any(&armed, long), WaitOutcome::Cut);
+}
+
+/// The copy queue wakes the watch while the main queue is still short of its value: one
+/// notification armed per queue, the first reached wakes it. Its pieces are longer than the
+/// deadline, so nothing but a notification ends it before. Fault posed: only the first queue of
+/// the list armed; the wait sleeps to its deadline, and the test falls.
+#[test]
+fn metal_watch_wakes_on_first_queue() {
+    let device = open(&DeviceOptions::default());
+    let metal = metal(&device);
+    let queues = device.queues();
+    let (main, copy) = (
+        queues.native(QueueRole::Main),
+        queues.native(QueueRole::Copy),
+    );
+    assert_ne!(main, copy, "the copy queue has a native queue of its own");
+    let native = |queue| {
+        metal
+            .native_queue(queue)
+            .unwrap_or_else(|error| panic!("a native queue: {error:?}"))
+    };
+    let submitted = |queue| metal.bridge.submitted(native(queue));
+    // The main queue waits for a value never submitted during the test; the copy queue for the
+    // value of its next submission.
+    let never = submitted(main) + 1_000;
+    let next_copy = submitted(copy) + 1;
+    let armed = [
+        NativeWait {
+            queue: main,
+            value: never,
+        },
+        NativeWait {
+            queue: copy,
+            value: next_copy,
+        },
+    ];
+    let watcher = metal
+        .watch
+        .take_watcher()
+        .unwrap_or_else(|| panic!("the watcher is free"));
+    let pieces = u64::try_from(LONG_PIECE.as_micros()).unwrap_or(u64::MAX);
+    let watch = Watch::new(
+        watcher,
+        u32::try_from(metal.queues.len()).unwrap_or(u32::MAX),
+        pieces,
+    );
+    let deadline = NanoDuration(u64::try_from(PATIENCE.as_nanos()).unwrap_or(u64::MAX));
+    let ready = Barrier::new(2);
+    let (ended, posed, value) = std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            ready.wait();
+            (watch.wait_any(metal, &armed, deadline), Instant::now())
+        });
+        ready.wait();
+        std::thread::sleep(ARMED_BEFORE);
+        let posed = Instant::now();
+        let value = match device.submit_background(QueueRole::Copy, &[], &[], None) {
+            Ok(BackgroundSubmit::Submitted(point)) => point.value,
+            other => panic!("the copy queue submits: {other:?}"),
+        };
+        (waiter.join(), posed, value)
+    });
+    assert_eq!(value, next_copy, "the value armed is the one submitted");
+    let Ok((outcome, at)) = ended else {
+        panic!("the watch thread ends");
+    };
+    let took = at.checked_duration_since(posed);
+    assert!(
+        outcome == WaitOutcome::Reached && took.is_some_and(|took| took < WOKEN_WITHIN),
+        "the copy queue wakes the watch: {outcome:?} after {took:?}"
+    );
+    assert!(
+        metal.bridge.completed(native(main)) < never,
+        "the main queue is still short of its value"
+    );
+}
+
+/// A round on the path of an image allocates nothing: a clear by a render pass, a copy between
+/// buffers, a copy of rows into a texture, a read back, each encoded (none skipped, the read
+/// comes back written), their submission, the value read, a wait reached.
+///
+/// With debug assertions on, `objc2` checks the signature of every message it sends, and that
+/// check allocates for a message that takes a structure (a size, an origin, a colour): what is
+/// counted then is `objc2`'s, the submission's one included. As the test of the boundary, it runs
+/// without them, under the profile `bridge-alloc`:
+/// `cargo test --profile bridge-alloc -p t3dd_gpu_metal -- --ignored`, the step `gpu-metal-alloc`
+/// of the second time (`docs/design/gpu.md` amendment 21 lines 8 (a) and 9); under debug
+/// assertions, it says it is skipped.
+#[test]
+#[ignore = "run under the profile bridge-alloc, without debug assertions"]
+fn a_background_round_allocates_nothing() {
+    if cfg!(debug_assertions) {
+        eprintln!("skipped: objc2 checks every message under debug assertions, which allocates");
+        return;
+    }
+    let mut card = Card::open();
+    let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+    let (first, second) = (card.buffer(both), card.buffer(both));
+    let texture = card.texture(
+        TextureFormat::Rgba8Unorm,
+        TextureUsage::RENDER_TARGET
+            .with(TextureUsage::COPY_DESTINATION)
+            .with(TextureUsage::COPY_SOURCE),
+    );
+    card.settle();
+    let whole = |buffer| BufferRange {
+        buffer: BufferRef::Buffer(buffer),
+        offset: 0,
+        bytes: BUFFER_BYTES,
+    };
+    let rows = TextureCopy::BufferToTexture {
+        from: BufferTexels {
+            range: BufferRange {
+                bytes: u64::from(EXTENT[1]) * u64::from(ROW_BYTES),
+                ..whole(first)
+            },
+            row_bytes: ROW_BYTES,
+        },
+        to: corner(texture),
+        extent: EXTENT,
+    };
+    let clear = card.render(&[ColorAttachment {
+        target: corner(texture),
+        load: LoadAction::Clear(FIRST.0),
+        store: StoreAction::Store,
+    }]);
+    let record = |card: &Card| -> (CommandTape, ReadTicket) {
+        let mut pass = card
+            .device
+            .begin_copy(&header(2))
+            .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+        pass.copy_buffer(&t3dd_gpu::BufferCopy {
+            from: whole(first),
+            to: second,
+            to_offset: 0,
+        });
+        pass.cuts(&[AFTER_COLOUR, AFTER_COPY]);
+        pass.copy_texture(&rows);
+        pass.cuts(&[AFTER_COPY]);
+        let ticket = pass
+            .read_back(
+                &card.ring,
+                ReadSource::Texture {
+                    from: corner(texture),
+                    extent: EXTENT,
+                    format: TextureFormat::Rgba8Unorm,
+                },
+            )
+            .unwrap_or_else(|error| panic!("a read back: {error:?}"));
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
+        (tape, ticket)
+    };
+    let read = |card: &Card, ticket| {
+        let (outcome, _) = card.read(ticket);
+        assert_eq!(outcome, ReadOutcome::Ready, "the read back is encoded");
+    };
+    let metal = metal(&card.device);
+    let main = card.device.queues().native(QueueRole::Main);
+    // Every command encoded, none skipped: what is counted below is the path itself.
+    let (copies, ticket) = record(&card);
+    let report = metal.encode_report(&[&clear, &copies], &card.device.handles(), main);
+    assert!(
+        report.skipped.iter().all(|skipped| *skipped == 0) && report.refused.is_none(),
+        "{report:?}"
+    );
+    assert_eq!(card.ring.abandon(&card.device, ticket), Ok(()));
+    // Warmed: the parts of the batches of a pool are made at its first opening, and the
+    // reservoir grows at the service point after a refusal; each pool, taken in turn, comes back
+    // to it after its round.
+    for _ in 0..WARM_ROUNDS {
+        let (copies, ticket) = record(&card);
+        card.run(&[&clear, &copies]);
+        read(&card, ticket);
+        let settled = Instant::now();
+        while settled.elapsed() < SETTLE {
+            let _ = card.device.serve_objects();
+            std::thread::yield_now();
+        }
+    }
+    let (copies, ticket) = record(&card);
+    // The first wait binds the watch thread, once.
+    let reached = [NativeWait {
+        queue: main,
+        value: 0,
+    }];
+    let _ = metal.wait_any(&reached, NanoDuration(0));
+    // The path of a submission alone: an encoding, a submission, the value read, a wait already
+    // reached; the service point is off the image.
+    let mut submitted = None;
+    let counted = allocation_counter::measure(|| {
+        submitted =
+            Some(
+                card.device
+                    .submit_background(QueueRole::Main, &[&clear, &copies], &[], None),
+            );
+        let _ = card.device.completed(QueueRole::Main);
+        let _ = metal.wait_any(&reached, NanoDuration(0));
+    });
+    let Some(Ok(BackgroundSubmit::Submitted(point))) = submitted else {
+        panic!("the round is submitted: {submitted:?}");
+    };
+    let deadline = Instant::now() + PATIENCE;
+    while card.device.completed(QueueRole::Main) < point.value {
+        assert!(Instant::now() < deadline, "the card reaches its value");
+        std::thread::yield_now();
+    }
+    read(&card, ticket);
+    assert_eq!(counted.count_total, 0, "the allocations of a round");
 }

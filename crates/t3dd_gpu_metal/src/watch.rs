@@ -157,3 +157,11 @@ impl Watch {
         }
     }
 }
+
+#[cfg(test)]
+impl Watch {
+    /// The watcher, taken out for a watch of other pieces in a test; dropped before its device.
+    pub(crate) fn take_watcher(&self) -> Option<bridge::Watcher> {
+        self.watcher.pop()
+    }
+}

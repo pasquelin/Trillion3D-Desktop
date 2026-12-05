@@ -24,8 +24,6 @@ mod table;
 mod tests;
 mod watch;
 
-pub use device::MetalDevice;
-
 /// The realization of Metal, as the module `gpu` lists it for its platform.
 pub const REALIZATION: t3dd_gpu::Realization = t3dd_gpu::Realization {
     backend: t3dd_gpu::BackendChoice::Metal,

@@ -43,7 +43,7 @@ const OPENING_RINGS: usize = 1;
 /// watcher, which give what they hold back to the device, and the device of the boundary last,
 /// whose destruction waits once for the work in flight (F3).
 #[derive(Debug)]
-pub struct MetalDevice {
+pub(crate) struct MetalDevice {
     /// The cases of the batches open, and the scratch of each submission.
     pub(crate) batches: Batches,
     /// The rings of readback slots the layer made.
