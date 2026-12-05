@@ -492,6 +492,13 @@ impl SettingsService {
 
     /// When the service next has work: entries waiting in its queue, or values an authority
     /// imposed or released (now); a fact that settles; a file of the player to write.
+    ///
+    /// A deadline equal to the instant of the lot (`begin_lot`) does not name an instant of the
+    /// clock: it says « the next lot has work », and is served by the next lot, whose node S1
+    /// applies what waited (a lot that then applies nothing is counted idle by the conductor,
+    /// `service_lots_idle`). Any other deadline is the instant of the clock at which a fact
+    /// settles or a file of the player is to be written. Once a lot applied what waited, and
+    /// with no fact nor file due, `None`.
     pub fn next_due(&self) -> Option<Nanos> {
         if !self.batch.entries.is_empty() || self.registry.has_imposed_work() {
             return Some(self.now);
@@ -1223,5 +1230,25 @@ mod tests {
         // A lot without a write of it says nothing of it.
         series(&mut service, &[("probe.steps@two", 4)]);
         assert!(waits_of(&service, RING).is_empty());
+    }
+
+    #[test]
+    fn next_due_is_none_once_a_lot_applied_what_waited() {
+        let mut service = probe_service();
+        assert!(service.push(session("probe.ring@one", 5)).is_ok());
+        // Entries waiting: the next lot has work, said by the instant of the lot.
+        assert_eq!(service.next_due(), Some(service.now));
+        service.apply_waiting();
+        // Applied: nothing more is due, no fact settling and no file to write.
+        assert_eq!(service.next_due(), None);
+        let _ = service.registry.close_pass(&mut service.out);
+        service.open = false;
+        // A file of the player to write: its instant, once what waited is applied.
+        service.mark_user_changed(None);
+        let save = service.user_saves().first().map(|save| save.due);
+        assert!(save.is_some_and(|due| due > service.now));
+        assert!(service.push(session("probe.ring@one", 6)).is_ok());
+        service.apply_waiting();
+        assert_eq!(service.next_due(), save);
     }
 }
