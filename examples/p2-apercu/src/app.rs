@@ -96,6 +96,15 @@ const PICKER_DRAG: ((f32, f32), (f32, f32)) = ((0.3, 0.15), (0.7, 0.3));
 const VECTOR_SPEC: widgets::NumberSpec =
     widgets::NumberSpec::new(crate::theme::POSITION_STEP, crate::theme::POSITION_DECIMALS);
 
+/// The fields typed in that edit the world: the name, the position and the colour of the entity
+/// chosen. Their typing is validated as a world is called ([`Running::leave_typed_edits`]), given
+/// up as it starts to be made ([`give_up_edits`]), their focus let go then. The one list.
+const WORLD_FIELDS: [Hit; 3] = [
+    Hit::ActorName,
+    Hit::Vector(panels::VECTOR_POSITION),
+    Hit::Colour(panels::ENTITY_COLOUR),
+];
+
 /// The room of a text of the frame, in bytes.
 const TEXT_BYTES: usize = 128;
 
@@ -1749,11 +1758,7 @@ impl Running {
             .colours
             .get(place)
             .is_some_and(widgets::ColorField::typed_in_picker);
-        for hit in [
-            Hit::ActorName,
-            Hit::Vector(panels::VECTOR_POSITION),
-            Hit::Colour(panels::ENTITY_COLOUR),
-        ] {
+        for hit in WORLD_FIELDS {
             if self.inputs.typing(hit) {
                 let focus = self.focus.replace(hit);
                 self.give_focused(widgets::Event::FocusLost);
@@ -10086,9 +10091,7 @@ fn play_vector(
 /// Whether the control `focus` lets the focus go when what edits the world is given up
 /// ([`give_up_edits`]): those whose edit it gives up, and those alone.
 fn given_up_with_edits(focus: Hit) -> bool {
-    focus == Hit::ActorName
-        || focus == Hit::Colour(panels::ENTITY_COLOUR)
-        || focus == Hit::Vector(panels::VECTOR_POSITION)
+    WORLD_FIELDS.contains(&focus)
 }
 
 /// The entity whose handles are armed in the view: the one chosen, with the tool that moves; none
