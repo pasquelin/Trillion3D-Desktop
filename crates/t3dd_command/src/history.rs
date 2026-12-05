@@ -225,13 +225,13 @@ pub struct Step {
 
 /// The steps of a history, oldest first, read where they lie: a reading moves no step.
 #[derive(Clone, Copy)]
-pub struct HistorySteps<'a> {
+pub(crate) struct HistorySteps<'a> {
     steps: &'a VecDeque<Step>,
 }
 
 impl<'a> HistorySteps<'a> {
     /// How many steps.
-    pub fn len(self) -> usize {
+    pub(crate) fn len(self) -> usize {
         self.steps.len()
     }
 
@@ -250,14 +250,14 @@ impl<'a> HistorySteps<'a> {
     /// The steps numbered after `last`, oldest first, and the rank of the first of them,
     /// found by halves: when `last` and the steps after it left by the front, they start
     /// at the oldest still there.
-    pub fn after(self, last: StepNumber) -> (usize, vec_deque::Iter<'a, Step>) {
+    pub(crate) fn after(self, last: StepNumber) -> (usize, vec_deque::Iter<'a, Step>) {
         let rank = self.steps.partition_point(|step| step.number <= last);
         (rank, self.steps.range(rank..))
     }
 
     /// The rank of the step numbered `number`, found by halves: the steps are numbered in
     /// their order.
-    pub fn rank_of(self, number: StepNumber) -> Option<usize> {
+    pub(crate) fn rank_of(self, number: StepNumber) -> Option<usize> {
         self.steps
             .binary_search_by_key(&number, |step| step.number)
             .ok()
@@ -609,7 +609,7 @@ impl HistoryStore {
 
     /// The steps of `document`, oldest first, and how many are applied, read where they
     /// lie: no step moves for a reading.
-    pub fn steps(&self, document: DocumentId) -> Option<(HistorySteps<'_>, usize)> {
+    pub(crate) fn steps(&self, document: DocumentId) -> Option<(HistorySteps<'_>, usize)> {
         self.documents
             .iter()
             .find(|history| history.document == Some(document))
@@ -920,7 +920,11 @@ impl HistoryStore {
     }
 
     /// Where each step of `document` lies in memory, oldest first, read without laying the
-    /// ring out: a step that moves changes its place.
+    /// ring out: a step that moves changes its place. A move copies a step's bytes as they
+    /// are and leaves no trace in what the step holds, so everything read through a step
+    /// is the same wherever it lies: its address is the only witness that the steps stay
+    /// where they lie. The address is only
+    /// compared, never dereferenced, and exists only under `#[cfg(test)]`.
     #[cfg(test)]
     pub(crate) fn step_places(&self, document: DocumentId) -> Vec<usize> {
         self.steps(document)
