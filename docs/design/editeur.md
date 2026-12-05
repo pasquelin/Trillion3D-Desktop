@@ -1433,6 +1433,6 @@ et le bloc « Validation » ne changent pas.
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
 
-- Statut :
-- Date :
-- Décision et remarques :
+- Statut : VALIDÉ
+- Date : 2026-12-05
+- Décision et remarques : validé par le mainteneur, questionnaire du 2026-12-05 (DEC-289) ; lignes écrites à sa demande par l'agent qui conduit, comme pour les designs de P1 (DEC-225).
