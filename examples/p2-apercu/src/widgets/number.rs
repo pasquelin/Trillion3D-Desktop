@@ -397,7 +397,12 @@ impl NumberField {
         if self.disabled {
             self.press = None;
             self.field.disabled = true;
-            self.field.event(event, rect, look, text);
+            // Greyed while it was typed: its typing is undone, the value of before given back to
+            // be put back, never left shown.
+            if self.field.event(event, rect, look, text) == Intent::Reverted {
+                self.value = self.before;
+                return Intent::Cancelled(self.before);
+            }
             return Intent::None;
         }
         self.field.disabled = false;

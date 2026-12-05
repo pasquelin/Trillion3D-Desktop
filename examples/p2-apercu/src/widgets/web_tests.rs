@@ -380,6 +380,33 @@ fn a_press_on_the_padlock_of_an_axis_typed_validates_it_before_it_holds_it() {
     assert_eq!(vector.values(), [5.0, 0.5, 0.0]);
 }
 
+/// An axis held from elsewhere while it is typed (the position of another entity chosen, whose
+/// axis is held): its typing is undone, the value of before given back to be put back, never
+/// left shown and never given.
+#[test]
+fn an_axis_held_while_it_is_typed_gives_back_its_value_of_before() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let line = PropertyLine::at(&look, Rect::new(0, 0, 436, look.control));
+    let mut vector = VectorField::new([0.0, 0.5, 0.0], false)
+        .with_defaults([0.0; 3])
+        .with_holds();
+    let spec = NumberSpec::new(0.01, 2);
+    let mut play =
+        |vector: &mut VectorField, event| vector.event_line(event, &line, &spec, (&look, &text));
+    vector.start_typing(false, &spec, &look);
+    assert_eq!(
+        play(&mut vector, Event::Text("5")),
+        VectorIntent::Axis(0, Intent::Changed(5.0))
+    );
+    vector.set_held(0, true);
+    assert_eq!(
+        play(&mut vector, Event::Move((0.0, 0.0), NONE)),
+        VectorIntent::Axis(0, Intent::Cancelled(0.0))
+    );
+    assert_eq!(vector.editing(), None);
+    assert_eq!(vector.values(), [0.0, 0.5, 0.0]);
+}
+
 #[test]
 fn a_held_axis_does_not_follow_the_proportions_nor_the_reset_of_its_line() {
     let (look, text) = (Look::chart(1.0), text(1.0));
