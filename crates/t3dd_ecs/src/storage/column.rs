@@ -22,7 +22,7 @@ use crate::registry::ArchetypeId;
 use crate::registry::decl::BundleValue;
 use crate::registry::detached::{DetachedColumn, DetachedVec, taken_value, value_from_source};
 use crate::registry::error::{BorrowNow, EcsError};
-use crate::storage::{Row, Switches, as_index};
+use crate::storage::{ColumnCells, Row, Switches, as_index};
 
 /// Bits of a word of switches.
 const SWITCH_WORD_BITS: u32 = u64::BITS;
@@ -197,14 +197,20 @@ pub(super) trait ColumnMetas {
 
 impl<T> ColumnMetas for Column<T> {
     fn chunk_meta(&self, slot: u32) -> Result<AtomicRef<'_, ChunkMeta>, EcsError> {
-        let chunk = self
-            .chunks
-            .get(usize::try_from(slot).map_err(|_| EcsError::NoSuchRow)?)
-            .ok_or(EcsError::NoSuchRow)?
-            .0
-            .shared()?;
+        let chunk = cell_of(&self.chunks, slot)?.shared()?;
         Ok(AtomicRef::map(chunk, Chunk::meta))
     }
+}
+
+/// The cell of the chunk `slot` among the chunks of a column: `NoSuchRow` past them.
+pub(super) fn cell_of<T>(
+    chunks: &[ChunkCell<T>],
+    slot: u32,
+) -> Result<&AtomicRefCell<Chunk<T>>, EcsError> {
+    chunks
+        .get(usize::try_from(slot).map_err(|_| EcsError::NoSuchRow)?)
+        .map(|cell| &cell.0)
+        .ok_or(EcsError::NoSuchRow)
 }
 
 /// Raises `version`, held in exclusive mode, to `to`.
@@ -315,9 +321,12 @@ impl<T: Reflected> DenseStore<T> {
     pub(super) fn column_cells(
         &self,
         archetype: ArchetypeId,
-    ) -> Result<(&[ChunkCell<T>], &AtomicU64), EcsError> {
+    ) -> Result<ColumnCells<'_, T>, EcsError> {
         let column = self.column(archetype)?;
-        Ok((&column.chunks, &column.version))
+        Ok(ColumnCells {
+            chunks: &column.chunks,
+            version: &column.version,
+        })
     }
 
     /// The cell of the chunk `slot` of the column of `archetype`.
@@ -326,11 +335,7 @@ impl<T: Reflected> DenseStore<T> {
         archetype: ArchetypeId,
         slot: u32,
     ) -> Result<&AtomicRefCell<Chunk<T>>, EcsError> {
-        self.column(archetype)?
-            .chunks
-            .get(usize::try_from(slot).map_err(|_| EcsError::NoSuchRow)?)
-            .map(|cell| &cell.0)
-            .ok_or(EcsError::NoSuchRow)
+        cell_of(&self.column(archetype)?.chunks, slot)
     }
 
     /// The chunk of `row` of the column of `archetype`, to write, and the version of the

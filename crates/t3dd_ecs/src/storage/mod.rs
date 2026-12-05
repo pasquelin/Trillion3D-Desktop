@@ -1351,8 +1351,7 @@ impl<'s> StoreGuard<'s> {
         &self,
         archetype: ArchetypeId,
     ) -> Result<ColumnCells<'_, T>, EcsError> {
-        let (chunks, version) = typed::<T>(&**self.0)?.column_cells(archetype)?;
-        Ok(ColumnCells { chunks, version })
+        typed::<T>(&**self.0)?.column_cells(archetype)
     }
 
     /// The rows of the chunk `block` of the column of `archetype`, borrowed in shared mode.
@@ -1441,10 +1440,7 @@ pub(crate) struct ColumnCells<'s, T> {
 impl<'s, T> ColumnCells<'s, T> {
     /// The cell of the chunk `block`.
     fn cell(&self, block: BlockIndex) -> Result<&'s AtomicRefCell<Chunk<T>>, EcsError> {
-        self.chunks
-            .get(usize::try_from(block.0).map_err(|_| EcsError::NoSuchRow)?)
-            .map(|cell| &cell.0)
-            .ok_or(EcsError::NoSuchRow)
+        column::cell_of(self.chunks, block.0)
     }
 
     /// The chunk `block`, its rows and what it holds beside them, borrowed in shared mode.

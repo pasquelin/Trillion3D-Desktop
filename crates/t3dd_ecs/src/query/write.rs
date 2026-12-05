@@ -188,7 +188,9 @@ impl<T: Copy + SameBits> ChunkWrite<'_, T> {
     /// `other` are left as they are.
     pub fn write_tracked_with<U>(&mut self, other: &[U], f: impl Fn(&T, &U) -> T) {
         let len = self.rows.len().min(other.len());
-        // Invariant: `at < len <= other.len()`, the ranks the helper gives.
+        // `other` cut to `len`: the ranks the helper gives (`at < len`) are then seen in
+        // bounds, and the loop keeps no check per row.
+        let other = other.get(..len).unwrap_or_default();
         self.write_tracked_rows(len, |at, value| f(value, &other[at]));
     }
 
