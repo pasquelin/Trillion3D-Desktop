@@ -641,18 +641,49 @@ pub(crate) struct FamilyReserves {
     pub(crate) images: u32,
 }
 
+impl FamilyReserves {
+    /// The places a queue keeps beside the reserves of the parts: the bounds of the two
+    /// reservoirs, (`spare` + `background`) × `growth`, plus the reserves of the surfaces,
+    /// `surfaces` × `images`. The one writing of these terms, which the rule of
+    /// `gpu.pools.max_per_queue` and its inverse read.
+    fn beside_parts(self) -> u64 {
+        u64::from(self.spare)
+            .saturating_add(u64::from(self.background))
+            .saturating_mul(u64::from(self.growth))
+            .saturating_add(self.of_surfaces())
+    }
+
+    /// The places the reserves of the surfaces take: `surfaces` × `images`.
+    fn of_surfaces(self) -> u64 {
+        u64::from(self.surfaces).saturating_mul(u64::from(self.images))
+    }
+
+    /// The places the reserves of `parts` parts take: one per part and per image in flight.
+    fn of_parts(self, parts: u32) -> u64 {
+        u64::from(parts).saturating_mul(u64::from(self.images))
+    }
+}
+
 /// `gpu.pools.max_per_queue`: one reserve per participant and per image in flight, the reserve
 /// of a part for the image i taken back at the image i + `images`, plus the bounds of the two
 /// reservoirs of the family, (`spare` + `background`) × `growth`, plus the reserves of the
 /// surfaces, `surfaces` × `images`, within the bounds.
 pub(crate) fn pool_max_per_queue_of(participants: u32, family: FamilyReserves) -> u32 {
-    let reservoirs = u64::from(family.spare)
-        .saturating_add(u64::from(family.background))
-        .saturating_mul(u64::from(family.growth));
-    let surfaces = u64::from(family.surfaces).saturating_mul(u64::from(family.images));
-    let images = u64::from(participants).saturating_mul(u64::from(family.images));
-    let reserves = images.saturating_add(reservoirs).saturating_add(surfaces);
+    let reserves = family
+        .of_parts(participants)
+        .saturating_add(family.beside_parts());
     count_within(reserves, PER_QUEUE_LOWEST..=PER_QUEUE_HIGHEST)
+}
+
+/// The bound of the cases of image, B: the parts whose reserves of image have their places in
+/// `max_per_queue`, the inverse of the rule of `gpu.pools.max_per_queue`, ⌊(`max_per_queue` −
+/// (`spare` + `background`) × `growth` − `surfaces` × `images`) ÷ `images`⌋, saturating, at
+/// most the highest bound of `gpu.pools.image_cases`. At the rule, the participants it was
+/// given; set lower by hand, fewer parts, never less growth of the reservoirs.
+pub(crate) fn image_case_bound_of(max_per_queue: u32, family: FamilyReserves) -> u32 {
+    let left = u64::from(max_per_queue).saturating_sub(family.beside_parts());
+    let parts = left.checked_div(u64::from(family.images)).unwrap_or(0);
+    count_within(parts, 0..=IMAGE_CASES_HIGHEST)
 }
 
 /// `gpu.pools.image_cases` on the settings the view reads: the participants the rule of
@@ -1034,8 +1065,8 @@ impl TapeOptions {
 
     /// The counts of the reservoirs of reserves, each checked against its range, then
     /// `gpu.pools.max_per_queue` against the starting sizes of the two reservoirs of a family,
-    /// `spare` + `background`: what the preparation of the module reads, and a realization with
-    /// reservoirs.
+    /// `spare` + `background`: what a realization with reservoirs reads (the preparation of the
+    /// module and every opening check more, `DeviceOptions::image_case_bound`).
     ///
     /// # Errors
     ///
@@ -1064,6 +1095,101 @@ impl TapeOptions {
             max_growth_factor,
             max_per_queue,
         })
+    }
+
+    /// The bound of the cases of image, B (`image_case_bound_of`), on a device of `images`
+    /// images in flight and at most `surfaces` surfaces, both checked against their ranges:
+    /// what `DeviceOptions::image_case_bound` gives. B is `gpu.pools.image_cases` at least.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value outside its range; for a
+    /// `gpu.pools.max_per_queue` under the places of `gpu.pools.image_cases` parts beside the
+    /// reservoirs and the surfaces, that sum said as its lowest; and, when that sum passes the
+    /// highest bound of `gpu.pools.max_per_queue`, naming the setting to lower,
+    /// `gpu.pools.max_growth_factor`, or the larger of `gpu.pools.spare` and
+    /// `gpu.pools.background` when no growth is left to take.
+    pub(crate) fn case_bound_within(
+        &self,
+        images: u32,
+        surfaces: u32,
+    ) -> Result<NonZeroU32, GpuError> {
+        let spare = nonzero_within(
+            GpuPoolSettings::SPARE,
+            GpuPoolSettings::SPARE_RANGE,
+            self.pools.spare,
+        )?;
+        let (background, growth) = self.background_and_growth()?;
+        let max_per_queue = self.max_per_queue()?;
+        let image_cases = self.image_cases()?;
+        let family = FamilyReserves {
+            spare: spare.get(),
+            background: background.get(),
+            growth: growth.get(),
+            surfaces,
+            images,
+        };
+        let lowest = family
+            .beside_parts()
+            .saturating_add(family.of_parts(image_cases.get()));
+        let highest = u64::from(PER_QUEUE_HIGHEST);
+        if lowest > highest {
+            return Err(places_past_the_bound(family, image_cases.get()));
+        }
+        if u64::from(max_per_queue.get()) < lowest {
+            return Err(GpuError::SettingOutOfRange {
+                key: setting_key(GpuPoolSettings::MAX_PER_QUEUE),
+                value: u64::from(max_per_queue.get()),
+                lowest,
+                highest,
+            });
+        }
+        // At least `image_cases` past the floor just checked: never zero.
+        Ok(
+            NonZeroU32::new(image_case_bound_of(max_per_queue.get(), family))
+                .unwrap_or(image_cases),
+        )
+    }
+}
+
+/// The refusal of reservoirs, surfaces and `image_cases` parts whose places pass the highest
+/// bound of `gpu.pools.max_per_queue`: it names the setting to lower, with the most it may
+/// take beside the others; the growth first, else the larger starting size of a reservoir.
+fn places_past_the_bound(family: FamilyReserves, image_cases: u32) -> GpuError {
+    let room = u64::from(PER_QUEUE_HIGHEST)
+        .saturating_sub(family.of_surfaces())
+        .saturating_sub(family.of_parts(image_cases));
+    let starting = u64::from(family.spare).saturating_add(u64::from(family.background));
+    let growth_room = room.checked_div(starting).unwrap_or(0);
+    if family.growth > POOL_GROWTH_LOWEST && growth_room >= u64::from(POOL_GROWTH_LOWEST) {
+        return GpuError::SettingOutOfRange {
+            key: setting_key(GpuPoolSettings::MAX_GROWTH_FACTOR),
+            value: u64::from(family.growth),
+            lowest: u64::from(POOL_GROWTH_LOWEST),
+            highest: growth_room,
+        };
+    }
+    let (setting, value, lowest, other) = if family.spare >= family.background {
+        (
+            GpuPoolSettings::SPARE,
+            family.spare,
+            POOL_SPARE_LOWEST,
+            family.background,
+        )
+    } else {
+        (
+            GpuPoolSettings::BACKGROUND,
+            family.background,
+            POOL_BACKGROUND_LOWEST,
+            family.spare,
+        )
+    };
+    let per_growth = room.checked_div(u64::from(family.growth)).unwrap_or(0);
+    GpuError::SettingOutOfRange {
+        key: setting_key(setting),
+        value: u64::from(value),
+        lowest: u64::from(lowest),
+        highest: per_growth.saturating_sub(u64::from(other)),
     }
 }
 
@@ -1459,5 +1585,55 @@ mod tests {
         assert!(one.pool_counts().is_err());
         // Out of its range: refused by both.
         assert!(with(0).max_per_queue().is_err());
+    }
+
+    #[test]
+    fn the_case_bound_inverts_the_rule_of_the_queue_bound() {
+        let mut options = DeviceOptions::default();
+        options.surfaces.surface.max = 32;
+        options.objects.flight.images_in_flight_capacity = 3;
+        let pools = options.tapes.pools.clone();
+        let family = FamilyReserves {
+            spare: pools.spare,
+            background: pools.background,
+            growth: pools.max_growth_factor,
+            surfaces: 32,
+            images: 3,
+        };
+        let bound = |options: &DeviceOptions| options.image_case_bound().map(NonZeroU32::get);
+        // At the rule of the queue bound, B is the participants it was given.
+        for participants in [8, 12, 4_096] {
+            options.tapes.pools.max_per_queue = pool_max_per_queue_of(participants, family);
+            assert_eq!(bound(&options), Ok(participants), "{participants}");
+        }
+        // At its floor, B is `image_cases`, admitted; one under, refused by its name.
+        options.tapes.pools.image_cases = 4;
+        let lowest = family.beside_parts() + 3 * 4;
+        options.tapes.pools.max_per_queue = u32::try_from(lowest).unwrap_or(u32::MAX);
+        assert_eq!(bound(&options), Ok(4));
+        options.tapes.pools.max_per_queue -= 1;
+        assert_eq!(
+            bound(&options),
+            Err(GpuError::SettingOutOfRange {
+                key: "gpu.pools.max_per_queue",
+                value: lowest - 1,
+                lowest,
+                highest: u64::from(PER_QUEUE_HIGHEST),
+            })
+        );
+        // At its highest bound, B is that of `gpu.pools.image_cases`.
+        options.tapes.pools.max_per_queue = PER_QUEUE_HIGHEST;
+        assert_eq!(bound(&options), Ok(IMAGE_CASES_HIGHEST));
+        // Reservoirs whose places pass the highest bound: the growth is named, to lower.
+        options.tapes.pools.spare = POOL_SPARE_HIGHEST;
+        options.tapes.pools.background = POOL_BACKGROUND_HIGHEST;
+        options.tapes.pools.max_growth_factor = POOL_GROWTH_HIGHEST;
+        assert!(matches!(
+            bound(&options),
+            Err(GpuError::SettingOutOfRange {
+                key: "gpu.pools.max_growth_factor",
+                ..
+            })
+        ));
     }
 }

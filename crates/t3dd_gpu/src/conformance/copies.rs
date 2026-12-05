@@ -282,7 +282,8 @@ fn spaced(texels: &[u8], row: u64, pitch: u64, rows: u64) -> Vec<u8> {
 }
 
 /// Texels of a narrow texture written by a copy of rows, then the texture read back whole: the
-/// row i lies at i × the step of the rows of the ticket, its texels right.
+/// step of the rows of the ticket is a row rounded up to the copy step of the device, and the
+/// row i lies at i × that step, its texels right.
 pub(super) fn narrow_texture_read_whole(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     stage.open_uploads()?;
     let format = TextureFormat::Rgba8Unorm;
@@ -316,8 +317,8 @@ pub(super) fn narrow_texture_read_whole(stage: &mut Stage<'_>) -> Result<CaseOut
         Ok(())
     })?;
     holds(
-        ticket.row_bytes() >= row,
-        "a row of the ticket holds the texels of a row",
+        ticket.row_bytes() == pitch,
+        "a row of the ticket lies at the copy step of the device past the texels of a row",
     )?;
     let value = stage.run(QueueRole::Main, &[&tape])?;
     stage.reach(QueueRole::Main, value)?;
@@ -617,18 +618,16 @@ mod tests {
     }
 
     #[test]
-    fn a_narrow_texture_is_read_back_whole_at_a_spaced_step() {
+    fn a_narrow_texture_is_read_back_whole_at_a_packed_step() {
         use crate::backend::DeviceOptions;
+        use crate::conformance::tests::PATIENCE;
         use crate::conformance::{CaseOutcome, play};
         use crate::retire::tests::device_at_step;
 
-        // The reference opened with the copy step of a realization that pads its rows.
-        let device = device_at_step(16, &DeviceOptions::default());
-        let outcome = play(
-            &device,
-            ConformanceCase::NarrowTextureReadWhole,
-            core::time::Duration::from_secs(10),
-        );
+        // The reference opened at a copy step of one byte: its rows packed, 12 bytes apart,
+        // where its own step of 16 spaces them as a realization that pads its rows does.
+        let device = device_at_step(1, &DeviceOptions::default());
+        let outcome = play(&device, ConformanceCase::NarrowTextureReadWhole, PATIENCE);
         assert!(matches!(outcome, CaseOutcome::Played { .. }), "{outcome:?}");
     }
 }

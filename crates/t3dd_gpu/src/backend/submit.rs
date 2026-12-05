@@ -431,7 +431,8 @@ pub trait SubmitBackend: Send + Sync {
     /// is recorded and before any image of a surface is acquired (§3.10): each reserve kept
     /// when it is free and borrowed by nobody, exchanged otherwise for a free one of the spare
     /// reservoir, else of the background reservoir of its family. Keeps `region` and the count
-    /// of the parts taken, which `encode` of a batch of image reads: the parts taken, at most
+    /// of the parts taken, which `encode` of a batch of image reads: the parts taken, at least
+    /// 1 (a realization that takes none is read as the refusal of its spare reservoir), at most
     /// `parts` and at most the cases made; the cases a growth of the workers asks are made at
     /// the next service point. Called by `GpuDevice::claim_image_cases` alone. No wait, no
     /// allocation.

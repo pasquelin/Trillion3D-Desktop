@@ -703,6 +703,9 @@ pub(super) struct ReferenceExecution {
     /// `RESERVE_REFUSED` (`gpu.pool_exhausted`), or the most parts it takes.
     #[cfg(test)]
     reserved_at_most: AtomicU32,
+    /// For the tests: the parts the last `reserve_image_pools` was asked.
+    #[cfg(test)]
+    parts_asked: AtomicU32,
     /// For the tests: the steps the last present submitted noted in the case of its batch.
     #[cfg(test)]
     last_copy: Mutex<Option<[CopyStep; COPY_STEPS]>>,
@@ -844,6 +847,8 @@ impl ReferenceExecution {
             refused_next: (0..queues).map(|_| AtomicBool::new(false)).collect(),
             #[cfg(test)]
             reserved_at_most: AtomicU32::new(ReferenceDevice::RESERVE_ALL),
+            #[cfg(test)]
+            parts_asked: AtomicU32::new(0),
             #[cfg(test)]
             last_copy: Mutex::new(None),
             kept: (0..kept_tapes)
@@ -1392,9 +1397,10 @@ impl ReferenceDevice {
     /// For the tests: `reserve_image_pools` takes the parts it is asked.
     #[cfg(test)]
     pub(crate) const RESERVE_ALL: u32 = u32::MAX;
-    /// For the tests: `reserve_image_pools` refuses, `gpu.pool_exhausted`.
+    /// For the tests: `reserve_image_pools` refuses, `gpu.pool_exhausted`. Not a count a test
+    /// gives otherwise, so that 0 stays one: a realization that takes no part.
     #[cfg(test)]
-    pub(crate) const RESERVE_REFUSED: u32 = 0;
+    pub(crate) const RESERVE_REFUSED: u32 = u32::MAX - 1;
 
     /// For the tests: what `reserve_image_pools` gives from now on: `RESERVE_ALL`, the parts it
     /// is asked; `RESERVE_REFUSED`, `gpu.pool_exhausted`; any other count, at most that many
@@ -1404,6 +1410,12 @@ impl ReferenceDevice {
         self.execution
             .reserved_at_most
             .store(parts, Ordering::SeqCst);
+    }
+
+    /// For the tests: the parts the last `reserve_image_pools` was asked; 0 before any.
+    #[cfg(test)]
+    pub(crate) fn parts_asked(&self) -> u32 {
+        self.execution.parts_asked.load(Ordering::SeqCst)
     }
 
     /// For the tests: the places of the background reservoir of the main queue, the reserves
@@ -2566,6 +2578,8 @@ impl SubmitBackend for ReferenceDevice {
     fn reserve_image_pools(&self, _region: u32, parts: u32) -> Result<u32, GpuError> {
         // The reference has no reserve of its own: it takes what it is asked, and keeps
         // nothing; a test may make it take fewer, or refuse, as a realization does.
+        #[cfg(test)]
+        self.execution.parts_asked.store(parts, Ordering::SeqCst);
         #[cfg(test)]
         match self.execution.reserved_at_most.load(Ordering::SeqCst) {
             Self::RESERVE_ALL => {}

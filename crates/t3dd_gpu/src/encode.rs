@@ -22,6 +22,7 @@ use t3dd_base::{ErrorCode, HasErrorCode};
 use t3dd_journal::journal;
 use t3dd_tasks::{BlockOutput, FrameTask, PlanInput, TaskContext, TaskFault, WorkPlan};
 
+use crate::backend::DeviceOptions;
 use crate::backend::objects::{NativeQueue, NativeSlot, NativeWait};
 use crate::backend::submit::{
     BatchKind, BatchList, EncodeReport, KeptBatch, NativeBatch, SkipReason,
@@ -33,7 +34,7 @@ use crate::queue::timeline::TimelinePoint;
 use crate::queue::{QueueMap, QueueRole};
 use crate::retire::widen;
 use crate::settings::memory::within;
-use crate::settings::tape::{GpuTapeSettings, TapeOptions};
+use crate::settings::tape::GpuTapeSettings;
 use crate::tape::kept::KeptTape;
 use crate::tape::recorder::CommandTape;
 
@@ -272,10 +273,16 @@ pub(crate) struct ImageWork {
     refused_images: AtomicU64,
     /// `gpu.pools.max_per_queue`: the bound of the parts of the encoding.
     max_per_queue: u32,
+    /// The bound of the cases of image, B (`DeviceOptions::image_case_bound`), fixed for the
+    /// life of the device: the most parts `claim_image_cases` asks reserves for.
+    pub(crate) case_bound: u32,
+    /// `gpu.pools.image_cases` at the opening, as `gpu.status` says it.
+    pub(crate) image_cases: u32,
     /// The parts the plan of the last image wanted, min(participants, `max_per_queue`), taken
     /// before its bringing down to `reserved_parts`: written by the plan, read by
-    /// `claim_image_cases`, which takes as many reserves for the next image, so that a thin
-    /// image never narrows the next ones. `gpu.pools.image_cases` at the opening.
+    /// `claim_image_cases`, which takes as many reserves for the next image, at most
+    /// `case_bound`. A thin image narrows the one image claimed after it, never the ones after:
+    /// its plan sees the participants again. `gpu.pools.image_cases` at the opening.
     pub(crate) last_parts: AtomicU32,
     /// The parts whose reserves `claim_image_cases` took for the image in progress: written by
     /// it, read by the plan, which never shares the image in more parts. `gpu.pools.image_cases`
@@ -312,12 +319,15 @@ impl core::fmt::Debug for ImageWork {
 }
 
 impl ImageWork {
-    /// The work of a device opened with `options`, on `natives` native queues.
+    /// The work of a device opened with `device_options`, on `natives` native queues.
     ///
     /// # Errors
     ///
-    /// `gpu.setting_out_of_range` for a value of `options` outside its range.
-    pub(crate) fn new(options: &TapeOptions, natives: u32) -> Result<Self, GpuError> {
+    /// `gpu.setting_out_of_range` for a value of `device_options` outside its range, or places
+    /// of reserves that `DeviceOptions::image_case_bound` refuses.
+    pub(crate) fn new(device_options: &DeviceOptions, natives: u32) -> Result<Self, GpuError> {
+        let case_bound = device_options.image_case_bound()?.get();
+        let options = &device_options.tapes;
         let per_image = within(
             GpuTapeSettings::TAPES_PER_IMAGE,
             GpuTapeSettings::TAPES_PER_IMAGE_RANGE,
@@ -342,6 +352,8 @@ impl ImageWork {
             refusal: AtomicRefCell::new(None),
             refused_images: AtomicU64::new(0),
             max_per_queue,
+            case_bound,
+            image_cases,
             last_parts: AtomicU32::new(image_cases),
             reserved_parts: AtomicU32::new(image_cases),
             starts: (0..=natives).map(|_| AtomicU32::new(0)).collect(),
@@ -982,13 +994,14 @@ impl GpuDevice {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::backend::DeviceOptions;
     use crate::backend::submit::{BatchKind, BatchList, NativeBatch};
     use crate::handle_table::Resolved;
     use crate::memory::kinds::{BufferDesc, BufferUsage};
     use crate::model::handles::BufferId;
     use crate::readback::{ReadOutcome, ReadSource, ReadTicket, ReadbackRing};
     use crate::retire::tests::{buffer_desc, device, reference};
+    use crate::settings::surface::SURFACE_MAX_LOWEST;
+    use crate::settings::tape::{POOL_BACKGROUND_LOWEST, POOL_GROWTH_LOWEST, POOL_SPARE_LOWEST};
     use crate::tape::format::{BufferRange, BufferRef, HandleKind, HandleWord};
     use crate::tape::recorder::{PassHeader, PassRegion};
     use t3dd_base::ModuleName;
@@ -1230,6 +1243,26 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// `options` with `image_cases` cases of image, the reservoirs and the surfaces at their
+    /// lowest bounds, and `gpu.pools.max_per_queue` at its floor, the fewest places that hold
+    /// them all: B is `image_cases`. The floor read from the refusal one place under it.
+    pub(crate) fn at_the_case_floor(mut options: DeviceOptions, image_cases: u32) -> DeviceOptions {
+        let pools = &mut options.tapes.pools;
+        pools.spare = POOL_SPARE_LOWEST;
+        pools.background = POOL_BACKGROUND_LOWEST;
+        pools.max_growth_factor = POOL_GROWTH_LOWEST;
+        pools.image_cases = image_cases;
+        options.surfaces.surface.max = SURFACE_MAX_LOWEST;
+        options.tapes.pools.max_per_queue = 1;
+        match options.image_case_bound() {
+            Err(GpuError::SettingOutOfRange { lowest, .. }) => {
+                options.tapes.pools.max_per_queue = u32::try_from(lowest).unwrap_or(u32::MAX);
+            }
+            other => panic!("one place is under the floor: {other:?}"),
+        }
+        options
+    }
+
     /// The images refused since the opening.
     pub(crate) fn refused_images(device: &GpuDevice) -> u64 {
         device.image.refused_images.load(Ordering::Relaxed)
@@ -1237,11 +1270,9 @@ pub(crate) mod tests {
 
     #[test]
     fn parts_stay_under_max_per_queue() {
-        let mut options = DeviceOptions::default();
-        options.tapes.pools.max_per_queue = 2;
-        // A case of image per worker: the reserves are never what brings the parts down here.
-        options.tapes.pools.image_cases = 4;
-        let device = Arc::new(device(&options));
+        // The places of `gpu.pools.max_per_queue` hold the reserves of two parts: four workers
+        // share the image in two.
+        let device = Arc::new(device(&at_the_case_floor(DeviceOptions::default(), 2)));
         let (last, each) = (buffer(&device, 1), buffer(&device, 8));
         let mut images = Images::new(&device, 4);
         lend_ranked(&device, 8, last, each);
@@ -1263,9 +1294,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_plan_never_passes_the_reserved_parts() {
-        let mut options = DeviceOptions::default();
-        options.tapes.pools.image_cases = 4;
-        let device = Arc::new(device(&options));
+        let device = Arc::new(device(&at_the_case_floor(DeviceOptions::default(), 4)));
         // The realization takes two parts: its other cases are not made yet.
         reference(&device).reserve_at_most(2);
         let (last, each) = (buffer(&device, 1), buffer(&device, 8));
@@ -1285,9 +1314,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_thin_image_does_not_narrow_the_next_ones() {
-        let mut options = DeviceOptions::default();
-        options.tapes.pools.image_cases = 4;
-        let device = device(&options);
+        let device = device(&at_the_case_floor(DeviceOptions::default(), 4));
         let (last, each) = (buffer(&device, 1), buffer(&device, 8));
         // One image at one participant, then three at four: each claimed before its plan.
         let mut parts = Vec::new();
@@ -1304,10 +1331,7 @@ pub(crate) mod tests {
 
     #[test]
     fn encode_blocks_follow_worker_count() {
-        let mut options = DeviceOptions::default();
-        options.tapes.pools.max_per_queue = 64;
-        options.tapes.pools.image_cases = 64;
-        let device = device(&options);
+        let device = device(&at_the_case_floor(DeviceOptions::default(), 64));
         let (last, each) = (buffer(&device, 1), buffer(&device, 12));
         lend_ranked(&device, 12, last, each);
         for (workers, expected) in [
@@ -1774,10 +1798,11 @@ pub(crate) mod tests {
     #[test]
     fn kept_closures_stay_within_the_table() {
         let workers = 2;
-        let mut options = DeviceOptions::default();
-        options.tapes.pools.max_per_queue = workers + 1;
-        options.tapes.pools.image_cases = workers;
+        let mut options = at_the_case_floor(DeviceOptions::default(), workers);
         options.tapes.kept.max_tapes = 64;
+        let max_per_queue = options.tapes.pools.max_per_queue;
+        // The closures the budget holds, `gpu.pools.max_per_queue` − W'.
+        let budget = max_per_queue - workers;
         let device = device(&options);
         let target = buffer(&device, 1);
         // A still scene: forty forms and no recorded tape, all resubmitted, no block closed.
@@ -1791,31 +1816,29 @@ pub(crate) mod tests {
         assert_eq!(noted(&device), 40, "every form chosen");
         assert_eq!(device.image.kept_reencoded(), 0);
         drop(device.take_back_image_tapes());
-        // Forms between recorded tapes: one closure in the budget, the others encoded.
-        let recorded = |value| ImageTape::Recorded(fill_word(&device, target, value));
-        lend_all(
-            &device,
-            vec![
-                recorded(1),
-                kept_fill_word(&device, target, 2),
-                recorded(3),
-                kept_fill_word(&device, target, 4),
-                recorded(5),
-                kept_fill_word(&device, target, 6),
-                recorded(7),
-            ],
-        );
+        // Forms between recorded tapes, two more than the budget: as many closures as it
+        // holds, the two others encoded.
+        let mut tapes = vec![ImageTape::Recorded(fill_word(&device, target, 1))];
+        for value in 0..budget + 2 {
+            tapes.push(kept_fill_word(&device, target, 2 * value + 2));
+            tapes.push(ImageTape::Recorded(fill_word(
+                &device,
+                target,
+                2 * value + 3,
+            )));
+        }
+        lend_all(&device, tapes);
         let parts = device.image.plan(&device, workers);
         assert!(!device.image.is_refused(), "no refusal of place");
-        assert!(parts > 0 && parts <= workers + 1, "{parts}");
+        assert!(parts > 0 && parts <= max_per_queue, "{parts}");
         let blocks = blocks_of(&device);
-        assert!(blocks.len() <= widen(workers + 1), "{blocks:?}");
+        assert!(blocks.len() <= widen(max_per_queue), "{blocks:?}");
         assert_eq!(
             blocks.first(),
             Some(&(0, 0)),
             "the first form closes its block"
         );
-        assert_eq!(noted(&device), 1, "one closure in the budget");
+        assert_eq!(noted(&device), widen(budget), "the closures of the budget");
         assert_eq!(device.image.kept_reencoded(), 2, "the others encoded");
         drop(device.take_back_image_tapes());
     }
@@ -1900,9 +1923,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_read_refused_for_room_is_encoded_on_its_retry() {
-        let mut options = DeviceOptions::default();
-        options.tapes.pools.max_per_queue = 1;
-        let device = Arc::new(device(&options));
+        // The fewest cases of image: the places of one part beside the reservoirs.
+        let device = Arc::new(device(&at_the_case_floor(DeviceOptions::default(), 1)));
         let source = buffer(&device, 1);
         let mut images = Images::new(&device, 1);
         let ring = device

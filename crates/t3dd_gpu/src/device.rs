@@ -97,7 +97,7 @@ impl GpuDevice {
             identity,
             objects,
             tapes: Tapes::new(&options.tapes, in_flight)?,
-            image: ImageWork::new(&options.tapes, natives)?,
+            image: ImageWork::new(options, natives)?,
             background,
             watch: DeviceWatch::new(
                 natives,

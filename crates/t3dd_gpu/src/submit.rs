@@ -349,7 +349,8 @@ impl GpuDevice {
     /// recorded, then takes the reserves of the image (§3.10): to call before anything of the
     /// image is recorded and before any image of a surface is acquired. One atomic load per
     /// native queue, then one call of the realization, which takes the reserves of as many
-    /// parts as the plan of the last image wanted; no wait, no allocation. Fewer reserves taken
+    /// parts as the plan of the last image wanted, at most the bound of the cases of image
+    /// (`DeviceOptions::image_case_bound`); no wait, no allocation. Fewer reserves taken
     /// than asked (cases a growth of the workers asks, not made yet) ask the service point, which
     /// makes them: the plan of this image never shares it in more parts than were taken.
     ///
@@ -358,8 +359,8 @@ impl GpuDevice {
     /// `gpu.pool_exhausted` (`reservoir: image_case`) when a case still holds the image of its
     /// turn before, which the rhythm of the images in flight never lets happen; `gpu.pool_exhausted`
     /// (`reservoir: spare`) when the realization found no free reserve to exchange for a busy
-    /// one: either way the image is skipped before anything is recorded, counted and said, and
-    /// the region is not written. `gpu.out_of_bounds` for a region outside the ring; what else
+    /// one, or took none: either way the image is skipped before anything is recorded, counted
+    /// and said, and the region is not written. `gpu.out_of_bounds` for a region outside the ring; what else
     /// the realization refused, counted the same way.
     pub fn claim_image_cases(&self, region: u32) -> Result<(), GpuError> {
         let background = &self.background;
@@ -386,9 +387,30 @@ impl GpuDevice {
                 });
             }
         }
-        // Relaxed: written by the plan of the image before, which the graph orders before.
-        let parts = self.image.last_parts.load(Ordering::Relaxed).max(1);
-        let taken = match self.backend_ref().reserve_image_pools(region, parts) {
+        // Relaxed: written by the plan of the image before, which the graph orders before. At
+        // most B: a part past the cells of cases would never find its reserve.
+        let parts = self
+            .image
+            .last_parts
+            .load(Ordering::Relaxed)
+            .min(self.image.case_bound)
+            .max(1);
+        // A realization that takes no part is read as its refusal: a part of the plan never
+        // runs without its reserve.
+        let reserved = self
+            .backend_ref()
+            .reserve_image_pools(region, parts)
+            .and_then(|taken| {
+                if taken == 0 {
+                    Err(GpuError::PoolExhausted {
+                        reservoir: "spare",
+                        size: 0,
+                    })
+                } else {
+                    Ok(taken)
+                }
+            });
+        let taken = match reserved {
             Ok(taken) => taken,
             Err(error) => {
                 let count = background.skipped_images.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1574,6 +1596,43 @@ pub(crate) mod tests {
             .map(|queue| device.last_submitted(*queue))
             .collect();
         assert_eq!(after, armed);
+    }
+
+    #[test]
+    fn a_claim_asks_no_more_than_the_case_bound() {
+        let options = crate::encode::tests::at_the_case_floor(DeviceOptions::default(), 3);
+        let device = device(&options);
+        let bound = device.image.case_bound;
+        // The bound `gpu.status` says, that of the options.
+        let status = crate::commands::status::encode_status_of(&device);
+        assert_eq!(status.case_bound, bound);
+        assert_eq!(
+            options.image_case_bound().map(core::num::NonZeroU32::get),
+            Ok(bound)
+        );
+        assert_eq!(status.image_cases, 3);
+        // A plan that wanted more parts than B: the claim asks B, no more.
+        device.image.last_parts.store(bound + 5, Ordering::Relaxed);
+        assert_eq!(device.claim_image_cases(0), Ok(()));
+        assert_eq!(reference(&device).parts_asked(), bound);
+        assert_eq!(device.image.reserved_parts.load(Ordering::Relaxed), bound);
+    }
+
+    #[test]
+    fn a_reservation_of_no_part_skips_the_image() {
+        let device = device(&DeviceOptions::default());
+        // The realization takes no part: the image is skipped as for a refusal, never
+        // planned on a part without its reserve.
+        reference(&device).reserve_at_most(0);
+        assert_eq!(
+            device.claim_image_cases(1),
+            Err(GpuError::PoolExhausted {
+                reservoir: "spare",
+                size: 0,
+            })
+        );
+        assert_eq!(device.background.skipped_images.load(Ordering::Relaxed), 1);
+        assert_eq!(device.image.region.load(Ordering::Relaxed), 0);
     }
 
     #[test]

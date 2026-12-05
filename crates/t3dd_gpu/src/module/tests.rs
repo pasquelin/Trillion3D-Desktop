@@ -763,11 +763,22 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
         return Err("the adapter of the test is under the floor".into());
     };
     let under = format!(
-        "the realization console did not take the adapter rank:0 (reference): it misses {missing} ({reason})"
+        "the realization console did not take the adapter rank:0: it misses {missing} ({reason})"
     );
-    let software = "the realization d3d12 did not take the adapter rank:0 (reference): it runs on the processor, and gpu.adapter.allow_software refuses it";
+    let software = "the realization d3d12 did not take the adapter rank:0: it runs on the processor, and gpu.adapter.allow_software refuses it";
     assert_eq!(journal_lines_after(before, GPU_CHANNEL, &under)?, 1);
     assert_eq!(journal_lines_after(before, GPU_CHANNEL, software)?, 1);
+    // Each verdict followed by the name of its adapter, in a record of its own.
+    for named in [
+        "the realization console names the adapter rank:0 reference",
+        "the realization d3d12 names the adapter rank:0 reference",
+    ] {
+        assert_eq!(
+            journal_lines_after(before, GPU_CHANNEL, named)?,
+            1,
+            "{named}"
+        );
+    }
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
@@ -804,6 +815,102 @@ fn emptied() -> Outcome<Kept> {
         GpuSystem::new(Box::new(backend), None)?,
     );
     Ok(kept)
+}
+
+/// What an adapter of the test of the long name misses: a verdict of forty bytes in all.
+const LONG_NAME_VERDICT: FloorVerdict = FloorVerdict::Below {
+    missing: "gpu.family.test9",
+    reason: "the verdict a name keeps",
+};
+
+/// The two records of a refused adapter, as the journal kept them: per record, whether a value
+/// was dropped, and its values, each text with whether it was cut.
+#[derive(Default)]
+struct RefusalRecords {
+    /// The text that tells the records of this test from any other: the reason of its verdict.
+    reason: &'static str,
+    /// The name of its adapter, whole.
+    name: String,
+    verdicts: Vec<(bool, Vec<(String, bool)>)>,
+    names: Vec<(bool, Vec<(String, bool)>)>,
+}
+
+impl t3dd_journal::JournalSink for RefusalRecords {
+    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
+        let args = entry.message_args();
+        let view = args.view();
+        let values: Vec<(String, bool)> = view
+            .values()
+            .map(|value| match value {
+                t3dd_base::ArgValue::Text { text, truncated } => (text.to_owned(), truncated),
+                t3dd_base::ArgValue::Unsigned(number) => (number.to_string(), false),
+                other => (format!("{other:?}"), false),
+            })
+            .collect();
+        let holds = |text: &str| values.iter().any(|(value, _)| value == text);
+        let named = values
+            .iter()
+            .any(|(value, _)| !value.is_empty() && self.name.starts_with(value.as_str()));
+        if holds(self.reason) {
+            self.verdicts.push((view.dropped(), values));
+        } else if named && values.len() == 3 {
+            self.names.push((view.dropped(), values));
+        }
+    }
+
+    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
+}
+
+#[test]
+fn a_long_adapter_name_never_cuts_a_verdict() -> Outcome {
+    let FloorVerdict::Below { missing, reason } = LONG_NAME_VERDICT else {
+        return Err("the adapter of the test is under the floor".into());
+    };
+    assert_eq!(missing.len() + reason.len(), 40, "a verdict of forty bytes");
+    // The longest name Vulkan writes (256 bytes with its closing zero), of characters of two
+    // bytes but the last, so that a cut falls inside one.
+    let name = format!("{}x", "\u{e9}".repeat(127));
+    assert_eq!(name.len(), 255);
+    let mut card = adapter(0x3c, AdapterKind::Discrete, LONG_NAME_VERDICT);
+    card.name = t3dd_collections::intern(&name)?;
+    let system = GpuSystem::new(Box::new(ReferenceBackend::new(vec![card])), None)?;
+    let before = t3dd_journal::newest_sequence();
+    say_unchosen(BackendChoice::Vulkan, &system, false);
+    // Every record written before is in the history.
+    journal_lines_after(before, GPU_CHANNEL, reason)?;
+    let mut records = RefusalRecords {
+        reason,
+        name: name.clone(),
+        ..RefusalRecords::default()
+    };
+    let filter = t3dd_journal::JournalFilter {
+        channel: Some(GPU_CHANNEL),
+        ..t3dd_journal::JournalFilter::ALL
+    };
+    t3dd_journal::read_after(before, &filter, &mut records);
+    // The verdict, whole: the realization, the rank, what it misses and why, nothing cut.
+    let whole = |text: &str| (text.to_owned(), false);
+    assert_eq!(
+        records.verdicts,
+        [(
+            false,
+            vec![whole("vulkan"), whole("0"), whole(missing), whole(reason)]
+        )]
+    );
+    // The name, in a record of its own after the realization and the rank, cut by the journal
+    // at a character boundary and marked cut.
+    let [(dropped, values)] = records.names.as_slice() else {
+        return Err(format!("one record of the name: {:?}", records.names).into());
+    };
+    assert!(!dropped);
+    assert_eq!(values[..2], [whole("vulkan"), whole("0")]);
+    let (kept, cut) = &values[2];
+    assert!(cut, "the name is marked cut");
+    assert!(name.starts_with(kept.as_str()) && kept.len() < name.len());
+    assert!(name.is_char_boundary(kept.len()));
+    // What its record holds after `vulkan` and the rank, 79 bytes, less the half character.
+    assert_eq!(kept.len(), 78, "the name takes what its record holds");
+    Ok(())
 }
 
 #[test]
@@ -876,8 +983,9 @@ fn a_pool_bound_under_its_reservoirs_refuses_the_preparation() -> Outcome {
             ..GpuSettings::default()
         })
     };
-    // One reserve a queue, under the two reservoirs of a family (1 + 1): refused before any
-    // realization opens, by the name of the setting and its lowest admitted value.
+    // One reserve a queue, under the places of the reservoirs, of the surfaces and of the
+    // reserves of `gpu.pools.image_cases` parts: refused before any realization opens, by the
+    // name of the setting and its lowest admitted value.
     let start = Start::on(vec![
         reference(),
         choosing("auto"),
@@ -902,14 +1010,20 @@ fn a_pool_bound_under_its_reservoirs_refuses_the_preparation() -> Outcome {
         },
         ..Values::default()
     };
+    let pools = &values.tapes.pools;
+    let images = u64::from(values.objects.flight.images_in_flight_capacity);
+    let floor = (u64::from(pools.spare) + u64::from(pools.background))
+        * u64::from(pools.max_growth_factor)
+        + u64::from(values.surfaces.surface.max) * images
+        + images * u64::from(pools.image_cases);
     assert!(matches!(
         values.device_options(),
         Err(GpuError::SettingOutOfRange {
             key: "gpu.pools.max_per_queue",
             value: 1,
-            lowest: 2,
+            lowest,
             ..
-        })
+        }) if lowest == floor
     ));
     // The defaults prepare the module on the reference.
     let start = Start::on(vec![reference(), choosing("auto")]);
