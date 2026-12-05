@@ -7,7 +7,7 @@
 //! of several lines wraps its text at its words, Enter breaking a line.
 
 use super::edit::Edit;
-use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
+use super::{Cursor, Event, Intent, Key, Look, Rect, paint, tab_way};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
@@ -334,7 +334,8 @@ impl TextField {
                 Intent::None
             }
             Event::Key(key, mods) if self.editing => match key {
-                Key::Enter | Key::Tab => {
+                // Tab with Command, Control or Option walks nowhere: the field keeps the keys.
+                Key::Enter | Key::Tab if key == Key::Enter || tab_way(key, mods).is_some() => {
                     self.editing = key == Key::Enter && self.searches();
                     if self.editing {
                         // A search validated stays edited: what Escape puts back is what it holds

@@ -2061,10 +2061,13 @@ impl Config {
 
     /// A key or a text, to what has the focus; the arrows move along the pages otherwise. Tab
     /// passes from a field typed in to the next one (Shift and Tab, the one before), the field
-    /// left validated as a press away validates it (`docs/specs/editeur.md`, 18.5).
+    /// left validated as a press away validates it (`docs/specs/editeur.md`, 18.5); with no field
+    /// typed in, to the first (the one before: the last).
     fn key_event(&mut self, event: Event<'_>, text: &Text, look: &Look) -> ConfigIntent {
-        if let (Event::Key(Key::Tab, mods), Some(from)) = (event, self.focus) {
-            let next = self.field_after(from, mods.shift);
+        if let Event::Key(key, mods) = event
+            && let Some(backward) = widgets::tab_way(key, mods)
+        {
+            let next = self.field_after(self.focus, backward);
             self.lose_focus(text, look);
             if let Some(next) = next {
                 self.start_field(next, text, look);
@@ -2133,27 +2136,36 @@ impl Config {
         }
     }
 
-    /// The field Tab reaches from `from` (`backward`, Shift and Tab: the one before): the search,
-    /// then the fields of the lines the page shows that the window sets, in their order, turning
-    /// round at the ends; none when the window has no other. No allocation.
-    fn field_after(&self, from: Focus, backward: bool) -> Option<Focus> {
+    /// The field Tab reaches from `from` (`backward`, Shift and Tab: the one before), by the walk
+    /// every window shares ([`widgets::tab_target`]): the search, then the fields of the lines the
+    /// page shows that the window sets, in their order; round at the ends, a field alone kept; from
+    /// no field, or one no longer shown (its page left), the first, or the last going back. No
+    /// allocation.
+    fn field_after(&self, from: Option<Focus>, backward: bool) -> Option<Focus> {
         let typed = |row: &Row| {
             row.settable() && matches!(row.control, Control::Text(_) | Control::Number(..))
         };
-        let rows = self.items.iter().filter_map(|item| match *item {
-            Item::Row(index) if self.rows.get(index).is_some_and(typed) => Some(Focus::Row(index)),
-            _ => None,
-        });
-        let fields = std::iter::once(Focus::Search).chain(rows);
-        let count = fields.clone().count();
-        // A field no longer shown (its page left): the walk starts from the search.
-        let at = fields.clone().position(|field| field == from).unwrap_or(0);
-        let next = if backward {
-            (at + count - 1) % count
-        } else {
-            (at + 1) % count
+        // The search comes first, then each line at its place on the page.
+        let rows = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(at, item)| match *item {
+                Item::Row(index) if self.rows.get(index).is_some_and(typed) => {
+                    Some((at + 1, Focus::Row(index)))
+                }
+                _ => None,
+            });
+        let fields = std::iter::once((0, Focus::Search)).chain(rows);
+        let place = |focus: Focus| match focus {
+            Focus::Search => Some(0),
+            Focus::Row(index) => self
+                .items
+                .iter()
+                .position(|item| *item == Item::Row(index))
+                .map(|at| at + 1),
         };
-        fields.clone().nth(next).filter(|field| *field != from)
+        widgets::tab_target(fields, from.and_then(place), backward)
     }
 
     /// Gives the keys to the field `focus` reached by Tab, all its text selected; the line comes
@@ -3767,6 +3779,57 @@ mod tests {
             panic!("a field of a number after the first");
         };
         assert!(next != first && config.row_edited(next));
+    }
+
+    /// With no field holding the keys, Tab gives them to the search and Shift and Tab to the last
+    /// field; Tab with Command or Option walks nowhere and leaves the field typed in; a search
+    /// alone, Tab keeps it, typed in.
+    #[test]
+    fn tab_starts_at_the_ends_walks_only_alone_or_with_shift_and_keeps_a_field_alone() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Project);
+        let tab = Event::Key(Key::Tab, Mods::NONE);
+        let back = Event::Key(Key::Tab, Mods::NONE.with_shift(true));
+        assert_eq!(config.focus, None);
+        let _ = config.event(tab, setup, &session);
+        assert_eq!(config.focus, Some(Focus::Search), "Tab: the search");
+        assert!(config.search.is_editing());
+        let away = Rect::middle(config.layout.title);
+        let _ = click(&mut config, away, setup, &session);
+        assert_eq!(config.focus, None);
+        let last = config.items.iter().rev().find_map(|item| match *item {
+            Item::Row(index)
+                if config.rows[index].settable()
+                    && matches!(config.rows[index].control, Control::Text(_)) =>
+            {
+                Some(index)
+            }
+            _ => None,
+        });
+        let _ = config.event(back, setup, &session);
+        assert_eq!(
+            config.focus,
+            last.map(Focus::Row),
+            "Shift and Tab: the last"
+        );
+        let title = row_named(&config, "project.title");
+        let is_title = |row: &Row| row.name == "project.title";
+        let (_, field) = shown_line(&mut config, PageId::Project, &is_title, setup);
+        let _ = click(&mut config, Rect::middle(field), setup, &session);
+        for held in [Mods::NONE.with_command(true), Mods::NONE.with_alt(true)] {
+            let _ = config.event(Event::Key(Key::Tab, held), setup, &session);
+            assert_eq!(config.focus, Some(Focus::Row(title)), "{held:?}");
+            assert!(config.row_edited(title), "{held:?}: still typed in");
+        }
+        let search = Rect::middle(config.layout.search);
+        let _ = click(&mut config, search, setup, &session);
+        let _ = config.event(Event::Text("qqqqzzzz"), setup, &session);
+        let _ = config.event(tab, setup, &session);
+        assert_eq!(config.focus, Some(Focus::Search), "alone, the search kept");
+        assert!(config.search.is_editing());
     }
 
     #[test]

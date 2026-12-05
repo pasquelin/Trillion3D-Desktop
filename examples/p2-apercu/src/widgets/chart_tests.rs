@@ -331,6 +331,28 @@ fn tab_validates_an_axis_and_types_the_next_and_a_press_on_the_padlock_validates
     assert_eq!(play(&mut vector, up), VectorIntent::Locked(true));
 }
 
+/// Tab with Command or Option is no walk: the axis typed in keeps the keys, nothing validated.
+#[test]
+fn tab_held_with_command_or_option_leaves_the_axis_typed_in() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(0.01, 2);
+    let rect = Rect::new(0, 0, 330, look.control);
+    let mut vector = VectorField::new([1.0, 2.0, 4.0], true);
+    let play = |vector: &mut VectorField, event| vector.event(event, rect, &spec, &look, &text);
+    for event in click((30.0, 10.0)) {
+        play(&mut vector, event);
+    }
+    play(&mut vector, Event::Text("3"));
+    for held in [COMMAND, NONE.with_alt(true)] {
+        assert_eq!(
+            play(&mut vector, Event::Key(Key::Tab, held)),
+            VectorIntent::None,
+            "{held:?}"
+        );
+        assert_eq!(vector.editing(), Some(0), "{held:?}");
+    }
+}
+
 #[test]
 fn a_vector_in_a_line_links_its_proportions_and_puts_back_its_defaults_from_its_end() {
     let (look, text) = (Look::chart(1.0), text(1.0));
