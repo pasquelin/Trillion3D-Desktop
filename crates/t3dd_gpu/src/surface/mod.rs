@@ -95,7 +95,7 @@ pub struct SurfaceImage {
 
 impl SurfaceImage {
     /// Its case in the chain of its surface: for the conformance suite.
-    #[cfg(feature = "conformance")]
+    #[cfg(any(test, feature = "conformance"))]
     pub(crate) fn case(&self) -> u32 {
         self.image.case
     }

@@ -1999,13 +1999,14 @@ mod tests {
         };
         // The ranges aligned on a power of two that divides the copy step.
         let align = 1 << step.trailing_zeros();
-        // A span smaller than the room, then one of ten steps.
+        // A span smaller than the room, half a step its range rounds up to a step, then one of
+        // ten steps.
         let small = taken(ranges.take_range(step / 2, align));
         let large = taken(ranges.take_range(10 * step, align));
-        let marked = step / 2 + 10 * step;
+        let marked = step + 10 * step;
         assert_eq!(ranges.pending_bytes(), marked);
         assert!(device.begin_upload_region(0).is_ok());
-        // The region keeps three steps; the small span leaves two and a half.
+        // The region keeps three steps; the small span leaves two.
         assert!(
             device
                 .take_upload_chunk(0, region - 3 * step, &mut |_| {})
@@ -2025,7 +2026,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("a tape: {error}"));
         assert_eq!(
             copies_of(&tape),
-            [(small.offset(), step / 2), (large.offset(), 2 * step)],
+            [(small.offset(), step), (large.offset(), 2 * step)],
             "each copy at the offset of its span"
         );
         // An empty reservoir of chunks: `gpu.tape_full`, the span whole, the tape not refused.
@@ -2165,5 +2166,60 @@ mod tests {
         let most = vec![accesses[1]; past - 1];
         let tape = recorded(&most).unwrap_or_else(|error| panic!("a tape: {error}"));
         assert_eq!(tape.accesses().collect::<Vec<_>>(), most);
+    }
+
+    #[test]
+    fn a_read_past_its_case_is_refused_at_the_recording() {
+        use crate::memory::kinds::{TextureDesc, TextureFormat, TextureUsage};
+        use crate::readback::ReadSource;
+        use crate::retire::tests::texture_desc;
+        use crate::tape::format::TextureRegion;
+
+        let device = device_of(CHUNKS_LOWEST);
+        let format = TextureFormat::Rgba8Unorm;
+        let [width, height] = [3, 2];
+        let texture = device
+            .create_texture(
+                &TextureDesc {
+                    width,
+                    height,
+                    format,
+                    usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+                    ..texture_desc(1)
+                },
+                None,
+            )
+            .unwrap_or_else(|error| panic!("a texture: {error}"));
+        let row = u64::from(width) * format.texel_bytes();
+        let step = row.next_multiple_of(device.upload_align());
+        assert!(step > row, "a step past the row of texels");
+        let source = ReadSource::Texture {
+            from: TextureRegion::corner(texture),
+            extent: [width, height],
+            format,
+        };
+        let ring_of = |bytes| {
+            device
+                .create_readback_ring(1, bytes)
+                .unwrap_or_else(|error| panic!("a ring of reading back: {error}"))
+        };
+        // A case that holds the last row packed, (h − 1) × step + row: the reader would receive
+        // h × step bytes, so the reading is refused, no case taken.
+        let packed = ring_of(u64::from(height - 1) * step + row);
+        let whole = ring_of(u64::from(height) * step);
+        let mut recorder = device
+            .begin_copy(&HEADER)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        assert!(matches!(
+            recorder.read_back(&packed, source),
+            Err(GpuError::OutOfBounds { .. })
+        ));
+        assert_eq!(packed.free_slots(), 1, "no case taken");
+        // A case of h × step bytes: the ticket is given.
+        let ticket = recorder
+            .read_back(&whole, source)
+            .unwrap_or_else(|error| panic!("a reading of h × step bytes: {error}"));
+        assert_eq!(ticket.bytes(), u64::from(height) * step);
+        assert_eq!(whole.free_slots(), 0);
     }
 }

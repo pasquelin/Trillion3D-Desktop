@@ -7,13 +7,14 @@
 use core::num::NonZeroU32;
 
 use t3dd_reflect::{Reflect, value_as};
-use t3dd_settings::{FactView, SettingSetValue, SettingValue, Settings};
+use t3dd_settings::{FactView, SettingChoice, SettingSetValue, SettingValue, Settings};
 use t3dd_tasks::DedicatedClass;
 use t3dd_topology::ThreadClass;
 
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
-use crate::settings::memory::{setting_key, within};
+use crate::settings::memory::{GpuFlightSettings, setting_key, within};
+use crate::settings::tape::{count_within, setting_or};
 
 /// Setting bound (gpu.watch.hang_ms): `reasoning:` a tenth of a second, under which a sound
 /// card under a heavy image would be called hung.
@@ -42,7 +43,42 @@ pub struct GpuWatchSettings {
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the watcher takes its class once, when the device opens"))]
     pub thread_class: DedicatedClass,
+
+    /// How the watcher waits under Metal: woken by the first queue that ends (`notify`), or, as
+    /// a fallback, by slices of `gpu.watch.metal_slice_us` (`slices`); without effect off Metal.
+    #[setting(default = MetalWatchMode::Notify, machine = none,
+              origin = "to_measure: bench/gpu-soumission, the allocations of the system per notification; the first queue that ends wakes the watcher",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the watcher takes its way of waiting once, when the device opens"))]
+    pub metal_mode: MetalWatchMode,
+
+    /// Under Metal, in the fallback `slices`, the slice of the wait of the watcher: an armed
+    /// queue that is not the oldest is seen at most one slice after its end.
+    #[reflect(range(METAL_SLICE_US_LOWEST..=METAL_SLICE_US_HIGHEST), unit = "us")]
+    #[setting(default = 1_000, machine = none,
+              origin = "reasoning: in the fallback slices, an armed queue that is not the oldest is seen at most a millisecond after its end, the period of a screen at 1 000 Hz; to_measure: bench/gpu-soumission",
+              sources = "project, platform, user, session", writer = author)]
+    pub metal_slice_us: u32,
 }
+
+/// How the watcher of a device waits under Metal (`gpu.watch.metal_mode`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
+#[reflect(name = "gpu.metal_watch_mode_choice")]
+pub enum MetalWatchMode {
+    /// The first queue that ends wakes the watcher.
+    #[default]
+    Notify,
+    /// The watcher waits for the oldest queue by slices of `gpu.watch.metal_slice_us`, and reads
+    /// the others at each wake.
+    Slices,
+}
+
+/// Setting bound (gpu.watch.metal_slice_us): `reasoning:` a millisecond: the slice counts in
+/// whole milliseconds, and under one it was 0 ms, the watcher spinning without sleeping.
+pub(crate) const METAL_SLICE_US_LOWEST: u32 = 1_000;
+/// Setting bound (gpu.watch.metal_slice_us): `reasoning:` a tenth of a second, past which a
+/// queue that ends is seen too late for an image.
+pub(crate) const METAL_SLICE_US_HIGHEST: u32 = 100_000;
 
 /// Setting bound (gpu.device.close_wait_ms): `reasoning:` a millisecond: some APIs count the wait
 /// of the card in whole milliseconds, where a wait of 0 ms returns at once and a watcher waiting
@@ -52,7 +88,9 @@ pub(crate) const CLOSE_WAIT_MS_LOWEST: u32 = 1;
 /// module is held.
 pub(crate) const CLOSE_WAIT_MS_HIGHEST: u32 = 600_000;
 
-/// The setting `gpu.device.close_wait_ms`.
+/// The settings `gpu.device.*`: how the closing of a device waits for the card,
+/// `close_wait_ms`, and, under Metal, the step by which it sees a block of notification ended,
+/// `metal_close_step_us`.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
 #[reflect(name = "gpu.device_settings", version = 1, default)]
 #[settings(domain = "gpu.device", group = none)]
@@ -67,16 +105,95 @@ pub struct GpuDeviceSettings {
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "given to the realization with the options of the opening: a change holds for the device opened next"))]
     pub close_wait_ms: u32,
+
+    /// Under Metal, at the destruction of the device (off the image), the step by which a block
+    /// of notification still in flight is seen ended: at most one step after its end, the
+    /// cadence the fallback `slices` of the watcher accepts already to see an end of the card.
+    #[reflect(range(METAL_CLOSE_STEP_US_LOWEST..=METAL_CLOSE_STEP_US_HIGHEST), unit = "us")]
+    #[setting(default = derived(metal_close_step_rule, reads = ["gpu.watch.metal_slice_us"]),
+              origin = "reasoning: a block of notification in flight is seen ended at most one step after its end, the cadence the fallback slices of the watcher accepts already; a step adds at most its length to a closing that gpu.device.close_wait_ms bounds, and wakes the thread at most once per step instead of spinning it",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "given to the realization with the options of the opening: a change holds for the device opened next"))]
+    pub metal_close_step_us: u32,
 }
+
+/// Setting bound (gpu.device.metal_close_step_us): `reasoning:` fifty microseconds, under which
+/// the thread that closes the device would wake more often than any end of the card is seen.
+pub(crate) const METAL_CLOSE_STEP_US_LOWEST: u32 = 50;
+/// Setting bound (gpu.device.metal_close_step_us): `reasoning:` a tenth of a second, the
+/// highest slice of the watcher.
+pub(crate) const METAL_CLOSE_STEP_US_HIGHEST: u32 = 100_000;
+
+/// `gpu.device.metal_close_step_us`: the value of `gpu.watch.metal_slice_us`, its default while
+/// the view does not read it.
+fn metal_close_step_rule(view: &FactView<'_>) -> SettingValue {
+    let slice_us = setting_or(
+        view,
+        METAL_SLICE_US_SETTING,
+        GpuWatchSettings::METAL_SLICE_US_DEFAULT,
+    );
+    SettingValue::Unsigned(u64::from(slice_us))
+}
+
+/// Fixed (format): the key of the slice of the watcher under Metal, which the rule of the step
+/// of a closing under Metal reads.
+const METAL_SLICE_US_SETTING: &str = "gpu.watch.metal_slice_us";
+
+/// Setting bound (gpu.epoch.snapshots): `reasoning:` the rule at one image in flight,
+/// 2 × (1 + 1), the fewest it gives.
+pub(crate) const SNAPSHOTS_LOWEST: u32 = 4;
+/// Setting bound (gpu.epoch.snapshots): `reasoning:` far past the rule at the most images in
+/// flight, a ring of a few tens of kilobytes reserved at the opening.
+pub(crate) const SNAPSHOTS_HIGHEST: u32 = 1_024;
+
+/// The setting `gpu.epoch.snapshots`.
+#[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
+#[reflect(name = "gpu.epoch_settings", version = 1, default)]
+#[settings(domain = "gpu.epoch", group = none)]
+pub struct GpuEpochSettings {
+    /// The entries of the ring of the snapshots of the epochs of a boundary, reserved at the
+    /// opening: an epoch closes per service point and the card is at most
+    /// `gpu.images_in_flight_capacity` images late; full, the epoch no longer moves on (safe,
+    /// counted).
+    #[reflect(range(SNAPSHOTS_LOWEST..=SNAPSHOTS_HIGHEST), unit = "count(snapshots)")]
+    #[setting(default = derived(snapshots_rule, reads = ["gpu.images_in_flight_capacity"]),
+              origin = "reasoning: an epoch closes per service point and the card is at most gpu.images_in_flight_capacity images late; the double leaves an image that spans a service point without blocking; full, the epoch no longer moves on (safe, counted)",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the ring of the snapshots is reserved at the opening"))]
+    pub snapshots: u32,
+}
+
+/// Fixed (structure): the rule of `gpu.epoch.snapshots` takes the double of the images in flight
+/// plus one, which leaves an image that spans a service point without blocking.
+const SNAPSHOTS_PER_EPOCH_SPAN: u64 = 2;
+
+/// `gpu.epoch.snapshots` for `images` in flight: 2 × (`images` + 1), within its bounds.
+fn snapshots_of(images: u32) -> u32 {
+    let snapshots = u64::from(images)
+        .saturating_add(1)
+        .saturating_mul(SNAPSHOTS_PER_EPOCH_SPAN);
+    count_within(snapshots, SNAPSHOTS_LOWEST..=SNAPSHOTS_HIGHEST)
+}
+
+/// `gpu.epoch.snapshots` on the settings the view reads; the images in flight absent, their
+/// declared default.
+fn snapshots_rule(view: &FactView<'_>) -> SettingValue {
+    let images = setting_or(
+        view,
+        IMAGES_SETTING,
+        GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
+    );
+    SettingValue::Unsigned(u64::from(snapshots_of(images)))
+}
+
+/// Fixed (format): the key of the images in flight, which the rule of the snapshots reads.
+const IMAGES_SETTING: &str = "gpu.images_in_flight_capacity";
 
 /// `gpu.device.close_wait_ms`: the value of `gpu.watch.hang_ms`, its default while the view
 /// does not read it.
 fn close_wait_rule(view: &FactView<'_>) -> SettingValue {
-    let hang_ms = view
-        .setting(HANG_MS_SETTING)
-        .and_then(SettingValue::as_unsigned)
-        .unwrap_or(u64::from(GpuWatchSettings::HANG_MS_DEFAULT));
-    SettingValue::Unsigned(hang_ms)
+    let hang_ms = setting_or(view, HANG_MS_SETTING, GpuWatchSettings::HANG_MS_DEFAULT);
+    SettingValue::Unsigned(u64::from(hang_ms))
 }
 
 /// Fixed (format): the key of the deadline of a hang, which the rule of the wait of a closing
@@ -152,12 +269,14 @@ pub struct GpuReadSettings {
     pub max_bytes: u64,
 }
 
-/// Carries a change of `gpu.watch.hang_ms`, of `gpu.wait.max_ms` or of `gpu.read.max_bytes` to
-/// the open `device`: at the service point of the module, once per change; the next wait or read
-/// reads it.
+/// Carries a change of `gpu.watch.hang_ms`, of `gpu.watch.metal_slice_us`, of
+/// `gpu.wait.max_ms` or of `gpu.read.max_bytes` to the open `device`: at the service point of
+/// the module, once per change, never per image; the next wait or read reads it. The slice goes
+/// to the realization, which alone waits by slices.
 pub(crate) fn carry_watch_setting(device: &GpuDevice, values: &dyn SettingSetValue) {
     if let Some(watch) = value_as::<GpuWatchSettings>(values) {
         device.watch.set_hang_ms(watch.hang_ms);
+        device.backend_ref().set_watch_slice(watch.metal_slice_us);
     }
     if let Some(wait) = value_as::<GpuWaitSettings>(values) {
         device.watch.set_wait_max_ms(wait.max_ms);
@@ -203,6 +322,8 @@ pub struct WatchOptions {
     pub wait: GpuWaitSettings,
     /// `gpu.read.*`.
     pub read: GpuReadSettings,
+    /// `gpu.epoch.*`.
+    pub epoch: GpuEpochSettings,
 }
 
 impl WatchOptions {
@@ -233,6 +354,59 @@ impl WatchOptions {
             GpuDeviceSettings::CLOSE_WAIT_MS,
             GpuDeviceSettings::CLOSE_WAIT_MS_RANGE,
             self.device.close_wait_ms,
+        )
+    }
+
+    /// How the watcher waits under Metal, `gpu.watch.metal_mode`: what a realization under Metal
+    /// reads at the opening.
+    pub fn metal_mode(&self) -> MetalWatchMode {
+        self.watch.metal_mode
+    }
+
+    /// The slice of the wait of the watcher under Metal in its fallback, in microseconds,
+    /// `gpu.watch.metal_slice_us`, checked against its range: what a realization under Metal
+    /// reads at the opening, then takes by `DeviceBackend::set_watch_slice` at each change.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the range of its declaration: only a
+    /// code that fills these options by hand, without the registry, can give one.
+    pub fn metal_slice_us(&self) -> Result<u32, GpuError> {
+        within(
+            GpuWatchSettings::METAL_SLICE_US,
+            GpuWatchSettings::METAL_SLICE_US_RANGE,
+            self.watch.metal_slice_us,
+        )
+    }
+
+    /// The step of the closing of a device under Metal, in microseconds,
+    /// `gpu.device.metal_close_step_us`, checked against its range: what a realization under
+    /// Metal gives its boundary at the opening.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the range of its declaration: only a
+    /// code that fills these options by hand, without the registry, can give one.
+    pub fn metal_close_step_us(&self) -> Result<u32, GpuError> {
+        within(
+            GpuDeviceSettings::METAL_CLOSE_STEP_US,
+            GpuDeviceSettings::METAL_CLOSE_STEP_US_RANGE,
+            self.device.metal_close_step_us,
+        )
+    }
+
+    /// The entries of the ring of the snapshots of the epochs, `gpu.epoch.snapshots`, checked
+    /// against its range: what a realization gives its boundary at the opening.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the range of its declaration: only a
+    /// code that fills these options by hand, without the registry, can give one.
+    pub fn snapshots(&self) -> Result<u32, GpuError> {
+        within(
+            GpuEpochSettings::SNAPSHOTS,
+            GpuEpochSettings::SNAPSHOTS_RANGE,
+            self.epoch.snapshots,
         )
     }
 
@@ -368,9 +542,50 @@ mod tests {
     }
 
     #[test]
+    fn the_settings_of_the_watch_under_metal_are_checked_against_their_ranges() {
+        let options = WatchOptions::default();
+        assert_eq!(options.metal_mode(), MetalWatchMode::Notify);
+        assert_eq!(options.metal_slice_us(), Ok(1_000));
+        // The rule of the step of a closing: the slice of the watcher.
+        assert_eq!(options.metal_close_step_us(), Ok(1_000));
+        // The rule of the snapshots: 2 × (3 images in flight + 1).
+        assert_eq!(options.snapshots(), Ok(8));
+        assert_eq!(snapshots_of(1), SNAPSHOTS_LOWEST);
+        let outside = WatchOptions {
+            watch: GpuWatchSettings {
+                metal_slice_us: METAL_SLICE_US_LOWEST - 1,
+                ..GpuWatchSettings::default()
+            },
+            device: GpuDeviceSettings {
+                metal_close_step_us: METAL_CLOSE_STEP_US_HIGHEST + 1,
+                ..GpuDeviceSettings::default()
+            },
+            epoch: GpuEpochSettings {
+                snapshots: SNAPSHOTS_LOWEST - 1,
+            },
+            ..WatchOptions::default()
+        };
+        assert!(matches!(
+            outside.metal_slice_us(),
+            Err(GpuError::SettingOutOfRange { .. })
+        ));
+        assert!(matches!(
+            outside.metal_close_step_us(),
+            Err(GpuError::SettingOutOfRange { .. })
+        ));
+        assert!(matches!(
+            outside.snapshots(),
+            Err(GpuError::SettingOutOfRange { .. })
+        ));
+    }
+
+    #[test]
     fn a_closing_wait_takes_a_millisecond_at_least() {
         let at = |close_wait_ms| WatchOptions {
-            device: GpuDeviceSettings { close_wait_ms },
+            device: GpuDeviceSettings {
+                close_wait_ms,
+                ..GpuDeviceSettings::default()
+            },
             ..WatchOptions::default()
         };
         assert_eq!(at(1).close_wait_ms(), Ok(1));
