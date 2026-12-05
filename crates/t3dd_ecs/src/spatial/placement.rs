@@ -314,20 +314,28 @@ impl World {
     /// place, and cleared after it (`clear_jump_now`). Returns whether the bit changed.
     /// `NoComponent` for an entity without a placement.
     pub fn mark_jump_now(&mut self, entity: EntityHandle) -> Result<bool, EcsError> {
-        let key = self.spatial_key::<Placement>()?;
+        let key = self.placement_key()?;
         self.set_enabled_now(entity, key, false)
     }
 
     /// Clears the bit of the jump of `entity`, once its row is published: its switch on again.
     /// Returns whether the bit changed.
     pub fn clear_jump_now(&mut self, entity: EntityHandle) -> Result<bool, EcsError> {
-        let key = self.spatial_key::<Placement>()?;
+        let key = self.placement_key()?;
         self.set_enabled_now(entity, key, true)
     }
 
     /// Whether `entity` jumped since its bit was last cleared: its switch off.
     pub fn jumped(&self, entity: EntityHandle) -> Result<bool, EcsError> {
-        let key = self.spatial_key::<Placement>()?;
+        let key = self.placement_key()?;
         Ok(!self.is_enabled(entity, key)?)
+    }
+
+    /// The key of `Placement` in this build; `UnknownType` when the module `spatial` is not
+    /// declared.
+    fn placement_key(&self) -> Result<crate::registry::ComponentKey, EcsError> {
+        self.types()
+            .key_of::<Placement>()
+            .ok_or(EcsError::UnknownType)
     }
 }
