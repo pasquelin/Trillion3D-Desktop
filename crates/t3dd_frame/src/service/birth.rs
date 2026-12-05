@@ -20,8 +20,9 @@ use crate::track::{FrameError, TrackSpec};
 
 /// The graphs of a track compiled off the frame and not bound yet: its steps and its service.
 /// Either may be missing (a facade that compiled one again). At node S6, a binding refused gives
-/// its graph back here, tried again at the next service; at a birth, the graph refused, and the
-/// one not bound yet, come back with the birth, which is spent and never tries them again.
+/// its graph back here, tried again at the next service. A birth is spent and never tries them
+/// again: a binding refused gives back the graph refused and the one not bound yet; a refusal
+/// after both are bound gives back neither, both dropped as `complete` returns.
 #[derive(Default)]
 pub struct CompiledTrackGraphs {
     /// The graph of its steps.
@@ -116,10 +117,10 @@ pub struct BornTrack {
 /// step given (`World::apply_step_facts`), the costs of the propagation measured, its two
 /// graphs bound, the table of its commands opened, player 0 added. A refusal undoes what the
 /// registry took. The birth is spent either way, its identity taken: its graphs are never tried
-/// again. A binding refused leaves in `birth` the graph refused and the one not bound yet, for
-/// the facade to see; a graph of steps already bound is dropped as `bind_both` returns, and both
-/// graphs bound, on a refusal after the binding, as `complete` returns: before the world, either
-/// way. Off the steady state: it allocates.
+/// again. Refused before the binding (not prepared, its world, its settings or the facts of its
+/// step), it keeps the graphs it brought. At the binding and after, it gives back what
+/// `CompiledTrackGraphs` says, for the facade to see; a graph bound is dropped before the world.
+/// Off the steady state: it allocates.
 pub(crate) fn give_birth(
     birth: &mut TrackBirth,
     service: &mut SettingsService,
