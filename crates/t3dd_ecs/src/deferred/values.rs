@@ -400,39 +400,38 @@ pub(crate) fn replace_references(
     if replaced_handle(value, map) {
         return;
     }
-    let mut judged = Judged::new();
-    if let Some(item) = value.type_desc().item()
-        && judged.verdict(item.type_desc()) == Verdict::No
-    {
-        return;
-    }
-    walk_references(value, map, &mut judged);
+    walk_references(value, map, &mut Judged::new(), false);
 }
 
 /// Walks the parts of `value`, which is no reference and whose description was judged « may
-/// hold one », or is that of an item of a list judged so: the items of a list or of an
-/// optional value share the description judged with it, and are walked without a judgment of
-/// their own, but for a chain of containers cut by the depth; each field of a composite is
-/// judged on its own, once for the whole value (`judged`), on the description its composite
-/// names: the one the judgments meet (the compiler gives a constant no single address, so not
-/// the one the field's value gives).
+/// hold one », or is that of an item of a list judged so. `followed` says whether that
+/// judgment followed the whole chain of containers of the description: then the items of a
+/// list or of an optional value share the description judged with it, and are walked without a
+/// judgment of their own, nor a look at their chain; otherwise (the head of the value, judged
+/// by a walk that may stop at its depth alone, or a chain longer than a judgment follows) the
+/// items are judged once first, and that verdict says the same of theirs. Each field of a
+/// composite is judged on its own, once for the whole value (`judged`), on the description its
+/// composite names: the one the judgments meet (the compiler gives a constant no single
+/// address, so not the one the field's value gives).
 fn walk_references(
     value: &mut dyn Reflect,
     map: &dyn Fn(EntityHandle) -> EntityHandle,
     judged: &mut Judged,
+    followed: bool,
 ) {
-    #[cfg(test)]
-    VISITED.set(VISITED.get().saturating_add(1));
     let desc = value.type_desc();
     let item = desc.item();
-    // A list whose chain of containers is longer than a judgment follows was judged « may hold
-    // one » from its length alone: its items, one container shorter, are judged once first.
+    let mut items_followed = followed;
     if let Some(item) = item
-        && past_containers(desc).is_none()
-        && judged.verdict(item.type_desc()) == Verdict::No
+        && !followed
     {
-        return;
+        match judged.verdict(item.type_desc()) {
+            Verdict::No => return,
+            verdict => items_followed = verdict != Verdict::Long,
+        }
     }
+    #[cfg(test)]
+    VISITED.set(VISITED.get().saturating_add(1));
     let items = item.is_some();
     // The fields the description names: those of the current variant of an enumeration; none
     // looked up for the items of a container, which are not judged.
@@ -449,15 +448,23 @@ fn walk_references(
     };
     let mut index = 0;
     while let Some(field) = value.field_mut(index) {
-        if !replaced_handle(field, map)
-            && (items
-                || judged.verdict(
-                    named
-                        .get(index)
-                        .map_or_else(|| field.type_desc(), FieldDesc::type_desc),
-                ) != Verdict::No)
-        {
-            walk_references(field, map, judged);
+        if !replaced_handle(field, map) {
+            let verdict = if items {
+                None
+            } else {
+                Some(
+                    judged.verdict(
+                        named
+                            .get(index)
+                            .map_or_else(|| field.type_desc(), FieldDesc::type_desc),
+                    ),
+                )
+            };
+            match verdict {
+                None => walk_references(field, map, judged, items_followed),
+                Some(Verdict::No) => {}
+                Some(verdict) => walk_references(field, map, judged, verdict != Verdict::Long),
+            }
         }
         index += 1;
     }
@@ -480,12 +487,16 @@ std::thread_local! {
     static JUDGED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
     /// The composites the judgments entered on this thread.
     static ENTERED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    /// The chains of containers `past_containers` followed on this thread.
+    static FOLLOWED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 /// The description at the end of the containers of `desc` (lists and optional values, each
 /// followed to its item), or `None` when the chain holds more than `REFERENCE_DEPTH`
 /// containers.
 fn past_containers(mut desc: &'static TypeDesc) -> Option<&'static TypeDesc> {
+    #[cfg(test)]
+    FOLLOWED.set(FOLLOWED.get().saturating_add(1));
     for _ in 0..=REFERENCE_DEPTH {
         match desc.item() {
             Some(item) => desc = item.type_desc(),
@@ -512,9 +523,13 @@ enum Verdict {
     No,
     /// A reference to an entity is reached: a value of it may hold one, exactly.
     Yes,
-    /// The judgment stopped at its bounds (the composites it may enter, the containers it
-    /// follows): a value of it may hold one, a walk more, never a wrong « no ».
+    /// The judgment stopped at its bounds (the composites it may enter, the containers
+    /// followed inside a composite), its chain of containers followed to its end: a value of
+    /// it may hold one, a walk more, never a wrong « no ».
     Cut,
+    /// Its own chain of containers is longer than a judgment follows: a value of it may hold
+    /// one, and its items are judged on their own.
+    Long,
 }
 
 /// The room of `Judged`: as many verdicts as the composites a judgment may enter.
@@ -666,8 +681,9 @@ impl Way<'_> {
 /// says whether the chain goes on), then checked against at most `REFERENCE_DEPTH` verdicts
 /// kept and `REFERENCE_DEPTH` composites on the way: `REFERENCE_DEPTH` × the fields of the
 /// widest composite × (3 × `REFERENCE_DEPTH` + 1) looks at most. Past the composites it may
-/// enter, or past `REFERENCE_DEPTH` containers in a row, the verdict is a cut: a walk more,
-/// never a wrong « no ». The recursion is as deep as the composites entered.
+/// enter, or past `REFERENCE_DEPTH` containers in a row, the verdict is a cut (`Long` when the
+/// chain is that of `desc` itself): a walk more, never a wrong « no ». The recursion is as deep
+/// as the composites entered.
 fn judge(
     desc: &'static TypeDesc,
     way: Option<&Way<'_>>,
@@ -675,7 +691,7 @@ fn judge(
     judged: &mut Judged,
 ) -> Verdict {
     let Some(end) = past_containers(desc) else {
-        return Verdict::Cut;
+        return Verdict::Long;
     };
     if matches!(end.value_kind, ValueKind::EntityHandle) {
         return Verdict::Yes;
@@ -697,8 +713,15 @@ fn judge(
     #[cfg(test)]
     ENTERED.set(ENTERED.get().saturating_add(1));
     let here = Way { address, from: way };
+    // A field whose chain is too long cuts the judgment of this composite, whose own chain was
+    // followed to its end.
     let verdict = every_field(end)
-        .map(|field| judge(field.type_desc(), Some(&here), composites_left, judged))
+        .map(
+            |field| match judge(field.type_desc(), Some(&here), composites_left, judged) {
+                Verdict::Long => Verdict::Cut,
+                verdict => verdict,
+            },
+        )
         .find(|&verdict| verdict != Verdict::No)
         .unwrap_or(Verdict::No);
     // A reference reached under it: exact, whatever the way, kept for the rest of the walk.
@@ -1372,6 +1395,37 @@ mod tests {
         }
     }
 
+    /// The inner lists of a list of lists share what the walk knows of their chain of
+    /// containers: the chains followed do not grow with their count.
+    #[test]
+    fn the_inner_lists_of_a_list_of_lists_follow_no_chain_of_their_own() {
+        let followed = |count: u32| {
+            let mut lists: Vec<Vec<Wrap>> = (0..count)
+                .map(|index| {
+                    vec![Wrap {
+                        target: handle(index),
+                    }]
+                })
+                .collect();
+            let before = FOLLOWED.get();
+            replace_references(&mut lists, &|held| handle(held.raw().index() + 1));
+            assert!(
+                lists
+                    .iter()
+                    .flatten()
+                    .zip(1..)
+                    .all(|(wrap, index)| wrap.target == handle(index))
+            );
+            FOLLOWED.get() - before
+        };
+        let one = followed(1);
+        let many = followed(100);
+        assert_eq!(
+            many, one,
+            "{many} chains followed for 100 lists, {one} for one"
+        );
+    }
+
     /// A reference two levels of composite down.
     #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
     #[reflect(name = "test.wrap")]
@@ -1495,10 +1549,11 @@ mod tests {
         let before = VISITED.get();
         replace_references(&mut numbers, &|held| handle(held.raw().index() + 1));
         let visited = VISITED.get() - before;
-        // Entered: each list whose chain is cut, from 33 containers down to `REFERENCE_DEPTH`
-        // + 1; the items of the last, `REFERENCE_DEPTH` containers, are judged « no ».
+        // Entered: each list whose items' chain is cut, from 33 containers down to
+        // `REFERENCE_DEPTH` + 2; the items of the next, `REFERENCE_DEPTH` containers, are
+        // judged « no », and it is not entered.
         let containers = crate::settings::REFERENCE_DEPTH_MOST + 1;
-        let most = containers - u64::from(REFERENCE_DEPTH);
+        let most = containers - u64::from(REFERENCE_DEPTH) - 1;
         assert!(visited <= most, "{visited} values entered");
         let mut references = lists!(vec![handle(1)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
         replace_references(&mut references, &|held| handle(held.raw().index() + 1));
