@@ -61,13 +61,13 @@ Le 2026-12-05, pour le chantier P7, la spec `jeu-livre` a été écrite (empaque
 | [`renderer-shading-et-eclairage`](renderer-shading-et-eclairage.md) | P3 | `SHG-F#` | 14 | 4 | 14 | 12 | 4 | 10631 |
 | [`upscaling-temporel`](upscaling-temporel.md) | P3 | `TSR-F#` | 11 | 4 | 18 | 12 | 6 | 8185 |
 | [`interface-en-jeu`](interface-en-jeu.md) | P3b | `GUI-F#` | 62 | 12 | 44 | 26 | 72 | 32086 |
-| [`editeur`](editeur.md) | P3b | `EDT-F#` | 79 | 15 | 104 | 68 | 185 | 51306 |
+| [`editeur`](editeur.md) | P3b | `EDT-F#` | 92 | 19 | 117 | 75 | 203 | 58804 |
 | [`ombres-ciel-et-image`](ombres-ciel-et-image.md) | P3c | `IMG-F#` | 18 | 4 | 20 | 14 | 17 | 10573 |
-| [`assets-registre-et-cook`](assets-registre-et-cook.md) | P4 | `AST-F#` | 18 | 6 | 33 | 18 | 25 | 13298 |
+| [`assets-registre-et-cook`](assets-registre-et-cook.md) | P4 | `AST-F#` | 25 | 6 | 43 | 24 | 36 | 19254 |
 | [`assets-chargement-et-streaming`](assets-chargement-et-streaming.md) | P4 | `STR-F#` | 18 | 7 | 15 | 12 | 7 | 9533 |
 | [`physique`](physique.md) | P5 | `PHY-F#` | 28 | 8 | 32 | 22 | 23 | 18899 |
 | [`monde`](monde.md) | P6 | `WLD-F#` | 20 | 5 | 39 | 25 | 10 | 13864 |
-| [`animation`](animation.md) | P6b | `ANI-F#` | 22 | 4 | 32 | 21 | 23 | 15086 |
+| [`animation`](animation.md) | P6b | `ANI-F#` | 29 | 4 | 46 | 28 | 33 | 20784 |
 | [`audio`](audio.md) | P6b | `AUD-F#` | 22 | 7 | 26 | 19 | 31 | 12391 |
 | [`particules`](particules.md) | P6b | `PTC-F#` | 13 | 4 | 20 | 15 | 27 | 7876 |
 | [`terrain-et-vegetation`](terrain-et-vegetation.md) | P6c | `TVG-F#` | 18 | 5 | 26 | 15 | 12 | 8094 |
@@ -78,7 +78,7 @@ Le 2026-12-05, pour le chantier P7, la spec `jeu-livre` a été écrite (empaque
 | [`ombres-virtuelles`](ombres-virtuelles.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 5 | 8736 |
 | [`illumination-globale`](illumination-globale.md) | P10 | `LUM-F#` | 27 | 8 | 23 | 16 | 7 | 12227 |
 | [`texturing-virtuel`](texturing-virtuel.md) | P10 | `VTX-F#` | 16 | 3 | 14 | 14 | 2 | 9194 |
-| **Total : 31 specs** | | | **684** | **187** | | | | **414727** |
+| **Total : 31 specs** | | | **711** | **191** | | | | **433879** |
 
 `core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux
 specs du chantier et en rassemble les défauts graves.
@@ -100,13 +100,13 @@ concernées. Un défaut de spec peut citer plusieurs références.
 | D8 | 15 | 4 |
 | D9 | 8 | 4 |
 | D10 | 39 | 13 |
-| D11 | 7 | 2 |
+| D11 | 9 | 3 |
 | D12 | 23 | 4 |
-| D13 | 29 | 12 |
+| D13 | 32 | 12 |
 | D14 | 9 | 4 |
 | D15 | 48 | 13 |
 | D16 | 101 | 28 |
-| hors liste | 274 | |
+| hors liste | 296 | |
 
 Les défauts « hors liste » sont des constats de lecture qui ne relèvent d'aucun des seize
 points du brief. Ils sont légitimes : le design de leur système doit y répondre aussi.
