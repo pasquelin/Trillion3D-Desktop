@@ -1162,7 +1162,8 @@ mod tests {
     }
 
     /// The list « Speed » offers the twelve speeds of the web editor, rising, each one a speed the
-    /// command of the speed takes (`editor.navigation.speed_choices`).
+    /// command of the speed takes (a setting to come, `editor.navigation.speed_choices`, at the lot
+    /// E2).
     #[test]
     fn the_speeds_of_the_bar_are_the_twelve_of_the_web_rising_inside_the_bounds() {
         let web = [
