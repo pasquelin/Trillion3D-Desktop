@@ -4717,11 +4717,17 @@ mod tests {
         };
         assert!(!play(&mut shelves, &making), "taken while a world is made");
         assert_eq!(making.waits(thing.0, thing.1), Some(Label::RefusedMaking));
-        let greyed = shelves.greyed_under(&look, rect, &making);
-        assert_eq!(greyed, Some((thing, at)), "its bubble hangs from it");
+        // Asked at each image while the pointer rests: the places are not walked again.
+        crate::widgets::WALKS.with(|walks| walks.set(0));
+        for _ in 0..3 {
+            let greyed = shelves.greyed_under(&making);
+            assert_eq!(greyed, Some((thing, at)), "its bubble hangs from it");
+        }
+        let walks = crate::widgets::WALKS.with(std::cell::Cell::get);
+        assert_eq!(walks, 0, "nothing laid again while nothing changes");
         editor.making = None;
         let idle = Palette::new(Language::French, &editor);
-        assert_eq!(shelves.greyed_under(&look, rect, &idle), None);
+        assert_eq!(shelves.greyed_under(&idle), None);
         assert!(play(&mut shelves, &idle), "taken once the world is made");
     }
 

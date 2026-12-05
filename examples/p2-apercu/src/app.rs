@@ -3432,12 +3432,8 @@ impl Running {
         if self.ui.hovered != Some(Hit::Shelves) {
             return None;
         }
-        let shelves = self.ui.rect_of(Hit::Shelves)?.control();
         let catalog = panels::Palette::new(self.language, &self.session.editor);
-        let ((category, index), at) =
-            self.inputs
-                .shelves
-                .greyed_under(&self.inputs.look, shelves, &catalog)?;
+        let ((category, index), at) = self.inputs.shelves.greyed_under(&catalog)?;
         Some((at, catalog.waits(category, index)?))
     }
 

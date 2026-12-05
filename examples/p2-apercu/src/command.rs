@@ -4197,8 +4197,16 @@ mod tests {
         let mut play = |name: &str| code_of((&mut host, &mut session), name, "{}");
         assert_eq!(play("preview.swarm.add"), None, "the first is taken");
         assert_eq!(play("preview.swarm.add"), Some(codes::MAKING), "a second");
-        assert_eq!(play("preview.swarm.remove"), Some(codes::MAKING), "the other way");
-        assert_eq!(play("preview.entity.create"), Some(codes::MAKING), "an edit");
+        assert_eq!(
+            play("preview.swarm.remove"),
+            Some(codes::MAKING),
+            "the other way"
+        );
+        assert_eq!(
+            play("preview.entity.create"),
+            Some(codes::MAKING),
+            "an edit"
+        );
         assert_eq!(
             session.editor.asked_world,
             Some(boxes.saturating_mul(session.settings.preview().growth)),
