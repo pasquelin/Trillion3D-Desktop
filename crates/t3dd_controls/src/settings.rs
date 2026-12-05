@@ -1360,64 +1360,64 @@ pub struct TextValues {
     pub subpixel_steps: u32,
 
     /// The lines laid out the cache holds, every style counted apart.
-    #[reflect(range(16..=1_048_576), unit = "count(lines)", editor(title = "Lines kept", category = "appearance"))]
+    #[reflect(range(16..=1_048_576), unit = "count(lines)", editor(title = "Lines kept", category = "text_memory"))]
     #[setting(default = text::CACHE_LAYOUTS, machine = none, origin = "reasoning: a bound of the caches of the text, as the editor drew with it; read again when a measure of the memory of the text asks",
-              scope = user, sources = "user, session", writer = player)]
+              scope = global, sources = "user, session", writer = player)]
     pub cache_layouts: u32,
 
     /// The characters of the direct styles kept (every style counted apart).
-    #[reflect(range(16..=1_048_576), unit = "count(characters)", editor(title = "Characters kept", category = "appearance"))]
+    #[reflect(range(16..=1_048_576), unit = "count(characters)", editor(title = "Characters kept", category = "text_memory"))]
     #[setting(default = text::CACHE_DIRECT, machine = none, origin = "reasoning: a bound of the caches of the text, as the editor drew with it; read again when a measure of the memory of the text asks",
-              scope = user, sources = "user, session", writer = player)]
+              scope = global, sources = "user, session", writer = player)]
     pub cache_direct: u32,
 
     /// The hinting instances kept: a font at a size and a weight each.
-    #[reflect(range(1..=65_536), unit = "count(instances)", editor(title = "Hinting instances kept", category = "appearance"))]
+    #[reflect(range(1..=65_536), unit = "count(instances)", editor(title = "Hinting instances kept", category = "text_memory"))]
     #[setting(default = text::CACHE_HINTERS, machine = none, origin = "reasoning: a bound of the caches of the text, as the editor drew with it; read again when a measure of the memory of the text asks",
-              scope = user, sources = "user, session", writer = player)]
+              scope = global, sources = "user, session", writer = player)]
     pub cache_hinters: u32,
 
     /// The glyphs each of the two generations of the cache holds (each font, size and quarter of a
     /// pixel apart).
-    #[reflect(range(16..=1_048_576), unit = "count(glyphs)", editor(title = "Glyphs kept", category = "appearance"))]
+    #[reflect(range(16..=1_048_576), unit = "count(glyphs)", editor(title = "Glyphs kept", category = "text_memory"))]
     #[setting(default = text::CACHE_GLYPHS, machine = none, origin = "reasoning: a bound of the caches of the text, as the editor drew with it; read again when a measure of the memory of the text asks",
-              scope = user, sources = "user, session", writer = player)]
+              scope = global, sources = "user, session", writer = player)]
     pub cache_glyphs: u32,
 
     /// The bytes of coverage each of the two generations of the cache of glyphs holds (4 MiB, 8 for
     /// the two).
-    #[reflect(range(65_536..=1_073_741_824), unit = "bytes", editor(title = "Coverage kept", category = "appearance"))]
+    #[reflect(range(65_536..=1_073_741_824), unit = "bytes", editor(title = "Coverage kept", category = "text_memory"))]
     #[setting(default = text::CACHE_COVERAGE_BYTES, machine = none, origin = "reasoning: a bound of the caches of the text, as the editor drew with it; read again when a measure of the memory of the text asks",
-              scope = user, sources = "user, session", writer = player)]
+              scope = global, sources = "user, session", writer = player)]
     pub cache_coverage_bytes: u32,
 
     /// How many times its first bounds a generation of glyphs grows to at most, when what a screen
     /// draws does not fit one (an interface in ideographs at a large scale of the text on a dense
     /// screen).
-    #[reflect(range(1..=64), unit = "ratio", editor(title = "Growth of the cache of glyphs", category = "appearance"))]
+    #[reflect(range(1..=64), unit = "ratio", editor(title = "Growth of the cache of glyphs", category = "text_memory"))]
     #[setting(default = text::CACHE_GLYPHS_GROWTH, machine = none, origin = "reasoning: a bound of the caches of the text, as the editor drew with it; read again when a measure of the memory of the text asks",
-              scope = user, sources = "user, session", writer = player)]
+              scope = global, sources = "user, session", writer = player)]
     pub cache_growth: u32,
 
     /// A generation where more than one glyph in this many was forgotten just before it began does
     /// not hold what is drawn: the cache grows. Scrolling through new text forgets nothing it draws
     /// again; drawing more than a generation holds, again and again, forgets what it draws next.
-    #[reflect(range(1..=1_024), unit = "ratio", editor(title = "Glyphs forgotten before the cache grows", category = "appearance"))]
+    #[reflect(range(1..=1_024), unit = "ratio", editor(title = "Glyphs forgotten before the cache grows", category = "text_memory"))]
     #[setting(default = text::REGRETS_SHARE, machine = none, origin = "reasoning: a bound of the caches of the text, as the editor drew with it; read again when a measure of the memory of the text asks",
-              scope = user, sources = "user, session", writer = player)]
+              scope = global, sources = "user, session", writer = player)]
     pub cache_regrets_share: u32,
 
     /// The icons each of the two generations of a cache of icons holds (each icon and side in
     /// pixels apart): some hundred icons of the window at four or five sizes.
-    #[reflect(range(16..=1_048_576), unit = "count(icons)", editor(title = "Icons kept", category = "appearance"))]
+    #[reflect(range(16..=1_048_576), unit = "count(icons)", editor(title = "Icons kept", category = "text_memory"))]
     #[setting(default = crate::icons::CACHE_ICONS, machine = none, origin = "reasoning: a bound of the caches of the text, as the editor drew with it; read again when a measure of the memory of the text asks",
-              scope = user, sources = "user, session", writer = player)]
+              scope = global, sources = "user, session", writer = player)]
     pub cache_icons: u32,
 
     /// The bytes of coverage each of the two generations of a cache of icons holds.
-    #[reflect(range(65_536..=1_073_741_824), unit = "bytes", editor(title = "Coverage of the icons kept", category = "appearance"))]
+    #[reflect(range(65_536..=1_073_741_824), unit = "bytes", editor(title = "Coverage of the icons kept", category = "text_memory"))]
     #[setting(default = crate::icons::CACHE_ICON_BYTES, machine = none, origin = "reasoning: a bound of the caches of the text, as the editor drew with it; read again when a measure of the memory of the text asks",
-              scope = user, sources = "user, session", writer = player)]
+              scope = global, sources = "user, session", writer = player)]
     pub cache_icon_bytes: u32,
 
     /// The families asked first, in this order, for the ideographs and the kana, before the

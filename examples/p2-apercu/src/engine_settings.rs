@@ -596,6 +596,30 @@ mod tests {
         assert_eq!(settings.text_version(), version + 3);
     }
 
+    /// The bounds of the caches of the text are bounds of the memory of the machine, not a taste
+    /// of the person: one value for the whole host (the workstation), in a section of their own,
+    /// « Mémoire du texte » (`text_memory`), not among the colours of the appearance (editeur.md
+    /// amendment 2, point 2).
+    #[test]
+    fn the_bounds_of_the_caches_of_the_text_are_the_workstation_s_in_a_section_of_their_own() {
+        use t3dd_reflect::Reflected;
+        use t3dd_settings::Scope;
+        let fields = TextValues::TYPE_DESC.fields;
+        let mut caches = 0;
+        for setting in TextValues::DECL.settings {
+            let cache = setting.name.starts_with("controls.text.cache_");
+            caches += usize::from(cache);
+            let field = setting
+                .path
+                .first()
+                .and_then(|rank| fields.get(*rank as usize));
+            let category = field.and_then(|field| field.texts.category());
+            assert_eq!(setting.scope == Scope::Global, cache, "{}", setting.name);
+            assert_eq!(category == Some("text_memory"), cache, "{}", setting.name);
+        }
+        assert_eq!(caches, 9, "the nine bounds of the caches");
+    }
+
     /// A value of the text of the controls changed in the registry changes the text made from it
     /// with no restart: a line of the body is laid again at its new size, taller and wider; the
     /// texts at the other densities follow (lot E1b, editeur.md amendment 2, point 3.3).
