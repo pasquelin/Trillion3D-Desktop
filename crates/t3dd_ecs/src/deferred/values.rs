@@ -401,7 +401,7 @@ pub(crate) fn replace_references(
 /// Walks the parts of `value`, which is no reference and whose description was judged « may
 /// hold one », or is that of an item of a list judged so: the items of a list or of an
 /// optional value share the description judged with it, and are walked without a judgment of
-/// their own; each field of a composite is judged on its own, once for the whole value
+/// their own, but for a chain of containers cut by the depth; each field of a composite is judged on its own, once for the whole value
 /// (`judged`), on the description its composite names: the one the judgments meet (the
 /// compiler gives a constant no single address, so not the one the field's value gives).
 fn walk_references(
@@ -412,7 +412,16 @@ fn walk_references(
     #[cfg(test)]
     VISITED.set(VISITED.get().saturating_add(1));
     let desc = value.type_desc();
-    let items = desc.item().is_some();
+    let item = desc.item();
+    // A list whose chain of containers is longer than a judgment follows was judged « may hold
+    // one » from its length alone: its items, one container shorter, are judged once first.
+    if let Some(item) = item
+        && past_containers(desc).is_none()
+        && judged.verdict(item.type_desc()) == Verdict::No
+    {
+        return;
+    }
+    let items = item.is_some();
     // The fields the description names: those of the current variant of an enumeration.
     let named: &'static [FieldDesc] = match value.variant_rank() {
         Some(rank) => desc
@@ -1321,6 +1330,39 @@ mod tests {
             LEVELS * depth
         };
         assert!(entered <= most, "{entered} composites entered");
+    }
+
+    /// `inner` under one list per token after it.
+    macro_rules! lists {
+        ($inner:expr;) => {
+            $inner
+        };
+        ($inner:expr; $head:tt $($tail:tt)*) => {
+            vec![lists!($inner; $($tail)*)]
+        };
+    }
+
+    /// A list behind more containers than the deepest build follows, its last one long: the
+    /// walk judges the items of each list it enters past the depth, once, and stops at the
+    /// first that holds no reference; a reference at the end of such a chain is replaced.
+    #[test]
+    fn the_items_of_a_list_cut_by_depth_are_judged_once() {
+        const LONG: usize = 1_000;
+        // 33 containers, one more than the deepest build follows: the last list, of numbers,
+        // under 32 lists.
+        let mut numbers = lists!(vec![0_u32; LONG]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
+        let before = VISITED.get();
+        replace_references(&mut numbers, &|held| handle(held.raw().index() + 1));
+        let visited = VISITED.get() - before;
+        // Entered: each list whose chain is cut, from 33 containers down to `REFERENCE_DEPTH`
+        // + 1; the items of the last, `REFERENCE_DEPTH` containers, are judged « no ».
+        let containers = u64::try_from(crate::settings::REFERENCE_DEPTH_MOST).unwrap_or(0) + 1;
+        let most = containers - u64::from(REFERENCE_DEPTH);
+        assert!(visited <= most, "{visited} values entered");
+        let mut references = lists!(vec![handle(1)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
+        replace_references(&mut references, &|held| handle(held.raw().index() + 1));
+        let expected = lists!(vec![handle(2)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
+        assert_eq!(references, expected);
     }
 
     /// A value that owns memory.
