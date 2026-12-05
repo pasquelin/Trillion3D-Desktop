@@ -1731,8 +1731,9 @@ mod tests {
 
     /// A reference at the end of 8 levels of composite is replaced, and the walk judges each
     /// description once: the composites its judgments enter grow with the levels, not with
-    /// their square (at most one per level when the build lets a judgment enter them all and
-    /// keep a verdict for each, `REFERENCE_DEPTH` per level otherwise).
+    /// their square (one per level under the first when the build lets a judgment enter them all and
+    /// keep a verdict for each; the rest of the chain at each level with a smaller room;
+    /// `REFERENCE_DEPTH` per level when the depth cuts the chain).
     #[test]
     fn a_walk_judges_each_description_once() {
         const LEVELS: u64 = 8;
@@ -1743,10 +1744,14 @@ mod tests {
         assert_eq!(value.target(), handle(2));
         let depth = u64::from(REFERENCE_DEPTH);
         let room = u64::try_from(JUDGED_ROOM).unwrap_or(u64::MAX);
-        let most = if depth >= LEVELS && room >= LEVELS {
-            LEVELS
-        } else {
+        // A room of `LEVELS - 1` keeps a verdict for each composite under the first; a smaller
+        // one judges again what it lost, at most the rest of the chain at each level.
+        let most = if depth < LEVELS {
             LEVELS * depth
+        } else if room + 1 >= LEVELS {
+            LEVELS - 1
+        } else {
+            LEVELS * (LEVELS - 1) / 2
         };
         assert!(entered <= most, "{entered} composites entered");
     }
