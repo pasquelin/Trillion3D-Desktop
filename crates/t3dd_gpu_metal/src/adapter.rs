@@ -100,11 +100,12 @@ struct WithoutAppleFamily {
     tiles: bool,
 }
 
-/// Under macOS, a Mac with an Intel processor (family Mac2), or an Apple GPU under the floor.
+/// Under macOS, a Mac with an Intel processor (family Mac2), its card of Intel or of AMD: every
+/// Mac with an Apple GPU has an Apple family from the floor up.
 #[cfg(target_os = "macos")]
 const WITHOUT_APPLE_FAMILY: WithoutAppleFamily = WithoutAppleFamily {
     name: "mac2",
-    reason: "Mac with an Intel processor (family Mac2), or an Apple family under Apple7",
+    reason: "Mac with an Intel processor (family Mac2)",
     // A card of Intel or of AMD renders at once.
     tiles: false,
 };
@@ -171,11 +172,12 @@ fn links_of(read: &bridge::AdapterInfo) -> [LinkSet; Technique::COUNT] {
 }
 
 /// The profile of an adapter: the Metal column, its family, its links, its memory and the
-/// limits the boundary reads. A GPU of Apple renders by tiles; one without an Apple family, as
-/// its system has it. The limits the boundary does not
-/// read yet (the cases of the tables, the threads of a group, the side of a texture, which it
-/// checks at each creation) are left at the most a field holds, so that no rule of the layer
-/// is cut by a number this realization would make up.
+/// limits the boundary reads. A GPU of Apple renders by tiles; one without an Apple family is a
+/// card of a Mac with an Intel processor under macOS, which renders at once, and a GPU of Apple
+/// under its floor elsewhere. The limits the boundary does not read yet (the cases of the
+/// tables, the threads of a group, the side of a texture, which it checks at each creation) are
+/// left at the most a field holds, so that no rule of the layer is cut by a number this
+/// realization would make up.
 fn profile_of(read: &bridge::AdapterInfo) -> CapabilityProfile {
     CapabilityProfile {
         column: ApiFamily::Metal,
@@ -237,7 +239,7 @@ mod tests {
             listed.floor,
             FloorVerdict::Below {
                 missing: "gpu.family.apple7",
-                reason: "Mac with an Intel processor (family Mac2), or an Apple family under Apple7",
+                reason: "Mac with an Intel processor (family Mac2)",
             }
         );
         assert_eq!(listed.profile.family, "mac2");
