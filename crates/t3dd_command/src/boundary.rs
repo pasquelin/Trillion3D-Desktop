@@ -443,6 +443,9 @@ pub struct BoundaryReport {
     pub global: u32,
     /// Commands that alone passed the budget.
     pub slow: u32,
+    /// Slices of ends of jobs applied, the last slice of an end included: an end applied in
+    /// several slices does something at each pass, though its call is answered only once.
+    pub slices: u32,
     /// Whether the endpoint was woken.
     pub woke: bool,
     /// The instant the budget of the boundary ends, from the instant it began: the deadline
@@ -762,6 +765,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 track,
                 &mut commands.ids,
             );
+            report.slices += 1;
             if ran == Ran::Again {
                 commands.again.push_back(envelope);
                 continue;
@@ -2308,6 +2312,7 @@ impl<'w> ServicePass<'w> {
             crate::gate::MAIN_TRACK,
             &mut *self.ids,
         );
+        self.report.slices += 1;
         if ran == Ran::Again {
             // A new wait: not counted yet. A place per job: full only when more ends go on
             // than the table holds jobs.

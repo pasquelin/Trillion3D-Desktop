@@ -147,7 +147,8 @@ fn writing(service: &SettingsService) -> u32 {
 /// does not know yet: born in this lot); a profile's goes back to the service at once, no owner
 /// holding copies per profile in P1; then the shell of the version goes back. What the lot took
 /// up to its end is measured against the budget of the lot. Adds to the progress of the lot
-/// the commands played and the ends applied, and the tracks born.
+/// the commands played, the slices of ends applied, the tracks born, and one for a version
+/// closed (a fact that matured alone makes one).
 pub(crate) struct SettingsPublication {
     pub(crate) commands: Arc<Registry>,
     pub(crate) clock: MonotonicClock,
@@ -219,7 +220,9 @@ impl ExclusiveTask for SettingsPublication {
                     Some(left),
                 ),
             );
-            *progress = progress.saturating_add(report.applied);
+            *progress = progress
+                .saturating_add(report.applied)
+                .saturating_add(report.slices);
         }
         // The tracks to be born, in the order of the bundle, after the global commands: a
         // refusal goes back with the bundle.
@@ -239,6 +242,10 @@ impl ExclusiveTask for SettingsPublication {
             }
         }
         let version = service.close_pass(&self.commands);
+        // A version closed is something done, a fact that matured alone included.
+        if version.is_some() {
+            *progress = progress.saturating_add(1);
+        }
         // The notes of a series this lot closed, each once: a refusal no answer took, a value
         // brought back within its bounds. None, and nothing is written.
         say_notes(service);

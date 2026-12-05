@@ -2863,6 +2863,29 @@ fn end_in_slices_brings_the_service_lot_until_it_is_over() -> Outcome {
 }
 
 #[test]
+fn each_slice_of_an_end_is_counted_by_its_pass() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let call = host.save(SLICED, false)?;
+    // The preparation and the start of the job: no end applied; its answer « pending » read.
+    assert_eq!(host.lot().slices, 0);
+    drain(&host.registry);
+    host.runner.run_once(&host.registry);
+    // The first slice: the call is not answered yet, the pass did something all the same.
+    let first = host.lot();
+    assert_eq!(first.slices, 1, "{first:?}");
+    while host.registry.global_queue.pop().is_some() {}
+    // The last slice ends the call: counted once more.
+    assert_eq!(host.lot().slices, 1);
+    assert_eq!(
+        answer_of(&drain(&host.registry), call)?.status,
+        Status::Done
+    );
+    // Nothing left: a pass of no end counts none.
+    assert_eq!(host.lot().slices, 0);
+    Ok(())
+}
+
+#[test]
 fn global_work_says_only_what_node_s2_can_do() -> Outcome {
     let mut host = Prepared3::new()?;
     assert!(!host.registry.global_work());
