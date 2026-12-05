@@ -61,8 +61,9 @@ impl Lanes {
 
     /// The cold path of `exchange`: one more lane than ever before, made with the capacity of
     /// `case`, which it gets in the exchange: one allocation, and the case keeps its room, so
-    /// that the walk that fills it next never grows it again. The room past what is kept goes
-    /// back off the frame (`FrameSlot::release_capacity`).
+    /// that the walk that fills it next never grows it again. The room past what is kept is to
+    /// go back off the frame (`FrameSlot::release_capacity`): the trim (node S5) is to call it;
+    /// it does not yet.
     #[cold]
     #[inline(never)]
     fn grow(&mut self, case: &FrameBuffer<TransformRecord>) {
@@ -96,8 +97,9 @@ impl Lanes {
     }
 
     /// Empties every lane and gives back its capacity above `keep` records; returns the bytes
-    /// given back. Off the frame (node S5), on a slot at rest, whose records no stage reads
-    /// any more: the lanes stay, for the next lot.
+    /// given back. Off the frame, on a slot at rest, whose records no stage reads any more:
+    /// the lanes stay, for the next lot. The trim (node S5) is to call it, through the slot;
+    /// it does not yet.
     fn release_capacity(&mut self, keep: usize) -> usize {
         self.restart();
         let mut given = 0;

@@ -8,8 +8,8 @@
 //! Nothing is read when no copy of the world changed: one atomic read of the world
 //! (`World::settings_changed_at`) per step. A set copied is written field by field into the
 //! slot's own copy, made once per slot and set: no allocation for a set of numbers, nor for a
-//! setting per key while its keys are no more than at the copy before (it is copied whole,
-//! into its own room); but each text or list of a set that advanced is copied anew. A
+//! setting per key while its keys are no more than the room the slot's copy holds (it is
+//! copied whole, into its own room); but each text or list of a set that advanced is copied anew. A
 //! copy that fails is counted, said, and tried again at the next step. A slot a stage that may
 //! skip steps does not read gives its copies to the next slot that stage reads
 //! (`SlotSettings::carry_from`): a setting is never lost because an image skipped a step.
