@@ -4,7 +4,9 @@
 //! of the main track; a lot of service that did nothing is counted and said once per series,
 //! without delaying the next demand and without an allocation; the entries the full queue of the
 //! settings service refused and the calls a boundary cut ask for the next lot by themselves; a
-//! slice of an end and a fact that matured are something done.
+//! slice of an end, a fact that matured, buffers given back and costs given are something done;
+//! a lot that failed is not idle, and an idle one says each of its reasons; without the state of
+//! node S2, global work launches no lot.
 //!
 //! The waits of the conductor are those of its own loop (`FrameConductor::run`), counted by the
 //! waiter of the test, the loop running on the test's thread while a driver on another acts and
@@ -54,12 +56,13 @@ use t3dd_command::{
     JobTask, PlayLimits, Registry, ServiceWaker, SpawnRefused, Status, command_args,
     command_result, command_set,
 };
+use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_ecs::{EcsRules, World};
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorStop, ConductorWaiter, FrameSettings, LatenessReader, LotKind,
     ParkWaiter, ServiceBundle, ServiceDemand, ServiceSource, WaitPrecision, WakeCause, WakeHandle,
 };
-use t3dd_frame::service::ServiceTemplate;
+use t3dd_frame::service::{ServicePlace, ServiceTemplate};
 use t3dd_frame::step::StepTemplate;
 use t3dd_frame::track::TrackState;
 use t3dd_reflect::Reflect;
@@ -67,12 +70,15 @@ use t3dd_settings::commands::{FileSettings, SETTING_MODULE, SettingsService};
 use t3dd_settings::{
     FactSet, FactValue, FactView, SettingSetDecl, SettingValue, Settings, SettingsEntry,
 };
+use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use crate::commands::{commands_of, test_settings_service};
 use crate::l2_common::facts::{TEST_L1D_BYTES, registry_of, session_write, test_facts_with_l1d};
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
-use crate::l2_common::{INNER_LIMIT, Rig, config, locked, wakes, within, within_alone, world_of};
+use crate::l2_common::{
+    INNER_LIMIT, Rig, config, locked, wait_for, wakes, within, within_alone, world_of,
+};
 use crate::tally::{
     SPENT_PERMILLE, TALLY_READER, Tally, TallyBoundarySettings, TallyPlaySettings, read_boundary,
     spent, tally_registry,
@@ -385,6 +391,24 @@ const SETS: [(&str, &SettingSetDecl); 5] = [
     ("idle", RipeSettings::DECL),
 ];
 
+/// A node of service that fails while its flag is set.
+struct FailWhile(Arc<AtomicBool>);
+
+impl ExclusiveTask for FailWhile {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        _input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        if self.0.load(Ordering::Acquire) {
+            return Err(TaskFault {
+                code: t3dd_frame::track::codes::UNKNOWN_TRACK,
+            });
+        }
+        Ok(ExclusiveOutcome::Continue)
+    }
+}
+
 impl Bench {
     /// The bench, its main track paused or not, its boundary read by `reader`, its settings
     /// service made by `prepare`.
@@ -392,6 +416,22 @@ impl Bench {
         paused: bool,
         reader: BoundarySettingsReader,
         prepare: impl FnOnce(&mut SettingsService),
+    ) -> Self {
+        Self::made(paused, reader, prepare, None)
+    }
+
+    /// The bench of a paused main track whose lot of service fails while `fails` is set.
+    fn failing(fails: &Arc<AtomicBool>) -> Self {
+        Self::made(true, TALLY_READER, |_| {}, Some(Arc::clone(fails)))
+    }
+
+    /// The bench, its main track paused or not, its boundary read by `reader`, its settings
+    /// service made by `prepare`; a node of service that fails while `fails` is set, or none.
+    fn made(
+        paused: bool,
+        reader: BoundarySettingsReader,
+        prepare: impl FnOnce(&mut SettingsService),
+        fails: Option<Arc<AtomicBool>>,
     ) -> Self {
         let waits = Arc::new(Waits::default());
         let settings = FrameSettings::default();
@@ -414,7 +454,15 @@ impl Bench {
         let wake = rig.conductor.wake_handle();
         assert!(registry.set_service_waker(Box::new(ConductorWake(wake.clone()))));
         let template = StepTemplate::ordinary().with_commands(Arc::clone(&registry), reader);
-        let service = ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock());
+        let mut service = ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock());
+        if let Some(fails) = fails {
+            service = service.with_node(
+                ServicePlace::BeforeTrim(0),
+                "idle.fails",
+                ModuleName("idle"),
+                Box::new(FailWhile(fails)),
+            );
+        }
         let service = service_graph(&rig, service);
         // No system: a step that writes nothing lets the track fall asleep.
         let (main, _) = add_track_in(
@@ -742,14 +790,19 @@ fn an_idle_service_lot_is_counted_and_said_once() {
         let said = journal_lines_after(0, "frame", IDLE_LINE);
         let mut bench = paused();
         let mut lent = Lent::default();
-        // A lot that does something first: no series is open.
+        // A lot that does something first: no series is open. The next lot gives back the
+        // buffers of its version, which the track applied: something done too.
         lot_with_an_entry(&mut bench, &mut lent, 5);
         let idle = bench.idle_lots();
+        lots_of_nothing(&mut bench, &mut lent, 1);
+        assert_eq!(bench.idle_lots(), idle, "the buffers given back");
         // Three lots of nothing: each counted, the series said once.
         lots_of_nothing(&mut bench, &mut lent, 3);
         assert_eq!(bench.idle_lots(), idle + 3);
-        // A lot that applies an entry ends the series, and is not counted.
+        // A lot that applies an entry ends the series, and is not counted; nor is the one that
+        // gives back the buffers of its version.
         lot_with_an_entry(&mut bench, &mut lent, 6);
+        lots_of_nothing(&mut bench, &mut lent, 1);
         assert_eq!(bench.idle_lots(), idle + 3);
         // Two more of nothing: a second series, said once more.
         lots_of_nothing(&mut bench, &mut lent, 2);
@@ -970,5 +1023,101 @@ fn a_fact_that_matured_is_not_idle() {
         bench.rig.settle_with(&mut lent, at);
         assert!(bench.service().registry().facts_generation() > generation);
         assert_eq!(bench.idle_lots(), idle);
+    });
+}
+
+#[test]
+fn a_lot_that_gives_the_costs_is_not_idle() {
+    within(|| {
+        let mut bench = paused();
+        let mut lent = Lent::default();
+        lot_with_an_entry(&mut bench, &mut lent, 5);
+        lots_of_nothing(&mut bench, &mut lent, 1);
+        wait_for("the calibrated wake", || {
+            bench.rig.scheduler.wake_cost().is_some()
+        });
+        let idle = bench.idle_lots();
+        let lots = bench.lots(LotKind::Service);
+        // A measure of the costs of the propagation: one lot of service gives it to the world.
+        bench.rig.conductor.set_propagation_costs(PropagationCosts {
+            dirty_trees_ns: 1.0,
+            levels_ns: 1.0,
+            workers: 0,
+            wake_ns: 0.0,
+        });
+        let at = now(&bench);
+        bench.rig.settle_with(&mut lent, at);
+        assert_eq!(bench.lots(LotKind::Service), lots + 1);
+        assert_eq!(bench.idle_lots(), idle);
+    });
+}
+
+#[test]
+fn a_failed_lot_is_not_counted_idle() {
+    within(|| {
+        let fails = Arc::new(AtomicBool::new(false));
+        let mut bench = Bench::failing(&fails);
+        let mut lent = Lent::default();
+        lot_with_an_entry(&mut bench, &mut lent, 5);
+        lots_of_nothing(&mut bench, &mut lent, 1);
+        let idle = bench.idle_lots();
+        let failed = bench.rig.conductor.status().stage_failed[LotKind::Service.rank()];
+        // A lot of nothing that fails: it did not run to its end, it is counted failed only.
+        fails.store(true, Ordering::Release);
+        lots_of_nothing(&mut bench, &mut lent, 1);
+        assert_eq!(
+            bench.rig.conductor.status().stage_failed[LotKind::Service.rank()],
+            failed + 1
+        );
+        assert_eq!(bench.idle_lots(), idle);
+    });
+}
+
+#[test]
+fn global_work_without_the_state_of_node_s2_launches_no_lot() {
+    within(|| {
+        let mut bench = paused();
+        let call = bench.start_job(1, 1);
+        // The state of node S2 taken from the service of the main track, as on a host that
+        // never placed its settings: no pass serves the global work.
+        let taken = bench
+            .rig
+            .conductor
+            .main_service_load()
+            .and_then(|load| load.global.take());
+        assert!(taken.is_some());
+        let lots = bench.lots(LotKind::Service);
+        // The end of the job raises the mark of the global work: no lot for it.
+        bench.outside.end_a_job();
+        assert!(bench.outside.registry.global_work());
+        let mut lent = Lent::default();
+        for _ in 0..4 {
+            let at = now(&bench);
+            bench.rig.settle_with(&mut lent, at);
+        }
+        assert_eq!(bench.lots(LotKind::Service), lots);
+        assert!(!bench.outside.done(call));
+    });
+}
+
+/// What the conductor says of a lot of nothing that a node of a lot of steps asked for, its
+/// reasons each apart.
+const ASKED_LINE: &str = "the deadline of none, rings or clocks reloaded false, asked by a lot true, a retry due false, costs to give false, entries refused false, returns over half false";
+
+#[test]
+fn an_idle_lot_says_each_of_its_reasons() {
+    within_alone(|| {
+        let said = journal_lines_after(0, "frame", ASKED_LINE);
+        let mut bench = paused();
+        let mut lent = Lent::default();
+        lot_with_an_entry(&mut bench, &mut lent, 5);
+        lots_of_nothing(&mut bench, &mut lent, 1);
+        let idle = bench.idle_lots();
+        // A lot asked by the track, which finds nothing to do: said with that reason alone.
+        bench.rig.ask_service(bench.main);
+        let at = now(&bench);
+        bench.rig.settle_with(&mut lent, at);
+        assert_eq!(bench.idle_lots(), idle + 1);
+        assert_eq!(journal_lines_after(0, "frame", ASKED_LINE) - said, 1);
     });
 }

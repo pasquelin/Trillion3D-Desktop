@@ -309,8 +309,19 @@ struct ServiceReasons {
     /// The deadline of the service was due, and whose it was: the modules' when their due had
     /// passed, the settings service's otherwise.
     due: Option<&'static str>,
-    /// A node of a lot of steps asked for it, or a retry did.
-    wants: bool,
+    /// Rings or clocks said reloaded waited for node S1: the deadline they set, apart from the
+    /// one of the settings service and of the modules.
+    reloaded: bool,
+    /// A node of a lot of steps asked for it.
+    asked: bool,
+    /// A lot asked again for a mode of authority or a graph kept, its retry due.
+    retry: bool,
+    /// A measure of the costs of the propagation its world had not taken.
+    costs_stale: bool,
+    /// Entries the full queue of the settings service refused at the lot before.
+    refused: bool,
+    /// A list of returns over half full at home.
+    returns_half: bool,
 }
 
 /// What a track at home may play at a cycle: the one rule of the
@@ -2438,7 +2449,11 @@ impl FrameConductor {
             services.give_back(bundle);
         }
         if let Some(mut load) = main {
-            self.note_progress(progress);
+            // A lot that failed did not run to its end: what it did not do says nothing of
+            // why it was launched.
+            if !failed {
+                self.note_progress(progress);
+            }
             self.service_due = load.due.0;
             // The lists S1 emptied are spare again; one it left full waits for the next lot.
             let mut kept = 0;
@@ -2480,14 +2495,28 @@ impl FrameConductor {
             return;
         }
         self.idle_series = true;
-        let ServiceReasons { demand, due, wants } = self.main_reasons;
+        let ServiceReasons {
+            demand,
+            due,
+            reloaded,
+            asked,
+            retry,
+            costs_stale,
+            refused,
+            returns_half,
+        } = self.main_reasons;
         t3dd_journal::journal!(
             warn,
             "frame",
-            "a lot of service of the main track did nothing: launched for the demand of bits {}, the deadline of {}, asked by a lot {}; the next ones that do nothing are counted in service_lots_idle",
+            "a lot of service of the main track did nothing: launched for the demand of bits {}, the deadline of {}, rings or clocks reloaded {}, asked by a lot {}, a retry due {}, costs to give {}, entries refused {}, returns over half {}; the next ones that do nothing are counted in service_lots_idle",
             demand.bits(),
             due.unwrap_or("none"),
-            wants
+            reloaded,
+            asked,
+            retry,
+            costs_stale,
+            refused,
+            returns_half
         );
     }
 
@@ -2998,8 +3027,14 @@ impl FrameConductor {
             let is_main = self.main_track == Some(track);
             // The global work of node S2 asks for the lot of service of the main track: the
             // mark of the global work read once at each cycle the main track is home, never for
-            // another track.
+            // another track, and only while its service carries node S2's own (the settings
+            // service and the state of the global commands placed): without them no pass
+            // serves the work, and each cycle would launch a lot for nothing.
             let global = is_main
+                && self
+                    .main_load
+                    .as_deref()
+                    .is_some_and(|load| load.global.is_some() && load.settings.is_some())
                 && self
                     .track_lot(track)
                     .is_some_and(|lot| lot.boundary.global_wake_taken());
@@ -3020,12 +3055,12 @@ impl FrameConductor {
             let (asks, retries) = self
                 .track_lot(track)
                 .map_or((false, false), |lot| (lot.wants_service, lot.wait_retry));
-            let wants = costs_stale
-                || asks
-                || (retries
-                    && !self
-                        .entry(track)
-                        .is_some_and(|entry| entry.retry_at.is_some_and(|retry| retry.holds(now))));
+            let retry = retries
+                && !self
+                    .entry(track)
+                    .is_some_and(|entry| entry.retry_at.is_some_and(|retry| retry.holds(now)));
+            let wants = costs_stale || asks || retry;
+            let mut reasons = ServiceReasons::default();
             let wanted = if is_main {
                 let due = self.service_due.is_some_and(|due| due <= now);
                 // Entries the full queue of the settings service refused at the last lot wait
@@ -3034,14 +3069,22 @@ impl FrameConductor {
                     .main_load
                     .as_deref()
                     .is_some_and(|load| !load.entries.is_empty());
-                let asked = !demand.is_empty()
-                    || wants
-                    || due
-                    || refused
-                    || self.returns_over_half_at_home();
+                let other = !demand.is_empty() || wants || due || refused;
+                // Looked at when it decides, or when the lot leaves for the journal's sake; a
+                // lot held back with another reason needs no look.
+                let returns_half = !(other && held_back) && self.returns_over_half_at_home();
+                let asked = other || returns_half;
                 if asked && held_back {
                     self.status.settings_held_back += 1;
                     self.service_held = true;
+                }
+                if asked && !held_back {
+                    reasons = self.main_reasons_of(demand, due, now);
+                    reasons.asked = asks;
+                    reasons.retry = retry;
+                    reasons.costs_stale = costs_stale;
+                    reasons.refused = refused;
+                    reasons.returns_half = returns_half;
                 }
                 asked && !held_back
             } else {
@@ -3061,7 +3104,7 @@ impl FrameConductor {
                 }
             }
             if wanted {
-                self.launch_service(scheduler, services, track, demand, report);
+                self.launch_service(scheduler, services, track, demand, reasons, report);
             } else {
                 self.launch_steps(track, now, report);
             }
@@ -3101,13 +3144,43 @@ impl FrameConductor {
             || self.gathered_returns.iter().any(SettingsReturns::over_half)
     }
 
-    /// Launches the service lot of `track`.
+    /// The reasons of the lot of service of the main track that a deadline and the demand
+    /// `demand` give at `now`, `due` saying whether the deadline of the service passed: whose
+    /// deadline it was, the modules' or the settings service's, and the rings or clocks said
+    /// reloaded apart. Reads of an `Option` and of a list, no allocation.
+    fn main_reasons_of(&self, demand: ServiceDemand, due: bool, now: Nanos) -> ServiceReasons {
+        let reloaded = due && !self.reloaded.is_empty();
+        let load = self.main_load.as_deref();
+        let modules = load
+            .and_then(|load| load.modules_due)
+            .is_some_and(|due| due <= now);
+        let settings = load
+            .and_then(|load| load.due.0)
+            .is_some_and(|due| due <= now);
+        let due = if modules {
+            Some("modules")
+        } else if settings {
+            Some("settings")
+        } else {
+            None
+        };
+        ServiceReasons {
+            demand,
+            due,
+            reloaded,
+            ..ServiceReasons::default()
+        }
+    }
+
+    /// Launches the service lot of `track`, for `demand`; `reasons`, why it leaves, kept for the
+    /// main track's.
     fn launch_service(
         &mut self,
         scheduler: &Scheduler,
         services: &mut dyn ServiceSource,
         track: TrackId,
         demand: ServiceDemand,
+        reasons: ServiceReasons,
         report: &mut CycleReport,
     ) {
         let is_main = self.main_track == Some(track);
@@ -3124,14 +3197,6 @@ impl FrameConductor {
         // track, the nearer of the deadline of the settings service and of the due of service of
         // the modules (`MainServiceLoad::modules_due`).
         let for_due = is_main && self.service_due.is_some_and(|due| due <= now);
-        let due_of = for_due.then(|| {
-            let modules = self
-                .main_load
-                .as_deref()
-                .and_then(|load| load.modules_due)
-                .is_some_and(|due| due <= now);
-            if modules { "modules" } else { "settings" }
-        });
         let mut bundle = services.take(track, demand);
         let mut main = if is_main {
             self.prepare_main_load(track)
@@ -3199,10 +3264,8 @@ impl FrameConductor {
             return;
         };
         let mut plan = None;
-        let mut wants = false;
         if let Some(lot) = carrier.as_any_mut().downcast_mut::<TrackLot>() {
             lot.prepare(LotKind::Service, true);
-            wants = lot.asks_service();
             lot.service.progress = 0;
             lot.wants_service = false;
             lot.wait_retry = false;
@@ -3249,11 +3312,7 @@ impl FrameConductor {
                     self.status.service_due_lots += 1;
                 }
                 if is_main {
-                    self.main_reasons = ServiceReasons {
-                        demand,
-                        due: due_of,
-                        wants,
-                    };
+                    self.main_reasons = reasons;
                 }
                 self.in_flight += 1;
                 self.port_flight += 1;

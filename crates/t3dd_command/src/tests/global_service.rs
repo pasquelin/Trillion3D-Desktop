@@ -3548,6 +3548,42 @@ fn an_end_in_slices_left_by_a_full_table_runs_no_lot_until_room_is_made() -> Out
 }
 
 #[test]
+fn envelopes_passed_on_and_starts_spawned_are_counted() -> Outcome {
+    let mut host = Prepared3::with(
+        &settings_with(|values| values.outbound_capacity = 2),
+        true,
+        &WITNESSES_UNCOUNTED,
+    )?;
+    // An envelope left waiting, given to the outbound queue at the start of the pass.
+    host.waiting.push_back(filler());
+    let report = host.lot();
+    assert_eq!(
+        (report.applied, report.slices, report.passed_on),
+        (0, 0, 1),
+        "{report:?}"
+    );
+    drain(&host.registry);
+    // A start held for want of room for its `pending`, spawned once room is made.
+    fill_the_place_out(&host)?;
+    fill_the_place_out(&host)?;
+    queued(
+        host.registry
+            .call(&mut host.source, CallRequest::json("gi.save_as", "{}")),
+    )?;
+    host.lot();
+    assert_eq!(host.registry.held_starts.len(), 1);
+    host.registry.take_outbound().ok_or("a filler")?;
+    let report = host.lot();
+    assert!(host.registry.held_starts.is_empty());
+    assert_eq!(
+        (report.applied, report.slices, report.passed_on),
+        (0, 0, 1),
+        "{report:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn no_global_record_at_a_capacity_of_zero() -> Outcome {
     let mut host = Prepared3::with(
         &settings_with(|values| {
