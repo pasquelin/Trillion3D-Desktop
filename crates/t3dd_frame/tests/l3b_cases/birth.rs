@@ -253,6 +253,7 @@ fn birth_refusals_go_back_with_the_bundle() {
         assert!(births.iter().all(|birth| birth.refused.is_some()));
         // The graphs come back with it, and the place is free again.
         assert!(births.iter().all(|birth| birth.graphs.step.is_some()));
+        assert!(births.iter().all(|birth| birth.graphs.service.is_some()));
         assert_eq!(rig.conductor.tracks().len(), 1);
         assert_eq!(rig.conductor.status().births_refused, 1);
         let (track, _) = add_track(&mut rig, "l3b.after_refusal", &[], true);
