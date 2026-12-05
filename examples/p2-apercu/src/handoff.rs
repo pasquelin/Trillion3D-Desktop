@@ -312,6 +312,10 @@ impl<S: Screen> Handoff<S> {
         }
         if let Ok(mut lent) = self.home.try_recv() {
             change(&mut lent)?;
+            // The surface goes back made at the latest size asked: an ask of a resize made while
+            // it was lent is answered, and the thread must not lend it again for nothing. A later
+            // resize asks again; resize and follow both run on this thread.
+            self.shared.lend.store(false, Ordering::Release);
             self.back
                 .try_send(lent)
                 .map_err(|_| "the thread of presentation ended".to_owned())?;

@@ -66,8 +66,10 @@ const LINK_LATENCY_FRAMES: u8 = 2;
 /// Fixed (time): how long before the deadline of rendering of an update the thread stops taking an
 /// image handed over into the image of that update: the two copies of an image of a large screen
 /// on the GPU and the hand of the presentation to the system, so that an image presented into it
-/// is done by its deadline, never shown a period late. Past it, the image waits for the next
-/// update. Fixed, not a setting, for the reason of
+/// is done by its deadline. Past it, an image of an update kept from an earlier turn waits for
+/// the next update; an image already waiting when the update is read is still presented, at the
+/// next refresh at the latest, never later than waiting would show it. Fixed, not a setting, for
+/// the reason of
 /// [`LINK_LATENCY_FRAMES`].
 const DISPLAY_MARGIN: Duration = Duration::from_millis(4);
 
