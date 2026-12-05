@@ -50,26 +50,48 @@ const fn refusal(outcome: CaseOutcome) -> Option<GpuError> {
     }
 }
 
-/// The cases admitted refused, each by the one capability it is refused for: the surface until
-/// the realization writes it, and the indirect draws until `metal-L2` (`docs/design/gpu.md`
-/// amendment 20 line 10 (d), amendment 25 line 2).
-const REFUSED_BY_NAME: [(&str, &str); 6] = [
-    ("indirect_batch_count_from_gpu", "draw_indirect"),
-    ("an_offscreen_surface_presents_with_its_times", "surface"),
-    ("an_image_let_go_comes_back", "surface"),
-    ("an_image_of_a_chain_passed_is_refused", "surface"),
-    ("an_output_is_checked_before_its_copy", "surface"),
-    ("images_and_mode_kept_or_refused_by_name", "surface"),
+/// The cases admitted refused, each by the one capability it is refused for: the surfaces off
+/// screen, which Metal does not make (a layer lives in a view: refused by
+/// `gpu.surface.window_kind_unsupported`, the conductor's grant of the second part of `metal-L1`),
+/// and the indirect draws until `metal-L2` (`docs/design/gpu.md` amendment 20 line 10 (d),
+/// amendment 25 line 2).
+const REFUSED_BY_NAME: [(&str, Admitted); 6] = [
+    (
+        "indirect_batch_count_from_gpu",
+        Admitted::Blocked("draw_indirect"),
+    ),
+    (
+        "an_offscreen_surface_presents_with_its_times",
+        Admitted::Offscreen,
+    ),
+    ("an_image_let_go_comes_back", Admitted::Offscreen),
+    ("an_image_of_a_chain_passed_is_refused", Admitted::Offscreen),
+    ("an_output_is_checked_before_its_copy", Admitted::Offscreen),
+    (
+        "images_and_mode_kept_or_refused_by_name",
+        Admitted::Offscreen,
+    ),
 ];
 
 /// Whether the case `name` ended in `outcome` is a refusal by name, never a wrong result: a case
 /// of [`REFUSED_BY_NAME`] blocked on its own capability. Every other case that does not agree with
 /// the reference is wrong, a case of the list refused otherwise too.
 fn refused_by_name(name: &str, outcome: CaseOutcome) -> bool {
-    let Some(GpuError::PathBlocked { capability, .. }) = refusal(outcome) else {
-        return false;
+    let admitted = match refusal(outcome) {
+        Some(GpuError::PathBlocked { capability, .. }) => Admitted::Blocked(capability),
+        Some(GpuError::SurfaceWindowKindUnsupported { kind: "offscreen" }) => Admitted::Offscreen,
+        _ => return false,
     };
-    REFUSED_BY_NAME.contains(&(name, capability))
+    REFUSED_BY_NAME.contains(&(name, admitted))
+}
+
+/// The refusal a case of [`REFUSED_BY_NAME`] is admitted with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Admitted {
+    /// A path blocked, by the capability it names.
+    Blocked(&'static str),
+    /// A surface off screen, which Metal does not make.
+    Offscreen,
 }
 
 /// `comparison` played again on `device` while the pools of the background run short, each
@@ -147,10 +169,16 @@ fn refused_by_name_admits_only_its_cases() {
             what: "a command refused"
         })
     ));
-    assert!(!refused_by_name(indirect, blocked("surface")));
-    assert!(refused_by_name(
+    let offscreen = refused(GpuError::SurfaceWindowKindUnsupported { kind: "offscreen" });
+    assert!(!refused_by_name(indirect, offscreen));
+    assert!(refused_by_name("an_image_let_go_comes_back", offscreen));
+    assert!(!refused_by_name(
         "an_image_let_go_comes_back",
-        blocked("surface")
+        refused(GpuError::SurfaceWindowKindUnsupported { kind: "xlib" })
+    ));
+    assert!(!refused_by_name(
+        "an_image_let_go_comes_back",
+        blocked("offscreen")
     ));
     assert!(!refused_by_name(
         "an_image_let_go_comes_back",
