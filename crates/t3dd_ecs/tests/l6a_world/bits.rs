@@ -8,7 +8,7 @@ use t3dd_ecs::{Component, EcsError, ReflectedValues, SameBits, TestWorld, World,
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
-use crate::support::{Outcome, close_step, open_step, rules};
+use crate::support::{Outcome, close_step, open_step, page_rules};
 
 /// A level marked row by row: what a reader of the changes follows.
 #[derive(Clone, Copy, Debug, Default, Reflect, Component)]
@@ -66,7 +66,7 @@ fn set_where(pick: impl Fn(f32) -> bool, value: f32) -> impl Fn(&Level) -> Level
 
 #[test]
 fn tracked_slice_compares_bits() -> Outcome {
-    let mut world = TestWorld::new(&[&GAUGE], &[], &rules())?;
+    let mut world = TestWorld::new(&[&GAUGE], &[], &page_rules())?;
     let level = world
         .types()
         .key_of::<Level>()

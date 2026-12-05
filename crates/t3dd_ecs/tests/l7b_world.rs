@@ -12,6 +12,8 @@
 mod changed_rows;
 #[path = "common/machine.rs"]
 mod machine;
+#[path = "common/page_rules.rs"]
+mod page_rules;
 #[path = "common/type_key.rs"]
 mod type_key;
 
@@ -220,17 +222,12 @@ fn taken<T>(log: &Arc<Mutex<Vec<T>>>) -> Vec<T> {
     core::mem::take(&mut *log.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
-/// The rules of the worlds of the trial: chunks of a page of the machine, from one row.
-fn page_rules() -> t3dd_ecs::EcsRules {
-    machine::rules_with_chunk(machine::rules().facts.page_bytes, 1)
-}
-
 /// A world of `types`, of chunks of a page, with `observer`, one lane and one writer.
 fn world_with(
     types: &FrozenTypes,
     observer: Box<dyn StructureObserver>,
 ) -> Result<(World, WriterId), EcsError> {
-    let mut world = World::new(types, &page_rules())?;
+    let mut world = World::new(types, &page_rules::page_rules())?;
     world.add_structure_observer(observer);
     world.set_lanes(1)?;
     let writer = world.add_writer(SystemId(NodeRank(1)))?;
@@ -1493,7 +1490,7 @@ fn a_batch_counts_the_bytes_of_its_companions() -> Outcome {
     // of their marks: with the companion counted, half of the rows fit, a row a group.
     let rows: u32 = 1024;
     let spot_bytes = u64::try_from(core::mem::size_of::<Spot>())?;
-    let mut rules = page_rules();
+    let mut rules = page_rules::page_rules();
     rules.world_batch_rows_per_step = rows;
     rules.world_batch_bytes_per_step = spot_bytes * u64::from(rows);
     let mut world = World::new(&types()?, &rules)?;
@@ -1593,7 +1590,7 @@ fn a_companion_outside_the_archetype_is_refused() -> Outcome {
     let mut registry = TypeRegistry::new();
     registry.declare(&HOLD);
     registry.declare(&KEYED_WITH_COMPANION);
-    let refused = World::new(&registry.freeze()?, &page_rules())
+    let refused = World::new(&registry.freeze()?, &page_rules::page_rules())
         .err()
         .ok_or("a companion it would never give")?;
     assert!(matches!(
