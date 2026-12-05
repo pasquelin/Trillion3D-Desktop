@@ -280,10 +280,16 @@ command_parity() {
 # assertions (profile `bridge-alloc`), then the bounds of time of a stop in slices of the
 # realization of Metal, which need them for the brake of the boundary (profile `dev`; the
 # option `hold-on-gpu`, docs/design/gpu.md amendment 30 line 6): the first build does not hold
-# their module, so the two commands never play a test twice.
+# their module, so the two commands never play a test twice. The second fails unless its three
+# tests ran and passed, as `run_ignored_test` does for one test: a module renamed would otherwise
+# leave the step passing with nothing run. Its output is echoed as it comes.
 bridge_alloc() {
     cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 \
-        && cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::
+        && (
+            set -o pipefail
+            cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices:: 2>&1 \
+                | tee /dev/stderr | grep '^test result: ok\. 3 passed' >/dev/null
+        )
 }
 
 # Describes the step `$1` when `$2` is `describe`; runs it when `$2` is `run`.
@@ -358,7 +364,7 @@ step() {
             # platform by `cfg`, and says "skipped" on a machine without a GPU at the floor
             # (docs/design/gpu.md, amendment 2, line 23; amendment 22, line 2).
             description="the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices"
-            shown="cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1; then cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::"
+            shown="cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1; then cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::, which must run its three tests"
             set -- bridge_alloc ;;
         gpu-metal)
             description="the conformance suite and the tests on the card of the realization of Metal, under the validation of Metal (MTL_DEBUG_LAYER=1); skipped by each test on a machine without an adapter at the floor"
