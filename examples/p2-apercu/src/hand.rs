@@ -120,7 +120,7 @@ mod tests {
     }
 
     /// A press in the document gives the hand to it; in the tree, the properties or any other panel
-    /// of the scene (its zone or its window of its own), to a panel of the scene; in the content
+    /// of the scene (its zone or its window of its own), to a panel of the scene; in the file
     /// browser or the library, to a panel of content; a button of a rail, of the header or of the
     /// status bar, to the editor of the scene: the view loses its letters of tools, Delete stays.
     #[test]

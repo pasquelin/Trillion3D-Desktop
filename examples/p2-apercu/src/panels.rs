@@ -4101,7 +4101,7 @@ fn files_as_tiles(
     );
 }
 
-/// The places of the bars of the collections in [`crate::ui::Inputs::bars`]: the content
+/// The places of the bars of the collections in [`crate::ui::Inputs::bars`]: the file
 /// browser's, in its line of title; the tree of the scene's, on a line of its own; the library's,
 /// in its line of title.
 pub(crate) const BAR_FILES: u8 = 0;

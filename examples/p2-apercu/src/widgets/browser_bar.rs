@@ -1,6 +1,6 @@
 //! The bar of a collection (the file browser, the tree of the scene, a library): on one line,
 //! never stacked, the caller's own tools of its start (the file browser's add, throw away,
-//! steps, filters), the search, then at its end the caller's own tools of the end (the content
+//! steps, filters), the search, then at its end the caller's own tools of the end (the file
 //! browser's eye), the order, the two buttons of icons and of a list, and the two buttons that
 //! make the tiles smaller and larger (hidden in a list, which has no tiles to size; a collection
 //! that shows only one way has neither the views nor the sizes). Under the title of a side panel

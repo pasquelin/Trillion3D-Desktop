@@ -150,23 +150,23 @@ const CLOSE_STEP: Duration = Duration::from_millis(1);
 /// of its queue, the fewest the bridge takes: the preview presents from its own pools.
 const PRESENT_RESERVES: NonZeroU32 = NonZeroU32::MIN;
 
-/// Fixed (count): the pools the smallest reservoirs of the bridge may reach on the queue, its
-/// spare one and its background one, each of one pool that never grows.
-const RESERVOIR_POOLS: usize = 2;
-
 /// The reservoirs of command pools of the bridge: the smallest; the preview makes its own pools.
-/// The bound of the pools of the queue leaves past them the places of the reserves of every
-/// window that presents at once.
-const POOLS: PoolSizes = PoolSizes {
-    spare: NonZeroUsize::MIN,
-    background: NonZeroUsize::MIN,
-    max_growth_factor: NonZeroUsize::MIN,
-    max_per_queue: match NonZeroUsize::new(
-        RESERVOIR_POOLS + WINDOWS_AT_MOST * PRESENT_RESERVES.get() as usize,
-    ) {
-        Some(bound) => bound,
-        None => NonZeroUsize::MIN,
-    },
+/// The bound of the pools of the queue leaves past the growth of the reservoirs, (spare +
+/// background) × growth factor, the places of the reserves of every window that presents at once.
+const POOLS: PoolSizes = {
+    let smallest = NonZeroUsize::MIN;
+    let reservoirs = (smallest.get() + smallest.get()) * smallest.get();
+    PoolSizes {
+        spare: smallest,
+        background: smallest,
+        max_growth_factor: smallest,
+        max_per_queue: match NonZeroUsize::new(
+            reservoirs + WINDOWS_AT_MOST * PRESENT_RESERVES.get() as usize,
+        ) {
+            Some(bound) => bound,
+            None => NonZeroUsize::MIN,
+        },
+    }
 };
 
 /// The cut between two copies that touch the same image: the copy of the image before (and of
