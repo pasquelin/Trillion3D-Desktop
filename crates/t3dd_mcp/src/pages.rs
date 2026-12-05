@@ -6,9 +6,11 @@
 
 use std::sync::Arc;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use t3dd_command::grammar::domain_of;
-use t3dd_command::{Effect, Grants, envelope_schema};
+use t3dd_command::{
+    CatalogCommand, CatalogSchema, Effect, Grants, envelope_schema, take_catalog_commands,
+};
 
 use crate::settings::{Exposure, META_TOOLS, McpSettings, PagesInSession};
 use crate::subscriptions::{EVENTS_MIME_TYPE, uri_of};
@@ -107,10 +109,7 @@ impl Catalogue {
         settings: &McpSettings,
     ) -> Result<Self, serde_json::Error> {
         let mut catalogue: Value = serde_json::from_slice(full)?;
-        let commands = match catalogue.get_mut("commands").map(Value::take) {
-            Some(Value::Array(commands)) => commands,
-            _ => Vec::new(),
-        };
+        let commands = take_catalog_commands(&mut catalogue).unwrap_or_default();
         // The pinned tools of the mode `search` carry no `outputSchema` (amendment 26 of
         // docs/design/commandes.md): the initial call stays under 8 KiB; `command.describe`
         // gives the schema of a tool found by the search.
@@ -119,16 +118,19 @@ impl Catalogue {
         let mut tools = Vec::new();
         let mut views = Vec::with_capacity(commands.len());
         for mut command in commands {
-            let name = command["name"].as_str().unwrap_or_default().to_owned();
+            // Both schemas moved out of the entry: the result one copied once, for a listed tool
+            // that gives it, the view keeping it.
+            let input = CatalogSchema::Input.take(&mut command).unwrap_or_default();
+            let result_schema = CatalogSchema::Result.take(&mut command).unwrap_or_default();
+            let entry = CatalogCommand::read(&command);
+            let name = entry.name.unwrap_or_default().to_owned();
             if exposed(&name, settings) {
-                tools.push(tool_of(&command, grants, output));
+                let output = output.then(|| envelope_schema(result_schema.clone()));
+                tools.push(tool_of(&entry, input, output, grants));
             }
             views.push(CommandView {
                 name,
-                result_schema: command
-                    .get_mut("result_schema")
-                    .map(Value::take)
-                    .unwrap_or_default(),
+                result_schema,
             });
         }
         // Sorted here for the lookup by name, whatever order the catalogue has; the pages keep
@@ -285,38 +287,37 @@ fn access(effect: Option<Effect>, admin: bool, grants: Grants) -> &'static str {
     }
 }
 
-/// The tool of `command`: its name, title and description, the schema of its arguments,
-/// with `output` that of the whole envelope (so that `structuredContent` conforms to it, even
-/// on failure), and the hints of its class, every one set.
-pub(crate) fn tool_of(command: &Value, grants: Grants, output: bool) -> Value {
-    let effect_name = command["effect"].as_str().unwrap_or_default();
+/// The tool of `command`: its name, title and description, the schema of its arguments
+/// `input`, the schema of the whole envelope `output` when it gives it (so that
+/// `structuredContent` conforms to it, even on failure), and the hints of its class, every one
+/// set.
+pub(crate) fn tool_of(
+    command: &CatalogCommand<'_>,
+    input: Value,
+    output: Option<Value>,
+    grants: Grants,
+) -> Value {
+    let effect_name = command.effect.unwrap_or_default();
     let effect = Effect::parse(effect_name);
     let mut description = String::new();
-    for text in [&command["summary"], &command["details"]] {
-        if let Some(text) = text.as_str().filter(|text| !text.is_empty()) {
-            description.push_str(text);
-            description.push_str("\n\n");
-        }
-    }
+    command.write_description_head(&mut description);
     description.push_str(&format!(
         "Class of effect: {effect_name}. Undo: {}. For this connection: {}.",
-        command["undo"].as_str().unwrap_or_default(),
-        access(effect, command["admin"] == true, grants),
+        command.undo.unwrap_or_default(),
+        access(effect, command.admin, grants),
     ));
-    let mut annotations = match &command["hints"] {
-        Value::Object(hints) => hints.clone(),
-        _ => Map::new(),
-    };
-    annotations.insert("title".to_owned(), command["title"].clone());
+    let mut annotations = command.hints.cloned().unwrap_or_default();
+    let title = command.title.map_or(Value::Null, Value::from);
+    annotations.insert("title".to_owned(), title.clone());
     let mut tool = json!({
-        "name": command["name"],
-        "title": command["title"],
+        "name": command.name,
+        "title": title,
         "description": description,
-        "inputSchema": command["input_schema"],
+        "inputSchema": input,
         "annotations": annotations,
     });
-    if output {
-        tool["outputSchema"] = envelope_schema(command["result_schema"].clone());
+    if let Some(output) = output {
+        tool["outputSchema"] = output;
     }
     tool
 }
@@ -396,7 +397,7 @@ mod tests {
         let tool = |effect: Effect, grants: Grants| {
             let command = json!({"name": "demo.thing.set", "title": "demo.thing.set",
                                  "effect": effect.as_str(), "undo": "none"});
-            tool_of(&command, grants, false)["description"]
+            tool_of(&CatalogCommand::read(&command), Value::Null, None, grants)["description"]
                 .as_str()
                 .unwrap_or_default()
                 .to_owned()
@@ -418,6 +419,21 @@ mod tests {
             assert!(!none.confirms(effect), "{effect:?}");
             assert!(!tool(effect, none).contains(confirms), "{effect:?}");
         }
+    }
+
+    #[test]
+    fn a_deprecated_command_says_what_replaces_it() {
+        let command = json!({"name": "demo.total.get", "title": "demo.total.get",
+                             "summary": "Add two numbers.", "effect": "observe", "undo": "none",
+                             "deprecated": {"replaced_by": "demo.sum.get", "until": "P3"}});
+        let grants = McpSettings::default()
+            .with_grants(&[Effect::Observe], false, &[])
+            .grants();
+        assert_eq!(
+            tool_of(&CatalogCommand::read(&command), Value::Null, None, grants)["description"],
+            "Add two numbers.\n\nDeprecated: call demo.sum.get instead; this name goes at the end \
+             of P3.\n\nClass of effect: observe. Undo: none. For this connection: granted."
+        );
     }
 
     #[test]

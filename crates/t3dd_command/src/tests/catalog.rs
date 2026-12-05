@@ -97,8 +97,8 @@ fn openapi_body_is_the_arguments() -> Outcome {
     )?)?;
     for decl in registry.decls() {
         let described: serde_json::Value = serde_json::from_slice(registry.describe(decl.name)?)?;
-        let body = &openapi["paths"][format!("/v1/commands/{}", decl.name)]["post"]["requestBody"]
-            ["content"]["application/json"]["schema"];
+        let body = &openapi["paths"][format!("{}{}", crate::COMMANDS_ROUTE, decl.name)]["post"]["requestBody"]
+            ["content"][crate::JSON_MEDIA_TYPE]["schema"];
         assert_eq!(
             *body,
             crate::schema::nested_schema(described["input_schema"].clone()),

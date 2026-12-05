@@ -22,6 +22,133 @@ pub const API_LEVEL: u32 = 1;
 /// the same on every surface (the tags of OpenAPI and of the manual UTCP).
 pub const CORE_MODULE_LABEL: &str = "core";
 
+/// The route of the commands on the HTTP server of the tool, followed by the name of a command
+/// (`POST /v1/commands/<name>`): the same in the OpenAPI form, in the manual UTCP and on the
+/// server.
+pub const COMMANDS_ROUTE: &str = "/v1/commands/";
+
+/// The query parameter of the route of a command that asks for a dry run.
+pub const DRY_RUN_PARAMETER: &str = "dry_run";
+
+/// The media type of the arguments and of the envelope on the routes of the commands.
+pub const JSON_MEDIA_TYPE: &str = "application/json";
+
+/// One command of the full catalogue, as its readers read it: its fields borrowed, read here,
+/// beside their writer (`describe`), so that no surface spells their keys. A field the entry
+/// does not hold reads `None`. Its two schemas are moved out first, by
+/// [`CatalogSchema::take`].
+#[derive(Clone, Copy, Debug)]
+pub struct CatalogCommand<'a> {
+    /// Its name.
+    pub name: Option<&'a str>,
+    /// Its title.
+    pub title: Option<&'a str>,
+    /// Its summary: `None` in a catalogue without texts.
+    pub summary: Option<&'a str>,
+    /// Its details: `None` when it has none, or in a catalogue without texts.
+    pub details: Option<&'a str>,
+    /// Its class of effect.
+    pub effect: Option<&'a str>,
+    /// Its way of undoing.
+    pub undo: Option<&'a str>,
+    /// Its module: `None` for a command of the foundation or of the tool.
+    pub module: Option<&'a str>,
+    /// Whether it needs the scope `admin`.
+    pub admin: bool,
+    /// Its replacement, when it is a former name.
+    pub deprecated: Option<CatalogDeprecation<'a>>,
+    /// The hints of MCP.
+    pub hints: Option<&'a Map<String, Value>>,
+}
+
+/// The replacement of a former name, as the catalogue gives it.
+#[derive(Clone, Copy, Debug)]
+pub struct CatalogDeprecation<'a> {
+    /// The command to call instead.
+    pub replaced_by: &'a str,
+    /// The end of the level at which the former name goes.
+    pub until: Option<&'a str>,
+}
+
+impl<'a> CatalogCommand<'a> {
+    /// Reads `command`, one entry of the list of the full catalogue.
+    pub fn read(command: &'a Value) -> Self {
+        let text = |key: &str| command[key].as_str();
+        let deprecated = &command["deprecated"];
+        Self {
+            name: text("name"),
+            title: text("title"),
+            summary: text("summary"),
+            details: text("details"),
+            effect: text("effect"),
+            undo: text("undo"),
+            module: text("module"),
+            admin: command["admin"] == true,
+            deprecated: deprecated["replaced_by"]
+                .as_str()
+                .map(|replaced_by| CatalogDeprecation {
+                    replaced_by,
+                    until: deprecated["until"].as_str(),
+                }),
+            hints: command["hints"].as_object(),
+        }
+    }
+
+    /// Writes the head of the description of its tool, the same on every surface: its summary
+    /// and its details, each not empty followed by a blank line, then, for a former name, what
+    /// replaces it and when the name goes. Each surface writes the rest.
+    pub fn write_description_head(&self, out: &mut String) {
+        for text in [self.summary, self.details].into_iter().flatten() {
+            if !text.is_empty() {
+                out.push_str(text);
+                out.push_str("\n\n");
+            }
+        }
+        if let Some(deprecated) = self.deprecated {
+            out.push_str("Deprecated: call ");
+            out.push_str(deprecated.replaced_by);
+            out.push_str(" instead");
+            if let Some(until) = deprecated.until {
+                out.push_str("; this name goes at the end of ");
+                out.push_str(until);
+            }
+            out.push_str(".\n\n");
+        }
+    }
+}
+
+/// One of the two schemas of a command of the catalogue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatalogSchema {
+    /// The schema of its arguments.
+    Input,
+    /// The schema of its result.
+    Result,
+}
+
+impl CatalogSchema {
+    /// The key of the schema in an entry of the catalogue.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Input => "input_schema",
+            Self::Result => "result_schema",
+        }
+    }
+
+    /// The schema of `command`, moved out of it: `None` when the entry has none.
+    pub fn take(self, command: &mut Value) -> Option<Value> {
+        command.get_mut(self.key()).map(Value::take)
+    }
+}
+
+/// The list of the commands of a full catalogue, moved out of it: `None` when it holds none.
+pub fn take_catalog_commands(catalog: &mut Value) -> Option<Vec<Value>> {
+    match catalog.get_mut("commands").map(Value::take) {
+        Some(Value::Array(commands)) => Some(commands),
+        _ => None,
+    }
+}
+
 /// One command, as the catalogue sees it.
 pub(crate) struct CatalogEntry<'a> {
     pub(crate) decl: &'static CommandDecl,
@@ -204,53 +331,50 @@ pub(crate) fn build(entries: &[CatalogEntry<'_>], modules: &[&str]) -> Catalog {
 /// bodies and the envelope, from the same writer of schemas. A pure function. The document
 /// declares the dialect once (`jsonSchemaDialect`): no schema nested in it carries `$schema`.
 pub fn catalog_to_openapi(catalog_full: &[u8]) -> Result<Vec<u8>, serde_json::Error> {
-    let catalog: Value = serde_json::from_slice(catalog_full)?;
+    let mut catalog: Value = serde_json::from_slice(catalog_full)?;
     let mut paths = Map::new();
-    if let Some(commands) = catalog["commands"].as_array() {
-        for command in commands {
-            let Some(name) = command["name"].as_str() else {
-                continue;
-            };
-            let result = command["result_schema"].clone();
-            let mut operation = Map::new();
-            operation.insert("operationId".to_owned(), Value::from(name));
-            if let Some(summary) = command["summary"].as_str() {
-                operation.insert("summary".to_owned(), Value::from(summary));
-            }
-            operation.insert(
-                "tags".to_owned(),
-                json!([
-                    command["module"].as_str().unwrap_or(CORE_MODULE_LABEL),
-                    command["effect"]
-                ]),
-            );
-            operation.insert(
-                "parameters".to_owned(),
-                json!([{"name": "dry_run", "in": "query", "required": false, "schema": {"type": "boolean"}}]),
-            );
-            operation.insert(
-                "requestBody".to_owned(),
-                json!({
-                    "required": true,
-                    // The body is the arguments themselves, as the template `http` of the
-                    // manual UTCP sends them (`body_field: args`).
-                    "content": {"application/json": {
-                        "schema": nested_schema(command["input_schema"].clone())
-                    }}
-                }),
-            );
-            operation.insert(
-                "responses".to_owned(),
-                json!({"200": {
-                    "description": "the envelope t3dd.result.v1",
-                    "content": {"application/json": {"schema": nested_schema(envelope_schema(result))}}
-                }}),
-            );
-            paths.insert(
-                format!("/v1/commands/{name}"),
-                json!({"post": Value::Object(operation)}),
-            );
+    for mut command in take_catalog_commands(&mut catalog).unwrap_or_default() {
+        let input = CatalogSchema::Input.take(&mut command).unwrap_or_default();
+        let result = CatalogSchema::Result.take(&mut command).unwrap_or_default();
+        let entry = CatalogCommand::read(&command);
+        let Some(name) = entry.name else {
+            continue;
+        };
+        let mut operation = Map::new();
+        operation.insert("operationId".to_owned(), Value::from(name));
+        if let Some(summary) = entry.summary {
+            operation.insert("summary".to_owned(), Value::from(summary));
         }
+        operation.insert(
+            "tags".to_owned(),
+            json!([entry.module.unwrap_or(CORE_MODULE_LABEL), entry.effect]),
+        );
+        operation.insert(
+            "parameters".to_owned(),
+            json!([{"name": DRY_RUN_PARAMETER, "in": "query", "required": false, "schema": {"type": "boolean"}}]),
+        );
+        operation.insert(
+            "requestBody".to_owned(),
+            json!({
+                "required": true,
+                // The body is the arguments themselves, as the template `http` of the
+                // manual UTCP sends them (`body_field: args`).
+                "content": {JSON_MEDIA_TYPE: {
+                    "schema": nested_schema(input)
+                }}
+            }),
+        );
+        operation.insert(
+            "responses".to_owned(),
+            json!({"200": {
+                "description": "the envelope t3dd.result.v1",
+                "content": {JSON_MEDIA_TYPE: {"schema": nested_schema(envelope_schema(result))}}
+            }}),
+        );
+        paths.insert(
+            format!("{COMMANDS_ROUTE}{name}"),
+            json!({"post": Value::Object(operation)}),
+        );
     }
     let document = json!({
         "openapi": "3.1.0",
