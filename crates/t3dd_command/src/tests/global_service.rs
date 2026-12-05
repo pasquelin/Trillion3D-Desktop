@@ -2038,7 +2038,7 @@ fn a_reopened_track_starts_with_its_mark_down() -> Outcome {
 }
 
 #[test]
-fn a_track_never_opened_wakes_as_is() -> Outcome {
+fn ends_of_global_jobs_wake_once_without_a_main_track() -> Outcome {
     let (registry, runner) = ends_registry()?;
     let wakes = count_service_wakes(&registry);
     let mut source = interface();

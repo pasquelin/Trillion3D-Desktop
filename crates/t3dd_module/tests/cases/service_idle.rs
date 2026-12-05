@@ -417,9 +417,9 @@ fn a_held_offer_past_its_wait_is_refused_on_time() -> Outcome {
     ));
     switch_and_serve_with(&mut host, &mut ctx, &mut service, window, false)?;
     ask(&host, window, true, 93)?;
-    // The pass that starts the wait for the lease.
-    serve_with(&mut host, &mut ctx, &mut service);
+    // The pass that starts the wait for the lease: the wait begins at the latest with it.
     let waited = Instant::now();
+    serve_with(&mut host, &mut ctx, &mut service);
     assert_eq!(host.board().state_of(window), Some(ModuleState::Starting));
     let passes = conduct(
         &mut host,
