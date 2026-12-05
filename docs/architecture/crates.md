@@ -110,6 +110,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | Crate | Chantier | Design | Rôle |
 |-------|:---:|--------|------|
 | `t3dd_ui` | P3b | `interface-de-jeu.md` | Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes. |
+| `t3dd_controls` | P3b | `editeur.md` | The controls of the interface, each written once: fields, lists, trees, menus, tabs, their drawing on the processor, their text and icons. |
 | `t3dd_physics` | P5 | `physique.md` | Jolt physics driven by the engine task scheduler. |
 | `t3dd_world` | P6 | `monde.md` | Spatial cells, cell streaming and 64-bit world positions. |
 | `t3dd_animation` | P6b | `animation.md` | Skeletal animation, GPU skinning, blending, state machines, IK, retargeting and ragdoll. |
@@ -130,7 +131,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_link` | P1 | `commandes.md` | External entry point of a host: the module through which a tool drives it. |
 | `t3dd_engine` | P1 | `core.md` | Engine facade assembling the runtime crates. |
 | `t3dd_project` | P1 | `core.md` | Tooling for a game project: module list, catalogue and presence proofs; never linked into a host. |
-| `t3dd_editor` | P3b | `editeur.md` | First editor built on t3dd_ui: 3D view, scene tree, inspector, undo, on-demand redraw, every action a command. |
+| `t3dd_editor` | P3b | `editeur.md` | First editor: panels, windows, settings window, commands; built on t3dd_controls. |
 | `t3dd_import` | P4 | `assets.md` | Source asset import. |
 | `t3dd_cook` | P4 | `assets.md` | Incremental content-addressed cook and hot asset reload. |
 | `t3dd_bundle` | P7 | `application-native.md` | Builds, bundles and signs a native game application. |
@@ -143,7 +144,7 @@ Les rôles sont les descriptions des manifestes, en anglais comme le code.
 
 ## Par chantier
 
-70 crates.
+71 crates.
 
 | Chantier | Crates |
 |:---:|--------|
@@ -151,7 +152,7 @@ Les rôles sont les descriptions des manifestes, en anglais comme le code.
 | P1 | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_collections`, `t3dd_journal`, `t3dd_topology`, `t3dd_tasks`, `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros`, `t3dd_frame`, `t3dd_command`, `t3dd_command_macros`, `t3dd_settings`, `t3dd_settings_macros`, `t3dd_scene`, `t3dd_module`, `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp`, `t3dd_link`, `t3dd_engine`, `t3dd_project` |
 | P2 | `t3dd_platform`, `t3dd_input`, `t3dd_gpu`, `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12`, `t3dd_metal_bridge`, `t3dd_gpu_module`, `t3dd_shader`, `t3dd_render_graph`, `t3dd_present` |
 | P3 | `t3dd_geometry`, `t3dd_renderer`, `t3dd_material`, `t3dd_lighting`, `t3dd_upscale`, `t3dd_render_levels` |
-| P3b | `t3dd_ui`, `t3dd_editor` |
+| P3b | `t3dd_ui`, `t3dd_controls`, `t3dd_editor` |
 | P3c | `t3dd_shadows`, `t3dd_sky`, `t3dd_final_image` |
 | P4 | `t3dd_io`, `t3dd_asset`, `t3dd_streaming`, `t3dd_import`, `t3dd_cook` |
 | P5 | `t3dd_physics` |

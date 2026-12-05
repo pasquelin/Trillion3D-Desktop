@@ -1,0 +1,32 @@
+[package]
+name = "t3dd_controls"
+description = "The controls of the interface, each written once: fields, lists, trees, menus, tabs, their drawing on the processor, their text and icons."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P3b"
+couche = 4
+design = "docs/design/editeur.md"
+
+[dependencies]
+parley = { workspace = true }
+skrifa = { workspace = true }
+ab_glyph_rasterizer = { workspace = true }
+
+# The clipboard of the system, as the editor's branch reads it.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { workspace = true, features = ["NSString"] }
+objc2-app-kit = { workspace = true, features = ["NSPasteboard"] }
+
+# For the tests only: counts the allocations of a thread, to prove that a text and an icon already
+# drawn are drawn again with no allocation.
+[dev-dependencies]
+allocation-counter = { workspace = true }
+
+[lints]
+workspace = true

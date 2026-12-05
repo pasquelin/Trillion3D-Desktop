@@ -1,0 +1,148 @@
+//! The head of a panel: its title at its start (13 points, semibold), the buttons of its tools
+//! pushed to its end with a little space between them, then a short rule and the button that
+//! closes the panel, always last. Its ground is the panel's; no rule under it. A button is clear
+//! and muted at rest, raised in the color of text under the pointer. Its host notes each button
+//! as the piece it plays ([`PanelHead::buttons`]) and says which one the pointer is over.
+
+use super::toolbar::Tool;
+use super::{ButtonState, Event, Look, Mods, Rect, ToolButton, ToolHost};
+use crate::canvas::Canvas;
+use crate::icons::Icon;
+use crate::text::{Cut, Style, Text};
+
+/// The head of a panel.
+pub struct PanelHead;
+
+impl PanelHead {
+    /// The height of a head.
+    pub fn height(look: &Look) -> i64 {
+        look.title_bar
+    }
+
+    /// Where its buttons lie in `rect` for `count` tools: each tool, the rule before the button
+    /// that closes (when there are tools), and that button.
+    fn places(
+        look: &Look,
+        rect: Rect,
+        count: usize,
+    ) -> (impl Iterator<Item = Rect>, Option<Rect>, Rect) {
+        let (side, _) = ToolButton::sizes(look, ToolHost::Header);
+        let (_, end) = look.panel_head_inset;
+        let (rule_height, rule_margin) = look.panel_head_rule;
+        let y = rect.y + (rect.h - side) / 2;
+        let close = Rect::new(rect.right() - end - side, y, side, side);
+        let rule = (count > 0).then(|| {
+            Rect::new(
+                close.x - rule_margin - look.edge,
+                rect.y + (rect.h - rule_height) / 2,
+                look.edge,
+                rule_height,
+            )
+        });
+        let last = rule.map_or(close.x, |rule| rule.x - rule_margin);
+        let step = side + look.panel_head_gap;
+        let count = i64::try_from(count).unwrap_or(0);
+        let first = last - count * step + look.panel_head_gap;
+        let tools = (0..count).map(move |index| Rect::new(first + index * step, y, side, side));
+        (tools, rule, close)
+    }
+
+    /// Where the buttons of the head at `rect` with `count` tools lie: each tool, then the button
+    /// that closes.
+    pub fn buttons(
+        look: &Look,
+        rect: Rect,
+        count: usize,
+    ) -> (impl Iterator<Item = Rect>, Rect) {
+        let (tools, _, close) = Self::places(look, rect, count);
+        (tools, close)
+    }
+
+    /// The room of the title in `rect` for `count` tools.
+    fn title_room(look: &Look, rect: Rect, count: usize) -> Rect {
+        let (start, _) = look.panel_head_inset;
+        let (mut tools, rule, close) = Self::places(look, rect, count);
+        let end = tools.next().or(rule).map_or(close.x, |first| first.x) - look.gap;
+        Rect::new(
+            rect.x + start,
+            rect.y,
+            (end - rect.x - start).max(0),
+            rect.h,
+        )
+    }
+
+    /// Draws the head at `rect` of what is no panel and closes not (the centre with no document
+    /// open): its title alone, as a panel's.
+    pub fn draw_title(
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        title: &str,
+    ) {
+        let (start, end) = look.panel_head_inset;
+        let top = text.centred(Style::Title, rect.y, rect.h);
+        text.draw_within(
+            canvas,
+            (rect.x + start, top),
+            Style::Title,
+            look.text,
+            title,
+            (rect.w - start - end).max(0),
+            Cut::End,
+        );
+    }
+
+    /// Draws the head at `rect` titled `title`, with `tools`: `lit` the button under the pointer,
+    /// a tool by its index or, past them, the button that closes.
+    pub fn draw(
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        (title, tools): (&str, &[Tool<'_>]),
+        lit: Option<usize>,
+    ) {
+        // A button lit, as its own state reads a pointer over its middle.
+        let state = |index: usize, place: Rect| {
+            let mut state = ButtonState::default();
+            if lit == Some(index) {
+                let _ = state.event(Event::Move(place.middle(), Mods::default()), place);
+            }
+            state
+        };
+        let room = Self::title_room(look, rect, tools.len());
+        let top = text.centred(Style::Title, room.y, room.h);
+        text.draw_within(
+            canvas,
+            (room.x, top),
+            Style::Title,
+            look.text,
+            title,
+            room.w,
+            Cut::End,
+        );
+        let (places, rule, close) = Self::places(look, rect, tools.len());
+        for (index, (place, tool)) in places.zip(tools).enumerate() {
+            let mut state = state(index, place);
+            state.disabled = tool.disabled;
+            ToolButton::draw_kept(
+                canvas,
+                (text, look),
+                (ToolHost::Header, tool.icon),
+                (place.x, place.y),
+                &state,
+                (tool.on, false, tool.tone),
+            );
+        }
+        if let Some(rule) = rule {
+            canvas.fill(rule.x, rule.y, rule.w, rule.h, look.border);
+        }
+        ToolButton::draw_kept(
+            canvas,
+            (text, look),
+            (ToolHost::Header, Icon::Close),
+            (close.x, close.y),
+            &state(tools.len(), close),
+            (false, false, None),
+        );
+    }
+}
