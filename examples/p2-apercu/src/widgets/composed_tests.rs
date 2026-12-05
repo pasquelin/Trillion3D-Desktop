@@ -695,6 +695,55 @@ fn a_search_opens_every_section_shows_what_it_finds_and_the_arrows_walk_it() {
     );
 }
 
+/// A search or the arrows move the lines under a pointer that stays: drawn again, the thing it
+/// met is under it no more, and no bubble hangs from where it lay.
+#[test]
+fn a_line_moved_from_under_a_pointer_that_stays_is_under_it_no_more_once_drawn() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, body) = panel_rect(&look);
+    let draw = |panel: &mut Shelves, shelf: &Shelf| {
+        let mut canvas = canvas(300, 600);
+        panel.draw(&mut canvas, (&text, &look), rect, shelf, "");
+    };
+    let line = |index: i64| {
+        (
+            150.0,
+            (body + look.control + index * pitch(&look) + look.tile_row / 2) as f32,
+        )
+    };
+    // The search: the sphere, found alone, rises to the first line.
+    let shapes = shelf(0);
+    let mut panel = Shelves::new(3, 64);
+    let play = |panel: &mut Shelves, event| panel.event(event, (&text, &look), rect, &shapes);
+    for event in click((150.0, (look.gap + look.control / 2) as f32)) {
+        play(&mut panel, event);
+    }
+    play(&mut panel, Event::Move(line(1), NONE));
+    draw(&mut panel, &shapes);
+    assert_eq!(
+        panel.hovered(),
+        Some((0, 1)),
+        "drawn where the pointer met it"
+    );
+    play(&mut panel, Event::Text("sph"));
+    draw(&mut panel, &shapes);
+    assert_eq!(
+        panel.hovered(),
+        None,
+        "the sphere rose from under the pointer"
+    );
+    // The arrows: the list scrolls to the line lit, the one met moved away.
+    let many = shelf(40);
+    let mut panel = Shelves::new(1, 64);
+    let play = |panel: &mut Shelves, event| panel.event(event, (&text, &look), rect, &many);
+    play(&mut panel, Event::Move(line(1), NONE));
+    for _ in 0..12 {
+        play(&mut panel, Event::Key(Key::Down, NONE));
+    }
+    draw(&mut panel, &many);
+    assert_eq!(panel.hovered(), None, "scrolled from under the pointer");
+}
+
 #[test]
 fn a_panel_of_ten_thousand_things_reads_only_those_in_view() {
     let (look, text) = (Look::chart(1.0), text(1.0));

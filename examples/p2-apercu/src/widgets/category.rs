@@ -194,6 +194,18 @@ type Face = (
     Select,
 );
 
+/// The thing under the pointer of a panel of categories ([`Shelves`]).
+#[derive(Clone, Copy, Debug)]
+struct Hover {
+    /// The thing, by its category and its place in it.
+    at: (usize, usize),
+    /// Where it lies, as the pointer met it or the panel was last drawn: what its bubble hangs
+    /// from.
+    rect: Rect,
+    /// The point the pointer met it at, which stays until the pointer moves again.
+    point: (f32, f32),
+}
+
 /// The state of a panel of categories, kept by the caller.
 #[derive(Clone, Debug)]
 pub(crate) struct Shelves {
@@ -203,9 +215,8 @@ pub(crate) struct Shelves {
     heads: Vec<SectionHead>,
     /// The place of its body and its bar.
     scroll: Scroller,
-    /// The thing under the pointer and where it lies, as the pointer met it or the panel was last
-    /// drawn, for its cursor and its bubble: not drawn.
-    hover: Option<((usize, usize), Rect)>,
+    /// The thing under the pointer, for its cursor and its bubble: not drawn.
+    hover: Option<Hover>,
     /// Whether the pointer is over a head, for its cursor: not drawn.
     over_head: bool,
     /// The thing lit.
@@ -261,7 +272,7 @@ impl Shelves {
     /// changes nothing seen, and gives no [`ShelfIntent::Changed`].
     #[cfg(test)]
     pub(crate) fn hovered(&self) -> Option<(usize, usize)> {
-        self.hover.map(|(at, _)| at)
+        self.hover.map(|hover| hover.at)
     }
 
     /// What the pointer looks like over it, of `catalog`: the hand over a head, which folds at a
@@ -269,9 +280,10 @@ impl Shelves {
     /// not allowed over a thing that cannot be added yet.
     pub(crate) fn cursor<C: Catalog + ?Sized>(&self, catalog: &C) -> super::Cursor {
         match self.hover {
-            Some(((category, index), _)) if !catalog.playable(category, index) => {
-                super::Cursor::NotAllowed
-            }
+            Some(Hover {
+                at: (category, index),
+                ..
+            }) if !catalog.playable(category, index) => super::Cursor::NotAllowed,
             Some(_) => super::Cursor::Default,
             None if self.over_head => super::Cursor::Pointer,
             None => super::Cursor::Default,
@@ -348,7 +360,8 @@ impl Shelves {
         catalog: &C,
     ) -> Option<((usize, usize), Rect)> {
         self.hover
-            .filter(|((category, index), _)| !catalog.playable(*category, *index))
+            .filter(|hover| !catalog.playable(hover.at.0, hover.at.1))
+            .map(|hover| (hover.at, hover.rect))
     }
 
     /// Where `sought` lies in the body at `body` showing `catalog`, if it is shown.
@@ -600,7 +613,7 @@ impl Shelves {
         }
         let holds = |at: &(usize, usize)| at.0 < categories && at.1 < catalog.count(at.0);
         self.lit = self.lit.filter(holds);
-        self.hover = self.hover.filter(|(at, _)| holds(at));
+        self.hover = self.hover.filter(|hover| holds(&hover.at));
     }
 
     /// The offset that brings the thing `at` wholly into view.
@@ -757,7 +770,9 @@ impl Shelves {
         if self.scroll.event(event, look, body, content) {
             // Scrolled under a pointer that stays: the line under it is another one.
             if let Event::Wheel(point, _) = event {
-                self.hover = self.thing_under(look, (catalog, body), point);
+                self.hover = self
+                    .thing_under(look, (catalog, body), point)
+                    .map(|(at, rect)| Hover { at, rect, point });
             }
             return ShelfIntent::None;
         }
@@ -812,8 +827,8 @@ impl Shelves {
         let thing = thing_of(under);
         let under = thing.map(|(at, _)| at);
         match event {
-            Event::Move(..) => {
-                self.hover = thing;
+            Event::Move(point, _) => {
+                self.hover = thing.map(|(at, rect)| Hover { at, rect, point });
                 ShelfIntent::None
             }
             Event::Down(..) => match under {
@@ -942,8 +957,9 @@ impl Shelves {
         let rest = SectionHead::new(true);
         let mut first = true;
         // Where the thing under the pointer lies as drawn: what its bubble hangs from until the
-        // panel is drawn again. Out of view, the pointer is over it no more.
-        let hovered = self.hover.map(|(at, _)| at);
+        // panel is drawn again. Out of view, or moved from under the pointer that stays (an arrow,
+        // a search), the pointer is over it no more.
+        let hovered = self.hover;
         let mut hover = None;
         let before = paint::clip(canvas, body);
         let content = self.walk(look, (catalog, body, false), |place, row| {
@@ -968,8 +984,14 @@ impl Shelves {
                 }
                 Place::Item(category, index) => {
                     let at = Some((category, index));
-                    if at == hovered {
-                        hover = at.map(|at| (at, row));
+                    if let Some(sought) = hovered
+                        && at == Some(sought.at)
+                        && row.contains(sought.point)
+                    {
+                        hover = Some(Hover {
+                            rect: row,
+                            ..sought
+                        });
                     }
                     let spec = catalog.item(category, index);
                     if catalog.playable(category, index) {
