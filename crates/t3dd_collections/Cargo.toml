@@ -19,7 +19,8 @@ web-target = true
 # errors give its codes and a content hash reads its text errors. hashbrown and rustc-hash
 # are public through the aliases of the tables (`FastMap`, `FastHash`): their methods are
 # the standard library's, and changing the hash is a line.
-public-deps = ["t3dd_base", "hashbrown", "rustc-hash"]
+# t3dd_alloc is public: the making of a `RankStock` gives its `ZeroedRefused`.
+public-deps = ["t3dd_base", "t3dd_alloc", "hashbrown", "rustc-hash"]
 
 # The engine's containers (docs/design/core.md §3.4): the tables (`hashbrown`, hashed by
 # `rustc-hash`, or by `foldhash` with a seed for keys chosen outside the process), the
