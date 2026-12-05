@@ -1259,6 +1259,65 @@ mod tests {
         assert_eq!(share_of_bytes(1, f64::INFINITY), u64::MAX);
     }
 
+    /// The bound of the log at the limits of a count: past 2⁵³ a size is read as the nearest
+    /// real, `u64::MAX` − 1 saturates, and a floor or a cap at either end holds. Compared with a
+    /// reference written another way (the floor, then the cap raised to the floor) over the
+    /// share made whole by `whole_of`.
+    #[test]
+    fn the_rule_of_the_log_holds_at_the_limits_of_a_count() {
+        let reference = |allowed: u64, fraction: f64, floor: u64, cap: u64| {
+            let share = t3dd_base::noise::whole_of(t3dd_base::noise::real(allowed) * fraction);
+            share.max(floor).min(cap.max(floor))
+        };
+        let limits = [
+            0,
+            1,
+            MIB,
+            (1 << 53) - 1,
+            (1 << 53) + 1,
+            (1 << 63) + 12_345,
+            u64::MAX - 1,
+            u64::MAX,
+        ];
+        let fractions = [
+            0.0,
+            EcsLogSettings::MEMORY_FRACTION_DEFAULT,
+            0.29,
+            1.0,
+            2.0,
+            -1.0,
+            f64::NAN,
+        ];
+        for allowed in limits {
+            for fraction in fractions {
+                for floor in limits {
+                    for cap in limits {
+                        assert_eq!(
+                            log_max_bytes_rule(allowed, fraction, floor, cap),
+                            reference(allowed, fraction, floor, cap),
+                            "{allowed} × {fraction}, floor {floor}, cap {cap}"
+                        );
+                    }
+                }
+            }
+        }
+        // What the reference gives there, said once: the nearest real past 2⁵³, a share past
+        // a count saturated, the floor at the top over a cap at the bottom.
+        assert_eq!(log_max_bytes_rule((1 << 53) + 1, 1.0, 0, u64::MAX), 1 << 53);
+        assert_eq!(
+            // The reals there are 2 048 apart: 12 345 is read as 6 × 2 048.
+            log_max_bytes_rule((1 << 63) + 12_345, 1.0, 0, u64::MAX),
+            (1 << 63) + 12_288
+        );
+        assert_eq!(log_max_bytes_rule(u64::MAX - 1, 1.0, 0, u64::MAX), u64::MAX);
+        assert_eq!(log_max_bytes_rule(u64::MAX - 1, 1.0, 0, 0), 0);
+        assert_eq!(log_max_bytes_rule(0, 1.0, u64::MAX, 0), u64::MAX);
+        assert_eq!(
+            log_max_bytes_rule(u64::MAX, 2.0, 1, u64::MAX - 1),
+            u64::MAX - 1
+        );
+    }
+
     /// The field after `field`, in the order the fields of `EcsRules` are written: a `match`
     /// without a default arm, so that a variant added stops the compilation here until its
     /// place is said.
