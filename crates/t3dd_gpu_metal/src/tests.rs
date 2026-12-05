@@ -11,14 +11,14 @@ use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::NanoDuration;
 use t3dd_collections::{NameId, intern};
 use t3dd_gpu::{
-    AccessMask, AdapterChoice, BackendOptions, BackgroundSubmit, BufferDesc, BufferId, BufferRange,
-    BufferRef, BufferTexels, BufferUsage, ColorAttachment, CommandTape, CreateRequest,
+    AccessMask, AdapterChoice, BackendOptions, BackgroundSubmit, BlockReason, BufferDesc, BufferId,
+    BufferRange, BufferRef, BufferTexels, BufferUsage, ColorAttachment, CommandTape, CreateRequest,
     DeviceOptions, EncodeReport, GpuDevice, GpuError, GpuSystem, HeapDesc, LoadAction, MemoryKind,
     NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, PassHeader,
-    PassRecorder, PassRegion, QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing,
-    RegionOutcome, Released, RenderPassDesc, ResourceDesc, ResourceState, SkipReason, StageMask,
-    StoreAction, SubmitBackend, SyncCut, TextureCopy, TextureDesc, TextureFormat, TextureId,
-    TextureRegion, TextureUsage, WaitOutcome,
+    PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome, ReadSource, ReadTicket,
+    ReadbackRing, RegionOutcome, Released, RenderPassDesc, ResourceDesc, ResourceState, SkipReason,
+    StageMask, StoreAction, SubmitBackend, SyncCut, Technique, TextureCopy, TextureDesc,
+    TextureFormat, TextureId, TextureRegion, TextureUsage, WaitOutcome,
 };
 
 use t3dd_metal_bridge as bridge;
@@ -408,6 +408,116 @@ fn a_refused_pass_clears_nothing(refused_format: TextureFormat, refused_usage: T
         all_texels(&read, FIRST.1),
         "the first clear stays: {read:?}"
     );
+}
+
+/// `a_pass_past_the_colour_targets_clears_nothing` (P40; `docs/design/gpu.md` amendment 21 line
+/// 4): a pass of nine colour attachments, the first eight valid, is a fault, and none of them is
+/// cleared, read back. Fault posed: the bound taken away, the first eight cleared, the test
+/// fails.
+#[test]
+fn a_pass_past_the_colour_targets_clears_nothing() {
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    let usage = TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE);
+    let targets: Vec<TextureId> = (0..=bridge::APPLE_COLOR_TARGETS_PER_PASS)
+        .map(|_| card.texture(TextureFormat::Rgba8Unorm, usage))
+        .collect();
+    card.settle();
+    let attachment = |texture: &TextureId, colour: [f32; 4]| ColorAttachment {
+        target: corner(*texture),
+        load: LoadAction::Clear(colour),
+        store: StoreAction::Store,
+    };
+    let first = card.render(&[attachment(&targets[0], FIRST.0)]);
+    let nine: Vec<ColorAttachment> = targets
+        .iter()
+        .map(|texture| attachment(texture, SECOND))
+        .collect();
+    let past = card.render(&nine);
+    let metal = metal(&card.device);
+    let report = metal.encode_report(
+        &[&past],
+        &card.device.handles(),
+        card.device.queues().native(QueueRole::Main),
+    );
+    assert!(
+        matches!(report.first_skip, Some(GpuError::OutOfBounds { .. })),
+        "{report:?}"
+    );
+    let (reads, ticket) =
+        card.read_texture(AFTER_COLOUR, None, targets[0], TextureFormat::Rgba8Unorm);
+    card.run(&[&first, &past, &reads]);
+    let (outcome, read) = card.read(ticket);
+    assert_eq!(outcome, ReadOutcome::Ready);
+    assert!(all_texels(&read, FIRST.1), "nothing is cleared: {read:?}");
+}
+
+/// `a_row_step_past_the_largest_side_is_a_fault_before_a_blocked_path` (P53; `docs/design/gpu.md`
+/// amendment 21 line 5): a copy of rows into a texture of depth, a path blocked, whose step is a
+/// texel past a row of the largest side, is a fault `gpu.out_of_bounds`, not the path blocked.
+/// Fault posed: the check taken away, or the limit left at the widest number, the copy says
+/// `gpu.path_blocked`, the test fails.
+#[test]
+fn a_row_step_past_the_largest_side_is_a_fault_before_a_blocked_path() {
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    let side = card
+        .device
+        .capabilities()
+        .profile()
+        .limits
+        .max_texture_2d_side;
+    assert!(side < u32::MAX, "the largest side is read: {side}");
+    let texel = TextureFormat::Depth32Float.texel_bytes();
+    let usage = TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_DESTINATION);
+    let depth = card.texture(TextureFormat::Depth32Float, usage);
+    let step = u32::try_from((u64::from(side) + 1) * texel).unwrap_or(u32::MAX);
+    let bytes = u64::from(step) * u64::from(EXTENT[1]);
+    let desc = buffer_desc(bytes, MemoryKind::Device, BufferUsage::COPY_SOURCE);
+    let rows = card
+        .device
+        .create_buffer(&desc, None)
+        .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
+    card.buffers.push(rows);
+    card.settle();
+    let copy = TextureCopy::BufferToTexture {
+        from: BufferTexels {
+            range: BufferRange {
+                buffer: BufferRef::Buffer(rows),
+                offset: 0,
+                bytes,
+            },
+            row_bytes: step,
+        },
+        to: corner(depth),
+        extent: EXTENT,
+    };
+    let report = card.encode_alone(|pass| pass.copy_texture(&copy));
+    assert!(
+        report.skipped[SkipReason::Faulty as usize] == 1
+            && matches!(report.first_skip, Some(GpuError::OutOfBounds { .. })),
+        "{report:?}"
+    );
+}
+
+/// `the_copies_of_a_depth_texture_are_blocked_under_metal` (`docs/design/gpu.md` amendment 22
+/// line 6): on the card, `depth_texture_copy` and `depth_texture_read` are blocked, not carried,
+/// until `metal-L2`. Fault posed: a lack taken out of `links_of`, its state taken, the test fails.
+#[test]
+fn the_copies_of_a_depth_texture_are_blocked_under_metal() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    for technique in [Technique::DepthTextureCopy, Technique::DepthTextureRead] {
+        assert_eq!(
+            device.capabilities().path(technique),
+            PathState::Blocked(BlockReason::NotCarried),
+            "{}",
+            technique.name()
+        );
+    }
 }
 
 #[test]
