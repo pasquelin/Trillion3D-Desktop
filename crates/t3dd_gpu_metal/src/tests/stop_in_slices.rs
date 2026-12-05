@@ -26,8 +26,9 @@ const INTO_THE_SLICE: Duration = Duration::from_millis(50);
 /// Fixed (test): how far into its slice of 100 ms the watcher is when the stop is posed, in the
 /// test of the cap of the slice: early, so that a slice not capped leaves 90 ms to wait.
 const EARLY_IN_THE_SLICE: Duration = Duration::from_millis(10);
-/// Fixed (test): what the rest of a closing and a loaded machine may add to its wait, under the
-/// 50 ms (the rest of the slice) that each fault adds at least.
+/// Fixed (test): the noise of scheduling, common to every bound of time here: a thread woken late
+/// by a loaded machine, and the rest of a closing, may add it to a wait. Under the 50 ms (the rest
+/// of the slice) that each fault adds at least.
 const SLACK: Duration = Duration::from_millis(30);
 /// Fixed (test): the slice of the watcher and the wait of the closing of the test of the turns,
 /// their lowest values.
@@ -39,9 +40,6 @@ const ARMED: Duration = Duration::from_millis(100);
 /// Fixed (test): the most turns of the wait while [`ARMED`] passes: a hundred slices, and half
 /// as many more for the machine, far under the thousands a slice of 0 ms gives.
 const MOST_TURNS: u64 = 150;
-/// Fixed (test): the time a stop may take to end a wait by slices of a millisecond, the slice and
-/// the machine included.
-const STOP_WITHIN: Duration = Duration::from_millis(31);
 
 /// The options of a device whose watcher waits by slices of `slice_us`, its closing waiting
 /// `close_wait_ms`.
@@ -154,10 +152,13 @@ fn a_slice_never_spins() {
         waited <= MOST_TURNS,
         "{waited} turns of the wait in {ARMED:?}, at most {MOST_TURNS}"
     );
+    // Within a slice and the noise of scheduling; the cap of the slice by the wait of the
+    // closing is seen by `a_slice_never_outlasts_close_wait`.
+    let within = Duration::from_micros(u64::from(SHORT_SLICE_US)) + SLACK;
     let stop = took.map(|took| took.saturating_sub(until_the_stop));
     assert!(
-        outcome == WaitOutcome::Cut && stop.is_some_and(|stop| stop <= STOP_WITHIN),
-        "the stop ends the wait within a slice: {outcome:?} after {stop:?}"
+        outcome == WaitOutcome::Cut && stop.is_some_and(|stop| stop <= within),
+        "the stop ends the wait within a slice: {outcome:?} after {stop:?}, at most {within:?}"
     );
 }
 
