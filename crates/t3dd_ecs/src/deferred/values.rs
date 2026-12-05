@@ -148,13 +148,11 @@ impl<T: Reflected> ValueQueue for Values<T> {
         self.spare = None;
     }
 
-    /// The rows, and the spare slot while it holds a copy.
+    /// The capacity of the rows. The spare slot lives in the queue itself, like its other
+    /// fields, and is never counted: neither `trim` nor `clear` gives its bytes back.
     fn held(&self) -> u64 {
-        let slots = self
-            .rows
-            .capacity()
-            .saturating_add(usize::from(self.spare.is_some()));
-        u64::try_from(slots.saturating_mul(size_of::<Option<T>>())).unwrap_or(u64::MAX)
+        u64::try_from(self.rows.capacity().saturating_mul(size_of::<Option<T>>()))
+            .unwrap_or(u64::MAX)
     }
 
     fn trim(&mut self) -> u64 {
@@ -439,7 +437,8 @@ std::thread_local! {
 }
 
 /// The description at the end of the containers of `desc` (lists and optional values, each
-/// followed to its item), or `None` when the chain is longer than `REFERENCE_DEPTH`.
+/// followed to its item), or `None` when the chain holds more than `REFERENCE_DEPTH`
+/// containers.
 fn past_containers(mut desc: &'static TypeDesc) -> Option<&'static TypeDesc> {
     for _ in 0..REFERENCE_DEPTH {
         match desc.item() {
@@ -447,7 +446,7 @@ fn past_containers(mut desc: &'static TypeDesc) -> Option<&'static TypeDesc> {
             None => return Some(desc),
         }
     }
-    None
+    desc.item().is_none().then_some(desc)
 }
 
 /// The fields of `desc`, then those of each of its variants.
@@ -812,12 +811,7 @@ mod tests {
             {
                 continue;
             }
-            let fields = desc.fields.iter().chain(
-                desc.variants
-                    .iter()
-                    .flat_map(|variant| variant.fields.iter()),
-            );
-            ahead.extend(fields.map(|field| (field.kind)()));
+            ahead.extend(every_field(desc).map(|field| (field.kind)()));
         }
         seen.len()
     }
@@ -964,9 +958,11 @@ mod tests {
     fn a_description_without_references_is_told_apart() {
         assert!(without_references(<Vec<f32> as Reflected>::TYPE_DESC));
         assert!(without_references(<Vec<Point> as Reflected>::TYPE_DESC));
-        assert!(without_references(
-            <Option<Vec<u32>> as Reflected>::TYPE_DESC
-        ));
+        // Two containers in a row, followed as soon as the build lets a chain hold two.
+        assert_eq!(
+            without_references(<Option<Vec<u32>> as Reflected>::TYPE_DESC),
+            REFERENCE_DEPTH >= 2
+        );
         assert!(!without_references(<EntityHandle as Reflected>::TYPE_DESC));
         assert!(!without_references(
             <Vec<Option<EntityHandle>> as Reflected>::TYPE_DESC
@@ -1002,6 +998,40 @@ mod tests {
         assert!(!without_references(<C00 as Reflected>::TYPE_DESC));
         let entered = ENTERED.get() - before;
         assert!(entered <= u64::from(REFERENCE_DEPTH), "{entered} entered");
+    }
+
+    /// The descriptions of `u32` under 0 to 33 lists: the one of rank `n` is behind `n`
+    /// containers.
+    fn nested_lists() -> Vec<&'static TypeDesc> {
+        macro_rules! nested {
+            ($descs:ident, $ty:ty;) => {
+                $descs.push(<$ty as Reflected>::TYPE_DESC);
+            };
+            ($descs:ident, $ty:ty; $head:tt $($tail:tt)*) => {
+                $descs.push(<$ty as Reflected>::TYPE_DESC);
+                nested!($descs, Vec<$ty>; $($tail)*);
+            };
+        }
+        let mut descs = Vec::new();
+        nested!(descs, u32; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33);
+        descs
+    }
+
+    /// A chain of exactly `REFERENCE_DEPTH` containers is followed to its end; one more is not.
+    #[test]
+    fn a_chain_of_containers_is_followed_to_the_depth_of_the_build() -> Result<(), &'static str> {
+        let descs = nested_lists();
+        let depth = usize::try_from(REFERENCE_DEPTH).map_err(|_| "the depth")?;
+        let at_depth = descs.get(depth).ok_or("the chain at the depth")?;
+        let past_depth = descs.get(depth + 1).ok_or("the chain past the depth")?;
+        assert_eq!(
+            past_containers(at_depth).map(|end| end.stable_name),
+            Some(<u32 as Reflected>::TYPE_DESC.stable_name)
+        );
+        assert!(without_references(at_depth));
+        assert!(past_containers(past_depth).is_none());
+        assert!(!without_references(past_depth));
+        Ok(())
     }
 
     /// A colour, a composite of numbers.
@@ -1191,10 +1221,9 @@ mod tests {
             values_of::<Trail>(&mut *queue)?.push(trail(at))?;
         }
         queue.copy_to_spare(0)?;
-        let with_spare = queue.held();
+        let held = queue.held();
         queue.clear();
-        let slot = u64::try_from(size_of::<Option<Trail>>()).unwrap_or(u64::MAX);
-        assert_eq!(queue.held(), with_spare - slot);
+        assert_eq!(queue.held(), held);
         assert!(queue.get(0).is_none());
         assert!(values_of::<Trail>(&mut *queue)?.spare.is_none());
         let mut next: Vec<Trail> = (0..ROWS).map(trail).collect();
@@ -1211,9 +1240,10 @@ mod tests {
         Ok(())
     }
 
-    /// A copy left in the spare slot is counted held, and given back by `trim` with the rows.
+    /// `held` counts the rows only, the spare slot never, full or empty: `trim` gives back
+    /// what `held` said, empties the spare slot, and nothing is held after it.
     #[test]
-    fn trim_gives_back_the_spare_slot_and_held_counts_it() -> Result<(), EcsError> {
+    fn trim_gives_back_what_held_counts_and_empties_the_spare_slot() -> Result<(), EcsError> {
         let slot = u64::try_from(size_of::<Option<Trail>>()).unwrap_or(u64::MAX);
         let mut queue = value_queue_cloned_for::<Trail>();
         let rank = values_of::<Trail>(&mut *queue)?.push(Trail { points: vec![1, 2] })?;
@@ -1221,8 +1251,8 @@ mod tests {
             u64::try_from(values_of::<Trail>(&mut *queue)?.rows.capacity()).unwrap_or(u64::MAX);
         assert_eq!(queue.held(), rows * slot);
         queue.copy_to_spare(rank)?;
-        assert_eq!(queue.held(), (rows + 1) * slot);
-        assert_eq!(queue.trim(), (rows + 1) * slot);
+        assert_eq!(queue.held(), rows * slot);
+        assert_eq!(queue.trim(), rows * slot);
         assert!(values_of::<Trail>(&mut *queue)?.spare.is_none());
         assert_eq!(queue.held(), 0);
         Ok(())
