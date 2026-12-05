@@ -372,11 +372,11 @@ Ordres de grandeur lus comme valeurs : cellules du hit-test 128 × 128 ; trois t
 - Texte simple : valeur par défaut côté UMG non relevée [à vérifier].
 - Non lus ou peu lus, et dont les designs de P3b auront besoin : la relecture de début de chantier doit les lire d'abord.
   - **lus le 30 novembre 2026 (§ 17)** : saisie de texte et méthodes de saisie (composition, clavier virtuel : mobiles en survol) ; presse-papiers ; mode d'entrée, capture de la souris, focus clavier ; arbres et listes ; styles et thèmes ; écriture de droite à gauche ; accessibilité. Menus et fenêtres surgissantes, glisser-déposer : `editeur.md` § 17 ;
-  - **lus le 5 décembre 2026 (§ 18.5)** : le choix entre mise en forme rapide et mise en forme complète, et la découpe par face de police. Restent non lus : le corps de la mise en forme complète (fonctionnalités des polices, grappes), le retour à la ligne des écritures sans espaces, la justification ; le texte bidirectionnel est lu au niveau de la détection de sens et du réordonnancement par ligne seulement ;
-  - **lus le 5 décembre 2026 (§ 18.4)** : les formes de curseur, le curseur matériel et le curseur logiciel d'une vue d'éditeur, la capture, le masquage et le verrouillage pour un jeu, le mouvement relatif de la souris sous macOS, la molette d'une vue 3D et d'une boîte défilante. Restent non lus : le masquage et le verrouillage du curseur sous Windows et sous Linux, les tableaux à colonnes, le curseur dans un texte bidirectionnel, les mobiles, les greffons d'entrée et d'interface.
+  - **lus le 5 décembre 2026 (§ 18.5 et § 19.4)** : le choix entre mise en forme rapide et complète, la découpe par face de police, le corps de la mise en forme complète, le retour à la ligne et la justification. Restent non lus : le cache de séquences de glyphes, les fonctionnalités de polices autres que le crénage et les ligatures standard ; le texte bidirectionnel est lu au niveau de la détection de sens et du réordonnancement par ligne seulement ;
+  - **lus le 5 décembre 2026 (§ 18.4)** : les formes de curseur, le curseur matériel et le curseur logiciel d'une vue d'éditeur, la capture, le masquage et le verrouillage pour un jeu, le mouvement relatif de la souris sous macOS, la molette d'une vue 3D et d'une boîte défilante. Lus ensuite (§ 19.3 et § 19.6) : le masquage et le verrouillage du curseur sous Windows et sous Linux, les tableaux à colonnes. Restent non lus : le curseur dans un texte bidirectionnel, les mobiles, les greffons d'entrée et d'interface.
 - Peu lus, non requis par P3b : widgets avancés, écrans de chargement avec fil dédié, canevas HUD classique au-delà du point d'appel, pilotes de rendu des matériaux d'interface.
-- **Manques annoncés, lus le 5 décembre 2026 (§ 18)** : (1) le vocabulaire des contraintes de mise en page (§ 18.1) : règles de taille, alignement, marges, minimum et maximum, débordement, défilement, retour à la ligne, grille, superposition, découpe, ordre en profondeur ; (2) les primitives visuelles (§ 18.2) : coins arrondis, dégradés, lignes, anticrénelage, effets de dessin, ombres, couleur et grande plage dynamique ; (3) les animations d'interface (§ 18.3) : courbes, facilités, durées lues, animations de widgets. Restent non lus ou peu lus dans ces trois sujets : la grille réactive, le détail du limiteur d'activité, l'emploi du ressort, l'évaluation fine des pistes d'animation, la chaîne complète de conversion des couleurs vers la sortie.
-- **Manque annoncé, toujours non lu** : (4) l'interface placée dans le monde et ses entrées (visée, pointeur, interaction). Un design qui la vise doit d'abord la faire lire.
+- **Manques annoncés, lus le 5 décembre 2026 (§ 18)** : (1) le vocabulaire des contraintes de mise en page (§ 18.1) : règles de taille, alignement, marges, minimum et maximum, débordement, défilement, retour à la ligne, grille, superposition, découpe, ordre en profondeur ; (2) les primitives visuelles (§ 18.2) : coins arrondis, dégradés, lignes, anticrénelage, effets de dessin, ombres, couleur et grande plage dynamique ; (3) les animations d'interface (§ 18.3) : courbes, facilités, durées lues, animations de widgets. La grille réactive et le détail du limiteur d'activité sont lus en § 19.1 et § 19.2. Restent non lus ou peu lus dans ces trois sujets : l'emploi du ressort, l'évaluation fine des pistes d'animation, la chaîne complète de conversion des couleurs vers la sortie.
+- **Manque annoncé, lu le 5 décembre 2026 (§ 19.5)** : (4) l'interface placée dans le monde et ses entrées (visée, pointeur, interaction). Restent non lus : le suivi d'un point du monde à l'écran en détail (couche d'écran du joueur), la réalité virtuelle et augmentée, le rendu de la matière du plateau.
 - Animation de squelettes et audio : non traités ici (autres sujets, autres specs).
 - Entrées avant Slate, présentation : `presentation-et-latence`. Script : `script-et-code-de-jeu`. Éditeur : `editeur`. Mémoire et conteneurs : `core-memoire-conteneurs`. Objets et ramasse-miettes : `core-modele-objet`.
 
@@ -735,7 +735,7 @@ Chaque emplacement peut aussi porter un **minimum** et un **maximum** (zéro veu
 
 Raison du « hors liste » : aucun défaut de D1–D16 ne porte sur la précision de la molette, la mise en forme du texte par plages ou l'ombre par image.
 
-**`[à vérifier]`.** Seuils de la grille réactive ; emploi du ressort ; transitions douces des états d'un bouton ; défaut de la lecture directe des périphériques sous macOS ; le défilement de liste (cran en lignes ou en unités) ; Windows et Linux pour le masquage et le verrouillage du curseur.
+**`[à vérifier]`.** Emploi du ressort ; transitions douces des états d'un bouton ; défaut de la lecture directe des périphériques sous macOS ; le défilement de liste (cran en lignes ou en unités). (Seuils de la grille réactive et curseur Windows et Linux : lus en § 19.)
 
 **Ce que cela demande au design (minimum).**
 
@@ -754,6 +754,7 @@ Raison du « hors liste » : aucun défaut de D1–D16 ne porte sur la précisio
 **Questions pour le design.**
 
 - Q-17 : la molette d'une vue 3D doit-elle porter une valeur continue (EX-34), au prix de réglages de pas par appareil ? Unreal : un pas par évènement.
+  Tranchée : DEC-291 — la molette d'une vue 3D porte une valeur continue.
 - Q-18 : l'ombre est-elle une image (Unreal) ou un élément calculé (flou paramétrable) ?
 - Q-19 : la mise en forme complète est-elle choisie par une règle écrite par écriture ou par un détecteur de plages comme Unreal ? Peser le coût de la détection à chaque texte.
 - Q-20 : l'horodatage de la souris (échantillonnage fin) est-il attendu dans l'éditeur, ou seulement pour les jeux ?
@@ -777,3 +778,159 @@ Raison du « hors liste » : aucun défaut de D1–D16 ne porte sur la précisio
 | Vitesse de défilement de la molette dans une liste | réglage | code (argument de l'élément) | non | |
 
 Trou à ne pas reproduire : les animations, la forme du curseur et la capture de la souris ne se pilotent ni ne se lisent par commande nommée.
+
+## 19. Lectures du 5 décembre 2026 (suite) : grille réactive, limiteur d'activité, curseur sous Windows et Linux, mise en forme complète, interface placée dans le monde, tableaux à colonnes (DEC-290)
+
+Deuxième passage de la même journée, pour combler les manques que la section 18 laissait ouverts. Méthode : source lu seulement, rien lancé ; repères dans la trace locale, entrées L19-n. Les numéros continuent ceux des sections précédentes (défauts à partir de GUI-F56, exigences à partir d'EX-37, questions à partir de Q-22). Ce qui restait de la liste d'avant (saisie de texte et méthodes de saisie, menus, glisser-déposer, arbres et listes, styles, accessibilité) est lu en § 17 et, pour les menus et le glisser-déposer, dans la spec de l'éditeur (§ 17) ; il n'y a rien de neuf à y ajouter ici, les restes sont en § 15.
+
+### 19.1 La grille réactive
+
+Une grille dont le nombre de colonnes est fixé à la création (par exemple douze) et dont chaque enfant dit, **par seuil de largeur**, sur combien de colonnes il s'étend et de combien de colonnes il est décalé. Le principe est celui des grilles de sites web : la même liste d'éléments se range en une, deux ou quatre colonnes selon la place.
+
+- **Choix du seuil.** Pour chaque enfant, la liste de ses seuils est triée par largeur croissante. Au moment de la répartition, on prend le **dernier** seuil dont la largeur est **strictement inférieure** à la largeur reçue ; s'il n'y en a aucun, l'enfant occupe toutes les colonnes sans décalage. Une étendue de **zéro** cache l'enfant à cette largeur (il n'est ni mesuré ni dessiné).
+- **Rangées.** Chaque enfant porte un numéro de rangée. Les enfants d'une même rangée se suivent de gauche à droite en cumulant étendue et décalage ; quand le cumul dépasse le nombre de colonnes, l'enfant passe à une **rangée suivante** qui s'ajoute. Une rangée qui change de numéro repart de la première colonne.
+- **Largeur des colonnes.** Toutes les colonnes ont la même largeur : la largeur reçue divisée par le nombre de colonnes. L'étendue de plusieurs colonnes se somme.
+- **Hauteur des rangées.** Une rangée prend la hauteur désirée de son plus grand enfant ; un enfant sur plusieurs colonnes répartit sa largeur désirée à parts égales entre ses colonnes. Une liste de coefficients de remplissage par numéro de rangée permet de faire grandir certaines rangées : une rangée au coefficient nul ou absent garde sa hauteur désirée, les autres se partagent le reste au prorata des coefficients.
+- **Gouttières.** Une valeur pour les colonnes, une pour les rangées ; chacune est appliquée **deux fois** (de chaque côté), ce qui double l'écart voulu si l'on n'y prend pas garde.
+- Alignement et marges d'un enfant dans sa case : les mêmes que dans le reste des panneaux (§ 18.1).
+
+Les auteurs de ce panneau l'ont eux-mêmes marqué **expérimental, à retirer peut-être** : rien d'autre dans le moteur ne le tient pour stable.
+
+### 19.2 Le limiteur d'activité
+
+C'est le mécanisme qui rend la fenêtre de l'éditeur réactive quand le reste de l'application est lourd. Deux choses distinctes portent ce nom.
+
+**Le compteur de demandes de « mode réactif ».** Toute partie de l'interface qui veut que l'interface réponde vite **demande le mode réactif** et reçoit un jeton ; elle le rend à la fin. Un simple compteur : tant qu'il est supérieur à zéro, les « tâches coûteuses » ne sont pas permises. Un réglage global (actif par défaut) permet de tout autoriser quand même ; un second compteur (« ne pas limiter ») les autorise malgré les demandes. Ce que le mode réactif retire quand il est en cours : le monde de l'éditeur ne tourne plus (ni ses simulations), les mondes de jeu lancés dans l'éditeur ne tournent plus, une vue 3D n'est redessinée que si elle a demandé elle-même un redessin, et quelques services de fond sautent leur tour (miniatures de séquences, traduction). Le calcul de la cadence moyenne de l'interface **ne compte pas** les images prises pendant le mode réactif, pour que la mesure garde la cadence d'avant.
+
+**Qui demande le mode réactif** (lu) : l'ouverture d'un menu ; le début d'un redimensionnement ou d'un déplacement de fenêtre ; le tiroir d'onglets (animation et redimensionnement) ; la barre d'état (animation, redimensionnement) ; la liste de notifications ; le redimensionnement d'une disposition de vues ; un appui de souris dans l'éditeur (jamais en jeu, jamais au toucher) dont le gestionnaire n'a pas dit « ne pas limiter ». À l'inverse, des gestes **suspendent** la limitation : le défilement dans le temps d'une séquence ou d'une courbe, la sélection par rectangle d'une séquence, les cent premières millisecondes d'une partie lancée dans l'éditeur, certaines constructions de niveaux de détail. Une tâche de compilation d'assets demande aussi le mode réactif tant qu'il reste du travail ; l'effet voulu y est contradictoire avec le reste (le commentaire dit : garder l'éditeur à pleine cadence) `[à vérifier : ce que le mode réactif y change réellement]`.
+
+**La limitation selon le mouvement de la souris.** Un second dispositif, **éteint par défaut**. Allumé, il demande le mode réactif pendant que la souris bouge : un déplacement d'au moins deux pixels l'arme ; il tient jusqu'à un dixième de seconde après l'arrêt de la souris ; il ne joue pas dans la seconde qui suit un appui de bouton ou de touche (pour que les touches de navigation d'une vue 3D ne soient pas freinées), ni quand un élément a capturé la souris, ni quand aucune fenêtre de l'application n'est sous le pointeur.
+
+**Le sommeil de l'interface.** Distinct du précédent : quand l'interface est **au repos** (aucune minuterie active, aucune entrée récente, pas de déplacement de curseur synthétique en attente), elle ne met plus à jour ni ne redessine ses fenêtres. Réglage actif par défaut dans l'éditeur, éteint par défaut pour un jeu ; le délai de repos par défaut est de **zéro seconde** (donc sommeil immédiat dès qu'il n'y a plus de minuterie). Tout ce qui anime quelque chose doit donc **s'inscrire** auprès de ce mécanisme (§ 18.3) : une animation oubliée s'arrête, une vue 3D en temps réel inscrit sa minuterie.
+
+### 19.3 Masquer, verrouiller, positionner le curseur sous Windows et sous Linux
+
+Compléments à § 18.4 (macOS).
+
+**Windows.**
+
+- **Masquer.** Le système tient un compteur de demandes de masquage ; l'application répète la demande jusqu'à ce que le compteur franchisse le seuil voulu (montrer jusqu'à « visible », masquer jusqu'à « caché »). La forme « aucune » pose un curseur nul, ce qui masque le curseur au-dessus de la fenêtre (sans toucher au compteur ci-dessus). Pour un **bureau à distance**, ou si un réglage est actif, la forme « aucune » est un curseur **transparent mais visible** : sur une session à distance, le curseur doit exister pour pouvoir être replacé au centre à chaque image, car l'entrée relative n'y arrive pas.
+- **Verrouiller.** Le verrou est un rectangle de l'écran dans lequel le système contraint le curseur. Par défaut (réglage lu une fois au démarrage, actif), le verrou est **dynamique** : il n'est plus posé tel quel mais **réappliqué à chaque image** par une tâche de fond de basse priorité, **seulement si la fenêtre au premier plan appartient au processus** et si le rectangle recoupe cette fenêtre ; quand l'application passe à l'arrière-plan, le curseur est libéré sans que personne ait à le demander. C'est un contournement d'un défaut vieux comme le système : un verrou posé reste actif quand on bascule vers un autre programme.
+- **Positionner** : appel direct au système (position absolue de l'écran).
+- **Mouvement relatif.** La souris est lue en **entrée brute** (enregistrée au système auprès du pilote de souris, mode sans émulation héritée) quand l'application demande la « haute précision » ; les deltas arrivent par messages de fenêtre, différés avec les autres messages ; un thread de travail peut les lire (réglage). Quand l'entrée brute n'est pas disponible (**session à distance**), l'application **simule** : elle replace le curseur sur le point de départ à chaque image et mesure le déplacement.
+- **Molette** : un cran vaut 120 unités système ; l'application divise par 120 et transmet une valeur flottante, donc **continue** au niveau du système (le pas entier est ajouté plus haut, § 18.4).
+- **Taille** : renvoie toujours 16 par 16 (« à corriger » dit le commentaire) : à ne pas s'y fier pour un écran à forte densité.
+- **Forme personnalisée** : une forme peut être remplacée par une poignée du système ; remplacer la forme **active** la change aussitôt.
+
+**Linux.**
+
+- Une couche de fenêtrage portable (SDL). **Masquer** : appel de masquage, avec un drapeau mémorisé ; **choisir une forme** nulle masque aussi (le drapeau « masqué » est alors posé pour toutes les formes sauf la personnalisée), choisir une forme valide remontre.
+- **Positionner** : par la fenêtre qui a le focus de la souris (« le saut global ne marche pas avec certains gestionnaires de fenêtres », dit le commentaire) ; à défaut de fenêtre, saut global.
+- **Verrouiller** : une zone de contrainte de la souris posée sur la fenêtre qui a le focus ; elle est calculée à partir du rectangle demandé, **décalée de la taille des bordures** de la fenêtre et **raccourcie de 0,2 %** sur chaque dimension (rustine : sans cela le curseur dépassait le bord droit et le bord bas). Un rectangle vide, négatif ou sans fenêtre au premier plan est ignoré sans message.
+- **Mouvement relatif.** Le mode relatif de la fenêtre est demandé au système de fenêtrage quand la haute précision est demandée ; une option de ligne de commande ou une variable d'environnement le coupe (utile sur certaines couches de compatibilité). Les deltas sont ceux du système, sans accélération `[à vérifier : sous les gestionnaires de fenêtres qui l'ajoutent]`.
+- **Taille** : toujours 16 par 16.
+- **Capture** : un appui capture la souris pour toute la durée du geste, comme sous les autres systèmes.
+
+### 19.4 La mise en forme complète du texte : le corps
+
+Complète § 18.5. Lue : la boucle de formation des suites de glyphes quand la mise en forme complète est choisie.
+
+1. **Découpe par face de police.** Le texte est découpé en grappes de caractères (un « caractère visible » pour l'œil : une lettre avec ses accents, un emoji composé). Chaque grappe prend la police de son **premier** point de code (un emoji composé qui commence par un caractère de l'écriture latine garde sa police). Les points de code qui devraient s'afficher comme blanc sont traités comme une espace. Si aucune police ne sait dessiner le caractère, on retombe sur un caractère de remplacement (ou une espace pour un blanc). Les polices à taille fixe (bitmap) ne reçoivent pas de mise à l'échelle par sous-police.
+2. **Découpe par écriture.** Chaque tronçon d'une même police se redécoupe par **écriture** (latin, arabe, devanagari…). Les caractères d'écriture « commune », « héritée » ou « inconnue » (chiffres, ponctuation, espaces, accents combinants) **fusionnent avec l'écriture qui les précède** ; si un tronçon commence par eux, il prend l'écriture du premier caractère qui en a une.
+3. **Sens.** Pour du texte de droite à gauche, la suite de tronçons est inversée **avant** la formation, pour imiter ce que ferait le formateur sur un seul tronçon de droite à gauche ; l'espacement entre lettres est alors **ignoré**.
+4. **Formation.** Chaque tronçon-écriture passe au formateur (HarfBuzz) avec un sens, une écriture et une police ; deux fonctionnalités explicites : le crénage (selon que la police en a ou que l'espacement entre lettres est non nul) et les **ligatures standard, supprimées quand l'espacement entre lettres est non nul** (pour laisser les lettres s'écarter). Le niveau de regroupement est celui des « grappes monotones » : un glyphe pointe toujours vers le caractère source qui le commande.
+5. **Espacement entre lettres** (« tracking »). Proportionnel à la taille de police divisée par mille (comme dans les logiciels de retouche) ; ignoré pour du texte de droite à gauche et dès qu'une grappe contient plus qu'une paire de substitution, parce que le formateur ne le tient pas bien avec les grappes combinées.
+6. **Sortie.** Pour chaque glyphe : avance et décalage arrondis au pixel (un entier de 16 bits) ; un glyphe « invisible » pour les blancs ; le **crénage de la police** est ajouté à la paire précédente par un cache ; un nombre de caractères et de grappes qu'il représente (rempli ensuite : un glyphe pour plusieurs caractères, c'est une ligature ; plusieurs glyphes pour un caractère, c'est une décomposition). Ce comptage sert à placer le curseur et la sélection dans le texte. Il est **borné à 255 caractères par glyphe** (octet).
+7. **Retour à la ligne.** Il ne dépend **pas** du formateur : un itérateur de coupures de ligne de la bibliothèque d'internationalisation, **créé avec la culture par défaut du processus**, donne les coupures autorisées ; le texte d'une même ligne peut donc être coupé selon des règles qui ne sont pas celles de sa langue si la culture n'est pas la bonne. Les écritures **sans espaces** (chinois, japonais, thaï) se coupent selon les règles de la bibliothèque, réputée connaître leurs mots `[à vérifier : dictionnaires effectivement embarqués]` ; le coréen se coupe **par mot** par défaut (réglable : par syllabe). Politique de repli : par défaut, **aucune** ; une politique « autoriser la coupe à la lettre » coupe un mot plus long qu'une ligne **aux frontières de grappes**.
+8. **Justification.** Seulement trois : à gauche, au centre, à droite, **logiques** (« gauche » vaut visuellement droite pour un texte de droite à gauche). **Pas de texte justifié aux deux bords.** Le calcul retire des largeurs de ligne les blancs de fin de ligne qu'une coupe a laissés.
+
+### 19.5 L'interface placée dans le monde et ses entrées
+
+Une interface peut être posée sur une surface du monde (un écran dans une pièce, un panneau suspendu, une étiquette au-dessus d'un personnage) ou **suivre** un point du monde en restant dessinée à l'écran (une barre de vie). Deux composants : le **plateau** qui porte l'interface, et le **pointeur d'interaction** qui y envoie des entrées.
+
+**Le plateau.**
+
+- **Deux espaces.** *Monde* : l'interface est dessinée dans une texture de rendu, appliquée à un rectangle (ou à une portion de cylindre, avec un angle d'arc par défaut de 180°) placé dans la scène, avec une matière « fond perdu » (translucide, opaque ou masquée ; masquée par défaut). *Écran* : l'interface est ajoutée à la couche de l'écran du joueur à la position projetée du composant, sans texture.
+- **Taille de dessin** : 500 par 500 pixels par défaut, ou la **taille désirée** de l'interface si on le demande ; refusée si elle dépasse la plus grande texture admise. Une taille qui change recrée la texture **et la forme de collision** (donc l'état physique) ; une taille nulle les détruit. Pivot (0,5 ; 0,5) par défaut.
+- **Couleur et mélange.** Couleur de fond (transparente par défaut), teinte et opacité (blanc, 1), opacité tirée d'une texture, deux faces (non par défaut), correction gamma (non par défaut). Format de la texture : celui que recommande le dessinateur, ou imposé.
+- **Cadence de dessin.** Par défaut, le plateau est redessiné **à chaque image** où il est visible et où il a été vu à l'écran dans la **dernière demi-seconde** (sauf demande de le dessiner même hors champ). Un réglage de **délai** impose un intervalle ; un mode « redessin manuel » ne dessine que sur demande. Un mode de tic **automatique** (activé selon un réglage global, défaut présumé : voir ci-dessous) arrête le tic du composant quand l'interface est invisible, et le rallume à son retour par un abonnement. Le temps écoulé donné au dessin est celui **depuis le dernier dessin**, pas celui de l'image, pour que les animations tiennent quand le monde est en pause ou le plateau plus lent que lui.
+- **Invalidation.** Un réglage permet de ne redessiner que les parties changées ; non par défaut.
+- **Visibilité de la fenêtre virtuelle.** L'interface vit dans une **fenêtre virtuelle** (sans fenêtre du système), enregistrée auprès de l'application. Sa visibilité propre est « elle-même invisible aux clics » par défaut ; si le plateau reçoit les **entrées matérielles** (clavier réel), la fenêtre n'est plus virtuelle mais rattachée à la vue du jeu.
+- **Collision** : le plateau a un profil de collision « interface » ; c'est ce qui permet aux tirs de visée de le toucher.
+- **Serveur dédié** : le plateau s'éteint (aucun dessin).
+
+**Le pointeur d'interaction.**
+
+- Composant de **visée** : à chaque image (il tourne **même en pause**), il tire un rayon, retient le premier plateau **visible** rencontré (les plateaux qui ne répondent pas, comme ceux d'un monde en pause, sont ignorés ; tout autre objet qui bloque le rayon termine la recherche), calcule le **point touché dans l'interface** (plan : par la position locale décalée du pivot ; cylindre : par l'intersection du rayon avec le cylindre), cherche la **pile d'éléments** sous ce point par la grille de tests de l'interface, et envoie à l'application un déplacement de pointeur virtuel.
+- **Quatre sources de rayon.** Le **monde** (le composant lui-même, à une portée par défaut de 500 unités) ; la **souris** (rayon du pointeur à l'écran) ; le **centre de l'écran** (viseur fixe) ; un rayon **fourni par le code** (utile pour une manette en réalité virtuelle). Canal de visée : visibilité.
+- **Utilisateur virtuel.** Le composant crée un **utilisateur virtuel** de l'interface (un indice, zéro par défaut) qui a son propre focus clavier, ses propres appuis ; plusieurs pointeurs sont donc possibles pour plusieurs joueurs. Un indice de pointeur (zéro par défaut) distingue les doigts.
+- **Appuyer, relâcher.** Une touche virtuelle de pointeur (bouton gauche, bouton droit, ou « toucher ») envoie un appui puis un relâchement à la pile retenue ; un double-clic **n'est pas** généré (« à exposer », dit le commentaire) ; on peut aussi envoyer une **molette** et des **touches de clavier** (avec leurs caractères) à l'utilisateur virtuel. Le focus de l'utilisateur virtuel se donne **directement** à un élément.
+- **Ce que la visée sait dire.** Après chaque image, elle donne : le plateau et l'élément survolés, le point touché (monde et interface), et trois drapeaux : l'élément survolé est **interactif**, **peut avoir le focus clavier**, ou **répond aux clics** ; c'est ce qui permet au jeu de changer son viseur.
+- **Dessin de débogage** : sphère au point touché et trait du rayon, option.
+- **Nettoyage.** Quand la partie lancée dans l'éditeur se termine, le focus de l'utilisateur virtuel est retiré s'il était sur un élément.
+
+**Valeur par défaut du tic des interfaces d'un plateau.** Le mode « automatique » du tic du plateau est actif ou non selon un réglage de base `[à vérifier : valeur lue seulement comme présumée]`.
+
+### 19.6 Les tableaux à colonnes (en-têtes)
+
+La ligne d'en-tête des listes et des arbres à colonnes (l'arbre de la scène, le navigateur de contenu en vue en liste).
+
+- **Colonnes** identifiées par un nom stable. Quatre modes de largeur : **remplir** (une part, avec un poids), **fixe**, **manuelle** (la personne la redimensionne) et **remplir avec une largeur de départ**. Un séparateur entre colonnes se glisse pour redimensionner ; la zone de saisie du séparateur est **un peu plus large que son trait** (le trait plus quatre pixels, ou cinq).
+- **Tri.** Un clic sur un titre trie ; le premier clic prend le **mode de départ de la colonne** (croissant par défaut), les clics suivants **alternent** croissant et décroissant ; Maj + clic ajoute un tri **secondaire** (marque différente) quand la liste le permet. La flèche n'apparaît qu'après un clic de la personne (un tri initial ne montre pas de flèche). Une colonne peut refuser le tri manuel. Un indicateur « tri en cours » apparaît pendant un tri long.
+- **Menu de l'en-tête.** Clic droit sur le titre, ou menu déroulant de la colonne : **afficher ou cacher** chaque colonne qui n'est pas obligatoire (une colonne peut être déclarée toujours visible) ; certains tableaux y ajoutent leurs propres entrées.
+- **Colonne de remplissage.** Une colonne finale sans nom absorbe l'espace restant.
+- **Réorganisation par glisser** : pas trouvée à la lecture (l'ordre vient d'un indice de priorité de chaque colonne) `[à vérifier]`.
+- **Largeurs persistées** : non lues `[à vérifier]`.
+
+### 19.7 Défauts, exigences et questions
+
+| Id | Défaut | Mécanisme en cause | Conséquence | Réf. D1–D16 | Gravité |
+|---|---|---|---|:---:|:---:|
+| GUI-F56 | La grille réactive ne déduit pas ses gouttières de la largeur des colonnes et lit la largeur de l'image précédente | les colonnes se divisent la largeur entière ; les gouttières s'ajoutent aux positions ; la largeur « précédente » nourrit la taille désirée (19.1) | avec une gouttière, la dernière colonne dépasse l'espace reçu ; une fenêtre redimensionnée pose une image de retard de ses seuils | hors liste | moyenne |
+| GUI-F57 | Le limiteur d'activité arrête des mondes entiers par un compteur à l'échelle de l'application | un compteur global, demandé par une quinzaine d'endroits de l'interface (19.2) | une animation d'interface oubliée (jeton non rendu) fige le monde de l'éditeur ; aucun outil ne dit qui tient le compteur | hors liste | moyenne |
+| GUI-F58 | Le verrou du curseur sous Windows est réappliqué à chaque image par une tâche de fond | contournement du défaut du système (19.3) | une tâche de plus par image, et un verrou qui se pose avec un retard d'une image | D16 | basse |
+| GUI-F59 | Le retour à la ligne prend la culture par défaut du processus, pas celle du texte | itérateur de coupures créé une fois avec cette culture (19.4) | un jeu qui montre un texte japonais dans un processus français se coupe selon d'autres règles ; pas de justification aux deux bords | hors liste | basse |
+| GUI-F60 | Un plateau d'interface dans le monde est redessiné à chaque image tant qu'il a été vu depuis une demi-seconde | la cadence de dessin par défaut est celle de l'image (19.5) | dix écrans dans une pièce coûtent dix dessins complets par image même immobiles | D16 | haute |
+| GUI-F61 | La taille d'un plateau recrée la texture et la collision à chaque changement | 19.5 | une interface qui s'adapte à son contenu provoque des recréations répétées | D16 | moyenne |
+| GUI-F62 | La taille du curseur est toujours 16 par 16 | valeur écrite en dur sous Windows et Linux (19.3) | un écran à forte densité dessine mal un curseur logiciel ou un indicateur ancré au curseur | hors liste | basse |
+
+Raison du « hors liste » : ces défauts portent sur la structure de la mise en page et du limiteur, que la liste ne prévoit pas.
+
+**`[à vérifier]` de cette section.** L'effet exact du mode réactif sur le chargement d'assets ; la valeur par défaut du tic automatique d'un plateau ; les largeurs de colonnes persistées ; la lecture des tailles réelles de curseur du système.
+
+**Ce que cela demande au design (minimum).**
+
+- EX-37 : une grille réactive : un nombre de colonnes, des seuils de largeur par enfant (étendue, décalage, étendue nulle pour cacher), des gouttières **déduites** de la largeur des colonnes, et une taille désirée qui ne lit pas la largeur de l'image précédente (GUI-F56).
+- EX-38 : un limiteur d'activité qui sait **dire qui le tient** (nom de la demande, durée), qui rend ses jetons si leur propriétaire disparaît, et qui n'arrête jamais un monde sans le dire ; l'éteindre est un réglage ; un état « au repos » où l'interface ne redessine pas du tout, avec un registre des animations en cours (GUI-F57).
+- EX-39 : le verrou du curseur est **lié à l'activité de la fenêtre** (il tombe tout seul quand l'application perd le premier plan) sur toutes les plateformes, sans tâche permanente (GUI-F58).
+- EX-40 : le retour à la ligne se fait selon la **langue du texte** (réglable par texte), et le moteur offre au moins trois justifications (début, centre, fin) plus une justification aux deux bords (GUI-F59).
+- EX-41 : une interface placée dans le monde est un composant dont la cadence de dessin est **bornée par un réglage** (par défaut inférieure à l'image), qui ne se redessine pas quand rien n'a changé et qui n'est dessiné que s'il est vu ; ses entrées passent par un pointeur de visée avec au moins les quatre sources lues (monde, souris, centre de l'écran, rayon fourni) et un utilisateur virtuel par pointeur (GUI-F60, GUI-F61).
+- EX-42 : le pointeur de visée dit ce qu'il survole (interactif, focalisable, répond aux clics) pour que le jeu puisse changer son viseur ; un double-clic est **généré** si les deux appuis sont assez proches dans le temps.
+- EX-43 : la taille d'un curseur se lit auprès du système ; aucun 16 par 16 en dur (GUI-F62).
+- EX-44 : un tableau à colonnes propose les quatre modes de largeur lus, le tri à deux niveaux (principal et secondaire), l'affichage et le masquage des colonnes, la persistance des largeurs et de l'ordre.
+
+**Questions pour le design.**
+
+- Q-22 : un plateau d'interface dans le monde est-il redessiné à chaque image (Unreal) ou selon un intervalle par défaut inférieur ? Quel intervalle ?
+- Q-23 : la justification aux deux bords est-elle offerte ? (Unreal : non.)
+- Q-24 : le retour à la ligne suit-il la langue du texte ou celle de la personne ? (Unreal : celle du processus.)
+- Q-25 : quand l'interface est au repos, le moteur arrête-t-il aussi son rendu (Unreal : oui dans l'éditeur, non dans un jeu par défaut) ?
+- Q-26 : le limiteur d'activité arrête-t-il le monde de l'éditeur pendant un geste d'interface (Unreal : oui) ou ne ralentit-il que le dessin du monde ?
+
+**Actions et états pilotables liés à cette section.**
+
+| Action ou état | Nature | Canal dans Unreal | Pilotable sans interface graphique ? | Remarque |
+|---|---|---|:---:|---|
+| Autoriser la limitation globale | réglage | console | oui | actif par défaut |
+| Limiter selon le mouvement de la souris | réglage | console | oui | éteint par défaut |
+| Laisser l'interface s'endormir | réglage | console | oui | actif dans l'éditeur, éteint en jeu |
+| Délai de repos avant sommeil | réglage | console | oui | 0 s |
+| Cadence moyenne visée pour la réactivité | réglage | console | oui | 35 images par seconde |
+| Verrou dynamique du curseur (Windows) | réglage | console, lu au démarrage seulement | oui | actif |
+| Forme « aucune » du curseur = curseur invisible (Windows) | réglage | console | oui | éteint |
+| Entrée relative coupée (Linux) | réglage | ligne de commande, variable d'environnement | oui | |
+| Taille, espace, cadence de dessin, collision d'un plateau d'interface | réglage | éditeur de détails, code | partiel | |
+| Portée, source et utilisateur virtuel du pointeur de visée | réglage | éditeur de détails, code | partiel | 500 unités, monde |
+| Appuyer, relâcher, molette, touche du pointeur de visée | action | code | non | aucune commande par nom |
+| Demander ou rendre le mode réactif | action | code | non | |
+| Tri, largeur, colonnes visibles d'un tableau | action | interface, code | non | |

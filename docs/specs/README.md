@@ -53,8 +53,8 @@ sert aussi P8. Le chantier P3c n'a pas encore de spec : `ombres-ciel-et-image` e
 | [`renderer-scene-et-culling`](renderer-scene-et-culling.md) | P3 | `SCN-F#` | 12 | 4 | 13 | 11 | 7 | 7289 |
 | [`renderer-shading-et-eclairage`](renderer-shading-et-eclairage.md) | P3 | `SHG-F#` | 14 | 4 | 14 | 10 | 2 | 8856 |
 | [`upscaling-temporel`](upscaling-temporel.md) | P3 | `TSR-F#` | 11 | 4 | 18 | 12 | 7 | 8150 |
-| [`interface-en-jeu`](interface-en-jeu.md) | P3b | `GUI-F#` | 55 | 11 | 36 | 21 | 65 | 27345 |
-| [`editeur`](editeur.md) | P3b | `EDT-F#` | 60 | 12 | 76 | 51 | 159 | 38261 |
+| [`interface-en-jeu`](interface-en-jeu.md) | P3b | `GUI-F#` | 62 | 12 | 44 | 26 | 72 | 32019 |
+| [`editeur`](editeur.md) | P3b | `EDT-F#` | 68 | 12 | 87 | 57 | 170 | 43299 |
 | [`assets-registre-et-cook`](assets-registre-et-cook.md) | P4 | `AST-F#` | 13 | 6 | 22 | 12 | 9 | 8294 |
 | [`assets-chargement-et-streaming`](assets-chargement-et-streaming.md) | P4 | `STR-F#` | 16 | 7 | 12 | 10 | 3 | 8302 |
 | [`physique`](physique.md) | P5 | `PHY-F#` | 16 | 6 | 20 | 14 | 7 | 9062 |
@@ -89,13 +89,13 @@ concernées. Un défaut de spec peut citer plusieurs références.
 | D8 | 14 | 3 |
 | D9 | 7 | 3 |
 | D10 | 28 | 10 |
-| D11 | 4 | 2 |
+| D11 | 5 | 2 |
 | D12 | 13 | 4 |
-| D13 | 18 | 8 |
+| D13 | 19 | 9 |
 | D14 | 8 | 3 |
 | D15 | 45 | 12 |
-| D16 | 76 | 24 |
-| hors liste | 195 | |
+| D16 | 79 | 24 |
+| hors liste | 205 | |
 
 Les défauts « hors liste » sont des constats de lecture qui ne relèvent d'aucun des seize
 points du brief. Ils sont légitimes : le design de leur système doit y répondre aussi.
