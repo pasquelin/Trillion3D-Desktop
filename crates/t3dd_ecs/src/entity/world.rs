@@ -3808,35 +3808,6 @@ mod tests {
         World::new(&registry.freeze()?, &EcsRules::with_rules(facts))
     }
 
-    /// The budget of a creation batch is computed when the world takes its rules or the facts
-    /// of its step, and read as it is between: a new rate moves it, a call that changes nothing
-    /// keeps it, and new rules of another share move it too.
-    #[test]
-    fn the_budget_of_a_batch_follows_the_step_taken() -> Result<(), EcsError> {
-        let mut world = move_world()?;
-        let rules = *world.rules();
-        let fraction = rules.apply_batch_budget_fraction;
-        let step = rules.facts.step_nanos;
-        let budget_at = crate::registry::rules::share_of;
-        assert_eq!(world.batch_budget, budget_at(step, fraction));
-        // Another rate: the budget follows it.
-        let half = step / 2;
-        world.apply_step_facts(t3dd_base::NanoDuration(half), rules.facts.max_backlog_ticks)?;
-        assert_eq!(world.batch_budget, budget_at(half, fraction));
-        assert_ne!(world.batch_budget, budget_at(step, fraction));
-        // No new fact: the budget stays.
-        let kept = world.batch_budget;
-        let same = *world.rules();
-        world.apply_rules(&same)?;
-        assert_eq!(world.batch_budget, kept);
-        // Another share of the step, through the rules: the budget follows it.
-        let mut wider = *world.rules();
-        wider.apply_batch_budget_fraction = 0.5;
-        world.apply_rules(&wider)?;
-        assert_eq!(world.batch_budget, budget_at(half, 0.5));
-        Ok(())
-    }
-
     /// The times the columns of the stores were taken, by any change: the one counter both
     /// tests of a move read.
     fn holds(world: &World) -> u64 {
@@ -3966,6 +3937,34 @@ mod tests {
             world.destroy_now(second)?;
         }
         assert_eq!(world.apply.moved.room(), 0);
+        Ok(())
+    }
+
+    /// The budget of a creation batch is computed when the world takes its rules or the facts
+    /// of its step, and read as it is between: a new rate moves it, the same rules taken again
+    /// compute it again to the same value, and new rules of another share move it too.
+    #[test]
+    fn the_budget_of_a_batch_follows_the_step_taken() -> Result<(), EcsError> {
+        let mut world = move_world()?;
+        let rules = *world.rules();
+        let fraction = rules.apply_batch_budget_fraction;
+        let step = rules.facts.step_nanos;
+        let budget_at = crate::registry::rules::share_of;
+        assert_eq!(world.batch_budget, budget_at(step, fraction));
+        // Another rate: the budget follows it.
+        let half = step / 2;
+        world.apply_step_facts(t3dd_base::NanoDuration(half), rules.facts.max_backlog_ticks)?;
+        assert_eq!(world.batch_budget, budget_at(half, fraction));
+        assert_ne!(world.batch_budget, budget_at(step, fraction));
+        // The same rules taken again: the budget is computed again, to the same value.
+        let same = *world.rules();
+        world.apply_rules(&same)?;
+        assert_eq!(world.batch_budget, budget_at(half, fraction));
+        // Another share of the step, through the rules: the budget follows it.
+        let mut wider = *world.rules();
+        wider.apply_batch_budget_fraction = 0.5;
+        world.apply_rules(&wider)?;
+        assert_eq!(world.batch_budget, budget_at(half, 0.5));
         Ok(())
     }
 

@@ -1257,17 +1257,20 @@ mod tests {
         assert_eq!(share_of(u64::MAX, f64::NAN), 0);
         assert_eq!(share_of(u64::MAX, 2.0), u64::MAX);
         assert_eq!(share_of(1, f64::INFINITY), u64::MAX);
+        // The ends of the range of a share: none, and the whole.
+        assert_eq!(share_of(100, 0.0), 0);
+        assert_eq!(share_of(100, 1.0), 100);
     }
 
     /// The bound of the log at the limits of a count: past 2⁵³ a size is read as the nearest
-    /// real, `u64::MAX` − 1 saturates, and a floor or a cap at either end holds. Compared with a
-    /// reference written another way (the floor, then the cap raised to the floor) over the
-    /// share made whole by `whole_of`.
+    /// real, `u64::MAX` − 1 saturates, and a floor or a cap at either end holds. The loop
+    /// checks the order of the floor and the cap only: the reference takes the share by the
+    /// same formula, then the floor over a cap raised to it, for every floor and cap of the
+    /// limits; the values of the share itself are said once below.
     #[test]
     fn the_rule_of_the_log_holds_at_the_limits_of_a_count() {
         let reference = |allowed: u64, fraction: f64, floor: u64, cap: u64| {
-            let share = t3dd_base::noise::whole_of(t3dd_base::noise::real(allowed) * fraction);
-            share.max(floor).min(cap.max(floor))
+            share_of(allowed, fraction).max(floor).min(cap.max(floor))
         };
         let limits = [
             0,
