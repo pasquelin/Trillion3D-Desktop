@@ -591,20 +591,21 @@ const WAKE_WITHIN_STEPS: u64 = 4096;
 /// One round of a sleeper of `sleepers_of_two_tracks_stepping_at_once_all_wake`: `job`
 /// asleep until the step its track (`own`, the steps it ended) is at, then waited for while
 /// the tracks step (`other`, the steps the other ended); whether it was woken before both
-/// took `WAKE_WITHIN_STEPS` with the step of its track past its own all along.
+/// took `WAKE_WITHIN_STEPS` with the step of its track past its own all along, or else why
+/// it stopped waiting.
 fn sleep_once(
     registry: &Registry,
     job: crate::ids::JobId,
     track: TrackId,
     [own, other]: [&AtomicU64; 2],
     load: &Load,
-) -> bool {
+) -> Result<(), LoadEnd> {
     let due = own.load(Ordering::Acquire);
     let Some(inbound) = registry.track(track) else {
-        return false;
+        return Err(LoadEnd::TrackNotFound);
     };
     if !registry.sleep_until(job, track, TickIndex(due)) {
-        return false;
+        return Err(LoadEnd::SleepersFull);
     }
     // Since when the step of its track was last seen past its own, on each track.
     let (mut own_from, mut other_from) = (due, other.load(Ordering::Acquire));
@@ -612,7 +613,7 @@ fn sleep_once(
         // The steps read before the wake: a step ended has woken what it owed.
         let (own_now, other_now) = (own.load(Ordering::Acquire), other.load(Ordering::Acquire));
         if registry.jobs.take_wake(job) {
-            return true;
+            return Ok(());
         }
         if inbound.sleepers_due.load(Ordering::SeqCst) <= due {
             // A walk owes it: the waiting starts again.
@@ -620,23 +621,56 @@ fn sleep_once(
         } else if own_now >= own_from + WAKE_WITHIN_STEPS
             && other_now >= other_from + WAKE_WITHIN_STEPS
         {
-            return false;
+            return Err(LoadEnd::NotWoken);
         }
-        if !load.goes_on() {
-            return false;
-        }
+        load.goes_on()?;
         std::thread::yield_now();
     }
 }
 
-/// The time past which the load test stops waiting, whatever it waits for: a thread of a
-/// track stopped without a panic must not keep it running.
+/// The time past which the load test stops waiting for its sleepers and its rounds: a thread
+/// of a track stopped without a panic must not keep it running. It bounds those waits only,
+/// not a thread of a track blocked inside `step`, which the end of the test still joins.
 const LOAD_TIME_LIMIT: core::time::Duration = core::time::Duration::from_secs(60);
+
+/// Why the load test stopped before all its rounds: the first reason raised wins, so that a
+/// time out on a loaded machine is never taken for a sleeper lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadEnd {
+    /// A sleeper not woken while both tracks took `WAKE_WITHIN_STEPS` steps.
+    NotWoken,
+    /// `LOAD_TIME_LIMIT` past.
+    TimeOut,
+    /// A thread of a sleeper or of a track panicked.
+    Panic,
+    /// A thread of a track stopped stepping.
+    TrackStopped,
+    /// The track of a sleeper not found.
+    TrackNotFound,
+    /// The table of sleepers full: a sleeper refused.
+    SleepersFull,
+}
+
+impl core::fmt::Display for LoadEnd {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::NotWoken => write!(
+                f,
+                "a sleeper not woken while both tracks took {WAKE_WITHIN_STEPS} steps"
+            ),
+            Self::TimeOut => write!(f, "the time out, {LOAD_TIME_LIMIT:?}"),
+            Self::Panic => write!(f, "a thread panicked"),
+            Self::TrackStopped => write!(f, "a track stopped stepping"),
+            Self::TrackNotFound => write!(f, "the track of a sleeper not found"),
+            Self::SleepersFull => write!(f, "a sleeper refused: the table of sleepers full"),
+        }
+    }
+}
 
 /// What the threads of the load test share to know whether it goes on.
 struct Load {
-    /// Raised by a sleeper lost, or by a thread that panics.
-    lost: AtomicBool,
+    /// Why it stopped, the first reason raised.
+    end: std::sync::OnceLock<LoadEnd>,
     /// Lowered by a thread of a track that stops, or panics.
     up: [AtomicBool; 2],
     /// The rounds the sleepers met, counted: one per sleeper and round.
@@ -647,32 +681,47 @@ struct Load {
 impl Load {
     fn new() -> Self {
         Self {
-            lost: AtomicBool::new(false),
+            end: std::sync::OnceLock::new(),
             up: [AtomicBool::new(true), AtomicBool::new(true)],
             arrived: AtomicUsize::new(0),
             deadline: std::time::Instant::now() + LOAD_TIME_LIMIT,
         }
     }
 
-    /// Whether nothing was lost, both tracks step, and the time is not out.
-    fn goes_on(&self) -> bool {
-        !self.lost.load(Ordering::Acquire)
-            && self.up.iter().all(|up| up.load(Ordering::Acquire))
-            && std::time::Instant::now() < self.deadline
+    /// Raises `end`, unless a reason was raised before.
+    fn raise(&self, end: LoadEnd) {
+        // A reason already raised stays: the first wins.
+        let _first = self.end.set(end);
     }
 
-    /// One of `sleepers` meets the others at `round`: whether all came while the test goes
-    /// on. Never waits for one gone: a sleeper that stops raises `lost` first.
-    fn meet(&self, round: usize, sleepers: usize) -> bool {
+    /// Whether no reason was raised, both tracks step, and the time is not out; else the
+    /// reason, raised.
+    fn goes_on(&self) -> Result<(), LoadEnd> {
+        if let Some(&end) = self.end.get() {
+            return Err(end);
+        }
+        let end = if !self.up.iter().all(|up| up.load(Ordering::Acquire)) {
+            LoadEnd::TrackStopped
+        } else if std::time::Instant::now() >= self.deadline {
+            LoadEnd::TimeOut
+        } else {
+            return Ok(());
+        };
+        self.raise(end);
+        Err(end)
+    }
+
+    /// One of `sleepers` meets the others at `round`: all came while the test goes on, or
+    /// else why it stopped. Never waits for one gone: a sleeper that stops raises its reason
+    /// first.
+    fn meet(&self, round: usize, sleepers: usize) -> Result<(), LoadEnd> {
         self.arrived.fetch_add(1, Ordering::AcqRel);
         let all = sleepers * (round + 1);
         while self.arrived.load(Ordering::Acquire) < all {
-            if !self.goes_on() {
-                return false;
-            }
+            self.goes_on()?;
             std::thread::yield_now();
         }
-        true
+        Ok(())
     }
 }
 
@@ -685,13 +734,14 @@ impl Drop for Stepping<'_> {
     }
 }
 
-/// Raises `lost` when dropped during a panic: a sleeper that panics ends the rounds.
-struct LostOnPanic<'a>(&'a AtomicBool);
+/// Raises `LoadEnd::Panic` when dropped during a panic: a thread of a sleeper or of a track
+/// that panics ends the rounds, and says so.
+struct EndOnPanic<'a>(&'a Load);
 
-impl Drop for LostOnPanic<'_> {
+impl Drop for EndOnPanic<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            self.0.store(true, Ordering::Release);
+            self.0.raise(LoadEnd::Panic);
         }
     }
 }
@@ -723,16 +773,18 @@ fn sleepers_of_two_tracks_stepping_at_once_all_wake() -> Outcome {
     for _ in 0..per_track * tracks.len() {
         jobs.push(paused_job(&registry, &runner, &mut source)?);
     }
-    // Every sleeper sleeps once a round, all at once, while both tracks step; one lost, a
-    // panic, a track stopped or the time out ends the rounds of all.
+    // Every sleeper sleeps once a round, all at once, while both tracks step; the first
+    // reason to stop (`LoadEnd`) ends the rounds of all.
     let stop = AtomicBool::new(false);
     let load = Load::new();
     let sleepers = jobs.len();
     std::thread::scope(|scope| {
         for ((track, done), up) in stepping.iter_mut().zip(&steps).zip(&load.up) {
-            let (registry, stop) = (&registry, &stop);
+            let (registry, stop, load) = (&registry, &stop, &load);
             scope.spawn(move || {
                 let _up = Stepping(up);
+                // Dropped first: a panic is raised before the track is seen stopped.
+                let _panic = EndOnPanic(load);
                 while !stop.load(Ordering::Acquire) {
                     track.step(registry);
                     done.store(track.tick, Ordering::Release);
@@ -746,13 +798,14 @@ fn sleepers_of_two_tracks_stepping_at_once_all_wake() -> Outcome {
                 let on = rank % tracks.len();
                 let (registry, steps, load) = (&registry, &steps, &load);
                 scope.spawn(move || {
-                    let _lost = LostOnPanic(&load.lost);
+                    let _panic = EndOnPanic(load);
                     for round in 0..LOAD_ROUNDS {
                         let done = [&steps[on], &steps[1 - on]];
-                        if !load.meet(round, sleepers)
-                            || !sleep_once(registry, job, tracks[on], done, load)
+                        let met = load.meet(round, sleepers);
+                        if let Err(end) =
+                            met.and_then(|()| sleep_once(registry, job, tracks[on], done, load))
                         {
-                            load.lost.store(true, Ordering::Release);
+                            load.raise(end);
                             break;
                         }
                     }
@@ -761,14 +814,16 @@ fn sleepers_of_two_tracks_stepping_at_once_all_wake() -> Outcome {
             .collect();
         for sleeper in threads {
             if sleeper.join().is_err() {
-                load.lost.store(true, Ordering::Release);
+                load.raise(LoadEnd::Panic);
             }
         }
         stop.store(true, Ordering::Release);
     });
+    let end = load.end.get();
     assert!(
-        !load.lost.load(Ordering::Acquire),
-        "a sleeper not woken while both tracks took {WAKE_WITHIN_STEPS} steps"
+        end.is_none(),
+        "the load test stopped before its last round: {}",
+        end.map_or_else(String::new, ToString::to_string)
     );
     Ok(())
 }
