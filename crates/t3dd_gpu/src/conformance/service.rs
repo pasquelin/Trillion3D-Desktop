@@ -3,7 +3,7 @@
 //! resident only after the service point that follows their creation is played as a game
 //! plays it. Off the image; nothing is allocated in this layer.
 
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
@@ -11,34 +11,52 @@ use crate::retire::ServiceReport;
 
 /// Plays one service point of `device`, in the order of that of the module: the deposits
 /// drained, the objects served, the upload ring served and its background regions opened, the
-/// deposits reread, its end. Off the image. A second call while one runs on the same device
-/// returns at once, as `GpuDevice::serve_objects` does: never two service points at once on a
-/// device.
+/// deposits reread, its end. Off the image. Never two at once on a device: a call while one
+/// runs is refused.
 ///
 /// # Errors
 ///
-/// `gpu.usage_mismatch` on a device a module serves: its service points are the module's.
+/// `gpu.usage_mismatch` on a device a module serves: its service points are the module's; and
+/// for a call while another service point outside the module runs on the device.
 pub fn service_point(device: &GpuDevice) -> Result<ServiceReport, GpuError> {
     if device.objects.requester.is_some() {
         return Err(GpuError::UsageMismatch {
             what: "a service point outside the module, on a device a module serves",
         });
     }
-    let running = &device.background.outside_point;
-    // Acquire: the call that ran before gave the flag back after its end (release).
-    if running
-        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        return Ok(ServiceReport::default());
-    }
+    let Some(_running) = RunningPoint::take(&device.background.outside_point) else {
+        return Err(GpuError::UsageMismatch {
+            what: "a service point outside the module while another runs on the device",
+        });
+    };
     device.drain_every_queue();
     let report = device.serve_objects();
     let _ = device.serve_upload_ring(false);
     device.reread_every_queue();
     device.end_service_point();
-    running.store(false, Ordering::Release);
     Ok(report)
+}
+
+/// The flag of a service point outside the module that runs, held: given back when it falls,
+/// a panic of the service point included, so that a later call is never refused for it.
+struct RunningPoint<'a>(&'a AtomicBool);
+
+impl<'a> RunningPoint<'a> {
+    /// Takes `running`: `None` when a service point holds it already.
+    fn take(running: &'a AtomicBool) -> Option<Self> {
+        // Acquire: the point that ran before gave the flag back after its end (release).
+        running
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .ok()
+            .map(|_| Self(running))
+    }
+}
+
+impl Drop for RunningPoint<'_> {
+    fn drop(&mut self) {
+        // Release: what the service point did comes before the flag given back.
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 #[cfg(test)]
@@ -61,6 +79,39 @@ mod tests {
         GpuSystem::new(backend, None)
             .and_then(|mut system| system.open(REFERENCE_ADAPTER, &DeviceOptions::default()))
             .unwrap_or_else(|error| panic!("the device opens: {error}"))
+    }
+
+    #[test]
+    fn a_second_service_point_at_once_is_refused() {
+        let device = opened();
+        // One running on the device: a second is refused, never taken for one that ran.
+        device
+            .background
+            .outside_point
+            .store(true, core::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(
+            service_point(&device),
+            Err(GpuError::UsageMismatch { .. })
+        ));
+        device
+            .background
+            .outside_point
+            .store(false, core::sync::atomic::Ordering::SeqCst);
+        assert!(service_point(&device).is_ok());
+    }
+
+    #[test]
+    fn the_flag_of_a_running_point_falls_with_a_panic() {
+        let running = core::sync::atomic::AtomicBool::new(false);
+        let unwound = std::panic::catch_unwind(|| {
+            let Some(_held) = RunningPoint::take(&running) else {
+                return;
+            };
+            panic!("a service point that panics");
+        });
+        assert!(unwound.is_err());
+        assert!(!running.load(core::sync::atomic::Ordering::SeqCst));
+        assert!(RunningPoint::take(&running).is_some());
     }
 
     #[test]

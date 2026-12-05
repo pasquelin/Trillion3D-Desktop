@@ -379,7 +379,8 @@ struct Stage<'d> {
     deadline: Instant,
     ring: ReadbackRing,
     made: Vec<DeviceObject>,
-    /// Whether an object was made since the last service point the stage played.
+    /// Whether an object was made since the last service point the stage played, its ring of
+    /// reading back included.
     unserved: Cell<bool>,
     account: MemoryAccount,
     name: NameId,
@@ -400,7 +401,8 @@ impl<'d> Stage<'d> {
             deadline: Instant::now() + patience,
             ring,
             made: Vec::new(),
-            unserved: Cell::new(false),
+            // The ring of reading back is made: a service point before its first use.
+            unserved: Cell::new(true),
             account,
             name,
         })
@@ -826,6 +828,23 @@ mod tests {
             "{}: {outcome:?}",
             case.name()
         );
+    }
+
+    #[test]
+    fn a_stage_serves_its_ring_before_its_first_batch() {
+        let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
+        let stage =
+            Stage::open(&device, PATIENCE).unwrap_or_else(|error| panic!("a stage: {error:?}"));
+        // Its ring of reading back made, no other object: the first batch follows a service
+        // point all the same, which opens the background regions.
+        let tape = stage
+            .copies(QueueRole::Main, |_| Ok(()))
+            .unwrap_or_else(|error| panic!("a tape: {error:?}"));
+        let (batch, _) = stage
+            .encode(QueueRole::Main, &[&tape])
+            .unwrap_or_else(|error| panic!("a batch: {error:?}"));
+        assert!(device.begin_background_region().is_ok());
+        assert!(stage.submit(QueueRole::Main, batch, &[]).is_ok());
     }
 
     #[test]
