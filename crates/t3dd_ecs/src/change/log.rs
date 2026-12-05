@@ -523,8 +523,8 @@ impl StructureLog {
     /// version; says the gap when versions after `since` are lost. The segment that may hold
     /// the first record after `since` is found by halves among the bases of the segments, that
     /// record by halves in it (the bases of the segments and the versions of a segment only
-    /// grow): the cost is the records given and the segments they are in, plus two searches,
-    /// never the records older than `since`.
+    /// grow): the cost is the records given and the segments they are in, plus two searches by
+    /// halves, never a walk of the records at or before `since`.
     pub(crate) fn read_since(
         &self,
         since: WorldVersion,
