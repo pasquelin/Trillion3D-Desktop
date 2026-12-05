@@ -570,6 +570,28 @@ pub(crate) fn typed(hit: Hit) -> bool {
 }
 
 impl Inputs {
+    /// Greys the fields that edit the world, or plays them again (`refused`, as
+    /// [`crate::session::Editor::edits_refused`] says): the name in the details and over a row of
+    /// the tree, the position and the colour of the entity. Greyed, a field takes nothing, a text
+    /// typed in it kept as it is typed, its validation refused, until it plays again
+    /// ([`widgets::TextField`]). The one writing of what a world being made greys of the fields.
+    pub(crate) fn grey_edits(&mut self, refused: bool) {
+        self.actor_name.disabled = refused;
+        self.rename.field().disabled = refused;
+        if let Some(field) = self
+            .vectors
+            .get_mut(usize::from(crate::panels::VECTOR_POSITION))
+        {
+            field.grey(refused);
+        }
+        if let Some(field) = self
+            .colours
+            .get_mut(usize::from(crate::panels::ENTITY_COLOUR))
+        {
+            field.disabled = refused;
+        }
+    }
+
     /// Whether the vector of place `place` is moved by the engine, so played: the position, while
     /// the engine moves it; the others show values it does not have yet.
     pub(crate) fn vector_live(&self, place: u8) -> bool {
@@ -585,7 +607,13 @@ impl Inputs {
                 .get(usize::from(place))
                 .is_some_and(|field| !field.disabled),
             Hit::ActorName => !self.actor_name.disabled,
-            Hit::Vector(place) => self.vector_live(place),
+            Hit::Vector(place) => {
+                self.vector_live(place)
+                    && self
+                        .vectors
+                        .get(usize::from(place))
+                        .is_some_and(|field| !field.is_greyed())
+            }
             Hit::Colour(place) => self
                 .colours
                 .get(usize::from(place))
@@ -1001,12 +1029,11 @@ impl Paint<'_> {
     }
 
     /// The name of the actor chosen at `rect`, showing `name` unless it is being typed in (§4.3):
-    /// a field of text, its name typed kept by Enter, Tab or a press elsewhere; greyed while it is
-    /// `refused` for now (why), an edit under way undone.
+    /// a field of text, its name typed kept by Enter, Tab or a press elsewhere; while it is
+    /// `refused` for now, its bubble says why ([`Inputs::grey_edits`] greys it).
     pub(crate) fn actor_name(&mut self, rect: Rect, name: &str, refused: Option<Label>) {
         self.note(rect, refused.map_or(Hit::ActorName, Hit::Refused));
         let field = &mut self.inputs.actor_name;
-        field.disabled = refused.is_some();
         field.set(name);
         field.draw(
             self.canvas,

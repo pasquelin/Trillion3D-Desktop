@@ -348,9 +348,19 @@ impl NumberField {
     /// started from is shown again, none of it given. Whether one was.
     pub(crate) fn give_up(&mut self) -> bool {
         let typed = self.field.give_up();
+        if typed {
+            self.value = self.before;
+        }
+        self.give_up_gesture() || typed
+    }
+
+    /// Gives up the press or the run of keys under way, if one is, a value typed kept as it is
+    /// typed: the value the gesture started from is shown again, none of it given. Whether one
+    /// was.
+    pub(crate) fn give_up_gesture(&mut self) -> bool {
         let pressed = self.press.take().is_some();
         let run = std::mem::take(&mut self.run);
-        let under_way = typed || pressed || run;
+        let under_way = pressed || run;
         if under_way {
             self.value = self.before;
         }
@@ -635,6 +645,8 @@ impl NumberField {
         let disabled = self.disabled;
         let style = look.value_style;
         if self.is_editing() {
+            // Greyed while it is typed: what is typed is greyed with it.
+            self.field.disabled = disabled;
             self.field.draw_text(canvas, text, look, inner, "");
         } else {
             let top = text.centred(style, inner.y, inner.h);

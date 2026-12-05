@@ -1636,9 +1636,10 @@ impl Running {
         // follow it.
         let moved_outside = std::mem::take(&mut self.moved_outside);
         let applied = self.apply_calls();
-        // A world asked: once it is started, what edits the world under way is given up, what it
-        // showed put back in what it is made of; from there the rule that refuses edits holds, and
-        // what it greys is painted below. A world that cannot start gives up nothing.
+        // A world asked: once it is started, the gestures that edit the world under way are given
+        // up, what they showed put back in what it is made of, a text typed kept greyed; from
+        // there the rule that refuses edits holds, and what it greys is painted below. A world
+        // that cannot start gives up nothing.
         if let Some(asked) = self.session.editor.asked_world.take() {
             self.make_world(asked);
         }
@@ -1728,10 +1729,10 @@ impl Running {
         applied
     }
 
-    /// Gives up what edits the world under way ([`give_up_edits`]), as a world starts to be made:
-    /// what it showed is put back on the world ([`GivenUp::put_back`]), a field it was typed in
-    /// lets the focus go, a handle let go chooses nothing at its release. The entities whose
-    /// values are put back.
+    /// Gives up the gestures that edit the world under way ([`give_up_edits`]), as a world starts
+    /// to be made: what they showed is put back on the world ([`GivenUp::put_back`]), a handle let
+    /// go chooses nothing at its release; a text typed is kept. The entities whose values are put
+    /// back.
     fn give_up_edits(&mut self) -> [Option<EntityHandle>; 3] {
         let given_up = give_up_edits(
             &mut self.inputs,
@@ -1746,13 +1747,40 @@ impl Running {
             self.pressed_at = None;
         }
         let put_back = given_up.put_back(&mut self.session.swarm);
-        if self.focus.is_some_and(given_up_with_edits) {
-            self.focus = None;
-        }
-        self.naming = None;
         self.layer_stale = true;
         self.woken = true;
         put_back
+    }
+
+    /// Greys the fields that edit the world while their edits are refused, or plays them again
+    /// ([`crate::ui::Inputs::grey_edits`]), as a world starts or ends to be made. Played again, a
+    /// text typed that was left while it was refused is validated now, as leaving a field
+    /// validates it (`docs/specs/editeur.md`, 18.5); one that kept the focus goes on as typed.
+    fn follow_refusal(&mut self) {
+        let refused = self.session.editor.edits_refused().is_some();
+        self.inputs.grey_edits(refused);
+        self.layer_stale = true;
+        self.woken = true;
+        if refused {
+            return;
+        }
+        let left = [
+            Hit::ActorName,
+            Hit::Vector(panels::VECTOR_POSITION),
+            Hit::Colour(panels::ENTITY_COLOUR),
+            Hit::Tree,
+        ];
+        for hit in left {
+            let typed = match hit {
+                Hit::Tree => self.inputs.renaming.is_some(),
+                _ => self.inputs.typing(hit),
+            };
+            if typed && self.focus != Some(hit) {
+                let focus = self.focus.replace(hit);
+                self.give_focused(widgets::Event::FocusLost);
+                self.focus = focus;
+            }
+        }
     }
 
     /// The editor's flag of the full screen, and the one last asked, as the window says it: the
@@ -4090,9 +4118,10 @@ impl Running {
 
     /// Starts making a world of the entities that do not move and `boxes` boxes in its swarm, on
     /// a thread of its own: off the image. One at a time. The world read and the thread started,
-    /// what edits the world under way is given up ([`Self::give_up_edits`]) and what it put back
-    /// read again: a world that cannot start gives up nothing. No command is applied on the way:
-    /// none reaches the world between the start and the rule that refuses its edits.
+    /// the gestures that edit the world under way are given up ([`Self::give_up_edits`]) and what
+    /// they put back read again, the fields that edit it greyed ([`Self::follow_refusal`]): a world
+    /// that cannot start gives up nothing. No command is applied on the way: none reaches the
+    /// world between the start and the rule that refuses its edits.
     fn make_world(&mut self, boxes: u64) {
         let mut still = match self.session.swarm.still() {
             Ok(still) => still,
@@ -4132,6 +4161,7 @@ impl Running {
         let _ = given.send(values);
         self.session.editor.making = Some(boxes);
         self.making = Some((boxes, handles, receiver));
+        self.follow_refusal();
     }
 
     /// Takes the world made, if it is ready, in place of this one, which ends on a thread of its
@@ -4155,7 +4185,13 @@ impl Running {
         self.moved_outside = true;
         self.layer_stale = true;
         self.woken = true;
-        let (mut made, new) = made?;
+        let (mut made, new) = match made {
+            Ok(made) => made,
+            Err(message) => {
+                self.follow_refusal();
+                return Err(message);
+            }
+        };
         if self.session.swarm.paused() {
             made.toggle_pause();
         }
@@ -4167,7 +4203,17 @@ impl Running {
         let editor = &mut self.session.editor;
         let forgotten = editor.history.carry_over(renamed);
         editor.chosen = editor.chosen.and_then(renamed);
+        // A text typed while it was made is kept for the entity it was typed for.
         self.naming = self.naming.and_then(renamed);
+        self.colour_before = self
+            .colour_before
+            .and_then(|(entity, colour)| renamed(entity).map(|entity| (entity, colour)));
+        if let Some(entity) = self.inputs.renaming {
+            self.inputs.renaming = renamed(entity);
+            if self.inputs.renaming.is_none() {
+                self.inputs.rename.give_up();
+            }
+        }
         if forgotten > 0 {
             eprintln!("p2-apercu: {forgotten} edits of boxes no longer there forgotten");
         }
@@ -4179,6 +4225,7 @@ impl Running {
         if let Err(error) = ended {
             eprintln!("p2-apercu: the end of a world: {error}");
         }
+        self.follow_refusal();
         Ok(())
     }
 
@@ -9996,14 +10043,6 @@ fn apply(window: &Window, order: WindowOrder) {
     }
 }
 
-/// Whether the control `focus` lets the focus go when what edits the world is given up
-/// ([`give_up_edits`]): those whose edit it gives up, and those alone.
-fn given_up_with_edits(focus: Hit) -> bool {
-    focus == Hit::ActorName
-        || focus == Hit::Colour(panels::ENTITY_COLOUR)
-        || focus == Hit::Vector(panels::VECTOR_POSITION)
-}
-
 /// The entity whose handles are armed in the view: the one chosen, with the tool that moves; none
 /// with the tool that chooses, as the web editor's (a click picks, a drag moves nothing).
 fn armed(editor: &crate::session::Editor) -> Option<EntityHandle> {
@@ -10060,18 +10099,17 @@ impl GivenUp {
     }
 }
 
-/// Gives up, in `inputs` and `under_way`, all that edits the world under way, as a world being
-/// made refuses it from now: the name typed in the details or over a row of the tree, the
-/// position typed or dragged in its field, the colour typed or chosen in its picker, a handle of
-/// the view dragged. Each is left as it was before, no step of undo; what it showed of the world
-/// on the way is to be put back by what it gives ([`GivenUp::put_back`]). The one writing of that
-/// moment.
+/// Gives up, in `inputs` and `under_way`, the gestures that edit the world under way, as a world
+/// being made refuses them from now: the position dragged in its field, a handle of the view
+/// dragged, the colour changed in its picker. Each is left as it was before, no step of undo; what
+/// it showed of the world on the way is to be put back by what it gives ([`GivenUp::put_back`]).
+/// A text typed is kept as it is typed, never thrown away (`docs/specs/editeur.md`, 18.5): the name
+/// in the details or over a row of the tree, the position or the colour typed (still shown on its
+/// entity), greyed until the world is made ([`crate::ui::Inputs::grey_edits`]). The one writing of
+/// that moment.
 fn give_up_edits(inputs: &mut Inputs, under_way: UnderWay<'_>) -> GivenUp {
-    inputs.actor_name.give_up();
-    inputs.rename.give_up();
-    inputs.renaming = None;
     if let Some(field) = inputs.vectors.get_mut(usize::from(panels::VECTOR_POSITION)) {
-        field.give_up();
+        field.give_up_gesture();
     }
     let position = under_way
         .gesture
@@ -10084,15 +10122,23 @@ fn give_up_edits(inputs: &mut Inputs, under_way: UnderWay<'_>) -> GivenUp {
             None
         }
     };
-    let given_up = inputs
+    let colour = match inputs
         .colours
         .get_mut(usize::from(panels::ENTITY_COLOUR))
-        .map_or(widgets::ColorIntent::None, widgets::ColorField::give_up);
-    let shown_on = under_way.colour_before.take().map(|(entity, _)| entity);
-    let colour = match given_up {
-        widgets::ColorIntent::Cancelled(colour) => shown_on
+        .map_or(
+            widgets::ColorIntent::None,
+            widgets::ColorField::give_up_picker,
+        ) {
+        widgets::ColorIntent::Cancelled(colour) => under_way
+            .colour_before
+            .take()
+            .map(|(entity, _)| entity)
             .or(under_way.chosen)
             .map(|entity| (entity, rgb_of(colour))),
+        widgets::ColorIntent::Dismissed => {
+            *under_way.colour_before = None;
+            None
+        }
         _ => None,
     };
     GivenUp {
@@ -10566,26 +10612,34 @@ mod tests {
         assert_eq!(log.version, quiet + 1);
     }
 
-    /// A world begun lets go of the focus of the controls whose edit it gives up (the name, the
-    /// colour and the position of the entity chosen), and of those alone: the colour of the
-    /// ground of the view, typed, keeps its keys.
+    /// A world being made greys the fields that edit the entity chosen (its name, typed in the
+    /// details or over a row of the tree, its position and its colour), and those alone: the
+    /// colour of the ground of the view and the searches stay typed; it plays them again at its
+    /// end.
     #[test]
-    fn a_world_begun_lets_go_of_the_focus_of_the_controls_it_gives_up_alone() {
-        for hit in [
+    fn a_world_being_made_greys_the_fields_that_edit_the_world_alone() {
+        let mut inputs = Inputs::new();
+        let edits = [
             Hit::ActorName,
             Hit::Colour(panels::ENTITY_COLOUR),
             Hit::Vector(panels::VECTOR_POSITION),
-        ] {
-            assert!(given_up_with_edits(hit), "{hit:?}");
+        ];
+        let others = [Hit::Colour(panels::VIEWPORT_COLOUR), Hit::Search(0)];
+        inputs.position_live = true;
+        inputs.colours[usize::from(panels::VIEWPORT_COLOUR)].disabled = false;
+        inputs.grey_edits(true);
+        for hit in edits {
+            assert!(!inputs.can_type(hit), "{hit:?}");
         }
-        for hit in [
-            Hit::Colour(panels::VIEWPORT_COLOUR),
-            Hit::Vector(panels::VECTOR_ROTATION),
-            Hit::Vector(panels::VECTOR_SCALE),
-            Hit::Shelves,
-        ] {
-            assert!(!given_up_with_edits(hit), "{hit:?}");
+        assert!(inputs.rename.field().disabled, "the name over a row");
+        for hit in others {
+            assert!(inputs.can_type(hit), "{hit:?}");
         }
+        inputs.grey_edits(false);
+        for hit in edits {
+            assert!(inputs.can_type(hit), "{hit:?}");
+        }
+        assert!(!inputs.rename.field().disabled);
     }
 
     #[test]
@@ -10960,13 +11014,121 @@ mod tests {
         assert_eq!(armed(editor), None, "a world being made: nothing armed");
     }
 
-    /// As a world starts to be made, what edits the world under way is given up: the name typed
-    /// in the details and over a row of the tree, the position typed or dragged, the colour typed,
-    /// a handle dragged. What they showed is put back on the world, no step of undo, while the
-    /// rule that refuses edits already holds: a call waiting then is refused. A drag of another
-    /// sort goes on.
+    /// As a world starts to be made, a text typed is kept as it is typed, never thrown away (`docs/
+    /// specs/editeur.md`, 18.5: leaving a field validates it, it does not give it up): the name in
+    /// the details and over a row of the tree, the position and the colour typed, the colour typed
+    /// still shown on the entity.
     #[test]
-    fn what_edits_the_world_under_way_is_given_up_and_put_back_as_a_world_starts_to_be_made() {
+    fn a_text_typed_is_kept_as_a_world_starts_to_be_made() {
+        let mut swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(message) => panic!("{message}"),
+        };
+        let mut cube = None;
+        let walked = swarm.visit(|entity, seen| {
+            if seen.kind == EntityKind::Cube {
+                cube = Some(entity);
+            }
+        });
+        assert!(walked.is_ok());
+        let Some(cube) = cube else {
+            panic!("the box of the scene");
+        };
+        let look = widgets::Look::chart(1.0);
+        let text = crate::widgets::test_kit::text(1.0);
+        let rect = widgets::Rect::new(0, 0, 400, look.control);
+        let spec = widgets::NumberSpec::new(theme::POSITION_STEP, theme::POSITION_DECIMALS);
+        let mut inputs = Inputs::new();
+        inputs.actor_name.start_selected();
+        inputs
+            .actor_name
+            .event(widgets::Event::Text("Lamp"), rect, &look, &text);
+        inputs.rename.open("Box");
+        inputs
+            .rename
+            .event(widgets::Event::Text("Table"), rect, &look, &text);
+        inputs.renaming = Some(cube);
+        let position = &mut inputs.vectors[usize::from(panels::VECTOR_POSITION)];
+        position.start_typing(false, &spec, &look);
+        position.event(widgets::Event::Text("5"), rect, &spec, &look, &text);
+        let colour = &mut inputs.colours[usize::from(panels::ENTITY_COLOUR)];
+        colour.start_typing();
+        let shown = colour.event_field(widgets::Event::Text("#FF0000"), rect, &look, &text);
+        assert!(
+            matches!(shown, widgets::ColorIntent::Changed(_)),
+            "{shown:?}"
+        );
+        let before = Some((cube, [1, 2, 3]));
+        let mut colour_before = before;
+        let given_up = give_up_edits(
+            &mut inputs,
+            UnderWay {
+                gesture: &mut None,
+                drag: &mut None,
+                colour_before: &mut colour_before,
+                chosen: Some(cube),
+            },
+        );
+        let nothing = GivenUp {
+            position: None,
+            handle: None,
+            colour: None,
+        };
+        assert_eq!(given_up, nothing, "nothing put back");
+        assert_eq!(colour_before, before, "the colour typed still shown");
+        assert!(inputs.actor_name.is_editing());
+        assert_eq!(inputs.actor_name.text(), "Lamp");
+        assert_eq!(inputs.renaming, Some(cube));
+        assert_eq!(inputs.rename.field().text(), "Table");
+        assert_eq!(inputs.vectors[0].editing(), Some(0), "the position typed");
+        assert!(inputs.colours[0].is_typing(), "the colour typed");
+        // Greyed while the world is made: each takes nothing, neither a key nor its validation,
+        // what is typed kept as it is typed.
+        inputs.grey_edits(true);
+        let enter = widgets::Event::Key(widgets::Key::Enter, widgets::Mods::default());
+        for event in [widgets::Event::Text("x"), enter, widgets::Event::FocusLost] {
+            let name = inputs.actor_name.event(event, rect, &look, &text);
+            assert_eq!(name, Intent::None, "{event:?}");
+            let over = inputs.rename.event(event, rect, &look, &text);
+            assert_eq!(over, widgets::NameIntent::None, "{event:?}");
+            let position = inputs.vectors[0].event(event, rect, &spec, &look, &text);
+            assert_eq!(position, widgets::VectorIntent::None, "{event:?}");
+            let colour = inputs.colours[0].event_field(event, rect, &look, &text);
+            assert_eq!(colour, widgets::ColorIntent::None, "{event:?}");
+        }
+        assert_eq!(inputs.actor_name.text(), "Lamp");
+        assert_eq!(inputs.rename.field().text(), "Table");
+        assert_eq!(inputs.vectors[0].editing(), Some(0));
+        assert!(inputs.colours[0].is_typing());
+        // Played again at its end, what was typed is validated as it was typed.
+        inputs.grey_edits(false);
+        assert_eq!(
+            inputs.actor_name.event(enter, rect, &look, &text),
+            Intent::Submitted
+        );
+        assert_eq!(inputs.actor_name.text(), "Lamp");
+        assert_eq!(
+            inputs.rename.event(enter, rect, &look, &text),
+            widgets::NameIntent::Renamed("Table")
+        );
+        let position = inputs.vectors[0].event(enter, rect, &spec, &look, &text);
+        assert_eq!(
+            position,
+            widgets::VectorIntent::Axis(0, Intent::Committed(5.0))
+        );
+        let colour = inputs.colours[0].event_field(enter, rect, &look, &text);
+        assert_eq!(
+            colour,
+            widgets::ColorIntent::Committed(crate::canvas::rgb(255, 0, 0))
+        );
+    }
+
+    /// As a world starts to be made, the gestures that edit the world under way are given up: the
+    /// position dragged in its field, the colour changed in its picker, a handle dragged. What
+    /// they showed is put back on the world, no step of undo, while the rule that refuses edits
+    /// already holds: a call waiting then is refused. A drag of another sort goes on.
+    #[test]
+    fn the_gestures_that_edit_the_world_are_given_up_and_put_back_as_a_world_starts_to_be_made() {
         let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
             Ok(swarm) => swarm,
             Err(message) => panic!("{message}"),
@@ -11004,15 +11166,16 @@ mod tests {
         let look = widgets::Look::chart(1.0);
         let text = crate::widgets::test_kit::text(1.0);
         let mut inputs = Inputs::new();
-        inputs.actor_name.start_selected();
-        inputs.rename.open("Box");
-        inputs.renaming = Some(cube);
-        let spec = widgets::NumberSpec::new(theme::POSITION_STEP, theme::POSITION_DECIMALS);
-        inputs.vectors[usize::from(panels::VECTOR_POSITION)].start_typing(false, &spec, &look);
         let colour = &mut inputs.colours[usize::from(panels::ENTITY_COLOUR)];
         colour.set(crate::canvas::rgb(tint.red, tint.green, tint.blue));
-        colour.start_typing();
         let rect = widgets::Rect::new(0, 0, 400, look.control);
+        // Its picker opened by a click on its swatch, its colour typed while it is open.
+        let swatch = (look.swatch.0 as f32 / 2.0, look.control as f32 / 2.0);
+        for event in widgets::test_kit::click(swatch) {
+            colour.event_field(event, rect, &look, &text);
+        }
+        assert!(colour.is_open());
+        colour.start_typing();
         let typed = colour.event_field(widgets::Event::Text("#FF0000"), rect, &look, &text);
         assert!(
             matches!(typed, widgets::ColorIntent::Changed(_)),
@@ -11046,10 +11209,8 @@ mod tests {
             }
         );
         assert!(drag.is_none() && gesture.is_none() && colour_before.is_none());
-        assert!(!inputs.actor_name.is_editing(), "the name typed");
-        assert!(inputs.renaming.is_none(), "the name typed over a row");
-        assert_eq!(inputs.vectors[0].editing(), None, "the position typed");
-        assert!(!inputs.colours[0].is_typing(), "the colour typed");
+        assert!(!inputs.colours[0].is_open(), "the picker closed");
+        assert!(!inputs.colours[0].is_typing(), "the colour typed in it");
         // Put back on the world while the world asked already refuses edits: as it was, no step;
         // a call waiting at that moment, a second world or an edit, is refused at its boundary.
         session.editor.asked_world = Some(1);
