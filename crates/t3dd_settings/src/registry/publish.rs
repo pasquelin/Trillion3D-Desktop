@@ -239,6 +239,9 @@ impl SettingsVersion {
 /// The rank of the copy of each set, by its identity (`SettingSetDecl::identity`).
 pub type CopyRanks = FastMap<usize, usize>;
 
+/// The copies by the rank of their set in the registry; `None` for a set not received.
+pub type CopySlots = Vec<Option<Box<dyn SettingSetValue>>>;
+
 /// The copies of every set for a world, an output or a user profile that is born, with the
 /// changed fields of each: what an owner that is not a world of the ECS keeps, and what a
 /// world takes its resources from before its step 0.
@@ -246,7 +249,7 @@ pub type CopyRanks = FastMap<usize, usize>;
 pub struct PublishedCopies {
     /// The copies by the rank of their set in the registry: a buffer reaches its copy by
     /// that rank, without a search. A set the context does not receive has no copy.
-    sets: Vec<Option<Box<dyn SettingSetValue>>>,
+    sets: CopySlots,
     changed: Vec<FieldBits>,
     /// The rank of the copy of each set, by the address of its declaration, made as the
     /// copies are placed: a reader that names a set finds its copy without a search.
@@ -304,11 +307,13 @@ impl PublishedCopies {
     /// Takes the copies, to insert them as the resources of a world: indexed by the rank of
     /// their set in the registry, the rank `TrackDelta::set_rank` gives, so that the world
     /// applies its buffers at step 1c by that rank, without a search. A set the context does
-    /// not receive is `None`. With them, the rank of each copy by the address of its
-    /// declaration, the table made as the copies were placed: the world takes it as it is,
-    /// never making it again.
-    pub fn into_parts(self) -> (Vec<Option<Box<dyn SettingSetValue>>>, CopyRanks) {
-        (self.sets, self.ranks)
+    /// not receive is `None`. With them, what was made as the copies were placed, which the
+    /// world takes as it is, never making it again: the changed fields of each copy, all
+    /// cleared; the rank of each copy by the identity of its set; the list of the sets
+    /// changed, empty, its room reserved for every set.
+    pub fn into_parts(mut self) -> (CopySlots, Vec<FieldBits>, CopyRanks, Vec<usize>) {
+        self.clear_changed();
+        (self.sets, self.changed, self.ranks, self.touched)
     }
 
     /// The rank of the copy of `set`: one read of the table, never a walk of the copies.
@@ -476,14 +481,25 @@ mod tests {
     }
 
     #[test]
-    fn the_table_taken_with_the_copies_gives_the_rank_of_each() {
-        // Two sets at ranks apart, holes between them: the table handed over with the copies
-        // gives each set the rank of its copy, and nothing for a set no copy holds.
+    fn the_parts_taken_with_the_copies_are_those_made_as_they_were_placed() {
+        // Two sets at ranks apart, holes between them, one changed by a buffer: the table
+        // handed over with the copies gives each set the rank of its copy, and nothing for a
+        // set no copy holds; the changed fields come cleared, one per copy, sized to its set;
+        // the list of the sets changed comes empty, its room reserved for every set.
         let mut copies = PublishedCopies::default();
         copies.push(2, copy_of(ProbeSettings::DECL));
         copies.push(5, copy_of(OtherSettings::DECL));
-        let (sets, ranks) = copies.into_parts();
+        copies.apply_delta(&mut delta_of(OtherSettings::DECL, &[5], 9));
+        let (sets, changed, ranks, touched) = copies.into_parts();
         assert_eq!(sets.len(), 6);
+        assert_eq!(changed.len(), 6);
+        assert!(changed.iter().all(FieldBits::is_clear));
+        for (copy, bits) in sets.iter().zip(&changed) {
+            let fields = copy.as_ref().map_or(0, |copy| copy.decl().settings.len());
+            assert_eq!(bits, &FieldBits::for_fields(fields));
+        }
+        assert!(touched.is_empty());
+        assert!(touched.capacity() >= sets.len());
         assert_eq!(ranks.len(), 2);
         for (at, copy) in sets.iter().enumerate() {
             if let Some(copy) = copy {
