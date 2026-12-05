@@ -4,8 +4,9 @@
 //!
 //! Tab alone goes to the next field, Shift and Tab to the one before; Tab with Command, Control or
 //! Option is no walk (other commands hold it), and no field takes it either. Past the last field,
-//! the first; a field alone keeps the keys; with no field holding them, Tab gives them to the first
-//! field, Shift and Tab to the last.
+//! the first; a field alone keeps the keys. With no field holding them, the walk can give them to
+//! the first field (Shift and Tab: the last), but only the window of settings starts from there: in
+//! the main window, Tab walks only once a field holds the keys.
 
 use super::{Key, Mods};
 

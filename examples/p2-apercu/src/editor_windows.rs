@@ -1837,6 +1837,7 @@ fn sort_licences(order: &mut [usize], chosen: &mut Option<usize>, sort: Option<(
 /// the keys pass from the name to the folders, when its kind has some (`has_place`), or back to the
 /// name, all its text selected; a project, with no folder, keeps them in its name, all its text
 /// selected. The name left was validated by the Tab it took (`docs/specs/editeur.md`, 18.5).
+///
 /// Whether `event` was a Tab that walks ([`widgets::tab_way`]).
 fn tab_in_new_document(
     event: Event<'_>,

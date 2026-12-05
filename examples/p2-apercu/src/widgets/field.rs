@@ -7,7 +7,7 @@
 //! of several lines wraps its text at its words, Enter breaking a line.
 
 use super::edit::Edit;
-use super::{Cursor, Event, Intent, Key, Look, Rect, paint, tab_way};
+use super::{Cursor, Event, Intent, Key, Look, Mods, Rect, paint, tab_way};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
@@ -54,6 +54,12 @@ pub(crate) struct TextField {
     top_line: usize,
     /// Whether it cannot be played.
     pub(crate) disabled: bool,
+}
+
+/// Whether `key` held with `mods` validates a field being edited: Enter, or Tab that walks
+/// ([`tab_way`]).
+const fn validates(key: Key, mods: Mods) -> bool {
+    matches!(key, Key::Enter) || tab_way(key, mods).is_some()
 }
 
 /// The lines of `words` as a field of several lines shows them within `width` in `style`: each
@@ -335,7 +341,7 @@ impl TextField {
             }
             Event::Key(key, mods) if self.editing => match key {
                 // Tab with Command, Control or Option walks nowhere: the field keeps the keys.
-                Key::Enter | Key::Tab if key == Key::Enter || tab_way(key, mods).is_some() => {
+                _ if validates(key, mods) => {
                     self.editing = key == Key::Enter && self.searches();
                     if self.editing {
                         // A search validated stays edited: what Escape puts back is what it holds
