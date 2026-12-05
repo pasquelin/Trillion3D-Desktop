@@ -12,10 +12,22 @@ thread that makes an image, and its answer comes when it ends. Follow it with `j
 
 ## Not wired yet
 
-- **Only the reference backend opens a device.** No realization of Metal, Vulkan or
-  Direct3D 12 is in the module yet: `gpu.backend = auto` refuses by its name, and a binary
-  built with the option `reference-backend` of the crate of the module opens the reference
-  backend (`gpu.backend = reference`), which runs on the processor.
+- **Metal opens a device on the systems of Apple; nothing else does yet.** On macOS, iOS,
+  tvOS and visionOS, the module holds the realization of Metal, and `gpu.backend = auto` takes
+  it: the three commands above wait for, read and export what the graphics card itself holds.
+  Vulkan and Direct3D 12 are not in the module yet: on the other systems, `gpu.backend = auto`
+  refuses by its name. A binary built with the option `reference-backend` of the crate of the
+  module can still open the reference backend (`gpu.backend = reference`), which runs on the
+  processor.
+- **Under Metal, some reads are not carried yet.** A read of a part of a texture, and any read
+  of a texture of depth (`depth32_float`), is skipped as a path blocked (`gpu.path_blocked`,
+  naming the capability, `read_back_texture_region` or `depth_texture_copy`), counted with the
+  commands skipped, and nothing else in the frame changes: `gpu.resource.read` then answers
+  `gpu.stale_handle`, saying its copy was skipped at its encoding. A fault of the read (its
+  use, its region, its rows) is still said first, by its own code. The reference backend reads
+  both.
+- **Metal makes no surface yet.** Its surface comes with the second part of its work; until
+  then, a surface asked of Metal is refused (`gpu.path_blocked`, naming `surface`).
 
 ## The test pattern, written to a file
 
