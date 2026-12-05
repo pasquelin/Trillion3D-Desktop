@@ -33,6 +33,7 @@ use crate::registry::decl::{BundleValue, ComponentDecl, Storage};
 use crate::registry::detached::DetachedColumn;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
+use crate::registry::rules::EcsRules;
 use crate::registry::{ArchetypeId, ComponentKey};
 use crate::storage::Change;
 
@@ -456,8 +457,7 @@ impl World {
         origin: BatchOrigin,
     ) -> Result<BatchProgress, EcsError> {
         let rules = self.rules;
-        let step = rules.facts.step_nanos;
-        let budget = step_fraction(step, rules.apply_batch_budget_fraction);
+        let budget = self.batch_budget;
         let mut bound = match origin {
             BatchOrigin::World | BatchOrigin::Cell { .. } => Bound::Counts {
                 rows: u64::from(rules.world_batch_rows_per_step),
@@ -1236,11 +1236,18 @@ fn step_fraction(step_nanos: u64, fraction: f64) -> u64 {
     t3dd_base::noise::whole_of(t3dd_base::noise::real(step_nanos) * fraction)
 }
 
+/// The budget of the clock of a creation batch under `rules`: `ecs.apply.batch_budget_fraction`
+/// of their nominal step. Computed by the world when it takes its rules or the facts of its
+/// step, never by a batch (`World::batch_budget`).
+pub(crate) fn batch_budget_of(rules: &EcsRules) -> u64 {
+    step_fraction(rules.facts.step_nanos, rules.apply_batch_budget_fraction)
+}
+
 #[cfg(test)]
 mod tests {
     use t3dd_base::{GIB, KIB};
 
-    use super::step_fraction;
+    use super::{batch_budget_of, step_fraction};
     use crate::settings::{EcsApplySettings, EcsSettings};
     use crate::{EcsFacts, EcsRules};
 
@@ -1265,8 +1272,7 @@ mod tests {
                 },
                 ..EcsSettings::default()
             };
-            let rules = EcsRules::from_settings(&settings, facts);
-            step_fraction(rules.facts.step_nanos, rules.apply_batch_budget_fraction)
+            batch_budget_of(&EcsRules::from_settings(&settings, facts))
         };
         assert_eq!(budget(0.125), 1_000_000);
         assert_eq!(budget(0.5), 4_000_000);

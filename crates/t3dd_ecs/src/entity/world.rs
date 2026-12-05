@@ -29,7 +29,7 @@ use crate::change::log::{LOG_ACCOUNT, StructureLog};
 use crate::change::step::{NodeWrites, RunVersions};
 use crate::change::{VersionRange, WorldVersion};
 use crate::deferred::AuthorityCheck;
-use crate::deferred::batch::BatchCounters;
+use crate::deferred::batch::{BatchCounters, batch_budget_of};
 use crate::deferred::hooks::Hooks;
 use crate::deferred::lanes::{DeferredCells, RekeyedDeferred};
 use crate::deferred::plan::{ApplyRoom, ApplyState, MovedEntities};
@@ -289,6 +289,10 @@ pub struct World {
     /// The steps the structure log keeps: the window of the rules applied, the value written
     /// or the rule `auto` on the backlog of the track (`EcsRules::log_window`).
     pub(crate) log_window: u32,
+    /// The budget of the clock of a creation batch, in nanoseconds: `ecs.apply.batch_budget_fraction`
+    /// of the nominal step of the rules applied, computed when the rules or the facts of the step
+    /// change (`take_rules`), read by each batch.
+    pub(crate) batch_budget: u64,
     observers: Vec<Registered>,
     /// The versions of the step open, if one is: shares are refused inside one.
     pub(crate) step: Option<VersionRange>,
@@ -572,6 +576,7 @@ impl World {
             rules,
             given: rules,
             log_window: rules.log_window(),
+            batch_budget: batch_budget_of(&rules),
             observers: Vec::new(),
             step: None,
             version: 0,
@@ -1713,11 +1718,12 @@ impl World {
         Ok(())
     }
 
-    /// The rules `rules` become the world's: the window of its log, and the two values a
-    /// share reads in parallel, written here, at the boundary.
+    /// The rules `rules` become the world's: the window of its log, the budget of a creation
+    /// batch, and the two values a share reads in parallel, written here, at the boundary.
     fn take_rules(&mut self, rules: EcsRules) {
         self.rules = rules;
         self.log_window = rules.log_window();
+        self.batch_budget = batch_budget_of(&rules);
         self.cells
             .spare_per_column
             .store(rules.chunk_spare_per_column, Ordering::Relaxed);
@@ -3800,6 +3806,37 @@ mod tests {
             step_nanos: 8_333_333,
         };
         World::new(&registry.freeze()?, &EcsRules::with_rules(facts))
+    }
+
+    /// The budget of a creation batch is computed when the world takes its rules or the facts
+    /// of its step, and read as it is between: a new rate moves it, a call that changes nothing
+    /// keeps it, and new rules of another share move it too.
+    #[test]
+    fn the_budget_of_a_batch_follows_the_step_taken() -> Result<(), EcsError> {
+        let mut world = move_world()?;
+        let rules = *world.rules();
+        let fraction = rules.apply_batch_budget_fraction;
+        let step = rules.facts.step_nanos;
+        let budget_at = |nanos: u64, share: f64| {
+            t3dd_base::noise::whole_of(t3dd_base::noise::real(nanos) * share)
+        };
+        assert_eq!(world.batch_budget, budget_at(step, fraction));
+        // Another rate: the budget follows it.
+        let half = step / 2;
+        world.apply_step_facts(t3dd_base::NanoDuration(half), rules.facts.max_backlog_ticks)?;
+        assert_eq!(world.batch_budget, budget_at(half, fraction));
+        assert_ne!(world.batch_budget, budget_at(step, fraction));
+        // No new fact: the budget stays.
+        let kept = world.batch_budget;
+        let same = *world.rules();
+        world.apply_rules(&same)?;
+        assert_eq!(world.batch_budget, kept);
+        // Another share of the step, through the rules: the budget follows it.
+        let mut wider = *world.rules();
+        wider.apply_batch_budget_fraction = 0.5;
+        world.apply_rules(&wider)?;
+        assert_eq!(world.batch_budget, budget_at(half, 0.5));
+        Ok(())
     }
 
     /// The times the columns of the stores were taken, by any change: the one counter both
