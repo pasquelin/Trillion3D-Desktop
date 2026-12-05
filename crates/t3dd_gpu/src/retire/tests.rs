@@ -13,7 +13,7 @@ use t3dd_collections::{NameError, NameId, intern};
 
 use crate::backend::objects::{
     CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet,
-    ObjectBackend, RegionOutcome, Released, ResourceDesc,
+    ObjectBackend, RegionOutcome, Released, ResourceDesc, ServiceNote,
 };
 use crate::backend::submit::{
     BatchList, EncodeReport, KeptBatch, KeptStale, NativeBatch, ReadRingId, SlotRead,
@@ -872,13 +872,17 @@ impl ObjectBackend for ProbeDevice {
         self.inner.release(slot)
     }
 
-    fn service(&self) {
+    fn service(&self) -> ServiceNote {
         if let Some(note) = &self.ends
             && note.log.panic_at_service.swap(false, Ordering::SeqCst)
         {
             panic!("the service point of the device panics, as the test asks");
         }
-        self.inner.service();
+        self.inner.service()
+    }
+
+    fn heap_bytes(&self, heap: NativeSlot) -> Result<u64, GpuError> {
+        self.inner.heap_bytes(heap)
     }
 
     fn is_ready(&self, slot: NativeSlot) -> bool {

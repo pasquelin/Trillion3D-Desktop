@@ -23,7 +23,7 @@ use t3dd_journal::journal;
 use t3dd_tasks::{BlockOutput, FrameTask, PlanInput, TaskContext, TaskFault, WorkPlan};
 
 use crate::backend::DeviceOptions;
-use crate::backend::objects::{NativeQueue, NativeSlot, NativeWait};
+use crate::backend::objects::{GrowthRefusal, NativeQueue, NativeSlot, NativeWait};
 use crate::backend::submit::{
     BatchKind, BatchList, EncodeReport, KeptBatch, NativeBatch, SkipReason,
 };
@@ -307,6 +307,9 @@ pub(crate) struct ImageWork {
     /// The kept tapes encoded in an image instead of resubmitted since the opening:
     /// `encode.kept_reencoded` of `gpu.status`.
     kept_reencoded: AtomicU64,
+    /// `encode.image_case_growth_refused` of `gpu.status`: the growths of the cases of image
+    /// refused at the service point since the opening.
+    image_case_growth_refused: AtomicU64,
 }
 
 impl core::fmt::Debug for ImageWork {
@@ -362,6 +365,7 @@ impl ImageWork {
             skipped: core::array::from_fn(|_| AtomicU64::new(0)),
             kept: AtomicRefCell::new(Vec::with_capacity(kept_places)),
             kept_reencoded: AtomicU64::new(0),
+            image_case_growth_refused: AtomicU64::new(0),
         })
     }
 
@@ -369,6 +373,28 @@ impl ImageWork {
     pub(crate) fn kept_reencoded(&self) -> u64 {
         // Relaxed: a count shown, never a proof.
         self.kept_reencoded.load(Ordering::Relaxed)
+    }
+
+    /// Counts a growth of the cases of image the realization refused at the service point, and
+    /// says it in the journal, channel `gpu`: once per note, the realization trying it again
+    /// only once something changed.
+    pub(crate) fn say_growth_refused(&self, refusal: GrowthRefusal) {
+        // Relaxed: a count shown, never a proof.
+        self.image_case_growth_refused
+            .fetch_add(1, Ordering::Relaxed);
+        journal!(
+            warn,
+            GPU_CHANNEL,
+            "the reserves of image of {} parts were refused at the service point ({}); the next images take the parts reserved",
+            refusal.wanted,
+            refusal.error.code()
+        );
+    }
+
+    /// The growths of the cases of image refused at the service point since the opening.
+    pub(crate) fn image_case_growth_refused(&self) -> u64 {
+        // Relaxed: a count shown, never a proof.
+        self.image_case_growth_refused.load(Ordering::Relaxed)
     }
 
     /// Puts each kept form of `notes` into the list of its queue, then discards the lists:

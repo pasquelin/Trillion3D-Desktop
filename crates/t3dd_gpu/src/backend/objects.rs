@@ -124,15 +124,35 @@ pub enum ResourceDesc<'a> {
     Buffer(&'a BufferDesc),
     /// A texture.
     Texture(&'a TextureDesc),
+    /// A heap: what the API makes for its bytes.
+    Heap(&'a HeapDesc),
 }
 
-/// What a resource takes in a heap, as the API gives it.
+/// What a resource takes in a heap, as the API gives it; for a heap, what the API makes for it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Footprint {
     /// Its size, in bytes.
     pub bytes: u64,
-    /// The alignment of its offset, in bytes: a power of two.
+    /// The alignment of its offset, in bytes: a power of two; for a heap, which has no offset,
+    /// the step its size is rounded to.
     pub align: u64,
+}
+
+/// What a service point did that the layer says: one word and one refusal, returned by value.
+#[must_use]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ServiceNote {
+    /// The growth of the reserves of image tried at this service point and refused.
+    pub growth_refused: Option<GrowthRefusal>,
+}
+
+/// A growth of the reserves of image refused at a service point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrowthRefusal {
+    /// The parts wanted.
+    pub wanted: u32,
+    /// The refusal of the API, by its code.
+    pub error: GpuError,
 }
 
 /// The memory of the device as the system reads it now.
@@ -214,7 +234,11 @@ pub trait ObjectBackend: Send + Sync {
     /// Once per service point, before the releases: moves the proof of the releases forward
     /// without ever waiting for the GPU; it reads only what the GPU has already reached. It
     /// also frees the abandoned cases of reading back whose writer is done, never waiting.
-    fn service(&self);
+    ///
+    /// A growth of the reserves of image refused is returned once per number of parts wanted,
+    /// and tried again only when more parts are wanted or a native object was destroyed since;
+    /// never at each service point.
+    fn service(&self) -> ServiceNote;
 
     /// Whether `slot` is resident, so that a batch may name it: one load of its word of state.
     fn is_ready(&self, slot: NativeSlot) -> bool;
@@ -228,6 +252,15 @@ pub trait ObjectBackend: Send + Sync {
     ///
     /// What the description refused, by its code.
     fn footprint(&self, resource: ResourceDesc<'_>) -> Result<Footprint, GpuError>;
+
+    /// The bytes the API made for the heap `heap`, at least those asked: off the image, after
+    /// its `create`; a reading of the table.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.wrong_device` for a slot of another device; `gpu.stale_handle` for one of another
+    /// generation; `gpu.usage_mismatch` for a slot that is not a heap.
+    fn heap_bytes(&self, heap: NativeSlot) -> Result<u64, GpuError>;
 
     /// The budget of the memory and its use, read now: at the service point.
     fn memory(&self) -> MemoryReading;
@@ -286,7 +319,8 @@ pub trait ObjectBackend: Send + Sync {
     ///
     /// # Errors
     ///
-    /// `gpu.usage_mismatch` for a buffer without the mark of the upload ring;
-    /// `gpu.stale_handle`.
+    /// `gpu.usage_mismatch` for a buffer without the mark of the upload ring, and for the ring it
+    /// takes its slices from already: a ring left never serves again, and the one in use is never
+    /// switched to; nothing changed. `gpu.stale_handle`.
     fn switch_upload_ring(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError>;
 }

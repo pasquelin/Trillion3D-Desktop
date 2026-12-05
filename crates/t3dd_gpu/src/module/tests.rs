@@ -2064,12 +2064,14 @@ mod objects_served {
     };
 
     use super::*;
+    use crate::backend::objects::GrowthRefusal;
     use crate::binding::{SamplerDesc, ViewDesc, ViewResource};
+    use crate::commands::memory::memory_status_of;
     use crate::commands::memory::{
         DescriptionResult, MemoryReport, MemoryStatusResult, PRESSURE_CHANGED, QueueListResult,
         ResourceEntryResult, ResourceListResult, TRIMMED,
     };
-    use crate::commands::status::NoDevice;
+    use crate::commands::status::{NoDevice, encode_status_of};
     use crate::memory::heap::TrimReport;
     use crate::memory::kinds::{
         DeviceObject, MemoryKind, Placement, TextureDesc, TextureFormat, TextureUsage,
@@ -2482,6 +2484,108 @@ mod objects_served {
         assert_eq!(device.resource(DeviceObject::Heap(heap)), None);
         assert_eq!((held(&device), device.memory_status().taken_bytes), before);
         assert!(!running.asked());
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    /// Fixed (test): the step the reference rounds its heaps to, for the tests of their bytes.
+    const HEAP_STEP: u64 = 4_096;
+
+    #[test]
+    fn a_heap_counts_the_bytes_its_realization_made() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        reference(&device).make_heaps(HEAP_STEP, 0);
+        let taken = || memory_status_of(&device, None).taken_bytes;
+        let before = taken();
+        // A heap of one byte: its footprint is the step, and the budget takes what was made.
+        let heap = device.create_heap(&heap_desc(1))?;
+        assert_eq!(taken(), before + HEAP_STEP);
+        let entry = device.resource(DeviceObject::Heap(heap));
+        assert_eq!(
+            entry.map(|entry| (entry.bytes, entry.taken_bytes)),
+            Some((1, Some(HEAP_STEP))),
+            "the bytes asked, and those made"
+        );
+        assert_eq!(memory_status_of(&device, None).heaps_past_footprint, 0);
+        // Released, it gives back what it took.
+        assert_eq!(device.destroy(DeviceObject::Heap(heap)), Ok(()));
+        running.lot();
+        assert_eq!(device.resource(DeviceObject::Heap(heap)), None);
+        assert_eq!(taken(), before);
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    /// Fixed (format): what the journal says of a heap made past its footprint; written by the
+    /// test that sets the reference to do so, alone.
+    const HEAP_PAST_SAID: &str = "the API made a heap of other bytes than its footprint";
+
+    #[test]
+    fn a_heap_made_past_its_footprint_is_said() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        reference(&device).make_heaps(HEAP_STEP, HEAP_STEP);
+        let before = (
+            memory_status_of(&device, None).taken_bytes,
+            t3dd_journal::newest_sequence(),
+        );
+        let heap = device.create_heap(&heap_desc(1))?;
+        let status = memory_status_of(&device, None);
+        assert_eq!(status.heaps_past_footprint, 1);
+        assert_eq!(
+            status.taken_bytes,
+            before.0 + 2 * HEAP_STEP,
+            "the bytes made"
+        );
+        assert_eq!(
+            journal_lines_after(before.1, GPU_CHANNEL, HEAP_PAST_SAID)?,
+            1
+        );
+        assert_eq!(device.destroy(DeviceObject::Heap(heap)), Ok(()));
+        running.lot();
+        assert_eq!(memory_status_of(&device, None).taken_bytes, before.0);
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    /// Fixed (format): what the journal says of the growth the test of a refused growth sets
+    /// the reference to refuse; written by it alone.
+    const GROWTH_REFUSED_SAID: &str =
+        "the reserves of image of 3 parts were refused at the service point (gpu.table_full)";
+
+    #[test]
+    fn a_refused_growth_of_the_image_cases_is_said_once() -> Outcome {
+        let running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        let refused = || encode_status_of(&device).image_case_growth_refused;
+        assert_eq!(refused(), 0);
+        reference(&device).refuse_growth_once(GrowthRefusal {
+            wanted: 3,
+            error: GpuError::TableFull {
+                table: "buffers",
+                capacity: 1,
+                setting: "gpu.objects.max_buffers",
+            },
+        });
+        let before = t3dd_journal::newest_sequence();
+        let _ = device.serve_objects();
+        assert_eq!(refused(), 1);
+        assert_eq!(
+            journal_lines_after(before, GPU_CHANNEL, GROWTH_REFUSED_SAID)?,
+            1
+        );
+        // The next service point, without a refusal, says nothing more.
+        let before = t3dd_journal::newest_sequence();
+        let _ = device.serve_objects();
+        assert_eq!(refused(), 1);
+        assert_eq!(
+            journal_lines_after(before, GPU_CHANNEL, GROWTH_REFUSED_SAID)?,
+            0
+        );
         drop(device);
         running.stop();
         Ok(())

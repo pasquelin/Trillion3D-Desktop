@@ -32,7 +32,7 @@ use t3dd_gpu::{
     GpuError, GpuSystem, HandleTable, HeapDesc, KeptBatch, KeptStale, MemoryKind, MemoryPressure,
     MemoryReading, NativeBatch, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend,
     Placement, QueueRole, RangeBuffer, ReadRingId, RegionOutcome, Released, ResourceDesc,
-    ResourceState, SamplerDesc, SlotRead, SubmitBackend, SurfaceBackend, SurfaceDesc,
+    ResourceState, SamplerDesc, ServiceNote, SlotRead, SubmitBackend, SurfaceBackend, SurfaceDesc,
     SurfaceMaking, SurfaceTarget, TextureDesc, TextureFormat, TextureUsage, TimelinePoint,
     TrimReport, UploadBytes, ViewDesc, ViewResource, WaitOutcome,
 };
@@ -197,13 +197,13 @@ impl ObjectBackend for WrappedDevice {
         self.0.release(slot)
     }
 
-    fn service(&self) {
+    fn service(&self) -> ServiceNote {
         if let Some(device) = DEVICE.get().and_then(Weak::upgrade) {
             let nested = device.serve_objects();
             assert_eq!((nested.released, nested.trim), (0, TrimReport::default()));
             NESTED.fetch_add(1, Ordering::Relaxed);
         }
-        self.0.service();
+        self.0.service()
     }
 
     fn is_ready(&self, slot: NativeSlot) -> bool {
@@ -216,6 +216,10 @@ impl ObjectBackend for WrappedDevice {
 
     fn footprint(&self, resource: ResourceDesc<'_>) -> Result<Footprint, GpuError> {
         self.0.footprint(resource)
+    }
+
+    fn heap_bytes(&self, heap: NativeSlot) -> Result<u64, GpuError> {
+        self.0.heap_bytes(heap)
     }
 
     fn memory(&self) -> MemoryReading {

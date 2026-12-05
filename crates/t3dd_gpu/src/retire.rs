@@ -242,8 +242,11 @@ impl KeptResource for TextureInfo {
 /// What a table keeps of a heap.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct HeapInfo {
-    /// Its bytes.
+    /// Its bytes, as asked: the bound of its placements, the same on every realization.
     pub(crate) bytes: u64,
+    /// The bytes the API made of it, taken from the budget at its creation and given back as
+    /// they are at its release.
+    pub(crate) taken: u64,
     /// The kind of memory of what is placed in it.
     pub(crate) kind: MemoryKind,
     /// The account of the module that asked it.
@@ -1110,7 +1113,9 @@ impl GpuDevice {
             }
         };
         let backend = self.backend_ref();
-        backend.service();
+        if let Some(refusal) = backend.service().growth_refused {
+            self.image.say_growth_refused(refusal);
+        }
         let mut report = ServiceReport {
             budget: objects.budget.read(backend.memory()),
             ..ServiceReport::default()
@@ -1227,7 +1232,7 @@ impl GpuDevice {
             }
             RetiredKind::Heap => {
                 if let Some(info) = objects.heaps.release(handle) {
-                    objects.budget.give(info.bytes);
+                    objects.budget.give(info.taken);
                 }
             }
             RetiredKind::View => {

@@ -621,6 +621,14 @@ impl ReferenceObjects {
     pub(super) fn footprint(&self, resource: ResourceDesc<'_>) -> Result<Footprint, GpuError> {
         let bytes = match resource {
             ResourceDesc::Buffer(desc) => desc.bytes,
+            ResourceDesc::Heap(desc) => {
+                if desc.bytes == 0 {
+                    return Err(GpuError::InvalidDescription {
+                        reason: "a heap has bytes",
+                    });
+                }
+                desc.bytes
+            }
             ResourceDesc::Texture(desc) => {
                 if desc.width == 0
                     || desc.height == 0
@@ -641,6 +649,26 @@ impl ReferenceObjects {
             });
         }
         Ok(Footprint { bytes, align: 1 })
+    }
+
+    /// The bytes it made for the heap `heap`, live or retiring.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.wrong_device`, `gpu.stale_handle`; `gpu.usage_mismatch` for an object that is not a
+    /// heap.
+    pub(super) fn heap_bytes(&self, heap: NativeSlot) -> Result<u64, GpuError> {
+        const OBJECT: &str = "heap";
+        match self.find(heap) {
+            Found::Here(rank, word) if word.kind == NativeKind::Heap => {
+                Ok(self.bytes[rank].load(Ordering::Relaxed))
+            }
+            Found::Here(..) => Err(GpuError::UsageMismatch {
+                what: "the bytes of an object that is not a heap",
+            }),
+            Found::OtherDevice => Err(GpuError::WrongDevice { object: OBJECT }),
+            Found::Gone => Err(GpuError::StaleHandle { object: OBJECT }),
+        }
     }
 
     /// The budget and the bytes held by heaps and resources of their own allocation: what the

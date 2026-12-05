@@ -322,28 +322,71 @@ impl GpuDevice {
             // the word it reads again. Published with the heap's word (release) as well.
             flag.store(block.is_some(), Ordering::Release);
         }
-        let native = match self.backend_ref().create(&CreateRequest::Heap(desc)) {
-            Ok(native) => native,
+        let backend = self.backend_ref();
+        // The footprint first: what the API will make for these bytes, by the rule the
+        // realization knows; refused, nothing is made.
+        let made = backend
+            .footprint(ResourceDesc::Heap(desc))
+            .and_then(|footprint| {
+                backend
+                    .create(&CreateRequest::Heap(desc))
+                    .map(|native| (native, footprint))
+            });
+        let (native, footprint) = match made {
+            Ok(made) => made,
             Err(error) => {
                 objects.heaps.put_back(index);
                 return Err(error);
             }
         };
+        let taken = self.heap_taken(native, desc.bytes, footprint.bytes);
         let handle = objects.heaps.publish(
             index,
             native,
             HeapInfo {
                 bytes: desc.bytes,
+                taken,
                 kind: desc.kind,
                 account: desc.account,
                 name: desc.name,
                 block,
             },
         );
-        // A heap takes the size it was made of: the API gives no footprint of a heap of its
-        // own, and one that rounds a heap up is counted short by the rounding.
-        objects.budget.take(desc.bytes);
+        // A heap takes the bytes the API made of it, given back as they are at its release.
+        objects.budget.take(taken);
         Ok((HeapId::from_raw(handle), native))
+    }
+
+    /// The bytes the API made for the heap `native`, asked of `asked` bytes and of `footprint`
+    /// by the rule of its realization: a size other than the footprint is counted and said
+    /// once, the bytes made counted all the same; a reading refused counts the footprint, said.
+    /// Off the frame, once per heap.
+    fn heap_taken(&self, native: NativeSlot, asked: u64, footprint: u64) -> u64 {
+        match self.backend_ref().heap_bytes(native) {
+            Ok(made) => {
+                if made != footprint {
+                    self.objects.budget.note_heap_past_footprint();
+                    journal!(
+                        warn,
+                        GPU_CHANNEL,
+                        "the API made a heap of other bytes than its footprint: its rule of rounding is not the one the realization knows ({} bytes asked, a footprint of {}, {} made)",
+                        asked,
+                        footprint,
+                        made
+                    );
+                }
+                made
+            }
+            Err(error) => {
+                journal!(
+                    warn,
+                    GPU_CHANNEL,
+                    "the size of a heap just made was refused ({}): its footprint is counted",
+                    error.code()
+                );
+                footprint
+            }
+        }
     }
 
     /// Makes a buffer of `desc`, placed at `at` or in the memory the device chooses. A placed

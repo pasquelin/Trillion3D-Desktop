@@ -3,6 +3,7 @@
 //! here when something changes (the installation, a new reading of the adapters), off the
 //! frame: a command reads a copy, and nothing is computed per image.
 
+use core::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use t3dd_base::HasErrorCode;
@@ -148,6 +149,11 @@ pub(crate) struct EncodeStatus {
     /// The kept tapes encoded in an image instead of resubmitted since the opening (no part,
     /// no form, a form refused, past the budget of closures): a still scene reads it unchanged.
     pub(crate) kept_reencoded: u64,
+    /// The parts whose reserves of image the last image had; 0 without a device.
+    pub(crate) image_cases_reserved: u32,
+    /// The growths of the cases of image refused at the service point since the opening, each
+    /// said in the journal (channel `gpu`).
+    pub(crate) image_case_growth_refused: u64,
 }
 
 /// The commands skipped at their encoding since the opening, by reason; 0 without a device.
@@ -186,6 +192,9 @@ pub(crate) fn encode_status_of(device: &GpuDevice) -> EncodeStatus {
         case_bound: device.image.case_bound,
         image_cases: device.image.image_cases,
         kept_reencoded: device.image.kept_reencoded(),
+        // Relaxed: a count shown, never a proof.
+        image_cases_reserved: device.image.reserved_parts.load(Ordering::Relaxed),
+        image_case_growth_refused: device.image.image_case_growth_refused(),
     }
 }
 
