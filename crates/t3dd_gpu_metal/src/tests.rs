@@ -4,24 +4,30 @@
 //! under a slice).
 
 use core::time::Duration;
-use std::sync::Barrier;
+use std::sync::{Arc, Barrier};
 use std::time::Instant;
 
 use t3dd_alloc::{MemoryAccount, declare_account};
-use t3dd_base::NanoDuration;
+use t3dd_base::{ModuleName, NanoDuration};
 use t3dd_collections::{NameId, intern};
 use t3dd_gpu::{
     AccessMask, AdapterChoice, BackendOptions, BackgroundSubmit, BlockReason, BufferDesc, BufferId,
     BufferRange, BufferRef, BufferTexels, BufferUsage, ColorAttachment, CommandTape, CreateRequest,
     DeviceObject, DeviceOptions, EncodeReport, GpuDevice, GpuError, GpuSystem, HeapDesc,
-    LoadAction, MemoryKind, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet,
-    ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome,
+    LoadAction, MemoryKind, NativeEncodeTask, NativePlacement, NativeQueue, NativeSlot, NativeWait,
+    NotYet, ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome,
     ReadSource, ReadTicket, ReadbackRing, RegionOutcome, Released, RenderPassDesc, ResourceDesc,
-    ResourceState, SkipReason, StageMask, StoreAction, SubmitBackend, SyncCut, Technique,
-    TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, WaitOutcome,
+    ResourceState, SkipReason, StageMask, StoreAction, SubmitBackend, SubmitTask, SyncCut,
+    Technique, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
+    WaitOutcome,
 };
 
 use t3dd_metal_bridge as bridge;
+use t3dd_tasks::{
+    AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, Count, ExclusiveTask, GraphSlot,
+    GraphSpec, NativeThreads, NodeKind, NodeSpec, RunWait, Scheduler, SchedulerConfig, VersionBase,
+};
+use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 use crate::device::MetalDevice;
 use crate::table::{BufferShape, Found, Native};
@@ -160,6 +166,84 @@ fn texture_desc(format: TextureFormat, usage: TextureUsage) -> TextureDesc {
         kind: MemoryKind::Device,
         account: account(),
         name: name(),
+    }
+}
+
+/// A scheduler of one worker of frame, whose service never helps the frame, running the graph of
+/// an image of one device: its encoding, then its submission.
+pub(crate) struct Images {
+    me: AttachedThread,
+    slot: GraphSlot,
+    // Dropped last: the thread attached and the graph go before it.
+    _scheduler: Scheduler,
+}
+
+impl Images {
+    pub(crate) fn new(device: &Arc<GpuDevice>) -> Self {
+        let description = TopologyDescription::of_levels(
+            vec![LevelDescription::cores("Performance", 2)],
+            128,
+            16_384,
+        );
+        let topology = CpuTopology::from_description(&description)
+            .unwrap_or_else(|error| panic!("a topology: {error}"));
+        let config = SchedulerConfig {
+            frame_workers: Count::Set(1),
+            service_workers: Count::Set(1),
+            max_participants: Count::Set(2),
+            service_helps_frame: Choice::Off,
+            stack_bytes_frame: 256 << 10,
+            stack_bytes_service: 256 << 10,
+            arena_initial_bytes: Some(64 << 10),
+            ..SchedulerConfig::default()
+        };
+        let scheduler = Scheduler::start_with(&config, &topology, Box::new(NativeThreads))
+            .unwrap_or_else(|error| panic!("a scheduler: {error}"));
+        let me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
+            .unwrap_or_else(|error| panic!("attached: {error}"));
+        let module = ModuleName("gpu");
+        let submit: Box<dyn ExclusiveTask> = Box::new(SubmitTask::new(device));
+        let nodes = vec![
+            NodeSpec::new(
+                "encode",
+                module,
+                NodeKind::Parallel(Box::new(NativeEncodeTask::new(device))),
+            ),
+            NodeSpec::new("submit", module, NodeKind::Exclusive(submit)),
+        ];
+        let slot = scheduler
+            .reserve_graph_slot()
+            .unwrap_or_else(|error| panic!("a slot: {error}"));
+        let compiled = scheduler
+            .compile_graph(GraphSpec::new("image", nodes))
+            .unwrap_or_else(|error| panic!("compiled: {error}"));
+        let Ok(bound) = compiled.bind(&mut ()) else {
+            panic!("the graph of an image is bound");
+        };
+        if let Err(refused) = scheduler.install_graph(slot, bound) {
+            panic!("installed: {}", refused.error);
+        }
+        Self {
+            me,
+            slot,
+            _scheduler: scheduler,
+        }
+    }
+
+    /// Runs the graph of one image, to its end.
+    pub(crate) fn run(&mut self) {
+        let ticket = self
+            .me
+            .run_graph(self.slot, Band::Frame, VersionBase(0))
+            .unwrap_or_else(|error| panic!("a run: {error}"));
+        loop {
+            match self.me.wait(ticket) {
+                Ok(RunWait::Finished(_)) => break,
+                Ok(RunWait::NotYet) => {}
+                Err(error) => panic!("a wait: {error}"),
+            }
+        }
     }
 }
 
@@ -1898,6 +1982,273 @@ fn export_after_a_fresh_ring_is_read_whole() {
         assert_eq!(card.device.release_readback_ring(&ring), Ok(()));
     }
     assert!(waited > 0, "a fresh ring waits for its service point");
+}
+
+/// The side of the textures of `folded_queue_wait_orders_the_tape_that_waits`: large, so that a
+/// write the cut does not order is still running when the tape that waits starts.
+const FOLDED_SIDE: u32 = 2048;
+/// The images each case of `folded_queue_wait_orders_the_tape_that_waits` plays.
+const FOLDED_ROUNDS: usize = 32;
+
+/// The objects of `folded_queue_wait_orders_the_tape_that_waits`, on one device.
+struct Folded {
+    device: Arc<GpuDevice>,
+    ring: ReadbackRing,
+    /// The texture both queues write, then read back.
+    shared: TextureId,
+    /// The texture the queue waited for copies from.
+    source: TextureId,
+    /// A small texture the tape that waits copies first.
+    small: TextureId,
+    images: Images,
+}
+
+impl Folded {
+    /// `None`, said "skipped", without an adapter at the floor or with the compute queue on a
+    /// native queue of its own.
+    fn open(api: t3dd_gpu::MetalApi) -> Option<Self> {
+        let options = DeviceOptions {
+            metal_api: api,
+            ..DeviceOptions::default()
+        };
+        let device = Arc::new(open(&options)?);
+        let queues = device.queues();
+        if queues.native(QueueRole::Compute) != queues.native(QueueRole::Main) {
+            eprintln!("skipped: the compute queue is not folded on the main one");
+            return None;
+        }
+        let large = |usage| {
+            let desc = TextureDesc {
+                width: FOLDED_SIDE,
+                height: FOLDED_SIDE,
+                ..texture_desc(TextureFormat::Rgba8Unorm, usage)
+            };
+            device
+                .create_texture(&desc, None)
+                .unwrap_or_else(|error| panic!("a texture: {error:?}"))
+        };
+        let every = TextureUsage::RENDER_TARGET
+            .with(TextureUsage::COPY_SOURCE)
+            .with(TextureUsage::COPY_DESTINATION);
+        let (shared, source) = (large(every), large(every));
+        let small = device
+            .create_texture(&texture_desc(TextureFormat::Rgba8Unorm, every), None)
+            .unwrap_or_else(|error| panic!("a texture: {error:?}"));
+        let ring = device
+            .create_readback_ring(READ_SLOTS, READ_SLOT_BYTES)
+            .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
+        let deadline = Instant::now() + PATIENCE;
+        while [shared, source, small]
+            .iter()
+            .any(|texture| device.texture_state(*texture) != ResourceState::Ready)
+            || !ring.is_ready(&device)
+        {
+            assert!(Instant::now() < deadline, "the objects become resident");
+            let _ = device.serve_objects();
+        }
+        let images = Images::new(&device);
+        Some(Self {
+            device,
+            ring,
+            shared,
+            source,
+            small,
+            images,
+        })
+    }
+
+    /// A tape on `role` that clears `texture` to `color` by a render pass.
+    fn clear(&self, role: QueueRole, texture: TextureId, color: [f32; 4]) -> CommandTape {
+        let colors = [ColorAttachment {
+            target: corner(texture),
+            load: LoadAction::Clear(color),
+            store: StoreAction::Store,
+        }];
+        let pass = RenderPassDesc {
+            colors: &colors,
+            depth: None,
+            resumes: false,
+            suspends: false,
+        };
+        self.device
+            .begin_render(
+                &pass,
+                &PassHeader {
+                    queue: role,
+                    ..header(1)
+                },
+            )
+            .and_then(|recorder| recorder.finish())
+            .unwrap_or_else(|error| panic!("a render pass: {error:?}"))
+    }
+
+    /// A pass of copies on `role`, recorded by `record`.
+    fn copies(&self, role: QueueRole, record: impl FnOnce(&mut PassRecorder<'_>)) -> CommandTape {
+        let mut pass = self
+            .device
+            .begin_copy(&PassHeader {
+                queue: role,
+                ..header(2)
+            })
+            .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+        record(&mut pass);
+        pass.finish()
+            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"))
+    }
+
+    /// The copy of the whole source into the shared texture.
+    fn source_copy(&self) -> TextureCopy {
+        TextureCopy::TextureToTexture {
+            from: corner(self.source),
+            to: corner(self.shared),
+            extent: [FOLDED_SIDE, FOLDED_SIDE],
+        }
+    }
+
+    /// A pass of copies of the main queue that reads the corner of the shared texture back,
+    /// after its writes of colour; its ticket.
+    fn read_shared(&self) -> (CommandTape, ReadTicket) {
+        let mut ticket = None;
+        let tape = self.copies(QueueRole::Main, |pass| {
+            pass.cuts(&[AFTER_COLOUR, AFTER_COPY]);
+            ticket = pass
+                .read_back(
+                    &self.ring,
+                    ReadSource::Texture {
+                        from: corner(self.shared),
+                        extent: EXTENT,
+                        format: TextureFormat::Rgba8Unorm,
+                    },
+                )
+                .ok();
+        });
+        (tape, ticket.unwrap_or_else(|| panic!("a ticket")))
+    }
+
+    /// Clears the shared texture to `shared` and the source to `source`, in the background, and
+    /// waits for the card.
+    fn prepare(&self, shared: [f32; 4], source: [f32; 4]) {
+        let tapes = [
+            self.clear(QueueRole::Main, self.shared, shared),
+            self.clear(QueueRole::Main, self.source, source),
+        ];
+        let deadline = Instant::now() + PATIENCE;
+        let point = loop {
+            match self
+                .device
+                .submit_background(QueueRole::Main, &[&tapes[0], &tapes[1]], &[], None)
+            {
+                Ok(BackgroundSubmit::Submitted(point)) => break point,
+                Err(GpuError::PoolExhausted { .. }) if Instant::now() < deadline => {
+                    let _ = self.device.serve_objects();
+                }
+                other => panic!("the preparation is submitted: {other:?}"),
+            }
+        };
+        while self.device.completed(QueueRole::Main) < point.value {
+            assert!(Instant::now() < deadline, "the card reaches its value");
+            std::thread::yield_now();
+        }
+        let _ = self.device.serve_objects();
+    }
+
+    /// One image: the tapes of `Main` pushed first, then those of `Compute`, `Main` waiting for
+    /// the submission of `Compute` of this image; the texels read back by `ticket`.
+    fn image(
+        &mut self,
+        main: Vec<CommandTape>,
+        compute: Vec<CommandTape>,
+        ticket: ReadTicket,
+    ) -> Vec<u8> {
+        assert_eq!(self.device.claim_image_cases(0), Ok(()));
+        let mut lent = self.device.new_image_tapes();
+        for tape in main.into_iter().chain(compute) {
+            assert!(lent.push(t3dd_gpu::ImageTape::Recorded(tape)).is_ok());
+        }
+        lent.wait_this_image(QueueRole::Main, QueueRole::Compute);
+        assert!(self.device.lend_image_tapes(lent).is_ok());
+        self.images.run();
+        assert!(self.device.take_back_image_tapes().is_some());
+        let deadline = Instant::now() + PATIENCE;
+        let mut ticket = ticket;
+        loop {
+            let mut read = Vec::new();
+            match self
+                .ring
+                .try_take(&self.device, ticket, &mut |bytes| read = bytes.to_vec())
+            {
+                Ok(ReadOutcome::NotYet(again)) if Instant::now() < deadline => ticket = again,
+                Ok(ReadOutcome::Ready) => {
+                    let _ = self.device.serve_objects();
+                    return read;
+                }
+                other => panic!("the shared texture is read back: {other:?}"),
+            }
+            std::thread::yield_now();
+        }
+    }
+}
+
+/// `folded_queue_wait_orders_the_tape_that_waits` (`docs/design/gpu.md` amendment 27 line 1 (g),
+/// amendment 28 line 4: render and copy here, the cases of compute at `metal-L2`), on the card,
+/// Metal 4 and Metal 3, the compute queue folded on the main one, `Main` waiting for the
+/// submission of `Compute` of the image, its tapes pushed first: (a) render then copy, the queue
+/// waited for clears the shared texture by a render pass, the tape that waits copies it; (b) copy
+/// then render, the queue waited for copies into it, the tape that waits clears it by a render
+/// pass of another colour, then copies it; (c) the tape that waits begins with a copy followed by
+/// a render pass that clears what a render pass of the queue waited for cleared. Every colour
+/// read back is right, round after round. Faults seen failing, each by the colour of case (b):
+/// the mark ignored by the realization; the cut at the head reduced to the stage of the copy.
+/// Case (c) alone did not show the second fault on the card it was written on (its two render
+/// passes ran in their order); it stays, for a card that runs them otherwise.
+#[test]
+fn folded_queue_wait_orders_the_tape_that_waits() {
+    const OTHER: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    for api in [t3dd_gpu::MetalApi::Metal4, t3dd_gpu::MetalApi::Metal3] {
+        let Some(mut folded) = Folded::open(api) else {
+            return;
+        };
+        for round in 0..FOLDED_ROUNDS {
+            // (a) Render then copy.
+            folded.prepare(SECOND, OTHER);
+            let (read, ticket) = folded.read_shared();
+            let cleared = folded.clear(QueueRole::Compute, folded.shared, FIRST.0);
+            let texels = folded.image(vec![read], vec![cleared], ticket);
+            assert!(
+                all_texels(&texels, FIRST.1),
+                "{api:?} {round} (a): the copy reads what the render pass waited for wrote"
+            );
+            // (b) Copy then render.
+            folded.prepare(OTHER, SECOND);
+            let cleared = folded.clear(QueueRole::Main, folded.shared, FIRST.0);
+            let (read, ticket) = folded.read_shared();
+            let copy = folded.source_copy();
+            let copied = folded.copies(QueueRole::Compute, |pass| pass.copy_texture(&copy));
+            let texels = folded.image(vec![cleared, read], vec![copied], ticket);
+            assert!(
+                all_texels(&texels, FIRST.1),
+                "{api:?} {round} (b): the clear of the tape that waits comes after the copy"
+            );
+            // (c) A copy, then a render pass, after a render pass of the queue waited for.
+            folded.prepare(OTHER, OTHER);
+            let (small, source) = (folded.small, folded.source);
+            let leading = folded.copies(QueueRole::Main, |pass| {
+                pass.copy_texture(&TextureCopy::TextureToTexture {
+                    from: corner(small),
+                    to: corner(source),
+                    extent: [1, 1],
+                });
+            });
+            let cleared = folded.clear(QueueRole::Main, folded.shared, FIRST.0);
+            let (read, ticket) = folded.read_shared();
+            let waited = folded.clear(QueueRole::Compute, folded.shared, SECOND);
+            let texels = folded.image(vec![leading, cleared, read], vec![waited], ticket);
+            assert!(
+                all_texels(&texels, FIRST.1),
+                "{api:?} {round} (c): the render pass after the leading copy is ordered too"
+            );
+        }
+    }
 }
 
 /// A round on the path of an image allocates nothing: a clear by a render pass, a copy between

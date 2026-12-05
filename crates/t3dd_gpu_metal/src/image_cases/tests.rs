@@ -8,23 +8,17 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Instant;
 
-use t3dd_base::{HasErrorCode, ModuleName};
+use t3dd_base::HasErrorCode;
 use t3dd_gpu::{
     BufferId, BufferRange, BufferRef, BufferUsage, DeviceObject, DeviceOptions, GpuDevice,
-    ImageTape, MemoryKind, MetalApi, NativeEncodeTask, ObjectBackend, PassHeader, PassRegion,
-    QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing, ResourceState, ServiceNote,
-    SubmitBackend, SubmitTask,
+    ImageTape, MemoryKind, MetalApi, ObjectBackend, PassHeader, PassRegion, QueueRole, ReadOutcome,
+    ReadSource, ReadTicket, ReadbackRing, ResourceState, ServiceNote, SubmitBackend,
 };
-use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, Count, ExclusiveTask, GraphSlot,
-    GraphSpec, NativeThreads, NodeKind, NodeSpec, RunWait, Scheduler, SchedulerConfig, VersionBase,
-};
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 use crate::table::widen;
 use t3dd_metal_bridge as bridge;
 
-use crate::tests::{PATIENCE, buffer_desc, metal, open};
+use crate::tests::{Images, PATIENCE, buffer_desc, metal, open};
 
 /// The bytes of the buffer an image fills: enough that the card is still at it when the next
 /// image claims its cases, and that the feedback of an image, which frees its reserve after its
@@ -54,84 +48,6 @@ const MOST_PARTS: u32 = 6;
 /// The word whose four bytes are `byte`, as a fill writes it.
 const fn word_of(byte: u8) -> u32 {
     u32::from_le_bytes([byte; 4])
-}
-
-/// A scheduler of one worker of frame, whose service never helps the frame, running the graph of
-/// an image of one device: its encoding, then its submission.
-struct Images {
-    me: AttachedThread,
-    slot: GraphSlot,
-    // Dropped last: the thread attached and the graph go before it.
-    _scheduler: Scheduler,
-}
-
-impl Images {
-    fn new(device: &Arc<GpuDevice>) -> Self {
-        let description = TopologyDescription::of_levels(
-            vec![LevelDescription::cores("Performance", 2)],
-            128,
-            16_384,
-        );
-        let topology = CpuTopology::from_description(&description)
-            .unwrap_or_else(|error| panic!("a topology: {error}"));
-        let config = SchedulerConfig {
-            frame_workers: Count::Set(1),
-            service_workers: Count::Set(1),
-            max_participants: Count::Set(2),
-            service_helps_frame: Choice::Off,
-            stack_bytes_frame: 256 << 10,
-            stack_bytes_service: 256 << 10,
-            arena_initial_bytes: Some(64 << 10),
-            ..SchedulerConfig::default()
-        };
-        let scheduler = Scheduler::start_with(&config, &topology, Box::new(NativeThreads))
-            .unwrap_or_else(|error| panic!("a scheduler: {error}"));
-        let me = scheduler
-            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
-            .unwrap_or_else(|error| panic!("attached: {error}"));
-        let module = ModuleName("gpu");
-        let submit: Box<dyn ExclusiveTask> = Box::new(SubmitTask::new(device));
-        let nodes = vec![
-            NodeSpec::new(
-                "encode",
-                module,
-                NodeKind::Parallel(Box::new(NativeEncodeTask::new(device))),
-            ),
-            NodeSpec::new("submit", module, NodeKind::Exclusive(submit)),
-        ];
-        let slot = scheduler
-            .reserve_graph_slot()
-            .unwrap_or_else(|error| panic!("a slot: {error}"));
-        let compiled = scheduler
-            .compile_graph(GraphSpec::new("image", nodes))
-            .unwrap_or_else(|error| panic!("compiled: {error}"));
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("the graph of an image is bound");
-        };
-        if let Err(refused) = scheduler.install_graph(slot, bound) {
-            panic!("installed: {}", refused.error);
-        }
-        Self {
-            me,
-            slot,
-            _scheduler: scheduler,
-        }
-    }
-
-    /// Runs the graph of one image, to its end.
-    fn run(&mut self) {
-        let ticket = self
-            .me
-            .run_graph(self.slot, Band::Frame, VersionBase(0))
-            .unwrap_or_else(|error| panic!("a run: {error}"));
-        loop {
-            match self.me.wait(ticket) {
-                Ok(RunWait::Finished(_)) => break,
-                Ok(RunWait::NotYet) => {}
-                Err(error) => panic!("a wait: {error}"),
-            }
-        }
-    }
 }
 
 /// A device of Metal shared with the nodes of its images, its buffers and its ring of reading
