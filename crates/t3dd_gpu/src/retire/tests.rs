@@ -674,6 +674,10 @@ impl DeviceBackend for ProbeDevice {
     fn as_any(&self) -> &dyn Any {
         self.inner.as_any()
     }
+
+    fn set_watch_slice(&self, slice_us: u32) {
+        self.inner.set_watch_slice(slice_us);
+    }
 }
 
 impl SubmitBackend for ProbeDevice {
@@ -686,6 +690,10 @@ impl SubmitBackend for ProbeDevice {
     ) -> EncodeReport {
         self.encodes.fetch_add(1, Ordering::SeqCst);
         self.inner.encode(block, handles, part, out)
+    }
+
+    fn reserve_image_pools(&self, region: u32, parts: u32) -> Result<u32, GpuError> {
+        self.inner.reserve_image_pools(region, parts)
     }
 
     fn encode_kept(

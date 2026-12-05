@@ -91,6 +91,11 @@ pub(crate) const POOL_BACKGROUND_HIGHEST: u32 = 65_536;
 pub(crate) const POOL_GROWTH_LOWEST: u32 = 1;
 /// Setting bound (gpu.pools.max_growth_factor): the most times a reservoir grows.
 pub(crate) const POOL_GROWTH_HIGHEST: u32 = 64;
+/// Setting bound (gpu.pools.image_cases): `reasoning:` one case, the caller alone.
+pub(crate) const IMAGE_CASES_LOWEST: u32 = 1;
+/// Setting bound (gpu.pools.image_cases): `reasoning:` the highest bound of
+/// `task.max_participants`, past which no worker encodes.
+pub(crate) const IMAGE_CASES_HIGHEST: u32 = 4_096;
 /// Setting bound (gpu.pools.max_per_queue): one batch a submission at least.
 pub(crate) const PER_QUEUE_LOWEST: u32 = 1;
 /// Setting bound (gpu.pools.max_per_queue): the most reserves a queue holds alive.
@@ -636,7 +641,8 @@ pub(crate) struct FamilyReserves {
     pub(crate) images: u32,
 }
 
-/// `gpu.pools.max_per_queue`: one reserve per participant, plus the bounds of the two
+/// `gpu.pools.max_per_queue`: one reserve per participant and per image in flight, the reserve
+/// of a part for the image i taken back at the image i + `images`, plus the bounds of the two
 /// reservoirs of the family, (`spare` + `background`) × `growth`, plus the reserves of the
 /// surfaces, `surfaces` × `images`, within the bounds.
 pub(crate) fn pool_max_per_queue_of(participants: u32, family: FamilyReserves) -> u32 {
@@ -644,10 +650,23 @@ pub(crate) fn pool_max_per_queue_of(participants: u32, family: FamilyReserves) -
         .saturating_add(u64::from(family.background))
         .saturating_mul(u64::from(family.growth));
     let surfaces = u64::from(family.surfaces).saturating_mul(u64::from(family.images));
-    let reserves = u64::from(participants)
-        .saturating_add(reservoirs)
-        .saturating_add(surfaces);
+    let images = u64::from(participants).saturating_mul(u64::from(family.images));
+    let reserves = images.saturating_add(reservoirs).saturating_add(surfaces);
     count_within(reserves, PER_QUEUE_LOWEST..=PER_QUEUE_HIGHEST)
+}
+
+/// `gpu.pools.image_cases` on the settings the view reads: the participants the rule of
+/// `gpu.pools.spare` reads, the frame workers applied and the service workers that help the
+/// frame, within its own bounds.
+fn pool_image_cases_rule(view: &FactView<'_>) -> u32 {
+    let participants = u64::from(setting_or(view, FRAME_WORKERS, 0))
+        .saturating_add(u64::from(setting_or(view, SERVICE_WORKERS, 0)));
+    count_within(participants, IMAGE_CASES_LOWEST..=IMAGE_CASES_HIGHEST)
+}
+
+/// `gpu.pools.image_cases` as a default derived from the settings it reads.
+fn pool_image_cases_setting_rule(view: &FactView<'_>) -> SettingValue {
+    SettingValue::Unsigned(u64::from(pool_image_cases_rule(view)))
 }
 
 /// `gpu.pools.spare` on the settings the view reads.
@@ -756,7 +775,8 @@ pub struct GpuPoolSettings {
     pub max_growth_factor: u32,
 
     /// The most reserves a queue holds alive, so the most batches one submission carries:
-    /// `task.max_participants` + (`gpu.pools.spare` + `gpu.pools.background`) ×
+    /// `gpu.images_in_flight_capacity` × `task.max_participants` (a reserve of each part for
+    /// each image in flight) + (`gpu.pools.spare` + `gpu.pools.background`) ×
     /// `gpu.pools.max_growth_factor` + `gpu.surface.max` × `gpu.images_in_flight_capacity`
     /// (the reserves of presentation each surface brings to the main family). A value under
     /// `spare` + `background` refuses the preparation of the module.
@@ -767,10 +787,25 @@ pub struct GpuPoolSettings {
                                          "task.service_workers", "gpu.images_in_flight_capacity",
                                          "gpu.surface.max", "window.max"]),
               machine = none,
-              origin = "reasoning: one reserve per participant plus the bounds of the two reservoirs of the family, plus the reserves of presentation each surface brings",
+              origin = "reasoning: one reserve per participant and per image in flight, the reserve of a part for the image i taken back at the image i + gpu.images_in_flight_capacity, plus the bounds of the two reservoirs of the family, plus the reserves of presentation each surface brings",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the array of each queue is reserved at the opening and never grows"))]
     pub max_per_queue: u32,
+
+    /// The cases of reserves of image a realization makes at the opening, per native queue and
+    /// per region of image: one per participant that encodes, the frame workers applied and
+    /// the service workers that help the frame. Not `task.max_participants`, the bound of the
+    /// life of the process, which would make reserves for workers that never encode; the cases
+    /// a growth of the workers asks are made at the next service point, an image at most
+    /// encoded more in series.
+    #[reflect(range(IMAGE_CASES_LOWEST..=IMAGE_CASES_HIGHEST), unit = "count(cases)")]
+    #[setting(default = derived(pool_image_cases_setting_rule,
+                                reads = ["task.frame_workers", "task.service_workers"]),
+              machine = none,
+              origin = "reasoning: one case per participant that encodes, at the opening; the bound of the life of the process would make reserves for workers that never encode, and the cases a growth asks are made at the next service point",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the cases are made at the opening"))]
+    pub image_cases: u32,
 }
 
 /// The counts of the reservoirs of reserves of a device, each checked.
@@ -918,6 +953,21 @@ impl TapeOptions {
             GpuPoolSettings::MAX_PER_QUEUE,
             GpuPoolSettings::MAX_PER_QUEUE_RANGE,
             self.pools.max_per_queue,
+        )
+    }
+
+    /// The cases of reserves of image made at the opening per native queue and per region of
+    /// image, `gpu.pools.image_cases`, checked against its range: what a realization with
+    /// reserves of image reads at the opening.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the range of its declaration.
+    pub fn image_cases(&self) -> Result<NonZeroU32, GpuError> {
+        nonzero_within(
+            GpuPoolSettings::IMAGE_CASES,
+            GpuPoolSettings::IMAGE_CASES_RANGE,
+            self.pools.image_cases,
         )
     }
 
@@ -1323,13 +1373,16 @@ mod tests {
         assert_eq!(effective(&registry, POOL_SPARE), Some(8));
         assert_eq!(effective(&registry, POOL_BACKGROUND), Some(6));
         assert_eq!(effective(&registry, POOL_GROWTH), Some(4));
-        // 8 + (8 + 6) × 4, plus the surfaces of the rule of `gpu.surface.max`, 32, × 3.
-        assert_eq!(effective(&registry, "gpu.pools.max_per_queue"), Some(160));
+        // 3 × 8 + (8 + 6) × 4, plus the surfaces of the rule of `gpu.surface.max`, 32, × 3.
+        assert_eq!(effective(&registry, "gpu.pools.max_per_queue"), Some(176));
+        // A case of image per worker that encodes.
+        assert_eq!(effective(&registry, "gpu.pools.image_cases"), Some(8));
         // No frame worker: the service workers alone.
         let registry = pools_registry(0, 2, 8);
         assert_eq!(effective(&registry, POOL_SPARE), Some(2));
-        // 8 + (2 + 6) × 4 + 32 × 3.
-        assert_eq!(effective(&registry, "gpu.pools.max_per_queue"), Some(136));
+        assert_eq!(effective(&registry, "gpu.pools.image_cases"), Some(2));
+        // 3 × 8 + (2 + 6) × 4 + 32 × 3.
+        assert_eq!(effective(&registry, "gpu.pools.max_per_queue"), Some(152));
     }
 
     #[test]
@@ -1349,9 +1402,12 @@ mod tests {
             "task.service_workers",
             "gpu.images_in_flight_capacity",
         ]);
-        // 2 + (1 + 1) × 4: the lowest participants of the scheduler, never zero; plus the
-        // surfaces of the rule of `gpu.surface.max` on the same view, 32, × 3 images.
-        assert_eq!(pool_max_per_queue_rule(&per_queue), 106);
+        // 3 × 2 + (1 + 1) × 4: the lowest participants of the scheduler, never zero, per image
+        // in flight; plus the surfaces of the rule of `gpu.surface.max` on the same view, 32,
+        // × 3 images.
+        assert_eq!(pool_max_per_queue_rule(&per_queue), 110);
+        let cases = view(&["task.frame_workers", "task.service_workers"]);
+        assert_eq!(pool_image_cases_rule(&cases), IMAGE_CASES_LOWEST);
         // The default of the set is each rule on a view that reads nothing.
         let default = GpuPoolSettings::default();
         assert_eq!(
@@ -1359,9 +1415,14 @@ mod tests {
                 default.spare,
                 default.background,
                 default.max_growth_factor,
-                default.max_per_queue
+                default.max_per_queue,
+                default.image_cases
             ),
-            (1, 1, 4, 106)
+            (1, 1, 4, 110, 1)
+        );
+        assert_eq!(
+            TapeOptions::default().image_cases().map(NonZeroU32::get),
+            Ok(1)
         );
     }
 
@@ -1373,6 +1434,7 @@ mod tests {
                 background: 3,
                 max_growth_factor: 4,
                 max_per_queue,
+                image_cases: 1,
             },
             ..TapeOptions::default()
         };

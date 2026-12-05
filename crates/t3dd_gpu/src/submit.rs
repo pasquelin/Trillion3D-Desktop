@@ -340,15 +340,21 @@ impl BackgroundWork {
 
 impl GpuDevice {
     /// Claims the cases of image of `region` on every native queue for the image about to be
-    /// recorded, just before the pools of the image are reserved (§3.10 point 3): one atomic
-    /// load per native queue, no wait, no allocation.
+    /// recorded, then takes the reserves of the image (§3.10): to call before anything of the
+    /// image is recorded and before any image of a surface is acquired. One atomic load per
+    /// native queue, then one call of the realization, which takes the reserves of as many
+    /// parts as the plan of the last image wanted; no wait, no allocation. Fewer reserves taken
+    /// than asked (cases a growth of the workers asks, not made yet) ask the service point, which
+    /// makes them: the plan of this image never shares it in more parts than were taken.
     ///
     /// # Errors
     ///
     /// `gpu.pool_exhausted` (`reservoir: image_case`) when a case still holds the image of its
-    /// turn before, which the rhythm of the images in flight never lets happen: the image is
-    /// skipped before anything is recorded, counted and said, and nothing grows.
-    /// `gpu.out_of_bounds` for a region outside the ring.
+    /// turn before, which the rhythm of the images in flight never lets happen; `gpu.pool_exhausted`
+    /// (`reservoir: spare`) when the realization found no free reserve to exchange for a busy
+    /// one: either way the image is skipped before anything is recorded, counted and said, and
+    /// the region is not written. `gpu.out_of_bounds` for a region outside the ring; what else
+    /// the realization refused, counted the same way.
     pub fn claim_image_cases(&self, region: u32) -> Result<(), GpuError> {
         let background = &self.background;
         for deposits in &background.queues {
@@ -373,6 +379,39 @@ impl GpuDevice {
                     size,
                 });
             }
+        }
+        // Relaxed: written by the plan of the image before, which the graph orders before.
+        let parts = self.image.last_parts.load(Ordering::Relaxed).max(1);
+        let taken = match self.backend_ref().reserve_image_pools(region, parts) {
+            Ok(taken) => taken,
+            Err(error) => {
+                let count = background.skipped_images.fetch_add(1, Ordering::Relaxed) + 1;
+                if let GpuError::PoolExhausted { reservoir, .. } = error {
+                    journal!(
+                        warn,
+                        GPU_CHANNEL,
+                        "an image skipped before its recording: the reservoir {} had no free reserve for the reserves of the image of region {} ({} images skipped since the opening)",
+                        reservoir,
+                        region,
+                        count
+                    );
+                } else {
+                    journal!(
+                        warn,
+                        GPU_CHANNEL,
+                        "an image skipped before its recording: its reserves were refused ({}) ({} images skipped since the opening)",
+                        error.code().as_str(),
+                        count
+                    );
+                }
+                return Err(error);
+            }
+        };
+        // Relaxed: read by the plan of this image, which the graph orders after.
+        self.image.reserved_parts.store(taken, Ordering::Relaxed);
+        if taken < parts {
+            // The cases of the workers come since are made at the next service point.
+            self.objects.ask_service();
         }
         // Relaxed: read by the submission of this image, which the graph orders after.
         self.image.region.store(region, Ordering::Relaxed);
@@ -1529,6 +1568,30 @@ pub(crate) mod tests {
             .map(|queue| device.last_submitted(*queue))
             .collect();
         assert_eq!(after, armed);
+    }
+
+    #[test]
+    fn a_refused_reservation_skips_the_image_before_its_recording() {
+        let device = device(&DeviceOptions::default());
+        assert_eq!(device.claim_image_cases(0), Ok(()));
+        // The realization finds no free reserve to exchange for a busy one.
+        reference(&device).reserve_at_most(crate::reference::ReferenceDevice::RESERVE_REFUSED);
+        assert_eq!(
+            device.claim_image_cases(1),
+            Err(GpuError::PoolExhausted {
+                reservoir: "spare",
+                size: 0,
+            })
+        );
+        assert_eq!(device.background.skipped_images.load(Ordering::Relaxed), 1);
+        // The region of the image refused is not written, and nothing was lent nor recorded.
+        assert_eq!(device.image.region.load(Ordering::Relaxed), 0);
+        assert!(device.take_back_image_tapes().is_none());
+        // Reserves free again: the next image is claimed.
+        reference(&device).reserve_at_most(crate::reference::ReferenceDevice::RESERVE_ALL);
+        assert_eq!(device.claim_image_cases(1), Ok(()));
+        assert_eq!(device.image.region.load(Ordering::Relaxed), 1);
+        assert_eq!(device.background.skipped_images.load(Ordering::Relaxed), 1);
     }
 
     #[test]

@@ -2552,6 +2552,7 @@ mod objects_served {
         };
         let closing = GpuDeviceSettings {
             close_wait_ms: IN_FLIGHT_CLOSE_WAIT_MS,
+            ..GpuDeviceSettings::default()
         };
         let start = Start::on(vec![Box::new(watch), Box::new(closing)]);
         let mut host = host_of(&P_CLOSED, &start, scheduler, commands)?;
@@ -4014,6 +4015,31 @@ mod objects_served {
         assert_eq!(running.lot(), 1);
         assert!(!running.asked());
         drop(images);
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_short_reservation_asks_the_service() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        // The service of the opening served: nothing is asked.
+        running.lot();
+        assert!(!running.asked());
+        // Two parts wanted, one taken: the cases of the workers come since are made at the next
+        // service point, which the claim asks.
+        reference(&device).reserve_at_most(1);
+        device.image.last_parts.store(2, Ordering::Relaxed);
+        device.claim_image_cases(0)?;
+        assert_eq!(device.image.reserved_parts.load(Ordering::Relaxed), 1);
+        assert!(running.asked(), "a short reservation asks the service");
+        assert_eq!(running.lot(), 1);
+        // Every part taken: nothing is asked.
+        reference(&device).reserve_at_most(ReferenceDevice::RESERVE_ALL);
+        device.claim_image_cases(1)?;
+        assert_eq!(device.image.reserved_parts.load(Ordering::Relaxed), 2);
+        assert!(!running.asked());
         drop(device);
         running.stop();
         Ok(())

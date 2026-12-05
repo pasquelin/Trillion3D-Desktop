@@ -272,6 +272,15 @@ pub(crate) struct ImageWork {
     refused_images: AtomicU64,
     /// `gpu.pools.max_per_queue`: the bound of the parts of the encoding.
     max_per_queue: u32,
+    /// The parts the plan of the last image wanted, min(participants, `max_per_queue`), taken
+    /// before its bringing down to `reserved_parts`: written by the plan, read by
+    /// `claim_image_cases`, which takes as many reserves for the next image, so that a thin
+    /// image never narrows the next ones. `gpu.pools.image_cases` at the opening.
+    pub(crate) last_parts: AtomicU32,
+    /// The parts whose reserves `claim_image_cases` took for the image in progress: written by
+    /// it, read by the plan, which never shares the image in more parts. `gpu.pools.image_cases`
+    /// at the opening.
+    pub(crate) reserved_parts: AtomicU32,
     /// Per native queue, its first block in the round, then the end of the last one: the
     /// blocks of the queue `q` are `starts[q]` to `starts[q + 1]` − 1.
     pub(crate) starts: Box<[AtomicU32]>,
@@ -316,6 +325,7 @@ impl ImageWork {
         )?;
         let growth = options.sizes()?.growth_factor;
         let max_per_queue = options.max_per_queue()?.get();
+        let image_cases = options.image_cases()?.get();
         let places = widen(max_per_queue);
         let kept_places = widen(options.kept_tapes()?);
         Ok(Self {
@@ -332,6 +342,8 @@ impl ImageWork {
             refusal: AtomicRefCell::new(None),
             refused_images: AtomicU64::new(0),
             max_per_queue,
+            last_parts: AtomicU32::new(image_cases),
+            reserved_parts: AtomicU32::new(image_cases),
             starts: (0..=natives).map(|_| AtomicU32::new(0)).collect(),
             min_block_words: AtomicU32::new(options.encode.min_block_words),
             region: AtomicU32::new(0),
@@ -568,7 +580,16 @@ impl ImageWork {
         let Some(tapes) = self.lent() else {
             return 0;
         };
-        let workers = participants.clamp(1, self.max_per_queue.max(1));
+        // The parts the plan wants, noted before their bringing down to the reserves taken, so
+        // that the next image takes as many; a part past the reserves taken never exists:
+        // workers come since the reservation help elsewhere in this image.
+        let wanted = participants.clamp(1, self.max_per_queue.max(1));
+        // Relaxed: read by `claim_image_cases` of the next image, which the graph orders after.
+        self.last_parts.store(wanted, Ordering::Relaxed);
+        // Relaxed: written by `claim_image_cases` before the image, which the graph orders.
+        let workers = wanted
+            .min(self.reserved_parts.load(Ordering::Relaxed))
+            .max(1);
         let queues = device.queues();
         let native_of = |tape: &CommandTape| queues.native(tape.header().queue).0;
         // Three passes over the tapes in all: the forms chosen and the words to encode summed,
@@ -1218,6 +1239,8 @@ pub(crate) mod tests {
     fn parts_stay_under_max_per_queue() {
         let mut options = DeviceOptions::default();
         options.tapes.pools.max_per_queue = 2;
+        // A case of image per worker: the reserves are never what brings the parts down here.
+        options.tapes.pools.image_cases = 4;
         let device = Arc::new(device(&options));
         let (last, each) = (buffer(&device, 1), buffer(&device, 8));
         let mut images = Images::new(&device, 4);
@@ -1239,9 +1262,51 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_plan_never_passes_the_reserved_parts() {
+        let mut options = DeviceOptions::default();
+        options.tapes.pools.image_cases = 4;
+        let device = Arc::new(device(&options));
+        // The realization takes two parts: its other cases are not made yet.
+        reference(&device).reserve_at_most(2);
+        let (last, each) = (buffer(&device, 1), buffer(&device, 8));
+        let mut images = Images::new(&device, 4);
+        assert_eq!(device.claim_image_cases(0), Ok(()));
+        lend_ranked(&device, 8, last, each);
+        images.run();
+        assert!(device.take_back_image_tapes().is_some());
+        assert_eq!(refused_images(&device), 0);
+        assert_eq!(
+            blocks_of(&device),
+            [(0, 3), (4, 7)],
+            "four workers, two parts reserved, two blocks"
+        );
+        assert_eq!(words(&device, each), [1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn a_thin_image_does_not_narrow_the_next_ones() {
+        let mut options = DeviceOptions::default();
+        options.tapes.pools.image_cases = 4;
+        let device = device(&options);
+        let (last, each) = (buffer(&device, 1), buffer(&device, 8));
+        // One image at one participant, then three at four: each claimed before its plan.
+        let mut parts = Vec::new();
+        for participants in [1, 4, 4, 4] {
+            assert_eq!(device.claim_image_cases(0), Ok(()));
+            lend_ranked(&device, 8, last, each);
+            parts.push(device.image.plan(&device, participants));
+            assert!(device.take_back_image_tapes().is_some());
+        }
+        // The thin image takes one part; the next one, claimed with its plan, still one; then
+        // as many as the workers.
+        assert_eq!(parts, [1, 1, 4, 4]);
+    }
+
+    #[test]
     fn encode_blocks_follow_worker_count() {
         let mut options = DeviceOptions::default();
         options.tapes.pools.max_per_queue = 64;
+        options.tapes.pools.image_cases = 64;
         let device = device(&options);
         let (last, each) = (buffer(&device, 1), buffer(&device, 12));
         lend_ranked(&device, 12, last, each);
@@ -1711,6 +1776,7 @@ pub(crate) mod tests {
         let workers = 2;
         let mut options = DeviceOptions::default();
         options.tapes.pools.max_per_queue = workers + 1;
+        options.tapes.pools.image_cases = workers;
         options.tapes.kept.max_tapes = 64;
         let device = device(&options);
         let target = buffer(&device, 1);

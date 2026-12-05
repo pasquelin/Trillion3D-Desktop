@@ -128,4 +128,10 @@ pub trait DeviceBackend:
     /// The realization's device itself, read through `GpuDevice::realization` only: cold,
     /// never on the path of an image.
     fn as_any(&self) -> &dyn Any;
+
+    /// Takes `slice_us`, the new value of `gpu.watch.metal_slice_us`, the slice of a wait of
+    /// its watcher in its fallback by slices: called at the service point of the module, once
+    /// per change, never per image; the next wait by slices reads it. A realization that never
+    /// waits by slices does nothing with it.
+    fn set_watch_slice(&self, slice_us: u32);
 }

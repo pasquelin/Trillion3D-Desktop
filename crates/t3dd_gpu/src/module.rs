@@ -51,8 +51,8 @@ use crate::settings::tape::{
 };
 use crate::settings::timing::GpuTimingSettings;
 use crate::settings::watch::{
-    GpuDeviceSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings, GpuWatchSettings,
-    WatchOptions, carry_watch_setting,
+    GpuDeviceSettings, GpuEpochSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings,
+    GpuWatchSettings, WatchOptions, carry_watch_setting,
 };
 use crate::system::{AdapterChoice, GpuSystem};
 
@@ -91,6 +91,7 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
     GpuReadbackSettings::DECL,
     GpuWatchSettings::DECL,
     GpuDeviceSettings::DECL,
+    GpuEpochSettings::DECL,
     GpuWaitSettings::DECL,
     GpuReadSettings::DECL,
     GpuSurfaceSettings::DECL,
@@ -491,6 +492,7 @@ impl Values {
                 device: copy_of(context, GpuDeviceSettings::DECL),
                 wait: copy_of(context, GpuWaitSettings::DECL),
                 read: copy_of(context, GpuReadSettings::DECL),
+                epoch: copy_of(context, GpuEpochSettings::DECL),
             },
             surfaces: SurfaceOptions {
                 surface: copy_of(context, GpuSurfaceSettings::DECL),
