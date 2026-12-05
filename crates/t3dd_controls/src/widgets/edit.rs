@@ -347,8 +347,8 @@ impl Edited {
     }
 }
 
-/// Fixed (standard): the signs of Unicode that end a line besides a break and a return: the next line of old terminals, the
-/// separators of lines and of paragraphs.
+/// Fixed (standard): the signs of Unicode that end a line besides a break and a return: the next
+/// line of old terminals, the separators of lines and of paragraphs.
 const OTHER_LINE_ENDS: [char; 3] = ['\u{85}', '\u{2028}', '\u{2029}'];
 
 /// The text `held` on the clipboard as a field takes it: of a line (not `breaks`), its first line;

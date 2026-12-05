@@ -3160,7 +3160,8 @@ fn a_window_other_than_the_main_one_is_headed_by_the_bar_of_the_system_over_the_
             (top + bottom - 2 * middle).abs() <= 3 * look.edge + 2 && top > 0 && bottom < rule,
             "on the line of the buttons: {top}..{bottom} in {height}"
         );
-        // A title too long for the room between the buttons is cut, still clear of them at each end.
+        // A title too long for the room between the buttons is cut, still clear of them at each
+        // end.
         canvas.fill(0, 0, 600, 400, [1, 2, 3, 255]);
         let words = "Licences ".repeat(10);
         other.draw(&mut canvas, (&text, &look), size.0, &words);

@@ -26,7 +26,7 @@ pub struct AxisMarkLook {
     pub from_end: (i64, i64),
     /// Where the readout of the camera ends from them: its right, the middle of its line.
     pub readout_from_end: (i64, i64),
-    /// The colors of the axes x, y and z, and of their letters.
+    /// The colors of the axes x, y and z.
     pub colors: [Pixel; AXES],
     /// The color of their letters.
     pub letter: Pixel,

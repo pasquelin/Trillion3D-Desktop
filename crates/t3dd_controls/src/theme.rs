@@ -508,12 +508,14 @@ pub const FIELD_TOOL: f64 = CONTROL;
 /// Setting default (controls.look.field_fold_row): the width of the lines of a section under which
 /// the fields of a file of the section keep the room of one tool and fold their three into one « ⋯
 /// »: the name of a file keeps 60 points of text beside its glyph and three tools (the web editor's
-/// `@container` rule, worked out in `index-components.css`).
+/// `@container` rule, worked out in `index-components.css`). At the dense density, promised to E2,
+/// the web editor's rule gives 388 points.
 pub const FIELD_FOLD_ROW: f64 = 419.0;
 
 /// Setting default (controls.look.field_yield_row): the width of the lines of a section under which
 /// a plain list gives way of its glyph and fills its control: its choice keeps 60 points of text
-/// beside the box of the glyph (the same rule of the web editor).
+/// beside the box of the glyph (the same rule of the web editor). At the dense density, promised to
+/// E2, the same rule gives 268 points.
 pub const FIELD_YIELD_ROW: f64 = 282.0;
 
 /// Setting default (controls.look.axis_band): the band of an axis at the start of a field.

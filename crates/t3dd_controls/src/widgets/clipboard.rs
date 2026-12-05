@@ -62,9 +62,22 @@ pub(crate) fn text(most: usize, past_blanks: bool) -> Option<String> {
     HELD.with(|held| {
         let held = held.borrow();
         let whole = held.as_deref()?;
-        let units: Vec<u16> = whole.encode_utf16().collect();
-        let (lead, end) = kept_units(units.len(), (most, past_blanks), &|at| units[at]);
-        let text = String::from_utf16_lossy(&units[lead..end]);
+        // The blanks are of ASCII, a byte and a unit each: left out on the text itself. Then no
+        // more units are made than the bound and one, which says whether the text runs past it.
+        let lead = if past_blanks {
+            whole
+                .bytes()
+                .take_while(|byte| blank(u16::from(*byte)))
+                .count()
+        } else {
+            0
+        };
+        let units: Vec<u16> = whole[lead..]
+            .encode_utf16()
+            .take(most.saturating_add(1))
+            .collect();
+        let (_, end) = kept_units(units.len(), (most, false), &|at| units[at]);
+        let text = String::from_utf16_lossy(&units[..end]);
         (!text.is_empty()).then_some(text)
     })
 }
@@ -111,6 +124,15 @@ mod tests {
         assert_eq!(text(8, false).as_deref(), Some("forêt 🌲"));
         put("");
         assert_eq!(text(100, false), None);
+    }
+
+    #[test]
+    fn a_long_text_is_read_no_further_than_its_bound() {
+        put(&format!("   {}", "é".repeat(100_000)));
+        let counted = allocation_counter::measure(|| {
+            assert_eq!(text(4, true).as_deref(), Some("éééé"));
+        });
+        assert!(counted.bytes_total < 1_024, "{counted:?}");
     }
 
     #[test]
