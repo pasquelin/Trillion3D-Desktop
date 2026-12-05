@@ -16,7 +16,7 @@ use crate::backend::objects::{
     ObjectBackend, RegionOutcome, Released, ResourceDesc, ServiceNote,
 };
 use crate::backend::submit::{
-    BatchList, EncodeReport, KeptBatch, KeptStale, NativeBatch, ReadRingId, SlotRead,
+    BatchList, EncodeReport, HeadCuts, KeptBatch, KeptStale, NativeBatch, ReadRingId, SlotRead,
     SubmitBackend, WaitOutcome,
 };
 use crate::backend::surface::{
@@ -699,10 +699,11 @@ impl SubmitBackend for ProbeDevice {
         block: &[&CommandTape],
         handles: &HandleTable<'_>,
         part: u32,
+        cuts: HeadCuts,
         out: &mut NativeBatch,
     ) -> EncodeReport {
         self.encodes.fetch_add(1, Ordering::SeqCst);
-        self.inner.encode(block, handles, part, out)
+        self.inner.encode(block, handles, part, cuts, out)
     }
 
     fn reserve_image_pools(&self, region: u32, parts: u32) -> Result<u32, GpuError> {
@@ -772,6 +773,10 @@ impl SubmitBackend for ProbeDevice {
 
     fn abandon_slot(&self, ring: ReadRingId, slot: u32) -> Result<(), GpuError> {
         self.inner.abandon_slot(ring, slot)
+    }
+
+    fn ring_ready(&self, ring: ReadRingId) -> bool {
+        self.inner.ring_ready(ring)
     }
 }
 

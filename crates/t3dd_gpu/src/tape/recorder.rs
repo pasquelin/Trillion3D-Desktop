@@ -1890,6 +1890,7 @@ mod tests {
             &[&tape],
             &device.handles(),
             0,
+            crate::HeadCuts::NONE,
             &mut batch,
         );
         assert_eq!(report.refused, None);

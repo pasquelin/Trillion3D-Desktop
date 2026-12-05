@@ -15,10 +15,10 @@ use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
 use t3dd_gpu::{
     BatchKind, BatchList, BufferUsage, CHANNELS, CommandTape, CopyKind, EXTENT_AXES, EncodeReport,
-    GpuError, HandleTable, HandleWord, KeptBatch, KeptStale, LoadAction, MemoryKind, NativeBatch,
-    NativeQueue, NativeWait, Opcode, PLACE_FIELDS, ReadKind, ReadRingId, Resolved, SkipReason,
-    SlotRead, StageMask, SubmitBackend, SyncCut, Technique, TextureFormat, TextureUsage,
-    WaitOutcome, read_cuts,
+    GpuError, HandleTable, HandleWord, HeadCuts, KeptBatch, KeptStale, LoadAction, MemoryKind,
+    NativeBatch, NativeQueue, NativeWait, Opcode, PLACE_FIELDS, ReadKind, ReadRingId, Resolved,
+    SkipReason, SlotRead, StageMask, SubmitBackend, SyncCut, Technique, TextureFormat,
+    TextureUsage, WaitOutcome, read_cuts,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -1240,6 +1240,7 @@ impl SubmitBackend for MetalDevice {
         block: &[&CommandTape],
         handles: &HandleTable<'_>,
         part: u32,
+        _cuts: HeadCuts,
         out: &mut NativeBatch,
     ) -> EncodeReport {
         let mut report = EncodeReport::default();
@@ -1421,6 +1422,19 @@ impl SubmitBackend for MetalDevice {
             Err(bridge::BridgeError::ReadbackNotRequested) if held.take_mark(slot) => Ok(()),
             Err(error) => Err(refusal(error)),
         }
+    }
+
+    fn ring_ready(&self, ring: ReadRingId) -> bool {
+        // A ring made after the opening is named by a batch once its buffer is resident, from
+        // the service point after its creation (P180): what the boundary reads at `read_back`.
+        let Ok(found) = self.rings.find(ring) else {
+            return false;
+        };
+        held(&found).is_ok_and(|held| {
+            self.bridge
+                .is_ready(held.native.buffer_slot())
+                .unwrap_or(false)
+        })
     }
 }
 

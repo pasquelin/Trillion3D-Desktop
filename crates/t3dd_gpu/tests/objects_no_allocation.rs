@@ -29,12 +29,12 @@ use t3dd_gpu::{
     AdapterId, AdapterKind, ApiFamily, BatchList, BufferDesc, BufferUsage, CommandTape,
     CreateRequest, DeviceBackend, DeviceObject, DeviceOptions, DeviceSurfaceBackend, EncodeReport,
     FinalPath, FloorVerdict, Footprint, GpuAdapterInfo, GpuBackend, GpuCapabilities, GpuDevice,
-    GpuError, GpuSystem, HandleTable, HeapDesc, KeptBatch, KeptStale, MemoryKind, MemoryPressure,
-    MemoryReading, NativeBatch, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend,
-    Placement, QueueRole, RangeBuffer, ReadRingId, RegionOutcome, Released, ResourceDesc,
-    ResourceState, SamplerDesc, ServiceNote, SlotRead, SubmitBackend, SurfaceBackend, SurfaceDesc,
-    SurfaceMaking, SurfaceTarget, TextureDesc, TextureFormat, TextureUsage, TimelinePoint,
-    TrimReport, UploadBytes, ViewDesc, ViewResource, WaitOutcome,
+    GpuError, GpuSystem, HandleTable, HeadCuts, HeapDesc, KeptBatch, KeptStale, MemoryKind,
+    MemoryPressure, MemoryReading, NativeBatch, NativeQueue, NativeSlot, NativeWait, NotYet,
+    ObjectBackend, Placement, QueueRole, RangeBuffer, ReadRingId, RegionOutcome, Released,
+    ResourceDesc, ResourceState, SamplerDesc, ServiceNote, SlotRead, SubmitBackend, SurfaceBackend,
+    SurfaceDesc, SurfaceMaking, SurfaceTarget, TextureDesc, TextureFormat, TextureUsage,
+    TimelinePoint, TrimReport, UploadBytes, ViewDesc, ViewResource, WaitOutcome,
 };
 
 t3dd_alloc::install_counting_allocator!();
@@ -110,9 +110,10 @@ impl SubmitBackend for WrappedDevice {
         block: &[&CommandTape],
         handles: &HandleTable<'_>,
         part: u32,
+        cuts: HeadCuts,
         out: &mut NativeBatch,
     ) -> EncodeReport {
-        self.0.encode(block, handles, part, out)
+        self.0.encode(block, handles, part, cuts, out)
     }
 
     fn reserve_image_pools(&self, region: u32, parts: u32) -> Result<u32, GpuError> {
@@ -176,6 +177,10 @@ impl SubmitBackend for WrappedDevice {
 
     fn abandon_slot(&self, ring: ReadRingId, slot: u32) -> Result<(), GpuError> {
         self.0.abandon_slot(ring, slot)
+    }
+
+    fn ring_ready(&self, ring: ReadRingId) -> bool {
+        self.0.ring_ready(ring)
     }
 }
 

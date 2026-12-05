@@ -885,7 +885,8 @@ pub(crate) mod tests {
     fn background_opened(device: &GpuDevice) -> Result<NativeBatch, GpuError> {
         let main = device.queues().native(QueueRole::Main);
         let mut batch = NativeBatch::empty(BatchKind::Background, main);
-        let report = reference(device).encode(&[], &device.handles(), 0, &mut batch);
+        let report =
+            reference(device).encode(&[], &device.handles(), 0, crate::HeadCuts::NONE, &mut batch);
         report.refused.map_or(Ok(batch), Err)
     }
 

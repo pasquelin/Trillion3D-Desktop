@@ -49,7 +49,7 @@ use crate::backend::BackendOptions;
 use crate::backend::DeviceOptions;
 use crate::backend::objects::{NativeQueue, NativeWait};
 use crate::backend::submit::{
-    BatchKind, BatchList, EncodeReport, KeptBatch, NativeBatch, SkipReason,
+    BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, NativeBatch, SkipReason,
 };
 use crate::conformance::cuts::AFTER_COPY;
 use crate::device::GpuDevice;
@@ -640,10 +640,13 @@ impl<'d> Stage<'d> {
         tapes: &[&CommandTape],
     ) -> Result<(NativeBatch, EncodeReport), CaseFailure> {
         let mut batch = NativeBatch::empty(BatchKind::Background, self.native(role));
-        let report = self
-            .device
-            .backend_ref()
-            .encode(tapes, &self.device.handles(), 0, &mut batch);
+        let report = self.device.backend_ref().encode(
+            tapes,
+            &self.device.handles(),
+            0,
+            HeadCuts::NONE,
+            &mut batch,
+        );
         if let Some(refused) = report.refused {
             return Err(CaseFailure::refused("a batch is encoded", refused));
         }

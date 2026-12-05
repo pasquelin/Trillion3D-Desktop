@@ -186,6 +186,11 @@ impl ReferenceReadback {
         self.place(rank)?.ring.clone()
     }
 
+    /// Whether `id` names a live ring.
+    pub(super) fn is_live(&self, id: ReadRingId) -> bool {
+        self.ring_of(id).is_ok()
+    }
+
     /// The live ring `id`, or `gpu.stale_handle`.
     fn ring_of(&self, id: ReadRingId) -> Result<Arc<ReadRing>, GpuError> {
         let stale = GpuError::StaleHandle {
@@ -690,7 +695,13 @@ mod tests {
         tapes: &[&CommandTape],
     ) -> (NativeBatch, EncodeReport) {
         let mut batch = NativeBatch::empty(BatchKind::Image, queue);
-        let report = reference(device).encode(tapes, &device.handles(), 0, &mut batch);
+        let report = reference(device).encode(
+            tapes,
+            &device.handles(),
+            0,
+            crate::HeadCuts::NONE,
+            &mut batch,
+        );
         (batch, report)
     }
 

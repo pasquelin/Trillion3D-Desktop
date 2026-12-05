@@ -52,8 +52,8 @@ use crate::backend::objects::{
     CreateRequest, NativeQueue, NativeSlot, NativeWait, NotYet, Released,
 };
 use crate::backend::submit::{
-    BatchKind, BatchList, EncodeReport, KeptBatch, KeptStale, NativeBatch, ReadRingId, SkipReason,
-    SlotRead, SubmitBackend, WaitOutcome,
+    BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, KeptStale, NativeBatch, ReadRingId,
+    SkipReason, SlotRead, SubmitBackend, WaitOutcome,
 };
 use crate::handle_table::{HandleTable, Resolved};
 use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
@@ -713,6 +713,9 @@ pub(super) struct ReferenceExecution {
     /// For the tests: the steps the last present submitted noted in the case of its batch.
     #[cfg(test)]
     last_copy: Mutex<Option<[CopyStep; COPY_STEPS]>>,
+    /// The marks of a head cut `encode` received: running in order, the reference writes
+    /// nothing for them, and counts them for the tests.
+    head_cuts: AtomicU64,
     /// The cases of the kept forms, `gpu.kept.max_tapes`.
     kept: Box<[Mutex<KeptCase>]>,
     /// The free cases of the kept forms.
@@ -857,6 +860,7 @@ impl ReferenceExecution {
             fills_by_bytes: AtomicBool::new(false),
             #[cfg(test)]
             last_copy: Mutex::new(None),
+            head_cuts: AtomicU64::new(0),
             kept: (0..kept_tapes)
                 .map(|_| {
                     Mutex::new(KeptCase {
@@ -1459,6 +1463,12 @@ impl ReferenceDevice {
             .last_copy
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// For the tests: the marks of a head cut `encode` received since the opening.
+    #[cfg(test)]
+    pub(crate) fn head_cuts_received(&self) -> u64 {
+        self.execution.head_cuts.load(Ordering::Relaxed)
     }
 
     /// For the tests: whether a thread sleeps in `wait_any` now.
@@ -2322,8 +2332,16 @@ impl SubmitBackend for ReferenceDevice {
         block: &[&CommandTape],
         handles: &HandleTable<'_>,
         _part: u32,
+        cuts: HeadCuts,
         out: &mut NativeBatch,
     ) -> EncodeReport {
+        // Running in order, it has no cut to write: it counts the marks, for the tests.
+        if !cuts.is_empty() {
+            self.execution.head_cuts.fetch_add(
+                u64::try_from(cuts.ranks().len()).unwrap_or(u64::MAX),
+                Ordering::Relaxed,
+            );
+        }
         let mut report = EncodeReport::default();
         // A background batch opened on the main queue takes a reserve of its reservoir.
         let reserve = out.is_empty() && takes_reserve(out);
@@ -2654,6 +2672,11 @@ impl SubmitBackend for ReferenceDevice {
 
     fn abandon_slot(&self, ring: ReadRingId, slot: u32) -> Result<(), GpuError> {
         self.readback.abandon(ring, slot)
+    }
+
+    fn ring_ready(&self, ring: ReadRingId) -> bool {
+        // Its objects are ready at their creation: a live ring is.
+        self.readback.is_live(ring)
     }
 }
 

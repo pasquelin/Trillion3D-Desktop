@@ -693,7 +693,7 @@ mod tests {
         let main = device.queues().native(QueueRole::Main);
         let backend = device.backend_ref();
         let mut batch = NativeBatch::empty(BatchKind::Background, main);
-        let report = backend.encode(&[], &device.handles(), 0, &mut batch);
+        let report = backend.encode(&[], &device.handles(), 0, crate::HeadCuts::NONE, &mut batch);
         assert_eq!(report.refused, None);
         let Resolved::Live(slot) = device
             .handles()

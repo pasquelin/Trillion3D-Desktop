@@ -97,7 +97,7 @@ fn encoded(
     kind: BatchKind,
 ) -> (NativeBatch, EncodeReport) {
     let mut batch = NativeBatch::empty(kind, MAIN);
-    let report = reference(device).encode(tapes, &device.handles(), 0, &mut batch);
+    let report = reference(device).encode(tapes, &device.handles(), 0, HeadCuts::NONE, &mut batch);
     (batch, report)
 }
 
@@ -579,7 +579,8 @@ fn a_discarded_batch_frees_its_case() {
         assert_eq!(reference(&device).discard(&mut list), Ok(()));
     }
     assert!(content(&device, target).iter().all(|byte| *byte == 0));
-    let report = reference(&device).encode(&[&fill], &device.handles(), 0, &mut second);
+    let report =
+        reference(&device).encode(&[&fill], &device.handles(), 0, HeadCuts::NONE, &mut second);
     assert_eq!(report.refused, None);
     assert!(submitted(&device, second).is_ok());
     assert!(every_word_is(
@@ -1386,7 +1387,20 @@ fn the_reference_carries_every_method() {
     assert!(made.is_ok(), "encode_kept: {made:?}");
     let value = submitted(&device, batch);
     assert!(value.is_ok(), "submit: {value:?}");
-    let (batch, _) = encoded(&device, &[&fill], BatchKind::Image);
+    // A head cut received: the reference runs in order and counts it, nothing more.
+    let mut batch = NativeBatch::empty(BatchKind::Image, main);
+    let report = reference.encode(
+        &[&fill],
+        &device.handles(),
+        0,
+        HeadCuts::AT_HEAD,
+        &mut batch,
+    );
+    assert!(
+        report.refused.is_none(),
+        "encode with a head cut: {report:?}"
+    );
+    assert_eq!(reference.head_cuts_received(), 1, "the mark counted");
     let mut list = BatchList::with_capacity(1);
     assert!(list.push(batch).is_ok());
     let discarded = reference.discard(&mut list);
@@ -1406,6 +1420,10 @@ fn the_reference_carries_every_method() {
     let ring = reference.create_readback_ring(1, 16);
     assert!(ring.is_ok(), "create_readback_ring: {ring:?}");
     if let Ok(ring) = ring {
+        assert!(
+            reference.ring_ready(ring),
+            "ring_ready: ready at its creation"
+        );
         let read = reference.read_slot(ring, 0, &mut |_| {});
         assert!(
             !read.as_ref().is_err_and(not_carried),
@@ -1418,6 +1436,10 @@ fn the_reference_carries_every_method() {
         );
         let released = reference.release_readback_ring(ring);
         assert!(released.is_ok(), "release_readback_ring: {released:?}");
+        assert!(
+            !reference.ring_ready(ring),
+            "a ring given back is not ready"
+        );
     }
 }
 

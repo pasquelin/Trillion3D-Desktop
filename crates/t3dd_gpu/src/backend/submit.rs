@@ -13,6 +13,7 @@ use t3dd_base::{ErrorCode, NanoDuration};
 use crate::backend::objects::{NativeQueue, NativeSlot, NativeWait};
 use crate::handle_table::HandleTable;
 use crate::model::error::{GpuError, codes};
+use crate::queue::QueueRole;
 use crate::tape::recorder::CommandTape;
 
 /// What a native batch is for: an image, or a submission outside an image. The layer sets it
@@ -405,6 +406,54 @@ pub enum SlotRead {
     Unwritten,
 }
 
+/// Fixed (structure): the most marks of a block, one per logical queue that waits for another
+/// folded on its native queue, plus one for a cut left at the end of the tape before it.
+const HEAD_CUT_PLACES: usize = QueueRole::COUNT + 1;
+
+/// The ranks, in a block passed to `SubmitBackend::encode`, of the tapes that begin with a cut
+/// (§3.9): before the first command of each, the realization writes a cut that orders all that
+/// was encoded before it on its native queue, from every stage to every stage, then encodes the
+/// tape as usual. The layer poses them where a wait between two logical queues folded on one
+/// native queue was dropped, and where a tape ends with a cut no command follows. At most
+/// `QueueRole::COUNT` + 1 ranks: never full (an invariant of structure).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeadCuts {
+    ranks: [u32; HEAD_CUT_PLACES],
+    len: u8,
+}
+
+impl HeadCuts {
+    /// No tape begins with a cut.
+    pub const NONE: Self = Self {
+        ranks: [0; HEAD_CUT_PLACES],
+        len: 0,
+    };
+
+    /// The first tape of the block alone begins with a cut.
+    pub const AT_HEAD: Self = Self {
+        ranks: [0; HEAD_CUT_PLACES],
+        len: 1,
+    };
+
+    /// Whether the tape of rank `rank` in the block begins with a cut.
+    #[inline]
+    pub fn contains(&self, rank: u32) -> bool {
+        self.ranks().contains(&rank)
+    }
+
+    /// Whether no tape begins with a cut.
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The ranks marked, in the order they were added.
+    #[inline]
+    pub fn ranks(&self) -> &[u32] {
+        self.ranks.get(..usize::from(self.len)).unwrap_or(&[])
+    }
+}
+
 /// The part of the contract of a backend that encodes, submits, waits and reads back.
 pub trait SubmitBackend: Send + Sync {
     /// Encodes `block`, the tapes of one queue in their order, into `out`, resolving every
@@ -417,12 +466,18 @@ pub trait SubmitBackend: Send + Sync {
     /// writing, or is skipped (`gpu.readback_in_use`). `part` is the rank of the part of the
     /// encoding node that calls, under `gpu.pools.max_per_queue`: a realization takes its
     /// reserve of the image by it. An empty block opens the batch as another does: the present
-    /// of a surface on `copy` opens its batch so. No wait, no allocation.
+    /// of a surface on `copy` opens its batch so. `cuts` names the tapes of `block`, by their
+    /// rank in it, that begin with a cut: before the first command of each, a cut of every stage
+    /// to every stage on its native queue, the realization naming every stage on both sides
+    /// whatever the first command of the tape (the boundary writes it by that command); a mark
+    /// at rank 0 is taken by the first pass of the batch. A realization that runs in order has
+    /// nothing to write. No wait, no allocation.
     fn encode(
         &self,
         block: &[&CommandTape],
         handles: &HandleTable<'_>,
         part: u32,
+        cuts: HeadCuts,
         out: &mut NativeBatch,
     ) -> EncodeReport;
 
@@ -570,6 +625,11 @@ pub trait SubmitBackend: Send + Sync {
     /// `gpu.readback_not_requested` for a free case without the mark, `gpu.readback_in_use`
     /// for a borrowed one.
     fn abandon_slot(&self, ring: ReadRingId, slot: u32) -> Result<(), GpuError>;
+
+    /// Whether `ring` can be named by a tape now: a realization whose objects are ready at
+    /// their creation says `true`; one that makes them resident at a service point says
+    /// whether its buffer is resident. A ring given back says `false`. No wait, no allocation.
+    fn ring_ready(&self, ring: ReadRingId) -> bool;
 }
 
 #[cfg(test)]

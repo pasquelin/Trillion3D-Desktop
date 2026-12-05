@@ -6,7 +6,7 @@
 
 use t3dd_base::{FrameIndex, Nanos};
 
-use crate::backend::submit::{BatchKind, NativeBatch};
+use crate::backend::submit::{BatchKind, HeadCuts, NativeBatch};
 use crate::backend::surface::{CopiedOutput, FinalStep};
 use crate::device::GpuDevice;
 use crate::handle_table::Resolved;
@@ -84,7 +84,7 @@ impl GpuSurface {
         device.drain_before_own(main)?;
         let backend = device.backend_ref();
         let mut batch = NativeBatch::empty(BatchKind::Background, main);
-        let report = backend.encode(&[], &device.handles(), 0, &mut batch);
+        let report = backend.encode(&[], &device.handles(), 0, HeadCuts::NONE, &mut batch);
         if let Some(error) = report.refused {
             self.throw_away(device, batch);
             return Err(error);

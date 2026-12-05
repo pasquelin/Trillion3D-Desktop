@@ -44,7 +44,9 @@ use t3dd_journal::journal;
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use crate::backend::objects::{NativeQueue, NativeWait};
-use crate::backend::submit::{BatchKind, BatchList, EncodeReport, KeptBatch, NativeBatch};
+use crate::backend::submit::{
+    BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, NativeBatch,
+};
 use crate::device::GpuDevice;
 use crate::encode::{ENCODED_AGAIN, KeptNote, add, give_encoding_back, note_wait, queue_at};
 use crate::memory::upload_ring::{BackgroundRegion, Lease};
@@ -1224,9 +1226,9 @@ impl GpuDevice {
         };
         let ticket = self.take_ticket(role, queue, deposits, case);
         let mut batch = NativeBatch::empty(BatchKind::Background, queue);
-        let report = self
-            .backend_ref()
-            .encode(tapes, &self.handles(), 0, &mut batch);
+        let report =
+            self.backend_ref()
+                .encode(tapes, &self.handles(), 0, HeadCuts::NONE, &mut batch);
         if let Some(error) = report.refused {
             give_encoding_back(tapes);
             // A place per case: never full.
@@ -1747,8 +1749,13 @@ pub(crate) mod tests {
             // Batches of the main queue take and give back every other case meanwhile.
             for _ in 0..rounds {
                 let mut batch = NativeBatch::empty(BatchKind::Image, main);
-                let report =
-                    reference(&device).encode(&[&transit], &device.handles(), 0, &mut batch);
+                let report = reference(&device).encode(
+                    &[&transit],
+                    &device.handles(),
+                    0,
+                    HeadCuts::NONE,
+                    &mut batch,
+                );
                 assert_eq!(report.refused, None);
                 let mut list = BatchList::with_capacity(1);
                 assert!(list.push(batch).is_ok());
@@ -1781,9 +1788,10 @@ pub(crate) mod tests {
         assert_eq!(device.drain_before_own(main), Ok(()));
         let tape = copy_tape(&device, each, copied);
         let mut batch = NativeBatch::empty(BatchKind::Image, main);
-        let report = device
-            .backend_ref()
-            .encode(&[&tape], &device.handles(), 0, &mut batch);
+        let report =
+            device
+                .backend_ref()
+                .encode(&[&tape], &device.handles(), 0, HeadCuts::NONE, &mut batch);
         assert_eq!(report.refused, None);
         let mut list = BatchList::with_capacity(1);
         assert!(list.push(batch).is_ok());
@@ -2544,8 +2552,13 @@ pub(crate) mod tests {
             let mut taken = BatchList::with_capacity(widen(image_cases));
             for _ in 0..image_cases {
                 let mut batch = NativeBatch::empty(BatchKind::Image, copy);
-                let report =
-                    reference(&device).encode(&[&transit], &device.handles(), 0, &mut batch);
+                let report = reference(&device).encode(
+                    &[&transit],
+                    &device.handles(),
+                    0,
+                    HeadCuts::NONE,
+                    &mut batch,
+                );
                 assert_eq!(
                     report.refused, None,
                     "every image case of the copy queue is free"

@@ -25,7 +25,7 @@ use t3dd_tasks::{BlockOutput, FrameTask, PlanInput, TaskContext, TaskFault, Work
 use crate::backend::DeviceOptions;
 use crate::backend::objects::{GrowthRefusal, NativeQueue, NativeSlot, NativeWait};
 use crate::backend::submit::{
-    BatchKind, BatchList, EncodeReport, KeptBatch, NativeBatch, SkipReason,
+    BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, NativeBatch, SkipReason,
 };
 use crate::device::GpuDevice;
 use crate::model::error::{GpuError, codes};
@@ -786,10 +786,13 @@ impl ImageWork {
                         .scratch()
                         .vec_with_capacity(last.saturating_sub(first).saturating_add(1));
                     let encode = |run: &[&CommandTape], case: &mut ImageBlock| {
-                        let report =
-                            device
-                                .backend_ref()
-                                .encode(run, &handles, part, &mut case.batch);
+                        let report = device.backend_ref().encode(
+                            run,
+                            &handles,
+                            part,
+                            HeadCuts::NONE,
+                            &mut case.batch,
+                        );
                         if report.refused.is_some() {
                             // Nothing encoded: the retry encodes them as the first time.
                             give_encoding_back(run);
@@ -1972,9 +1975,10 @@ pub(crate) mod tests {
         let mut held = BatchList::with_capacity(64);
         loop {
             let mut batch = NativeBatch::empty(BatchKind::Image, main);
-            let report = device
-                .backend_ref()
-                .encode(&[], &device.handles(), 0, &mut batch);
+            let report =
+                device
+                    .backend_ref()
+                    .encode(&[], &device.handles(), 0, HeadCuts::NONE, &mut batch);
             if report.refused.is_some() {
                 break;
             }
