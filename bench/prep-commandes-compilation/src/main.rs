@@ -35,11 +35,10 @@
 //! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 
 use bench_runner::{
-    Bench, Context, Gap, IN_THE_NOISE, SplitMix64, Stop, noise_rule_text, text_in, whole_setting,
+    Bench, Context, Gap, IN_THE_NOISE, PINNED_RELEASE, PINNED_RELEASE_STRIP, SplitMix64, Stop,
+    noise_rule_text, text_in, whole_setting,
 };
-use prep_commandes_common::{
-    self as common, EmptyList, Level, PINNED_RELEASE, Scratch, list_setting,
-};
+use prep_commandes_common::{self as common, EmptyList, Level, Scratch, list_setting};
 use serde_json::{Map, Value, json};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -164,15 +163,12 @@ const TOOLCHAIN_FILE: &str = "rust-toolchain.toml";
 /// What Cargo writes when it waits for the lock of its package cache (another Cargo runs).
 const LOCK_WAIT: &str = "Blocking waiting for file lock";
 
-/// The symbols are removed as the release profile of the repository does.
-const RELEASE_STRIP: &str = "profile.release.strip=\"symbols\"";
-
 /// The release profile a build gives by `--config`: the engine's, and its stripping.
 fn release_profile() -> Vec<&'static str> {
     PINNED_RELEASE
         .iter()
         .copied()
-        .chain([RELEASE_STRIP])
+        .chain([PINNED_RELEASE_STRIP])
         .collect()
 }
 
@@ -1187,7 +1183,7 @@ mod tests {
         );
         assert!(line.contains("--remap-path-prefix=/c=/copy"));
         assert!(line.contains("--release"));
-        assert!(line.contains(RELEASE_STRIP));
+        assert!(line.contains(PINNED_RELEASE_STRIP));
         assert!(!line.contains("prep-commandes-echo"));
         let dev = build_args(Path::new("/c"), Path::new("/c/t"), "a-types", false, &at).join(" ");
         assert!(dev.contains("target-cpu=apple-m1") && !dev.contains("--release"));

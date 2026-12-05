@@ -4,7 +4,7 @@
 //! the statistics. The machine side is `bench-runner`'s (`bench/shared/`).
 
 use bench_runner::{
-    Context, CpuLevel, Gap, Stop, at_level, command_line, machine_cpu,
+    Context, CpuLevel, Gap, PINNED_RELEASE, Stop, at_level, command_line, machine_cpu,
     noise_rule_text_with_the_clock, output_of, quantile, setting_text, text_in,
 };
 use serde_json::{Map, Value, json};
@@ -142,19 +142,6 @@ fn known_cpus(cpus: &str) -> impl Iterator<Item = &str> {
         .filter(|l| l.starts_with(char::is_whitespace))
         .filter_map(|l| l.split_whitespace().next())
 }
-
-/// The release profile of the engine (root Cargo.toml, T-BUILD-1), given again by `--config`:
-/// a configuration file of Cargo would change it otherwise, while `--config` comes before every
-/// file. `strip` is left to each manifest: it changes no instruction measured.
-pub const PINNED_RELEASE: [&str; 7] = [
-    "profile.release.opt-level=3",
-    "profile.release.lto=\"fat\"",
-    "profile.release.codegen-units=1",
-    "profile.release.panic=\"abort\"",
-    "profile.release.debug-assertions=false",
-    "profile.release.overflow-checks=false",
-    "profile.release.incremental=false",
-];
 
 /// The `--config` value that builds for `target` at the CPU level `cpu` (none: the target's
 /// default), with `more` flags of `rustc` after the level. Cargo joins this list after the
@@ -1183,65 +1170,6 @@ mod tests {
             Some(CLASSES.map(str::to_owned).to_vec())
         );
     }
-
-    #[test]
-    fn the_release_profile_is_the_engine_s() {
-        let manifest = include_str!("../../../Cargo.toml");
-        let release = manifest
-            .split("[profile.release]")
-            .nth(1)
-            .and_then(|rest| rest.split("\n[").next())
-            .unwrap_or("");
-        let written: Vec<(&str, &str)> = release
-            .lines()
-            .map(|l| l.split('#').next().unwrap_or("").trim())
-            .filter(|l| !l.is_empty())
-            .filter_map(|l| l.split_once(" = "))
-            .collect();
-        assert!(written.len() >= 4, "{written:?}");
-        for &(key, value) in &written {
-            if key == "strip" {
-                continue;
-            }
-            let pinned = PINNED_RELEASE
-                .iter()
-                .find_map(|s| s.strip_prefix(&format!("profile.release.{key}=")));
-            assert_eq!(pinned, Some(value), "{key}");
-        }
-        // The other way: a key pinned here and not written in the root profile is Cargo's
-        // default there, so the pin must be that default (a key taken out of the root profile
-        // falls back to the default, and the pin would then part from the engine).
-        for setting in PINNED_RELEASE {
-            let pin = setting
-                .strip_prefix("profile.release.")
-                .and_then(|s| s.split_once('='));
-            assert!(pin.is_some(), "{setting}");
-            let Some((key, value)) = pin else { continue };
-            if written.iter().any(|(k, _)| *k == key) {
-                continue;
-            }
-            let default = CARGO_RELEASE_DEFAULTS
-                .iter()
-                .find_map(|(k, v)| (*k == key).then_some(*v));
-            assert_eq!(
-                default,
-                Some(value),
-                "{key} is pinned, not in the root profile"
-            );
-        }
-    }
-
-    /// Cargo's defaults of the release profile (the Cargo book, « Profiles », release), written
-    /// as the pins are.
-    const CARGO_RELEASE_DEFAULTS: [(&str, &str); 7] = [
-        ("opt-level", "3"),
-        ("lto", "false"),
-        ("codegen-units", "16"),
-        ("panic", "\"unwind\""),
-        ("debug-assertions", "false"),
-        ("overflow-checks", "false"),
-        ("incremental", "false"),
-    ];
 
     #[test]
     fn a_socket_path_counts_the_folder_of_the_run() {

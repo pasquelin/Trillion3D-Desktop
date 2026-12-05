@@ -22,7 +22,8 @@ mod rules;
 mod settings;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, Stop, VariantOutput, command_line, machine_cpu, output_of, text_in,
+    Bench, Context, CpuLevel, PINNED_RELEASE, Stop, VariantOutput, command_line, machine_cpu,
+    output_of, text_in,
 };
 use serde_json::{Map, Value, json};
 use settings::{Settings, Topology};
@@ -37,18 +38,6 @@ const TIMED_TO_ROOT: &str = "../../..";
 const BUILD_FOLDER: &str = "target/bench/prep-reglages-lecture-timed";
 /// Where the CPU level of the build is read, written in the result with it.
 const CPU_READ_IN: &str = "the folder of the timed program (its toolchain)";
-
-/// The release profile of `timed/Cargo.toml`, given again by `--config` (see the same list in
-/// `bench/prep-maths`: a Cargo configuration file would change it otherwise).
-const PINNED_PROFILE: [&str; 7] = [
-    "profile.release.opt-level=3",
-    "profile.release.lto=\"fat\"",
-    "profile.release.codegen-units=1",
-    "profile.release.panic=\"abort\"",
-    "profile.release.debug-assertions=false",
-    "profile.release.overflow-checks=false",
-    "profile.release.incremental=false",
-];
 
 /// The program the bench runs and measures, as Cargo builds it and `ps` names it.
 const TIMED_PROGRAM: &str = "prep-reglages-lecture-timed";
@@ -112,7 +101,7 @@ fn build_args(cpu: &CpuLevel) -> Vec<String> {
         "--config".to_owned(),
         cpu.rustflags_config(),
     ];
-    for setting in PINNED_PROFILE {
+    for setting in PINNED_RELEASE {
         args.extend(["--config".to_owned(), setting.to_owned()]);
     }
     args
@@ -474,32 +463,15 @@ impl Bench for PrepReading {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::test_support::pinned_profile_mismatch;
 
     #[test]
     fn the_pinned_profile_is_the_one_of_the_timed_program() {
         let manifest = include_str!("../timed/Cargo.toml");
-        let release = manifest
-            .split("[profile.release]")
-            .nth(1)
-            .and_then(|rest| rest.split("\n[").next())
-            .unwrap_or("");
-        let written: Vec<(&str, &str)> = release
-            .lines()
-            .map(|l| l.split('#').next().unwrap_or("").trim())
-            .filter(|l| !l.is_empty())
-            .filter_map(|l| l.split_once(" = "))
-            .collect();
-        assert!(written.len() >= 4, "{written:?}");
-        for (key, value) in written {
-            // `strip` removes the symbols once the program is built: no instruction changes.
-            if key == "strip" {
-                continue;
-            }
-            let pinned = PINNED_PROFILE
-                .iter()
-                .find_map(|s| s.strip_prefix(&format!("profile.release.{key}=")));
-            assert_eq!(pinned, Some(value), "{key}");
-        }
+        assert_eq!(
+            pinned_profile_mismatch(manifest, "release", &PINNED_RELEASE),
+            None
+        );
     }
 
     fn level(host: &str, name: &str, arch: &str, features: &[&str]) -> CpuLevel {

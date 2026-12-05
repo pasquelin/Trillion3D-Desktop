@@ -52,6 +52,24 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `earliness_ns` de `prep-frame-attente` quand aucun appel ne revient en avance). Les copies de
   `Reader` et `compiled()` des programmes mesurés restent les leurs jusqu'à un lot de ménage.
 
+- **Le profil `release` épinglé** (`src/profile.rs`) : `PINNED_RELEASE`, le profil `release`
+  du moteur (`Cargo.toml` de la racine, T-BUILD-1) sans `strip`, en réglages `--config` qu'un
+  banc redonne à son build, un fichier de configuration de Cargo ne pouvant plus le changer ;
+  `PINNED_RELEASE_STRIP`, `strip` en plus, pour un banc qui lit une taille ou garde chaque clé
+  de son manifeste (`prep-ecs`, `prep-reglages-formats`, `prep-commandes-compilation`). L'essai
+  `the_pinned_release_is_the_engine_s` le tient égal au profil de la racine (une clé épinglée
+  que la racine n'écrit pas vaut le défaut de Cargo). Servent : `prep-commandes-common` (et
+  les bancs qui passent par lui), `prep-ecs`, `prep-frame-attente`, `prep-maths`,
+  `prep-memoire`, `prep-ordonnanceur`, `prep-pistes`, `prep-reglages-formats`,
+  `prep-reglages-lecture`, `prep-scene-formats`, `prep-temps-rationnel`. `ordonnanceur`, qui
+  construit le profil `game-release` (qui se déroule), garde le sien.
+- **Les aides des essais des bancs** (`src/test_support.rs`, option `test-support`, qu'un banc
+  demande dans ses `[dev-dependencies]` : aucun build d'un banc ne la porte) :
+  `pinned_profile_mismatch(manifeste, profil, épinglés)`, ce qui sépare les réglages épinglés
+  de la table `[profile.<profil>]` d'un manifeste (`None` quand chaque clé écrite est épinglée
+  à sa valeur, `inherits` passé, `strip` passé quand il n'est pas épinglé, quatre clés au
+  moins), que l'essai de chaque banc appelle sur le manifeste de son programme mesuré ;
+  `profile_table`, les lignes d'une table de profil.
 - **Le générateur pseudo-aléatoire** (`SplitMix64`, `src/split_mix.rs`) : SplitMix64, la même
   suite pour une graine sur toute machine, écrit une fois. `new(état)` part de l'état donné (la
   graine, ou la graine mêlée à la façon du banc) ; `labelled(graine, étiquette)` donne un flux à

@@ -37,7 +37,7 @@ mod params;
 mod rules;
 mod weight;
 
-use bench_runner::{Bench, Context, Stop, command_line, output_of, text_in};
+use bench_runner::{Bench, Context, PINNED_RELEASE, Stop, command_line, output_of, text_in};
 use params::{PREFIX, Params, Run};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -52,21 +52,9 @@ const PROBE_PROGRAM: &str = "prep-ordonnanceur-probe";
 /// The level of the measuring machine (the demand: `-C target-cpu=apple-m2`).
 const PROBE_CPU: &str = "apple-m2";
 
-/// The release profile of the engine (root Cargo.toml), given again by `--config`: a
-/// configuration file of Cargo would change it otherwise (the same list as `prep-maths`).
-const PINNED_PROFILE: [&str; 7] = [
-    "profile.release.opt-level=3",
-    "profile.release.lto=\"fat\"",
-    "profile.release.codegen-units=1",
-    "profile.release.panic=\"abort\"",
-    "profile.release.debug-assertions=false",
-    "profile.release.overflow-checks=false",
-    "profile.release.incremental=false",
-];
-
-/// [`PINNED_PROFILE`] as the arguments of a Cargo build.
+/// [`PINNED_RELEASE`] as the arguments of a Cargo build.
 fn pinned_profile_args() -> impl Iterator<Item = String> {
-    PINNED_PROFILE
+    PINNED_RELEASE
         .into_iter()
         .flat_map(|setting| ["--config".to_owned(), setting.to_owned()])
 }
@@ -1333,6 +1321,7 @@ impl Bench for PrepOrdonnanceur {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::test_support::pinned_profile_mismatch;
 
     /// The release profile pinned by `--config` is the one of the probe's manifest, and of the
     /// root's (T-BUILD-1).
@@ -1342,27 +1331,10 @@ mod tests {
             include_str!("../probe/Cargo.toml"),
             include_str!("../weight/Cargo.toml"),
         ] {
-            let release = manifest
-                .split("[profile.release]")
-                .nth(1)
-                .and_then(|rest| rest.split("\n[").next())
-                .unwrap_or("");
-            let written: Vec<(&str, &str)> = release
-                .lines()
-                .map(|l| l.split('#').next().unwrap_or("").trim())
-                .filter(|l| !l.is_empty())
-                .filter_map(|l| l.split_once(" = "))
-                .collect();
-            assert!(written.len() >= 4, "{written:?}");
-            for (key, value) in written {
-                if key == "strip" {
-                    continue;
-                }
-                let pinned = PINNED_PROFILE
-                    .iter()
-                    .find_map(|s| s.strip_prefix(&format!("profile.release.{key}=")));
-                assert_eq!(pinned, Some(value), "{key}");
-            }
+            assert_eq!(
+                pinned_profile_mismatch(manifest, "release", &PINNED_RELEASE),
+                None
+            );
         }
     }
 

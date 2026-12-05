@@ -41,8 +41,8 @@
 //! | `T3DD_TRILLION3D_MOTOR` | `Trillion3D-Motor` beside the main working tree | the repository of Trillion3D |
 
 use bench_runner::{
-    Bench, Context, Stop, command_line, git, noise_gap, noise_rule_text, noise_threshold,
-    output_of, quantile, setting_text, text_in, whole_setting,
+    Bench, Context, PINNED_RELEASE, Stop, command_line, git, noise_gap, noise_rule_text,
+    noise_threshold, output_of, quantile, setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -147,20 +147,6 @@ const OTHER_PARTIAL_OUTPUT: &str = "bench/resultats/P1/prep-maths-partial.json";
 /// The widest group of a structure-of-arrays loop (`WIDEST_GROUP` of `kernels/src/main.rs`):
 /// every size is a multiple of it, and holds at least two groups.
 const WIDEST_GROUP: u64 = 8;
-
-/// The release profile of `kernels/Cargo.toml`, given again by `--config`: a configuration file
-/// of Cargo (`~/.cargo/config.toml`, a `.cargo/config.toml` above the repository) would change
-/// it otherwise, while `--config` comes before every file. Not reachable this way: a profile
-/// for one named package in such a file, which comes before the profile itself.
-const PINNED_PROFILE: [&str; 7] = [
-    "profile.release.opt-level=3",
-    "profile.release.lto=\"fat\"",
-    "profile.release.codegen-units=1",
-    "profile.release.panic=\"abort\"",
-    "profile.release.debug-assertions=false",
-    "profile.release.overflow-checks=false",
-    "profile.release.incremental=false",
-];
 
 /// The programs the bench runs and measures, as `ps` names them.
 const MEASURED_PROGRAMS: &[&str] = &["prep-maths-kernels"];
@@ -411,7 +397,7 @@ fn build_args(variant: &Variant) -> Vec<String> {
             variant.cpu
         ),
     ];
-    for setting in PINNED_PROFILE {
+    for setting in PINNED_RELEASE {
         args.extend(["--config".to_owned(), setting.to_owned()]);
     }
     if !variant.features.is_empty() {
@@ -937,6 +923,7 @@ fn pairs(question: &str, a: &Timed, b: &Timed) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::test_support::pinned_profile_mismatch;
 
     fn case(id: &str, op: &str, precision: &str, candidate: &str, median: f64, iqr: f64) -> Value {
         json!({
@@ -1124,33 +1111,14 @@ mod tests {
     #[test]
     fn the_pinned_profile_is_the_one_of_the_loops() {
         let manifest = include_str!("../kernels/Cargo.toml");
-        let release = manifest
-            .split("[profile.release]")
-            .nth(1)
-            .and_then(|rest| rest.split("\n[").next())
-            .unwrap_or("");
-        // Every key the manifest writes is pinned with the same value, but `strip`: it removes
-        // the symbols of the program after it is built, and changes no instruction measured.
-        let written: Vec<(&str, &str)> = release
-            .lines()
-            .map(|l| l.split('#').next().unwrap_or("").trim())
-            .filter(|l| !l.is_empty())
-            .filter_map(|l| l.split_once(" = "))
-            .collect();
-        assert!(written.len() >= 4, "{written:?}");
-        for (key, value) in written {
-            if key == "strip" {
-                continue;
-            }
-            let pinned = PINNED_PROFILE
-                .iter()
-                .find_map(|s| s.strip_prefix(&format!("profile.release.{key}=")));
-            assert_eq!(pinned, Some(value), "{key}");
-        }
+        assert_eq!(
+            pinned_profile_mismatch(manifest, "release", &PINNED_RELEASE),
+            None
+        );
         let args = build_args(&VARIANTS[0]);
         assert_eq!(
             args.iter().filter(|a| *a == "--config").count(),
-            1 + PINNED_PROFILE.len()
+            1 + PINNED_RELEASE.len()
         );
     }
 

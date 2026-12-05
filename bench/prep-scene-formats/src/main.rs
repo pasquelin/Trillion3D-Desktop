@@ -60,8 +60,8 @@
 mod summary;
 
 use bench_runner::{
-    Bench, Context, Resolved, RunFolder, Stop, bench_folder, command_line, given_folder,
-    noise_rule_text, output_of, setting_text, text_in, whole_setting,
+    Bench, Context, PINNED_RELEASE, Resolved, RunFolder, Stop, bench_folder, command_line,
+    given_folder, noise_rule_text, output_of, setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -133,17 +133,6 @@ const PARTS: [&str; 7] = [
     "read", "peak", "parallel", "floats", "write", "merge", "durable",
 ];
 
-/// The release profile of `work/Cargo.toml`, given again by `--config` (a configuration file
-/// of Cargo would change it otherwise; `--config` comes before every file).
-const PINNED_PROFILE: [&str; 7] = [
-    "profile.release.opt-level=3",
-    "profile.release.lto=\"fat\"",
-    "profile.release.codegen-units=1",
-    "profile.release.panic=\"abort\"",
-    "profile.release.debug-assertions=false",
-    "profile.release.overflow-checks=false",
-    "profile.release.incremental=false",
-];
 /// The CPU level of every build (the demand: `apple-m2`).
 const CPU: &str = "apple-m2";
 
@@ -409,7 +398,7 @@ fn build_args(variant: &Variant) -> Vec<String> {
         "--config".to_owned(),
         format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={CPU}\"]"),
     ];
-    for setting in PINNED_PROFILE {
+    for setting in PINNED_RELEASE {
         args.extend(["--config".to_owned(), setting.to_owned()]);
     }
     if !variant.features.is_empty() {
@@ -1204,6 +1193,7 @@ fn peak_runs(runner: &Runner, p: &Params, n: u64, case: &str) -> Result<Value, S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::test_support::pinned_profile_mismatch;
 
     #[test]
     fn the_read_cases_are_those_of_the_measured_program() {
@@ -1238,27 +1228,10 @@ mod tests {
     #[test]
     fn the_pinned_profile_is_the_one_of_the_work() {
         let manifest = include_str!("../work/Cargo.toml");
-        let release = manifest
-            .split("[profile.release]")
-            .nth(1)
-            .and_then(|rest| rest.split("\n[").next())
-            .unwrap_or("");
-        let written: Vec<(&str, &str)> = release
-            .lines()
-            .map(|l| l.split('#').next().unwrap_or("").trim())
-            .filter(|l| !l.is_empty())
-            .filter_map(|l| l.split_once(" = "))
-            .collect();
-        assert!(written.len() >= 4, "{written:?}");
-        for (key, value) in written {
-            if key == "strip" {
-                continue;
-            }
-            let pinned = PINNED_PROFILE
-                .iter()
-                .find_map(|s| s.strip_prefix(&format!("profile.release.{key}=")));
-            assert_eq!(pinned, Some(value), "{key}");
-        }
+        assert_eq!(
+            pinned_profile_mismatch(manifest, "release", &PINNED_RELEASE),
+            None
+        );
     }
 
     #[test]

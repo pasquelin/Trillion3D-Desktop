@@ -62,7 +62,10 @@ mod cpu;
 mod date;
 mod load_limit;
 mod noise;
+mod profile;
 mod split_mix;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 mod thermal;
 mod variables;
 mod variant;
@@ -82,6 +85,7 @@ pub use noise::{
     MOST_NOISE_IQR_PERMILLE, noise_gap, noise_gap_of_means, noise_iqrs, noise_rule_text,
     noise_rule_text_with_the_clock, noise_threshold,
 };
+pub use profile::{PINNED_RELEASE, PINNED_RELEASE_STRIP};
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
 pub use split_mix::SplitMix64;
