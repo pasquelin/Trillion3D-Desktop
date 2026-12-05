@@ -4929,6 +4929,27 @@ pub(crate) mod tests {
         assert_eq!(elsewhere.join().must(), Err(BridgeError::NotWatchThread));
     }
 
+    /// A slice shorter than a millisecond still waits: the native wait counts whole milliseconds,
+    /// and a slice of 0.5 ms truncated to 0 ms would return at once, a core spinning at the end of
+    /// each wait run out. Fault seen failing: the slice truncated to its whole milliseconds.
+    #[test]
+    fn a_slice_under_a_millisecond_still_waits() {
+        let Some(opened) = metal3() else {
+            return;
+        };
+        let OpenedDevice {
+            device, watcher, ..
+        } = opened;
+        let queue = device.queue(0).must();
+        watcher.bind_to_this_thread().must();
+        let slice = Duration::from_micros(500);
+        let start = Instant::now();
+        // A value the queue never reaches: the wait runs out.
+        assert_eq!(watcher.wait_slice(queue, u64::MAX, slice), Ok(false));
+        let waited = start.elapsed();
+        assert!(waited >= slice, "a slice of {slice:?} waited only {waited:?}");
+    }
+
     /// P53: a copy between a buffer and a texture keeps its layout: the offset and the bytes of a
     /// row multiples of the pixel, the row at most a pixel times the largest side; the readback
     /// slots are spaced by `READBACK_SLOT_ALIGNMENT`, which takes any format admitted.

@@ -454,7 +454,9 @@ impl Watcher {
 
     /// The fallback by slices: waits at most `slice` for the event of `queue` to reach `value`
     /// (P80, bounded). Whether it was reached. The calling thread must be the bound one, as for
-    /// [`Watcher::wait`]: no other thread blocks on the watcher.
+    /// [`Watcher::wait`]: no other thread blocks on the watcher. The native wait counts whole
+    /// milliseconds: the slice rounds up, and never to 0 ms, which would return at once and spin
+    /// a core at the end of each wait run out.
     pub fn wait_slice(
         &self,
         queue: NativeQueue,
@@ -462,7 +464,9 @@ impl Watcher {
         slice: Duration,
     ) -> Result<bool, BridgeError> {
         self.bind_to_this_thread()?;
-        let milliseconds = u64::try_from(slice.as_millis()).unwrap_or(u64::MAX);
+        let milliseconds = u64::try_from(slice.as_micros().div_ceil(1_000))
+            .unwrap_or(u64::MAX)
+            .max(1);
         let event = self
             .events
             .get(queue.index())
