@@ -260,21 +260,6 @@ impl PrepOrdonnanceur {
     }
 }
 
-/// The environment of the builds: refused when it would change a build, recorded otherwise.
-fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::build_environment(
-        bench_runner::changes_a_build,
-        bench_runner::situates_a_build,
-    )
-    .map_err(|changing| {
-        Stop::Usage(format!(
-            "these variables would change the builds behind the bench's level and profile; unset \
-             them: {}",
-            changing.join(", ")
-        ))
-    })
-}
-
 /// The arguments of the build of the probe, run in its folder.
 fn probe_build_args() -> Vec<String> {
     let mut args = vec![
@@ -1196,7 +1181,11 @@ impl Bench for PrepOrdonnanceur {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = params::read(trial)?;
-        let recorded = build_environment()?;
+        let recorded = bench_runner::build_environment_or_stop(
+            bench_runner::changes_a_build,
+            bench_runner::situates_a_build,
+            "the builds behind the bench's level and profile",
+        )?;
         let mut written = p.to_json();
         written["build_environment"] = json!(recorded);
         self.params = Some(p);

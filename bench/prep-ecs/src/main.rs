@@ -473,7 +473,11 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
             },
             trial,
         )?,
-        recorded: build_environment()?,
+        recorded: bench_runner::build_environment_or_stop(
+            bench_runner::changes_a_build,
+            bench_runner::situates_a_build,
+            "the builds behind the bench's level and profile",
+        )?,
     })
 }
 
@@ -489,21 +493,6 @@ fn margins_admitted(margins: stats::Q1Margins, trial: bool) -> Result<stats::Q1M
         "T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN ({}) and T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN ({}): a margin other than 0 is admitted in a trial only (--trial); in a measure, a gain beyond the noise would no longer be counted, against DEC-130: on a hot row, a gain of hecs, in the case of the rule; on a structural row, a gain of hecs or bevy_ecs, as a gain to combine",
         margins.hot, margins.structure
     )))
-}
-
-/// The environment of the builds: refused when it would change a build, recorded otherwise.
-fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::build_environment(
-        bench_runner::changes_a_build,
-        bench_runner::situates_a_build,
-    )
-    .map_err(|changing| {
-        Stop::Usage(format!(
-            "these variables would change the builds behind the bench's level and profile; unset \
-             them: {}",
-            changing.join(", ")
-        ))
-    })
 }
 
 /// The arguments of the build of `variant` at `cpu`, run in the folder of the loads.

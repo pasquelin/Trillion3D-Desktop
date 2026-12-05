@@ -137,21 +137,6 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepPistes::default())
 }
 
-/// The environment of the build: refused when it would change it, recorded otherwise.
-fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::build_environment(
-        bench_runner::changes_a_build,
-        bench_runner::situates_a_build,
-    )
-    .map_err(|changing| {
-        Stop::Usage(format!(
-            "these variables would change the build behind the bench's level and profile; unset \
-             them: {}",
-            changing.join(", ")
-        ))
-    })
-}
-
 /// The arguments of the build for the host at the level of `cpu`, or for the WebAssembly target
 /// `wasm` (no CPU level: the runner compiles the module for its machine), run in the folder of
 /// the timed program.
@@ -406,7 +391,11 @@ impl Bench for PrepPistes {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
-        self.environment = build_environment()?;
+        self.environment = bench_runner::build_environment_or_stop(
+            bench_runner::changes_a_build,
+            bench_runner::situates_a_build,
+            "the build behind the bench's level and profile",
+        )?;
         OUTPUT.name(&s.variant_parts());
         let mut written = s.written();
         written["build_environment"] = json!(self.environment);

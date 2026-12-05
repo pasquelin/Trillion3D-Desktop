@@ -597,6 +597,22 @@ pub struct MachineSettings {
     noise_iqr_permille: u64,
 }
 
+/// [`build_environment`] as a bench stops on it: the variables `refuses` names stop the run,
+/// by name, as a usage error that says they would change `what` (the builds of the bench, in
+/// its words); those `records` names are recorded, sorted by name.
+pub fn build_environment_or_stop(
+    refuses: VariableTest,
+    records: VariableTest,
+    what: &str,
+) -> Result<Map<String, Value>, Stop> {
+    build_environment(refuses, records).map_err(|changing| {
+        Stop::Usage(format!(
+            "these variables would change {what}; unset them: {}",
+            changing.join(", ")
+        ))
+    })
+}
+
 /// Where the settings are read: the text of a variable, `None` when it is unset. The
 /// environment for a run, the arguments of the build-time tool for its series, a table for a
 /// test.
@@ -2611,6 +2627,20 @@ mod tests {
         let arguments: Vec<&OsStr> = command.get_args().collect();
         assert_eq!(arguments, ["--no-optional-locks", "-C", "/w"]);
         assert_eq!(command.get_current_dir(), None);
+    }
+
+    #[test]
+    fn a_variable_that_would_change_a_build_stops_the_run_by_name() {
+        let what = "the build behind the bench's level and profile";
+        assert!(build_environment_or_stop(|_| false, |_| true, what).is_ok());
+        match build_environment_or_stop(|name| name == "PATH", |_| false, what) {
+            Err(Stop::Usage(message)) => assert_eq!(
+                message,
+                format!("these variables would change {what}; unset them: PATH")
+            ),
+            Err(stop) => panic!("not a usage error: {}", stop.message()),
+            Ok(recorded) => panic!("PATH not refused: {recorded:?}"),
+        }
     }
 
     #[test]

@@ -166,17 +166,11 @@ const COUNT_ALLOCATIONS: &str = "count-allocations";
 
 /// The environment of the builds: refused when it would change a build, recorded otherwise.
 pub fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::build_environment(
+    bench_runner::build_environment_or_stop(
         bench_runner::changes_a_build,
         bench_runner::situates_a_build,
+        "the builds behind the bench's level and profile",
     )
-    .map_err(|changing| {
-        Stop::Usage(format!(
-            "these variables would change the builds behind the bench's level and profile; unset \
-             them: {}",
-            changing.join(", ")
-        ))
-    })
 }
 
 /// One release build of a measured program.

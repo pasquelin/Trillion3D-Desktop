@@ -1154,22 +1154,6 @@ fn check_floors(p: &Params, trial: bool) -> Result<(), Stop> {
     Ok(())
 }
 
-/// The environment of the builds and the runs: refused when it would change a build or an
-/// allocator, recorded otherwise.
-fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::build_environment(
-        changes_the_allocators_build,
-        situates_the_allocators_build,
-    )
-    .map_err(|changing| {
-        Stop::Usage(format!(
-            "these variables would change the builds or the allocators the bench measures; unset \
-             them: {}",
-            changing.join(", ")
-        ))
-    })
-}
-
 /// Whether `name` begins with `prefix`, whatever the case of either.
 fn starts_ignoring_case(name: &str, prefix: &str) -> bool {
     name.get(..prefix.len())
@@ -1556,7 +1540,11 @@ impl Bench for PrepMemoire {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(&setting_text, trial)?;
-        let recorded = build_environment()?;
+        let recorded = bench_runner::build_environment_or_stop(
+            changes_the_allocators_build,
+            situates_the_allocators_build,
+            "the builds or the allocators the bench measures",
+        )?;
         let mut written = p.values.clone();
         written.insert(
             "variants".into(),

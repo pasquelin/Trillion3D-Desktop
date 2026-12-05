@@ -262,21 +262,6 @@ fn locate(root: &Path) -> Result<(PathBuf, &'static str), Stop> {
     Ok((motor, located_by))
 }
 
-/// The environment of the builds: refused when it would change a build, recorded otherwise.
-fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::build_environment(
-        bench_runner::changes_a_build,
-        bench_runner::situates_a_build,
-    )
-    .map_err(|changing| {
-        Stop::Usage(format!(
-            "these variables would change the builds behind the bench's level and profile; unset \
-             them: {}",
-            changing.join(", ")
-        ))
-    })
-}
-
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let sizes_text = setting_text("T3DD_PREP_MATHS_SIZES")?.unwrap_or_else(|| DEFAULT_SIZES.into());
     let mut sizes: Vec<u64> = sizes_text
@@ -351,7 +336,11 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         loops,
         motor,
         located_by,
-        recorded: build_environment()?,
+        recorded: bench_runner::build_environment_or_stop(
+            bench_runner::changes_a_build,
+            bench_runner::situates_a_build,
+            "the builds behind the bench's level and profile",
+        )?,
     })
 }
 
