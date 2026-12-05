@@ -379,6 +379,10 @@ pub struct OpenOptions {
     pub max_accels: usize,
     /// See `max_buffers`.
     pub max_heaps: usize,
+    /// The slots of a chunk of the table of the native objects (`gpu.objects.table_chunk_slots`):
+    /// the table makes its first chunk at the opening, the next ones as the creations need them,
+    /// so that an opening costs what is made, not the capacity.
+    pub table_chunk_slots: NonZeroUsize,
     /// How long the destruction of the device waits, once, for the GPU to reach every value
     /// submitted, then for the notifications in flight and, under Metal 4, the feedback of every
     /// commit (`gpu.device.close_wait_ms`, F3).
@@ -467,7 +471,7 @@ fn open_on_system(
     let epochs = Epochs::new(id, options.queues.get(), options.snapshots)?;
     let counts = ObjectCounts::new(options);
     let capacity = counts.capacity()?;
-    let table = NativeTable::new(Arc::clone(&epochs), capacity)?;
+    let table = NativeTable::new(Arc::clone(&epochs), capacity, options.table_chunk_slots)?;
     let bind = BindTable::new(
         &device,
         options.table_cases,
@@ -4607,6 +4611,93 @@ pub(crate) mod tests {
             }
             assert!(last > 0);
         }
+    }
+
+    /// `opening_cost_follows_the_objects_made` (§6, §10 invariant 5; `docs/design/gpu.md`
+    /// amendment 20 line 9 (b)): the time of an opening then a closing of a device whose
+    /// `gpu.objects.*` are at their defaults is, at the median of 20, no more than that of a device
+    /// whose `gpu.objects.*` are at their low bound, past the noise of DEC-103 (twice the larger
+    /// interquartile range of the two series): the capacity is a reserve of names, never made.
+    /// The medians and the ranges are said, for the report. Run in the step `bridge-alloc` of
+    /// `tools/check.sh`, without debug assertions, as a game shipped. Fault seen failing: every
+    /// chunk of the table made at the opening.
+    #[test]
+    #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
+    fn opening_cost_follows_the_objects_made() {
+        /// The openings of each series.
+        const OPENINGS: usize = 20;
+        /// The low bound of each of `gpu.objects.*` (`docs/design/gpu.md` §9).
+        const LOW_BOUND: usize = 64;
+        /// The defaults of `gpu.objects.max_pipelines` and `.max_accels` (§9).
+        const DEFAULT_PIPELINES: usize = 65_536;
+        /// The default of `gpu.objects.max_heaps`, the budget over the size of a block: the
+        /// blocks of a budget, `gpu.heap.blocks_per_budget` at its default (§9).
+        const DEFAULT_HEAPS: usize = 64;
+        /// The default of `gpu.objects.table_chunk_slots` (`docs/design/gpu.md` amendment 20
+        /// line 11), for both series.
+        const DEFAULT_CHUNK: NonZeroUsize = match NonZeroUsize::new(1024) {
+            Some(slots) => slots,
+            None => NonZeroUsize::MIN,
+        };
+        if cfg!(debug_assertions) {
+            eprintln!(
+                "skipped: objc2 checks every message under debug assertions, which allocates"
+            );
+            return;
+        }
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        // The defaults of buffers and textures: the cases of the table of resources, the device's
+        // limit when the budget allows it (§9).
+        let resources = adapter.resource_slots as usize;
+        let defaults = OpenOptions {
+            max_buffers: resources,
+            max_textures: resources,
+            max_pipelines: DEFAULT_PIPELINES,
+            max_accels: DEFAULT_PIPELINES,
+            max_heaps: DEFAULT_HEAPS,
+            table_chunk_slots: DEFAULT_CHUNK,
+            ..options(ApiPath::Metal3)
+        };
+        let low = OpenOptions {
+            max_buffers: LOW_BOUND,
+            max_textures: LOW_BOUND,
+            max_pipelines: LOW_BOUND,
+            max_accels: LOW_BOUND,
+            max_heaps: LOW_BOUND,
+            table_chunk_slots: DEFAULT_CHUNK,
+            ..options(ApiPath::Metal3)
+        };
+        // One opening and closing of each, in turn, so that a load of the machine falls on both.
+        let timed = |options: &OpenOptions| {
+            let began = std::time::Instant::now();
+            drop(open(adapter.registry_id, options).must());
+            began.elapsed()
+        };
+        let (mut low_times, mut default_times) = (Vec::new(), Vec::new());
+        for _ in 0..OPENINGS {
+            low_times.push(timed(&low));
+            default_times.push(timed(&defaults));
+        }
+        // The median and the interquartile range of a series.
+        let spread = |times: &mut Vec<Duration>| {
+            times.sort_unstable();
+            let quartile = |part: usize| times[(OPENINGS - 1) * part / 4];
+            (quartile(2), quartile(3).saturating_sub(quartile(1)))
+        };
+        let (low_median, low_range) = spread(&mut low_times);
+        let (default_median, default_range) = spread(&mut default_times);
+        let noise = 2 * low_range.max(default_range);
+        eprintln!(
+            "an opening and a closing: {default_median:?} at the defaults (range \
+             {default_range:?}), {low_median:?} at the low bound (range {low_range:?}), noise \
+             {noise:?}"
+        );
+        assert!(
+            default_median <= low_median + noise,
+            "the opening follows the capacity: {default_median:?} against {low_median:?}"
+        );
     }
 
     /// The bounded wait by slices blocks only the bound thread, as the wait does: a watcher moved
