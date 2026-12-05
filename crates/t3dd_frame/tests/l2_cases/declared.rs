@@ -383,6 +383,20 @@ fn initial_above_limit_is_refused() {
         };
         assert!(text.contains(decl.name), "{text}");
     }
+    // The figure after the limit is said to be its value.
+    let (Some(initial), Some(limit)) = (
+        FrameTracksSettings::INITIAL.decl(),
+        FrameTracksSettings::LIMIT.decl(),
+    ) else {
+        panic!("the settings of the tracks are declared");
+    };
+    let said = format!(
+        "{} is {}, above {}, which is {most}",
+        initial.name,
+        most + 1,
+        limit.name
+    );
+    assert!(text.contains(&said), "{text}");
     let equal = FrameSettings {
         tracks_initial: most,
         tracks_limit: most,
