@@ -25,11 +25,10 @@ use super::tally::{
 };
 use super::trial::{
     SECOND, add_served_track, add_track, core, install_copies, main_settings, ran, service_graph,
-    service_lots,
 };
 use crate::l2_common::facts::{TEST_L1D_BYTES, registry_of, session_write, test_facts_with_l1d};
 use crate::l2_common::settings::key;
-use crate::l2_common::{INNER_LIMIT, Rig, STEP_120, spec, within};
+use crate::l2_common::{INNER_LIMIT, Rig, STEP_120, service_lots, spec, within};
 
 /// The sets of the settings the tracks of these tests read.
 const SETS: [(&str, &SettingSetDecl); 2] = [

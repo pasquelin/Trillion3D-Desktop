@@ -38,15 +38,14 @@ use super::service::{
     two_tracks_with,
 };
 use super::trial::{
-    HOLD, HOLDER, SECOND, TestSettings, add_served_track, core, install_copies, play,
-    service_graph, service_lots,
+    HOLD, HOLDER, SECOND, TestSettings, add_served_track, core, install_copies, play, service_graph,
 };
 use crate::l2_common::facts::session_write;
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{
     ImageProbe, ImageSeen, Lift, Rig, STEP_120, TestStage, cycle_with, first_step_time,
-    image_graph, locked, lot, settle_but_held, wait_for, within, within_alone,
+    image_graph, locked, lot, service_lots, settle_but_held, wait_for, within, within_alone,
 };
 
 /// The five sets of the clock of a track, and one set beside them.

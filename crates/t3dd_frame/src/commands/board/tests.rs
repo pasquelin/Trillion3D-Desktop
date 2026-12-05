@@ -113,6 +113,11 @@ struct Rig {
 
 impl Rig {
     fn new() -> Outcome<Self> {
+        Self::driven(ConductorDrive::Owned)
+    }
+
+    /// The rig of `new`, its conductor driven as `drive`.
+    fn driven(drive: ConductorDrive) -> Outcome<Self> {
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
@@ -133,13 +138,7 @@ impl Rig {
         let window =
             NonZeroUsize::new(settings.wait_precision_window).ok_or("a window of no wake")?;
         let waiter = Box::new(ParkWaiter::new(scheduler.clock(), NanoDuration(0), window));
-        let mut conductor = FrameConductor::new(
-            &settings,
-            waiter,
-            attached,
-            &scheduler,
-            ConductorDrive::Owned,
-        )?;
+        let mut conductor = FrameConductor::new(&settings, waiter, attached, &scheduler, drive)?;
         let (board, reader) = StatusBoard::new();
         conductor.set_status_board(Some(Box::new(board)));
         Ok(Self {
@@ -311,6 +310,36 @@ fn conductor_record_not_written_on_an_ordinary_cycle() -> Outcome {
         after.sleeps_skipped, before.sleeps_skipped,
         "no sleep skipped on an ordinary cycle"
     );
+    Ok(())
+}
+
+/// A conductor a host drives says its deadline on the board, as the owner's loop does: the
+/// image a host asks for computes it only for the board, which reads it.
+#[test]
+fn a_host_driven_cycle_writes_its_deadline_on_the_board() -> Outcome {
+    let mut rig = Rig::driven(ConductorDrive::Host)?;
+    rig.add_track("board_test.host", false)?;
+    let mut host_time = Nanos(1_000_000_000);
+    for _ in 0..4 {
+        rig.conductor
+            .run_one_image(&rig.scheduler, &mut rig.services, host_time, None)?;
+        let started = Instant::now();
+        while rig.conductor.in_flight() > rig.conductor.lots_back() {
+            std::thread::yield_now();
+            if started.elapsed() > LIMIT {
+                return Err("the lots never came back".into());
+            }
+        }
+        host_time = Nanos(host_time.0 + STEP_120);
+    }
+    // A last image at the same time: the lot of the step comes home, the next step is ahead.
+    let last = Nanos(host_time.0 - STEP_120);
+    rig.conductor
+        .run_one_image(&rig.scheduler, &mut rig.services, last, None)?;
+    assert_eq!(rig.conductor.in_flight(), 0, "the track is home");
+    let cycle = rig.reader.cycle();
+    assert_eq!(cycle.now, last.0, "the host's last image");
+    assert!(cycle.deadline.is_some(), "its next step is a deadline");
     Ok(())
 }
 
