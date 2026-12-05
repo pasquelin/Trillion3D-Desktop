@@ -1738,7 +1738,7 @@ impl Registry {
         // write what they want then read the room: one of the two sees the other.
         core::sync::atomic::fence(Ordering::SeqCst);
         // Answers a boundary of a track left waiting: the service is woken as it is (the
-        // track that waits is not known here), once for each time a boundary asked; node S2
+        // track that waits is not known here), this take waking it at most once; node S2
         // learns of the room all the same.
         let for_tracks = self.tracks_want_room.load(Ordering::Relaxed)
             && self.tracks_want_room.swap(false, Ordering::Relaxed);

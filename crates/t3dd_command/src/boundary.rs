@@ -447,8 +447,7 @@ pub struct BoundaryReport {
     /// several slices does something at each pass, though its call is answered only once.
     pub slices: u32,
     /// Envelopes left waiting given to the outbound queue, and starts held whose `pending`
-    /// went out and whose job was spawned: work for a client that waited, though no call is
-    /// applied.
+    /// went out: work for a client that waited, though no call is applied.
     pub passed_on: u32,
     /// Whether the endpoint was woken.
     pub woke: bool,

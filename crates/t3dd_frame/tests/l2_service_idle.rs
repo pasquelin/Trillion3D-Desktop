@@ -4,7 +4,7 @@
 //! of the main track; a lot of service that did nothing is counted and said once per series,
 //! without delaying the next demand and without an allocation; the entries the full queue of the
 //! settings service refused and the calls a boundary cut ask for the next lot by themselves; a
-//! slice of an end, a fact that matured, buffers given back and costs given are something done;
+//! slice of an end, a fact that matured, buffers given back and costs taken are something done;
 //! a lot that failed is not idle, and an idle one says each of its reasons; without the state of
 //! node S2, global work launches no lot.
 //!
@@ -56,8 +56,8 @@ use t3dd_command::{
     JobTask, PlayLimits, Registry, ServiceWaker, SpawnRefused, Status, command_args,
     command_result, command_set,
 };
-use t3dd_ecs::spatial::PropagationCosts;
-use t3dd_ecs::{EcsRules, World};
+use t3dd_ecs::spatial::{PropagationCosts, SPATIAL_RESOURCES, SPATIAL_TYPES};
+use t3dd_ecs::{EcsRules, TypeRegistry, World};
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorStop, ConductorWaiter, FrameSettings, LatenessReader, LotKind,
     ParkWaiter, ServiceBundle, ServiceDemand, ServiceSource, WaitPrecision, WakeCause, WakeHandle,
@@ -417,21 +417,42 @@ impl Bench {
         reader: BoundarySettingsReader,
         prepare: impl FnOnce(&mut SettingsService),
     ) -> Self {
-        Self::made(paused, reader, prepare, None)
+        Self::made(paused, reader, prepare, None, tally_world())
     }
 
     /// The bench of a paused main track whose lot of service fails while `fails` is set.
     fn failing(fails: &Arc<AtomicBool>) -> Self {
-        Self::made(true, TALLY_READER, |_| {}, Some(Arc::clone(fails)))
+        Self::made(
+            true,
+            TALLY_READER,
+            |_| {},
+            Some(Arc::clone(fails)),
+            tally_world(),
+        )
+    }
+
+    /// The bench of a paused main track whose world keeps a hierarchy: a world that takes the
+    /// costs of the propagation.
+    fn spatial() -> Self {
+        let mut types = tally_registry();
+        types.declare(&SPATIAL_TYPES);
+        types.declare_resources(&SPATIAL_RESOURCES);
+        let mut world = tally_world_of(&types);
+        if let Err(error) = world.keep_hierarchy() {
+            panic!("the hierarchy: {error}");
+        }
+        Self::made(true, TALLY_READER, |_| {}, None, world)
     }
 
     /// The bench, its main track paused or not, its boundary read by `reader`, its settings
-    /// service made by `prepare`; a node of service that fails while `fails` is set, or none.
+    /// service made by `prepare`; a node of service that fails while `fails` is set, or none;
+    /// the world of its main track, `world`.
     fn made(
         paused: bool,
         reader: BoundarySettingsReader,
         prepare: impl FnOnce(&mut SettingsService),
         fails: Option<Arc<AtomicBool>>,
+        world: World,
     ) -> Self {
         let waits = Arc::new(Waits::default());
         let settings = FrameSettings::default();
@@ -465,15 +486,7 @@ impl Bench {
         }
         let service = service_graph(&rig, service);
         // No system: a step that writes nothing lets the track fall asleep.
-        let (main, _) = add_track_in(
-            &mut rig,
-            "idle.main",
-            template,
-            &[],
-            paused,
-            service,
-            tally_world(),
-        );
+        let (main, _) = add_track_in(&mut rig, "idle.main", template, &[], paused, service, world);
         if let Err(error) = rig.conductor.open_boundary(main) {
             panic!("the boundary opens: {error}");
         }
@@ -606,8 +619,13 @@ impl Bench {
 
 /// A world of the tally that declares the resources of the step.
 fn tally_world() -> World {
+    tally_world_of(&tally_registry())
+}
+
+/// A world of the types `types`, those of the tally among them, that holds the tally.
+fn tally_world_of(types: &TypeRegistry) -> World {
     let mut world = world_of(
-        &tally_registry(),
+        types,
         &EcsRules::with_rules(test_facts_with_l1d(TEST_L1D_BYTES)),
     );
     if let Err(error) = world.insert_resource(Tally::default()) {
@@ -1029,7 +1047,7 @@ fn a_fact_that_matured_is_not_idle() {
 #[test]
 fn a_lot_that_gives_the_costs_is_not_idle() {
     within(|| {
-        let mut bench = paused();
+        let mut bench = Bench::spatial();
         let mut lent = Lent::default();
         lot_with_an_entry(&mut bench, &mut lent, 5);
         lots_of_nothing(&mut bench, &mut lent, 1);
@@ -1049,6 +1067,36 @@ fn a_lot_that_gives_the_costs_is_not_idle() {
         bench.rig.settle_with(&mut lent, at);
         assert_eq!(bench.lots(LotKind::Service), lots + 1);
         assert_eq!(bench.idle_lots(), idle);
+    });
+}
+
+#[test]
+fn costs_a_world_cannot_take_are_nothing_done() {
+    within(|| {
+        // The world of the tally holds no table of the hierarchy: it refuses the costs.
+        let mut bench = paused();
+        let mut lent = Lent::default();
+        lot_with_an_entry(&mut bench, &mut lent, 5);
+        lots_of_nothing(&mut bench, &mut lent, 1);
+        wait_for("the calibrated wake", || {
+            bench.rig.scheduler.wake_cost().is_some()
+        });
+        let idle = bench.idle_lots();
+        let lots = bench.lots(LotKind::Service);
+        bench.rig.conductor.set_propagation_costs(PropagationCosts {
+            dirty_trees_ns: 1.0,
+            levels_ns: 1.0,
+            workers: 0,
+            wake_ns: 0.0,
+        });
+        let at = now(&bench);
+        bench.rig.settle_with(&mut lent, at);
+        assert_eq!(bench.lots(LotKind::Service), lots + 1);
+        assert_eq!(
+            bench.idle_lots(),
+            idle + 1,
+            "costs refused are nothing done"
+        );
     });
 }
 

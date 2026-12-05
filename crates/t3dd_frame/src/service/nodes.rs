@@ -479,8 +479,8 @@ impl ExclusiveTask for ServiceEnd {
         }
         if served.costs_due
             && let Some(costs) = served.costs
+            && give_costs(world, costs)
         {
-            give_costs(world, costs);
             served.progress = served.progress.saturating_add(1);
         }
         served.authority_waiting = world.authority_check_waiting();

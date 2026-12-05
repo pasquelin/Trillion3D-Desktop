@@ -307,7 +307,8 @@ struct ServiceReasons {
     /// The reasons of the facade, and `COMMANDS` for the global work.
     demand: ServiceDemand,
     /// The deadline of the service was due, and whose it was: the modules' when their due had
-    /// passed, the settings service's otherwise.
+    /// passed, the settings service's when its own had; none when only the deadline of rings or
+    /// clocks said reloaded was due, which is `reloaded`.
     due: Option<&'static str>,
     /// Rings or clocks said reloaded waited for node S1: the deadline they set, apart from the
     /// one of the settings service and of the modules.
@@ -320,7 +321,8 @@ struct ServiceReasons {
     costs_stale: bool,
     /// Entries the full queue of the settings service refused at the lot before.
     refused: bool,
-    /// A list of returns over half full at home.
+    /// A list of returns over half full at home: said only when it is the one reason, not
+    /// looked at when another one launched the lot.
     returns_half: bool,
 }
 
@@ -3070,9 +3072,9 @@ impl FrameConductor {
                     .as_deref()
                     .is_some_and(|load| !load.entries.is_empty());
                 let other = !demand.is_empty() || wants || due || refused;
-                // Looked at when it decides, or when the lot leaves for the journal's sake; a
-                // lot held back with another reason needs no look.
-                let returns_half = !(other && held_back) && self.returns_over_half_at_home();
+                // Looked at only when no other reason launches the lot: a walk of the tracks and
+                // stages at home, said in the journal only when it is the one reason.
+                let returns_half = !other && self.returns_over_half_at_home();
                 let asked = other || returns_half;
                 if asked && held_back {
                     self.status.settings_held_back += 1;
@@ -3159,7 +3161,9 @@ impl FrameConductor {
         let settings = load
             .and_then(|load| load.due.0)
             .is_some_and(|due| due <= now);
-        let due = if modules {
+        let due = if !due {
+            None
+        } else if modules {
             Some("modules")
         } else if settings {
             Some("settings")
