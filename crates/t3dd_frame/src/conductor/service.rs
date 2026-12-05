@@ -57,7 +57,7 @@ impl ServiceDemand {
 
     /// The reasons as bits, for the journal.
     #[inline]
-    pub const fn bits(self) -> u32 {
+    pub(crate) const fn bits(self) -> u32 {
         self.0
     }
 }

@@ -1748,7 +1748,7 @@ fn one_take_for_a_track_and_node_s2_raises_the_global_mark() -> Outcome {
     // One take serves both: the service wakes, and the mark of the global work is raised, so
     // that the conductor gives node S2 its pass.
     registry.outbound_room_made();
-    assert!(wakes_of(&wakes) > before);
+    assert_eq!(wakes_of(&wakes), before + 1, "one take wakes the conductor once");
     assert!(
         registry
             .global_wake_asked

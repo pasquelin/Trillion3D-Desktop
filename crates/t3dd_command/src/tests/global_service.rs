@@ -406,6 +406,11 @@ const WRITES_THEN_FAILS: i64 = -3;
 const WRITES_NOTHING: i64 = 100;
 /// The value whose preparation answers `pending` alone, which no preparation may.
 const ANSWERS_PENDING: i64 = 11;
+/// The lots the test of an end in slices left by a full table lets the wakes bring before it
+/// stops looking: one is due; more than that, a lot per wake, would run with no bound, so the
+/// count stops well past one (and, times four, bounds the lots that finish the end once room
+/// is made).
+const LOTS_LOOKED_AT: usize = 8;
 /// The value whose preparation always waits: what it needs never comes.
 const WAITS_ALWAYS: i64 = 13;
 /// The value whose preparation lasts until past the deadline a test wrote (`slow_until`),
@@ -3521,7 +3526,7 @@ fn an_end_in_slices_left_by_a_full_table_runs_no_lot_until_room_is_made() -> Out
         host.waiting.push_back(filler());
     }
     // The lots the wakes bring: the one asked already, then none while nothing is read.
-    let most = 8;
+    let most = LOTS_LOOKED_AT;
     let mut served = 0;
     let mut lots = 0;
     while served < wakes_of(&wakes) && lots < most {
