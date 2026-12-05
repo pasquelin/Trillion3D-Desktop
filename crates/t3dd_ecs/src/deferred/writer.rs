@@ -115,8 +115,8 @@ pub struct DeferredWriter<'w> {
     cache: ValueCache<'w>,
 }
 
-/// How many types of value a writer keeps at hand, keys and queues. A structure constant,
-/// not a behavior: it changes no result, only how often a key and a queue are searched again.
+/// Fixed (structure): how many types of value a writer keeps at hand, keys and queues. Not a
+/// behavior: it changes no result, only how often a key and a queue are searched again.
 /// Eight holds every type of a usual bundle of creation (a placement, a shape, a few values of
 /// its own), so that a creation made again and again searches each type once per block; the
 /// whole cache is scanned at each record, eight comparisons of type identities, less than one
