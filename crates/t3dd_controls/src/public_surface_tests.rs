@@ -73,7 +73,6 @@ fn code_only(code: &str) -> String {
     while at < signs.len() {
         let sign = signs[at];
         let next = signs.get(at + 1).copied();
-        let after_word = at > 0 && in_word(signs[at - 1]);
         if sign == '/' && next == Some('/') {
             while at < signs.len() && signs[at] != '\n' {
                 blank(&mut out, signs[at]);
@@ -150,13 +149,14 @@ fn code_only(code: &str) -> String {
                 out.push('"');
                 at += 1;
             }
-        } else if sign == '\'' && !after_word {
-            // A character (`'a'`, `'\n'`, `'\u{2026}'`), or a lifetime, left as it is.
+        } else if sign == '\'' && !after_word_but_byte(&signs, at) {
+            // A character (`'a'`, `'\n'`, `'\''`, `'\u{2026}'`, `b'"'`), or a lifetime, left as
+            // it is. Escaped, it closes past the sign escaped.
             let end = if next == Some('\\') {
-                signs[at + 2..]
-                    .iter()
-                    .position(|sign| *sign == '\'')
-                    .map(|end| at + 2 + end)
+                signs
+                    .get(at + 3..)
+                    .and_then(|rest| rest.iter().position(|sign| *sign == '\''))
+                    .map(|end| at + 3 + end)
             } else {
                 (signs.get(at + 2) == Some(&'\'')).then_some(at + 2)
             };
@@ -179,10 +179,11 @@ fn code_only(code: &str) -> String {
     out
 }
 
-/// Whether the sign at `at` follows a word, other than the `b` of a raw string of bytes (`br"`).
+/// Whether the sign at `at` follows a word, other than the `b` or the `c` of a string of bytes or
+/// of C (`br"`, `cr"`, `b'`).
 fn after_word_but_byte(signs: &[char], at: usize) -> bool {
     match at.checked_sub(1).map(|before| signs[before]) {
-        Some('b') => at >= 2 && in_word(signs[at - 2]),
+        Some('b' | 'c') => at >= 2 && in_word(signs[at - 2]),
         Some(before) => in_word(before),
         None => false,
     }
@@ -239,12 +240,20 @@ fn faults(code: &str, public: &[String]) -> Vec<(usize, String)> {
         let name = of.split(['<', ' ']).next().unwrap_or_default();
         if public.iter().any(|public| public == name) {
             found.push((line_of(at), format!("an impl block of {name} is generic")));
+            continue;
         }
-        // A blanket impl: of a trait for a parameter of the block itself, so for every type.
-        let blanket = params
+        // A blanket impl: of a trait for a type written with a parameter of the block itself
+        // (`T`, `&T`, `Box<T>`, `[T]`, `*const T`), so for every type.
+        let names: Vec<&str> = params
             .split(',')
-            .map(|param| param.split(':').next().unwrap_or_default().trim())
-            .any(|param| param == name);
+            .map(|param| {
+                let param = param.split(':').next().unwrap_or_default().trim();
+                param.strip_prefix("const ").unwrap_or(param).trim()
+            })
+            .collect();
+        let blanket = of
+            .split(|sign: char| !in_word(sign))
+            .any(|word| names.contains(&word));
         let trait_name = parts
             .next()
             .map(|of_trait| of_trait.trim().split(['<', ' ']).next().unwrap_or_default());
@@ -324,14 +333,27 @@ fn the_reading_finds_each_kind_of_generic() {
                 const S: &str = r#\"pub fn n<T>() \"// \"#; pub fn o<T>() {}\n\
                 const C: char = '\"'; pub fn p<T>() {}\n\
                 impl<T: Copy> Lines for T {}\n\
-                impl<T> Private for T {}\n";
+                impl<T> Private for T {}\n\
+                const B: u8 = b'\"'; pub fn q<T>() {}\n\
+                const Q: [char; 2] = ['\\'','\"']; pub fn r<T>() {}\n\
+                const CR: &CStr = cr#\"pub fn s<T>() \" \"#; pub fn t<T>() {}\n\
+                impl<T: Copy> Lines for &T {}\n\
+                impl<T> Lines for Box<T> {}\n\
+                impl<T> Lines for [T] {}\n\
+                impl<T> Lines for *const T {}\n\
+                impl<T> Private for Box<T> {}\n";
     let public = [String::from("E"), String::from("Lines")];
     let mut lines: Vec<usize> = faults(code, &public)
         .into_iter()
         .map(|(line, _)| line)
         .collect();
     lines.sort_unstable();
-    assert_eq!(lines, [1, 2, 3, 4, 5, 6, 11, 13, 14, 15, 16]);
+    assert_eq!(
+        lines,
+        [
+            1, 2, 3, 4, 5, 6, 11, 13, 14, 15, 16, 18, 19, 20, 21, 22, 23, 24
+        ]
+    );
     assert_eq!(
         public_types("pub struct E<T>(T);\nstruct F;\npub trait G {}\n// pub enum H {}\n"),
         ["E", "G"]
