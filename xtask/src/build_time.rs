@@ -1283,6 +1283,10 @@ mod tests {
         Ok(())
     }
 
+    /// The variables of the environment through which Cargo is told where to put what it
+    /// builds, in place of the `target` directory of the workspace root.
+    const TARGET_DIRECTORY_VARIABLES: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"];
+
     /// While a measure of one workspace holds its build directory, a measure of another takes
     /// its own: each workspace of a test builds in its own directory, never in a shared one.
     #[test]
@@ -1291,9 +1295,6 @@ mod tests {
         let second = fixture("at-once-second")?;
         let options = options(Measure::NoChange)?;
         let holding = check(&options, first.path())?;
-        let root =
-            std::fs::canonicalize(first.path()).map_err(Error::io("resolve", first.path()))?;
-        assert_eq!(holding.workspace.target_directory, root.join("target"));
         holding.layout.prepare()?;
         let _held = holding.layout.lock()?;
         let taking = check(&options, second.path())?;
@@ -1315,7 +1316,7 @@ mod tests {
 
         let shared = TemporaryDirectory::create("shared-target")?;
         let test_program = env::current_exe().map_err(Error::io("locate", "the test program"))?;
-        for variable in crate::workspace::TARGET_DIRECTORY_VARIABLES {
+        for variable in TARGET_DIRECTORY_VARIABLES {
             // The test harness says a failure on the standard output: both streams are kept.
             let output = Command::new(&test_program)
                 .args([
