@@ -65,7 +65,8 @@ pub(super) fn described(directory: &TemporaryDirectory) -> Result<Workspace> {
 }
 
 /// The options of a measure of the fixture: one trial, the leaf crate `leaf`, the build
-/// directory `target/xtask/build-time` of the fixture, the defaults for the rest, those of the settings read from their declarations; a default out of
+/// directory `target/xtask/build-time` of the fixture, the defaults for the rest, those of
+/// the settings read from their declarations; a default out of
 /// its bounds is the error said.
 pub(super) fn options(measure: Measure) -> Result<Options> {
     let settings = crate::settings::BuildTimeSettings::default();
