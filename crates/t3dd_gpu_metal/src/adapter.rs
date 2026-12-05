@@ -96,6 +96,8 @@ struct WithoutAppleFamily {
     name: &'static str,
     /// Why it is under the floor.
     reason: &'static str,
+    /// Whether it renders by tiles.
+    tiles: bool,
 }
 
 /// Under macOS, a Mac with an Intel processor (family Mac2), or an Apple GPU under the floor.
@@ -103,6 +105,8 @@ struct WithoutAppleFamily {
 const WITHOUT_APPLE_FAMILY: WithoutAppleFamily = WithoutAppleFamily {
     name: "mac2",
     reason: "Mac with an Intel processor (family Mac2), or an Apple family under Apple7",
+    // A card of Intel or of AMD renders at once.
+    tiles: false,
 };
 
 /// Under the other systems of Apple, whose GPUs are all of Apple: a family under the floor.
@@ -110,6 +114,7 @@ const WITHOUT_APPLE_FAMILY: WithoutAppleFamily = WithoutAppleFamily {
 const WITHOUT_APPLE_FAMILY: WithoutAppleFamily = WithoutAppleFamily {
     name: "apple_under_apple7",
     reason: "an Apple family under Apple7",
+    tiles: true,
 };
 
 /// The verdict of an adapter against the floor, by name (§3.6): an adapter without an Apple
@@ -166,7 +171,8 @@ fn links_of(read: &bridge::AdapterInfo) -> [LinkSet; Technique::COUNT] {
 }
 
 /// The profile of an adapter: the Metal column, its family, its links, its memory and the
-/// limits the boundary reads. A GPU of Apple renders by tiles. The limits the boundary does not
+/// limits the boundary reads. A GPU of Apple renders by tiles; one without an Apple family, as
+/// its system has it. The limits the boundary does not
 /// read yet (the cases of the tables, the threads of a group, the side of a texture, which it
 /// checks at each creation) are left at the most a field holds, so that no rule of the layer
 /// is cut by a number this realization would make up.
@@ -175,7 +181,7 @@ fn profile_of(read: &bridge::AdapterInfo) -> CapabilityProfile {
         column: ApiFamily::Metal,
         family: family_name(read.family),
         links: links_of(read),
-        tile_based: true,
+        tile_based: read.family.is_some() || WITHOUT_APPLE_FAMILY.tiles,
         render_pass_tier: None,
         memory: AdapterMemory {
             device_bytes: read.recommended_working_set_bytes,
@@ -250,6 +256,15 @@ mod tests {
         let macos = cfg!(target_os = "macos");
         assert_eq!(reason.contains("Mac"), macos, "{reason}");
         assert_eq!(listed.profile.family == "mac2", macos);
+    }
+
+    #[test]
+    fn only_a_gpu_of_apple_renders_by_tiles() {
+        assert!(profile_of(&read(Some(bridge::AppleFamily::Apple8), true)).tile_based);
+        // Under macOS, an adapter without an Apple family is a card of Intel or AMD, which
+        // renders at once; elsewhere, every GPU is of Apple.
+        let without = profile_of(&read(None, false));
+        assert_eq!(without.tile_based, !cfg!(target_os = "macos"));
     }
 
     #[test]
