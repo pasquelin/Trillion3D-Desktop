@@ -489,11 +489,22 @@ impl World {
         // The links between two entities of the selection; those to the outside are dropped
         // and counted, those from the outside counted.
         let mut dangling = 0_u32;
+        // In `Move`, the types of link whose store holds something: the only ones asked again
+        // about each entity as it leaves.
+        let mut live_relations: Vec<ComponentKey> =
+            Vec::with_capacity(if mode == ExtractMode::Move {
+                cells.relations_by_name.len()
+            } else {
+                0
+            });
         for &relation in cells.relations_by_name.iter() {
             let pairs = cells.pairs(relation)?.shared()?;
             // An empty store holds no link of any entity.
             if pairs.len() == 0 {
                 continue;
+            }
+            if mode == ExtractMode::Move {
+                live_relations.push(relation);
             }
             let name = cells.types.name_of(relation);
             #[cfg(test)]
@@ -573,7 +584,9 @@ impl World {
             }
             // One change for the whole passage: every entity moved, never copied.
             ExtractMode::Move => {
-                // The entities leave with their keyed values: their stores are given back.
+                // The entities leave with their keyed values: their stores are given back, their
+                // keys kept to ask them again.
+                let keyed: Vec<ComponentKey> = live_keyed.iter().map(|(key, _)| *key).collect();
                 drop(live_keyed);
                 let mut all = MoveAll {
                     placed: &placed,
@@ -588,7 +601,13 @@ impl World {
                     cursor: 0,
                 };
                 // Each archetype held once, before the first entity leaves.
-                let moved = self.take_out_all(&mut all, &sections.distinct, &mut records);
+                let moved = self.take_out_all(
+                    &mut all,
+                    &sections.distinct,
+                    &live_relations,
+                    &keyed,
+                    &mut records,
+                );
                 localized = all.localized;
                 moved
             }

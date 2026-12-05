@@ -1248,11 +1248,14 @@ impl World {
     /// archetype of `archetypes`, every archetype of the entities of `all` named once, are held
     /// once, before the first entity leaves: a store borrowed elsewhere refuses the passage
     /// (`Busy`) before anything moves. Of the keyed stores and the stores of links, only those
-    /// that hold something when the passage starts are asked about each entity.
+    /// of `keyed` and `relations` are asked about each entity: those the caller found holding
+    /// something, in the order of the names (a passage never fills an empty store).
     pub(crate) fn take_out_all(
         &mut self,
         all: &mut dyn TakeOutAll,
         archetypes: &[ArchetypeId],
+        relations: &[ComponentKey],
+        keyed: &[ComponentKey],
         records: &mut Vec<StructureRecord>,
     ) -> Result<(), EcsError> {
         let Self {
@@ -1268,24 +1271,7 @@ impl World {
         for &archetype in archetypes {
             change.hold(graph.get(archetype)?.columns())?;
         }
-        // The types of link and the keyed types whose store holds something, judged once for
-        // the passage: an empty store is never asked about an entity.
-        let mut relations = Vec::new();
-        for &relation in cells.relations_by_name.iter() {
-            if cells.pairs(relation)?.shared()?.len() != 0 {
-                relations.push(relation);
-            }
-        }
-        let mut keyed = Vec::new();
-        for &key in cells.keyed_keys.iter() {
-            if cells.keyed(key)?.shared()?.len() != 0 {
-                keyed.push(key);
-            }
-        }
-        let asked = Asked {
-            relations: &relations,
-            keyed: &keyed,
-        };
+        let asked = Asked { relations, keyed };
         let mut lists = Leaving {
             sources,
             records,
