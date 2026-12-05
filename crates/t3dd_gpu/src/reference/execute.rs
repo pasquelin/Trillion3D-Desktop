@@ -2837,6 +2837,10 @@ impl SubmitBackend for ReferenceDevice {
 
     fn count_background_reserves(&self, queue: NativeQueue) -> ReserveCount {
         // Only its main queue has a background reservoir: its places less the reserves held.
+        // Its places are its whole capacity from the start (`gpu.pools.background` ×
+        // `gpu.pools.max_growth_factor`, and the reserves of the surfaces), where Metal counts
+        // its starting size and the growths made; either way, `free == places` says every
+        // reserve came back.
         if queue != REFERENCE_MAIN {
             return ReserveCount { free: 0, places: 0 };
         }

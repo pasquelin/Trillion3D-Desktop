@@ -49,11 +49,14 @@ use crate::retire::widen;
 use crate::system::GpuSystem;
 
 /// The reserves of the background reservoir of a family, read by
-/// [`GpuDevice::count_background_reserves`] and by `gpu.status`: those free now, and its places
-/// (its starting size, the reserves the surfaces brought, and its growths). Exact at rest only:
-/// read while another thread takes or gives back, the two numbers are a snapshot; only
-/// `free == places` read at rest says every reserve came back. The places counting the growths, a
-/// reserve lost that a growth replaced still reads one free fewer than the places.
+/// [`GpuDevice::count_background_reserves`] and by `gpu.status`: those free now, and its places,
+/// the reserves the surfaces brought included. The places of a realization that grows its
+/// reservoir (Metal) are its starting size and the growths made; those of the reference, which
+/// does not grow it, its whole capacity from the start (the starting size × the growth allowed).
+/// Exact at rest only: read while another thread takes or gives back, the two numbers are a
+/// snapshot; either way, only `free == places` read at rest says every reserve came back. The
+/// places counting the growths, a reserve lost that a growth replaced still reads one free fewer
+/// than the places.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReserveCount {
     /// The reserves free now.

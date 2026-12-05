@@ -157,8 +157,11 @@ pub(crate) struct BackgroundReserves {
     pub(crate) queue: u32,
     /// The reserves free at the call; 0 for a queue without a background reservoir.
     pub(crate) free: u32,
-    /// The reserves the reservoir holds when every one is back: its starting size, the reserves
-    /// the surfaces brought and its growths; 0 for a queue without a background reservoir.
+    /// The reserves the reservoir holds when every one is back, the reserves the surfaces brought
+    /// included: under Metal, its starting size and the growths made; under the reference, its
+    /// whole capacity from the start (the starting size × the growth allowed). Either way, `free`
+    /// equal to `places` says every reserve came back. 0 for a queue without a background
+    /// reservoir.
     pub(crate) places: u32,
 }
 
