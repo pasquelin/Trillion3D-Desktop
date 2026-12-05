@@ -385,13 +385,20 @@ impl ReferenceWalk {
 }
 
 /// Replaces each reference to an entity of `value`, at any depth, by `map` of it: the pending
-/// entities of a value recorded take their handles.
+/// entities of a value recorded take their handles. A part whose description says it holds no
+/// reference (`without_references`) is not walked: a list of numbers costs one look at its
+/// description, not one call per item.
 pub(crate) fn replace_references(
     value: &mut dyn Reflect,
     map: &dyn Fn(EntityHandle) -> EntityHandle,
 ) {
+    #[cfg(test)]
+    VISITED.set(VISITED.get().saturating_add(1));
     if let Some(handle) = value_as_mut::<EntityHandle>(value) {
         *handle = map(*handle);
+        return;
+    }
+    if without_references(value.type_desc()) {
         return;
     }
     let mut index = 0;
@@ -399,6 +406,57 @@ pub(crate) fn replace_references(
         replace_references(field, map);
         index += 1;
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// The values `replace_references` met on this thread: the walk a test reads.
+    static VISITED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// The description at the end of the containers of `desc` (lists and optional values, each
+/// followed to its item), or `None` when the chain is longer than `REFERENCE_DEPTH`.
+fn past_containers(mut desc: &'static TypeDesc) -> Option<&'static TypeDesc> {
+    for _ in 0..REFERENCE_DEPTH {
+        match desc.item() {
+            Some(item) => desc = item.type_desc(),
+            None => return Some(desc),
+        }
+    }
+    None
+}
+
+/// Whether no value of `desc` holds a reference to an entity, judged on its description
+/// without entering a composite: a scalar, or containers of one.
+fn leaf_without_references(desc: &'static TypeDesc) -> bool {
+    past_containers(desc).is_some_and(|end| {
+        !matches!(end.value_kind, ValueKind::EntityHandle)
+            && end.fields.is_empty()
+            && end.variants.is_empty()
+    })
+}
+
+/// Whether no value of `desc` holds a reference to an entity, judged on its description and
+/// on those of its fields, one level down: a scalar, a composite of scalars, or containers of
+/// either (a list of numbers, a list of points). A « no » is exact, every description under
+/// `desc` having been looked at; a « may hold one » sends `replace_references` into the value.
+/// The cost is bounded by the count of fields of one composite, without a table and without
+/// an allocation.
+fn without_references(desc: &'static TypeDesc) -> bool {
+    let Some(end) = past_containers(desc) else {
+        return false;
+    };
+    if matches!(end.value_kind, ValueKind::EntityHandle) {
+        return false;
+    }
+    end.fields
+        .iter()
+        .chain(
+            end.variants
+                .iter()
+                .flat_map(|variant| variant.fields.iter()),
+        )
+        .all(|field| leaf_without_references(field.type_desc()))
 }
 
 #[cfg(test)]
@@ -757,6 +815,95 @@ mod tests {
         assert_eq!(by_key.get(third.index()), Some(&true));
         assert_eq!(by_key.get(first.index()), Some(&false));
         Ok(())
+    }
+
+    /// A composite of numbers.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.point")]
+    struct Point {
+        x: f32,
+        y: f32,
+    }
+
+    /// References in an optional value, a list, an enumeration and a list of optional
+    /// enumerations, next to long lists that hold none.
+    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.mixed")]
+    struct Mixed {
+        weights: Vec<f32>,
+        points: Vec<Point>,
+        maybe: Option<EntityHandle>,
+        many: Vec<EntityHandle>,
+        aim: Aim,
+        aims: Vec<Option<Aim>>,
+        count: u32,
+    }
+
+    /// The handle of index `index`.
+    fn handle(index: u32) -> EntityHandle {
+        EntityHandle::from_raw(t3dd_base::RawHandle::new(index, core::num::NonZeroU32::MIN))
+    }
+
+    /// A mixed value whose handles have the indices `first`, `first + 1`…, and whose long
+    /// lists hold `long` items.
+    fn mixed(first: u32, long: usize) -> Mixed {
+        Mixed {
+            weights: vec![0.5; long],
+            points: vec![Point { x: 1.0, y: 2.0 }; long],
+            maybe: Some(handle(first)),
+            many: vec![handle(first + 1), handle(first + 2), handle(first + 3)],
+            aim: Aim::At(handle(first + 4)),
+            aims: vec![Some(Aim::At(handle(first + 5))), None, Some(Aim::Nowhere)],
+            count: 9,
+        }
+    }
+
+    /// Every reference is replaced, in an optional value, a list and an enumeration, and the
+    /// long lists of numbers and of points are not walked: the values met do not grow with
+    /// them.
+    #[test]
+    fn every_reference_is_replaced_and_lists_of_numbers_are_not_walked() {
+        const LONG: usize = 10_000;
+        const SHIFT: u32 = 1_000;
+        let mut value = mixed(1, LONG);
+        let before = VISITED.get();
+        replace_references(&mut value, &|held| handle(held.raw().index() + SHIFT));
+        let visited = VISITED.get() - before;
+        let expected = mixed(1 + SHIFT, LONG);
+        assert_eq!(
+            (&value.maybe, &value.many, &value.aim, &value.aims),
+            (
+                &expected.maybe,
+                &expected.many,
+                &expected.aim,
+                &expected.aims
+            )
+        );
+        assert!(
+            value == expected,
+            "a part other than the references changed"
+        );
+        assert!(visited < 32, "{visited} values met");
+    }
+
+    /// The descriptions that hold no reference, judged without a walk of the value; a
+    /// reference anywhere under one level of composite, or behind containers, is seen.
+    #[test]
+    fn a_description_without_references_is_told_apart() {
+        assert!(without_references(<Vec<f32> as Reflected>::TYPE_DESC));
+        assert!(without_references(<Vec<Point> as Reflected>::TYPE_DESC));
+        assert!(without_references(
+            <Option<Vec<u32>> as Reflected>::TYPE_DESC
+        ));
+        assert!(!without_references(<EntityHandle as Reflected>::TYPE_DESC));
+        assert!(!without_references(
+            <Vec<Option<EntityHandle>> as Reflected>::TYPE_DESC
+        ));
+        assert!(!without_references(<Aim as Reflected>::TYPE_DESC));
+        assert!(!without_references(<Vec<Aim> as Reflected>::TYPE_DESC));
+        assert!(!without_references(<Mixed as Reflected>::TYPE_DESC));
+        // Two levels of composite: not judged, walked.
+        assert!(!without_references(<NumberHolder as Reflected>::TYPE_DESC));
     }
 
     /// A value that owns memory.
