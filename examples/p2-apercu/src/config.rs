@@ -250,14 +250,17 @@ impl Row {
         self.greyed.is_none()
     }
 
-    /// Whether its button that puts the default back plays, if it has one: a value the window
-    /// sets, not at its default (waiting for Apply or written); a shortcut, either place not at its
-    /// default. None for a button that acts and for what is only shown.
+    /// Whether its button that puts the default back plays, if it has one: a value of the window,
+    /// not at its default (waiting for Apply or written), a line the editor does not apply yet
+    /// included, which goes back to its default as any other; a shortcut, either place not at its
+    /// default. None for a button that acts, for what is only shown, and for a setting only the
+    /// files of the project set.
     fn reset_differs(&self) -> Option<bool> {
         match &self.control {
             Control::Capture(shortcut) => Some(shortcut.changed()),
             Control::Action(..) => None,
-            _ if self.source == Source::Shown || !self.settable() => None,
+            _ if self.source == Source::Shown => None,
+            _ if matches!(self.source, Source::Engine(_)) && !self.settable() => None,
             _ => Some(self.differs || self.staged.is_some()),
         }
     }
@@ -3830,6 +3833,21 @@ mod tests {
         let _ = config.event(tab, setup, &session);
         assert_eq!(config.focus, Some(Focus::Search), "alone, the search kept");
         assert!(config.search.is_editing());
+    }
+
+    /// A line greyed because the editor does not apply it yet, not at its default, keeps its button
+    /// that puts the default back.
+    #[test]
+    fn a_line_greyed_until_the_editor_applies_it_can_be_put_back_to_its_default() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let config = &mut window(&session, (&text, &look), PageId::Appearance);
+        let theme = row_named(config, "appearance.theme");
+        assert!(!config.rows[theme].settable());
+        assert_eq!(config.rows[theme].reset_differs(), Some(false));
+        config.rows[theme].differs = true;
+        assert_eq!(config.rows[theme].reset_differs(), Some(true));
     }
 
     #[test]
