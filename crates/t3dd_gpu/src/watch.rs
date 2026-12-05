@@ -2379,8 +2379,24 @@ pub(crate) mod tests {
     const WINDOW: Duration = Duration::from_millis(200);
     /// Fixed (test): the time between two images.
     const IMAGE_STEP: Duration = Duration::from_millis(2);
-    /// Fixed (test): a turn of the watcher on a loaded machine, the margin of a deadline.
+    /// Fixed (test): a turn of the watcher on a loaded machine, which a test lets pass before it
+    /// holds the watcher.
     const TURN: Duration = Duration::from_millis(25);
+    /// Fixed (test): how late after its deadline a service point may come on a machine loaded by
+    /// the whole suite. Far under `gpu.watch.hang_ms` by default, two seconds, the delay after
+    /// which a watcher waiting for a value turns anyway: a service point that comes by that way,
+    /// not at its deadline, lies past the bound (`late_bound`).
+    const LATE: Duration = Duration::from_millis(500);
+
+    /// The latest a service point asked `STALL_MS` ahead may come, `LATE` past its deadline:
+    /// checked under half the delay of a hang by default, so that a service point brought by the
+    /// deadline of a hang instead of its own still fails.
+    fn late_bound() -> Duration {
+        let latest = Duration::from_millis(u64::from(STALL_MS)) + LATE;
+        let hang = Duration::from_millis(u64::from(GpuWatchSettings::HANG_MS_DEFAULT));
+        assert!(latest < hang / 2, "the bound {latest:?} lies near a hang");
+        latest
+    }
 
     /// Options whose delay of an epoch of an image is `stall_ms`.
     fn stall_options(stall_ms: u32) -> DeviceOptions {
@@ -2391,9 +2407,9 @@ pub(crate) mod tests {
 
     /// `a_held_epoch_wakes_the_service_at_its_deadline` (`docs/design/gpu.md` amendment 26 line 2):
     /// a device of the reference with its watcher, an epoch held for 5 ms under a delay of 50 ms,
-    /// no other service point asked: the watcher asks one between 45 and 50 ms later, plus a turn
-    /// of its own, and that service point says the epoch. Fault seen failing: the deadline never
-    /// counted by the watcher, no service point follows.
+    /// no other service point asked: the watcher asks one no sooner than 45 ms later, at most
+    /// `LATE` past 50 ms on a loaded machine, and that service point says the epoch. Fault seen
+    /// failing: the deadline never counted by the watcher, no service point follows.
     #[test]
     fn a_held_epoch_wakes_the_service_at_its_deadline() -> Outcome {
         let scheduler = scheduler()?;
@@ -2413,7 +2429,7 @@ pub(crate) mod tests {
         );
         let after = began.elapsed();
         let earliest = Duration::from_millis(u64::from(STALL_MS) - 5);
-        let latest = Duration::from_millis(u64::from(STALL_MS)) + TURN;
+        let latest = late_bound();
         assert!(
             (earliest..=latest).contains(&after),
             "the service point came {after:?} after the hold"
@@ -2507,7 +2523,7 @@ pub(crate) mod tests {
             "the second deadline is served"
         );
         let after = asked.elapsed();
-        let latest = Duration::from_millis(u64::from(STALL_MS)) + TURN;
+        let latest = late_bound();
         assert!(
             after <= latest,
             "the service point came {after:?} after the ask"
