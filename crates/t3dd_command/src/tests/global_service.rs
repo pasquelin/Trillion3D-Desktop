@@ -406,6 +406,11 @@ const WRITES_THEN_FAILS: i64 = -3;
 const WRITES_NOTHING: i64 = 100;
 /// The value whose preparation answers `pending` alone, which no preparation may.
 const ANSWERS_PENDING: i64 = 11;
+/// The lots the test of an end in slices left by a full table lets the wakes bring before it
+/// stops looking: one is due; more than that, a lot per wake, would run with no bound, so the
+/// count stops well past one (and, times four, bounds the lots that finish the end once room
+/// is made).
+const LOTS_LOOKED_AT: usize = 8;
 /// The value whose preparation always waits: what it needs never comes.
 const WAITS_ALWAYS: i64 = 13;
 /// The value whose preparation lasts until past the deadline a test wrote (`slow_until`),
@@ -1773,14 +1778,16 @@ impl crate::registry::ServiceWaker for CountingWaker {
 }
 
 /// Installs a counting waker of the conductor on `registry`: the count of its wakes.
-fn count_service_wakes(registry: &Registry) -> std::sync::Arc<core::sync::atomic::AtomicUsize> {
+pub(super) fn count_service_wakes(
+    registry: &Registry,
+) -> std::sync::Arc<core::sync::atomic::AtomicUsize> {
     let wakes = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
     registry.set_service_waker(Box::new(CountingWaker(std::sync::Arc::clone(&wakes))));
     wakes
 }
 
 /// How many times the conductor was woken.
-fn wakes_of(wakes: &core::sync::atomic::AtomicUsize) -> usize {
+pub(super) fn wakes_of(wakes: &core::sync::atomic::AtomicUsize) -> usize {
     wakes.load(core::sync::atomic::Ordering::SeqCst)
 }
 
@@ -2036,16 +2043,36 @@ fn a_reopened_track_starts_with_its_mark_down() -> Outcome {
 }
 
 #[test]
-fn a_track_never_opened_wakes_as_is() -> Outcome {
+fn ends_of_global_jobs_wake_once_without_a_main_track() -> Outcome {
     let (registry, runner) = ends_registry()?;
     let wakes = count_service_wakes(&registry);
     let mut source = interface();
-    // No place for the main track: each end of a global job wakes the service as it is.
+    // No place for the main track: the ends of global jobs wake the service all the same,
+    // through the mark of the global work, which needs no track: once between two passes.
     for _ in 0..2 {
         start_job(&registry, &mut source, "gi.run")?;
         while runner.run_once(&registry) > 0 {}
     }
     assert_eq!(registry.global_queue.len(), 2);
+    assert_eq!(wakes_of(&wakes), 1);
+    Ok(())
+}
+
+#[test]
+fn a_track_never_opened_wakes_as_is() -> Outcome {
+    let registry = registry()?;
+    let wakes = count_service_wakes(&registry);
+    // A track whose place was never opened has no mark that a boundary would lower: each wake
+    // through it goes as it is.
+    let never_opened = TrackId::from_raw(7);
+    assert!(
+        registry
+            .tracks
+            .get(usize::from(never_opened.to_raw()))
+            .is_none()
+    );
+    registry.wake_service_on(never_opened);
+    registry.wake_service_on(never_opened);
     assert_eq!(wakes_of(&wakes), 2);
     Ok(())
 }
@@ -2862,6 +2889,29 @@ fn end_in_slices_brings_the_service_lot_until_it_is_over() -> Outcome {
 }
 
 #[test]
+fn each_slice_of_an_end_is_counted_by_its_pass() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let call = host.save(SLICED, false)?;
+    // The preparation and the start of the job: no end applied; its answer « pending » read.
+    assert_eq!(host.lot().slices, 0);
+    drain(&host.registry);
+    host.runner.run_once(&host.registry);
+    // The first slice: the call is not answered yet, the pass did something all the same.
+    let first = host.lot();
+    assert_eq!(first.slices, 1, "{first:?}");
+    while host.registry.global_queue.pop().is_some() {}
+    // The last slice ends the call: counted once more.
+    assert_eq!(host.lot().slices, 1);
+    assert_eq!(
+        answer_of(&drain(&host.registry), call)?.status,
+        Status::Done
+    );
+    // Nothing left: a pass of no end counts none.
+    assert_eq!(host.lot().slices, 0);
+    Ok(())
+}
+
+#[test]
 fn global_work_says_only_what_node_s2_can_do() -> Outcome {
     let mut host = Prepared3::new()?;
     assert!(!host.registry.global_work());
@@ -3474,6 +3524,86 @@ fn room_made_falls_when_nothing_waits() -> Outcome {
         .store(true, core::sync::atomic::Ordering::SeqCst);
     crate::boundary::wait_for_room(&host.registry, false);
     assert!(!host.registry.global_work());
+    Ok(())
+}
+
+#[test]
+fn an_end_in_slices_left_by_a_full_table_runs_no_lot_until_room_is_made() -> Outcome {
+    let mut host = Prepared3::with(&settings_with(least_queues), true, &WITNESSES_DROPPED)?;
+    let wakes = count_service_wakes(&host.registry);
+    let call = host.save(SLICED, false)?;
+    host.lot();
+    drain(&host.registry);
+    host.runner.run_once(&host.registry);
+    // Its first slice: the end goes on in the list of the ends in slices.
+    host.lot();
+    while host.registry.global_queue.pop().is_some() {}
+    assert!(!host.registry.poses.is_empty());
+    // The client reads no more: the outbound queue and the waiting table of node S2 full.
+    fill_the_outbound_queue(&host.registry);
+    while host.waiting.len() < host.registry.global_queue.capacity() {
+        host.waiting.push_back(filler());
+    }
+    // The lots the wakes bring: the one asked already, then none while nothing is read.
+    let most = LOTS_LOOKED_AT;
+    let mut served = 0;
+    let mut lots = 0;
+    while served < wakes_of(&wakes) && lots < most {
+        served = wakes_of(&wakes);
+        host.lot();
+        lots += 1;
+    }
+    assert_eq!(lots, 1, "a lot for nothing at each wake");
+    assert!(!host.registry.poses.is_empty());
+    // A take makes room: the service is woken, and the end goes on.
+    host.registry.take_outbound().ok_or("an envelope out")?;
+    assert!(wakes_of(&wakes) > served);
+    let mut done = None;
+    for _ in 0..most * 4 {
+        host.lot();
+        let out = drain(&host.registry);
+        if let Ok(answer) = answer_of(&out, call) {
+            done = Some(answer.status);
+            break;
+        }
+    }
+    assert_eq!(done, Some(Status::Done));
+    Ok(())
+}
+
+#[test]
+fn envelopes_passed_on_and_starts_spawned_are_counted() -> Outcome {
+    let mut host = Prepared3::with(
+        &settings_with(|values| values.outbound_capacity = 2),
+        true,
+        &WITNESSES_UNCOUNTED,
+    )?;
+    // An envelope left waiting, given to the outbound queue at the start of the pass.
+    host.waiting.push_back(filler());
+    let report = host.lot();
+    assert_eq!(
+        (report.applied, report.slices, report.passed_on),
+        (0, 0, 1),
+        "{report:?}"
+    );
+    drain(&host.registry);
+    // A start held for want of room for its `pending`, spawned once room is made.
+    fill_the_place_out(&host)?;
+    fill_the_place_out(&host)?;
+    queued(
+        host.registry
+            .call(&mut host.source, CallRequest::json("gi.save_as", "{}")),
+    )?;
+    host.lot();
+    assert_eq!(host.registry.held_starts.len(), 1);
+    host.registry.take_outbound().ok_or("a filler")?;
+    let report = host.lot();
+    assert!(host.registry.held_starts.is_empty());
+    assert_eq!(
+        (report.applied, report.slices, report.passed_on),
+        (0, 0, 1),
+        "{report:?}"
+    );
     Ok(())
 }
 

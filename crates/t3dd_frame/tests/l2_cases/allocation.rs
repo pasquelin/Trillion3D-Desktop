@@ -350,6 +350,13 @@ fn a_service_lot_back_after_an_adding_allocates_nothing() {
             &Arc::new(ImageProbe::default()),
         ));
         rig.add_stage(key("wall"), TestStage::new(graph, 60, start));
+        // The lot asked does nothing, which the conductor says once in the journal: the ring of
+        // this thread in the journal is made before, as at the first write of any thread.
+        t3dd_journal::journal!(
+            info,
+            "frame",
+            "the journal of the conductor of the test opens"
+        );
         let allocations = allocation_counter::measure(|| {
             script.hold.store(false, Ordering::Release);
             rig.settle(Nanos(now));

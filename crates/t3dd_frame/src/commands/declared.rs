@@ -376,6 +376,9 @@ mod set {
         /// The requests of an image by the system that woke it at rest; in play, a request
         /// wakes nothing.
         pub system_image_wakes: u64,
+        /// The lots of service of the main track that came back having done nothing: a source
+        /// of lots for nothing, the first of each series said in the journal.
+        pub service_lots_idle: u64,
     }
 
     impl ConductorEntry {
@@ -432,6 +435,7 @@ mod set {
                 clock_reloads_refused: record.clock_reloads_refused,
                 system_image_requests: record.system_image_requests,
                 system_image_wakes: record.system_image_wakes,
+                service_lots_idle: record.service_lots_idle,
             }
         }
     }

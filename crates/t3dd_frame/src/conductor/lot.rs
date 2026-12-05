@@ -190,6 +190,10 @@ pub struct ServiceLoad {
     pub costs_due: bool,
     /// The state of the main track's settings service; only in the main track's service lot.
     pub main: Option<Box<MainServiceLoad>>,
+    /// What the nodes of the lot did, each adding its own count: set to zero at the launch,
+    /// read by the conductor on the return. Zero: the lot ran for nothing
+    /// (`ConductorStatus::service_lots_idle`).
+    pub progress: u32,
 }
 
 /// What the clock of a track changes at its service point: the bounds
