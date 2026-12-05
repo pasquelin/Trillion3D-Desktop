@@ -370,17 +370,29 @@ pub const METADATA: Shape<'static> = Shape::of(METADATA_ORIGIN);
 /// Cargo resolves nothing for this: no dependency is downloaded and the lock file is
 /// neither read nor written.
 pub fn description(directory: &Path) -> Result<String> {
-    process::capture(
-        process::cargo()
-            .args([
-                "metadata",
-                "--no-deps",
-                "--format-version",
-                METADATA_FORMAT_VERSION,
-            ])
-            .current_dir(directory),
-    )
+    let mut command = process::cargo();
+    command
+        .args([
+            "metadata",
+            "--no-deps",
+            "--format-version",
+            METADATA_FORMAT_VERSION,
+        ])
+        .current_dir(directory);
+    // A test describes a workspace of its own, whose builds stay in its own directory: the
+    // target directory the environment of the check names would give every workspace of the
+    // tests the same one, and the measures of two tests the same build directory and lock.
+    #[cfg(test)]
+    for variable in TARGET_DIRECTORY_VARIABLES {
+        command.env_remove(variable);
+    }
+    process::capture(&mut command)
 }
+
+/// The variables of the environment through which Cargo is told where to put what it builds,
+/// in place of the `target` directory of the workspace root.
+#[cfg(test)]
+pub const TARGET_DIRECTORY_VARIABLES: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"];
 
 /// Directory, in the workspace root and in each directory above it, where Cargo looks
 /// for configuration. In the home directory, it is also the default home of Cargo.

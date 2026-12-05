@@ -1283,6 +1283,58 @@ mod tests {
         Ok(())
     }
 
+    /// The test that [`the_measures_of_two_tests_meet_in_no_environment`] runs again in an
+    /// environment that names a target directory.
+    const TWO_MEASURES_AT_ONCE: &str =
+        "build_time::tests::two_measures_at_once_keep_to_their_own_build_directories";
+
+    /// While a measure of one workspace holds its build directory, a measure of another runs:
+    /// each workspace of a test builds in its own directory, never in a shared one.
+    #[test]
+    fn two_measures_at_once_keep_to_their_own_build_directories() -> Result<()> {
+        let first = fixture("at-once-first")?;
+        let second = fixture("at-once-second")?;
+        let options = options(Measure::NoChange)?;
+        let holding = check(&options, first.path())?;
+        let root = std::fs::canonicalize(first.path())
+            .map_err(crate::error::Error::io("resolve", first.path()))?;
+        assert_eq!(holding.workspace.target_directory, root.join("target"));
+        holding.layout.prepare()?;
+        let _held = holding.layout.lock()?;
+        let result = measure(&second, &options)?;
+        assert_eq!(
+            replayed(&result)["build_dir"],
+            native("target/xtask/build-time")
+        );
+        Ok(())
+    }
+
+    /// The tests of the measures do not depend on the environment of the check: run again with
+    /// a target directory named by each variable Cargo reads, two measures at once still keep to
+    /// their own build directories.
+    #[test]
+    fn the_measures_of_two_tests_meet_in_no_environment() -> Result<()> {
+        let shared = TemporaryDirectory::create("shared-target")?;
+        let test_program =
+            env::current_exe().map_err(crate::error::Error::io("locate", "the test program"))?;
+        for variable in crate::workspace::TARGET_DIRECTORY_VARIABLES {
+            let output = std::process::Command::new(&test_program)
+                .args([TWO_MEASURES_AT_ONCE, "--exact", "--test-threads", "1"])
+                .env(variable, shared.path())
+                .stdin(std::process::Stdio::null())
+                .output()
+                .map_err(crate::error::Error::io("run", &test_program))?;
+            let said = String::from_utf8_lossy(&output.stdout);
+            // A name that matches no test passes too: the one test must have run.
+            assert!(
+                output.status.success() && said.contains("test result: ok. 1 passed"),
+                "{variable}: {said}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_unit_that_survives_the_emptying_is_not_counted_as_compiled() -> Result<()> {
         let directory = TemporaryDirectory::create("cold-survivor")?;
