@@ -1228,8 +1228,10 @@ fn group_size(batch: &CreationBatch, start: u32, count: u32) -> (u64, u64) {
 
 /// `fraction` of a step of `step_nanos` nanoseconds: `ecs.apply.batch_budget_fraction`, judged
 /// within its declared range by the world (`EcsRules::check`), never brought back here. Rounded
-/// down after the tolerance of `t3dd_base::noise::whole_of`: a product a hair under a whole
-/// number of nanoseconds gives that number; within `0..=step_nanos` for a fraction of its range.
+/// down after the tolerance of `t3dd_base::noise::whole_of`, half a nanosecond in absolute: a
+/// product a hair under a whole number of nanoseconds gives that number below about 2²² ns
+/// (some 4 ms), where the error of a product stays under it; above, it is rounded down as it
+/// falls. Within `0..=step_nanos` for a fraction of its range.
 fn step_fraction(step_nanos: u64, fraction: f64) -> u64 {
     t3dd_base::noise::whole_of(t3dd_base::noise::real(step_nanos) * fraction)
 }

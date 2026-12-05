@@ -375,7 +375,10 @@ fn real(setting: SettingRef, value: f64, range: &RangeInclusive<f64>) -> Result<
 /// first-level data cache of the frame workers (`unread_l1d_bytes` when the fact is
 /// missing), between one page and the upper bound of the setting, and never under the start
 /// of its range. 64 KiB for a cache of 128 KiB at one half, 16 KiB for one of 32 or 48 KiB.
-/// The share is made whole by `t3dd_base::noise::whole_of`, the one rounding of the engine.
+/// The share is made whole by `t3dd_base::noise::whole_of`, the one rounding of the engine,
+/// whose tolerance of 5 × 10⁻¹⁰ in absolute brings a product a hair under a whole number to
+/// that number only below about 2²² (the error of a product stays under it there): above, it
+/// is rounded down as it falls.
 pub(crate) fn chunk_target_bytes_rule(
     l1_fraction: f64,
     l1d_bytes: Option<u32>,
@@ -439,8 +442,9 @@ pub(crate) fn log_max_bytes_rule(
 }
 
 /// The share `fraction` of `bytes`, rounded down to a whole byte after the tolerance of
-/// `t3dd_base::noise::whole_of` (a product a hair under a whole number gives that number) and
-/// saturated: under zero, or not a number, gives 0; past `u64::MAX`, `u64::MAX`. `bytes` is
+/// `t3dd_base::noise::whole_of` (5 × 10⁻¹⁰ in absolute: a product a hair under a whole number
+/// gives that number only below about 2²², where the error of a product stays under it; above,
+/// the product is rounded down as it falls) and saturated: under zero, or not a number, gives 0; past `u64::MAX`, `u64::MAX`. `bytes` is
 /// read as a real exactly up to 2⁵³, rounded to the nearest real past it
 /// (`t3dd_base::noise::real`): a share of a power of two, such as the default 1/1 024, is then
 /// exact to the byte.
