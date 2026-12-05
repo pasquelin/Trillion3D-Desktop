@@ -292,6 +292,45 @@ fn written_in_cases() -> Outcome {
 }
 
 #[test]
+fn clear_node_writes_forgets_the_declared_writers() -> Outcome {
+    let mut world = world(4096)?;
+    let position = world.types().key_of::<Position>().ok_or("position")?;
+    world.create_now(&mut Bundle::at(0.0))?;
+    world.declare_node_writes(NodeRank(2), &[position])?;
+    let mut writer = QueryState::<&mut Position>::new(world.types())?;
+    let mut base = 10;
+
+    // Inside a step, the declarations are not forgotten: refused, and the rank 2 still
+    // writes in that very step.
+    in_node(&mut world, base, 2)?;
+    assert_eq!(world.clear_node_writes(), Err(EcsError::StepOpen));
+    world
+        .query(&mut writer, WorldVersion(0))?
+        .for_each(|mut row| row.x += 1.0)?;
+    assert!(world.written_in(nodes(base), &executed(&[2])));
+    base += STRIDE;
+
+    // The rank 2 runs and writes the position, no change of structure.
+    let mut write_one = |world: &mut World, base: u64| -> Result<bool, EcsError> {
+        in_node(world, base, 2)?;
+        world
+            .query(&mut writer, WorldVersion(0))?
+            .for_each(|mut row| row.x += 1.0)?;
+        Ok(world.written_in(nodes(base), &executed(&[2])))
+    };
+
+    // Out of a step, forgotten: the same write no longer counts.
+    world.clear_node_writes()?;
+    assert!(!write_one(&mut world, base)?);
+    base += STRIDE;
+
+    // A new graph bound after the clear: the rank 2 declared again counts again.
+    world.declare_node_writes(NodeRank(2), &[position])?;
+    assert!(write_one(&mut world, base)?);
+    Ok(())
+}
+
+#[test]
 fn written_in_allocates_nothing() -> Outcome {
     let mut world = world(4096)?;
     let position = world.types().key_of::<Position>().ok_or("position")?;

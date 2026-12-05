@@ -1,0 +1,50 @@
+[package]
+name = "t3dd_controls"
+description = "The controls of the interface, each written once: fields, lists, trees, menus, tabs, their drawing on the processor, their text and icons."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P3b"
+couche = 4
+design = "docs/design/editeur.md"
+# A module, which a project chooses (docs/design/editeur.md §3.2, §3.14, DEC-101): the editor
+# takes it; what is made with the engine may take it without the editor.
+kind = "module"
+# Shown by the interface: the declarations of the settings and their lists (t3dd_settings), the
+# reflection the sets derive (t3dd_reflect).
+public-deps = ["t3dd_settings", "t3dd_reflect"]
+
+# The module "controls" (docs/design/editeur.md §3.2, « Ce que déclarent les crates »): on the
+# hosts « game » and « editor »; a new project does not take it while `t3dd_ui` does not serve it
+# (§3.14). Taken, it is on: while no control is shown it costs its settings in the registry, as any
+# module does, and nothing else (no thread, no memory but that of the controls made), which the
+# test `controls_taken_and_unused_cost_nothing` proves.
+[package.metadata.t3dd.module]
+name = "controls"
+hosts = ["game", "editor"]
+requires = []
+active-by-default = false
+initial-state = { development = "on", shipped = "on" }
+
+[dependencies]
+parley = { workspace = true }
+skrifa = { workspace = true }
+ab_glyph_rasterizer = { workspace = true }
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings" }
+
+# For the tests only: counts the allocations of a thread, to prove that a text and an icon already
+# drawn are drawn again with no allocation.
+[dev-dependencies]
+allocation-counter = { workspace = true }
+# For the tests of the settings and of the module only: the kinds and profiles of the hosts a
+# registry is built for.
+t3dd_base = { path = "../t3dd_base" }
+
+[lints]
+workspace = true

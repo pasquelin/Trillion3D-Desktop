@@ -433,16 +433,24 @@ impl WorldCells {
         f(value);
         // Released before the seed is read again.
         drop(guard);
+        self.note_write(key, slot, version);
+        true
+    }
+
+    /// Marks a write of the resource of `key`, in `slot`, at `version`, made by the world
+    /// outside the nodes (a command, `insert_resource`, `remove_resource`): its version raised,
+    /// the write noted for `written_in`, the key of the generator following the seed. The
+    /// borrow of the value is released before: the seed is read again.
+    fn note_write(&self, key: ResourceKey, slot: &ResourceSlot, version: u64) {
         slot.version.fetch_max(version, Ordering::AcqRel);
         self.resources
             .written_out(self.types.resources(), key, version);
         self.follow_seed(key);
-        true
     }
 
     /// The key of the generator follows the resource `WorldSeed` after each write of `key`
     /// (amendment 23 point 8): the seed of the world zero when it has none.
-    pub(crate) fn follow_seed(&self, key: ResourceKey) {
+    fn follow_seed(&self, key: ResourceKey) {
         if !self.types.resources().is_seed(key) {
             return;
         }
@@ -604,15 +612,12 @@ impl World {
         let key = self.cells.types.resources().key_or_unknown::<T>()?;
         let slot = self.cells.resources.slot(key)?;
         *slot.value.try_borrow_mut().map_err(|_| EcsError::Busy)? = Some(Box::new(value));
-        slot.version.fetch_max(self.version, Ordering::AcqRel);
-        self.cells
-            .resources
-            .written_out(self.cells.types.resources(), key, self.version);
-        self.cells.follow_seed(key);
+        self.cells.note_write(key, slot, self.version);
         Ok(())
     }
 
-    /// Takes the resource `T` out of the world: the `stop` of its module.
+    /// Takes the resource `T` out of the world: the `stop` of its module. A world without it
+    /// writes nothing: no version raised, no step marked.
     pub fn remove_resource<T: Resource>(&mut self) -> Result<Option<T>, EcsError> {
         let key = self.cells.types.resources().key_or_unknown::<T>()?;
         let slot = self.cells.resources.slot(key)?;
@@ -621,11 +626,9 @@ impl World {
             .try_borrow_mut()
             .map_err(|_| EcsError::Busy)?
             .take();
-        slot.version.fetch_max(self.version, Ordering::AcqRel);
-        self.cells
-            .resources
-            .written_out(self.cells.types.resources(), key, self.version);
-        self.cells.follow_seed(key);
+        if taken.is_some() {
+            self.cells.note_write(key, slot, self.version);
+        }
         Ok(taken
             .and_then(|value| (value as Box<dyn Any>).downcast::<T>().ok())
             .map(|value| *value))
@@ -727,8 +730,8 @@ impl World {
 
     /// Declares the resources the node of rank `node` of the graph 0 writes, for the step's
     /// write summary: when a graph is bound, out of a step. A second declaration of a rank
-    /// replaces the first. The API of low level of the graph 0; `prepare_systems` (lot L6a)
-    /// is the ordinary way, for any graph.
+    /// replaces the first. The API of low level of the graph 0; `prepare_systems` is the
+    /// ordinary way, for any graph.
     pub fn declare_node_resource_writes(
         &mut self,
         node: NodeRank,
@@ -864,7 +867,7 @@ impl Random<'_> {
     /// Four words drawn for the entity key `key` (its network or stable identity, or a key of
     /// the game), the step `tick` and the rank `index`. The step counts by its low 32 bits.
     pub fn draw(&self, key: u64, tick: TickIndex, index: u32) -> [u32; draw::BLOCK_WORDS] {
-        let tick = u128::from(u32::try_from(tick.0 & u64::from(u32::MAX)).unwrap_or(0));
+        let tick = u128::from(tick.0 & u64::from(u32::MAX));
         let counter = (u128::from(key) << 64) | (tick << 32) | u128::from(index);
         draw::block(self.key, counter)
     }

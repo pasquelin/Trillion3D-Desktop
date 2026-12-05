@@ -850,7 +850,7 @@ donne séparée par des virgules.
 | `T3DD_PREP_MEMOIRE_ROUNDS` | 2 | tours qui alternent les cas d'une partie dans un lancement |
 | `T3DD_PREP_MEMOIRE_SAMPLE_MS` | 10 | durée minimale d'un échantillon borné par le temps, en ms |
 | `T3DD_PREP_MEMOIRE_WARMUP_MS` | 100 | échauffement d'un cas à chaque tour, en ms |
-| `T3DD_PREP_MEMOIRE_SEED` | 20261117 | graine des tirages et de l'ordre des cas |
+| `T3DD_PREP_MEMOIRE_SEED` | 20261117 | graine des tirages et de l'ordre des cas ; tout se tire de SplitMix64, le générateur commun aux bancs (`bench/shared/src/split_mix.rs`). L'ordre des lancements d'une passe : la graine, ou exclusif, le numéro de la passe multiplié par `PASS_MIX` (`0x2545_F491_4F6C_DD1D`, `src/main.rs` : une constante impaire qui sépare l'ordre de chaque passe ; toute valeur impaire conviendrait), sans étiquette. L'ordre des cas d'un groupe dans un lancement : la graine plus le numéro de la passe (addition modulo 2⁶⁴, `order_seed`), étiquetée du nom du groupe. Les tirages de C et de F : la graine, étiquetée `part C orders <N>`, `part F u64 <N>` ou `part F 32 bytes <N>` |
 | `T3DD_PREP_MEMOIRE_A_THREADS` | `1,4,8,12` | threads de A1, A3, A4 |
 | `T3DD_PREP_MEMOIRE_COUNTING_THREADS` | `1,8` | threads de A1 dans les builds de comptage |
 | `T3DD_PREP_MEMOIRE_A1_SIZES` | `16,64,256,1024` ; avec des compléments, `16,64,256,512,1024,4096` | tailles de A1 et A2, en octets |

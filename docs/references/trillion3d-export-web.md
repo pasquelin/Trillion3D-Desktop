@@ -5,7 +5,7 @@
 > Référence d'étude, lecture seule de Trillion3D. Rédigée pour l'architecte de Trillion3D Desktop, qui n'a
 > pas à ouvrir Trillion3D. Les deux projets appartiennent au même mainteneur : les noms de
 > fichiers, de formats et de types de Trillion3D sont cités tels quels.
-> Dernière lecture : 2026-11-16. Trillion3D bouge vite : les numéros de version cités sont ceux
+> Dernière lecture : 2026-11-16 ; complétée le 2026-12-05 (schémas champ par champ, fichiers de tables, exemple complet : §2.6 à 2.8, §3.5). Trillion3D bouge vite : les numéros de version cités sont ceux
 > lus ce jour-là (voir « Limites »).
 > Ce document décrit. Il ne propose aucune architecture : les exigences (`EX-`) et les questions
 > (`Q-`) sont en section 9.
@@ -111,13 +111,13 @@ du compilateur : `hlodLayer`, `hlodInclude`, `hlodInstance`, `spatiallyLoaded`, 
 | `kind` | Rôle et champs notables |
 |--------|-------------------------|
 | `mesh` | Une primitive : `shape` ∈ box, sphere, cylinder, cone, torus, plane, capsule ; `size` (dimensions nommées) ; `material` (`MaterialDesc`) ; `materialFile?` (`.mtlx`) ; `geometry?` (une partie d'un modèle ouvert comme scène) ; `castShadow` ; `physics` ∈ none/static/dynamic/kinematic ; `mass?` ; `skin?` (os et matrices inverses) ; `aircraft?` |
-| `model` | Un modèle **compilé** : `source` = chemin projet du `manifest.json` du cache ; `animation?` (mode asset/graph, clip, boucle, vitesse, notifies) ; `animator?` (graphe `.anim.json` + corps) ; `ragdoll?` ; `physicsAsset?` |
-| `light` | `light` ∈ directional, point, spot, rectArea, ambient, hemisphere ; `color`, `intensity`, `distance?`, `angle?`/`innerAngle?` (demi-angles, degrés), `castShadow`, `lightFunction?`, `iesProfile?`, `sourceTexture?` |
+| `model` | Un modèle **compilé** : `source` = chemin projet du `manifest.json` du cache ; `animation?` (mode asset/graph, clip, boucle, vitesse, notifies) ; `animator?` (graphe `.anim.json` + corps) ; `ragdoll?` ; `ragdollAsset?` (nom lu le 2026-12-05 ; l'ancien nom de ce champ était `physicsAsset`) |
+| `light` | `light` ∈ directional, point, spot, rectArea, ambient, hemisphere ; `color`, `intensity`, `distance?`, `angle?`/`innerAngle?` (demi-angles, degrés), `castShadow`, `lightPattern?` (nom lu le 2026-12-05, ancien `lightFunction`), `lightPatternScale?`, `iesProfile?`, `sourceTexture?` |
 | `camera` | `fov` 10-150, `main`, `projection` perspective/orthographic, `near`, `far`, `zoom`, `overscan`, `constrainAspectRatio`/`aspectRatio`, `postProcess?`, `cine?` (objectif ciné : focale, mise au point, suivi d'acteur) |
 | `group`, `bone` | Nœud vide ; os de squelette d'un modèle ouvert comme scène |
 | `trigger` | Volume invisible (box/sphere/capsule), `changeScene?` ; prévient les scripts quand le joueur entre/sort |
 | `constraint` | Joint physique entre deux acteurs `mesh` (ou un et le monde) : fixed, point, hinge, slider, distance, cone, swingTwist, sixDof ; limites, ressort, moteur, seuils de rupture |
-| `playerStart`, `springArm`, `bodyCapsule` | Pion du joueur : repère de départ (étiquette), bras de ressort de la caméra, capsule de collision (champs « personnage » du moteur) |
+| `playerStart`, `armCamera`, `bodyCapsule` | Point de départ et corps du joueur (noms lus le 2026-12-05 ; l'acteur `armCamera` s'appelait `springArm`) : repère de départ (étiquette `label`), bras de caméra, capsule de collision (champs « personnage » du moteur dans `character`) |
 | `cameraRail`, `cameraCrane` | Rigs de caméra (éditeur seulement pour le dessin ; pilotés par séquences) |
 | `particleEffect` | Joue un système `*.particles.json` ; paramètres utilisateur |
 | `ambientSound`, `audioVolume` | Son placé (fichier audio, atténuation, classe) ; volume de réverbération |
@@ -174,8 +174,7 @@ source ; la scène pointe `Models/<Nom>/native/full/manifest.json`
 
 ### 2.4 Autres documents du projet
 
-Même esprit (JSON versionné, `format` + `version`) : `.pawn.json` (`trillion3d-pawn`, version 3,
-liste d'acteurs), `.seq.json` (`trillion3d.levelSequence`, version 2, temps en microsecondes),
+Même esprit (JSON versionné, `format` + `version`) : `.avatar.json` (`trillion3d-avatar`, version 3, liste d'acteurs ; l'ancienne extension `.pawn.json` est encore lue), `.seq.json` (`trillion3d.levelSequence`, version 2, temps en microsecondes),
 `.particles.json` (`trillion3d.particles`), `.anim.json` (graphe d'animation, hérité d'ADS),
 `.ui.json` (interface, format d'AI Desktop Studio, tolérant à la lecture), `.input.json` (cartes
 d'entrées, version 2), `.table.json` (tables de données), `.mtlx` (matériaux, MaterialX 1.39 avec
@@ -189,6 +188,171 @@ Chaque document porte `format` + `version`. Les migrations vivent dans `src/proj
 (pion, sequence, mode de jeu, parts, layout) et dans `levelUpgrade.ts` ; un fichier plus ancien
 est relu et réécrit au format courant. Un fichier d'un autre `format` n'est ni lu ni converti :
 il reste un fichier ordinaire du projet.
+
+### 2.6 Les blocs du niveau, champ par champ (lecture du 2026-12-05)
+
+Lu dans `Editor/src/model/level.ts`, `world.ts`, `foliage.ts`, `landscape.ts`, `hlodLayer.ts` et `Motor/docs/compiler/the-partitions-grids.md`, `hlod/the-two-forms.md`. « Obligatoire » = le schéma ne le déclare ni facultatif ni muni d'un défaut. Les nombres sont en mètres, les angles en degrés, sauf mention.
+
+**Le niveau (racine).** Obligatoires : `format` (le texte `t3d-level`), `version` (1, 2, 3, 4 ou 6 ; la 5 est montée avant lecture, §2.1), `id`, `name`, `settings`, `actors`. Facultatifs : `partition`, `editorCamera` (`position`, `target`), `bookmarks` (jusqu'à dix, `slot` 0 à 9, `position`, `target`), `world`, `foliage`, `landscape`. Un niveau refusé l'est avec une raison lisible ; un niveau ancien est monté avant la validation (§2.5).
+
+**Réglages (`settings`).** Obligatoires : `sky` (booléen, ou objet dont les cinq parties `atmosphere`, `sun`, `skyLight`, `heightFog`, `clouds` valent chacune vrai, faux ou un objet de champs moteur ; une partie non nommée est allumée), `background` (`#rrggbb`), `gravity` (m/s², selon −Y), `killZ`, `player` (objet obligatoire dont tous les champs sont facultatifs). Facultatifs : `skybox` (chemin projet ou nul), `skyAside`, `engine` (`values`, `quality` avec `preset`, `groups`, `resolution` ; `physics`), `post`, `gui` (liste de chemins `.ui.json` ; absente = celle du projet, vide = aucune), `controls` (chemin `.input.json` ; absent = celui du projet, nul = touches intégrées).
+- `player` : `mode` (`firstPerson`, `thirdPerson`, `topDown`, `vehicle`, `aircraft` ; absent = celui du projet, sinon `firstPerson`), `character` (champs « personnage » du moteur, par leurs noms, en radians pour un angle), `turnSpeed` (degrés par seconde), `camera` (véhicule ou avion : `distance`, `height` obligatoires, `pitch` −89 à 89, `lag`, `collision`), `avatar` (acteur conduit ou volé), `start` (étiquette du départ).
+- `post` : `exposure` (nombre positif ou `auto`), `toneMapping` (`none`, `filmic`), `vignette` (≥ 0), `sharpness` (0 à 10), `bloom` et `depthOfField` (champs moteur), `materials` (liste de `{ path, weight }`, poids dans ]0, 1], 1 par défaut).
+- Valeurs de départ d'un niveau neuf dans l'éditeur : ciel allumé, fond `#33363b`, gravité 9,81, `killZ` −30, `player` vide (tout vient du projet).
+
+**Acteurs : ce qui est obligatoire, par espèce.** Commun à tous (obligatoire) : `id` (texte non vide, unique), `name`, `parentId` (texte ou nul), `transform` (`position`, `rotation`, `scale` : trois nombres chacun), `visible`, `tags`, `components`. Commun (facultatif) : `engine` (`object`, `material`, `light`, `physics`, `vehicle` : des champs moteur par nom), `partition` (règle HLOD/streaming de l'acteur). Les 17 espèces :
+
+| `kind` | Obligatoires en plus | Facultatifs notables |
+|---|---|---|
+| `mesh` | `shape`, `size` (dictionnaire de dimensions nommées), `material` (`color`, `roughness`, `metalness` obligatoires), `castShadow`, `physics` | `materialFile`, `geometry`, `materialShare`, `mass` (> 0), `aircraft` (`maxThrust` 12 000 N, `wingArea` 16 m², `stallAngle` 15°, `agility` 1, `drag` 0,04 : défauts de l'avion léger), `skin` (`joints`, `inverseBind` : seize nombres par os, par colonnes) |
+| `light` | `light`, `color`, `intensity` (≥ 0), `castShadow` | `distance` (0 = infini), `angle` (1 à 89), `innerAngle` (0 à 89 ; absent = 0,6 de `angle`), `lightPattern`, `lightPatternScale` (10,24 m par défaut), `iesProfile` (`.ies`), `sourceTexture` |
+| `camera` | `fov` (10 à 150), `main` | `projection`, `orthoHeight` (10 m), `near` (0,1), `far`, `zoom`, `overscan` (0 à 1), `constrainAspectRatio`, `aspectRatio` (1,778), `postProcess`, `postProcessWeight` (1), `cine` (objectif ciné : focale en mm, ouverture, distance de mise au point, capteur…), `focusActor`, `focusOffset`, `focusSmoothing`, `focusPlane` (aide d'éditeur seulement) |
+| `group`, `bone` | — | — |
+| `armCamera` | — | `character` (`armLength`, `armOffset`, `armInheritPitch`, `armLag`…) |
+| `cameraRail` | `points` (au moins 2, trois nombres chacun), `mountPosition` (0 à 1) | `lockOrientation` ; dessiné par l'éditeur seulement |
+| `cameraCrane` | `armLength` (5 m sur une nouvelle grue), `armPitch`, `armYaw` | `lockMountPitch`, `lockMountYaw` ; dessiné par l'éditeur seulement |
+| `bodyCapsule` | — | `character` (`capsuleHeight`, `capsuleRadius`) |
+| `playerStart` | — | `label` |
+| `trigger` | `extent` (demi-dimensions) | `shape` (`box`, `sphere`, `capsule`), `radius` (1), `halfHeight` (1), `changeScene` (`scene` obligatoire, `start`) |
+| `constraint` | `joint` (`fixed`, `point`, `hinge`, `slider`, `distance`, `cone`, `swingTwist`, `sixDof`), `actorA` | `actorB` (absent = le monde), `limitMin`, `limitMax`, `swing` (0 à 180), `axes` (`locked` par défaut, ou `free`), `springFrequency`, `springDamping` (0 à 1), `motor` (`none`, `velocity`, `position`), `motorTarget`, `motorMaxForce`, `breakForce`, `breakTorque` |
+| `model` | `source` | `animation` (`mode` obligatoire : `asset` ou `graph` ; `clip`, `loop` vrai par défaut, `playing` vrai, `playRate`, `start`, `notifies` de `{ clip, at, name }`), `animator` (`graph` et `body` obligatoires), `ragdoll`, `ragdollAsset` |
+| `particleEffect` | `system` | `autoActivate` (vrai), `parameters` (nombre, trois nombres ou couleur, par nom) |
+| `ambientSound` | `sound` | `autoActivate`, `loop` (vrai), `volume` (0 à 4), `pitch` (0,125 à 4), `startTime`, `fadeIn`, `group` (`music`, `sfx`, `voice`), `attenuation` |
+| `audioVolume` | `extent` | `priority`, `enabled`, `reverb`, `ambientZone` |
+| `sequencePlayer` | — | `sequence`, `when` (`start`, `trigger`, `event`, `script`), `trigger`, `event`, `loop`, `playRate` (≤ 16), `pauseAtEnd`, `lockControls`, `hidePlayer`, `hideHud`, `carryOver`, `skipKey`, `atEnd` (`nothing`, `openScene`, `playSequence`), `endScene`, `endSequence`, `bindings` |
+
+Constats : un champ moteur écrit par nom peut figurer dans `engine`, `character`, `cine`, `postProcess`, `ragdoll`, `partition` : le niveau contient donc des champs que le schéma ne détaille pas. Depuis la lecture du 2026-11-16, Trillion3D a **terminé en code le renommage de son vocabulaire** : un fichier ancien est lu sous les anciens noms puis réécrit sous les nouveaux, à la lecture, par le schéma, sans toucher à ce que l'utilisateur a écrit (props de script, lignes de table) ; la table des anciens et nouveaux noms du moteur compte environ mille entrées (`Motor/packages/sdk-core/src/contracts/renamedNames.ts`, lue par l'éditeur). `springArm` est devenu `armCamera`, `lightFunction` `lightPattern`, `physicsAsset` `ragdollAsset`, le « pion » `avatar` (fichier `.avatar.json`). Pour l'export : **la table de correspondance se construit sur ces noms-là**, pas sur ceux de la première lecture.
+
+**Matériau d'un acteur (`MaterialDesc`).** Obligatoires : `color`, `roughness` (0 à 1), `metalness` (0 à 1). Tous les autres sont facultatifs : `kind`, `emissive`, `emissiveIntensity`, `opacity`, six cartes (`map`, `normalMap`, `roughnessMap`, `metalnessMap`, `aoMap`, `emissiveMap`), `tilesPerMetre` (0,05 à 20), `uvMode`, `uvOffsetU`, `uvOffsetV`, `uvRotation` (−360 à 360), `shininess`, les champs `physical` (`transmission`, `ior`, `thickness`, `clearcoat`, `clearcoatRoughness`, `sheen`, `sheenColor`, `sheenRoughness`, `specularIntensity` et leurs six cartes), `shadingModel`, `subsurfaceColor`, `subsurfaceOpacity`, `irisMask`, `irisDistance`, `wireframe`, `flatShading`. Sans `uvMode` : étirement, sauf si `tilesPerMetre` est posé, alors répétition.
+
+#### 2.6.1 `world` : terrains et dispersions
+
+`world.layers` est une liste ordonnée de couches de deux espèces. La forme est celle de l'application de bureau d'AI Desktop Studio, à une différence près : un `assetId` est ici un chemin projet. Une référence de fichier est `{ assetId }`.
+
+**Couche `relief` (un terrain).** Obligatoires : `kind`, `id`, `name`, `enabled`, `locked` (`sculpt`, `placement`, booléens), `heightmap` (fichier OpenEXR flottant 32 bits, premier canal), `origin` (`x`, `z` : coin minimal), `size` (`x`, `z` strictement positifs), `elevation` (`min`, `max` : les hauteurs monde de l'échantillon 0 et 1), `grain` (échantillons par côté de morceau, entier ≥ 1 ; 64 ou 128 d'après le commentaire), `edits`, `groundMaterials` (au plus quatre), `groundWeights` (image PNG RGBA des poids, ou nul = un seul matériau). Plusieurs reliefs sont des zones distinctes, jamais mélangées ; le premier l'emporte là où deux se recouvrent.
+- Une couche de retouche (`edits[]`) : `id`, `name`, `enabled`, `locked`, `alpha` (poids signé : 1 = les deltas tels quels, négatif soustrait), `sculpt` facultatif (`chunks` : liste de `{ column, row, payload }`), `mask` facultatif.
+- `payload` : base64 de flottants 32 bits, jamais de flottants JSON. Premier octet : 0 = creux (nombre `n` sur quatre octets, puis `n` paires indice-valeur sur huit octets), 1 = dense (les flottants à la suite) ; chaîne vide = rien. Les morceaux manquants valent zéro. L'ordre exact des échantillons dans un morceau dense `[à vérifier : disposition de morceau, non lue]`.
+- Masque : `painted` (`weights` : mêmes morceaux), `height` (`min`, `max`) ou `slope` (`min`, `max`). Absent = 1 partout.
+- Matériau de sol : `albedo` (fichier), `normal` (fichier ou nul), `channel` (`r`, `g`, `b`, `a` : le canal des poids qui le dose).
+
+**Couche `scatter` (dispersion de props).** Obligatoires : `kind`, `id`, `name`, `enabled`, `locked`, `category` (`props` ou `grass`), `collision` (vrai ou faux pour `props` ; toujours faux pour `grass`), `assets` (liste de `{ assetId` = le `manifest.json` d'un modèle compilé, `weight` ≥ 0 `}`), `seed`, `rules`, `followRelief` (`none`, `brush`, `layer`), `origin`, `size`, `grain`. Facultatif : `mask`. Règles : `density` (points acceptés par m² avant espacement), `spacing`, `minScale`, `maxScale`, `randomRotation`, `randomTilt` (degrés), `slopeAlign` (0 = vertical monde, 100 = normale du terrain), `altitudeMin`, `altitudeMax`, `slopeMin`, `slopeMax` ; facultatifs `waterDistance`, `roadDistance`. Les instances ne sont **pas stockées** : elles se régénèrent depuis la graine et les règles `[à vérifier : générateur non lu]`.
+
+#### 2.6.2 `foliage` : feuillage peint et procédural
+
+`foliage` : `types` (obligatoire), `volumes` (obligatoire), `grass` (facultatif), `blockingVolumes` (facultatif). La densité s'exprime pour 10 m × 10 m. Rangée à côté de `world`, que l'application de bureau d'AI Desktop Studio ignore.
+
+- **Type de feuillage** : `id`, `name`, `enabled`, `locked`, `mesh` (le `manifest.json` d'un modèle compilé ; vide = rien n'est posé), `asset` facultatif (un fichier `.foliage.json` qui porte les réglages partagés), `painting`, `placement`, `instance`, `procedural`, `instances`.
+  - `painting` : `density` (≥ 0), `radius` (distance minimale entre deux instances), `scaling` (`uniform`, `free`, `lockXY`, `lockXZ`, `lockYZ`), `scaleX`, `scaleY`, `scaleZ` (`min`, `max`), `densityAdjustmentFactor` (défaut 1, 0 à 1000).
+  - `placement` : `zOffset` (intervalle), `alignToNormal`, `alignMaxAngle` (0 = sans limite), `randomYaw`, `randomPitchAngle`, `groundSlopeAngle` (intervalle), `height` (intervalle), `landscapeLayers` et `exclusionLandscapeLayers` (listes de canaux), `minimumLayerWeight`, `collisionWithWorld` (faux), `collisionScale` (0,9 par axe), `averageNormal` (faux), `averageNormalSingleComponent` (vrai), `averageNormalSampleCount` (10).
+  - `instance` : `cullDistance` (intervalle : où l'on éclaircit, où l'on n'en dessine plus ; 0 = jamais), `enableDensityScaling` (faux).
+  - `procedural` : `collisionRadius`, `shadeRadius`, `numSteps` (0 à 100), `initialSeedDensity`, `averageSpreadDistance`, `spreadVariance`, `seedsPerStep`, `distributionSeed`, `maxInitialSeedOffset`, `canGrowInShade`, `spawnsInShade`, `maxInitialAge`, `maxAge`, `overlapPriority`, `proceduralScale`, `scaleCurve` (au moins deux points `{ t, value }` ; défaut de (0, 0) à (1, 1)), `densityFalloff` (`useCurve`, `curve` ; défaut éteint).
+  - `instances.chunks` : une cellule de **32 m** de côté par morceau (`column`, `row`, `payload` en base64). Chaque instance occupe **11 flottants 32 bits** : position (3), rotation (3, radians, ordre XYZ), échelle (3), décalage en Z, étiquette du volume (0 = peint).
+- **Volume procédural** : `id`, `name`, `tag` (entier ≥ 1, unique), `origin`, `size`, `seed`, `tileSize`, `types` (identifiants), `surfaces` (`landscape`, `staticMesh`). Ce qu'il place est rangé avec les instances des types, marqué de son `tag`.
+- **Volume bloquant** : `id`, `name`, `origin`, `size`, `volume` (le volume procédural bloqué, ou nul = tous), `densityFalloff`.
+- **Herbe (`grass`)** : `id`, `name`, `enabled`, `layer` (canal de peinture), `varieties`, `enableDensityScaling` (vrai). Une variété : `mesh`, `density`, `useGrid`, `placementJitter` (0 à 1), `cullDistance`, `scaling`, `scaleX`, `scaleY`, `scaleZ`, `randomRotation`, `alignToSurface`. L'herbe est **régénérée près de l'œil, jamais stockée**.
+
+#### 2.6.3 `landscape` : routes, rivières et propriétés des couches de peinture
+
+Trois listes, chacune facultative et vide par défaut.
+- `splines` : `id`, `name`, `terrainId`, `points` (chacun : `x`, `z`, `y`, `width` ≥ 0,1 = largeur totale, `sideFalloff` ≥ 0), `endFalloff` (≥ 0 ; 20 m par défaut dans l'éditeur), `raise`, `lower` (booléens), `paint` (un canal ou nul). Un point neuf : largeur 20, fondu latéral 10.
+- `splineEdits` : `{ terrainId, editId }` : la couche de retouche réservée aux splines de ce terrain.
+- `layerInfos` : `terrainId`, `channel`, `physicalMaterial` (nom, vide = aucun), `hardness` (0 à 1), `minimumWeight` (0 à 1), puis avec défauts : `blend` (`weight`, `height`, `alpha` ; défaut `weight`), `friction` (0,7), `restitution` (0), `rubber` (1), `print` (0). C'est ce que le jeu lit sous les pieds.
+
+#### 2.6.4 `partition` du niveau, fichiers de couche HLOD et règles d'objet
+
+- Le bloc `partition` du niveau est un dictionnaire libre de champs du compilateur, sans schéma strict côté éditeur. Il porte `hlod` et `partitionGrid` ou `partitionGrids` ; les noms et les défauts sont ceux du compilateur.
+- **`partitionGrid`** : `cellSize` (défaut 128 m), `loadingRange` (256 m), `priority` (0), `origin` (`[x, z]`, ou `[x, y, z]` en `hashSet`), `blockOnSlowStreaming` (faux), `streamBounds` (`content`, `cell`, `clipped` ; défaut `clipped`), `flat` (vrai), `hlodGrids`, `hlodLayers`, `hlodLayerGrids`, et pour le schéma `spatialHash` : `nestedLevels` (faux), `pullCoarser` (faux), `smallByCentre` (vrai). `partitionGrid: false` coupe le streaming. Le schéma de partition (`partitionScheme`) vaut `hashSet` par défaut. **`partitionGrids`** : liste de grilles, chacune avec un `name` (obligatoire sauf pour la première ; pas de `:` ni de `.`) ; la première est la grille par défaut ; un objet choisit la sienne par `runtimeGrid`.
+- **`hlod`** : forme simple `{ levels }` (1 à 256, défaut 4 : le niveau 0 `instanced`, les autres `merge` ; `default` ; `assign`), ou forme experte `{ layers: [ { name, builder, parent, cellSize, loadingRange, spatiallyLoaded, … } ], default }`. Les cases de la forme simple sont écrites par le compilateur sous la forme experte, et la clé de cache suit la forme experte. Constructeurs : `instanced`, `merge`, `simplify`, `approximate`, `voxel`.
+- **Fichier de couche `.hlod.json`** : `format` (`trillion3d.hlodLayer`), `version` (1), `builder` (obligatoire), `parent` (chemin d'un autre fichier de couche), puis tous les autres champs sont ceux d'une couche du compilateur (ex. `lodSelection`, `mergeMaterials`, `textureSizing`, `allowDoubleSided`, `maps`). Un chemin qui ne mène à aucun fichier est un lien cassé, pas un refus du tout.
+- **Règles d'objet de l'acteur** (`partition` d'un acteur, noms du compilateur) : `spatiallyLoaded` (vrai), `drawDistance` (faux, ou `{ min, max, perInstance }`, valeurs ≥ 0), `runtimeGrid`, `farField` (faux), `hlodInclude` (vrai), `hlodInstance` (faux), `hlodLayer` (nom de la couche), et `skinnedInstance` (`clip`, `looping`, `playRate`, `position`, `boundsScale`, `animationMinScreenSize`, `mobility` : `movable` par défaut).
+- Le niveau n'est **pas** passé tel quel au compilateur : un modèle compilé est un cache (§3). Nommer un schéma ou une grille change la clé de cache.
+
+### 2.7 Les autres documents du projet, champ par champ
+
+Lus dans `Editor/src/model/{project,avatar,sequence,dataTable,gameMode}.ts`, `Editor/src/shared/domain/{inputMap,animationGraph,ui,uiSchema}.ts`, `Editor/src/runtime/inputMap.ts`. Un exemple de chacun a été passé dans le lecteur de l'éditeur le 2026-12-05 et accepté (§2.8).
+
+- **`.project.json`** : `format` (`t3d-project`), `version` (1), `id`, `name` (non vide), `description`, `startLevel`, `created` (nombre), `template` obligatoires ; `game`, `engine`, `compiler`, `editor` (`autosaveSeconds`, `startLevel`), `audio`, `modules` (booléens par module : un module éteint n'est pas exporté) facultatifs. `game` : `player` (`avatar`, `mode` à pied seulement, `character`, `turnSpeed`), `gui`, `controls`, `startSequence` (les réglages d'un lecteur de séquence plus `sequence`).
+- **`.avatar.json`** : `format` (`trillion3d-avatar`), `version` (3), `name`, `actors` (au moins un acteur du niveau, mêmes schémas). Versions 1 et 2 montées à la lecture.
+- **`.input.json`** : `version` (2 ; 1 lue et complétée), `id`, `priority` (nombre), `defaultActive` (booléen), `actions` : `{ id (unique), kind (button, axis1, axis2), bindings }`. Liaisons : clavier (`code`, `axis` x ou y, `scale`), souris (`control` `primary`), manette (`control` parmi les sticks, axes et boutons de la correspondance standard, `deadZone` ≥ 0 et < 1, `invert`, `scale`). Un jeu qui ne sait pas jouer une liaison la jette et continue ; l'éditeur, lui, refuse le fichier.
+- **`.anim.json`** : `version` (1), `id`, `parameters` (`{ id, kind }`, `number` ou `boolean`), `layers` (**exactement une** couche : `id`, `part`, `initial`, `states`, `transitions`). État : `id`, `source` (`embedded` avec `name` ; `bundled` avec `name`, `clipIndex` ; `asset` avec `assetId`, `name`, `clipIndex`), `loop` (vrai), `speed` (bornes du moteur, 1), `speedFrom`, `rootMotion` (`inPlace` par défaut, `travel`, `auto`), `part`, `events` (`{ id, at` 0 à 1`, name }`), `blend` (`param`, `paramY`, `samples` d'au moins deux `{ at, atY, source }`). Transition : `from` (vide = depuis n'importe quel état), `to`, `fade` (0 à 1 s), `when` (conditions `{ param, op, value }` avec `>`, `>=`, `<`, `<=`, `==`, `!=`), `exitTime`, `priority` (−1000 à 1000). Paramètres que le moteur publie à chaque pas, que tout graphe peut lire : `speed`, `forward`, `strafe`, `grounded`, `airborne`, `verticalSpeed`, `jumped`, `turning`.
+- **`.seq.json`** : `format` (`trillion3d.levelSequence`), `version` (2), `template` (`cinematic`, `dialogue`, `intro`, `gameplay`, `custom`), `levelId` (ou nul), `fps` (1 à 240 ; 25 par défaut), `start`, `end` (microsecondes entières, `end` > `start`), `bindings`, `cuts`, `events`, `audio` (vide par défaut), `subs` (vide par défaut). Un `binding` : `id`, `actorId`, `name`, `tracks`, et facultatifs `animation`, `spawn` (un acteur complet : la séquence le fait apparaître), `lookAt`, `follow`, `focusOn`, `player`. Une piste : `id`, `property` (`transform`, `visible`, `active`, `spawned`, `mountPosition`, `armLength`, `armPitch`, `armYaw`, ou `field` avec `target`, `field`, `type`), `channels` (**un canal par valeur** : transformation = 9, couleur = 3, le reste 1), `completion`. Une clé : `time` (µs), `value`, `interpolation` (`cubic`, `linear`, `constant`), `tangentMode`, `arrive`, `leave`, poids facultatifs. Une coupe de caméra : `id`, `cameraId`, `start`, `duration`, `easeIn`, `easeOut`, `blend`. Un événement : `id`, `at`, `name`, `payload`, `until`, `fireForwards`, `fireBackwards`, `then` (`openScene` ou `playSequence`). Son : `id`, `path`, `start`, `duration`, `offset`, `volume` (0 à 4), etc. Sous-séquence : `id`, `path`, `start`, `duration`, `offset`, `bias`.
+- **`.ui.json`** : `version` (1 à `UI_VERSION` = 1), `mode` (`screen` ou `world`), `design` (`width`, `height`), `root` (un élément `screen`), `bindings`. Treize types d'éléments : `screen`, `panel`, `stack`, `grid`, `scroll`, `spacer`, `text`, `image`, `button`, `progress`, `slider`, `input`, `checkbox`. Tout élément a `id`, `name`, `visible`, `enabled`, `locked`, `place` (ancre, pivot, décalage, taille fixe/auto/étirée en px ou %, min, max, ratio, marges, `grow`), `style` (fond, bordure, opacité, marge intérieure), `interaction` (`action`, `focusable`, `cursor`). Un `button` porte aussi un `text` et un `onClick` facultatif (`openScene`, `playSequence`, `closeInterface`). Une liaison : `element`, `property`, `source` (`component` avec `entity`, `component`, `field`, ou `game` avec `path`), `fallback`. La lecture est tolérante : des valeurs absentes reçoivent leurs défauts. Format hérité d'AI Desktop Studio.
+- **`.table.json`** : `format` (`trillion3d.table`), `version` (1), `columns` (`name`, `type` parmi `text`, `number`, `boolean`, `color`, `asset`, `default` ; `asset` ajoute `accepts`), `rows` (`name` unique, `values`). La colonne `Name` est implicite.
+
+### 2.8 Exemple complet d'un niveau
+
+Composé à la main d'après le schéma ci-dessus, puis **passé dans le lecteur de niveau de l'éditeur** (il l'accepte tel quel). Il porte sept espèces d'acteur (point de départ, deux maillages dont l'un dynamique avec des composants, soleil, caméra, déclencheur de changement de scène, son d'ambiance, lecteur de séquence) et chacun des blocs `partition`, `world`, `landscape`, `foliage`. Les chemins qu'il nomme (images, modèles, sons, séquence) ne sont pas résolus par le lecteur de niveau : seul le schéma est vérifié.
+
+```json
+{
+  "format": "t3d-level",
+  "version": 6,
+  "id": "lvl_demo",
+  "name": "Demo",
+  "settings": {
+    "sky": {"atmosphere": true, "sun": true, "skyLight": true, "heightFog": false, "clouds": false},
+    "background": "#33363b",
+    "gravity": 9.81,
+    "killZ": -30,
+    "player": {"mode": "thirdPerson", "start": "main"},
+    "post": {"exposure": "auto", "toneMapping": "filmic", "bloom": {"intensity": 0.3}},
+    "gui": ["GUI/Hud.ui.json"],
+    "controls": "Controls/Game.input.json"
+  },
+  "actors": [
+    {"id": "a_start", "name": "Player Start", "parentId": null, "transform": {"position": [0, 0.1, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]}, "visible": true, "tags": [], "components": [], "kind": "playerStart", "label": "main"},
+    {"id": "a_floor", "name": "Floor", "parentId": null, "transform": {"position": [0, 0, 0], "rotation": [-90, 0, 0], "scale": [1, 1, 1]}, "visible": true, "tags": ["ground"], "components": [], "kind": "mesh", "shape": "plane", "size": {"width": 40, "height": 40}, "material": {"color": "#868a91", "roughness": 1, "metalness": 0, "map": "Images/floor.png", "uvMode": "world", "tilesPerMetre": 0.5}, "castShadow": false, "physics": "static"},
+    {"id": "a_crate", "name": "Crate", "parentId": null, "transform": {"position": [3, 0.5, -2], "rotation": [0, 30, 0], "scale": [1, 1, 1]}, "visible": true, "tags": [], "components": [{"id": "c_spin", "type": "oscillator", "enabled": true, "props": {"axis": "y", "amplitude": 0.2}}, {"id": "c_logic", "type": "script", "enabled": true, "props": {"source": "Scripts/crate.ts", "health": 3}}], "kind": "mesh", "shape": "box", "size": {"width": 1, "height": 1, "depth": 1}, "material": {"color": "#a0702a", "roughness": 0.8, "metalness": 0}, "castShadow": true, "physics": "dynamic", "mass": 20},
+    {"id": "a_sun", "name": "Sun", "parentId": null, "transform": {"position": [3, 6, 2], "rotation": [-50, 30, 0], "scale": [1, 1, 1]}, "visible": true, "tags": [], "components": [], "kind": "light", "light": "directional", "color": "#fff2dd", "intensity": 10, "castShadow": true},
+    {"id": "a_cam", "name": "Camera", "parentId": null, "transform": {"position": [0, 3, 6], "rotation": [-15, 0, 0], "scale": [1, 1, 1]}, "visible": true, "tags": [], "components": [], "kind": "camera", "fov": 50, "main": true},
+    {"id": "a_door", "name": "Door", "parentId": null, "transform": {"position": [8, 1, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]}, "visible": true, "tags": [], "components": [], "kind": "trigger", "shape": "box", "extent": [1, 1, 0.5], "changeScene": {"scene": "Scenes/House.scene.json", "start": "entrance"}},
+    {"id": "a_wind", "name": "Wind", "parentId": null, "transform": {"position": [0, 2, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]}, "visible": true, "tags": [], "components": [], "kind": "ambientSound", "sound": "Audio/Wind.ogg", "loop": true, "volume": 0.6},
+    {"id": "a_intro", "name": "Intro player", "parentId": null, "transform": {"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]}, "visible": true, "tags": [], "components": [], "kind": "sequencePlayer", "sequence": "Sequences/Intro.seq.json", "when": "start", "lockControls": true, "skipKey": "Space"}
+  ],
+  "partition": {
+    "hlod": {"levels": 3},
+    "partitionGrid": {"cellSize": 128, "loadingRange": 256}
+  },
+  "world": {
+    "layers": [
+      {"kind": "relief", "id": "t_hills", "name": "Hills", "enabled": true, "locked": {"sculpt": false, "placement": false}, "heightmap": {"assetId": "Terrain/Hills/height.exr"}, "origin": {"x": -512, "z": -512}, "size": {"x": 1024, "z": 1024}, "elevation": {"min": 0, "max": 120}, "grain": 64, "edits": [{"id": "e_base", "name": "Sculpt", "enabled": true, "locked": false, "alpha": 1, "sculpt": {"chunks": [{"column": 3, "row": 4, "payload": ""}]}}], "groundMaterials": [{"albedo": {"assetId": "Images/grass.png"}, "normal": null, "channel": "r"}, {"albedo": {"assetId": "Images/rock.png"}, "normal": {"assetId": "Images/rock_n.png"}, "channel": "g"}], "groundWeights": {"assetId": "Terrain/Hills/weights.png"}},
+      {"kind": "scatter", "id": "s_rocks", "name": "Rocks", "enabled": true, "locked": false, "category": "props", "collision": true, "assets": [{"assetId": "Models/Rock/native/full/manifest.json", "weight": 1}], "seed": 7, "rules": {"density": 0.01, "spacing": 4, "minScale": 0.8, "maxScale": 1.4, "randomRotation": true, "randomTilt": 5, "slopeAlign": 50, "altitudeMin": 0, "altitudeMax": 120, "slopeMin": 0, "slopeMax": 45}, "followRelief": "layer", "origin": {"x": -512, "z": -512}, "size": {"x": 1024, "z": 1024}, "grain": 64}
+    ]
+  },
+  "landscape": {
+    "splines": [
+      {"id": "r_road", "name": "Road", "terrainId": "t_hills", "points": [{"x": 0, "z": 0, "y": 10, "width": 8, "sideFalloff": 6}, {"x": 120, "z": 40, "y": 14, "width": 8, "sideFalloff": 6}], "endFalloff": 20, "raise": true, "lower": true, "paint": "g"}
+    ],
+    "splineEdits": [
+      {"terrainId": "t_hills", "editId": "e_base"}
+    ],
+    "layerInfos": [
+      {"terrainId": "t_hills", "channel": "g", "physicalMaterial": "gravel", "hardness": 0.6, "minimumWeight": 0.2}
+    ]
+  },
+  "editorCamera": {
+    "position": [8, 6, 10],
+    "target": [0, 0, 0]
+  },
+  "bookmarks": [
+    {"slot": 1, "position": [20, 10, 20], "target": [0, 0, 0]}
+  ],
+  "foliage": {
+    "types": [
+      {"id": "f_pine", "name": "Pine", "enabled": true, "locked": false, "mesh": "Models/Pine/native/full/manifest.json", "painting": {"density": 10, "radius": 2, "scaling": "uniform", "scaleX": {"min": 0.8, "max": 1.3}, "scaleY": {"min": 0.8, "max": 1.3}, "scaleZ": {"min": 0.8, "max": 1.3}}, "placement": {"zOffset": {"min": 0, "max": 0}, "alignToNormal": true, "alignMaxAngle": 20, "randomYaw": true, "randomPitchAngle": 3, "groundSlopeAngle": {"min": 0, "max": 35}, "height": {"min": 0, "max": 100}, "landscapeLayers": ["r"], "minimumLayerWeight": 0.5, "exclusionLandscapeLayers": ["g"]}, "instance": {"cullDistance": {"min": 200, "max": 300}}, "procedural": {"collisionRadius": 2, "shadeRadius": 3, "numSteps": 3, "initialSeedDensity": 0.2, "averageSpreadDistance": 8, "spreadVariance": 2, "seedsPerStep": 2, "distributionSeed": 1, "maxInitialSeedOffset": 4, "canGrowInShade": false, "spawnsInShade": false, "maxInitialAge": 5, "maxAge": 20, "overlapPriority": 0, "proceduralScale": {"min": 0.7, "max": 1.4}}, "instances": {"chunks": []}}
+    ],
+    "volumes": [
+      {"id": "v_forest", "name": "Forest", "tag": 1, "origin": {"x": 0, "z": 0}, "size": {"x": 200, "z": 200}, "seed": 42, "tileSize": 50, "types": ["f_pine"], "surfaces": {"landscape": true, "staticMesh": false}}
+    ],
+    "grass": [
+      {"id": "g_grass", "name": "Grass", "enabled": true, "layer": "r", "varieties": [{"mesh": "Models/Grass/native/full/manifest.json", "density": 300, "useGrid": true, "placementJitter": 0.5, "cullDistance": {"min": 30, "max": 60}, "scaling": "uniform", "scaleX": {"min": 0.8, "max": 1.2}, "scaleY": {"min": 0.8, "max": 1.2}, "scaleZ": {"min": 0.8, "max": 1.2}, "randomRotation": true, "alignToSurface": true}]}
+    ]
+  }
+}
+```
+
+Exemples minimaux, eux aussi acceptés par leur lecteur : une carte d'entrées à deux actions (une touche et une manette pour un bouton, un stick et une touche pour un axe), un graphe d'animation d'un état au suivant sur `speed` > 0,1, une séquence d'une piste de transformation de caméra et d'une coupe, et une table d'une ligne. Ils ne sont pas recopiés ici : leurs champs sont tous listés en §2.7.
+
 
 ---
 
@@ -311,6 +475,30 @@ progress)` est appelable directement (`main.rs` est une couche mince) ; Trillion
 de binding WASM publié pour un hôte tiers (celui du navigateur est interne). Plateformes visées :
 macOS arm64/x64, Linux x64/arm64, Windows x64 ; seul macOS arm64 est construit et exécuté chez le
 mainteneur.
+
+### 3.5 Les fichiers du cache, champ par champ (lecture du 2026-12-05)
+
+Lus dans `Motor/docs/format/{prepared-scene-tables,lightsjson,physicsjson-cooked-colliders,animation-banksbin}.md`, `Motor/packages/sdk-core/src/scene/core/table*.ts` et `Motor/packages/sdk-core/src/scene/light/`, et sur un cache réel (le personnage « Hero » de l'éditeur, version 11 des tables, et deux caches de scènes d'essai du moteur). Chaque lecteur refuse une version inconnue avant de lire un champ ; un fichier d'une version non lue doit être recompilé.
+
+**`scene-tables.json`.** Racine : `version` (12 écrit ; 12, 11, 10, 9 lues), `nodeTableVersion` (7), `materialTableVersion` (6), `geometryTableVersion` (1), `scene` (`name`, `nodes` : rangs de tête), `nodes`, `partition` (la racine seulement, ou nul), `meshPages`, `cameras`, `skins`, `animations`, `materials`, `textures`, `document`, `hlodMaterials`, `ragdoll`.
+- **Nœud** : `name`, `children` (rangs), `mesh`, `camera`, `skin` (rang ou nul), `weights` (poids de morphing ou nul), `matrix` (par colonnes) ou `translation`, `rotation` (quaternion), `scale` (chacun nul quand le fichier source se tait), `visible` ; facultatifs : `sourceNode` (rang source en huit chiffres hexadécimaux), `streamed`, `meshStreams`, `bank` (numéro d'élément des banques d'animation), `drawDistance` (`min`, `max`, `perInstance`), `farField`, `rootParents`. Plusieurs nœuds qui nomment le même maillage, c'est l'instanciation.
+- **Caméra** : `name`, `type` (`perspective` ou `orthographic`), `yfov` (radians, vertical), `aspectRatio`, `xmag`, `ymag`, `znear`, `zfar` (chaque champ muet = nul).
+- **Peau** : `name`, `joints`, `skeleton`, `inverseBindMatrices`. **Animation** : `name`, `channels` (chacun : `node`, `path` ∈ `translation`, `rotation`, `scale`, `weights` ; `interpolation` ∈ `LINEAR`, `STEP`, `CUBICSPLINE` ; `times`, `values`), et facultatifs `events` (`name`, `time`, `duration` > 0 pour une fenêtre) et `length` (pour un clip d'événements seuls).
+- **Matériau** : `name`, `derivativeTangents`, `kind` (`standard`, `physical`, `unlit`), `alphaMode` (`OPAQUE`, `MASK`, `BLEND`), `opacity`, `extensions`, drapeaux (`lit`, `doubleSided`, `backSide`, `hasIor`), nombres (`metalness`, `roughness`, `alphaTest`, `normalScale`, `normalScaleY`, `aoIntensity`, `transmission`, `ior`, `thickness`, `attenuationDistance`), triplets (`baseColor`, `emissive`, `attenuationColor`), six emplacements de carte (`map`, `metalnessMap`, `roughnessMap`, `normalMap`, `aoMap`, `emissiveMap` : `{ texture, texCoord, slotTexCoord, transform }` ou nul) ; facultatifs `responsive`, `sky`, `displacement`.
+- **Texture** : `name`, `sampler`, `image`, `wrapS`, `wrapT`, `magFilter`, `minFilter` (six filtres nommés). **Document** : `buffer` (nom du `.bin` source), `views`, `accessors` (types glTF), `meshes` (`name`, `weights`, `primitives` : `attributes`, `targets`, `indices`, `material`), `images`.
+- **Partition (racine)** : `version` (17 écrit), `scheme`, `flat`, `cube`, `content`, `pages`, `parents`, `meshes`, `hlod` (`grids`, `coarser`, `cells`, et pour plusieurs grilles `names`, `mains`). Les nombres y sont des motifs de bits en chaînes hexadécimales ; une cellule est un fichier `scene-cell-<n>.json` (`version` 4, `nodes` : `sourceNode`, `parent`, `mesh`, pose, `track`, `source`…), une page `scene-page-<sha256>.json`.
+- **Ragdoll** : `null`, ou `{ parts: [...] }` (os, parent, rôle, côté, centre, rotation, rayon, demi-hauteur, masse, articulation).
+
+**`lights.json`.** `version` (4), `sceneLightVersion` (4), `count`, `counts` (par espèce), `rejected` (par raison), `lights`. Chaque lumière : `id`, `kind` ∈ `point`, `spot`, `directional`, `rect`, `color` (≥ 0), `castsShadow`, puis `intensity` (candelas ou lux), `intensityUnits`, `position`, `direction` (obligatoire pour la directionnelle et le spot), `range` (absent = sans borne), `innerConeAngle`, `outerConeAngle`, `size` et `right` (rectangle seulement), et de nombreux champs d'ombre, de température, de motif lumineux, de brouillard. Les champs propres à la directionnelle sont refusés sur une autre espèce, et inversement. Une lumière d'une autre espèce, une matrice fausse ou une intensité non positive est comptée dans `rejected`, sans échec de compilation. Un fichier d'une autre version = aucune lumière. Exemple lu : un soleil `{ id, kind: directional, color, direction, intensity: 2400, castsShadow }`.
+
+**`physics.json`.** `formatVersion` (2), `compilerVersion`, `jolt` (l'empreinte du commit de Jolt qui a écrit les états), `stage` (`name`, `version`), `bodies`, `colliders`, `instances`, `softBodies`, `report` (comptes, refus, tolérance, écart de Hausdorff). Un collider : `kind`, `material`, `primitive`, `hausdorff`, `tolerance`, `triangles`, `tiles` (chacune : `bounds`, `bytes`, `sha256`, `url` d'un objet adressé par contenu, `triangles`, `surface` : objet `T3SF` de triangles pour les requêtes synchrones). Les états sont lisibles **seulement** par le commit de Jolt qui les a écrits. La physique du web vit maintenant dans le dépôt partagé Trillion3D-Physics (DEC-296 ; licence MIT) : Jolt épinglé en sous-module, une interface C aplatie « un appel par pas », module WebAssembly (avec un jumeau à fils multiples) **et bibliothèque statique native**, plus `cook/`, la bibliothèque que le compilateur lie pour cuire. L'empreinte `jolt` du cache doit donc correspondre au commit épinglé là.
+
+**`animation-banks.bin`.** Magie `TBNK`, version 2, petit-boutiste : en-tête de 5 mots (magie, version, nombre de cuissons, d'éléments, longueur du réservoir en flottants), cuissons de 5 mots, éléments de 12 mots, réservoir de flottants (matrices inverses à 12 flottants par os, clés à 7 flottants par os et par image). Cadence de la cuisson : la première parmi 30, 24, 23,976, 25, 29,97, 48, 50, 60, 59,94, 72, 90, 100, 120, 144, 165, 240, 480 qui donne un nombre entier d'images à la milliseconde près, sinon 30.
+
+**Autres.** `clusters.json` et ses pages (version binaire 23), `source.gltf` et `source.bin` (le glTF publié), `distanceFields.bin`, `rayTracing.bin`, `voxels.bin`, `preview-pixels-*.bin` : décrits dans `format/`, non repris champ par champ ici (aucun n'est produit par l'export : ils sortent du compilateur).
+
+**Où se tient chaque fichier.** Pointeur `manifest.json` → dossier `native/<scope>/<clé>/` : `clusters.json`, tables, lumières, physique, banques, objets et textures adressés par contenu à côté. Le jeu exporté les sert tels quels (§6.2).
+
 
 ---
 
@@ -436,6 +624,8 @@ worker, silencieusement). Pas fixe **1/60 s**, rattrapage de **4 pas au plus** p
 - Budgets (`DEFAULT_PHYSICS_BUDGET`) : 16 384 corps, 1 024 décoratifs, 8 ragdolls, mémoire module
   128 Mio (plancher 32 Mio), 65 536 paires, 32 768 contacts, 4 096 événements de contact, 8 threads,
   16 384 sommets mous.
+
+**Où vit la physique depuis le 2026-12-05 (DEC-296).** Le module de physique n'est plus dans le dépôt du moteur web : c'est un dépôt partagé, Trillion3D-Physics (licence MIT, Jolt épinglé en sous-module et jamais modifié). Il offre une interface C aplatie : un appel par pas lit un tampon de mots de commande et écrit un tampon de poses et un d'événements, quel que soit le nombre de corps ; des filtres de collision par canal ; des événements d'entrée et de sortie de contact ; un personnage (capsule qui glisse, monte les marches, est portée) ; la flottaison ; des joints, des véhicules, des terrains en champ de hauteur ; des corps mous et des ragdolls actifs ; des formes cuites que le compilateur produit avec une bibliothèque de cuisson ; et un transfert d'état entre modules. Il se construit en module WebAssembly (un jumeau à fils multiples) et en **bibliothèque statique native**. La disposition des mots est celle du moteur web (`Motor/packages/sdk-core/src/physics/layout.ts`), imprimée dans le dépôt partagé. À l'export web : le jeu exporté charge ce module, et la cuisson (`physics.json`) doit être faite avec le commit de Jolt que ce module épingle (§3.5).
 
 ### 4.5 Autres sous-systèmes
 
@@ -603,6 +793,7 @@ part et une note le dit).
   construit `createGame` avec les sources de scènes/scripts/documents lues par `fetch`, applique la
   langue du visiteur (15 langues), met la partie en pause quand l'onglet est caché.
 - Le jeu exporté retient la scène et le départ courants ; une nouvelle visite reprend là.
+- **Politique de sécurité de la page (journal des difficultés, lu le 2026-12-05).** Une page qui interdit `connect-src` à l'origine des fichiers du moteur les voit refusés : le moteur entend l'événement de violation, refuse la lecture aussitôt (pas d'attente, pas de sondes) et répond par un code d'erreur propre. Les fichiers dont il a besoin au démarrage (le noyau de calcul, la table de peaux, le bruit bleu) existent aussi en copie sous forme de module JavaScript, importée à la place quand la lecture est refusée ; les modules de la physique et les fichiers de nuages (16 Mio) n'en ont pas. Une page sans `'wasm-unsafe-eval'` dans `script-src` ne peut compiler aucun module WebAssembly (noyau, physique, compilateur du navigateur) : l'erreur nomme la source à ajouter. À l'export web : l'hébergeur doit donc servir `connect-src` pour l'origine des fichiers et autoriser `'wasm-unsafe-eval'` (`Motor/docs/sdk/create-a-world.md`).
 
 ### 6.4 Où se fait la compilation des modèles
 
@@ -791,6 +982,10 @@ Pas de solution d'architecture. Depuis la décision du 2026-11-16 (DEC-060), Tri
   animé, une physique, une logique WASM) pour mesurer l'écart visuel et de comportement natif ↔ web ;
   Trillion3D fournit captures et comparaisons d'images (`sdk/captures-and-image-checks.md`).
 
+- **EX-25** À l'export web : le niveau écrit doit passer le lecteur de l'éditeur de Trillion3D : champs obligatoires par espèce d'acteur (§2.6), identifiants uniques, `parentId` nul ou antérieur, un canal par valeur de piste de séquence, une seule couche par graphe d'animation, au plus quatre matériaux de sol par terrain. Proposition : l'export vérifie ces règles avant d'écrire et nomme chaque refus au rapport, au lieu de laisser la cible refuser le fichier à l'ouverture.
+- **EX-26** À peser : les blocs `world`, `foliage` et `landscape` stockent des deltas en base64 de flottants 32 bits par morceau (relief : morceaux de `grain` échantillons ; feuillage : cellules de 32 m, 11 flottants par instance) et laissent la dispersion et l'herbe à regénérer. Si le moteur natif a un autre découpage, une conversion à l'export (rééchantillonnage, regroupement en cellules) est à prévoir et à signaler.
+- **EX-27** À peser : le renommage du vocabulaire de Trillion3D est fini en code et se lit à la volée (§2.6) ; la table de correspondance de l'export pourrait suivre ses tables de renommage plutôt que ses premiers noms, et écrire toujours les noms courants.
+
 ### 9.2 Questions pour le design
 
 **Formats pivots**
@@ -871,6 +1066,9 @@ Rappel : les noms d'actions et de champs de Trillion3D n'engagent pas Trillion3D
 - **Q-21** Le réseau (P9) et les parties du monde propres à Trillion3D Desktop (coordonnées, partition) sont-ils
   explicitement hors périmètre exportable ?
 
+- **Q-22** Les trois blocs de terrain (`world`, `foliage`, `landscape`) sont une forme d'AI Desktop Studio plus des ajouts de l'éditeur ; le moteur natif doit-il produire exactement cette forme (relief par morceaux, plus quatre matériaux de sol) ou une forme à lui convertie à l'export ?
+- **Q-23** Le jeu exporté charge le module de physique du dépôt partagé : l'export fixe-t-il le commit de Jolt de la cuisson sur celui que ce dépôt épingle, et qui avertit quand ils divergent ?
+
 ---
 
 ## Ce qui vient d'Unreal : ne se reprend pas (T3D-10)
@@ -881,6 +1079,7 @@ Trillion3D tient d'Unreal Engine une part de son vocabulaire, de ses disposition
 - **Origine à établir** : `playerStart`, `springArm`, `killZ`, le mot « pion » (Pawn) et les documents de pion ; les modèles d'ombrage `defaultLit`, `subsurface`, `preintegratedSkin`, `subsurfaceProfile`, `twoSidedFoliage`, `eye` et, dans le graphe, les noms d'entrées d'un matériau comme `worldPositionOffset` ; en animation, « notifies », « montages », root motion, mixeur à couches et masques d'os. Plusieurs sont des noms publics d'Unreal d'après ma connaissance, ce que le source ne dit pas.
 - **Valeurs par défaut** : (1) **établi par les audits de l'éditeur** : les formules d'atténuation des sons et les classes de son Master/Music/SFX/Voice (audit du son, qui les compare à l'éditeur de référence), et les valeurs d'une nouvelle lampe dans l'éditeur, en candelas (8 cd, portée 10 m), et du soleil à 10 lux, « comme l'éditeur de référence » (audit des détails) ; ces valeurs ne se reprennent pas. (2) **Origine à établir** : les défauts du moteur lui-même (lampe sans unité à 5 000 = 8 cd, soleil à 10 lux) : le commentaire du code et la page de documentation des lumières déclarées les donnent sans en nommer l'origine, et l'étude de la lumière ne trouve aucun commentaire non plus ; ce sont des indices, à mesurer (T3D-9), mais leur identité avec les valeurs de (1) pèse à leur détriment. Les valeurs que je n'ai pas recoupées sont à établir.
 - **Vocabulaire des actions** de l'éditeur : voir l'étude des actions et du pont MCP.
+- **Renommage fini en code (lu le 2026-12-05)** : Trillion3D a remplacé en code, avec une table d'environ mille entrées lue à la volée, une grande part du vocabulaire du moteur (réglages, familles, modules, profils de collision, modes de vue) et, dans l'éditeur, `springArm` par `armCamera`, `lightFunction` par `lightPattern`, `pawn` par `avatar`, `physicsAsset` par `ragdollAsset`. Ce qui reste d'« origine à établir » ci-dessus est donc en partie périmé : la liste des noms encore en usage se relit dans cette table au début du chantier.
 
 Conséquence pour l'export : une table de correspondance entre les noms de Desktop et ceux de la cible relève de l'export ; Desktop ne reprend jamais le nom d'origine.
 
@@ -890,13 +1089,15 @@ Conséquence pour l'export : une table de correspondance entre les noms de Deskt
 
 ### 10.1 Limites
 
-**Ce qui manque pour concevoir un exporteur** (constat de la relecture ; rien n'a été lu de plus pour cette reprise). **À compléter au début du chantier P8b** (l'export web), par une lecture du moteur et de l'éditeur, avant tout design de l'exporteur : les schémas champ par champ de `world`, `foliage`, `landscape` et `partition` ; les fichiers de tables de scène, de lumières, de physique, d'animation, de séquence, d'interface et d'entrées ; et un exemple complet de niveau. Détail :
+**Ce qui manquait pour concevoir un exporteur : comblé le 2026-12-05, sauf ce qui suit.** Les schémas champ par champ du niveau, de `world`, `foliage`, `landscape` et `partition`, des documents de projet (manifeste, avatar, cartes d'entrées, graphes d'animation, séquences, interfaces, tables), des fichiers du cache (tables de scène, lumières, physique, banques d'animation) et un exemple complet de niveau sont en §2.6 à 2.8 et §3.5. Reste :
 
-- les schémas des blocs `world`, `foliage`, `landscape` et `partition` ne sont pas lus (seuls les en-têtes le sont) ;
-- aucun exemple JSON complet d'un niveau, ni liste des champs obligatoires par espèce d'acteur ;
-- aucune description champ par champ de `scene-tables.json`, `lights.json`, `physics.json`, des graphes d'animation (`.anim.json`), des séquences (`.seq.json`), des interfaces (`.ui.json`) ni des cartes d'entrées (`.input.json`) ;
-- aucune interface offerte par Trillion3D pour de la logique de jeu écrite en Rust : elle est à concevoir entièrement (§ 5.5) ;
-- la correspondance du § 8 est écrite sans les designs de Trillion3D Desktop.
+- l'ordre exact des échantillons dans un morceau de relief dense, et le générateur des dispersions, non lus (§2.6.1) ;
+- les schémas des fichiers `.particles.json`, `.foliage.json`, `.physics.json` (asset de ragdoll), `.mtlx` et des graphes de matière : non lus champ par champ ;
+- la disposition binaire de `clusters.json`, des pages de géométrie et des fichiers `rayTracing.bin`, `distanceFields.bin` : décrite dans `Motor/docs/format/`, non reprise (aucun n'est produit par l'export) ;
+- le dictionnaire exhaustif des champs moteur acceptés par `engine`, `character`, `cine`, `postProcess` (le moteur les publie par un schéma et une commande de description) : non relevé ;
+- aucune interface offerte par Trillion3D pour de la logique de jeu écrite en Rust : elle est à concevoir entièrement (§ 5.5). Relu le 2026-12-05 : aucune n'est apparue dans la documentation du moteur ni de l'éditeur ;
+- la correspondance du § 8 est écrite sans les designs de Trillion3D Desktop, et sur les noms d'avant le renommage fini : elle se refait sur les noms du moment (§2.6) ;
+- l'exemple de niveau a passé le lecteur de l'éditeur (schéma seul) ; aucun export n'a été lancé de bout en bout.
 
 **Autres limites.**
 
@@ -972,6 +1173,13 @@ Conséquence pour l'export : une table de correspondance entre les noms de Deskt
 39. `Editor/docs/fr/audit-audio.md`, `audit-personnages.md`, `audit-particules.md`, `audit-sequencer.md` (débuts et tableaux).
 40. `Editor/docs/fr/audit-paysage.md`, `audit-vegetation.md`, `audit-materiaux.md`, `audit-performances.md` (débuts).
 41. `Editor/docs/fr/audit-parite.md` (§3), `couverture-exemples.md` (§1), `audit-contenu-outils.md`, `audit-details.md`, `audit-vue-organiseur.md`, `audit-iso.md` (en-têtes).
+
+**Lectures du 2026-12-05 (complément)**
+
+43. `Editor/src/model/{level,world,foliage,landscape,hlodLayer,sequence,dataTable,gameMode,project,avatar}.ts` (entiers ou presque), `Editor/src/shared/domain/{inputMap,animationGraph,ui,uiSchema}.ts`, `Editor/src/runtime/inputMap.ts`, `Editor/src/model/foliageInstances.ts`, `Editor/src/shared/domain/reliefPacking.ts`, `Editor/src/shared/legacyNames.ts`, `Editor/src/templates/build.ts`.
+44. `Motor/docs/format/{prepared-scene-tables,lightsjson,physicsjson-cooked-colliders,animation-banksbin}.md`, `Motor/docs/compiler/{the-partitions-grids,hlod,hlod/the-two-forms}.md`, `Motor/docs/sdk/create-a-world.md` (politique de sécurité), `Motor/packages/sdk-core/src/scene/core/table*.ts`, `scene/light/{contracts,validate}.ts`, `contracts/renamedNames.ts` (en-tête), `sdk-browser/src/lighting/importedLights.ts`.
+45. Un cache réel de modèle (le personnage « Hero » de l'éditeur) et deux caches de scènes d'essai du moteur : `scene-tables.json`, `lights.json`, `physics.json`, `scene-cell-*.json`.
+46. Trillion3D-Physics : `README.md` (dépôt partagé de la physique, DEC-296).
 
 **Trillion3D Desktop (contexte)**
 

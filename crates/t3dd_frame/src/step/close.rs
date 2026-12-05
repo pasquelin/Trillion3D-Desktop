@@ -10,7 +10,6 @@
 use std::sync::Arc;
 
 use t3dd_base::{HasErrorCode, TickIndex};
-use t3dd_ecs::ResourceKey;
 use t3dd_ecs::change::NodeSet;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, RunOutcome, TaskContext, TaskFault};
@@ -18,7 +17,6 @@ use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, RunOutcome, TaskCont
 use super::boundary::fault;
 use super::codes;
 use super::on_world::lot_of;
-use crate::clock::SimClock;
 use crate::conductor::{FrameConductor, LotKind, TrackLot};
 use crate::idle::SleepRule;
 use crate::publish::PublishFeed;
@@ -30,9 +28,6 @@ pub(crate) struct ClosingNode {
     pub(crate) sleep: SleepRule,
     /// What the publication of the step wrote, for a world that publishes.
     pub(crate) publication: Option<Arc<PublishFeed>>,
-    /// The key of the clock of the step in the world, found once by the template: none for a
-    /// world without it, whose steps close under the clock of the plan.
-    pub(crate) clock: Option<ResourceKey>,
 }
 
 impl ExclusiveTask for ClosingNode {
@@ -42,8 +37,9 @@ impl ExclusiveTask for ClosingNode {
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
         let lot = lot_of(input)?;
-        // The step of the track closes first. Its clock is read and the room of the index of the
-        // slot checked before anything is handed over: a refusal hands nothing over, leaves the
+        // The step of the track closes first, under the clock node 1 opened it with and handed
+        // in the lot, never read again in the world. The room of the index of the slot is
+        // checked before anything is handed over: a refusal hands nothing over, leaves the
         // cursor of the publication where it was, and the world in the step, which the hook of
         // end leaves.
         let clock = match &lot.slot {
@@ -52,12 +48,7 @@ impl ExclusiveTask for ClosingNode {
                     code: codes::SEGMENT_INDEX_FULL,
                 });
             }
-            Some(_) => Some(match self.clock {
-                Some(key) => *lot.world.resource_at::<SimClock>(key).map_err(fault)?,
-                // A world without the clock of the step: the clock the plan gives, as node 1
-                // takes it.
-                None => lot.plan.clock(0),
-            }),
+            Some(_) => Some(lot.step_clock),
             None => None,
         };
         // What node 9 wrote, exchanged against the lanes of the slot, in the order of its parts.
@@ -124,8 +115,8 @@ fn step_run_end(input: &mut dyn RunInput, outcome: &RunOutcome) {
     lot.world.abandon_step();
 }
 
-/// Places the hooks of the lots of steps on `conductor`, which does it when it is made: once,
-/// `false` when one is placed.
+/// Places the hooks of the lots of steps on `conductor`, which does it when it is made: once;
+/// `false` when a hook was already placed.
 pub(crate) fn place_step_hooks(conductor: &mut FrameConductor) -> bool {
     conductor.set_run_end_hook(LotKind::Step, step_run_end)
 }

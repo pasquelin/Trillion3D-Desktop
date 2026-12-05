@@ -15,9 +15,28 @@ t3dd_alloc::install_engine_allocator!(auto);
 
 type Outcome = Result<(), Box<dyn Error>>;
 
+/// A block above the largest object mimalloc serves from its pages: it counts it among its
+/// huge blocks.
+const HUGE_BLOCK_BYTES: usize = 64 << 20;
+
+/// What mimalloc's statistics count of its huge blocks, in bytes, since the start: `None`
+/// where they are not read (version 2, or a target without the readings). Statistics that
+/// are read and do not say it fail the test: their form changed.
+fn mimalloc_huge_bytes() -> Option<u64> {
+    let json = allocator_info(InstalledAllocator::Mimalloc3).stats_json?;
+    let total = json
+        .split_once("\"malloc_huge\": { \"total\": ")
+        .and_then(|(_, after)| after.split(',').next())
+        .and_then(|total| total.trim().parse().ok());
+    assert!(total.is_some(), "no total of huge blocks in {json}");
+    total
+}
+
 #[test]
 fn the_installed_allocator_is_the_one_chosen() {
-    let installed = AllocatorChoice::Auto.resolve_for_this_target();
+    let Some(installed) = AllocatorChoice::Auto.resolve_for_this_target() else {
+        panic!("`auto` has a build on every target");
+    };
     let info = allocator_info(installed);
     assert_eq!(info.installed, installed);
     let major = info
@@ -41,8 +60,26 @@ fn the_installed_allocator_is_the_one_chosen() {
         (expected_major, expected_absence),
         "{info:?}"
     );
-    let values: Vec<u64> = (0..100_000).collect();
-    assert_eq!(values.iter().sum::<u64>(), 4_999_950_000);
+    // Which allocator serves, seen by what it does: a huge block moves mimalloc's own
+    // statistics only when mimalloc serves it. Where they are not read (version 2, or a
+    // target without the readings), this part cannot conclude, and says so.
+    let before = mimalloc_huge_bytes();
+    let huge = std::hint::black_box(vec![1_u8; HUGE_BLOCK_BYTES]);
+    let after = mimalloc_huge_bytes();
+    let huge_bytes = u64::try_from(huge.len()).unwrap_or(u64::MAX);
+    let served_by_mimalloc = before
+        .zip(after)
+        .map(|(before, after)| after.saturating_sub(before) >= huge_bytes);
+    match served_by_mimalloc {
+        Some(served) => assert_eq!(
+            served,
+            installed.is_mimalloc(),
+            "{installed:?}: mimalloc's huge bytes went from {before:?} to {after:?}"
+        ),
+        None => {
+            eprintln!("mimalloc's statistics are not read here: which allocator serves is not seen")
+        }
+    }
 }
 
 /// The footprint of this process, read by the system's tool: the measure the activity

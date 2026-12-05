@@ -14,7 +14,7 @@ use t3dd_tasks::{ExclusiveOutcome, GraphSlot, GraphSpec, RunInput, RunOutcome, T
 
 use crate::l2_common::{
     ImageProbe, Lift, Probe, Rig, STEP_120, ServiceScript, TestStage, first_step_time, graph_of,
-    idle_service, image_graph, locked, lot, main_service, spec, wait_for, within,
+    idle_service, image_graph, locked, lot, main_service, service_lots, spec, wait_for, within,
 };
 
 /// A hook that answers « not yet » `refusals` times, then plays one step at a time.
@@ -230,9 +230,7 @@ fn run_end_hook_called_on_worker_before_deposit() {
         rig.settle(start);
         wait_for("the failed lot of service is asked again", || {
             rig.settle(start);
-            rig.conductor
-                .track_lots(track)
-                .is_some_and(|(lots, _)| lots[1] == 2)
+            service_lots(&rig, track) == 2
         });
         assert!(failed_once.load(Ordering::Acquire));
         assert_eq!(HOOK_CALLS.load(Ordering::Acquire), 1);

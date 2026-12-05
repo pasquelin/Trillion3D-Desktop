@@ -38,9 +38,10 @@ pub const DEFAULT_NUDGE_DELAY_MARGIN_MS: u32 = 100;
 /// `memory.pressure.available_warning_bytes`).
 pub const DEFAULT_PRESSURE_AVAILABLE_WARNING_FRACTION: f64 = 1.0 / 8.0;
 
-/// Setting default (memory.pressure.available_warning_cap_bytes): 1000 MiB, the warning level
-/// of a browser's watcher of memory pressure on a large machine, without a system signal
-/// (ceiling of `memory.pressure.available_warning_bytes`).
+/// Setting default (memory.pressure.available_warning_cap_bytes): 1000 MiB, taken as the
+/// warning level of a browser's watcher of memory pressure on a large machine under Windows,
+/// without a system signal, a source still to be checked (ceiling of
+/// `memory.pressure.available_warning_bytes`).
 pub const DEFAULT_PRESSURE_AVAILABLE_WARNING_CAP_BYTES: u64 = 1000 * MIB;
 
 /// Setting default (memory.pressure.available_critical_fraction): on a small machine, the
@@ -296,6 +297,9 @@ mod tests {
         let slots = pool_slots_per_block(4100, 4 * 16_384, 16);
         assert_eq!(slots, 16);
         assert_eq!(u64::from(slots) * 4100, 65_600);
+        // A block that does not divide by the slot takes one slot more, never one less:
+        // 65 536 bytes of 4 000-byte slots are 17 slots, so 32.
+        assert_eq!(pool_slots_per_block(4000, 64 * KIB, 16), 32);
         // A slot larger than the block: the minimum count.
         assert_eq!(pool_slots_per_block(1 << 20, 64 * KIB, 16), 16);
         // Never past what a 32-bit index names.

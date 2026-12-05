@@ -6,6 +6,7 @@
 //! and answers `history.selective_undo_blocked`.
 
 use core::any::Any;
+use std::collections::{VecDeque, vec_deque};
 
 use t3dd_base::TickIndex;
 
@@ -222,6 +223,55 @@ pub struct Step {
     pub(crate) absorbed_past: Option<StepNumber>,
 }
 
+/// The steps of a history, oldest first, read where they lie: a reading moves no step.
+#[derive(Clone, Copy)]
+pub(crate) struct HistorySteps<'a> {
+    steps: &'a VecDeque<Step>,
+}
+
+impl<'a> HistorySteps<'a> {
+    /// How many steps.
+    pub(crate) fn len(self) -> usize {
+        self.steps.len()
+    }
+
+    /// The oldest step.
+    #[cfg(test)]
+    pub(crate) fn first(self) -> Option<&'a Step> {
+        self.steps.front()
+    }
+
+    /// The steps, oldest first.
+    #[cfg(test)]
+    pub(crate) fn iter(self) -> vec_deque::Iter<'a, Step> {
+        self.steps.iter()
+    }
+
+    /// The steps numbered after `last`, oldest first, and the rank of the first of them,
+    /// found by halves: when `last` and the steps after it left by the front, they start
+    /// at the oldest still there.
+    pub(crate) fn after(self, last: StepNumber) -> (usize, vec_deque::Iter<'a, Step>) {
+        let rank = self.steps.partition_point(|step| step.number <= last);
+        (rank, self.steps.range(rank..))
+    }
+
+    /// The rank of the step numbered `number`, found by halves: the steps are numbered in
+    /// their order.
+    pub(crate) fn rank_of(self, number: StepNumber) -> Option<usize> {
+        self.steps
+            .binary_search_by_key(&number, |step| step.number)
+            .ok()
+    }
+}
+
+impl core::ops::Index<usize> for HistorySteps<'_> {
+    type Output = Step;
+
+    fn index(&self, rank: usize) -> &Step {
+        &self.steps[rank]
+    }
+}
+
 /// Whether two lists of keys may touch the same field: a list left empty says nothing, so
 /// it may touch anything.
 fn keys_overlap(first: &[ChangeKey], second: &[ChangeKey]) -> bool {
@@ -241,11 +291,14 @@ pub struct HistoryBounds {
 #[derive(Default)]
 struct DocumentHistory {
     document: Option<DocumentId>,
-    /// The steps, oldest first; those from `applied` on are undone, redoable.
-    steps: Vec<Step>,
+    /// The steps, oldest first; those from `applied` on are undone, redoable. A ring with
+    /// two ends: the oldest leave by the front under the bounds, and neither a trim nor a
+    /// reading moves the steps that stay.
+    steps: VecDeque<Step>,
     applied: usize,
-    /// The steps the last `history.clear` set aside.
-    reserve: Vec<Step>,
+    /// The steps the last `history.clear` set aside, oldest first; they too leave by the
+    /// front.
+    reserve: VecDeque<Step>,
     next: u64,
     saved: Saved,
     bytes: u64,
@@ -279,8 +332,8 @@ impl DocumentHistory {
         u64::try_from(step.entry.bytes()).unwrap_or(u64::MAX)
     }
 
-    fn bytes_of(steps: &[Step]) -> u64 {
-        steps.iter().map(Self::step_bytes).sum()
+    fn bytes_of<'a>(steps: impl IntoIterator<Item = &'a Step>) -> u64 {
+        steps.into_iter().map(Self::step_bytes).sum()
     }
 
     /// Whether undoing its last `count` applied steps would undo a step a gesture covers
@@ -289,8 +342,8 @@ impl DocumentHistory {
     /// nothing.
     fn covers(&self, count: usize) -> bool {
         let first = self.applied.saturating_sub(count);
-        let undone = &self.steps[first..self.applied];
-        let Some(lowest) = undone.first().map(|step| step.number) else {
+        let undone = self.steps.range(first..self.applied);
+        let Some(lowest) = undone.clone().next().map(|step| step.number) else {
             return false;
         };
         // No step ever absorbed past the lowest undone: nothing covers, nothing to read.
@@ -299,11 +352,11 @@ impl DocumentHistory {
         }
         // Only the staying steps that went on past the lowest undone; for each, only the
         // undone steps it went past (the steps are numbered in their order).
-        self.steps[..first].iter().any(|older| {
+        self.steps.range(..first).any(|older| {
             older.absorbed_past.is_some_and(|past| {
                 past >= lowest
                     && undone
-                        .iter()
+                        .clone()
                         .take_while(|step| step.number <= past)
                         .any(|step| keys_overlap(older.entry.keys(), step.entry.keys()))
             })
@@ -321,13 +374,14 @@ impl DocumentHistory {
 
     /// Drops the steps that could be redone: a new edit replaces them.
     fn drop_redoable(&mut self) {
-        let dropped = Self::bytes_of(&self.steps[self.applied..]);
+        let dropped = Self::bytes_of(self.steps.range(self.applied..));
         self.bytes = self.bytes.saturating_sub(dropped);
         self.steps.truncate(self.applied);
     }
 
     /// Trims under the bounds: the reserve first, then the oldest steps; a step bigger than
-    /// the bound alone is kept alone. The bytes are counted as the steps leave, once each.
+    /// the bound alone is kept alone. The bytes are counted as the steps leave, once each;
+    /// they leave by the front, and the steps that stay do not move.
     fn trim(&mut self, bounds: HistoryBounds) -> (u32, u64) {
         let before = self.bytes;
         let max_steps = usize::try_from(bounds.max_steps).unwrap_or(usize::MAX);
@@ -553,10 +607,20 @@ impl HistoryStore {
         &mut self.documents[rank]
     }
 
-    /// The steps of `document`, oldest first, and how many are applied.
-    pub fn steps(&mut self, document: DocumentId) -> Option<(&[Step], usize)> {
-        self.history(document)
-            .map(|history| (history.steps.as_slice(), history.applied))
+    /// The steps of `document`, oldest first, and how many are applied, read where they
+    /// lie: no step moves for a reading.
+    pub(crate) fn steps(&self, document: DocumentId) -> Option<(HistorySteps<'_>, usize)> {
+        self.documents
+            .iter()
+            .find(|history| history.document == Some(document))
+            .map(|history| {
+                (
+                    HistorySteps {
+                        steps: &history.steps,
+                    },
+                    history.applied,
+                )
+            })
     }
 
     /// The bytes of the history of `document`.
@@ -580,7 +644,7 @@ impl HistoryStore {
     pub fn group_numbered(&self, number: u64) -> Option<StepGroup> {
         self.documents
             .iter()
-            .flat_map(|history| history.steps[..history.applied].iter().rev())
+            .flat_map(|history| history.steps.range(..history.applied).rev())
             .map(|step| step.group)
             .find(|group| match group {
                 StepGroup::Batch(batch) => batch.0 == number,
@@ -618,8 +682,9 @@ impl HistoryStore {
             UndoRequest::Last => self.undo_steps(document, 1, documents, tick, true),
             UndoRequest::Cascade(step) => {
                 let history = self.history(document).ok_or_else(unknown_document)?;
-                let count = history.steps[..history.applied]
-                    .iter()
+                let count = history
+                    .steps
+                    .range(..history.applied)
                     .rev()
                     .position(|candidate| candidate.number == step)
                     .map(|back| back + 1)
@@ -630,10 +695,16 @@ impl HistoryStore {
                 let mut outcome = HistoryOutcome::default();
                 // A document where a newer step covers the group: undoing it would be the
                 // selective path.
+                // The last applied step first: one read, which spares the walk when it is
+                // the group's or absent.
                 let covered = self.documents.iter().any(|history| {
-                    let applied = &history.steps[..history.applied];
-                    applied.iter().any(|step| step.group == group)
-                        && applied.last().is_some_and(|step| step.group != group)
+                    history
+                        .last_applied_step()
+                        .is_some_and(|step| step.group != group)
+                        && history
+                            .steps
+                            .range(..history.applied)
+                            .any(|step| step.group == group)
                 });
                 if covered {
                     return Err(selective_blocked());
@@ -645,8 +716,9 @@ impl HistoryStore {
                     let Some(target) = history.document else {
                         continue;
                     };
-                    let count = history.steps[..history.applied]
-                        .iter()
+                    let count = history
+                        .steps
+                        .range(..history.applied)
                         .rev()
                         .take_while(|step| step.group == group)
                         .count();
@@ -836,14 +908,45 @@ impl HistoryStore {
         self.documents
             .retain(|history| history.document != Some(document));
     }
+
+    /// Gives the steps of `document` room for at least `capacity` steps before its first,
+    /// and returns the room it got: a test that needs to know where the ring wraps checks
+    /// that room before it counts on it.
+    #[cfg(test)]
+    pub(crate) fn reserve_steps(&mut self, document: DocumentId, capacity: usize) -> usize {
+        let steps = &mut self.history_or_new(document).steps;
+        steps.reserve_exact(capacity);
+        steps.capacity()
+    }
+
+    /// Where each step of `document` lies in memory, oldest first, read without laying the
+    /// ring out: a step that moves changes its place. A move copies a step's bytes as they
+    /// are and leaves no trace in what the step holds, so everything read through a step
+    /// is the same wherever it lies: its address is the only witness that the steps stay
+    /// where they lie. The address is only
+    /// compared, never dereferenced, and exists only under `#[cfg(test)]`.
+    #[cfg(test)]
+    pub(crate) fn step_places(&self, document: DocumentId) -> Vec<usize> {
+        self.steps(document)
+            .map(|(steps, _)| {
+                steps
+                    .iter()
+                    .map(|step| core::ptr::from_ref(step).addr())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
 }
 
 impl DocumentHistory {
-    fn last_applied(&self) -> Option<StepNumber> {
+    fn last_applied_step(&self) -> Option<&Step> {
         self.applied
             .checked_sub(1)
             .and_then(|last| self.steps.get(last))
-            .map(|step| step.number)
+    }
+
+    fn last_applied(&self) -> Option<StepNumber> {
+        self.last_applied_step().map(|step| step.number)
     }
 }
 
@@ -870,8 +973,9 @@ impl HistoryStore {
         let saved = history.saved;
         let newest = history.last_applied();
         if let StepGroup::Gesture(_) | StepGroup::Batch(_) = scope.group
-            && let Some(last) = history.steps[..history.applied]
-                .iter_mut()
+            && let Some(last) = history
+                .steps
+                .range_mut(..history.applied)
                 .rev()
                 .find(|step| step.group == scope.group)
         {
@@ -916,7 +1020,7 @@ impl HistoryStore {
         history.bytes = history
             .bytes
             .saturating_add(DocumentHistory::step_bytes(&step));
-        history.steps.push(step);
+        history.steps.push_back(step);
         history.applied = history.steps.len();
         let (removed_steps, removed_bytes) = history.trim(bounds);
         Ok(RecordedStep {
@@ -958,8 +1062,9 @@ impl StepSink for HistoryStore {
             .documents
             .iter()
             .filter(|history| {
-                history.steps[..history.applied]
-                    .iter()
+                history
+                    .steps
+                    .range(..history.applied)
                     .any(|step| step.invocation == scope.invocation && step.group == group)
             })
             .filter_map(|history| history.document)
@@ -967,8 +1072,9 @@ impl StepSink for HistoryStore {
         for document in targets {
             let count = {
                 let history = self.history(document).ok_or_else(unknown_document)?;
-                history.steps[..history.applied]
-                    .iter()
+                history
+                    .steps
+                    .range(..history.applied)
                     .rev()
                     .take_while(|step| step.invocation == scope.invocation)
                     .count()

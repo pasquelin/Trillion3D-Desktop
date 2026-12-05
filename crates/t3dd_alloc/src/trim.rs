@@ -348,6 +348,12 @@ mod tests {
             Ok(())
         );
         assert_eq!(epoch.load(Ordering::Relaxed), 1);
+        // Each accepted request moves it again: a worker that read 1 sees the next one.
+        assert_eq!(
+            request_trim_on(&epoch, TrimScope::Arenas, values.release_on, false),
+            Ok(())
+        );
+        assert_eq!(epoch.load(Ordering::Relaxed), 2);
         Ok(())
     }
 

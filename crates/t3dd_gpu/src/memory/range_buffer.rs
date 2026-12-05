@@ -280,6 +280,55 @@ fn leave(span: &mut Span, kept: &[u8], send: &mut SendSpan<'_>) -> Result<bool, 
     Ok(true)
 }
 
+/// Fixed (structure): the bytes a write compares at once when it looks for the bounds of a
+/// change, those of one word of 64 bits, the width `block_change` reads.
+const COMPARE_BLOCK: usize = size_of::<u64>();
+
+/// The bits of a block of `COMPARE_BLOCK` bytes that differ between `old` and `new`, its first
+/// byte the lowest.
+fn block_change(old: &[u8; COMPARE_BLOCK], new: &[u8; COMPARE_BLOCK]) -> u64 {
+    u64::from_le_bytes(*old) ^ u64::from_le_bytes(*new)
+}
+
+/// The index of the first and of the last byte that differ between `old` and `new`, of the same
+/// length; none when they are equal. The two slices are compared whole first, the common case
+/// of a write that changes nothing; then the bounds are looked for by blocks of
+/// `COMPARE_BLOCK` bytes, from each end, and found in the block or the rest that holds them.
+fn changed_bounds(old: &[u8], new: &[u8]) -> Option<(usize, usize)> {
+    if old == new {
+        return None;
+    }
+    let (old_blocks, old_rest) = old.as_chunks::<COMPARE_BLOCK>();
+    let (new_blocks, new_rest) = new.as_chunks::<COMPARE_BLOCK>();
+    let rest_at = old_blocks.len() * COMPARE_BLOCK;
+    let blocks = || old_blocks.iter().zip(new_blocks).enumerate();
+    let rest = || old_rest.iter().zip(new_rest);
+    let first = blocks()
+        .find_map(|(block, (old, new))| {
+            let change = block_change(old, new);
+            (change != 0).then(|| block * COMPARE_BLOCK + widen(change.trailing_zeros() / u8::BITS))
+        })
+        .or_else(|| {
+            rest()
+                .position(|(old, new)| old != new)
+                .map(|at| rest_at + at)
+        })?;
+    let last = rest()
+        .rposition(|(old, new)| old != new)
+        .map(|at| rest_at + at)
+        .or_else(|| {
+            blocks().rev().find_map(|(block, (old, new))| {
+                let change = block_change(old, new);
+                (change != 0).then(|| {
+                    block * COMPARE_BLOCK
+                        + widen((u64::BITS - 1 - change.leading_zeros()) / u8::BITS)
+                })
+            })
+        })
+        .unwrap_or(first);
+    Some((first, last))
+}
+
 /// A buffer of ranges: see the module.
 pub struct RangeBuffer {
     buffer: BufferId,
@@ -457,15 +506,9 @@ impl RangeBuffer {
             .as_mut_slice()
             .get_mut(at..at + bytes.len())
             .ok_or_else(out)?;
-        let first = kept.iter().zip(bytes).position(|(old, new)| old != new);
-        let Some(first) = first else {
+        let Some((first, last)) = changed_bounds(kept, bytes) else {
             return Ok(());
         };
-        let last = kept
-            .iter()
-            .zip(bytes)
-            .rposition(|(old, new)| old != new)
-            .unwrap_or(first);
         kept[first..=last].copy_from_slice(&bytes[first..=last]);
         let wide = |index: usize| u64::try_from(index).unwrap_or(u64::MAX);
         self.mark(
@@ -611,6 +654,67 @@ mod tests {
     /// A span from `start` to `end`.
     const fn span(start: u64, end: u64) -> Span {
         Span { start, end }
+    }
+
+    /// The bounds of a change found byte by byte, from each end: the reference the search by
+    /// blocks must match.
+    fn changed_bounds_by_byte(old: &[u8], new: &[u8]) -> Option<(usize, usize)> {
+        let first = old.iter().zip(new).position(|(old, new)| old != new)?;
+        let last = old
+            .iter()
+            .zip(new)
+            .rposition(|(old, new)| old != new)
+            .unwrap_or(first);
+        Some((first, last))
+    }
+
+    #[test]
+    fn the_bounds_of_a_change_are_those_found_byte_by_byte() {
+        // One buffer, its bytes varied, cut from its start at every length: the blocks are cut
+        // from the start of the slice, so what is found depends only on the length and on the
+        // places that change. Each change flips bits, so a changed byte never keeps its value.
+        const LONGEST: usize = 40;
+        let old: Vec<u8> = (0..LONGEST)
+            .map(|at| u8::try_from(at).unwrap_or(0).wrapping_mul(7))
+            .collect();
+        let mut tried = 0_usize;
+        for length in 0..=LONGEST {
+            let old = &old[..length];
+            let mut new = old.to_vec();
+            let mut check = |new: &[u8]| {
+                assert_eq!(
+                    changed_bounds(old, new),
+                    changed_bounds_by_byte(old, new),
+                    "length {length}, {old:?} against {new:?}"
+                );
+                tried += 1;
+            };
+            // Nothing changed.
+            check(&new);
+            // One byte changed, then two: every place, at the start, in the middle, at the end,
+            // in the rest short of a block, and every pair, near and far apart.
+            for one in 0..length {
+                new[one] ^= 0x80;
+                check(&new);
+                for two in one + 1..length {
+                    new[two] ^= 0x01;
+                    check(&new);
+                    new[two] ^= 0x01;
+                }
+                new[one] ^= 0x80;
+            }
+            // Every byte changed.
+            for byte in &mut new {
+                *byte = !*byte;
+            }
+            check(&new);
+        }
+        // Per length n: nothing changed, all changed, n single bytes and n × (n − 1) ÷ 2 pairs,
+        // so 2 + n × (n + 1) ÷ 2 cases; summed over n from 0 to LONGEST.
+        assert_eq!(
+            tried,
+            2 * (LONGEST + 1) + LONGEST * (LONGEST + 1) * (LONGEST + 2) / 6
+        );
     }
 
     #[test]

@@ -145,7 +145,7 @@ impl SnapshotRing {
     /// Writes the snapshot of `epoch`: the submitted value of every queue, read now. The ring
     /// has room (the caller checked).
     fn push(&self, epoch: u64, values: &dyn TimelineValues) {
-        let entry = (self.head.load(Ordering::Relaxed) + self.len()) % self.capacity();
+        let entry = self.entry(self.len());
         self.epochs[entry].store(epoch, Ordering::Relaxed);
         for queue in 0..self.queues {
             let submitted = values.submitted(NativeQueue::from_index(queue));
@@ -154,25 +154,44 @@ impl SnapshotRing {
         self.len.store(self.len() + 1, Ordering::Relaxed);
     }
 
-    /// The epoch of the oldest snapshot, if the GPU reached every value of it.
-    fn oldest_reached(&self, values: &dyn TimelineValues) -> Option<u64> {
-        if self.len() == 0 {
-            return None;
-        }
-        let entry = self.head.load(Ordering::Relaxed);
-        let reached = (0..self.queues).all(|queue| {
-            let submitted = self.values[entry * self.queues + queue].load(Ordering::Relaxed);
-            values.completed(NativeQueue::from_index(queue)) >= submitted
-        });
-        reached.then(|| self.epochs[entry].load(Ordering::Relaxed))
+    /// The entry of the snapshot `offset` places after the oldest.
+    #[inline]
+    fn entry(&self, offset: usize) -> usize {
+        (self.head.load(Ordering::Relaxed) + offset) % self.capacity()
     }
 
-    /// Lets go of the oldest snapshot.
-    fn pop(&self) {
-        let head = self.head.load(Ordering::Relaxed);
-        self.head
-            .store((head + 1) % self.capacity(), Ordering::Relaxed);
-        self.len.store(self.len() - 1, Ordering::Relaxed);
+    /// The submitted value of `queue` in the snapshot `offset` places after the oldest.
+    fn submitted_at(&self, offset: usize, queue: usize) -> u64 {
+        self.values[self.entry(offset) * self.queues + queue].load(Ordering::Relaxed)
+    }
+
+    /// The number of snapshots, oldest first, whose every value the GPU reached: what the GPU
+    /// reached on each queue is read at most once, never once per snapshot (it never goes back
+    /// on a queue). For each queue, the snapshots it covers from the oldest; the count is the
+    /// smallest of these.
+    fn reached_count(&self, values: &dyn TimelineValues) -> usize {
+        let mut count = self.len();
+        for queue in 0..self.queues {
+            if count == 0 {
+                break;
+            }
+            let completed = values.completed(NativeQueue::from_index(queue));
+            count = (0..count)
+                .take_while(|&offset| completed >= self.submitted_at(offset, queue))
+                .count();
+        }
+        count
+    }
+
+    /// The epoch of the snapshot `offset` places after the oldest; `offset` is below the length.
+    fn epoch_at(&self, offset: usize) -> u64 {
+        self.epochs[self.entry(offset)].load(Ordering::Relaxed)
+    }
+
+    /// Lets go of the `count` oldest snapshots; `count` is at most the length.
+    fn pop(&self, count: usize) {
+        self.head.store(self.entry(count), Ordering::Relaxed);
+        self.len.store(self.len() - count, Ordering::Relaxed);
     }
 }
 
@@ -415,12 +434,15 @@ impl Epochs {
 
     /// Moves `K` to the highest closed epoch whose snapshot the GPU reached, and lets go of the
     /// snapshots up to it. The GPU moves in order on each queue: a snapshot reached stands for
-    /// those before it.
+    /// those before it. What the GPU reached is read at most once per queue and per call.
     pub(crate) fn advance_reached(&self, values: &dyn TimelineValues) {
-        while let Some(epoch) = self.snapshots.oldest_reached(values) {
-            self.reached.store(epoch, Ordering::SeqCst);
-            self.snapshots.pop();
+        let count = self.snapshots.reached_count(values);
+        if count == 0 {
+            return;
         }
+        self.reached
+            .store(self.snapshots.epoch_at(count - 1), Ordering::SeqCst);
+        self.snapshots.pop(count);
     }
 
     /// Notes whether the epochs are blocked, and since when. Under the right to service.
@@ -529,11 +551,6 @@ impl KeptObjects {
             objects: objects.into(),
             checked_at: AtomicU64::new(checked_at),
         })
-    }
-
-    /// The device the form belongs to.
-    pub fn device(&self) -> DeviceId {
-        self.device
     }
 
     /// Checks the form before it is executed again, in the open guard `guard` of the batch that
@@ -762,6 +779,165 @@ pub(crate) mod tests {
         let report = epochs.service(&values).must();
         assert!(report.advanced);
         assert!(report.reached >= FIRST_EPOCH);
+    }
+
+    /// Values of test set by the test on both sides, which count the readings of what the GPU
+    /// reached.
+    struct ScriptedValues {
+        submitted: Vec<Cell<u64>>,
+        completed: Vec<Cell<u64>>,
+        completed_reads: Cell<usize>,
+    }
+
+    impl ScriptedValues {
+        fn new(queues: usize) -> Self {
+            Self {
+                submitted: (0..queues).map(|_| Cell::new(0)).collect(),
+                completed: (0..queues).map(|_| Cell::new(0)).collect(),
+                completed_reads: Cell::new(0),
+            }
+        }
+    }
+
+    impl TimelineValues for ScriptedValues {
+        fn submitted(&self, queue: NativeQueue) -> u64 {
+            self.submitted[queue.index()].get()
+        }
+        fn completed(&self, queue: NativeQueue) -> u64 {
+            self.completed_reads.set(self.completed_reads.get() + 1);
+            self.completed[queue.index()].get()
+        }
+    }
+
+    /// The former form of the advance of `K`: what the GPU reached read again for each
+    /// snapshot, the oldest first, one at a time. Kept to compare its result.
+    fn advance_reached_one_snapshot_at_a_time(epochs: &Epochs, values: &dyn TimelineValues) {
+        let ring = &epochs.snapshots;
+        while ring.len() > 0 {
+            let reached = (0..ring.queues).all(|queue| {
+                values.completed(NativeQueue::from_index(queue)) >= ring.submitted_at(0, queue)
+            });
+            if !reached {
+                break;
+            }
+            epochs.reached.store(ring.epoch_at(0), Ordering::SeqCst);
+            ring.pop(1);
+        }
+    }
+
+    /// Writes, for each epoch, the snapshot of the submitted values `submitted[epoch][queue]`,
+    /// the epochs numbered from `first`.
+    fn fill(epochs: &Epochs, values: &ScriptedValues, first: u64, submitted: &[[u64; 3]]) {
+        for (offset, row) in (0u64..).zip(submitted) {
+            for (cell, &value) in values.submitted.iter().zip(row) {
+                cell.set(value);
+            }
+            epochs.close_snapshot(first + offset + 1, values);
+        }
+    }
+
+    /// The state the advance leaves: `K`, and the epochs of the snapshots still held.
+    fn left(epochs: &Epochs) -> (u64, Vec<u64>) {
+        let ring = &epochs.snapshots;
+        (
+            epochs.reached(),
+            (0..ring.len())
+                .map(|offset| ring.epoch_at(offset))
+                .collect(),
+        )
+    }
+
+    /// A ring full of snapshots all reached is let go with one reading of what the GPU reached
+    /// per queue, not one per snapshot and per queue.
+    #[test]
+    fn what_the_gpu_reached_is_read_once_per_queue() {
+        let queues = 3;
+        let snapshots = 5;
+        let epochs = epochs(queues, snapshots);
+        let values = ScriptedValues::new(queues);
+        let submitted: Vec<[u64; 3]> = (1..=5).map(|value| [value; 3]).collect();
+        fill(&epochs, &values, FIRST_EPOCH, &submitted);
+        for completed in &values.completed {
+            completed.set(5);
+        }
+        epochs.advance_reached(&values);
+        assert_eq!(values.completed_reads.get(), queues);
+        assert_eq!(left(&epochs), (FIRST_EPOCH + 4, Vec::new()));
+        // An empty ring reads nothing.
+        epochs.advance_reached(&values);
+        assert_eq!(values.completed_reads.get(), queues);
+    }
+
+    /// The submitted values of five epochs on three queues: queue 0 submits in every epoch,
+    /// queue 1 in some, queue 2 early and late.
+    const SUBMITTED: [[u64; 3]; 5] = [[1, 0, 1], [2, 0, 1], [3, 2, 1], [4, 2, 3], [5, 4, 3]];
+
+    /// The advance lets go of the same snapshots and leaves the same `K` as the former form, for
+    /// every advance of the GPU on three queues: none reached, a part, all, one queue behind;
+    /// with the ring turned past its end.
+    #[test]
+    fn the_advance_of_k_matches_the_former_form() {
+        for turned in [false, true] {
+            for done in 0..6u64 * 6 * 6 {
+                let completed = [done % 6, done / 6 % 6, done / 36];
+                let sides = [epochs(3, 6), epochs(3, 6)];
+                let values = ScriptedValues::new(3);
+                let mut first = FIRST_EPOCH;
+                if turned {
+                    // Three snapshots written and let go: the next ones turn past the end.
+                    for side in &sides {
+                        fill(side, &values, first, &[[0; 3]; 3]);
+                        side.advance_reached(&values);
+                        assert_eq!(side.snapshots.len(), 0);
+                    }
+                    first += 3;
+                }
+                for side in &sides {
+                    fill(side, &values, first, &SUBMITTED);
+                }
+                for (cell, &value) in values.completed.iter().zip(&completed) {
+                    cell.set(value);
+                }
+                sides[0].advance_reached(&values);
+                advance_reached_one_snapshot_at_a_time(&sides[1], &values);
+                assert_eq!(
+                    left(&sides[0]),
+                    left(&sides[1]),
+                    "GPU at {completed:?}, ring turned: {turned}"
+                );
+            }
+        }
+    }
+
+    /// The advance on a ring turned past its end, against results written by hand: the ring
+    /// helpers are not judged by themselves.
+    #[test]
+    fn the_advance_of_k_on_a_turned_ring_gives_the_results_by_hand() {
+        // Three snapshots written and let go first: the snapshots of the epochs `first` to
+        // `first + 4` sit in the entries 3, 4, 5, 0 and 1 of a ring of 6.
+        let first = FIRST_EPOCH + 3;
+        let cases = [
+            // Every value reached.
+            ([5, 4, 3], (first + 4, Vec::new())),
+            // Queue 1 behind the last snapshot only.
+            ([5, 2, 3], (first + 3, vec![first + 4])),
+            // Queue 2 behind from the fourth snapshot.
+            ([5, 4, 1], (first + 2, vec![first + 3, first + 4])),
+            // Queue 0 behind the first snapshot: nothing let go, `K` from the first three.
+            ([0, 4, 3], (first - 1, (first..first + 5).collect())),
+        ];
+        for (completed, expected) in cases {
+            let epochs = epochs(3, 6);
+            let values = ScriptedValues::new(3);
+            fill(&epochs, &values, FIRST_EPOCH, &[[0; 3]; 3]);
+            epochs.advance_reached(&values);
+            fill(&epochs, &values, first, &SUBMITTED);
+            for (cell, &value) in values.completed.iter().zip(&completed) {
+                cell.set(value);
+            }
+            epochs.advance_reached(&values);
+            assert_eq!(left(&epochs), expected, "GPU at {completed:?}");
+        }
     }
 
     #[test]

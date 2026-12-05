@@ -587,8 +587,10 @@ mod tests {
     fn places_a_measure_under_the_target_directory_by_default() -> Result<()> {
         let directory = TemporaryDirectory::create("layout-default")?;
         let workspace = described(&directory)?;
+        let mut options = options(Measure::Cold)?;
+        options.build_directory = None;
         // Planned, nothing is written yet: the directory comes with the preparation.
-        let layout = Layout::plan(&workspace, directory.path(), &options(Measure::Cold)?)?;
+        let layout = Layout::plan(&workspace, directory.path(), &options)?;
         assert!(!directory.path().join("target").exists());
         layout.prepare()?;
         assert_eq!(

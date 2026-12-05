@@ -1,7 +1,9 @@
 //! The board on its own (its records written and read back) and under a conductor of the
 //! tests, whose cycles are led by hand at instants given: what a cycle builds and writes.
 
+use core::convert::Infallible;
 use core::num::NonZeroUsize;
+use core::ops::ControlFlow;
 use core::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -111,6 +113,11 @@ struct Rig {
 
 impl Rig {
     fn new() -> Outcome<Self> {
+        Self::driven(ConductorDrive::Owned)
+    }
+
+    /// The rig of `new`, its conductor driven as `drive`.
+    fn driven(drive: ConductorDrive) -> Outcome<Self> {
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
@@ -131,13 +138,7 @@ impl Rig {
         let window =
             NonZeroUsize::new(settings.wait_precision_window).ok_or("a window of no wake")?;
         let waiter = Box::new(ParkWaiter::new(scheduler.clock(), NanoDuration(0), window));
-        let mut conductor = FrameConductor::new(
-            &settings,
-            waiter,
-            attached,
-            &scheduler,
-            ConductorDrive::Owned,
-        )?;
+        let mut conductor = FrameConductor::new(&settings, waiter, attached, &scheduler, drive)?;
         let (board, reader) = StatusBoard::new();
         conductor.set_status_board(Some(Box::new(board)));
         Ok(Self {
@@ -242,6 +243,40 @@ fn status_board_reads_only_touched_tracks() -> Outcome {
     Ok(())
 }
 
+/// Eight tracks: a walk that breaks at the second reads two records, not eight, and gives
+/// the one it broke at; a walk that never breaks reads them all.
+#[test]
+fn track_walk_stops_where_it_breaks() -> Outcome {
+    let mut rig = Rig::new()?;
+    let mut ids = Vec::with_capacity(8);
+    for rank in 0..8 {
+        ids.push(rig.add_track(&format!("board_test.walk_{rank}"), true)?);
+    }
+    rig.step()?;
+    let wanted = *ids.get(1).ok_or("a second track")?;
+    let mut read = 0_usize;
+    let found = rig
+        .reader
+        .tracks(|record| {
+            read += 1;
+            if record.track == wanted.to_raw() {
+                ControlFlow::Break(record.track)
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .break_value();
+    assert_eq!(found, Some(wanted.to_raw()));
+    assert_eq!(read, 2, "the tracks after the one found are not read");
+    let mut every = 0_usize;
+    let ControlFlow::<Infallible>::Continue(()) = rig.reader.tracks(|_| {
+        every += 1;
+        ControlFlow::Continue(())
+    });
+    assert_eq!(every, ids.len());
+    Ok(())
+}
+
 /// A track taken back, then launched again, cycle after cycle: the record of the conductor is
 /// not written again, while four counts of the cycle move on: its instant, its cycles, the lots
 /// out, its deadline; the sleeps skipped stay as they were, no sleep being skipped. The wakes,
@@ -275,6 +310,36 @@ fn conductor_record_not_written_on_an_ordinary_cycle() -> Outcome {
         after.sleeps_skipped, before.sleeps_skipped,
         "no sleep skipped on an ordinary cycle"
     );
+    Ok(())
+}
+
+/// A conductor a host drives says its deadline on the board, as the owner's loop does: the
+/// image a host asks for computes it only for the board, which reads it.
+#[test]
+fn a_host_driven_cycle_writes_its_deadline_on_the_board() -> Outcome {
+    let mut rig = Rig::driven(ConductorDrive::Host)?;
+    rig.add_track("board_test.host", false)?;
+    let mut host_time = Nanos(1_000_000_000);
+    for _ in 0..4 {
+        rig.conductor
+            .run_one_image(&rig.scheduler, &mut rig.services, host_time, None)?;
+        let started = Instant::now();
+        while rig.conductor.in_flight() > rig.conductor.lots_back() {
+            std::thread::yield_now();
+            if started.elapsed() > LIMIT {
+                return Err("the lots never came back".into());
+            }
+        }
+        host_time = Nanos(host_time.0 + STEP_120);
+    }
+    // A last image at the same time: the lot of the step comes home, the next step is ahead.
+    let last = Nanos(host_time.0 - STEP_120);
+    rig.conductor
+        .run_one_image(&rig.scheduler, &mut rig.services, last, None)?;
+    assert_eq!(rig.conductor.in_flight(), 0, "the track is home");
+    let cycle = rig.reader.cycle();
+    assert_eq!(cycle.now, last.0, "the host's last image");
+    assert!(cycle.deadline.is_some(), "its next step is a deadline");
     Ok(())
 }
 
@@ -426,6 +491,7 @@ fn records_read_back_as_written() {
         clock_reloads_refused: 131,
         system_image_requests: 132,
         system_image_wakes: 133,
+        service_lots_idle: 134,
     };
     read_back([conductor]);
     read_back(WAIT_METHODS.map(|wait_method| ConductorRecord {

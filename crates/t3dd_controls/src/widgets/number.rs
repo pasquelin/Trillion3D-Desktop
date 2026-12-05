@@ -1,0 +1,740 @@
+//! The field of a number, the most typical control of the editor: it looks like a field of text,
+//! its value is dragged left and right on the field itself, typed with the keyboard, stepped with
+//! the arrows.
+//!
+//! - A press that moves less than the threshold is a click: it places the caret and the field is
+//!   edited. Past the threshold it is a drag: the value moves by its step for each point the
+//!   pointer moves, ten steps with Shift (changing Shift during the drag starts again from the
+//!   value reached); the release ends it, one step of undo.
+//! - Typing gives the value at each keystroke that reads as a number; Enter, Tab, or a press
+//!   outside the field validate it; Escape puts back the value of before.
+//! - The arrows up and down step it while it is edited.
+//! - Bounded, it may be drawn as the box of a slider ([`NumberField::draw_box`]): the same frame,
+//!   a lighter fill behind its value up to the share of its bounds; a drag puts the value where
+//!   the pointer stands, given at the release; the arrows, the page keys, Home and End step it
+//!   without typing, a run of them one gesture.
+//! - Bounds apply to what is dragged, stepped and typed; what is typed lands on the step too (but
+//!   where the spec asks to keep it exactly). The decimal sign of the look (that of the regional
+//!   format, given by the host) is shown; it and a point are read as the decimal sign, a comma
+//!   that is not it is no number. What cannot be in a number nor an expression (a letter, a space)
+//!   is refused as it is typed: it changes nothing and does not move the caret. A
+//!   simple expression is worked out (`2*3`, `+=5` from the value of before).
+
+use super::{
+    Cursor, Event, FieldKind, Intent, Key, Look, Rect, Small, TextField, paint, read_number,
+    write_number,
+};
+use crate::canvas::{Canvas, Pixel};
+use crate::numbers::{BACKWARD_F64, DECIMAL_BASE_F64, HALVES, TWICE};
+use crate::text::{Cut, Text};
+
+/// Fixed (format): the bytes a typed number holds: those of a number written, so that the value
+/// a typing starts from is never cut.
+const NUMBER_BYTES: usize = super::SMALL_BYTES;
+
+/// What a number is and how it moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NumberSpec {
+    /// The smallest value.
+    pub min: f64,
+    /// The largest value.
+    pub max: f64,
+    /// The step of the arrows, and of a drag per point.
+    pub step: f64,
+    /// The decimals shown.
+    pub decimals: usize,
+    /// The color of the band of an axis at the start of the field, if it is one.
+    pub axis: Option<Pixel>,
+    /// The letter of the axis, written muted before the field, out of its frame (the color alone
+    /// names nothing).
+    pub letter: &'static str,
+    /// Whether what is typed is kept as typed (bounds and step apply to drags and arrows only).
+    pub exact_typing: bool,
+}
+
+impl NumberSpec {
+    /// A number without bounds, of `step` and `decimals`.
+    pub const fn new(step: f64, decimals: usize) -> Self {
+        Self {
+            min: f64::NEG_INFINITY,
+            max: f64::INFINITY,
+            step,
+            decimals,
+            axis: None,
+            letter: "",
+            exact_typing: false,
+        }
+    }
+
+    /// The same, within `min` and `max`.
+    pub const fn within(self, min: f64, max: f64) -> Self {
+        Self { min, max, ..self }
+    }
+
+    /// The same, the field of the axis of `color`.
+    pub const fn axis(self, color: Pixel) -> Self {
+        Self {
+            axis: Some(color),
+            ..self
+        }
+    }
+
+    /// The same, the letter `letter` of its axis written before the field, in a slot of the room
+    /// the field is given.
+    pub const fn letter(self, letter: &'static str) -> Self {
+        Self { letter, ..self }
+    }
+
+    /// The frame of a field of this number given `rect`: all of it with no letter, else what the
+    /// slot of the letter and the space after it leave.
+    pub fn framed(&self, look: &Look, rect: Rect) -> Rect {
+        if self.letter.is_empty() {
+            return rect;
+        }
+        let (slot, space) = look.letter_slot;
+        Rect::new(
+            rect.x + slot + space,
+            rect.y,
+            (rect.w - slot - space).max(0),
+            rect.h,
+        )
+    }
+
+    /// `value` within the bounds, its decimals rounded: what a drag or an arrow gives.
+    pub fn constrain(&self, value: f64) -> f64 {
+        if !value.is_finite() {
+            return value;
+        }
+        round_to(
+            value.clamp(self.min.min(self.max), self.max.max(self.min)),
+            self.decimals,
+        )
+    }
+
+    /// `value` on the step, within the bounds: what typing gives, unless it is kept exactly.
+    pub fn snap(&self, value: f64) -> f64 {
+        if self.exact_typing || !value.is_finite() {
+            return value;
+        }
+        self.constrain(on_step(value, self.step, self.min))
+    }
+}
+
+/// `value` on the nearest step of `step` counted from `low` (from zero when `low` is not a
+/// number), its error of rounding taken away: the one landing on a step of a number typed and of a
+/// slider. No step (zero) leaves it as it is.
+pub(super) fn on_step(value: f64, step: f64, low: f64) -> f64 {
+    if step <= 0.0 || !value.is_finite() {
+        return value;
+    }
+    let origin = if low.is_finite() { low } else { 0.0 };
+    let stepped = origin + ((value - origin) / step).round() * step;
+    round_to(stepped, step_decimals(step).max(step_decimals(origin)))
+}
+
+/// Fixed (format): the most decimals a value of a double holds exactly enough to be told apart.
+const MOST_DECIMALS: usize = 15;
+
+/// Fixed (math): the units of rounding of a double a value scaled by a power of ten may be off by
+/// and still be whole: each step of the scaling rounds once.
+const ROUNDING_SLACK: f64 = 8.0;
+
+/// The decimals `value` is written with, at most [`MOST_DECIMALS`]: 0.25 has two.
+fn step_decimals(value: f64) -> usize {
+    (0..MOST_DECIMALS)
+        .find(|decimals| {
+            let scaled = value * DECIMAL_BASE_F64.powi(i32::try_from(*decimals).unwrap_or(0));
+            (scaled - scaled.round()).abs() < f64::EPSILON * scaled.abs().max(1.0) * ROUNDING_SLACK
+        })
+        .unwrap_or(MOST_DECIMALS)
+}
+
+/// Fixed (format): what may be typed in a field of a number besides the digits and the decimal
+/// signs: the operators of an expression, its brackets, the sign of an operation on the value of
+/// before (`+=`), and the letter of an exponent.
+const IN_A_NUMBER: &str = "+-*/()=eE";
+
+/// Whether `typed` may be typed in a field of a number whose decimal sign is `sign`: a digit, a
+/// point, `sign`, or what an expression holds.
+pub(super) fn in_a_number(typed: char, sign: char) -> bool {
+    typed.is_ascii_digit() || typed == '.' || typed == sign || IN_A_NUMBER.contains(typed)
+}
+
+/// `value` rounded to `decimals`.
+fn round_to(value: f64, decimals: usize) -> f64 {
+    let power = DECIMAL_BASE_F64.powi(i32::try_from(decimals.min(MOST_DECIMALS)).unwrap_or(0));
+    let rounded = (value * power).round() / power;
+    if rounded.is_finite() { rounded } else { value }
+}
+
+/// What is seen of the field of a number: its value, and the face of its text.
+pub(super) type NumberFace = (u64, (bool, bool, bool, (usize, usize, usize)));
+
+/// A press on the field, until it is released.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Press {
+    /// Where the press went down.
+    from: f32,
+    /// Where the drag counts from (the press, or where Shift changed).
+    base: f32,
+    /// The value the drag counts from.
+    base_value: f64,
+    /// Whether it became a drag.
+    dragging: bool,
+    /// Whether Shift is held.
+    shift: bool,
+}
+
+/// The state of the field of a number, kept by the caller.
+#[derive(Clone, Debug)]
+pub struct NumberField {
+    /// The value shown.
+    value: f64,
+    /// The value before the gesture or the edit, put back by Escape.
+    before: f64,
+    /// The text, while edited: the one field of text, without its frame.
+    field: TextField,
+    /// The press under way, if any.
+    press: Option<Press>,
+    /// Whether a run of keys steps it as a slider: one gesture, closed by the next other event.
+    run: bool,
+    /// Whether it cannot be played.
+    pub disabled: bool,
+}
+
+impl NumberField {
+    /// A field showing `value`. Off the images: it allocates the storage of its text.
+    pub fn new(value: f64) -> Self {
+        Self {
+            value,
+            before: value,
+            field: TextField::new(FieldKind::Bare, "", NUMBER_BYTES),
+            press: None,
+            run: false,
+            disabled: false,
+        }
+    }
+
+    /// Takes `event` for the field at `rect` drawn as the box of a slider ([`Self::draw_box`]):
+    /// a drag past the threshold puts the value where the pointer stands across the box, shown as
+    /// it moves and given once at the release; a click without moving, Enter or F2 types it, as
+    /// the field does; the arrows step it (Shift ten steps), the page keys ten steps, Home and End
+    /// put it at its bounds, a run of them one gesture, given once by the next other event.
+    pub fn event_box(
+        &mut self,
+        event: Event<'_>,
+        rect: Rect,
+        spec: &NumberSpec,
+        look: &Look,
+        text: &Text,
+    ) -> Intent {
+        if self.disabled || self.is_editing() {
+            self.run = false;
+            return self.event(event, rect, spec, look, text);
+        }
+        if let Event::Key(key, mods) = event
+            && let Some(next) = box_step((key, mods.shift), spec, look, self.value)
+        {
+            if !self.run {
+                self.run = true;
+                self.before = self.value;
+            }
+            if next == self.value {
+                return Intent::None;
+            }
+            self.value = next;
+            return Intent::Changed(next);
+        }
+        let closed = self.run && !matches!(event, Event::Move(..) | Event::Tick(_));
+        // Read before the event: a press or a typing it starts takes the value as its own start.
+        let moved = self.value != self.before;
+        let meant = self.box_pointer(event, spec.framed(look, rect), spec, look);
+        if closed {
+            self.run = false;
+            if meant == Intent::None && moved {
+                return Intent::Committed(self.value);
+            }
+        }
+        meant
+    }
+
+    /// Takes `event` other than a step for the box at `rect`.
+    fn box_pointer(
+        &mut self,
+        event: Event<'_>,
+        rect: Rect,
+        spec: &NumberSpec,
+        look: &Look,
+    ) -> Intent {
+        match event {
+            Event::Key(Key::Enter | Key::Rename, _) => {
+                self.start_typing(spec, look);
+                Intent::None
+            }
+            Event::Down(point, mods) if rect.contains(point) => {
+                self.press_at(point.0, mods.shift);
+                Intent::None
+            }
+            Event::Move(point, _) => {
+                let Some(mut press) = self.press else {
+                    return Intent::None;
+                };
+                if !press.dragging && (point.0 - press.from).abs() >= look.drag_threshold {
+                    press.dragging = true;
+                    self.press = Some(press);
+                }
+                if press.dragging {
+                    // Where the pointer stands across the box from its start edge, whichever way
+                    // it went.
+                    let along = if look.right_to_left {
+                        rect.right() as f32 - point.0
+                    } else {
+                        point.0 - rect.x as f32
+                    };
+                    let share = f64::from(along / rect.w.max(1) as f32);
+                    let along = spec.min + share.clamp(0.0, 1.0) * (spec.max - spec.min);
+                    self.value = spec.constrain(on_step(along, spec.step, spec.min));
+                }
+                Intent::None
+            }
+            Event::Up(..) => match self.press.take() {
+                Some(press) if press.dragging => Intent::Committed(self.value),
+                // A click without moving: the value typed, all of it selected.
+                Some(_) => {
+                    self.start_typing(spec, look);
+                    Intent::None
+                }
+                None => Intent::None,
+            },
+            Event::FocusLost if self.press.take().is_some_and(|press| press.dragging) => {
+                Intent::Committed(self.value)
+            }
+            _ => Intent::None,
+        }
+    }
+
+    /// A press goes down at `x` (`shift` held): the gesture starts from the value shown, the one
+    /// writing of a press of the field and of its box.
+    fn press_at(&mut self, x: f32, shift: bool) {
+        self.before = self.value;
+        self.press = Some(Press {
+            from: x,
+            base: x,
+            base_value: self.value,
+            dragging: false,
+            shift,
+        });
+    }
+
+    /// The value shown.
+    pub fn value(&self) -> f64 {
+        self.value
+    }
+
+    /// Whether the value shown is not the one its last gesture or edit started from: one given
+    /// back as it started changed nothing.
+    pub fn changed(&self) -> bool {
+        self.value != self.before
+    }
+
+    /// Shows `value` (from the caller: an undo, another field), unless the field is being used.
+    pub fn set(&mut self, value: f64) {
+        if !self.field.is_editing() && self.press.is_none() {
+            self.value = value;
+        }
+    }
+
+    /// Whether it is being edited.
+    pub fn is_editing(&self) -> bool {
+        self.field.is_editing()
+    }
+
+    /// Gives up the press, the run of keys or the typing under way, if one is: the value it
+    /// started from is shown again, none of it given. Whether one was.
+    pub fn give_up(&mut self) -> bool {
+        let typed = self.field.give_up();
+        let pressed = self.press.take().is_some();
+        let run = std::mem::take(&mut self.run);
+        let under_way = typed || pressed || run;
+        if under_way {
+            self.value = self.before;
+        }
+        under_way
+    }
+
+    /// Its window got the focus back: typed, it keeps the keys with all its text selected
+    /// ([`TextField::focus_back`]).
+    pub fn focus_back(&mut self) {
+        self.field.focus_back();
+    }
+
+    /// What is seen of it: its value, and the face of its text (edited, its caret and its
+    /// selection). Two equal faces draw the same.
+    pub(super) fn face(&self) -> NumberFace {
+        (self.value.to_bits(), self.field.face())
+    }
+
+    /// What the pointer looks like over it.
+    pub fn cursor(&self) -> Cursor {
+        if self.disabled {
+            Cursor::NotAllowed
+        } else if self.is_editing() {
+            Cursor::Text
+        } else {
+            Cursor::ResizeHorizontal
+        }
+    }
+
+    /// Takes `event` for the field at `rect`; gives what the user meant.
+    pub fn event(
+        &mut self,
+        event: Event<'_>,
+        rect: Rect,
+        spec: &NumberSpec,
+        look: &Look,
+        text: &Text,
+    ) -> Intent {
+        let rect = spec.framed(look, rect);
+        self.field.set_style(look.value_style);
+        // What cannot be in a number, typed or pasted, is refused by the edit: nothing changes,
+        // the caret stays.
+        self.field.take_numbers(look.decimal);
+        if self.disabled {
+            self.press = None;
+            self.field.disabled = true;
+            // Greyed while it was typed: its typing is undone, the value of before given back to
+            // be put back, never left shown.
+            if self.field.event(event, rect, look, text) == Intent::Reverted {
+                self.value = self.before;
+                return Intent::Cancelled(self.before);
+            }
+            return Intent::None;
+        }
+        self.field.disabled = false;
+        if self.is_editing() {
+            return self.edit_event(event, rect, spec, look, text);
+        }
+        match event {
+            Event::Down(point, mods) if rect.contains(point) => {
+                self.press_at(point.0, mods.shift);
+                Intent::None
+            }
+            Event::Move(point, mods) => {
+                let Some(mut press) = self.press else {
+                    return Intent::None;
+                };
+                if !press.dragging && (point.0 - press.from).abs() >= look.drag_threshold {
+                    press.dragging = true;
+                }
+                if !press.dragging {
+                    return Intent::None;
+                }
+                if mods.shift != press.shift {
+                    press = Press {
+                        base: point.0,
+                        base_value: self.value,
+                        shift: mods.shift,
+                        ..press
+                    };
+                }
+                self.press = Some(press);
+                let factor = if press.shift { look.shift_factor } else { 1.0 };
+                let moved = look.points(point.0 - press.base);
+                let value = spec.constrain(press.base_value + spec.step * factor * moved);
+                if value == self.value {
+                    return Intent::None;
+                }
+                self.value = value;
+                Intent::Changed(value)
+            }
+            Event::Up(point, _) => {
+                let Some(press) = self.press.take() else {
+                    return Intent::None;
+                };
+                if press.dragging {
+                    return Intent::Committed(self.value);
+                }
+                // A click: the field is edited, the caret where it was clicked.
+                self.set_typed_from(spec, look);
+                let room = inner(rect, spec, look);
+                self.field.start(room, look, text, point.0);
+                Intent::None
+            }
+            Event::FocusLost if self.press.take().is_some_and(|press| press.dragging) => {
+                Intent::Committed(self.value)
+            }
+            _ => Intent::None,
+        }
+    }
+
+    /// Puts in its text what the typing starts from: its value written, or nothing for values
+    /// that differ or none, never a value unseen.
+    fn set_typed_from(&mut self, spec: &NumberSpec, look: &Look) {
+        let formatted = format(self.value, spec, look);
+        self.field.set(formatted.as_str());
+    }
+
+    /// Begins its editing, all its text selected, as Tab reaches it from the field before; nothing
+    /// when it cannot be played.
+    pub fn start_typing(&mut self, spec: &NumberSpec, look: &Look) {
+        if self.disabled || self.is_editing() {
+            return;
+        }
+        self.press = None;
+        self.before = self.value;
+        self.set_typed_from(spec, look);
+        self.field.start_selected();
+    }
+
+    /// Takes `event` while the text is edited: the arrows step the value, the rest is the field
+    /// of text's (typing, selecting, copying, validating, putting back).
+    fn edit_event(
+        &mut self,
+        event: Event<'_>,
+        rect: Rect,
+        spec: &NumberSpec,
+        look: &Look,
+        text: &Text,
+    ) -> Intent {
+        if let Event::Key(key @ (Key::Up | Key::Down), mods) = event {
+            let factor = if mods.shift { look.shift_factor } else { 1.0 };
+            let sign = if key == Key::Up { 1.0 } else { BACKWARD_F64 };
+            self.value = spec.constrain(self.value + sign * spec.step * factor);
+            self.field.replace(format(self.value, spec, look).as_str());
+            return Intent::Changed(self.value);
+        }
+        let room = inner(rect, spec, look);
+        match self.field.event_in(event, (rect, room), look, text) {
+            Intent::Edited => match self.typed(spec, look) {
+                Some(value) => {
+                    self.value = value;
+                    Intent::Changed(value)
+                }
+                None => Intent::None,
+            },
+            Intent::Submitted => match self.typed(spec, look) {
+                Some(value) => {
+                    self.value = value;
+                    Intent::Committed(value)
+                }
+                // Validated unreadable (emptied, a sign alone): the value of before comes back,
+                // never one no longer seen.
+                None => {
+                    self.value = self.before;
+                    self.field.set(format(self.before, spec, look).as_str());
+                    Intent::Cancelled(self.before)
+                }
+            },
+            Intent::Reverted => {
+                self.value = self.before;
+                Intent::Cancelled(self.before)
+            }
+            other => other,
+        }
+    }
+
+    /// The value typed, if it reads as a number or a simple expression ([`read_number`]), an
+    /// expression that acts on the value starting from the value of before the edit.
+    fn typed(&self, spec: &NumberSpec, look: &Look) -> Option<f64> {
+        let value = read_number(self.field.text(), look.decimal, self.before)?;
+        Some(spec.snap(value))
+    }
+
+    /// Draws the field at `rect`: the letter of its axis in its slot, if it has one, then its
+    /// frame.
+    pub fn draw(
+        &mut self,
+        canvas: &mut Canvas,
+        text: &Text,
+        look: &Look,
+        spec: &NumberSpec,
+        rect: Rect,
+    ) {
+        let disabled = self.disabled;
+        let rect = self.draw_letter(canvas, (text, look), spec, rect);
+        self.field.set_style(look.value_style);
+        let edge = self.is_editing().then_some(look.text);
+        paint::field_frame(canvas, look, rect, disabled, edge);
+        if let Some(axis) = spec.axis {
+            draw_axis_band(canvas, look, rect, (axis, disabled));
+        }
+        self.draw_value(canvas, (text, look), spec, inner(rect, spec, look));
+    }
+
+    /// Draws the letter of the axis of `spec`, if it has one, in its slot at the start of `rect`:
+    /// muted, centred, in the words of a label (the color alone names nothing). Gives the frame of
+    /// the field.
+    fn draw_letter(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        spec: &NumberSpec,
+        rect: Rect,
+    ) -> Rect {
+        if !spec.letter.is_empty() {
+            let style = look.menu_style;
+            let slot = look.letter_slot.0;
+            let width = text.width(style, spec.letter);
+            text.draw(
+                canvas,
+                (
+                    rect.x + (slot - width) / HALVES,
+                    text.centred(style, rect.y, rect.h),
+                ),
+                style,
+                look.faded(look.muted, self.disabled),
+                spec.letter,
+            );
+        }
+        spec.framed(look, rect)
+    }
+
+    /// Draws the field at `rect` as the box of a slider: the one frame of a field and, behind its
+    /// value written at its start, a lighter fill from its start edge to the share of its value
+    /// between its bounds; no rail, no thumb. Typed, it is the field of a number.
+    pub fn draw_box(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        spec: &NumberSpec,
+        rect: Rect,
+    ) {
+        let disabled = self.disabled;
+        let rect = self.draw_letter(canvas, (text, look), spec, rect);
+        self.field.set_style(look.value_style);
+        let edge = self.is_editing().then_some(look.text);
+        paint::field_frame(canvas, look, rect, disabled, edge);
+        if !self.is_editing() {
+            let span = spec.max - spec.min;
+            let share = if span > 0.0 {
+                ((self.value - spec.min) / span).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let inside = Rect::new(
+                rect.x + look.edge,
+                rect.y + look.edge,
+                rect.w - TWICE * look.edge,
+                rect.h - TWICE * look.edge,
+            );
+            let filled = (share * inside.w as f64).round() as i64;
+            // From the start edge: the right one in a language written from right to left.
+            let start = if look.right_to_left {
+                inside.right() - filled
+            } else {
+                inside.x
+            };
+            // Cut square at the value, rounded only where the box is.
+            let before = paint::clip(canvas, Rect::new(start, inside.y, filled, inside.h));
+            let radius = (look.radius_small - look.edge).max(0);
+            let fill = look.faded(look.elevated, disabled);
+            paint::rounded(canvas, inside, radius, Some(fill), None);
+            canvas.restore(before);
+        }
+        self.draw_value(canvas, (text, look), spec, inner(rect, spec, look));
+    }
+
+    /// Draws the value in `inner`: its text being typed, or its value written.
+    fn draw_value(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        spec: &NumberSpec,
+        inner: Rect,
+    ) {
+        let disabled = self.disabled;
+        let style = look.value_style;
+        if self.is_editing() {
+            self.field.draw_text(canvas, text, look, inner, "");
+        } else {
+            let top = text.centred(style, inner.y, inner.h);
+            let formatted = format(self.value, spec, look);
+            text.draw_within(
+                canvas,
+                (inner.x, top),
+                style,
+                look.faded(look.text, disabled),
+                formatted.as_str(),
+                inner.w,
+                Cut::End,
+            );
+        }
+    }
+}
+
+/// The value a key moves the box of a slider of `spec` holding `value` to, `shift` held, if the key
+/// moves it: an arrow a step (Shift ten), a page key ten steps, Home and End the bounds. Left and
+/// right are the sides of the box: in a language written from right to left, the left arrow grows
+/// it.
+fn box_step((key, shift): (Key, bool), spec: &NumberSpec, look: &Look, value: f64) -> Option<f64> {
+    let fast = look.shift_factor;
+    let sideways = if look.right_to_left {
+        BACKWARD_F64
+    } else {
+        1.0
+    };
+    let arrow = match key {
+        Key::Home => return Some(spec.min),
+        Key::End => return Some(spec.max),
+        Key::PageUp => return Some(spec.constrain(value + fast * spec.step)),
+        Key::PageDown => return Some(spec.constrain(value - fast * spec.step)),
+        Key::Right => sideways,
+        Key::Left => -sideways,
+        Key::Up => 1.0,
+        Key::Down => BACKWARD_F64,
+        _ => return None,
+    };
+    let steps = if shift { arrow * fast } else { arrow };
+    Some(spec.constrain(value + steps * spec.step))
+}
+
+/// The room of the text of the field framed at `rect`.
+fn inner(rect: Rect, spec: &NumberSpec, look: &Look) -> Rect {
+    let band = if spec.axis.is_some() {
+        look.axis_band
+    } else {
+        0
+    };
+    Rect::new(
+        rect.x + look.input_padding + band,
+        rect.y,
+        rect.w - TWICE * look.input_padding - band,
+        rect.h,
+    )
+}
+
+/// The band of an axis of `color` on the start edge of the field at `rect`, following its rounded
+/// corners; both faded when the field cannot be played.
+fn draw_axis_band(canvas: &mut Canvas, look: &Look, rect: Rect, (color, disabled): (Pixel, bool)) {
+    let radius = look.radius_small;
+    let corner = Rect::new(rect.x, rect.y, TWICE * radius + look.axis_band, rect.h);
+    paint::rounded(
+        canvas,
+        corner,
+        radius,
+        Some(look.faded(color, disabled)),
+        None,
+    );
+    let inside = Rect::new(
+        rect.x + look.axis_band,
+        rect.y + look.edge,
+        TWICE * radius + look.axis_band,
+        rect.h - TWICE * look.edge,
+    );
+    paint::rounded(
+        canvas,
+        inside,
+        (radius - look.axis_band).max(0),
+        Some(look.faded(look.surface, disabled)),
+        None,
+    );
+}
+
+/// `value` written with the decimals of `spec` and the separator of `look`.
+pub fn format(value: f64, spec: &NumberSpec, look: &Look) -> Small {
+    let mut written = Small::new();
+    if write_number(&mut written, value, spec.decimals, look.decimal).is_err() {
+        return Small::new();
+    }
+    written
+}

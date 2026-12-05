@@ -23,4 +23,5 @@ pub use world::{
 };
 
 #[cfg(test)]
-pub(crate) use world::REFERENCE_DEPTH_MOST;
+pub(crate) use world::{CACHED_TYPES_MOST, REFERENCE_DEPTH_MOST};
+pub(crate) use world::{CACHED_TYPES_SETTING, JUDGED_ROOM_SETTING};

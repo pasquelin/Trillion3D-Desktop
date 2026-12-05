@@ -2,8 +2,9 @@
 //! test, and the options of a measure that stays short.
 
 use std::num::NonZeroUsize;
+use std::path::Path;
 
-use super::{DEFAULT_PROFILE, Measure, Options, Seed};
+use super::{DEFAULT_BUILD_SUBDIRECTORY, DEFAULT_PROFILE, Measure, Options, Seed};
 use crate::error::Result;
 use crate::test_support::{TemporaryDirectory, commit, package_manifest};
 use crate::workspace::Workspace;
@@ -63,8 +64,9 @@ pub(super) fn described(directory: &TemporaryDirectory) -> Result<Workspace> {
     ))
 }
 
-/// The options of a measure of the fixture: one trial, the leaf crate `leaf`, the
-/// defaults for the rest, those of the settings read from their declarations; a default out of
+/// The options of a measure of the fixture: one trial, the leaf crate `leaf`, the build
+/// directory `target/xtask/build-time` of the fixture, the defaults for the rest, those of
+/// the settings read from their declarations; a default out of
 /// its bounds is the error said.
 pub(super) fn options(measure: Measure) -> Result<Options> {
     let settings = crate::settings::BuildTimeSettings::default();
@@ -74,7 +76,10 @@ pub(super) fn options(measure: Measure) -> Result<Options> {
         profile: DEFAULT_PROFILE.to_owned(),
         modified_crate: "leaf".to_owned(),
         allow_dependents: false,
-        build_directory: None,
+        // Named, relative to the fixture: never the default under the target directory, which
+        // the environment of the check (`CARGO_TARGET_DIR`) or a configuration of Cargo may move
+        // into one shared by every test, with one lock.
+        build_directory: Some(Path::new("target").join(DEFAULT_BUILD_SUBDIRECTORY)),
         keep_build_directory: false,
         cargo_color: settings.cargo_color.color(),
         trial_timeout: None,
