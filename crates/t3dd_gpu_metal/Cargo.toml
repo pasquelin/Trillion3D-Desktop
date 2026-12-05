@@ -36,6 +36,9 @@ allocation-counter = { workspace = true }
 # The accounts and the names of the objects the tests make.
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_collections = { path = "../t3dd_collections" }
+# The scheduler the images of the tests run on: their encoding node and their submission node.
+t3dd_tasks = { path = "../t3dd_tasks" }
+t3dd_topology = { path = "../t3dd_topology" }
 
 [lints]
 workspace = true

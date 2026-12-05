@@ -27,7 +27,7 @@ use crate::device::MetalDevice;
 use crate::table::{BufferShape, Found, Native};
 
 /// How long a step waits for the card.
-const PATIENCE: Duration = Duration::from_secs(5);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
 /// The texels of the textures: a row of 16 bytes in `rgba8_unorm`.
 const EXTENT: [u32; 2] = [4, 4];
 /// The bytes of a row of the textures.
@@ -62,7 +62,7 @@ const AFTER_COLOUR: SyncCut = SyncCut::Stages {
     after_access: AccessMask(AccessMask::COPY_READ.0 | AccessMask::COPY_WRITE.0),
 };
 /// The copies written made visible to the copies that follow.
-const AFTER_COPY: SyncCut = SyncCut::Stages {
+pub(crate) const AFTER_COPY: SyncCut = SyncCut::Stages {
     before: StageMask::COPY,
     after: StageMask::COPY,
     before_access: AccessMask::COPY_WRITE,
@@ -85,7 +85,7 @@ fn skipped_without_card<T>(chosen: Result<T, GpuError>) -> Option<T> {
 
 /// A device of Metal on the adapter `auto` chooses, opened with `options`; `None`, said
 /// "skipped", on a machine without an adapter at the floor.
-fn open(options: &DeviceOptions) -> Option<GpuDevice> {
+pub(crate) fn open(options: &DeviceOptions) -> Option<GpuDevice> {
     let mut system = (crate::REALIZATION.make)(&BackendOptions::default())
         .and_then(|backend| GpuSystem::new(backend, None))
         .unwrap_or_else(|error| panic!("the adapters of Metal are listed: {error:?}"));
@@ -95,7 +95,7 @@ fn open(options: &DeviceOptions) -> Option<GpuDevice> {
 }
 
 /// The realization under `device`.
-fn metal(device: &GpuDevice) -> &MetalDevice {
+pub(crate) fn metal(device: &GpuDevice) -> &MetalDevice {
     device
         .realization()
         .downcast_ref()
@@ -124,7 +124,7 @@ const fn corner(texture: TextureId) -> TextureRegion {
 }
 
 /// The description of a buffer of `bytes` for `usage`.
-fn buffer_desc(bytes: u64, kind: MemoryKind, usage: BufferUsage) -> BufferDesc {
+pub(crate) fn buffer_desc(bytes: u64, kind: MemoryKind, usage: BufferUsage) -> BufferDesc {
     BufferDesc {
         bytes,
         kind,

@@ -2729,6 +2729,8 @@ dependencies = [
  "t3dd_collections",
  "t3dd_gpu",
  "t3dd_metal_bridge",
+ "t3dd_tasks",
+ "t3dd_topology",
 ]
 
 [[package]]

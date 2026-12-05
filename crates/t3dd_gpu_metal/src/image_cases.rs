@@ -16,6 +16,9 @@ use t3dd_metal_bridge as bridge;
 
 use crate::table::widen;
 
+#[cfg(test)]
+mod tests;
+
 /// The refusal of a case found empty: a reserve already out, two images of one device at once.
 const CASE_EMPTY: GpuError = GpuError::UsageMismatch {
     what: "a case of image held by another image of the device",
