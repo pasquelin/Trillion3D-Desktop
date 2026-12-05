@@ -226,13 +226,10 @@ impl Watch {
             }
         };
         // Nothing awaited at a return any more: a ring left after it wakes the next sleep once.
-        for (rank, queue) in device.queues.iter().enumerate() {
-            if awaiting
-                & 1_u32
-                    .checked_shl(u32::try_from(rank).unwrap_or(u32::MAX))
-                    .unwrap_or(0)
-                != 0
-            {
+        while awaiting != 0 {
+            let rank = awaiting.trailing_zeros();
+            awaiting &= awaiting - 1;
+            if let Some(queue) = device.queues.get(widen(rank)) {
                 self.await_return(device, *queue, NOTHING_ARMED);
             }
         }
@@ -288,7 +285,7 @@ impl Watch {
         oldest: Option<(bridge::NativeQueue, u64)>,
         left: Duration,
     ) -> Result<(), bridge::BridgeError> {
-        let slice = Duration::from_micros(self.slice_us.load(Ordering::Relaxed)).min(left);
+        let slice = Duration::from_micros(self.slice_us()).min(left);
         match oldest {
             Some((queue, value)) => watcher.wait_slice(queue, value, slice).map(|_| ()),
             None => watcher.wait(left).map(|_| ()),

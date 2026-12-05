@@ -140,6 +140,15 @@ impl Batches {
         Ok(held)
     }
 
+    /// A free case, taken; every case taken is a refusal of a full table.
+    fn take_free(&self) -> Result<u32, GpuError> {
+        self.free.pop().ok_or(GpuError::TableFull {
+            table: "batches open",
+            capacity: u32::try_from(self.cases.len()).unwrap_or(u32::MAX),
+            setting: "gpu.pools.max_per_queue",
+        })
+    }
+
     /// Ends the case `case`: its generation moves on and it is free again.
     fn end(&self, case: u32) {
         if let Some(held) = self.cases.get(widen(case)) {
@@ -339,12 +348,7 @@ fn skip(error: bridge::BridgeError) -> (SkipReason, GpuError) {
 /// path blocked, said once every fault is checked (`docs/design/gpu.md` amendment 21 line 6).
 fn copy_uses(source: BufferUsage, target: NamedTexture) -> Result<(), Skip> {
     if !source.contains(BufferUsage::COPY_SOURCE) {
-        return Err((
-            SkipReason::Faulty,
-            GpuError::UsageMismatch {
-                what: "a copy from a resource without copy_source",
-            },
-        ));
+        return Err(misuse(NO_COPY_SOURCE));
     }
     copy_into(target)
 }
@@ -352,15 +356,25 @@ fn copy_uses(source: BufferUsage, target: NamedTexture) -> Result<(), Skip> {
 /// A copy into `target`, refused unless a copy may write it and it is outside the memory of
 /// uploads, which the boundary does not copy into.
 fn copy_into(target: NamedTexture) -> Result<(), Skip> {
-    let refused = |what| Err((SkipReason::Faulty, GpuError::UsageMismatch { what }));
     if !target.usage.contains(TextureUsage::COPY_DESTINATION) {
-        return refused("a copy into a resource without copy_destination");
+        return Err(misuse(NO_COPY_DESTINATION));
     }
     if target.kind == MemoryKind::Upload {
-        return refused("a copy into a texture in upload memory");
+        return Err(misuse("a copy into a texture in upload memory"));
     }
     Ok(())
 }
+
+/// The fault of a command whose resource lacks a use, or a memory, it needs.
+const fn misuse(what: &'static str) -> Skip {
+    (SkipReason::Faulty, GpuError::UsageMismatch { what })
+}
+
+/// What a copy from a resource without the use of a copy source is refused for.
+const NO_COPY_SOURCE: &str = "a copy from a resource without copy_source";
+
+/// What a copy into a resource without the use of a copy destination is refused for.
+const NO_COPY_DESTINATION: &str = "a copy into a resource without copy_destination";
 
 /// Whether a region at `place`, of `extent`, lies inside a texture of `whole`, on its one level
 /// and its one layer.
@@ -430,6 +444,14 @@ const fn origin(place: [u32; PLACE_FIELDS]) -> [u32; EXTENT_AXES] {
 /// Why a command is skipped.
 type Skip = (SkipReason, GpuError);
 
+/// Counts a command skipped in `report`, by its reason; the first fault is kept.
+fn count_skip(report: &mut EncodeReport, (reason, error): Skip) {
+    if let Some(count) = report.skipped.get_mut(reason as usize) {
+        *count += 1;
+    }
+    report.first_skip.get_or_insert(error);
+}
+
 /// Fixed (standard): a fill of Metal starts and ends on a word of four bytes (macOS; `docs/
 /// design/gpu.md` amendment 10 line 206), as the reference asks of every fill.
 const FILL_ALIGN: u64 = 4;
@@ -449,10 +471,10 @@ const RENDER_STAGES: u32 = StageMask::INDIRECT.0
     | StageMask::COLOR_OUTPUT.0
     | StageMask::DEPTH.0;
 
-/// The stages of the boundary a mask of the layer names; compute and builds are of a later lot.
 /// Fixed (structure): every stage of the passes the boundary encodes, both sides of a head cut.
 const EVERY_STAGE: bridge::PassStages = bridge::PassStages::COPY.with(bridge::PassStages::RENDER);
 
+/// The stages of the boundary a mask of the layer names; compute and builds are of a later lot.
 pub(crate) fn pass_stages(mask: StageMask) -> bridge::PassStages {
     let mut stages = bridge::PassStages::default();
     if mask.0 & StageMask::COPY.0 != 0 {
@@ -508,12 +530,7 @@ impl MetalDevice {
         match self.named(handles, word)?.as_deref() {
             Some(Native::Buffer { slot, shape }) => Ok((*slot, *shape)),
             Some(Native::Ring { ring, shape }) => Ok((ring.slot(), *shape)),
-            _ => Err((
-                SkipReason::Faulty,
-                GpuError::UsageMismatch {
-                    what: "a buffer named by a handle of another sort",
-                },
-            )),
+            _ => Err(misuse("a buffer named by a handle of another sort")),
         }
     }
 
@@ -533,12 +550,7 @@ impl MetalDevice {
                 usage: *usage,
                 kind: *kind,
             }),
-            _ => Err((
-                SkipReason::Faulty,
-                GpuError::UsageMismatch {
-                    what: "a texture named by a handle of another sort",
-                },
-            )),
+            _ => Err(misuse("a texture named by a handle of another sort")),
         }
     }
 
@@ -569,20 +581,10 @@ impl MetalDevice {
             let ((target, place), load, _) = words.attachment().ok_or(OUTSIDE)?;
             let texture = self.texture(handles, target)?;
             if !texture.usage.contains(TextureUsage::RENDER_TARGET) {
-                return Err((
-                    SkipReason::Faulty,
-                    GpuError::UsageMismatch {
-                        what: "an attachment without render_target",
-                    },
-                ));
+                return Err(misuse("an attachment without render_target"));
             }
             if texture.format == TextureFormat::Depth32Float {
-                return Err((
-                    SkipReason::Faulty,
-                    GpuError::UsageMismatch {
-                        what: "a colour attachment of a depth format",
-                    },
-                ));
+                return Err(misuse("a colour attachment of a depth format"));
             }
             if place != [0; PLACE_FIELDS] {
                 return Err(later("attachment_place"));
@@ -666,12 +668,7 @@ impl MetalDevice {
                     return Err(OUTSIDE);
                 }
                 if !named.usage.contains(TextureUsage::COPY_SOURCE) {
-                    return Err((
-                        SkipReason::Faulty,
-                        GpuError::UsageMismatch {
-                            what: "a read from a resource without copy_source",
-                        },
-                    ));
+                    return Err(misuse("a read from a resource without copy_source"));
                 }
                 if declared != Some(named.format) {
                     return Err((
@@ -796,12 +793,11 @@ impl MetalDevice {
         let row_bytes = u64::from(row_bytes);
         let texel = source.format.texel_bytes();
         let (destination, shape) = self.rows_of(handles, rows, row_bytes, extent, texel)?;
-        let refused = |what| Err((SkipReason::Faulty, GpuError::UsageMismatch { what }));
         if !source.usage.contains(TextureUsage::COPY_SOURCE) {
-            return refused("a copy from a resource without copy_source");
+            return Err(misuse(NO_COPY_SOURCE));
         }
         if !shape.usage.contains(BufferUsage::COPY_DESTINATION) {
-            return refused("a copy into a resource without copy_destination");
+            return Err(misuse(NO_COPY_DESTINATION));
         }
         if source.format == TextureFormat::Depth32Float {
             return Err(depth_read_blocked());
@@ -848,12 +844,7 @@ impl MetalDevice {
             ));
         }
         if !source.usage.contains(TextureUsage::COPY_SOURCE) {
-            return Err((
-                SkipReason::Faulty,
-                GpuError::UsageMismatch {
-                    what: "a copy from a resource without copy_source",
-                },
-            ));
+            return Err(misuse(NO_COPY_SOURCE));
         }
         copy_into(destination)?;
         if source.slot == destination.slot && overlap(from_place, to_place, extent) {
@@ -900,12 +891,7 @@ impl MetalDevice {
             ));
         }
         if !shape.usage.contains(BufferUsage::COPY_DESTINATION) {
-            return Err((
-                SkipReason::Faulty,
-                GpuError::UsageMismatch {
-                    what: "a fill into a buffer without copy_destination",
-                },
-            ));
+            return Err(misuse("a fill into a buffer without copy_destination"));
         }
         let [byte, rest @ ..] = value.to_le_bytes();
         if rest.iter().any(|other| *other != byte) {
@@ -1015,23 +1001,15 @@ impl MetalDevice {
         let mut skipping = false;
         for (opcode, words) in tape.read() {
             let encoded = if skipping {
-                Err((
-                    SkipReason::Faulty,
-                    GpuError::UsageMismatch {
-                        what: "a command of a render pass refused",
-                    },
-                ))
+                Err(misuse("a command of a render pass refused"))
             } else {
                 self.encode_command(handles, opcode, words, open)
             };
             match encoded {
                 Ok(()) => report.commands += 1,
-                Err((reason, error)) => {
+                Err(skipped) => {
                     skipping |= opcode == Opcode::BeginRender;
-                    if let Some(count) = report.skipped.get_mut(reason as usize) {
-                        *count += 1;
-                    }
-                    report.first_skip.get_or_insert(error);
+                    count_skip(report, skipped);
                 }
             }
         }
@@ -1047,11 +1025,7 @@ impl MetalDevice {
             after: EVERY_STAGE,
         };
         if let Err(error) = open.batch.cut(self.bridge(), &cut) {
-            let (reason, error) = skip(error);
-            if let Some(count) = report.skipped.get_mut(reason as usize) {
-                *count += 1;
-            }
-            report.first_skip.get_or_insert(error);
+            count_skip(report, skip(error));
         }
     }
 
@@ -1073,11 +1047,7 @@ impl MetalDevice {
     /// Opens a background batch for `queue` in a case: the case and the batch.
     fn open_background(&self, queue: NativeQueue) -> Result<(u32, OpenBatch), GpuError> {
         let native = self.native_queue(queue)?;
-        let case = self.batches().free.pop().ok_or(GpuError::TableFull {
-            table: "batches open",
-            capacity: u32::try_from(self.batches().cases.len()).unwrap_or(u32::MAX),
-            setting: "gpu.pools.max_per_queue",
-        })?;
+        let case = self.batches().take_free()?;
         let opened = self
             .bridge()
             .take_background_pool(native)
@@ -1149,11 +1119,7 @@ impl MetalDevice {
         let rank = widen(queue.0);
         let part = widen(part);
         let mut reserve = self.image_cases.take(rank, region, part)?;
-        let case = self.batches().free.pop().ok_or(GpuError::TableFull {
-            table: "batches open",
-            capacity: u32::try_from(self.batches().cases.len()).unwrap_or(u32::MAX),
-            setting: "gpu.pools.max_per_queue",
-        })?;
+        let case = self.batches().take_free()?;
         match self
             .bridge()
             .open_batch(&mut reserve, bridge::BatchKind::Frame)
