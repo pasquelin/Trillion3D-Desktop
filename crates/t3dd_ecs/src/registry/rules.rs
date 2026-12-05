@@ -394,22 +394,22 @@ fn within<T: Ord + Copy>(value: T, range: &RangeInclusive<T>) -> T {
 
 /// `ecs.chunk.target_bytes`: the greatest power of two at or below `l1_fraction` × the
 /// first-level data cache of the frame workers (`unread_l1d_bytes` when the fact is
-/// missing), between one page and the upper bound of the setting. 64 KiB for a cache of
-/// 128 KiB at one half, 16 KiB for one of 32 or 48 KiB.
+/// missing), between one page and the upper bound of the setting, and never under the start
+/// of its range. 64 KiB for a cache of 128 KiB at one half, 16 KiB for one of 32 or 48 KiB.
+/// The share is made whole by `t3dd_base::noise::whole_of`, the one rounding of the engine.
 pub(crate) fn chunk_target_bytes_rule(
     l1_fraction: f64,
     l1d_bytes: Option<u32>,
     unread_l1d_bytes: u32,
     page_bytes: u32,
 ) -> u32 {
+    let least = *EcsChunkSettings::TARGET_BYTES_RANGE.start();
     let most = *EcsChunkSettings::TARGET_BYTES_RANGE.end();
-    let wanted = f64::from(l1d_bytes.unwrap_or(unread_l1d_bytes)) * l1_fraction;
-    // Halve from the greatest size down to the first that fits: exact powers of two, no cast.
-    let mut size = most;
-    while size > 1 && f64::from(size) > wanted {
-        size >>= 1;
-    }
+    let wanted =
+        t3dd_base::noise::whole_of(f64::from(l1d_bytes.unwrap_or(unread_l1d_bytes)) * l1_fraction);
+    let size = power_of_two_at_or_below(u32::try_from(wanted).unwrap_or(most).min(most));
     size.max(page_bytes.min(most).next_power_of_two().min(most))
+        .max(least)
 }
 
 /// The rows of a chunk of an archetype whose dense row weighs `row_bytes`: the greatest power
@@ -764,6 +764,22 @@ mod tests {
         // Never under a page, never above 1 MiB.
         assert_eq!(chunk_rule(0.125, Some(32 * KIB), 64 * KIB), 64 * KIB);
         assert_eq!(chunk_rule(4.0, Some(1024 * KIB), 4 * KIB), 1024 * KIB);
+    }
+
+    /// A page read as 0 or under the least size the setting admits, with a small share of a
+    /// small cache: the rule still gives at least the start of the range of
+    /// `ecs.chunk.target_bytes`, never a size the declaration refuses.
+    #[test]
+    fn chunk_target_never_leaves_the_range_of_its_setting() {
+        let least = *EcsChunkSettings::TARGET_BYTES_RANGE.start();
+        for page in [0, 1024] {
+            assert_eq!(chunk_rule(0.01, Some(32 * KIB), page), least);
+            assert_eq!(chunk_rule(0.0, Some(32 * KIB), page), least);
+            assert_eq!(chunk_rule(0.5, Some(0), page), least);
+        }
+        // Above the least size, the rule is the greatest power of two at or below the share.
+        assert_eq!(chunk_rule(0.3, Some(100 * KIB), 0), 16 * KIB);
+        assert_eq!(chunk_rule(1.0, Some(32 * KIB - 1), 0), 16 * KIB);
     }
 
     #[test]
