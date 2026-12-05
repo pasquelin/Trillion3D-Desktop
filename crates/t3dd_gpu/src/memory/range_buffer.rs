@@ -90,8 +90,8 @@ impl RangeId {
 /// aligned, rounded down to the copy step of the realization, read from
 /// `GpuLimits::upload_align_bytes`: the whole span when it fits; otherwise at least one step
 /// when one step is left. It never refuses a span for being larger than the room: a lack of
-/// room says `Ok(0)`, never a refusal. What it gives back is a multiple of the copy step, unless
-/// it took the whole span. A head of a send that takes nothing keeps its place, so a callback
+/// room says `Ok(0)`, never a refusal. What it gives back is a multiple of the copy step: every
+/// span starts and ends on it, the end of its range rounded up to it. A head of a send that takes nothing keeps its place, so a callback
 /// that took all or nothing would starve it and every range behind it.
 pub type SendSpan<'a> = dyn FnMut(u64, &[u8]) -> Result<u64, GpuError> + 'a;
 
@@ -291,8 +291,9 @@ pub struct RangeBuffer {
     pending: Box<[Pending]>,
     /// The nodes marked since the last send, each once, in the order they were marked.
     marked: Vec<u32>,
-    /// The copy step of the realization, `GpuLimits::upload_align_bytes`, at least 1, a power
-    /// of two: the bounds of every range and of every span marked lie on it.
+    /// The copy step of the realization, `GpuLimits::upload_align_bytes`, a power of two (a
+    /// buffer of ranges is refused otherwise): the bounds of every range and of every span
+    /// marked lie on it.
     step: u64,
 }
 
@@ -303,9 +304,11 @@ impl GpuDevice {
     /// # Errors
     ///
     /// What `create_buffer` refuses; `gpu.invalid_description` for a buffer that is not of
-    /// `Device` memory or that a copy may not write; `gpu.processor_memory_refused` when the
-    /// system refuses the memory of its copy kept on the processor, before anything is made on
-    /// the card, the error of the system said in the journal, channel `gpu`.
+    /// `Device` memory or that a copy may not write, or on a realization whose copy step
+    /// (`GpuLimits::upload_align_bytes`) is not a power of two, which no range could start on;
+    /// `gpu.processor_memory_refused` when the system refuses the memory of its copy kept on the
+    /// processor, before anything is made on the card, the error of the system said in the
+    /// journal, channel `gpu`.
     pub fn create_range_buffer(
         &self,
         desc: &BufferDesc,
@@ -321,9 +324,15 @@ impl GpuDevice {
                 reason: "a buffer of ranges is of device memory, written by copies",
             });
         }
-        // A power of two, so that a mark rounds by a mask: the copy step of every realization is
-        // one; one that is not would be brought to the next, of which it is not a divisor.
-        let step = self.upload_align().next_power_of_two();
+        // The copy step itself, a power of two, so that a mark rounds by a mask and a range taken
+        // aligned on it starts on it (the sub-allocator aligns on powers of two only): a step
+        // that is not one could not be kept by any range, and is refused before anything is made.
+        let step = self.upload_align();
+        if !step.is_power_of_two() {
+            return Err(GpuError::InvalidDescription {
+                reason: "a buffer of ranges asks a copy step that is a power of two",
+            });
+        }
         let rounded =
             desc.bytes
                 .checked_next_multiple_of(step)
@@ -696,5 +705,19 @@ mod tests {
                     .all(|(at, bytes)| at % 4 == 0 && bytes % 4 == 0)
             );
         }
+    }
+
+    #[test]
+    fn a_copy_step_off_a_power_of_two_refuses_a_buffer_of_ranges() {
+        use crate::backend::DeviceOptions;
+        use crate::retire::tests::{buffer_desc, device_at_step};
+
+        // A realization whose copies between buffers step by 12 bytes: no range of a buffer of
+        // ranges could start on its step; refused, never made on another step.
+        let device = device_at_step(12, &DeviceOptions::default());
+        assert!(matches!(
+            device.create_range_buffer(&buffer_desc(64), 4),
+            Err(GpuError::InvalidDescription { .. })
+        ));
     }
 }
