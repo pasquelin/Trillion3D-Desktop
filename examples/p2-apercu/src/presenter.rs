@@ -36,8 +36,8 @@ use winit::event_loop::EventLoopProxy;
 use winit::monitor::MonitorHandle;
 
 use crate::app::Wake;
-use crate::canvas::pixel_count;
 use crate::handoff::{Handoff, PresentTimes, Screen, Shown};
+use t3dd_controls::canvas::pixel_count;
 
 /// The path of Metal the device is opened on: Metal 3. Under Metal 4, the bridge has a known
 /// fault, a batch opened right after the end of the one before that sometimes stops the process;

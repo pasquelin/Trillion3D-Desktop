@@ -4869,10 +4869,10 @@ mod tests {
         }
         let mut out = String::with_capacity(32);
         let sign = |language: Language| language.decimal_sign();
-        let _ = crate::widgets::write_number(&mut out, 2.614, 2, sign(Language::French));
+        let _ = t3dd_controls::widgets::write_number(&mut out, 2.614, 2, sign(Language::French));
         assert_eq!(out, "2,61");
         out.clear();
-        let _ = crate::widgets::write_number(&mut out, 2.614, 1, sign(Language::English));
+        let _ = t3dd_controls::widgets::write_number(&mut out, 2.614, 1, sign(Language::English));
         assert_eq!(out, "2.6");
         let room = out.capacity();
         out.clear();

@@ -14,14 +14,14 @@
 
 use t3dd_ecs::EntityHandle;
 
-use crate::canvas::Canvas;
 use crate::command::Action;
-use crate::icons::Icon;
 use crate::labels::{ENGINE_VIEW_COUNT, ENGINE_VIEW_FAMILY_COUNT, Label, Language};
 use crate::session::Editor;
-use crate::text::Text;
 use crate::theme;
-use crate::widgets::{
+use t3dd_controls::canvas::Canvas;
+use t3dd_controls::icons::Icon;
+use t3dd_controls::text::Text;
+use t3dd_controls::widgets::{
     Event, Lay, Level, Look, MenuButton, MenuEntry, MenuItem, Rect, Surface, Tool, ToolHost,
     ToolIntent, ToolItem, ToolList, Toolbar, write_number,
 };
@@ -644,7 +644,7 @@ pub(crate) enum ToolAsk {
 pub(crate) struct ViewTools {
     bars: [Toolbar; 2],
     /// The shadow of each bar, kept while the bar keeps its size.
-    shadows: [crate::widgets::Shadow; 2],
+    shadows: [t3dd_controls::widgets::Shadow; 2],
     words: Words,
     /// What the lists chose; the speed of the camera is the camera's, never kept here.
     chosen: Chosen,
@@ -739,8 +739,11 @@ impl ViewTools {
     /// The instant of the clock a submenu of the list open of the bar `bar` waited for opens at,
     /// if one waits.
     #[cfg(test)]
-    pub(crate) fn due(&self, bar: Bar) -> Option<u64> {
-        self.bars[bar.index()].due()
+    pub(crate) fn due(&mut self, bar: Bar) -> Option<u64> {
+        self.bars[bar.index()]
+            .menus_mut()
+            .find(|menu| menu.is_open())
+            .and_then(|menu| menu.due())
     }
 
     /// Whether the list open of the bar `bar`, if any, was asked for by a click or the keys: only
@@ -812,7 +815,7 @@ impl ViewTools {
         (level, look): (Level, &Look),
         state: (Held, Language),
         at: ((i64, i64), (f32, f32)),
-    ) -> crate::widgets::Cursor {
+    ) -> t3dd_controls::widgets::Cursor {
         self.with(bar, state, |toolbar, items, _| {
             toolbar.surface_cursor((level, look), items, at)
         })
@@ -838,8 +841,8 @@ impl ViewTools {
         bar: Bar,
         index: usize,
         state: (Held, Language),
-    ) -> crate::widgets::Cursor {
-        use crate::widgets::Cursor;
+    ) -> t3dd_controls::widgets::Cursor {
+        use t3dd_controls::widgets::Cursor;
         self.with(bar, state, |_, items, _| match items.get(index) {
             Some(ToolItem::Tool(tool)) => Toolbar::cursor(std::slice::from_ref(tool), 0),
             Some(ToolItem::List(_)) => Cursor::hand(false),
@@ -1581,8 +1584,8 @@ mod tests {
     /// whether an entity is chosen, the language, the scales): never at each image.
     #[test]
     fn the_bars_are_laid_again_only_when_what_their_sizes_hang_on_changes() {
-        use crate::widgets::test_kit::text;
-        let (text, look) = (text(1.0), Look::chart(1.0));
+        use crate::test_kit::text;
+        let (text, look) = (text(1.0), crate::test_kit::look(1.0));
         let mut tools = ViewTools::new();
         let mut canvas = Canvas::with_capacity(1);
         canvas.resize(1, 1);
@@ -1612,8 +1615,8 @@ mod tests {
     /// own bubble, never that of the list whose place they took.
     #[test]
     fn the_items_that_end_a_narrowed_bar_say_their_own_bubble() {
-        use crate::widgets::test_kit::text;
-        let (text, look) = (text(1.0), Look::chart(1.0));
+        use crate::test_kit::text;
+        let (text, look) = (text(1.0), crate::test_kit::look(1.0));
         let mut canvas = Canvas::with_capacity(1);
         canvas.resize(1, 1);
         let mut narrowed = 0;
@@ -1642,8 +1645,8 @@ mod tests {
 
     #[test]
     fn a_view_too_low_for_the_column_wraps_it_into_a_second_column_beside_the_first() {
-        use crate::widgets::test_kit::text;
-        let (text, look) = (text(1.0), Look::chart(1.0));
+        use crate::test_kit::text;
+        let (text, look) = (text(1.0), crate::test_kit::look(1.0));
         let state = (CHOSEN, Language::French);
         let inset = 8;
         let mut tall = ViewTools::new();
@@ -1733,8 +1736,8 @@ mod tests {
 
     #[test]
     fn the_menu_of_the_views_closes_when_a_choice_lays_the_column_again() {
-        use crate::widgets::test_kit::{click, text};
-        let (text, look) = (text(1.0), Look::chart(1.0));
+        use crate::test_kit::{click, text};
+        let (text, look) = (text(1.0), crate::test_kit::look(1.0));
         let setup = (&text, &look);
         let mut tools = ViewTools::new();
         let bare = (BARE, Language::French);
@@ -1752,7 +1755,10 @@ mod tests {
         let placed = surface.place(Rect::new(0, 0, 4000, 4000));
         let top = look.menu_padding + look.control + look.menu_gap;
         let over = ((placed.w / 2) as f32, (top + look.control / 2) as f32);
-        let moved = (Level::List, Event::Move(over, crate::widgets::Mods::NONE));
+        let moved = (
+            Level::List,
+            Event::Move(over, t3dd_controls::widgets::Mods::NONE),
+        );
         tools.event_surface(Bar::Column, moved, &look, (bare, (placed.w, placed.h)));
         assert!(tools.due(Bar::Column).is_some());
         // An entity chosen lays the column again: the menu closes, nothing waits.
@@ -1764,9 +1770,9 @@ mod tests {
     #[test]
     fn a_family_of_the_views_opens_its_submenu_at_the_right_of_its_line_and_a_view_greyed_is_not_chosen()
      {
-        use crate::widgets::test_kit::{click, text};
-        use crate::widgets::{Mods, Rect};
-        let (text, look) = (text(1.0), Look::chart(1.0));
+        use crate::test_kit::{click, text};
+        use t3dd_controls::widgets::{Mods, Rect};
+        let (text, look) = (text(1.0), crate::test_kit::look(1.0));
         let (setup, state) = ((&text, &look), (BARE, Language::French));
         let work = Rect::new(0, 0, 4000, 4000);
         let mut tools = ViewTools::new();

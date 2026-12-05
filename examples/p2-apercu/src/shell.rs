@@ -4,17 +4,17 @@
 //! The menus are never drawn in the window: the table feeds the menus of the system
 //! (`sysmenu.rs`), and each of their rows plays a command of the registry.
 
-use crate::canvas::Pixel;
 use crate::command::{self, Action};
-use crate::icons::Icon;
 use crate::labels::{Label, Language};
 use crate::layout::Layout;
 use crate::session::{Editor, PanelId, PanelZone, WindowKind};
-use crate::text::Style;
 use crate::theme;
 use crate::ui::{Hit, Paint, Rect, Tool};
-use crate::widgets::WindowHead;
-use crate::widgets::{MenuEntry, MenuItem, ToolHost};
+use t3dd_controls::canvas::Pixel;
+use t3dd_controls::icons::Icon;
+use t3dd_controls::text::Style;
+use t3dd_controls::widgets::WindowHead;
+use t3dd_controls::widgets::{MenuEntry, MenuItem, ToolHost};
 
 /// What a row of a menu does.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -501,7 +501,7 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         let look = paint.inputs.look;
         let mark = look.modified_mark;
         let center = ((right - mark / 2) as f32, (row.y + row.height / 2) as f32);
-        crate::widgets::draw_unsaved_mark(paint.canvas, &look, center);
+        t3dd_controls::widgets::draw_unsaved_mark(paint.canvas, &look, center);
         right -= mark + glyph_gap;
     }
     // The scene wears the glyph and the colour of its kind; its name muted, as the project's.
@@ -520,7 +520,8 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     // The chooser of the project, a flat button of the title bar with the glyph of a folder,
     // whose menu opens in a window of the system.
     let look = paint.inputs.look;
-    let width = crate::widgets::MenuButton::flat_width(paint.text, &look, (true, state.project));
+    let width =
+        t3dd_controls::widgets::MenuButton::flat_width(paint.text, &look, (true, state.project));
     let chooser = Rect::new(right - width, line_y, width, button);
     paint.note(chooser, Hit::Project);
     paint.inputs.project_menu.draw_flat_with(
@@ -572,7 +573,7 @@ fn written_width(parts: &[(&str, i64)]) -> i64 {
 /// images a second show without a time of an image yet, the room of the time is kept, empty, no
 /// rule drawn before it. Each part is measured here once, never again to write it.
 fn readout_figures<'w>(
-    (text, look): (&crate::text::Text, &crate::widgets::Look),
+    (text, look): (&t3dd_controls::text::Text, &t3dd_controls::widgets::Look),
     words: &'w crate::readout::Words,
 ) -> ([ReadoutFigure<'w>; 3], i64) {
     let mut laid = [ReadoutFigure::default(); 3];
@@ -584,7 +585,7 @@ fn readout_figures<'w>(
         }
         let parted = width > 0;
         if parted {
-            width += crate::widgets::Rule::parting_length(look);
+            width += t3dd_controls::widgets::Rule::parting_length(look);
         }
         let parts = readout_parts(text, line);
         let room = written_width(&readout_parts(text, usual)).max(written_width(&parts));
@@ -603,7 +604,7 @@ fn readout_figures<'w>(
 /// (before it, it, after it), each with its width: the figure and its usual reading measured
 /// alike, part by part as they are written.
 fn readout_parts<'w>(
-    text: &crate::text::Text,
+    text: &t3dd_controls::text::Text,
     (line, (start, end)): crate::readout::Numbered<'w>,
 ) -> [(&'w str, i64); 3] {
     [
@@ -622,13 +623,13 @@ fn readout_parts<'w>(
 /// `header`, raised as `shown` says (under the pointer, held); `words.status` (muted) ending at
 /// `status`. Where the button lies. Cost: a few lines of text, drawn once already; no allocation.
 pub(crate) fn draw_readout(
-    canvas: &mut crate::canvas::Canvas,
-    (text, look): (&crate::text::Text, &crate::widgets::Look),
+    canvas: &mut t3dd_controls::canvas::Canvas,
+    (text, look): (&t3dd_controls::text::Text, &t3dd_controls::widgets::Look),
     (header, status): (ReadoutPlace, ReadoutPlace),
     (words, ink): (&crate::readout::Words, Pixel),
     shown: crate::ui::Look,
 ) -> Rect {
-    crate::widgets::Words::write_right(
+    t3dd_controls::widgets::Words::write_right(
         canvas,
         text,
         (status.right, status.y, status.height),
@@ -638,10 +639,11 @@ pub(crate) fn draw_readout(
     let (figures, wide) = readout_figures((text, look), words);
     let room = look.labelled_tool.0;
     let width =
-        crate::widgets::ToolButton::labelled_width(text, look, (READOUT_STYLE, ""), false) + wide;
+        t3dd_controls::widgets::ToolButton::labelled_width(text, look, (READOUT_STYLE, ""), false)
+            + wide;
     let rect = Rect::new(header.right - width, header.y, width, header.height);
-    let state = crate::widgets::ButtonState::hovering(shown != crate::ui::Look::Resting);
-    crate::widgets::ToolButton::draw_labelled(
+    let state = t3dd_controls::widgets::ButtonState::hovering(shown != crate::ui::Look::Resting);
+    t3dd_controls::widgets::ToolButton::draw_labelled(
         canvas,
         (text, look),
         (None, rect.control()),
@@ -651,7 +653,7 @@ pub(crate) fn draw_readout(
     );
     // Each figure at the end of its room, inside the button's margins, the rule before it.
     let numbers = [ink, ink, look.text];
-    let rule = crate::widgets::Rule::parting_length(look);
+    let rule = t3dd_controls::widgets::Rule::parting_length(look);
     for (figure, number_ink) in figures.into_iter().zip(numbers) {
         if figure.room == 0 {
             continue;
@@ -659,7 +661,12 @@ pub(crate) fn draw_readout(
         let at = rect.x + room + figure.at;
         if figure.ruled {
             let place = Rect::new(at - rule, header.y, rule, header.height);
-            crate::widgets::Rule::parting(canvas, look, place.control(), crate::widgets::Lay::Row);
+            t3dd_controls::widgets::Rule::parting(
+                canvas,
+                look,
+                place.control(),
+                t3dd_controls::widgets::Lay::Row,
+            );
         }
         // Its parts as measured once, within its room by its making: nothing to cut.
         let mut x = at + figure.room - written_width(&figure.parts);
@@ -668,7 +675,7 @@ pub(crate) fn draw_readout(
             .into_iter()
             .zip([look.muted, number_ink, look.muted])
         {
-            crate::widgets::Words::write_whole(
+            t3dd_controls::widgets::Words::write_whole(
                 canvas,
                 text,
                 (x, header.y, header.height),
@@ -693,7 +700,7 @@ fn labelled(
     words: &str,
     (icon, tint): (Icon, Pixel),
 ) -> i64 {
-    let tagged = crate::widgets::Tagged {
+    let tagged = t3dd_controls::widgets::Tagged {
         glyph: (icon, tint),
         words: (words, Style::Label, theme::MUTED),
         sizes: (paint.p(theme::ICON_TINY), paint.p(theme::HEADER_SPACES.1)),
@@ -958,7 +965,7 @@ pub(crate) fn rails(
                     let new = Hit::Act(Action::Window(WindowKind::NewDocument, true));
                     paint.note(rect, new);
                     let hovered = paint.ui.look(new) != crate::ui::Look::Resting;
-                    crate::widgets::ToolButton::draw_create(
+                    t3dd_controls::widgets::ToolButton::draw_create(
                         paint.canvas,
                         (paint.text, &look),
                         rect.control(),
@@ -976,7 +983,7 @@ pub(crate) fn rails(
                     paint.tool(rect, hit, panel_icon(panel), ToolHost::Rail, tool);
                 }
                 RailItem::Ghost(panel) => {
-                    crate::widgets::RailDrag::draw_ghost(
+                    t3dd_controls::widgets::RailDrag::draw_ghost(
                         paint.canvas,
                         (paint.text, &look),
                         panel_icon(panel),
@@ -984,10 +991,18 @@ pub(crate) fn rails(
                     );
                 }
                 RailItem::Slot => {
-                    crate::widgets::RailDrag::draw_slot(paint.canvas, &look, rect.control());
+                    t3dd_controls::widgets::RailDrag::draw_slot(
+                        paint.canvas,
+                        &look,
+                        rect.control(),
+                    );
                 }
                 RailItem::Empty => {
-                    crate::widgets::RailDrag::draw_empty(paint.canvas, &look, rect.control());
+                    t3dd_controls::widgets::RailDrag::draw_empty(
+                        paint.canvas,
+                        &look,
+                        rect.control(),
+                    );
                 }
                 RailItem::Rule => paint.rule(rect.x, rect.y, rect.width),
             }
@@ -998,7 +1013,7 @@ pub(crate) fn rails(
 /// Paints the icon of `panel` carried, its middle at the pointer `at`, over everything else.
 pub(crate) fn carried_icon(paint: &mut Paint<'_>, panel: PanelId, at: (f64, f64)) {
     let look = paint.inputs.look;
-    crate::widgets::RailDrag::draw_carried(
+    t3dd_controls::widgets::RailDrag::draw_carried(
         (&mut *paint.canvas, &mut paint.inputs.carried_shadow),
         (paint.text, &look),
         panel_icon(panel),
@@ -1105,7 +1120,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         } else {
             Icon::Log
         };
-        let tagged = crate::widgets::Tagged {
+        let tagged = t3dd_controls::widgets::Tagged {
             glyph: (icon, ink),
             words: (words, Style::Label, ink),
             sizes: (small, glyph_gap),
@@ -1139,7 +1154,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     right = history.x - between;
     // The tasks under way, shown only while one runs (a world being made).
     if state.editor.making.is_some() {
-        let tagged = crate::widgets::Tagged {
+        let tagged = t3dd_controls::widgets::Tagged {
             glyph: (Icon::Gauge, theme::TEXT),
             words: (paint.word(Label::TaskOne), Style::Label, theme::TEXT),
             sizes: (small, glyph_gap),
@@ -1165,10 +1180,14 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         );
         // Its face at the measure of the status bar (§4.13): its words in its small text, muted,
         // its bar, its share.
-        let width = crate::widgets::status_task_width(paint.text, &look, words);
-        let face =
-            crate::widgets::Rect::new(chevron_x - glyph_gap - width, line.y, width, line.height);
-        crate::widgets::draw_status_task(
+        let width = t3dd_controls::widgets::status_task_width(paint.text, &look, words);
+        let face = t3dd_controls::widgets::Rect::new(
+            chevron_x - glyph_gap - width,
+            line.y,
+            width,
+            line.height,
+        );
+        t3dd_controls::widgets::draw_status_task(
             paint.canvas,
             (paint.text, &look),
             face,
@@ -1180,7 +1199,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         );
         right = face.x - between;
     }
-    let bridge = crate::widgets::Tagged {
+    let bridge = t3dd_controls::widgets::Tagged {
         glyph: (BRIDGE_GLYPH, theme::MUTED),
         words: (paint.word(Label::BridgeOff), Style::Label, theme::MUTED),
         sizes: (small, glyph_gap),
@@ -1251,7 +1270,7 @@ mod tests {
             body.contains("rect.right() - paint.p(theme::GUTTER) - button"),
             "the settings end the header, a gutter in"
         );
-        let icons = include_str!("icons.rs");
+        let icons = include_str!("../../../crates/t3dd_controls/src/icons.rs");
         assert!(!icons.contains("Fullscreen"), "no glyph of the full screen");
         let labels = include_str!("labels.rs");
         assert!(!labels.contains("Fullscreen"), "no words of its button");
@@ -1267,12 +1286,12 @@ mod tests {
         let editor = Editor::new(crate::history::DEPTH);
         let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
         let zones = crate::editor::arrange(size, scale, &editor, crate::editor::Sizes::OPENING);
-        let text = crate::widgets::test_kit::text(scale);
-        let mut canvas = crate::canvas::Canvas::with_capacity((size.0 * size.1) as usize);
+        let text = crate::test_kit::text(scale);
+        let mut canvas = t3dd_controls::canvas::Canvas::with_capacity((size.0 * size.1) as usize);
         canvas.resize(size.0, size.1);
         let mut ui = crate::ui::Ui::new();
         let mut inputs = crate::ui::Inputs::new();
-        inputs.look = crate::widgets::Look::chart(scale);
+        inputs.look = crate::test_kit::look(scale);
         let state = FrameState {
             editor: &editor,
             project: "sample-project",
@@ -1432,7 +1451,7 @@ mod tests {
             ]
         );
         // The « + » under the pointer or held: the darker green of creation.
-        assert_eq!(theme::CREATE_HOVER, crate::canvas::rgb(14, 146, 0));
+        assert_eq!(t3dd_controls::theme::CREATE_HOVER, 0x0e_92_00);
         // The rule is one point high: two pixels at two pixels to the point, the next button
         // lower by as much.
         let sharp = RailLay::new(2.0);
@@ -1761,15 +1780,25 @@ mod tests {
     #[test]
     fn each_line_of_the_menu_of_the_project_lies_where_the_menu_finds_it() {
         // Its rules are thinner than a line: a line after them is not a pitch of lines lower.
-        let look = crate::widgets::Look::chart(2.0);
+        let look = crate::test_kit::look(2.0);
         let lines = &project_lines(Language::French, "sample-project");
-        let mut menu = crate::widgets::Menu::default();
-        menu.open_under(crate::widgets::Rect::new(0, 0, 200, 40), None);
+        let mut menu = t3dd_controls::widgets::Menu::default();
+        menu.open_under(t3dd_controls::widgets::Rect::new(0, 0, 200, 40), None);
         let size = (400, 600);
         for (index, line) in lines.iter().enumerate() {
-            let row = menu.line_rect(&look, lines, (size, index));
-            let middle = row.map(crate::widgets::Rect::middle);
-            let found = middle.and_then(|point| menu.line_at(&look, lines, (size, point)));
+            let row = menu.line_rect(
+                &look,
+                &t3dd_controls::widgets::Entries(lines),
+                (size, index),
+            );
+            let middle = row.map(t3dd_controls::widgets::Rect::middle);
+            let found = middle.and_then(|point| {
+                menu.line_at(
+                    &look,
+                    &t3dd_controls::widgets::Entries(lines),
+                    (size, point),
+                )
+            });
             match line {
                 MenuEntry::Separator => assert_eq!(found, None, "the rule {index}"),
                 _ => assert_eq!(found.map(|(at, _)| at), Some(index), "the line {index}"),
@@ -1777,7 +1806,11 @@ mod tests {
         }
         // A pitch of lines from the top does not find « Ouvrir un projet » past two rules.
         let pitched = (look.menu_padding + 5 * look.control + look.control / 2) as f32;
-        let found = menu.line_at(&look, lines, (size, (100.0, pitched)));
+        let found = menu.line_at(
+            &look,
+            &t3dd_controls::widgets::Entries(lines),
+            (size, (100.0, pitched)),
+        );
         assert_ne!(found.map(|(at, _)| at), Some(5));
     }
 
@@ -1918,7 +1951,7 @@ mod tests {
     /// The width of words measured as they are written: their number apart from the words around
     /// it.
     fn by_parts(
-        text: &crate::text::Text,
+        text: &t3dd_controls::text::Text,
         (line, (start, end)): crate::readout::Numbered<'_>,
     ) -> i64 {
         [&line[..start], &line[start..end], &line[end..]]
@@ -1931,15 +1964,15 @@ mod tests {
     /// button lies, and the columns from its start where a rule of a bar stands (a run of the
     /// colour of an edge as long as the rule, down the column).
     fn readout_drawn(
-        (text, look): (&crate::text::Text, &crate::widgets::Look),
+        (text, look): (&t3dd_controls::text::Text, &t3dd_controls::widgets::Look),
         words: &crate::readout::Words,
-    ) -> (crate::canvas::Canvas, Rect, Vec<i64>) {
+    ) -> (t3dd_controls::canvas::Canvas, Rect, Vec<i64>) {
         let place = ReadoutPlace {
             right: 590,
             y: 4,
             height: look.control,
         };
-        let mut canvas = crate::canvas::Canvas::with_capacity(600 * 72);
+        let mut canvas = t3dd_controls::canvas::Canvas::with_capacity(600 * 72);
         canvas.resize(600, 72);
         let button = draw_readout(
             &mut canvas,
@@ -1968,10 +2001,7 @@ mod tests {
     /// before it; no « · », no bracket. A longer time, 120,0 ms, widens its own room alone.
     #[test]
     fn the_figures_of_the_readout_keep_their_units_and_rules_in_place_whatever_their_digits() {
-        let (look, text) = (
-            crate::widgets::Look::chart(2.0),
-            crate::widgets::test_kit::text(2.0),
-        );
+        let (look, text) = (crate::test_kit::look(2.0), crate::test_kit::text(2.0));
         let line = |words: &crate::readout::Words| {
             format!("{}|{}|{}", words.rate, words.work, words.memory)
         };
@@ -2074,10 +2104,7 @@ mod tests {
     /// first ink a margin in; at rest the memory alone, no rule.
     #[test]
     fn the_readout_starts_with_its_figure_and_no_glyph_before_it() {
-        let (look, text) = (
-            crate::widgets::Look::chart(1.0),
-            crate::widgets::test_kit::text(1.0),
-        );
+        let (look, text) = (crate::test_kit::look(1.0), crate::test_kit::text(1.0));
         let room = look.labelled_tool.0;
         let moving = readout_after(
             std::time::Duration::from_micros(8_333),
@@ -2101,7 +2128,7 @@ mod tests {
                 .sum::<i64>();
             assert_eq!(
                 button.width,
-                2 * room + figures + rules * crate::widgets::Rule::parting_length(&look),
+                2 * room + figures + rules * t3dd_controls::widgets::Rule::parting_length(&look),
                 "{}",
                 words.rate
             );

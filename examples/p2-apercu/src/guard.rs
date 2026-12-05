@@ -1,9 +1,9 @@
-//! A guard over the sources of the window: no file outside the components (`widgets/`) draws
-//! anything itself. Words, a glyph, a rule, a ground, a card, a field, a button, a list, a line:
-//! each is drawn by its component, which every panel and window places.
+//! A guard over the sources of the window: no file of the editor draws anything itself, the
+//! components (`t3dd_controls`) drawing for it. Words, a glyph, a rule, a ground, a card, a field,
+//! a button, a list, a line: each is drawn by its component, which every panel and window places.
 //!
-//! How it tells: it reads every source file under `src/` outside `widgets/`, but for the files
-//! set aside below, each with its reason; it drops the lines of comments and the module of tests
+//! How it tells: it reads every source file under `src/`, but for the files set aside below, each
+//! with its reason; it drops the lines of comments and the module of tests
 //! at the end of a file, joins the rest without its spaces (a call cut over several lines is read
 //! whole), and looks for the primitives of drawing: filling, blending or mixing pixels, writing
 //! words, laying a glyph, the shapes of the components called from outside them. One is enough
@@ -13,8 +13,8 @@
 //! (a new primitive must be added to its list); a call of one of these names that draws nothing
 //! fails it, and is renamed.
 //!
-//! A second guard reads every source under `src/`, the components too (but their tests), for a
-//! component written twice, by the signs of its writing ([`ONCE`]): a second editing of a line of
+//! A second guard reads every source under `src/` and those of the components (but their tests),
+//! for a component written twice, by the signs of its writing ([`ONCE`]): a second editing of a line of
 //! text (an edit made, the caret of a text kept), a second filter of a list by the words typed
 //! (letters compared in small letters), a second floating list (a surface framed whose lines are
 //! laid by the file itself). It sees those signs only: a second list written with other words, a
@@ -23,24 +23,23 @@
 
 use std::path::Path;
 
-/// The files and folders under `src/` that draw by nature, each with its reason.
-const ASIDE: [(&str, &str); 9] = [
-    ("canvas.rs", "the canvas: the primitives themselves"),
+/// The files under `src/` that draw by nature, each with its reason.
+const ASIDE: [(&str, &str); 3] = [
     (
         "bands.rs",
         "the scene of the view drawn on several cores, a band of its rows to each",
     ),
-    ("text.rs", "the text: it lays the letters"),
-    ("text", "the text: its parts and tests"),
-    ("font.rs", "the text without a font: it lays its dots"),
-    ("icons.rs", "the glyphs: it draws each one"),
     (
         "space.rs",
         "the scene of the view: the world drawn in 3D, not an element of the interface",
     ),
-    ("widgets.rs", "the root of the components and their look"),
     ("guard.rs", "this guard: it names the primitives"),
 ];
+
+/// The sources of the components, beside those of the editor.
+fn controls_sources() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/t3dd_controls/src")
+}
 
 /// The primitives of drawing, as written without spaces.
 const PRIMITIVES: [&str; 16] = [
@@ -197,9 +196,8 @@ fn sources(
 fn no_file_outside_the_components_draws_anything_itself() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
-    // Outside `widgets/` and the files set aside.
-    let set_aside =
-        |named: &str| named == "widgets" || ASIDE.iter().any(|(aside, _)| *aside == named);
+    // But the files set aside.
+    let set_aside = |named: &str| ASIDE.iter().any(|(aside, _)| *aside == named);
     sources(&folder, "", set_aside, &mut files);
     assert!(files.len() > 10, "the sources are read: {files:?}");
     let mut drawn = Vec::new();
@@ -215,8 +213,8 @@ fn no_file_outside_the_components_draws_anything_itself() {
     drawn.sort();
     assert!(
         drawn.is_empty(),
-        "drawn by hand outside the components: place the component of widgets/ (or write the one \
-         that is missing there): {drawn:?}"
+        "drawn by hand outside the components: place the component of t3dd_controls (or ask for \
+         the one that is missing there): {drawn:?}"
     );
 }
 
@@ -300,6 +298,7 @@ fn no_component_is_written_twice() {
         named.ends_with("tests.rs") || named.ends_with("test_kit.rs") || named == "guard.rs"
     };
     sources(&folder, "", tests, &mut files);
+    sources(&controls_sources(), "", tests, &mut files);
     assert!(
         files.iter().any(|(name, _)| name == "widgets/menu.rs"),
         "the components are read: {files:?}"
@@ -317,12 +316,12 @@ fn no_component_is_written_twice() {
     twice.sort();
     assert!(
         twice.is_empty(),
-        "a component written a second time: place the one of widgets/ (or extend it with what it \
+        "a component written a second time: place the one of t3dd_controls (or ask for what it \
          lacks): {twice:?}"
     );
     // Each debt still holds: one paid is taken off the list.
     for (file, what, _) in SECOND {
-        let path = folder.join(file);
+        let path = controls_sources().join(file);
         let source = std::fs::read_to_string(&path).unwrap_or_default();
         let read = read(&source);
         let still = ONCE

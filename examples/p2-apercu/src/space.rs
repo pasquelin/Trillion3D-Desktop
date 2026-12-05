@@ -27,9 +27,9 @@ use t3dd_math::transcendental::{atan_f32, pow_f32, sin_f32, tan_f32};
 use t3dd_math::{Aabb, Affine, Mat4, Plane, Quat, Ray, Vec3, Vec4};
 
 use crate::bands::Bands;
-use crate::canvas::{Canvas, Pixel};
 use crate::swarm::Swarm;
 use crate::theme;
+use t3dd_controls::canvas::{Canvas, Pixel};
 
 /// The vertical field of view of the camera, in radians: the one the bar of the view starts on.
 pub(crate) const FIELD_OF_VIEW: f32 = theme::FIELD_OF_VIEW_DEGREES.to_radians() as f32;
@@ -1208,48 +1208,6 @@ pub(crate) struct Target<'a> {
 }
 
 impl<'a> Target<'a> {
-    /// A target of the `viewport` of `canvas`; `depth` holds a value per pixel of the viewport,
-    /// set to [`FAR`] here. `None` when the viewport is empty, not wholly in the image or wholly
-    /// out of its clip. For the tests, which draw without the bands.
-    #[cfg(test)]
-    pub(crate) fn new(
-        canvas: &'a mut Canvas,
-        depth: &'a mut [f32],
-        viewport: Viewport,
-    ) -> Option<Self> {
-        let pixels = usize::try_from(viewport.width * viewport.height).ok()?;
-        if !viewport.fits(canvas) || depth.len() < pixels {
-            return None;
-        }
-        let area = (viewport.left, viewport.top, viewport.width, viewport.height);
-        let (left, top, width, height) = canvas.clip_of(area)?;
-        let depth = &mut depth[..pixels];
-        depth.fill(FAR);
-        let (pixels, stride) = canvas.pixels_mut();
-        Some(Self {
-            pixels,
-            depth,
-            viewport,
-            within: Viewport {
-                left,
-                top,
-                width,
-                height,
-            },
-            rows: (top, top + height),
-            pixel_at: Layout {
-                stride,
-                left: 0,
-                top: 0,
-            },
-            depth_at: Layout {
-                stride: viewport.width as usize,
-                left: viewport.left,
-                top: viewport.top,
-            },
-        })
-    }
-
     /// A target of the rows `band` of `viewport` alone, from the first to the one past the end,
     /// whose pixels and depths are kept in `pixels` and `depth`, rows as wide as the view, the
     /// first of the band at the row `first` there.
@@ -2186,7 +2144,7 @@ pub(crate) fn fingerprint(canvas: &Canvas, viewport: Viewport) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::canvas::rgb;
+    use t3dd_controls::canvas::rgb;
 
     const VIEW: Viewport = Viewport {
         left: 10,
@@ -2205,6 +2163,104 @@ mod tests {
         let mut canvas = Canvas::with_capacity(240 * 140);
         canvas.resize(240, 140);
         canvas
+    }
+
+    /// An image a target draws into, its pixels cleared, rows packed: what the image of the
+    /// window holds, drawn without the bands.
+    struct Image {
+        pixels: Vec<Pixel>,
+        width: u32,
+        height: u32,
+    }
+
+    impl Image {
+        fn new(width: u32, height: u32) -> Self {
+            Self {
+                pixels: vec![Pixel::default(); width as usize * height as usize],
+                width,
+                height,
+            }
+        }
+
+        /// The pixel at `x`, `y`, if inside the image.
+        fn pixel(&self, x: i64, y: i64) -> Option<Pixel> {
+            let inside =
+                (0..i64::from(self.width)).contains(&x) && (0..i64::from(self.height)).contains(&y);
+            inside.then(|| self.pixels[y as usize * self.width as usize + x as usize])
+        }
+
+        /// Its bytes, rows packed top to bottom.
+        fn bytes(&self) -> &[u8] {
+            self.pixels.as_flattened()
+        }
+    }
+
+    /// What the tests read of an image, drawn by a target or by the space into the image of the
+    /// window.
+    trait Read {
+        fn pixel(&self, x: i64, y: i64) -> Option<Pixel>;
+        fn bytes(&self) -> &[u8];
+    }
+
+    impl Read for Image {
+        fn pixel(&self, x: i64, y: i64) -> Option<Pixel> {
+            Image::pixel(self, x, y)
+        }
+        fn bytes(&self) -> &[u8] {
+            Image::bytes(self)
+        }
+    }
+
+    impl Read for Canvas {
+        fn pixel(&self, x: i64, y: i64) -> Option<Pixel> {
+            Canvas::pixel(self, x, y)
+        }
+        fn bytes(&self) -> &[u8] {
+            Canvas::bytes(self)
+        }
+    }
+
+    /// An image of 240 by 140 pixels, the size of [`canvas`].
+    fn blank_image() -> Image {
+        Image::new(240, 140)
+    }
+
+    /// A target of the `viewport` of `image`; `depth` holds a value per pixel of the viewport,
+    /// set to [`FAR`] here. `None` when the viewport is empty or not wholly in the image.
+    fn target_on<'a>(
+        image: &'a mut Image,
+        depth: &'a mut [f32],
+        viewport: Viewport,
+    ) -> Option<Target<'a>> {
+        let pixels = usize::try_from(viewport.width * viewport.height).ok()?;
+        let fits = viewport.width > 0
+            && viewport.height > 0
+            && viewport.left >= 0
+            && viewport.top >= 0
+            && viewport.right() <= i64::from(image.width)
+            && viewport.bottom() <= i64::from(image.height);
+        if !fits || depth.len() < pixels {
+            return None;
+        }
+        let depth = &mut depth[..pixels];
+        depth.fill(FAR);
+        Some(Target {
+            pixels: &mut image.pixels,
+            depth,
+            viewport,
+            within: viewport,
+            rows: (viewport.top, viewport.bottom()),
+            pixel_at: Layout {
+                stride: image.width as usize,
+                left: 0,
+                top: 0,
+            },
+            depth_at: Layout {
+                stride: viewport.width as usize,
+                left: viewport.left,
+                top: viewport.top,
+            },
+        })
     }
 
     fn near(a: f32, b: f32) -> bool {
@@ -2279,10 +2335,10 @@ mod tests {
 
     #[test]
     fn a_triangle_out_of_view_draws_nothing() {
-        let mut image = canvas();
+        let mut image = blank_image();
         let before = image.bytes().to_vec();
         let mut depth = vec![FAR; 200 * 100];
-        let Some(mut target) = Target::new(&mut image, &mut depth, VIEW) else {
+        let Some(mut target) = target_on(&mut image, &mut depth, VIEW) else {
             panic!("a view");
         };
         let point = |x: f32, y: f32| ScreenPoint { x, y, depth: 0.5 };
@@ -2308,9 +2364,9 @@ mod tests {
     #[test]
     fn the_nearer_triangle_hides_the_farther_one_and_nothing_spills() {
         let point = |x: f32, y: f32, depth: f32| ScreenPoint { x, y, depth };
-        let mut image = canvas();
+        let mut image = blank_image();
         let mut depth = vec![FAR; 200 * 100];
-        let Some(mut target) = Target::new(&mut image, &mut depth, VIEW) else {
+        let Some(mut target) = target_on(&mut image, &mut depth, VIEW) else {
             panic!("a view");
         };
         // The nearer first, then a farther one over it, then one far larger than the view.
@@ -2359,10 +2415,10 @@ mod tests {
             y,
             depth: ON_TOP,
         };
-        let mut image = canvas();
+        let mut image = blank_image();
         let mut depth = vec![FAR; 200 * 100];
         {
-            let Some(mut target) = Target::new(&mut image, &mut depth, VIEW) else {
+            let Some(mut target) = target_on(&mut image, &mut depth, VIEW) else {
                 panic!("a view");
             };
             target.line(point(40.0, 50.5), point(120.0, 50.5), RED, 3);
@@ -2623,9 +2679,9 @@ mod tests {
         let mut camera = Camera::START;
         camera.approach(15.0);
         let scene = Scene::new(&camera, VIEW, None);
-        let mut image = canvas();
+        let mut image = blank_image();
         let mut depth = vec![FAR; 200 * 100];
-        let Some(mut target) = Target::new(&mut image, &mut depth, VIEW) else {
+        let Some(mut target) = target_on(&mut image, &mut depth, VIEW) else {
             panic!("a view");
         };
         let white = rgb(200, 200, 200);
@@ -2656,9 +2712,9 @@ mod tests {
         let mut close = Camera::START;
         close.approach(1000.0);
         let scene = Scene::new(&close, VIEW, None);
-        let mut image = canvas();
+        let mut image = blank_image();
         let mut depth = vec![FAR; 200 * 100];
-        let Some(mut target) = Target::new(&mut image, &mut depth, VIEW) else {
+        let Some(mut target) = target_on(&mut image, &mut depth, VIEW) else {
             panic!("a view");
         };
         scene.cube(&mut target, (scene.eye, Vec3::splat(CUBE_HALF)), white);
@@ -2666,7 +2722,7 @@ mod tests {
             depth.iter().all(|value| *value == FAR),
             "inside a cube, nothing"
         );
-        let Some(mut target) = Target::new(&mut image, &mut depth, VIEW) else {
+        let Some(mut target) = target_on(&mut image, &mut depth, VIEW) else {
             panic!("a view");
         };
         // Its centre just past the reach of its side, the near plane through its corners.
@@ -2773,7 +2829,7 @@ mod tests {
     }
 
     /// The pixels of `image` of colour `ink`.
-    fn count(image: &Canvas, ink: Pixel) -> usize {
+    fn count(image: &dyn Read, ink: Pixel) -> usize {
         image
             .bytes()
             .as_chunks::<4>()
@@ -2784,7 +2840,7 @@ mod tests {
     }
 
     /// Whether `image` has a pixel of `ink` within `reach` pixels of `point`.
-    fn ink_near(image: &Canvas, ink: Pixel, point: (f64, f64), reach: i64) -> bool {
+    fn ink_near(image: &dyn Read, ink: Pixel, point: (f64, f64), reach: i64) -> bool {
         let (x, y) = (point.0 as i64, point.1 as i64);
         (x - reach..=x + reach)
             .flat_map(|x| (y - reach..=y + reach).map(move |y| (x, y)))
@@ -2804,10 +2860,9 @@ mod tests {
         let scene = Scene::new(&camera, view, None);
         let chosen = (TARGET, Vec3::splat(CUBE_HALF));
         let draw = |lit| {
-            let mut image = Canvas::with_capacity(1200 * 800);
-            image.resize(1200, 800);
+            let mut image = Image::new(1200, 800);
             let mut depth = vec![FAR; 1200 * 800];
-            let Some(mut target) = Target::new(&mut image, &mut depth, view) else {
+            let Some(mut target) = target_on(&mut image, &mut depth, view) else {
                 panic!("a view");
             };
             scene.handles(&mut target, chosen, lit);
@@ -2903,7 +2958,14 @@ mod tests {
                 }
             }
         }
-        assert_eq!(count(&image, theme::AXIS_Y), 0, "no axis standing up");
+        assert_eq!(
+            count(
+                &image,
+                t3dd_controls::canvas::rgb_word(t3dd_controls::theme::AXIS_Y)
+            ),
+            0,
+            "no axis standing up"
+        );
         // As thick as the web's: its lines one point, its axes one point and a half (three pixels
         // at two pixels a point).
         assert_eq!(
@@ -2976,7 +3038,7 @@ mod tests {
 
     /// The lines of the floor alone, without its axes, seen by `camera` on `view` at `scale`, the
     /// step of the grid at the start, over its ground (the sky of the view), and the ground alone.
-    fn floor_and_ground(camera: &Camera, view: Viewport, scale: f64) -> (Canvas, Canvas) {
+    fn floor_and_ground(camera: &Camera, view: Viewport, scale: f64) -> (Image, Image) {
         floor_and_ground_stepped(camera, view, (scale, theme::GRID_STEP))
     }
 
@@ -2985,27 +3047,26 @@ mod tests {
         camera: &Camera,
         view: Viewport,
         (scale, step): (f64, f64),
-    ) -> (Canvas, Canvas) {
+    ) -> (Image, Image) {
         let mut grid = Scene::new(camera, view, None).floor_grid(scale, step);
         grid.shares.1 = 0.0;
         floor_of(&grid, view)
     }
 
     /// The floor of `grid` on `view` over its ground, and the ground alone.
-    fn floor_of(grid: &FloorGrid, view: Viewport) -> (Canvas, Canvas) {
+    fn floor_of(grid: &FloorGrid, view: Viewport) -> (Image, Image) {
         let pixels = (view.width * view.height) as usize;
         let blank = || {
-            let mut image = Canvas::with_capacity(pixels);
-            image.resize(view.width as u32, view.height as u32);
+            let mut image = Image::new(view.width as u32, view.height as u32);
             let mut depth = vec![FAR; pixels];
-            if let Some(mut target) = Target::new(&mut image, &mut depth, view) {
+            if let Some(mut target) = target_on(&mut image, &mut depth, view) {
                 target.ground();
             }
             image
         };
         let (mut floor, ground) = (blank(), blank());
         let mut depth = vec![FAR; pixels];
-        let Some(mut target) = Target::new(&mut floor, &mut depth, view) else {
+        let Some(mut target) = target_on(&mut floor, &mut depth, view) else {
             panic!("the view is within the image");
         };
         target.floor(grid);
@@ -3191,7 +3252,7 @@ mod tests {
     /// inked, and the share of the edges of its ink that run another way than most (more than
     /// [`OTHER_WAY`] from the main way, read from the tensor of their structure): near none for
     /// lines all parallel (a hatching), much for lines of two ways crossing.
-    fn hatching(floor: &Canvas, ground: &Canvas, (x, y, side): (i64, i64, i64)) -> (f32, f32) {
+    fn hatching(floor: &Image, ground: &Image, (x, y, side): (i64, i64, i64)) -> (f32, f32) {
         let ink = |x: i64, y: i64| -> f32 {
             match (floor.pixel(x, y), ground.pixel(x, y)) {
                 (Some(drawn), Some(under)) => (0..3)
@@ -3481,7 +3542,7 @@ mod tests {
     /// two ways have [`LINE_PIXELS`] such pixels at least.
     fn ink_by_way(
         (camera, view): (&Camera, Viewport),
-        (floor, ground): (&Canvas, &Canvas),
+        (floor, ground): (&Image, &Image),
         (x, y, (width, height)): (i64, i64, (i64, i64)),
     ) -> Vec<(f32, f32, f32)> {
         let mut found = Vec::new();
@@ -3776,9 +3837,9 @@ mod tests {
                 image
             };
             // Drawn whole, at once, on this thread.
-            let mut whole = blank();
+            let mut whole = Image::new(width, height);
             let mut depth = vec![FAR; pixels];
-            let Some(mut target) = Target::new(&mut whole, &mut depth, view) else {
+            let Some(mut target) = target_on(&mut whole, &mut depth, view) else {
                 panic!("the view is within the image");
             };
             target.ground();

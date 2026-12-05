@@ -15,10 +15,10 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowId};
 
-use crate::canvas::Canvas;
 use crate::panes::{Pane, PaneKind, Place};
 use crate::presenter::Gpu;
-use crate::widgets;
+use t3dd_controls::canvas::Canvas;
+use t3dd_controls::widgets;
 
 /// Whose control a surface is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -407,13 +407,19 @@ impl SurfaceHost {
             return Ok(());
         };
         pane.begin(gpu, main)?;
+        // Drawn once, at the call the surface makes.
+        let mut draw = Some(draw);
         // At the size of the canvas, the window's, less the margins of its shadow: the content
         // fills it whole, never a band of it left undrawn when the system rounded the window to
         // its points. A bubble of help casts the shadow of its own corners.
         self.drawn = Some(widgets::floating(
             (&mut pane.canvas, &mut self.content, &mut self.shadow),
             (look, shown.owner == Owner::Tip),
-            draw,
+            &mut |canvas, size| {
+                if let Some(draw) = draw.take() {
+                    draw(canvas, size);
+                }
+            },
         ));
         pane.present(gpu)
     }
@@ -473,7 +479,7 @@ mod tests {
 
     use super::{Focus, Followed, Frame, Owner, Shown, SurfaceHost, move_to, show_over};
 
-    use crate::widgets::Rect;
+    use t3dd_controls::widgets::Rect;
 
     /// The wheel over each sort of surface gives the clock only to the lists with a bar: one pass
     /// of the clock for each of those two, none for a menu.
@@ -522,11 +528,8 @@ mod tests {
     /// that moved, or nothing shown, places it.
     #[test]
     fn a_surface_asked_again_for_the_same_is_not_placed_again() {
-        use crate::widgets::{Event, Mods, Select};
-        let (text, look) = (
-            crate::widgets::test_kit::text(1.0),
-            crate::widgets::Look::chart(1.0),
-        );
+        use t3dd_controls::widgets::{Event, Mods, Select};
+        let (text, look) = (crate::test_kit::text(1.0), crate::test_kit::look(1.0));
         let mut host = SurfaceHost::default();
         // A list opened by a click on its field: the surface its control gives.
         let anchor = Rect::new(40, 60, 100, look.control);
@@ -667,8 +670,8 @@ mod tests {
     fn a_click_on_a_line_of_a_menu_or_a_submenu_falls_on_that_line_past_the_margin_of_the_shadow() {
         let lines = &crate::shell::project_lines(crate::labels::Language::French, "sample-project");
         for scale in [1.0, 2.0] {
-            let look = crate::widgets::Look::chart(scale);
-            let mut menu = crate::widgets::Menu::default();
+            let look = crate::test_kit::look(scale);
+            let mut menu = t3dd_controls::widgets::Menu::default();
             menu.open_under(Rect::new(0, 0, 200, 40), None);
             let size = (400, 600);
             // The host of a menu, then the one of a submenu: the same margins, its own window.
@@ -677,7 +680,11 @@ mod tests {
                 let (left, top, ..) = host.margins;
                 assert!(left > 0 && top > 0, "a margin for the shadow at {scale}");
                 for index in 0..lines.len() {
-                    let Some(row) = menu.line_rect(&look, lines, (size, index)) else {
+                    let Some(row) = menu.line_rect(
+                        &look,
+                        &t3dd_controls::widgets::Entries(lines),
+                        (size, index),
+                    ) else {
                         continue;
                     };
                     let in_window = (
@@ -687,11 +694,19 @@ mod tests {
                     let Some((x, y)) = host.pointer_at(Some(in_window)) else {
                         panic!("the pointer over the window");
                     };
-                    let found = menu.line_at(&look, lines, (size, (x as f32, y as f32)));
+                    let found = menu.line_at(
+                        &look,
+                        &t3dd_controls::widgets::Entries(lines),
+                        (size, (x as f32, y as f32)),
+                    );
                     assert_eq!(
                         found.map(|(at, _)| at),
-                        menu.line_at(&look, lines, (size, row.middle()))
-                            .map(|(at, _)| at),
+                        menu.line_at(
+                            &look,
+                            &t3dd_controls::widgets::Entries(lines),
+                            (size, row.middle())
+                        )
+                        .map(|(at, _)| at),
                         "the line {index} at {scale}"
                     );
                     assert_eq!((x as i64, y as i64), (row.x + row.w / 2, row.y + row.h / 2));

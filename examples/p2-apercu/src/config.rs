@@ -22,16 +22,16 @@ use std::borrow::Cow;
 
 use t3dd_settings::{ScalarKind, SettingKey, SettingValue, Shape};
 
-use crate::canvas::{Canvas, Pixel};
 use crate::command::{self, Action, Combination, Held, KeyContext, SLOTS};
 use crate::engine_settings::EngineSettings;
-use crate::icons::Icon;
 use crate::labels::{Label, Language};
 use crate::sample_data::{self, Choice, Kind, PageId, RENDER_GROUPS, Samples, Value};
 use crate::session::Session;
-use crate::text::{Style, Text};
-use crate::widgets::WindowHead;
-use crate::widgets::{
+use t3dd_controls::canvas::{Canvas, Pixel};
+use t3dd_controls::icons::Icon;
+use t3dd_controls::text::{Style, Text};
+use t3dd_controls::widgets::WindowHead;
+use t3dd_controls::widgets::{
     self, AlertLine, Button, ButtonKind, ButtonState, CaptureIntent, Chip, ColorField, ColorIntent,
     Cursor, DialogWords, EmptyState, Event, FieldKind, Intent, Key, KeyCapture, Look, Mods,
     NavIntent, NavList, NavPage, NumberField, NumberSpec, Rect, ResetButton, ScrollBar,
@@ -2148,27 +2148,33 @@ impl Config {
         let typed = |row: &Row| {
             row.settable() && matches!(row.control, Control::Text(_) | Control::Number(..))
         };
-        // The search comes first, then each line at its place on the page.
+        // The search comes first, then each line at its place on the page, in one column; each
+        // known by its number: the search 0, a line one past its index.
+        let at_place = |at: usize| (at as i64, 0);
         let rows = self
             .items
             .iter()
             .enumerate()
             .filter_map(|(at, item)| match *item {
                 Item::Row(index) if self.rows.get(index).is_some_and(typed) => {
-                    Some((at + 1, Focus::Row(index)))
+                    Some((at_place(at + 1), index + 1))
                 }
                 _ => None,
             });
-        let fields = std::iter::once((0, Focus::Search)).chain(rows);
+        let mut fields = std::iter::once((at_place(0), 0)).chain(rows);
         let place = |focus: Focus| match focus {
-            Focus::Search => Some(0),
+            Focus::Search => Some(at_place(0)),
             Focus::Row(index) => self
                 .items
                 .iter()
                 .position(|item| *item == Item::Row(index))
-                .map(|at| at + 1),
+                .map(|at| at_place(at + 1)),
         };
-        widgets::tab_target(fields, from.and_then(place), backward)
+        let number = widgets::tab_target(&mut fields, from.and_then(place), backward)?;
+        Some(match number.checked_sub(1) {
+            Some(index) => Focus::Row(index),
+            None => Focus::Search,
+        })
     }
 
     /// Gives the keys to the field `focus` reached by Tab, all its text selected; the line comes
@@ -3150,21 +3156,20 @@ pub(crate) fn page_named(name: &str) -> Option<PageId> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
 
     use super::*;
     use crate::command::{SettingArgs, SettingNameArgs};
     use crate::session::Host;
     use crate::swarm::Swarm;
-    use crate::widgets::Mods;
+    use t3dd_controls::widgets::Mods;
 
     #[test]
     fn the_column_of_the_pages_keeps_the_wider_space_before_its_words() {
         // `10-reglages-et-clic-droit.md`: a line of page « remplissage 0 12 », wider than a
         // list's elsewhere.
         let (_, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let config = Config::open(
             &session,
             (Language::French, &look, &text),
@@ -3178,12 +3183,12 @@ mod tests {
     #[test]
     fn time_passing_lays_nothing_out_in_the_window_of_the_settings() {
         let (_, session) = opened();
-        let text = crate::widgets::test_kit::text(1.0);
-        // The font of dots counts no layout: without the font of the system, nothing to see.
-        if !text.smooth() {
+        let text = crate::test_kit::text(1.0);
+        // The font of dots lays nothing out: without the font of the system, nothing to see.
+        if !crate::test_kit::smooth() {
             return;
         }
-        let look = Look::chart(1.0);
+        let look = crate::test_kit::look(1.0);
         let mut config = Config::open(
             &session,
             (Language::French, &look, &text),
@@ -3192,17 +3197,19 @@ mod tests {
         );
         // Its bars read the clock all the same.
         let bars = config.bars();
-        let before = text.laid();
-        config.event(Event::Tick(5), (&text, &look), &session);
-        assert_eq!(text.laid() - before, 0, "no text laid out for time passing");
+        // A text laid out makes its layout: time passing makes nothing.
+        let counted = allocation_counter::measure(|| {
+            config.event(Event::Tick(5), (&text, &look), &session);
+        });
+        assert_eq!(counted.count_total, 0, "no text laid out for time passing");
         assert_eq!(config.bars(), bars);
     }
 
     #[test]
     fn the_bar_of_the_page_hides_on_time_even_while_a_list_is_open() {
         let (_, session) = opened();
-        let text = crate::widgets::test_kit::text(1.0);
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::text(1.0);
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = Config::open(
             &session,
@@ -3285,8 +3292,8 @@ mod tests {
     #[test]
     fn a_line_changed_waits_then_apply_writes_it_and_the_default_comes_back() {
         let (mut host, mut session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let bounds = Rect::new(0, 0, 3000, 2000);
         let mut config = Config::open(
@@ -3479,8 +3486,8 @@ mod tests {
     #[test]
     fn each_control_of_a_setting_has_a_width_of_its_own_at_the_end_of_its_line() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let mut config = Config::open(
             &session,
             (Language::French, &look, &text),
@@ -3544,9 +3551,9 @@ mod tests {
     #[test]
     fn the_pointer_of_the_window_of_settings_is_what_the_piece_under_it_says() {
         let (_host, session) = opened();
-        let mut text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let mut text = crate::test_kit::loaded();
         text.prepare(1.0);
-        let look = Look::chart(1.0);
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = Config::open(
             &session,
@@ -3602,8 +3609,8 @@ mod tests {
     #[test]
     fn where_the_values_go_is_chosen_in_the_bar_and_a_greyed_line_says_why() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let bounds = Rect::new(0, 0, 3000, 2000);
         let open = |page| {
             Config::open(
@@ -3691,8 +3698,8 @@ mod tests {
     #[test]
     fn the_appearance_the_editor_does_not_apply_yet_is_greyed_and_says_why() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Appearance);
         let mods = Mods::default();
@@ -3729,8 +3736,8 @@ mod tests {
     #[test]
     fn tab_passes_to_the_next_field_of_the_settings_and_validates_the_one_left() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Project);
         let tab = Event::Key(Key::Tab, Mods::NONE);
@@ -3790,8 +3797,8 @@ mod tests {
     #[test]
     fn tab_starts_at_the_ends_walks_only_alone_or_with_shift_and_keeps_a_field_alone() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Project);
         let tab = Event::Key(Key::Tab, Mods::NONE);
@@ -3840,8 +3847,8 @@ mod tests {
     #[test]
     fn a_line_greyed_until_the_editor_applies_it_can_be_put_back_to_its_default() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let config = &mut window(&session, (&text, &look), PageId::Appearance);
         let theme = row_named(config, "appearance.theme");
         assert!(!config.rows[theme].settable());
@@ -3853,8 +3860,8 @@ mod tests {
     #[test]
     fn the_groups_of_the_rendering_are_pages_under_its_page() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let bounds = Rect::new(0, 0, 3000, 2000);
         let mut config = Config::open(
             &session,
@@ -3904,8 +3911,8 @@ mod tests {
     #[test]
     fn a_shortcut_captured_goes_to_the_session_and_one_set_elsewhere_shows() {
         let (mut host, mut session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = Config::open(
             &session,
@@ -3960,7 +3967,7 @@ mod tests {
         assert_eq!(config.rows[line].reset_differs(), Some(false));
         assert!(config.press_shortcut((Action::TogglePause, 0), setup, &session));
         let captured = config.event(Event::Text("p"), setup, &session);
-        let typed = crate::widgets::single_key("p");
+        let typed = t3dd_controls::widgets::single_key("p");
         assert_eq!(typed, command::defaults(Action::TogglePause)[0]);
         assert_eq!(
             captured,
@@ -3980,8 +3987,8 @@ mod tests {
     #[test]
     fn a_capture_says_it_waits_from_its_press_to_its_end() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = Config::open(
             &session,
@@ -4007,8 +4014,8 @@ mod tests {
     #[test]
     fn a_capture_waiting_ends_when_its_window_loses_the_keys_and_a_field_keeps_its_edit() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Shortcuts);
         let before = config.capture_seen(Action::Undo);
@@ -4031,8 +4038,8 @@ mod tests {
     #[test]
     fn a_combination_a_row_of_the_menus_keeps_is_shown_held_and_never_taken() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = Config::open(
             &session,
@@ -4069,8 +4076,8 @@ mod tests {
     #[test]
     fn a_way_of_the_flight_captures_a_key_alone_and_warns_of_keys_held_with_it() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Shortcuts);
         let Some(&way) = command::BOUND
@@ -4114,8 +4121,8 @@ mod tests {
         let mut earlier = command::Shortcuts::new();
         assert!(earlier.set(Action::Remove, 0, Held::Given(Some(copy))));
         session.shortcuts = earlier;
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Shortcuts);
         let (undo, remove) = (
@@ -4143,8 +4150,8 @@ mod tests {
     #[test]
     fn a_shortcut_held_is_kept_only_by_replacing_and_escape_is_a_key() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = Config::open(
             &session,
@@ -4224,8 +4231,8 @@ mod tests {
     #[test]
     fn a_replacement_empties_only_the_place_that_held_the_combination() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = Config::open(
             &session,
@@ -4361,8 +4368,8 @@ mod tests {
     #[test]
     fn a_text_given_up_or_left_as_it_was_waits_for_nothing_and_a_key_allocates_nothing() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Project);
         let is_text = |row: &Row| row.settable() && matches!(row.control, Control::Text(_));
@@ -4409,8 +4416,8 @@ mod tests {
     #[test]
     fn an_edit_of_a_text_allocates_nothing_from_its_first_key_to_its_give_up() {
         let (mut host, mut session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Project);
         let is_text = |row: &Row| row.settable() && matches!(row.control, Control::Text(_));
@@ -4478,8 +4485,8 @@ mod tests {
     #[test]
     fn apply_while_a_text_is_typed_reserves_no_room() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Project);
         let is_text = |row: &Row| row.settable() && matches!(row.control, Control::Text(_));
@@ -4510,8 +4517,8 @@ mod tests {
     #[test]
     fn a_number_or_a_choice_left_as_it_was_waits_for_nothing() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
         let is_number = |row: &Row| row.settable() && matches!(row.control, Control::Number(..));
@@ -4558,8 +4565,8 @@ mod tests {
     #[test]
     fn a_search_validated_keeps_the_keys_while_its_caret_shows() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
         let search = Rect::middle(config.layout.search);
@@ -4576,8 +4583,8 @@ mod tests {
     #[test]
     fn a_field_scrolled_out_of_view_comes_back_whole_to_take_the_key() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
         let is_number = |row: &Row| row.settable() && matches!(row.control, Control::Number(..));
@@ -4614,8 +4621,8 @@ mod tests {
     #[test]
     fn a_press_under_the_view_never_gives_the_keys_to_a_line_it_cuts() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
         // A height at which the view cuts a field at its bottom: a press on what of the field
@@ -4654,8 +4661,8 @@ mod tests {
     #[test]
     fn another_page_shown_closes_the_warning_of_a_shortcut_held() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Shortcuts);
         let [Some((pause, mods)), _] = command::defaults(Action::TogglePause) else {
@@ -4683,8 +4690,8 @@ mod tests {
     #[test]
     fn the_page_of_the_rendering_opens_with_its_groups_and_takes_the_choice_when_they_fold() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         // Opened on it (`--settings rendering`): its groups under it, as when it is chosen.
         let mut config = window(&session, setup, PageId::Rendering);
@@ -4700,8 +4707,8 @@ mod tests {
     #[test]
     fn another_language_keeps_what_waits_and_where_the_window_stands() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let bounds = Rect::new(0, 0, 3000, 2000);
         let mut config = window(&session, setup, PageId::Shortcuts);
@@ -4753,8 +4760,8 @@ mod tests {
     #[test]
     fn closing_asks_once_before_dropping_what_waits_and_ends_an_edit_first() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Project);
         assert_eq!(config.close(setup), ConfigIntent::Close, "nothing waits");
@@ -4775,25 +4782,27 @@ mod tests {
     #[test]
     fn a_move_lays_nothing_out_and_a_key_in_the_search_allocates_nothing() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        // The font of dots counts no layout: without the font of the system, nothing to see.
-        if !text.smooth() {
+        let text = crate::test_kit::loaded();
+        // The font of dots lays nothing out: without the font of the system, nothing to see.
+        if !crate::test_kit::smooth() {
             return;
         }
-        let look = Look::chart(1.0);
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
         let search = Rect::middle(config.layout.search);
         // The pointer moving over the window, and the shape it takes there: nothing laid out
         // again, the window unchanged.
         let _ = config.event(Event::Move((5.0, 5.0), Mods::NONE), setup, &session);
-        let before = text.laid();
-        for x in 0..20 {
-            let point = (search.0 + x as f32, search.1);
-            let _ = config.event(Event::Move(point, Mods::NONE), setup, &session);
-            let _ = config.cursor_at(setup, point);
-        }
-        assert_eq!(text.laid() - before, 0, "nothing laid out for a move");
+        // A text laid out makes its layout: a move makes nothing.
+        let counted = allocation_counter::measure(|| {
+            for x in 0..20 {
+                let point = (search.0 + x as f32, search.1);
+                let _ = config.event(Event::Move(point, Mods::NONE), setup, &session);
+                let _ = config.cursor_at(setup, point);
+            }
+        });
+        assert_eq!(counted.count_total, 0, "nothing laid out for a move");
         // Typing in the search: no allocation for a key.
         let _ = click(&mut config, search, setup, &session);
         // The first keys fill the storages and the caches of the words measured.
@@ -4814,8 +4823,8 @@ mod tests {
     #[test]
     fn a_control_is_measured_once_for_a_look_and_a_text() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
         let is_list = |row: &Row| matches!(row.control, Control::Choice(..));
@@ -4836,7 +4845,7 @@ mod tests {
             "a key measures nothing"
         );
         // Another look (the next event lays the window out for it): measured again.
-        let larger = Look::chart(1.5);
+        let larger = crate::test_kit::look(1.5);
         let _ = config.event(
             Event::Move((5.0, 5.0), Mods::NONE),
             (&text, &larger),
@@ -4852,8 +4861,8 @@ mod tests {
     #[test]
     fn a_clash_is_worked_out_again_when_a_place_changes() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Shortcuts);
         let (Some(remove), Some(undo)) = (
@@ -4883,8 +4892,8 @@ mod tests {
     #[test]
     fn the_window_reads_the_values_again_only_once_one_was_written() {
         let (mut host, mut session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let mut config = window(&session, (&text, &look), PageId::General);
         assert!(!config.follow(&session), "nothing written since it opened");
         // A value of example, then one of the engine, written by their commands.
@@ -4913,8 +4922,8 @@ mod tests {
     #[test]
     fn a_value_written_while_its_line_is_edited_shows_once_the_edit_ends_with_nothing_waiting() {
         let (mut host, mut session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         // A number clicked in, written by the terminal meanwhile, then left as it was.
         let mut config = window(&session, setup, PageId::General);
@@ -4964,8 +4973,8 @@ mod tests {
     #[test]
     fn the_button_of_the_default_plays_by_one_rule_for_every_line() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Shortcuts);
         let differs = |config: &Config, pick: &dyn Fn(&Row) -> bool| {
@@ -5000,8 +5009,8 @@ mod tests {
     #[test]
     fn a_command_never_holds_one_combination_in_both_its_places() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Shortcuts);
         let [Some((key, mods)), second] = command::defaults(Action::Undo) else {
@@ -5019,8 +5028,8 @@ mod tests {
     #[test]
     fn a_search_that_finds_nothing_says_so() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
         let search = Rect::middle(config.layout.search);
@@ -5032,12 +5041,15 @@ mod tests {
     #[test]
     fn a_colour_given_up_in_its_picker_never_brings_back_what_cancel_or_apply_ended() {
         let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Appearance);
         let (index, _) = colour_line(&mut config, setup);
-        let (kept, dragged) = (crate::canvas::rgb(1, 2, 3), crate::canvas::rgb(4, 5, 6));
+        let (kept, dragged) = (
+            t3dd_controls::canvas::rgb(1, 2, 3),
+            t3dd_controls::canvas::rgb(4, 5, 6),
+        );
         for ends_by_apply in [false, true] {
             // A colour waits; the picker drags another; then Cancel, or Apply.
             config.picked(index, ColorIntent::Committed(kept), &session);
@@ -5132,8 +5144,8 @@ mod tests {
     #[test]
     fn a_colour_given_up_in_its_picker_after_apply_or_cancel_shows_what_the_session_holds() {
         let (mut host, mut session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Appearance);
         let (index, swatch) = colour_line(&mut config, setup);
@@ -5176,8 +5188,8 @@ mod tests {
     #[test]
     fn a_colour_kept_in_its_picker_on_the_colour_it_opened_with_after_apply_waits() {
         let (mut host, mut session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Appearance);
         let (index, swatch) = colour_line(&mut config, setup);
@@ -5212,8 +5224,8 @@ mod tests {
     #[test]
     fn a_colour_applied_from_its_picker_then_kept_waits_for_nothing() {
         let (mut host, mut session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Appearance);
         let (index, swatch) = colour_line(&mut config, setup);
@@ -5238,8 +5250,8 @@ mod tests {
     #[test]
     fn escape_after_apply_puts_back_what_the_session_holds_from_any_colour_reached() {
         let (mut host, mut session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Appearance);
         let (index, swatch) = colour_line(&mut config, setup);

@@ -5,8 +5,8 @@
 //! window of its own draws or hears an event, the text at its density stands in the main window's,
 //! so that the one code of drawing and measuring serves every density (no second copy of it).
 
-use crate::text::Text;
-use crate::widgets::Look;
+use t3dd_controls::text::Text;
+use t3dd_controls::widgets::Look;
 
 /// The texts at the densities of the windows of their own that are not the main window's.
 pub(crate) struct Densities {
@@ -91,8 +91,9 @@ impl Densities {
 #[cfg(test)]
 mod tests {
     use super::Densities;
-    use crate::text::{Style, Text};
-    use crate::widgets::{Look, test_kit};
+    use crate::test_kit;
+    use t3dd_controls::text::{Style, Text};
+    use t3dd_controls::widgets::Look;
 
     /// What the main window draws and hears at: its text, its look, and the pixels to the point
     /// of the screen standing (none: its own).
@@ -113,7 +114,7 @@ mod tests {
         fn new() -> Self {
             Self {
                 text: test_kit::text(2.0),
-                look: Look::chart(2.0),
+                look: crate::test_kit::look(2.0),
                 screen: None,
             }
         }
@@ -123,7 +124,7 @@ mod tests {
         fn apart(&self, screen: f64, densities: &mut Densities) -> Apart {
             densities.ready(&self.text, screen);
             Apart {
-                look: Look::chart(screen),
+                look: crate::test_kit::look(screen),
                 screen: Some(screen),
             }
         }
@@ -153,7 +154,7 @@ mod tests {
         main.trade(&mut densities, &mut apart);
         assert_eq!(main.text.scale(), 1.0, "the text of its density stands in");
         assert_eq!((main.look.scale, main.screen), (1.0, Some(1.0)));
-        assert_eq!(main.look.control * 2, Look::chart(2.0).control);
+        assert_eq!(main.look.control * 2, crate::test_kit::look(2.0).control);
         let half = (
             main.text.line_height(Style::Body),
             main.text.width(Style::Body, word),
@@ -191,9 +192,9 @@ mod tests {
         let mut densities = Densities::new();
         let mut main = Main::new();
         let _at_one = main.apart(1.0, &mut densities);
-        main.look = Look::chart(1.0);
+        main.look = crate::test_kit::look(1.0);
         let mut apart = Apart {
-            look: Look::chart(3.0),
+            look: crate::test_kit::look(3.0),
             screen: Some(3.0),
         };
         main.trade(&mut densities, &mut apart);
@@ -215,13 +216,15 @@ mod tests {
         let mut apart = main.apart(1.0, &mut densities);
         main.trade(&mut densities, &mut apart);
         let _ = main.text.width(Style::Body, words);
-        let shaped = main.text.shaped();
         main.trade(&mut densities, &mut apart);
         densities.ready(&main.text, 1.0);
         assert_eq!(densities.kept(), 1, "one text per density");
         main.trade(&mut densities, &mut apart);
-        let _ = main.text.width(Style::Body, words);
-        assert_eq!(main.text.shaped(), shaped, "drawn again: its caches kept");
+        // A text laid out again makes its layout: found in the caches, nothing is made.
+        let counted = allocation_counter::measure(|| {
+            let _ = main.text.width(Style::Body, words);
+        });
+        assert_eq!(counted.count_total, 0, "drawn again: its caches kept");
         main.trade(&mut densities, &mut apart);
         // The scale of the text changed in the main window: the text of the other density follows.
         assert!(main.text.set_text_scale(1.2));

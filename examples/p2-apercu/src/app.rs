@@ -29,7 +29,6 @@ use t3dd_math::Vec3;
 
 use crate::args::{self, Options, Parsed};
 use crate::asks::{self, Pending, Question};
-use crate::canvas::{Canvas, pixel_count};
 use crate::command::{self, Action, Log, LogLevel, LogTopic, Source, control_key, mods_of};
 use crate::config::{Config, ConfigIntent};
 use crate::densities::Densities;
@@ -49,17 +48,19 @@ use crate::sample_data::PageId;
 use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
 use crate::session::{Host, PanelId, PanelZone, Session, WindowKind};
 use crate::shell::{self, FrameState};
-use crate::snapshot;
 use crate::space::{self, Shot, Space};
 use crate::surfaces::{Owner, SurfaceHost};
 use crate::swarm::{self, EntityKind, EntityValues, Swarm};
 use crate::sysmenu::{self, SystemMenu};
 use crate::system_buttons::{self, SystemButtons};
-use crate::text::Text;
 use crate::theme;
 use crate::ui::{Edge, Hit, Inputs, Look, Paint, Rect, Ui};
 use crate::view_tools::{self, ToolAsk, ViewTools};
-use crate::widgets::{self, Intent, middle_of};
+use t3dd_controls::canvas::{Canvas, pixel_count};
+use t3dd_controls::settings::{LookValues, TextValues};
+use t3dd_controls::snapshot;
+use t3dd_controls::text::Text;
+use t3dd_controls::widgets::{self, Intent, middle_of};
 
 /// The title of the window: the mark alone; the figures are in the header.
 const TITLE: Label = Label::Brand;
@@ -640,9 +641,13 @@ struct Running {
     /// The language the editor opened in: the one « System » gives back.
     opening_language: Language,
     zoom: f64,
-    /// The height, in points, of the bar of title the system draws over the other windows: read
-    /// once at the opening.
-    window_bar: f64,
+    /// What the editor read of the system at the opening for the look of the controls (whether
+    /// the system puts the buttons of a window in its head, the height of its bar of title over
+    /// the other windows): kept, and given to the look each time it is made again.
+    system: widgets::SystemLook,
+    /// The values the look of the controls is made from (`controls.look.*`): their defaults, the
+    /// chart.
+    look_values: LookValues,
     system_menu: SystemMenu,
     /// Whether an image is asked: an event came, a command plays, the window changed.
     woken: bool,
@@ -955,16 +960,14 @@ impl Running {
     /// sign of the regional formats of the system.
     fn chart(&self) -> widgets::Look {
         let scale = self.scale();
-        let mut look = widgets::Look::chart(scale);
+        let mut look = widgets::Look::chart(&self.look_values, &self.system, scale);
         look.decimal = labels::decimal_sign();
         look.right_to_left = self.language.runs_right_to_left();
         look.scroll_shown = input::scroll_bars_shown();
         look.double_click = input::double_click_ms(look.double_click);
         look.track_pages = input::track_pages(look.track_pages);
-        look.window_grip = theme::px(theme::WINDOW_GRIP, scale);
-        look.ghost_hover = theme::GHOST_HOVER;
         // The system's bar is as high at any zoom of the editor: in the pixels of the screen.
-        look.window_bar = (self.window_bar * self.screen()).round() as i64;
+        look.window_bar = (self.system.title_bar * self.screen()).round() as i64;
         look
     }
 
@@ -1333,7 +1336,7 @@ impl Running {
         &mut self,
         entity: Option<EntityHandle>,
         intent: widgets::ColorIntent,
-        opened_with: Option<crate::canvas::Pixel>,
+        opened_with: Option<t3dd_controls::canvas::Pixel>,
     ) {
         use widgets::ColorIntent;
         let Some(entity) = entity else {
@@ -1878,6 +1881,12 @@ impl Running {
         if !self.text.set_text_scale(asked) {
             return;
         }
+        self.text_laid_again();
+    }
+
+    /// What was laid out with the text is laid out again, and drawn: the panels, the window of
+    /// settings, the windows of the editor.
+    fn text_laid_again(&mut self) {
         self.layer_stale = true;
         self.woken = true;
         if let Some(pane) = self.settings_pane.as_mut() {
@@ -1897,6 +1906,7 @@ impl Running {
         let kind = PaneKind::Window {
             title: Label::SetTitle.text(self.language),
             least: Some(crate::theme::SETTINGS_WINDOW_LEAST),
+            under: self.system.buttons,
         };
         let size = crate::theme::SETTINGS_WINDOW;
         let zoom = self.zoom;
@@ -2039,18 +2049,30 @@ impl Running {
             }
         }
         let lines = shell::project_lines(self.language, &self.project.name);
-        if let Some(surface) = self.inputs.project_menu.surface(list, setup, &lines) {
+        if let Some(surface) =
+            self.inputs
+                .project_menu
+                .surface(list, setup, &widgets::Entries(&lines))
+        {
             return Some((Owner::Project, surface, false));
         }
         if self.inputs.scene_menu.is_open() {
             let lines = self.scene_lines();
-            if let Some(surface) = self.inputs.scene_menu.surface(setup, &lines) {
+            if let Some(surface) = self
+                .inputs
+                .scene_menu
+                .surface(setup, &widgets::Entries(&lines))
+            {
                 return Some((Owner::SceneMenu, surface, false));
             }
         }
         if let Some((panel, places)) = self.panel_places() {
             let lines = self.panel_lines(panel, &places);
-            if let Some(surface) = self.inputs.panel_menu.surface(setup, &lines) {
+            if let Some(surface) = self
+                .inputs
+                .panel_menu
+                .surface(setup, &widgets::Entries(&lines))
+            {
                 return Some((Owner::PanelMenu, surface, false));
             }
         }
@@ -2362,7 +2384,10 @@ impl Running {
         if owner == Owner::PanelMenu {
             let (panel, places) = self.panel_places()?;
             let lines = self.panel_lines(panel, &places);
-            return self.inputs.panel_menu.sub_surface(setup, &lines, list);
+            return self
+                .inputs
+                .panel_menu
+                .sub_surface(setup, &widgets::Entries(&lines), list);
         }
         let Owner::Tools(bar) = owner else {
             return None;
@@ -2513,20 +2538,24 @@ impl Running {
                 let lines = shell::project_lines(self.language, &self.project.name);
                 let look = self.inputs.look;
                 let at = (level, event);
-                let intent = self
-                    .inputs
-                    .project_menu
-                    .event_surface(at, &look, &lines, size);
+                let intent = self.inputs.project_menu.event_surface(
+                    at,
+                    &look,
+                    &widgets::Entries(&lines),
+                    size,
+                );
                 self.take_project(intent);
             }
             Some(Owner::SceneMenu) => {
                 let state = self.scene_state();
                 let lines = crate::scene_menu::lines(self.language, state, &self.session.shortcuts);
                 let look = self.inputs.look;
-                let intent =
-                    self.inputs
-                        .scene_menu
-                        .event_surface((level, event), &look, &lines, size);
+                let intent = self.inputs.scene_menu.event_surface(
+                    (level, event),
+                    &look,
+                    &widgets::Entries(&lines),
+                    size,
+                );
                 self.take_scene_menu(intent);
             }
             Some(Owner::PanelMenu) => {
@@ -2535,10 +2564,12 @@ impl Running {
                 };
                 let lines = self.panel_lines(panel, &places);
                 let look = self.inputs.look;
-                let intent =
-                    self.inputs
-                        .panel_menu
-                        .event_surface((level, event), &look, &lines, size);
+                let intent = self.inputs.panel_menu.event_surface(
+                    (level, event),
+                    &look,
+                    &widgets::Entries(&lines),
+                    size,
+                );
                 self.take_panel_menu(intent);
             }
             Some(Owner::Bar(place)) => {
@@ -2674,18 +2705,24 @@ impl Running {
             }
             Some(Owner::Project) => {
                 let lines = shell::project_lines(self.language, &self.project.name);
-                self.inputs
-                    .project_menu
-                    .surface_cursor((level, &look), &lines, at)
+                self.inputs.project_menu.surface_cursor(
+                    (level, &look),
+                    &widgets::Entries(&lines),
+                    at,
+                )
             }
             Some(Owner::SceneMenu) => {
                 let lines = self.scene_lines();
-                self.inputs.scene_menu.cursor_at((level, &look), &lines, at)
+                self.inputs
+                    .scene_menu
+                    .cursor_at((level, &look), &widgets::Entries(&lines), at)
             }
             Some(Owner::PanelMenu) => match self.panel_places() {
                 Some((panel, places)) => {
                     let lines = self.panel_lines(panel, &places);
-                    self.inputs.panel_menu.cursor_at((level, &look), &lines, at)
+                    self.inputs
+                        .panel_menu
+                        .cursor_at((level, &look), &widgets::Entries(&lines), at)
                 }
                 None => widgets::Cursor::Default,
             },
@@ -2802,7 +2839,7 @@ impl Running {
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
                     (&mut self.gpu, main, &look),
                     |canvas, size| {
-                        menu.draw_surface((level, canvas), setup, &lines, size);
+                        menu.draw_surface((level, canvas), setup, &widgets::Entries(&lines), size);
                     },
                 )
             }
@@ -2813,7 +2850,7 @@ impl Running {
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
                     (&mut self.gpu, main, &look),
                     |canvas, size| {
-                        menu.draw_surface((level, canvas), setup, &lines, size);
+                        menu.draw_surface((level, canvas), setup, &widgets::Entries(&lines), size);
                     },
                 )
             }
@@ -2826,7 +2863,7 @@ impl Running {
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
                     (&mut self.gpu, main, &look),
                     |canvas, size| {
-                        menu.draw_surface((level, canvas), setup, &lines, size);
+                        menu.draw_surface((level, canvas), setup, &widgets::Entries(&lines), size);
                     },
                 )
             }
@@ -2904,7 +2941,7 @@ impl Running {
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
                     (&mut self.gpu, main, &look),
                     |canvas, size| {
-                        flyout.draw_surface(canvas, setup, (lines.clone(), count), size);
+                        flyout.draw_surface(canvas, setup, (&mut lines.clone(), count), size);
                     },
                 )
             }
@@ -2997,7 +3034,7 @@ impl Running {
         let grace = self.inputs.look.menu_grace;
         let menu = &mut self.inputs.project_menu;
         let (was_asked, before) = (menu.asked(), *menu);
-        let intent = menu.event_hover(event, rect, &lines, grace);
+        let intent = menu.event_hover(event, rect, &widgets::Entries(&lines), grace);
         let (asked, changed) = (menu.asked(), *menu != before);
         // Drawn again only when what it shows changed: a pointer moving over it at rest repaints
         // nothing.
@@ -3560,7 +3597,7 @@ impl Running {
                             (event_loop, &mut self.gpu),
                             (&self.window, main),
                             (kind, self.language, self.zoom),
-                            (&self.project, &self.proxy),
+                            (&self.project, &self.proxy, self.system.buttons),
                         )
                     });
                     match opened {
@@ -3647,6 +3684,7 @@ impl Running {
                     let kind = PaneKind::Window {
                         title: crate::command::panel_title(panel).text(self.language),
                         least: Some(theme::PANEL_WINDOW_LEAST),
+                        under: self.system.buttons,
                     };
                     let place = Place::Screen(&self.window, (frame.x, frame.y));
                     let size = (frame.width, frame.height);
@@ -3745,7 +3783,7 @@ impl Running {
     fn paint_detached(&mut self, index: usize, panel: PanelId) -> Result<(), String> {
         let main = main_marker()?;
         let scale = self.scale();
-        let bar = if widgets::SYSTEM_BUTTONS {
+        let bar = if self.system.buttons {
             self.inputs.look.window_bar
         } else {
             0
@@ -4391,7 +4429,10 @@ impl Running {
         if self.inputs.scene_menu.is_open() {
             let state = self.scene_state();
             let lines = crate::scene_menu::lines(self.language, state, &self.session.shortcuts);
-            let intent = self.inputs.scene_menu.event_opener(event, &lines);
+            let intent = self
+                .inputs
+                .scene_menu
+                .event_opener(event, &widgets::Entries(&lines));
             self.take_scene_menu(intent);
             if matches!(
                 event,
@@ -5766,7 +5807,7 @@ fn paint_panel(
             paint,
             rect,
             (PanelId::Problems, Label::PanelProblems),
-            (crate::icons::Icon::Alert, Label::ProblemsEmpty),
+            (t3dd_controls::icons::Icon::Alert, Label::ProblemsEmpty),
         ),
         PanelId::History => panels::history(paint, rect, &from.session.editor),
         PanelId::Log => panels::log(paint, rect, from.log, &from.session.editor),
@@ -5866,9 +5907,12 @@ impl App {
     fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<Running, String> {
         let main = main_marker()?;
         let language = self.options.language.unwrap_or_else(Language::of_system);
-        // On macOS the header is the bar of the title of the window: its buttons at its start,
-        // its title hidden, the content under it (winit says so without `unsafe`).
-        let title_bar = widgets::SYSTEM_BUTTONS;
+        // What the system is, read once and kept for the look of the controls.
+        let system = crate::panes::system_look(event_loop);
+        // Where the system puts the buttons of a window in its head (macOS: at its start), the
+        // header is the bar of the title of the window: its title hidden, the content under it
+        // (winit says so without `unsafe`).
+        let title_bar = system.buttons;
         let attributes = opening_size(Window::default_attributes(), &self.options)
             .with_title(TITLE.text(language))
             .with_resizable(true)
@@ -5950,13 +5994,21 @@ impl App {
             presenter,
             window,
             system_buttons,
-            window_bar: crate::panes::window_bar(event_loop),
+            system,
+            look_values: LookValues::default(),
             adapter_name: adapter.name,
             layer: Canvas::with_capacity(largest_pixels),
             layer_stale: true,
             frame: Canvas::with_capacity(largest_pixels),
             frame_holds: None,
-            text: Text::load(&self.options.font).with_icon_bounds(self.options.icon_bounds),
+            text: Text::load(
+                Some(&self.options.font),
+                &TextValues {
+                    cache_icons: self.options.icon_bounds.0,
+                    cache_icon_bytes: self.options.icon_bounds.1,
+                    ..TextValues::default()
+                },
+            ),
             host,
             session,
             space: Space::new(largest_pixels),
@@ -6470,7 +6522,10 @@ impl App {
         {
             let lines = running.panel_lines(panel, &places);
             let event = widgets::Event::Key(key, mods_of(running.modifiers));
-            let intent = running.inputs.panel_menu.event_opener(event, &lines);
+            let intent = running
+                .inputs
+                .panel_menu
+                .event_opener(event, &widgets::Entries(&lines));
             running.take_panel_menu(intent);
             return;
         }
@@ -8261,7 +8316,7 @@ impl App {
                         let row = running
                             .inputs
                             .project_menu
-                            .line_rect(&look, &lines, (size, rank))
+                            .line_rect(&look, &widgets::Entries(&lines), (size, rank))
                             .ok_or_else(|| format!("no line {rank} in the menu of the project"))?;
                         row.middle()
                     }
@@ -9057,7 +9112,7 @@ fn menu_line_tip<'a>(
     (placed, size, pointer): (widgets::Rect, (i64, i64), (f64, f64)),
 ) -> Option<(widgets::Rect, widgets::Placement, widgets::Tip<'a>, bool)> {
     let point = (pointer.0 as f32, pointer.1 as f32);
-    let (index, row) = menu.line_at(look, lines, (size, point))?;
+    let (index, row) = menu.line_at(look, &widgets::Entries(lines), (size, point))?;
     let widgets::MenuEntry::Item(item) = lines.get(index).copied()? else {
         return None;
     };
@@ -10219,7 +10274,7 @@ fn armed(editor: &crate::session::Editor) -> Option<EntityHandle> {
 }
 
 /// The red, green and blue of `pixel`, as the commands of a colour take them.
-fn rgb_of([blue, green, red, _]: crate::canvas::Pixel) -> [u8; 3] {
+fn rgb_of([blue, green, red, _]: t3dd_controls::canvas::Pixel) -> [u8; 3] {
     [red, green, blue]
 }
 
@@ -10596,14 +10651,14 @@ mod tests {
         let editor = crate::session::Editor::new(crate::history::DEPTH);
         let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
         let zones = editor::arrange(size, scale, &editor, crate::editor::Sizes::OPENING);
-        let text = crate::widgets::test_kit::text(scale);
+        let text = crate::test_kit::text(scale);
         let mut canvas = Canvas::with_capacity((size.0 * size.1) as usize);
         canvas.resize(size.0, size.1);
         let mut ui = Ui::new();
         ui.hovered = hovered.then_some(hit);
         ui.pressed = pressed.then_some(hit);
         let mut inputs = Inputs::new();
-        inputs.look = widgets::Look::chart(scale);
+        inputs.look = crate::test_kit::look(scale);
         let state = FrameState {
             editor: &editor,
             project: "sample-project",
@@ -10808,8 +10863,8 @@ mod tests {
     /// a world called does, still validates the value typed, never lost.
     #[test]
     fn a_position_typed_out_of_view_is_validated_as_it_is_left() {
-        let look = widgets::Look::chart(1.0);
-        let text = crate::widgets::test_kit::text(1.0);
+        let look = crate::test_kit::look(1.0);
+        let text = crate::test_kit::text(1.0);
         let mut inputs = Inputs::new();
         inputs.look = look;
         let line = panels::vector_line(&look, Rect::new(0, 0, 400, look.control));
@@ -10839,12 +10894,12 @@ mod tests {
     #[test]
     fn the_list_of_the_categories_to_place_has_its_bubble_in_the_web_editors_words() {
         let scale = 2.0;
-        let text = widgets::test_kit::text(scale);
-        let mut canvas = crate::canvas::Canvas::with_capacity(1200 * 1400);
+        let text = crate::test_kit::text(scale);
+        let mut canvas = t3dd_controls::canvas::Canvas::with_capacity(1200 * 1400);
         canvas.resize(1200, 1400);
         let mut ui = Ui::new();
         let mut inputs = Inputs::new();
-        inputs.look = widgets::Look::chart(scale);
+        inputs.look = crate::test_kit::look(scale);
         let look = inputs.look;
         let mut paint = Paint {
             canvas: &mut canvas,
@@ -10880,10 +10935,22 @@ mod tests {
         let lines = [widgets::MenuEntry::Item(widgets::MenuItem::new("Cube"))];
         let rect = widgets::Rect::new(10, 10, 120, 28);
         let mut button = widgets::MenuButton::default();
-        button.event_button(widgets::Event::Down((20.0, 20.0), mods), rect, &lines);
-        button.event_button(widgets::Event::Up((20.0, 20.0), mods), rect, &lines);
+        button.event_button(
+            widgets::Event::Down((20.0, 20.0), mods),
+            rect,
+            &widgets::Entries(&lines),
+        );
+        button.event_button(
+            widgets::Event::Up((20.0, 20.0), mods),
+            rect,
+            &widgets::Entries(&lines),
+        );
         assert!(button.is_open());
-        button.event_button(left_event(button.is_open(), mods), rect, &lines);
+        button.event_button(
+            left_event(button.is_open(), mods),
+            rect,
+            &widgets::Entries(&lines),
+        );
         assert!(button.is_open(), "still open for the pointer to reach it");
         assert_eq!(left_event(false, mods), widgets::Event::FocusLost);
     }
@@ -11244,8 +11311,8 @@ mod tests {
         play(&mut session, Action::Place(cube, to));
         play(&mut session, Action::ColourShown(cube, [255, 0, 0]));
         let depths = session.editor.history.depths();
-        let look = widgets::Look::chart(1.0);
-        let text = crate::widgets::test_kit::text(1.0);
+        let look = crate::test_kit::look(1.0);
+        let text = crate::test_kit::text(1.0);
         let mut inputs = Inputs::new();
         inputs.entity_name.start_selected();
         inputs.rename.open("Box");
@@ -11253,7 +11320,7 @@ mod tests {
         let spec = widgets::NumberSpec::new(theme::POSITION_STEP, theme::POSITION_DECIMALS);
         inputs.vectors[usize::from(panels::VECTOR_POSITION)].start_typing(false, &spec, &look);
         let colour = &mut inputs.colours[usize::from(panels::ENTITY_COLOUR)];
-        colour.set(crate::canvas::rgb(tint.red, tint.green, tint.blue));
+        colour.set(t3dd_controls::canvas::rgb(tint.red, tint.green, tint.blue));
         colour.start_typing();
         let rect = widgets::Rect::new(0, 0, 400, look.control);
         let typed = colour.event_field(widgets::Event::Text("#FF0000"), rect, &look, &text);
@@ -11418,7 +11485,7 @@ mod tests {
 
     #[test]
     fn a_line_of_the_menu_of_the_tree_says_at_its_right_what_it_does_or_why_it_waits() {
-        let look = widgets::Look::chart(1.0);
+        let look = crate::test_kit::look(1.0);
         let state = crate::scene_menu::SceneState {
             shown: true,
             locked: false,
@@ -11597,6 +11664,7 @@ mod tests {
             let kind = PaneKind::Window {
                 title: "settings",
                 least,
+                under: true,
             };
             assert!(crate::presenter::layer(kind.opaque()).opaque, "{kind:?}");
         }

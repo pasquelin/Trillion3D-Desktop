@@ -16,7 +16,7 @@ use std::task::{Context, Poll, Waker};
 use rfd::{AsyncFileDialog, AsyncMessageDialog, MessageButtons, MessageDialogResult, MessageLevel};
 use winit::window::Window;
 
-use crate::widgets::DialogWords;
+use t3dd_controls::widgets::DialogWords;
 
 /// A question: its title and its message (written when it is asked, names in them), the words
 /// of its two buttons: the one that acts (and loses work), the one that keeps.

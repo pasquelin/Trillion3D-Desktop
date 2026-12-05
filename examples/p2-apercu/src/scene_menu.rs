@@ -5,9 +5,9 @@
 //! and its bubble says so.
 
 use crate::command::{Action, Held, SLOTS, Shortcuts};
-use crate::icons::Icon;
 use crate::labels::{Label, Language};
-use crate::widgets::{MenuEntry, MenuItem};
+use t3dd_controls::icons::Icon;
+use t3dd_controls::widgets::{MenuEntry, MenuItem};
 
 /// What a line of the menu plays, when the engine has it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -270,7 +270,7 @@ mod tests {
     #[test]
     fn the_keys_of_framing_and_removing_follow_the_shortcuts_of_the_session() {
         let mut shortcuts = Shortcuts::new();
-        let Some(j) = crate::widgets::single_key("j") else {
+        let Some(j) = t3dd_controls::widgets::single_key("j") else {
             panic!("j is one key");
         };
         assert!(shortcuts.set(Action::FrameChosen, 0, Held::Given(Some(j))));

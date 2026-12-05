@@ -45,18 +45,19 @@ pub(crate) fn plain_key(_: &winit::event::KeyEvent) -> Option<winit::keyboard::K
 
 /// When the bars of scrolling show, as the computer is set, read once at the opening: always, or
 /// only while a view scrolls (the bars over the content, the system's default with a trackpad).
-pub(crate) fn scroll_bars_shown() -> crate::widgets::ScrollShown {
-    static SHOWN: std::sync::OnceLock<crate::widgets::ScrollShown> = std::sync::OnceLock::new();
+pub(crate) fn scroll_bars_shown() -> t3dd_controls::widgets::ScrollShown {
+    static SHOWN: std::sync::OnceLock<t3dd_controls::widgets::ScrollShown> =
+        std::sync::OnceLock::new();
     *SHOWN.get_or_init(|| shown_of(system_scroll_setting().as_deref()))
 }
 
 /// The bars of scrolling the setting `words` of the computer asks: always for « Always », only
 /// while scrolling otherwise (« WhenScrolling », and « Automatic », which the system decides by
 /// the pointing device and which a trackpad makes so).
-fn shown_of(words: Option<&str>) -> crate::widgets::ScrollShown {
+fn shown_of(words: Option<&str>) -> t3dd_controls::widgets::ScrollShown {
     match words {
-        Some("Always") => crate::widgets::ScrollShown::Always,
-        _ => crate::widgets::ScrollShown::WhileScrolling,
+        Some("Always") => t3dd_controls::widgets::ScrollShown::Always,
+        _ => t3dd_controls::widgets::ScrollShown::WhileScrolling,
     }
 }
 
@@ -148,7 +149,7 @@ mod tests {
 
     #[test]
     fn the_bars_of_scrolling_show_as_the_computer_is_set() {
-        use crate::widgets::ScrollShown;
+        use t3dd_controls::widgets::ScrollShown;
         assert_eq!(shown_of(Some("Always")), ScrollShown::Always);
         assert_eq!(shown_of(Some("WhenScrolling")), ScrollShown::WhileScrolling);
         assert_eq!(shown_of(Some("Automatic")), ScrollShown::WhileScrolling);

@@ -4,8 +4,8 @@
 //! value of example itself: it reads this table, and the commands `preview.setting.*` change the
 //! values here as they change the engine's settings in its registry.
 
-use crate::canvas::{Pixel, rgb};
 use crate::labels::{Label, Language};
+use t3dd_controls::canvas::{Pixel, rgb};
 
 /// The pages of the window of settings, in the order of its list (the editor of the style's).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -454,7 +454,7 @@ pub(crate) static DOCUMENTS: [(usize, &str); DOCUMENT_COUNT] = [
 /// the opening, and whether the library holds more of them (the tile « See more »).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NewKind {
-    pub(crate) icon: crate::icons::Icon,
+    pub(crate) icon: t3dd_controls::icons::Icon,
     pub(crate) tint: Pixel,
     pub(crate) name: Label,
     pub(crate) title: Label,
@@ -489,7 +489,7 @@ const SCENE_TEMPLATES: &[Label] = &[
 
 /// The page of a new project, before the kinds: its title and its templates.
 pub(crate) const NEW_PROJECT: NewKind = NewKind {
-    icon: crate::icons::Icon::FolderPlus,
+    icon: t3dd_controls::icons::Icon::FolderPlus,
     tint: crate::theme::TINT_SCENE,
     name: Label::DocCreateProject,
     title: Label::NewProjectTitle,
@@ -502,8 +502,8 @@ pub(crate) const NEW_PROJECT: NewKind = NewKind {
 
 /// The kinds of a new document, in the order of the editor of the style.
 pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
-    use crate::icons::Icon;
     use crate::theme;
+    use t3dd_controls::icons::Icon;
     const fn kind(
         (icon, tint, name, title): (Icon, Pixel, Label, Label),
         (extension, folder): (&'static str, &'static str),
@@ -818,9 +818,9 @@ pub(crate) static MODELS: [SampleModel; 3] = [
 /// required, its default.
 pub(crate) type SampleField = (
     Label,
-    crate::widgets::FormKind,
+    t3dd_controls::widgets::FormKind,
     bool,
-    crate::widgets::FormValue<'static>,
+    t3dd_controls::widgets::FormValue<'static>,
 );
 
 /// The bytes a prompt holds.
@@ -832,7 +832,7 @@ const PROMPT_ROWS: u8 = 4;
 /// The fields of the model of example in use, as its schema would declare them: the prompt, the
 /// size of the image, the steps, the seed.
 pub(crate) static GENERATION_FIELDS: [SampleField; 5] = {
-    use crate::widgets::{FormKind, FormValue, NumberSpec};
+    use t3dd_controls::widgets::{FormKind, FormValue, NumberSpec};
     let side = FormKind::Number(NumberSpec::new(64.0, 0).within(256.0, 2048.0));
     [
         (
@@ -869,9 +869,9 @@ pub(crate) static RESOLUTION_FIELDS: [SampleField; 2] = [
     number_field(Label::QualityScale, bounded(1.0, 0, SCALE_PERCENT), 100.0),
     (
         Label::QualityDynamic,
-        crate::widgets::FormKind::Switch,
+        t3dd_controls::widgets::FormKind::Switch,
         false,
-        crate::widgets::FormValue::On(false),
+        t3dd_controls::widgets::FormValue::On(false),
     ),
 ];
 
@@ -880,15 +880,15 @@ pub(crate) static RESOLUTION_FIELDS: [SampleField; 2] = [
 pub(crate) static DIAGNOSTIC_FIELDS: [SampleField; 2] = [
     (
         Label::QualityStats,
-        crate::widgets::FormKind::Switch,
+        t3dd_controls::widgets::FormKind::Switch,
         false,
-        crate::widgets::FormValue::On(false),
+        t3dd_controls::widgets::FormValue::On(false),
     ),
     (
         Label::QualityProfiling,
-        crate::widgets::FormKind::Switch,
+        t3dd_controls::widgets::FormKind::Switch,
         false,
-        crate::widgets::FormValue::On(false),
+        t3dd_controls::widgets::FormValue::On(false),
     ),
 ];
 
@@ -896,14 +896,14 @@ pub(crate) static DIAGNOSTIC_FIELDS: [SampleField; 2] = [
 const fn switch_field(name: Label, on: bool) -> SampleField {
     (
         name,
-        crate::widgets::FormKind::Switch,
+        t3dd_controls::widgets::FormKind::Switch,
         false,
-        crate::widgets::FormValue::On(on),
+        t3dd_controls::widgets::FormValue::On(on),
     )
 }
 
 /// A number of a field of example: `step`, `decimals`, from `min` up with no end.
-const fn from_least(step: f64, decimals: usize, min: f64) -> crate::widgets::FormKind {
+const fn from_least(step: f64, decimals: usize, min: f64) -> t3dd_controls::widgets::FormKind {
     bounded(step, decimals, (min, f64::INFINITY))
 }
 
@@ -952,7 +952,7 @@ pub(crate) static BLOOM_FIELDS: [SampleField; 3] = [
 pub(crate) static FOCUS_FIELDS: [SampleField; 1] = [switch_field(Label::PostEnabled, false)];
 
 /// A number of a field of example: `step`, `decimals`, with no bound.
-const fn free(step: f64, decimals: usize) -> crate::widgets::FormKind {
+const fn free(step: f64, decimals: usize) -> t3dd_controls::widgets::FormKind {
     bounded(step, decimals, (f64::NEG_INFINITY, f64::INFINITY))
 }
 
@@ -960,9 +960,9 @@ const fn free(step: f64, decimals: usize) -> crate::widgets::FormKind {
 const fn colour_field(name: Label, [red, green, blue]: [u8; 3]) -> SampleField {
     (
         name,
-        crate::widgets::FormKind::Colour,
+        t3dd_controls::widgets::FormKind::Colour,
         false,
-        crate::widgets::FormValue::Colour([blue, green, red, u8::MAX]),
+        t3dd_controls::widgets::FormValue::Colour([blue, green, red, u8::MAX]),
     )
 }
 
@@ -974,7 +974,7 @@ const GROUND_GREY: [u8; 3] = [170, 170, 170];
 const CLOUD_GREY: [u8; 3] = [253, 253, 253];
 
 /// A share from none to the whole.
-const SHARE: crate::widgets::FormKind = bounded(0.01, 2, (0.0, 1.0));
+const SHARE: t3dd_controls::widgets::FormKind = bounded(0.01, 2, (0.0, 1.0));
 
 /// The atmosphere of the sky, its first lines as the web editor lays them, with the engine's
 /// defaults: the haze over the distance, where it starts, the gains of the sky and of the air (a
@@ -1066,12 +1066,12 @@ const HLOD_FARTHEST: f64 = 20_000.0;
 const fn hlod_stage(name: Label, (from, to): (f64, f64)) -> SampleField {
     (
         name,
-        crate::widgets::FormKind::Span(
-            crate::widgets::NumberSpec::new(1.0, 0).within(0.0, HLOD_FARTHEST),
+        t3dd_controls::widgets::FormKind::Span(
+            t3dd_controls::widgets::NumberSpec::new(1.0, 0).within(0.0, HLOD_FARTHEST),
             ["", "", ""],
         ),
         false,
-        crate::widgets::FormValue::Span(from * HLOD_REACH, to * HLOD_REACH),
+        t3dd_controls::widgets::FormValue::Span(from * HLOD_REACH, to * HLOD_REACH),
     )
 }
 
@@ -1089,25 +1089,33 @@ pub(crate) static HLOD_FIELDS: [SampleField; 7] = [
 ];
 
 /// A number of a field of example: `step`, `decimals`, within `min` and `max`.
-const fn bounded(step: f64, decimals: usize, (min, max): (f64, f64)) -> crate::widgets::FormKind {
-    crate::widgets::FormKind::Number(
-        crate::widgets::NumberSpec::new(step, decimals).within(min, max),
+const fn bounded(
+    step: f64,
+    decimals: usize,
+    (min, max): (f64, f64),
+) -> t3dd_controls::widgets::FormKind {
+    t3dd_controls::widgets::FormKind::Number(
+        t3dd_controls::widgets::NumberSpec::new(step, decimals).within(min, max),
     )
 }
 
 /// A field of example that is a number, not required.
-const fn number_field(name: Label, kind: crate::widgets::FormKind, default: f64) -> SampleField {
+const fn number_field(
+    name: Label,
+    kind: t3dd_controls::widgets::FormKind,
+    default: f64,
+) -> SampleField {
     (
         name,
         kind,
         false,
-        crate::widgets::FormValue::Number(default),
+        t3dd_controls::widgets::FormValue::Number(default),
     )
 }
 
 /// A number of the character that is never under zero, of `step` and `decimals`: a speed, a
 /// braking, a height, a length of time, a count.
-const fn positive(step: f64, decimals: usize) -> crate::widgets::FormKind {
+const fn positive(step: f64, decimals: usize) -> t3dd_controls::widgets::FormKind {
     from_least(step, decimals, 0.0)
 }
 
@@ -1178,9 +1186,9 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
         &[
             (
                 Label::SetupLookSpeed,
-                crate::widgets::FormKind::Text(LOOK_SPEED_BYTES, 1),
+                t3dd_controls::widgets::FormKind::Text(LOOK_SPEED_BYTES, 1),
                 false,
-                crate::widgets::FormValue::Text(""),
+                t3dd_controls::widgets::FormValue::Text(""),
             ),
             number_field(Label::SetupLookDown, free(1.0, 0), -89.0),
             number_field(Label::SetupLookUp, free(1.0, 0), 89.0),
@@ -1248,9 +1256,9 @@ pub(crate) static WHILE_PLAYING_FIELDS: [SampleField; 5] = [
     switch_field(Label::SeqCarryOver, false),
     (
         Label::SeqSkipKey,
-        crate::widgets::FormKind::Text(SKIP_KEY_BYTES, 1),
+        t3dd_controls::widgets::FormKind::Text(SKIP_KEY_BYTES, 1),
         false,
-        crate::widgets::FormValue::Text(""),
+        t3dd_controls::widgets::FormValue::Text(""),
     ),
 ];
 
@@ -1526,7 +1534,11 @@ mod tests {
             assert_eq!(kind.name.text(french), name);
             assert_eq!(kind.title.text(french), title);
             assert_eq!((kind.extension, kind.folder), (extension, folder), "{name}");
-            assert_eq!(kind.tint, crate::canvas::rgb(red, green, blue), "{name}");
+            assert_eq!(
+                kind.tint,
+                t3dd_controls::canvas::rgb(red, green, blue),
+                "{name}"
+            );
             assert_eq!(templates_of(kind), templates, "{name}");
             assert!(kind.templates.len() < NEW_TILES_MOST);
         }

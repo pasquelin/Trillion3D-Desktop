@@ -2357,7 +2357,7 @@ impl KeyMatch {
 }
 
 /// A combination of keys, as a capture reads it and as a shortcut keeps it.
-pub(crate) type Combination = (crate::widgets::Key, crate::widgets::Mods);
+pub(crate) type Combination = (t3dd_controls::widgets::Key, t3dd_controls::widgets::Mods);
 
 /// The places of the shortcut of an action, side by side on the page of the shortcuts.
 pub(crate) const SLOTS: usize = 2;
@@ -2561,7 +2561,7 @@ pub(crate) const SHORTCUTS_FILE: &str = "shortcuts.txt";
 /// changes (`preview.shortcut.set`).
 pub(crate) struct Shortcuts {
     held: [[Held; SLOTS]; BOUND_COUNT],
-    words: [crate::widgets::Small; BOUND_COUNT],
+    words: [t3dd_controls::widgets::Small; BOUND_COUNT],
     /// How many times a place changed: what shows them reads them again only when it moved.
     version: u64,
 }
@@ -2571,7 +2571,7 @@ impl Shortcuts {
     pub(crate) fn new() -> Self {
         let mut shortcuts = Self {
             held: [[Held::Default; SLOTS]; BOUND_COUNT],
-            words: [crate::widgets::Small::new(); BOUND_COUNT],
+            words: [t3dd_controls::widgets::Small::new(); BOUND_COUNT],
             version: 0,
         };
         for rank in 0..BOUND_COUNT {
@@ -2736,9 +2736,9 @@ impl Shortcuts {
 
     /// Writes again the words of the action of place `rank`.
     fn write_words(&mut self, rank: usize) {
-        let mut words = crate::widgets::Small::new();
+        let mut words = t3dd_controls::widgets::Small::new();
         if let Some(combination) = self.combinations(BOUND[rank]).into_iter().flatten().next() {
-            crate::widgets::shortcut_words(&mut words, combination, &KEY_WORDS);
+            t3dd_controls::widgets::shortcut_words(&mut words, combination, &KEY_WORDS);
         }
         self.words[rank] = words;
     }
@@ -2780,7 +2780,7 @@ impl Shortcuts {
         let pressed = pressed(logical, plain)
             .filter(|(key, _)| {
                 !modifiers.alt_key()
-                    || !matches!(key, crate::widgets::Key::Letter(_))
+                    || !matches!(key, t3dd_controls::widgets::Key::Letter(_))
                     || unheld.is_some_and(|(unheld, _)| unheld == *key)
             })
             .map(|(key, mods)| (key, mods.with_shift(false)));
@@ -2834,8 +2834,8 @@ fn pressed(logical: &Key, modifiers: ModifiersState) -> Option<Combination> {
         return Some((key, mods));
     }
     match logical {
-        Key::Named(NamedKey::Space) => Some((crate::widgets::Key::Space, mods)),
-        Key::Character(text) if !mods.command => crate::widgets::single_key(text),
+        Key::Named(NamedKey::Space) => Some((t3dd_controls::widgets::Key::Space, mods)),
+        Key::Character(text) if !mods.command => t3dd_controls::widgets::single_key(text),
         _ => None,
     }
 }
@@ -2848,10 +2848,10 @@ fn pressed(logical: &Key, modifiers: ModifiersState) -> Option<Combination> {
 /// say of a key refused ([`Label::ShortcutKeyAlone`]) names that rule.
 pub(crate) fn may_hold(action: Action, (key, mods): Combination) -> bool {
     action.context() != KeyContext::Flight
-        || (mods == crate::widgets::Mods::NONE
+        || (mods == t3dd_controls::widgets::Mods::NONE
             && match key {
-                crate::widgets::Key::Letter(letter) => {
-                    crate::widgets::capital_letter(letter) != letter
+                t3dd_controls::widgets::Key::Letter(letter) => {
+                    t3dd_controls::widgets::capital_letter(letter) != letter
                 }
                 _ => true,
             })
@@ -2861,7 +2861,7 @@ pub(crate) fn may_hold(action: Action, (key, mods): Combination) -> bool {
 /// letter with Option and without Command (the key types another sign), nor a sign with Shift
 /// that types another (Shift and 1 type `!`).
 fn pressable((key, mods): Combination) -> bool {
-    use crate::widgets::Key as Read;
+    use t3dd_controls::widgets::Key as Read;
     let mut modifiers = ModifiersState::empty();
     modifiers.set(ModifiersState::SHIFT, mods.shift);
     modifiers.set(ModifiersState::SUPER, mods.command);
@@ -2870,7 +2870,7 @@ fn pressable((key, mods): Combination) -> bool {
     let logical = match key {
         Read::Letter(letter) => {
             let typed = if mods.shift {
-                crate::widgets::capital_letter(letter)
+                t3dd_controls::widgets::capital_letter(letter)
             } else {
                 letter
             };
@@ -2886,7 +2886,7 @@ fn pressable((key, mods): Combination) -> bool {
 }
 
 /// The name on the keyboard of `key`, a key of a name a control reads ([`NAMED_KEYS`]).
-pub(crate) fn named_key(key: crate::widgets::Key) -> Option<NamedKey> {
+pub(crate) fn named_key(key: t3dd_controls::widgets::Key) -> Option<NamedKey> {
     NAMED_KEYS
         .iter()
         .find(|(_, read)| *read == key)
@@ -2900,26 +2900,26 @@ pub(crate) fn plays(action: Action) -> bool {
 }
 
 /// The keys of a name a control reads, by their names on the keyboard.
-const NAMED_KEYS: [(NamedKey, crate::widgets::Key); 14] = [
-    (NamedKey::Enter, crate::widgets::Key::Enter),
-    (NamedKey::Escape, crate::widgets::Key::Escape),
-    (NamedKey::Tab, crate::widgets::Key::Tab),
-    (NamedKey::Backspace, crate::widgets::Key::Backspace),
-    (NamedKey::Delete, crate::widgets::Key::Delete),
-    (NamedKey::ArrowLeft, crate::widgets::Key::Left),
-    (NamedKey::ArrowRight, crate::widgets::Key::Right),
-    (NamedKey::ArrowUp, crate::widgets::Key::Up),
-    (NamedKey::ArrowDown, crate::widgets::Key::Down),
-    (NamedKey::Home, crate::widgets::Key::Home),
-    (NamedKey::End, crate::widgets::Key::End),
-    (NamedKey::PageUp, crate::widgets::Key::PageUp),
-    (NamedKey::PageDown, crate::widgets::Key::PageDown),
-    (NamedKey::F2, crate::widgets::Key::Rename),
+const NAMED_KEYS: [(NamedKey, t3dd_controls::widgets::Key); 14] = [
+    (NamedKey::Enter, t3dd_controls::widgets::Key::Enter),
+    (NamedKey::Escape, t3dd_controls::widgets::Key::Escape),
+    (NamedKey::Tab, t3dd_controls::widgets::Key::Tab),
+    (NamedKey::Backspace, t3dd_controls::widgets::Key::Backspace),
+    (NamedKey::Delete, t3dd_controls::widgets::Key::Delete),
+    (NamedKey::ArrowLeft, t3dd_controls::widgets::Key::Left),
+    (NamedKey::ArrowRight, t3dd_controls::widgets::Key::Right),
+    (NamedKey::ArrowUp, t3dd_controls::widgets::Key::Up),
+    (NamedKey::ArrowDown, t3dd_controls::widgets::Key::Down),
+    (NamedKey::Home, t3dd_controls::widgets::Key::Home),
+    (NamedKey::End, t3dd_controls::widgets::Key::End),
+    (NamedKey::PageUp, t3dd_controls::widgets::Key::PageUp),
+    (NamedKey::PageDown, t3dd_controls::widgets::Key::PageDown),
+    (NamedKey::F2, t3dd_controls::widgets::Key::Rename),
 ];
 
 /// The key of a name a control reads whose name on the keyboard is `name` (`Enter`, `Home`), if
 /// one is ([`NAMED_KEYS`]).
-pub(crate) fn key_named(name: &str) -> Option<crate::widgets::Key> {
+pub(crate) fn key_named(name: &str) -> Option<t3dd_controls::widgets::Key> {
     NAMED_KEYS
         .iter()
         .find(|(named, _)| format!("{named:?}") == name)
@@ -2927,8 +2927,8 @@ pub(crate) fn key_named(name: &str) -> Option<crate::widgets::Key> {
 }
 
 /// The modifiers as the controls read them.
-pub(crate) fn mods_of(modifiers: ModifiersState) -> crate::widgets::Mods {
-    crate::widgets::Mods::NONE
+pub(crate) fn mods_of(modifiers: ModifiersState) -> t3dd_controls::widgets::Mods {
+    t3dd_controls::widgets::Mods::NONE
         .with_shift(modifiers.shift_key())
         .with_command(modifiers.super_key())
         .with_alt(modifiers.alt_key())
@@ -2938,16 +2938,16 @@ pub(crate) fn mods_of(modifiers: ModifiersState) -> crate::widgets::Mods {
 /// The key `logical` as a control reads it, if it is one it reads.
 pub(crate) fn control_key(
     logical: &Key,
-    mods: crate::widgets::Mods,
-) -> Option<crate::widgets::Key> {
+    mods: t3dd_controls::widgets::Mods,
+) -> Option<t3dd_controls::widgets::Key> {
     match logical {
         Key::Named(name) => NAMED_KEYS
             .iter()
             .find(|(known, _)| known == name)
             .map(|(_, read)| *read),
         // Shift held writes the letter in capitals: its small case, as a capture keeps it.
-        Key::Character(text) if mods.command => Some(crate::widgets::Key::Letter(
-            crate::widgets::small_letter(text.chars().next()?),
+        Key::Character(text) if mods.command => Some(t3dd_controls::widgets::Key::Letter(
+            t3dd_controls::widgets::small_letter(text.chars().next()?),
         )),
         _ => None,
     }
@@ -2958,7 +2958,7 @@ pub(crate) fn control_key(
 /// write none, or keys no press makes ([`pressable`]), which a shortcut given them never plays.
 fn read_combination(words: &str) -> Option<Combination> {
     let [shift, command, option] = KEY_WORDS.mods;
-    let mut mods = crate::widgets::Mods::NONE;
+    let mut mods = t3dd_controls::widgets::Mods::NONE;
     let mut rest = words;
     loop {
         if let Some(after) = rest.strip_prefix(option) {
@@ -2982,7 +2982,7 @@ fn read_combination(words: &str) -> Option<Combination> {
             if letters.next().is_some() {
                 return None;
             }
-            crate::widgets::Key::Letter(crate::widgets::small_letter(letter))
+            t3dd_controls::widgets::Key::Letter(t3dd_controls::widgets::small_letter(letter))
         }
     };
     pressable((key, mods)).then_some((key, mods))
@@ -2991,8 +2991,8 @@ fn read_combination(words: &str) -> Option<Combination> {
 /// The words of `combination`, as the page of the shortcuts writes it ([`read_combination`]
 /// reads them back).
 pub(crate) fn combination_words(combination: Combination) -> String {
-    let mut words = crate::widgets::Small::new();
-    crate::widgets::shortcut_words(&mut words, combination, &KEY_WORDS);
+    let mut words = t3dd_controls::widgets::Small::new();
+    t3dd_controls::widgets::shortcut_words(&mut words, combination, &KEY_WORDS);
     words.as_str().to_owned()
 }
 
@@ -3013,8 +3013,8 @@ pub(crate) fn place_sign(name: &str) -> Option<char> {
 impl KeyMatch {
     /// The combination of this key as a control reads it (a letter or a sign, a named key, the
     /// keys held), if it has one: what the capture of a shortcut shows.
-    fn combination(self) -> Option<(crate::widgets::Key, crate::widgets::Mods)> {
-        use crate::widgets::{Key as Pressed, Mods};
+    fn combination(self) -> Option<(t3dd_controls::widgets::Key, t3dd_controls::widgets::Mods)> {
+        use t3dd_controls::widgets::{Key as Pressed, Mods};
         let place = |code: KeyCode| place_sign(&format!("{code:?}"));
         let (key, mods) = match self {
             Self::Named(name) => (control_key(&Key::Named(name), Mods::NONE)?, Mods::NONE),
@@ -3036,26 +3036,27 @@ impl KeyMatch {
 
 /// The names of the keys held (Shift, Command, Option) and of the keys that are not a letter, as
 /// the capture of a shortcut writes them (the signs of the keyboards of the style).
-pub(crate) const KEY_WORDS: crate::widgets::KeyWords<'static> = crate::widgets::KeyWords {
-    mods: ["⇧", "⌘", "⌥"],
-    keys: &[
-        (crate::widgets::Key::Escape, "Esc"),
-        (crate::widgets::Key::Delete, "⌦"),
-        (crate::widgets::Key::Backspace, "⌫"),
-        (crate::widgets::Key::Home, "↖"),
-        (crate::widgets::Key::End, "↘"),
-        (crate::widgets::Key::Enter, "↩"),
-        (crate::widgets::Key::Tab, "⇥"),
-        (crate::widgets::Key::Left, "←"),
-        (crate::widgets::Key::Right, "→"),
-        (crate::widgets::Key::Up, "↑"),
-        (crate::widgets::Key::Down, "↓"),
-        (crate::widgets::Key::PageUp, "⇞"),
-        (crate::widgets::Key::PageDown, "⇟"),
-        (crate::widgets::Key::Rename, "F2"),
-        (crate::widgets::Key::Space, "␣"),
-    ],
-};
+pub(crate) const KEY_WORDS: t3dd_controls::widgets::KeyWords<'static> =
+    t3dd_controls::widgets::KeyWords {
+        mods: ["⇧", "⌘", "⌥"],
+        keys: &[
+            (t3dd_controls::widgets::Key::Escape, "Esc"),
+            (t3dd_controls::widgets::Key::Delete, "⌦"),
+            (t3dd_controls::widgets::Key::Backspace, "⌫"),
+            (t3dd_controls::widgets::Key::Home, "↖"),
+            (t3dd_controls::widgets::Key::End, "↘"),
+            (t3dd_controls::widgets::Key::Enter, "↩"),
+            (t3dd_controls::widgets::Key::Tab, "⇥"),
+            (t3dd_controls::widgets::Key::Left, "←"),
+            (t3dd_controls::widgets::Key::Right, "→"),
+            (t3dd_controls::widgets::Key::Up, "↑"),
+            (t3dd_controls::widgets::Key::Down, "↓"),
+            (t3dd_controls::widgets::Key::PageUp, "⇞"),
+            (t3dd_controls::widgets::Key::PageDown, "⇟"),
+            (t3dd_controls::widgets::Key::Rename, "F2"),
+            (t3dd_controls::widgets::Key::Space, "␣"),
+        ],
+    };
 
 /// Where the key of a command plays: everywhere in the editor, or only in the 3D view, which lies
 /// in the editor (its parent); or while a button of the mouse holds the flight of the camera, when
@@ -3337,7 +3338,7 @@ impl LogTopic {
 
 /// Whether the filter `chosen` (a bit by place; none set: all) keeps the value at `place`.
 fn kept(chosen: u32, place: usize) -> bool {
-    chosen == 0 || chosen & crate::widgets::bit(place) != 0
+    chosen == 0 || chosen & t3dd_controls::widgets::bit(place) != 0
 }
 
 /// A line of the log: the command, what played it, its answer; how grave it is and what it is
@@ -3365,7 +3366,7 @@ impl LogLine {
     pub(crate) fn shown(&self, (levels, topics): (u32, u32), searched: &str) -> bool {
         kept(levels, self.level as usize)
             && kept(topics, self.topic as usize)
-            && crate::widgets::holds(&self.text, searched)
+            && t3dd_controls::widgets::holds(&self.text, searched)
     }
 }
 
@@ -3716,8 +3717,8 @@ mod tests {
         }
         let letter = |sign: char| {
             (
-                crate::widgets::Key::Letter(sign),
-                crate::widgets::Mods::NONE,
+                t3dd_controls::widgets::Key::Letter(sign),
+                t3dd_controls::widgets::Mods::NONE,
             )
         };
         for (step, sign) in [(TURN_LEFT, 'j'), (TURN_DOWN, 'k'), (FARTHER, 'u')] {
@@ -3755,8 +3756,8 @@ mod tests {
             panic!("a key plays undo");
         };
         let combination = (
-            crate::widgets::Key::Letter('u'),
-            crate::widgets::Mods::NONE.with_command(true),
+            t3dd_controls::widgets::Key::Letter('u'),
+            t3dd_controls::widgets::Mods::NONE.with_command(true),
         );
         let (name, args) = Action::Shortcut(undo, 0, Held::Given(Some(combination))).request(false);
         assert!(host.call(name, args).is_none(), "{name} taken");
@@ -3917,7 +3918,10 @@ mod tests {
                 assert!(pressable(combination), "{action:?}: {combination:?}");
             }
         }
-        let option_p = (crate::widgets::Key::Letter('p'), crate::widgets::Mods::NONE);
+        let option_p = (
+            t3dd_controls::widgets::Key::Letter('p'),
+            t3dd_controls::widgets::Mods::NONE,
+        );
         assert!(!pressable((option_p.0, option_p.1.with_alt(true))));
         assert!(pressable((
             option_p.0,
@@ -4870,7 +4874,7 @@ mod tests {
         let import = LogTopic::Import;
         log.noted(["a", "1", "b"], (LogLevel::Info, import));
         log.noted(["c", "2", "d"], (LogLevel::Error, import));
-        let failures = (crate::widgets::bit(2), 0);
+        let failures = (t3dd_controls::widgets::bit(2), 0);
         assert_eq!(log.kept_count(failures), 1);
         // A line changed behind the log's back is not seen: the count is read, not counted.
         log.lines[0].level = LogLevel::Error;
@@ -5669,7 +5673,7 @@ mod capture_tests {
         control_key, defaults, mods_of, read_combination,
     };
     use crate::labels::Label;
-    use crate::widgets::{Key, Mods};
+    use t3dd_controls::widgets::{Key, Mods};
     use winit::keyboard::{Key as Logical, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
     #[test]
@@ -5737,7 +5741,7 @@ mod capture_tests {
         // A letter whose capitals are not one letter that gives it back (German, Turkish, Greek)
         // is written as it is, and reads back the same.
         for typed in ["ß", "ı", "ς", "é", "U", "!"] {
-            let Some(captured) = crate::widgets::single_key(typed) else {
+            let Some(captured) = t3dd_controls::widgets::single_key(typed) else {
                 panic!("{typed} is one key");
             };
             for combination in [captured, (captured.0, Mods::NONE.with_command(true))] {
@@ -6029,7 +6033,7 @@ mod capture_tests {
         }
         assert_eq!(shortcuts.action_of(&w_key, w.1, none), None, "no command");
         // I given to the flight forward: I flies, Shift held too; W no more.
-        let Some(i) = crate::widgets::single_key("i") else {
+        let Some(i) = t3dd_controls::widgets::single_key("i") else {
             panic!("i is one key");
         };
         assert!(shortcuts.set(forward, 0, Held::Given(Some(i))));
@@ -6042,7 +6046,7 @@ mod capture_tests {
         );
         assert_eq!(shortcuts.way_of(w.0, w.1, none), None);
         // S given to the tool that moves: the flight keeps it.
-        let Some(s) = crate::widgets::single_key("s") else {
+        let Some(s) = t3dd_controls::widgets::single_key("s") else {
             panic!("s is one key");
         };
         assert!(shortcuts.set(Action::ToolMove, 0, Held::Given(Some(s))));
@@ -6066,7 +6070,7 @@ mod capture_tests {
     #[test]
     fn a_combination_given_is_taken_from_the_place_that_held_it() {
         let mut shortcuts = Shortcuts::new();
-        let Some(p) = crate::widgets::single_key("p") else {
+        let Some(p) = t3dd_controls::widgets::single_key("p") else {
             panic!("p is one key");
         };
         assert_eq!(shortcuts.combinations(Action::TogglePause)[0], Some(p));

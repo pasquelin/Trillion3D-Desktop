@@ -17,9 +17,9 @@ use winit::event_loop::ActiveEventLoop;
 use winit::platform::macos::WindowAttributesExtMacOS;
 use winit::window::{Theme, Window, WindowAttributes, WindowButtons, WindowId, WindowLevel};
 
-use crate::canvas::{Canvas, pixel_count};
 use crate::presenter::{Gpu, Presenter, ScreenOf, screen_period_ms};
-use crate::widgets;
+use t3dd_controls::canvas::{Canvas, pixel_count};
+use t3dd_controls::widgets::{self, SystemLook};
 
 /// The sort of a window of the system.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -27,9 +27,12 @@ pub(crate) enum PaneKind {
     /// A window with the frame of the system, its title, resizable down to its least size in
     /// points (the window of settings, a window of the editor); with none, of a size of its own
     /// that only closes (the picker of a colour): not resized, neither put away nor zoomed.
+    /// Its content goes under the bar of the system, its buttons in its head, when `under`: what
+    /// the editor read of the system at the opening ([`SystemLook::buttons`]).
     Window {
         title: &'static str,
         least: Option<(f64, f64)>,
+        under: bool,
     },
     /// A surface without a frame put at its place on the screen (a list, a menu, a tooltip), over
     /// the windows. It never becomes the active window: the window that opened it keeps the focus,
@@ -50,13 +53,12 @@ impl PaneKind {
 }
 
 /// A window other than the main one: headed by the system's bar of title, its buttons where the
-/// system puts them, dark; where the system draws one, the bar lets the content under it show, so
-/// that the bar and the body are the one ground of the editor, and the system's title is hidden
-/// (kept for its list of windows and its reader of the screen): `WindowHead` lays the ground,
-/// its height the bar's (read by [`window_bar`]), and draws the title centred on the line of the
-/// buttons, the same in every such window.
-fn head_of_the_system(attributes: WindowAttributes) -> WindowAttributes {
-    let under = widgets::SYSTEM_BUTTONS;
+/// system puts them, dark; where the system puts them in its head (`under`), the bar lets the
+/// content under it show, so that the bar and the body are the one ground of the editor, and the
+/// system's title is hidden (kept for its list of windows and its reader of the screen):
+/// `WindowHead` lays the ground, its height the bar's (read by [`system_look`]), and draws the
+/// title centred on the line of the buttons, the same in every such window.
+fn head_of_the_system(attributes: WindowAttributes, under: bool) -> WindowAttributes {
     attributes
         .with_theme(Some(Theme::Dark))
         .with_titlebar_transparent(under)
@@ -64,16 +66,29 @@ fn head_of_the_system(attributes: WindowAttributes) -> WindowAttributes {
         .with_fullsize_content_view(under)
 }
 
-/// The height, in points, of the bar of title the system draws over a window other than the main
-/// one: read once, from a window made hidden with that bar and its content not under it (the
-/// difference of its outer and inner heights), then let go; none if the system refuses it. Off
-/// the images: it makes a window.
-pub(crate) fn window_bar(event_loop: &ActiveEventLoop) -> f64 {
+/// What the editor reads of the system for the look of its controls, once at the opening and
+/// kept: the height, in points, of the bar of title the system draws over a window other than the
+/// main one, read from a window made hidden with that bar and its content not under it (the
+/// difference of its outer and inner heights), then let go; and whether the system puts the
+/// buttons of a window in its head ([`system_look_of`]). Off the images: it makes a window.
+pub(crate) fn system_look(event_loop: &ActiveEventLoop) -> SystemLook {
     let attributes = Window::default_attributes().with_visible(false);
-    event_loop.create_window(attributes).map_or(0.0, |probe| {
+    let title_bar = event_loop.create_window(attributes).map_or(0.0, |probe| {
         let (outer, inner) = (probe.outer_size(), probe.inner_size());
         f64::from(outer.height.saturating_sub(inner.height)) / probe.scale_factor()
-    })
+    });
+    system_look_of(title_bar)
+}
+
+/// What the system is, from the height of the bar of title it draws over a window, in points: a
+/// system that draws a bar puts the buttons of the window in it, and the editor lays the content
+/// of the window under that bar (the system of the editor, macOS, does both); one that draws none,
+/// or refused the window read, leaves the head of a window to draw its own buttons.
+pub(crate) fn system_look_of(title_bar: f64) -> SystemLook {
+    SystemLook {
+        buttons: title_bar > 0.0,
+        title_bar,
+    }
 }
 
 /// Where a pane opens: centred over a window, at a point of a window's content, in pixels, or at
@@ -209,11 +224,16 @@ impl Pane {
             PaneKind::Window {
                 title,
                 least: Some(least),
-            } => head_of_the_system(attributes)
+                under,
+            } => head_of_the_system(attributes, under)
                 .with_title(title)
                 .with_resizable(true)
                 .with_min_inner_size(LogicalSize::new(least.0, least.1)),
-            PaneKind::Window { title, least: None } => head_of_the_system(attributes)
+            PaneKind::Window {
+                title,
+                least: None,
+                under,
+            } => head_of_the_system(attributes, under)
                 .with_title(title)
                 .with_resizable(false)
                 .with_enabled_buttons(WindowButtons::CLOSE),
@@ -346,7 +366,7 @@ impl Pane {
 
 /// The pointer of the system that shows `shape`: the one mapping of every window.
 pub(crate) fn system_pointer(shape: widgets::Cursor) -> winit::window::CursorIcon {
-    use crate::widgets::Cursor;
+    use t3dd_controls::widgets::Cursor;
     use winit::window::CursorIcon;
     match shape {
         Cursor::Default => CursorIcon::Default,

@@ -2035,19 +2035,17 @@ dependencies = [
 name = "p2-apercu"
 version = "0.0.0"
 dependencies = [
- "ab_glyph_rasterizer",
  "allocation-counter",
  "muda",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
- "parley",
  "raw-window-handle",
  "rfd",
- "skrifa",
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_command",
+ "t3dd_controls",
  "t3dd_ecs",
  "t3dd_engine",
  "t3dd_frame",

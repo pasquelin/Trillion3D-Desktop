@@ -24,7 +24,7 @@ use t3dd_ecs::{
 use t3dd_math::Vec3;
 use t3dd_reflect::Reflect;
 
-use crate::canvas::{Pixel, rgb};
+use t3dd_controls::canvas::{Pixel, rgb};
 
 /// The entities of the swarm at the start.
 pub(crate) const BASE_ENTITIES: u64 = 400;

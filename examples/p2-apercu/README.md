@@ -82,16 +82,16 @@ Without the option nothing is written and nothing allocated.
 - **The two rails of icons**: on the left the « + » that makes a box, the palette, and at the
   bottom the files; on the right the tree, the properties, and at the bottom the log. A button is
   raised while its panel is open; a click opens or closes it.
-- **The fields** (`src/widgets/`, the controls of the style): the position of the entity chosen
+- **The fields** (`crates/t3dd_controls/src/widgets/`, the controls of the style): the position of the entity chosen
   takes a drag (one step of undo when released), a click and the keys (Enter keeps, Escape puts
   back); in every field of text, Command-C copies and Command-X cuts to the clipboard of the
-  system, Command-V pastes from it in place of the selection (`src/widgets/clipboard.rs`; a field
+  system, Command-V pastes from it in place of the selection (`crates/t3dd_controls/src/widgets/clipboard.rs`; a field
   of a number refuses a text that holds no number); in the main window Tab passes from a field
   typed in (a search, an axis of a vector, the value of a colour) to the next in the order of
   reading, Shift and Tab to the one before, turning round at the ends; in the window of settings
   it passes from the search to the fields of the page in their order, and in the window of a new
   document between the name and the folders, the field left validated; one walk for the three
-  windows (`src/widgets/tab_walk.rs`): a field alone keeps the keys, all its text selected, Tab
+  windows (`crates/t3dd_controls/src/widgets/tab_walk.rs`): a field alone keeps the keys, all its text selected, Tab
   held with Command, Control or Option walks nowhere, and in the window of settings Tab with no
   field typed in goes to the search (Shift and Tab, to the last field); the search of each panel keeps what holds its words (the tree, the palette, the lines of
   the properties, the folders), through the command `preview.filter.set`.
@@ -105,7 +105,7 @@ Without the option nothing is written and nothing allocated.
 - **The document** (`src/documents.rs`, `src/view_tools.rs`): its tab, and over the 3D view the column of tools and the bar
   beside it; the tripod of the axes and the readout of the camera at the bottom right.
 - **The status bar**: the buttons of the low zone, the counts of entities.
-- **The bubbles of help** (`src/widgets/tooltip.rs`): once the pointer has rested a second on
+- **The bubbles of help** (`crates/t3dd_controls/src/widgets/tooltip.rs`): once the pointer has rested a second on
   a control, a small window of the system without a frame, drawn by the preview and that the
   pointer goes through, says what the control does (else its name) and its shortcut in brackets;
   it goes when the pointer leaves, at a press, at a key.
@@ -214,7 +214,7 @@ the engine's crates declare: the window of settings reads and writes them,
 the 3D view included, drawn on the processor (the bridge has no shader nor render pipeline yet);
 the panels and their pieces, the text and the icons, the preview's own (the engine has no interface
 nor rendering of text yet); the icons are glyphs of the web editor, the outlines of Material Design
-Icons 7.4.47, filled by their coverage (`src/icons.rs`): each icon is the glyph the web draws for
+Icons 7.4.47, filled by their coverage (`crates/t3dd_controls/src/icons.rs`): each icon is the glyph the web draws for
 the element its documentation names, but where an icon also serves another element, that element
 may still show another glyph than the web's, until a later task gives it its own. The values of
 the editor itself are named constants (`src/theme.rs`) and arguments of its command line: they

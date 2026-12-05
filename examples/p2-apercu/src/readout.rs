@@ -17,11 +17,11 @@
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use crate::canvas::Pixel;
 use crate::labels::{self, Label, Language};
 use crate::shell::ReadoutPlace;
 use crate::theme;
-use crate::widgets;
+use t3dd_controls::canvas::Pixel;
+use t3dd_controls::widgets;
 
 /// How the readout counts: each figure that of the last image shown, or smoothed over a window
 /// of time. A choice of the person, kept with the layout.
@@ -843,7 +843,7 @@ mod tests {
         let mut readout = Readout::new(Duration::from_millis(200));
         let mut words = Words::with_room(512);
         let mode = ReadoutMode::Image;
-        let look = widgets::Look::chart(1.0);
+        let look = crate::test_kit::look(1.0);
         let fast = [ms(20), ms(0), ms(0), ms(0)];
         let gap = Duration::from_micros(8_333);
         let at = images(
@@ -889,7 +889,7 @@ mod tests {
         for mode in [ReadoutMode::Image, ReadoutMode::Period] {
             let mut readout = Readout::new(Duration::from_millis(200));
             let mut words = Words::with_room(512);
-            let look = widgets::Look::chart(1.0);
+            let look = crate::test_kit::look(1.0);
             // Images of 11.6 ms, the screen leaving 8.3: late, 86 a second.
             images(
                 (&mut readout, &mut words, mode),
@@ -911,7 +911,7 @@ mod tests {
     /// thresholds compared unrounded.
     #[test]
     fn the_tint_compares_the_work_to_the_budget_of_an_image_shown_unrounded() {
-        let look = widgets::Look::chart(1.0);
+        let look = crate::test_kit::look(1.0);
         let tint_of = |gap: u64, work: u64| {
             let mut readout = Readout::new(Duration::from_millis(200));
             let mut words = Words::with_room(512);
@@ -958,7 +958,7 @@ mod tests {
     fn a_click_alone_is_held_to_the_period_of_the_screen_and_its_budget_leaves_at_rest() {
         let mut readout = Readout::new(Duration::from_millis(200));
         let mut words = Words::with_room(512);
-        let look = widgets::Look::chart(1.0);
+        let look = crate::test_kit::look(1.0);
         let (image, french) = ((SCREEN_MS, ReadoutMode::Image), Language::French);
         let hover = [ms(0), ms(10), ms(0), ms(0)];
         let view = [ms(100), ms(0), ms(0), ms(0)];

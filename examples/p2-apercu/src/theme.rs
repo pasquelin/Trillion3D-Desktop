@@ -5,18 +5,23 @@
 //!
 //! Measures are in points; [`px`] gives them in pixels at a density.
 
-use crate::canvas::{Pixel, rgb};
+use t3dd_controls::canvas::{Pixel, rgb, rgb_word};
+use t3dd_controls::theme as chart;
+pub(crate) use t3dd_controls::theme::{
+    CONTROL, EDGE, GAP, GUTTER, ICON_SMALL, ICON_TINY, RADIUS_LARGE, RAIL_BUTTON, TITLE_BAR, px,
+};
 
-/// The frame of the window, the gutter between the panels, the bar of tools.
-pub(crate) const CHASSIS: Pixel = rgb(0x2b, 0x2d, 0x30);
-/// The surface of a panel.
-pub(crate) const PANEL: Pixel = rgb(0x19, 0x1a, 0x1c);
-/// A control on a panel: a button, a field, a bar.
-pub(crate) const SURFACE: Pixel = rgb(0x20, 0x21, 0x24);
-/// A button under the mouse or held, a tool that is on.
-pub(crate) const ELEVATED: Pixel = rgb(0x3c, 0x3f, 0x44);
-/// Edges and rules.
-pub(crate) const BORDER: Pixel = rgb(0x34, 0x36, 0x3a);
+// The colours of the chart the editor draws with besides the controls, in its pixels: their one
+// value is the controls' default (`t3dd_controls::theme`).
+pub(crate) const TEXT: Pixel = rgb_word(chart::TEXT);
+pub(crate) const MUTED: Pixel = rgb_word(chart::MUTED);
+pub(crate) const ELEVATED: Pixel = rgb_word(chart::ELEVATED);
+pub(crate) const ACCENT: Pixel = rgb_word(chart::ACCENT);
+pub(crate) const DANGER: Pixel = rgb_word(chart::DANGER);
+pub(crate) const WARNING: Pixel = rgb_word(chart::WARNING);
+pub(crate) const AXIS_X: Pixel = rgb_word(chart::AXIS_X);
+pub(crate) const AXIS_Z: Pixel = rgb_word(chart::AXIS_Z);
+
 /// The background of the view, and its grid.
 pub(crate) const VIEWPORT: Pixel = rgb(0x33, 0x36, 0x3b);
 pub(crate) const VIEWPORT_LINE: Pixel = rgb(0x45, 0x48, 0x4e);
@@ -64,31 +69,11 @@ pub(crate) const VIEW_BAND_WAIT_MS: u64 = 2;
 /// that share of what a size of 1 stands, unless the entity is small enough to cap them.
 pub(crate) const HANDLE_SIZE: f64 = 0.75;
 
-/// Text, and text that names or helps (a label, the status bar, what is at rest).
-pub(crate) const TEXT: Pixel = rgb(0xdf, 0xe1, 0xe5);
-pub(crate) const MUTED: Pixel = rgb(0x91, 0x95, 0x9b);
-
-/// The accent: what is chosen in the view, a lit control; text on it.
-pub(crate) const ACCENT: Pixel = rgb(0x34, 0x6e, 0xf2);
-pub(crate) const ACCENT_CONTENT: Pixel = rgb(0xff, 0xff, 0xff);
-/// The row chosen in a list: the accent at 55 % over a panel, never a second opaque blue.
-pub(crate) const ACCENT_SOFT: Pixel = rgb(0x28, 0x48, 0x92);
-
 /// The accent written as text, a link: lighter than the accent, to be read on the panel
 /// (`--color-accent-ink`).
 pub(crate) const ACCENT_INK: Pixel = rgb(0x61, 0x93, 0xf3);
 
-/// States: a refusal, a warning (a document not saved, `--color-warning`), a success.
-pub(crate) const DANGER: Pixel = rgb(0xff, 0x71, 0x5b);
-pub(crate) const WARNING: Pixel = rgb(0xe0, 0xa3, 0x50);
 pub(crate) const SUCCESS: Pixel = rgb(0x57, 0xa7, 0x73);
-/// What is written on the danger's color (`--color-error-content`).
-pub(crate) const DANGER_CONTENT: Pixel = rgb(0x2a, 0x0d, 0x08);
-
-/// The axes x, y and z, where a field or a letter names them.
-pub(crate) const AXIS_X: Pixel = rgb(0xe0, 0x31, 0x31);
-pub(crate) const AXIS_Y: Pixel = rgb(0x2b, 0x8a, 0x3e);
-pub(crate) const AXIS_Z: Pixel = rgb(0x19, 0x71, 0xc2);
 
 /// The handles that move the entity chosen in the view, as the web editor's: each axis in its pure
 /// color, the handle under the pointer or dragged in yellow.
@@ -97,12 +82,6 @@ pub(crate) const HANDLE_Y: Pixel = rgb(0x00, 0xff, 0x00);
 pub(crate) const HANDLE_Z: Pixel = rgb(0x00, 0x00, 0xff);
 pub(crate) const HANDLE_LIT: Pixel = rgb(0xff, 0xff, 0x00);
 
-/// The height of a control, of a row of a list, of a line of a property, of a button of a bar.
-pub(crate) const CONTROL: f64 = 28.0;
-/// The gutter of the frame between two panels.
-pub(crate) const GUTTER: f64 = 6.0;
-/// The bar at the top of the window.
-pub(crate) const TITLE_BAR: f64 = 40.0;
 /// The status bar at the bottom: the line of its small text (11 on 16.5) and the gutter under it
 /// (6); no height of its own, no gutter over it.
 pub(crate) const STATUS_BAR: f64 = 22.5;
@@ -136,43 +115,8 @@ pub(crate) const READOUT_MOST_TENTHS: u32 = 9_999;
 
 /// The space inside a panel, and at the sides of a bar.
 pub(crate) const INSET: f64 = 8.0;
-/// The room the title of a window other than the main one keeps clear at each end of its bar, in
-/// points: the three buttons of the window and the air after them, so that the title, centred on
-/// the width, never runs under them.
-pub(crate) const WINDOW_TITLE_ROOM: f64 = 84.0;
-/// The space between two controls.
-pub(crate) const GAP: f64 = 8.0;
 /// The space above the first line of the properties of a panel, under its head.
 pub(crate) const LINES_TOP: f64 = 4.0;
-/// The band along the edges of a window with no frame of the system that resizes it, in points
-/// (`docs/specs/editeur.md` §17.1 gives no figure, « une marge réglable »: the space between two
-/// controls until one is chosen).
-pub(crate) const WINDOW_GRIP: f64 = GAP;
-/// How much of the raised surface a flat button of the title bar takes under the pointer, out of
-/// 255: 60 % (§4.1).
-pub(crate) const GHOST_HOVER: u8 = 153;
-/// The space between the edge of a button and its text.
-pub(crate) const BUTTON_PADDING: f64 = 12.0;
-
-/// Rounded corners: a field or a row (small), a button or a block (middle), a panel and the
-/// surface of a menu (large).
-pub(crate) const RADIUS_LARGE: f64 = 10.0;
-pub(crate) const RADIUS_SMALL: f64 = 4.0;
-pub(crate) const RADIUS_MIDDLE: f64 = 6.0;
-
-/// The shadow of what floats (a menu, a list, a bubble), as the web editor draws it: dropped by 8
-/// points, blurred over 24, black at 55 % (0.55 of 255 is 140).
-pub(crate) const FLOATING_SHADOW_DROP: f64 = 8.0;
-pub(crate) const FLOATING_SHADOW_BLUR: f64 = 24.0;
-pub(crate) const FLOATING_SHADOW: Pixel = [0, 0, 0, 140];
-
-/// The button that makes a project (in the accent) under the pointer.
-pub(crate) const PROJECT_HOVER: Pixel = rgb(0x2e, 0x63, 0xdc);
-/// The colour of the one button that creates (the « + » of the rail), under the pointer or held,
-/// and of the text on it.
-pub(crate) const CREATE: Pixel = rgb(0x12, 0xb6, 0x00);
-pub(crate) const CREATE_HOVER: Pixel = rgb(0x0e, 0x92, 0x00);
-pub(crate) const CREATE_CONTENT: Pixel = rgb(0x12, 0x18, 0x0f);
 
 /// The tints of the kinds, carried by their icons alone (§2.4): 3D and scenes, the files of
 /// code and data, audio, effects, controls, animation; the light, the camera, the player.
@@ -204,8 +148,6 @@ pub(crate) const TINT_IMAGE: Pixel = rgb(222, 140, 187);
 pub(crate) const TINT_MATERIAL: Pixel = rgb(203, 143, 222);
 pub(crate) const TINT_DISTANT: Pixel = rgb(255, 183, 118);
 pub(crate) const TINT_CODE: Pixel = rgb(136, 179, 52);
-/// The tile under the icon of a row of the palette: the tint at this share over the panel (15 %).
-pub(crate) const TILE_SHARE: u8 = 38;
 
 /// The sky of the view, at its top and at its horizon.
 pub(crate) const SKY_TOP: Pixel = rgb(0x3d, 0x55, 0x75);
@@ -230,8 +172,6 @@ pub(crate) fn header_band(scale: f64) -> i64 {
 
 /// A rail of icons, its button, and the size of its icons (the editor of the style, comfortable).
 pub(crate) const RAIL: f64 = 48.0;
-pub(crate) const RAIL_BUTTON: f64 = 36.0;
-pub(crate) const RAIL_ICON: f64 = 22.0;
 /// The three buttons of the system of the main window, on the line of the content of the header:
 /// how far a place read may be from its target and still be at it, half a point, under a pixel at
 /// one pixel a point (`docs/design/presentation.md` 15.7).
@@ -259,12 +199,6 @@ pub(crate) const LOW_ZONE: f64 = 240.0;
 pub(crate) const COLUMNS_PADDING: f64 = 6.0;
 /// The least a column or the low zone takes once resized.
 pub(crate) const COLUMN_LEAST: f64 = 140.0;
-/// The points a press of an arrow moves a handle between two zones by.
-pub(crate) const SASH_STEP: f64 = 16.0;
-/// The thumb of a bar of scrolling, laid over the content: its width, and under the pointer or
-/// held; its least length; its space from the edge of the view; its ink, the text at this share
-/// (35 %).
-pub(crate) const SCROLL_THUMB: (f64, f64, f64, f64, u8) = (7.0, 11.0, 24.0, 2.0, 89);
 /// The share of the right column its top half takes.
 pub(crate) const RIGHT_SPLIT: f64 = 0.5;
 /// The share of the left column its top half takes when its bottom half holds a panel too.
@@ -272,22 +206,10 @@ pub(crate) const LEFT_SPLIT: f64 = 0.5;
 /// How far the pointer goes, in points, with the icon of a rail held, before the icon follows it:
 /// short of that, the press is a click that opens or closes the panel.
 pub(crate) const RAIL_DRAG_START: f64 = 4.0;
-/// Where the icon of a rail carried would land: its dashes and their gaps, in points, and its
-/// ground, the accent at this share (14 %).
-pub(crate) const RAIL_SLOT: (f64, u8) = (3.0, 36);
 /// How near, in points, the pointer carrying an icon must be to a place of a rail for the icon to
 /// aim at it: two steps of an icon (a button and the space after it). Farther, nothing is aimed
 /// at and the icon let go goes back.
 pub(crate) const RAIL_AIM_REACH: f64 = 2.0 * (RAIL_BUTTON + RAIL_SPACES.1);
-/// An empty place a rail offers while an icon is carried: its dashes the colour of the borders,
-/// its ground the text at this share (about 5 %), fainter than the place aimed at.
-pub(crate) const RAIL_EMPTY_SHARE: u8 = 12;
-/// The zone of the window where the panel of the icon carried would open: its edge dashed in the
-/// accent, its veil the accent at this share (about 10 %).
-pub(crate) const ZONE_VEIL_SHARE: u8 = 26;
-/// The ghost of the icon carried, holding its place on its rail while it is carried: its glyph
-/// at this share over the ground of the rail (about 35 %), so the icons around it never move.
-pub(crate) const RAIL_GHOST_SHARE: u8 = 90;
 /// The share of the low band its start (the files) takes when its end (the log) is open too.
 pub(crate) const LOW_SPLIT: f64 = 0.5;
 /// The share of each end of the low band its first (left) half takes when its second holds a
@@ -295,46 +217,10 @@ pub(crate) const LOW_SPLIT: f64 = 0.5;
 pub(crate) const LOW_HALF_SPLIT: f64 = 0.5;
 /// The band of the tabs of documents: the tab and its air above and below.
 pub(crate) const TAB: f64 = 40.0;
-/// The button that closes a tab of a document: its side, and the room after it before the
-/// padding of the tab.
-pub(crate) const TAB_CLOSE: (f64, f64) = (16.0, 4.0);
-/// One step of the indent of a tree.
-pub(crate) const INDENT: f64 = 12.0;
-/// A button in a row of a list (the eye).
-pub(crate) const CONTROL_INLINE: f64 = 20.0;
-/// Icons: in a menu or a row, on a button of a toolbar, on a tile.
-pub(crate) const ICON_SMALL: f64 = 14.0;
-pub(crate) const ICON_BAR: f64 = 16.0;
-pub(crate) const ICON_TINY: f64 = 12.0;
-/// An empty panel: its icon.
-pub(crate) const ICON_EMPTY: f64 = 32.0;
-/// A bubble of help: the space between it and its control, the space inside it across and down,
-/// the widest it grows (its padding and its edges in).
-pub(crate) const TOOLTIP: (f64, f64, f64, f64) = (8.0, 8.0, 4.0, 291.0);
-/// The milliseconds the pointer rests on a control before its bubble of help shows: a second, as
-/// the chart says (§4.14) and the maintainer chose (DEC-287).
-pub(crate) const TOOLTIP_DELAY: u64 = 1_000;
-/// A menu: its least width, and its most height (beyond, it scrolls).
-pub(crate) const MENU_LEAST: f64 = 176.0;
-pub(crate) const MENU_MOST: f64 = 512.0;
-/// The space between the words of a line of a menu and its shortcut: the space between the parts
-/// of the line (8) and the room before the shortcut (12).
-pub(crate) const MENU_SHORTCUT_GAP: f64 = 20.0;
-/// The space inside a menu, around its rows; inside a toolbar.
-pub(crate) const MENU_PADDING: f64 = 4.0;
 /// Fixed (format): the side of the picture of a row of a menu of the system, in points: the
 /// most the menus of macOS show of one (a larger one is shrunk to it); its glyph is
 /// [`ICON_SMALL`], at its middle.
 pub(crate) const SYSTEM_MENU_PICTURE: f64 = 18.0;
-/// A button of a glyph with its words: the room at each end, and between the glyph and the words.
-pub(crate) const LABELLED_TOOL: (f64, f64) = (6.0, 6.0);
-/// A list of a bar of tools (`px-1`, `gap-0.5`): the room at each end, and between its glyph, its
-/// value and its chevron.
-pub(crate) const BAR_LIST: (f64, f64) = (4.0, 2.0);
-/// The closed box of a list (`select select-sm`): the space between the end of its words and its
-/// chevron, the words cut 28 from its end edge (`padding-inline-end: 1.75rem`) where the chevron,
-/// 12 wide, stands 12 from it (`end-3`).
-pub(crate) const LIST_CHEVRON_GAP: f64 = 4.0;
 /// The column of the folders of the files.
 pub(crate) const FOLDER_COLUMN: f64 = 200.0;
 /// The foot of the file browser under its rule: its trail of folders and its count, as high
@@ -342,22 +228,6 @@ pub(crate) const FOLDER_COLUMN: f64 = 200.0;
 pub(crate) const BROWSER_FOOT: f64 = CONTROL;
 /// The columns of the list of the files, from the right: modified, size, type.
 pub(crate) const FILE_COLUMNS: [f64; 3] = [100.0, 60.0, 300.0];
-/// The mark of the axes at the bottom right of the view, as the web editor draws it (measured on
-/// its image): the length of an arm, the radius of the disc of a positive axis (its letter in it)
-/// and of the dot of a negative one, the thickness of an arm, in points; the opacity of a dot, out
-/// of 255; where its middle is from the right and the bottom of the view, and where the readout of
-/// the camera ends from them (its right, the middle of its line), in points.
-pub(crate) const AXIS_MARK_ARM: f64 = 21.0;
-pub(crate) const AXIS_MARK_DISC: f64 = 7.0;
-pub(crate) const AXIS_MARK_DOT: f64 = 3.25;
-pub(crate) const AXIS_MARK_LINE: f64 = 2.5;
-pub(crate) const AXIS_MARK_DOT_OPACITY: u8 = 128;
-pub(crate) const AXIS_MARK_FROM_END: (f64, f64) = (38.0, 53.0);
-pub(crate) const CAMERA_READOUT_FROM_END: (f64, f64) = (7.0, 13.5);
-/// The colors of the axes x, y and z.
-pub(crate) const AXIS_COLORS: [Pixel; 3] = [AXIS_X, AXIS_Y, AXIS_Z];
-/// The lists to choose from in the bars: the least width of a list of a line.
-pub(crate) const CATEGORY_WIDTH: f64 = 100.0;
 /// The bar of a collection on a line of its own under the title of a side panel (`px-2 py-1.5`):
 /// the room at its sides, and above and under its controls.
 pub(crate) const BAR_INLINE: (f64, f64) = (8.0, 6.0);
@@ -454,17 +324,8 @@ pub(crate) const NEW_DOCUMENT_WINDOW: ((f64, f64), (f64, f64)) = ((860.0, 680.0)
 pub(crate) const LICENCES_WINDOW: ((f64, f64), (f64, f64)) = ((720.0, 600.0), (480.0, 360.0));
 /// The window « About », and the least it is resized to (points).
 pub(crate) const ABOUT_WINDOW: ((f64, f64), (f64, f64)) = ((420.0, 360.0), (360.0, 320.0));
-/// The side of the mark of the program in « About » (points).
-pub(crate) const ABOUT_MARK: f64 = 72.0;
-/// The mark of the program, provisional: the share of its side its corners are rounded by, and
-/// the share the cube at its middle takes.
-pub(crate) const APP_MARK: (f64, f64) = (0.225, 0.6);
 /// The columns of the table of the licences after the name: the version, the licence.
 pub(crate) const LICENCE_COLUMNS: [f64; 2] = [90.0, 200.0];
-/// The list of the categories of a window (its pages, the kinds of a new document): its width,
-/// the space inside it, and the space a line of the pages of the settings keeps before its words
-/// (those of a new document keep the space of a field).
-pub(crate) const NAV: (f64, f64, f64) = (224.0, 8.0, 12.0);
 /// The side of a tile of a template of a new document.
 pub(crate) const TEMPLATE_TILE: f64 = 96.0;
 /// The window of a new document: the space above the button that makes a project and the margin
@@ -476,170 +337,8 @@ pub(crate) const NEW_DOCUMENT_GAPS: (f64, f64, f64, f64, f64) = (16.0, 20.0, 16.
 pub(crate) const LIBRARY_KINDS: (f64, f64, f64) = (0.22, 144.0, 224.0);
 pub(crate) const LIBRARY_TILE: f64 = 80.0;
 pub(crate) const LIBRARY_PREVIEW: f64 = 240.0;
-/// The glyph of the kind of a template on its picture, in points.
-pub(crate) const PREVIEW_GLYPH: f64 = 48.0;
-/// A switch: its width.
-pub(crate) const TOGGLE_WIDTH: f64 = 26.0;
-
-/// The width of every edge and every rule, in points: one point, as the web editor's (two pixels
-/// on a screen of two pixels to the point).
-pub(crate) const EDGE: f64 = 1.0;
-/// The rule parting two groups of a row (the bar of the view, the figures of the readout of the
-/// header), in points: the space on each side of it, and its length across the row; an edge wide,
-/// as the web editor's (`mx-1 h-4 w-px`).
-pub(crate) const PARTING: (f64, f64) = (4.0, 16.0);
-
-/// The share of the width of a list its rule between two groups of lines takes, centred, as a
-/// fraction: as the web editor's (`w-4/5`).
-pub(crate) const MENU_RULE_SHARE: (i64, i64) = (4, 5);
-
-/// The share of the width of a line of property its name takes, and at most, in points.
-pub(crate) const LABEL_SHARE: f64 = 0.3;
-pub(crate) const LABEL_MAX: f64 = 200.0;
-
-/// The five columns of a line of property, after the web editor's: the name (above), the box of
-/// the glyph of what a chooser holds (a control square), the control, the room of the tools of a
-/// chooser, and the end that keeps room for so many buttons a control square each. The glyph and
-/// the tools are open only in a panel where a line holds a file; each width is a value here, so
-/// that a change of the web is a change of a value.
-pub(crate) const FIELD_GLYPH: f64 = CONTROL;
-/// The space between the columns of a chooser and between its tools, in points.
-pub(crate) const FIELD_GAP: f64 = 4.0;
-/// The tools a chooser keeps room for (take from the browser, show in it, open it), and the side
-/// of the slot of each, in points.
-pub(crate) const FIELD_TOOLS: i64 = 3;
-pub(crate) const FIELD_TOOL: f64 = CONTROL;
-/// The buttons the end of a line keeps room for (padlock and reset).
-pub(crate) const LINE_ACTIONS: i64 = 2;
-/// The width of the lines of a section, in points, at the normal and at the dense density, under
-/// which the fields of a file of the section keep the room of one tool and fold their three into
-/// one « ⋯ »: the name of a file keeps 60 points of text beside its glyph and three tools (the
-/// web editor's `@container` rule, worked out in `index-components.css`).
-pub(crate) const FIELD_FOLD_ROW: (f64, f64) = (419.0, 388.0);
-/// The width of the lines of a section, in points, at the normal and at the dense density, under
-/// which a plain list gives way of its glyph and fills its control: its choice keeps 60 points of
-/// text beside the box of the glyph (the same rule of the web editor's).
-pub(crate) const FIELD_YIELD_ROW: (f64, f64) = (282.0, 268.0);
-
-/// How far the pointer moves, in points, before a press on a number or on the box of a slider
-/// becomes a drag (the web editor's `SCRUB_SLACK`).
-pub(crate) const DRAG_SLACK: f64 = 4.0;
-/// The steps a page key moves the box of a slider, and Shift an arrow (the web editor's
-/// `FAST_MULTIPLIER`).
-pub(crate) const FAST_STEPS: f64 = 10.0;
-
-/// The band of an axis at the start of a field, in points.
-pub(crate) const AXIS_BAND: f64 = 2.0;
-
-/// The pixels of `points` points at `scale` pixels to the point, at least one.
-pub(crate) fn px(points: f64, scale: f64) -> i64 {
-    (points * scale).round().max(1.0) as i64
-}
 
 // The lines of the lists, the head of a panel, the cards, the fields and the lines of a window,
 // as measured in the web editor (its stylesheets, its components), in points.
 
-/// A line with a tile (a picture, a title, a sentence): its height (`--sc-row-media`).
-pub(crate) const TILE_ROW: f64 = 48.0;
-/// The tile of such a line and its glyph (`IconTile`).
-pub(crate) const TILE_MARK: (f64, f64) = (32.0, 18.0);
-/// The space between two lines of a list under a head (the list of a category).
-pub(crate) const ROW_GAP: f64 = 4.0;
-/// The space the ground of a row of a tree keeps clear above and under it (the item of a tree).
-pub(crate) const ROW_CLEAR: f64 = 1.0;
-/// The space a list under a head keeps at its start and at its end, besides the room of its bar.
-pub(crate) const LIST_INSET: (f64, f64) = (12.0, 4.0);
-/// The space under the last line of a section, above the rule of the next.
-pub(crate) const SECTION_FOOT: f64 = 8.0;
-/// The head of a panel: the space before its title and after its last button (`--pnl-*`).
-pub(crate) const PANEL_HEAD_INSET: (f64, f64) = (12.0, 6.0);
-/// The space between two buttons of the head of a panel.
-pub(crate) const PANEL_HEAD_GAP: f64 = 2.0;
-/// The rule before the button that closes a panel: its height and the space at each side.
-pub(crate) const PANEL_HEAD_RULE: (f64, f64) = (16.0, 4.0);
-/// A card of a template of a new document: its glyph, the space between two cards and between its
-/// glyph and its name, the space inside it.
-pub(crate) const CARD: (f64, f64, f64) = (32.0, 6.0, 8.0);
-/// The space between the chevron or the glyph of the name of a line of property and the name.
-pub(crate) const LABEL_GLYPH_GAP: f64 = 6.0;
-/// A button of a glyph in a line of a window (the reset of a setting: `btn-xs`).
-pub(crate) const WINDOW_BUTTON: f64 = 24.0;
-/// The words that explain a line of a window: the text at this share over the ground (70 %).
-pub(crate) const CAPTION_SHARE: u8 = 179;
-/// A round of a list of answers of a window (`radio-sm`, the side of a box to check): its drop
-/// under the top of the line of its words (`mt-0.5`), the radius of its dot as a share of its side,
-/// and the share of the text over the ground in its edge at rest (a fifth).
-pub(crate) const ROUND: (f64, f32, u8) = (2.0, 0.25, 51);
-/// The glyph in the frame of a picture that has none: the muted ink at this share (30 %).
-pub(crate) const PICTURE_GLYPH_SHARE: u8 = 77;
-/// The space between the name of a field of a form of a window and the field under it.
-pub(crate) const FIELD_LABEL_GAP: f64 = 6.0;
-/// The space between the edge of a field of text or of a number and its words (`input`).
-pub(crate) const INPUT_PADDING: f64 = 12.0;
-/// The controls of a line of a setting, each at the end of its line at a width of its own: a list
-/// as wide as its widest choice up to the most (`max-w-xs`), a field of text or of a number
-/// (the width of the web editor's field that sets none, measured on `10-reglages-03-projet.png`),
-/// a slider and its value after it (`w-40`, `w-10`), a button of a shortcut (`w-40`), the swatch
-/// of a colour (`w-16`).
-pub(crate) const SETTING_CONTROL_MOST: f64 = 320.0;
-pub(crate) const SETTING_FIELD: f64 = 150.0;
-pub(crate) const SETTING_SLIDER: (f64, f64) = (160.0, 40.0);
-pub(crate) const SHORTCUT_BUTTON: f64 = 160.0;
-pub(crate) const SETTING_SWATCH: f64 = 64.0;
-/// A quiet button (`btn`, the shortcut of a setting): its ground the panel's; under the pointer,
-/// black at this share over it (7 %).
-pub(crate) const QUIET_HOVER_SHARE: u8 = 18;
-/// The space between the edge of a search of a panel and its words, its lens before them
-/// (`SearchField`: the lens at 8, `start-2`; the words at 28, `ps-7`).
-pub(crate) const SEARCH_INSET: f64 = 28.0;
-/// The edge of a field at rest: this ink at this share over the surface (20 %).
-pub(crate) const FIELD_EDGE: (Pixel, u8) = (rgb(0xe1, 0xe1, 0xe6), 51);
-/// A column of folders (`--sc-folder-column`), and the least height of their frame.
-pub(crate) const FOLDER_COLUMNS: (f64, f64) = (160.0, 192.0);
-
 // The other measures of the controls, the lists, the tabs and the windows, in points.
-
-/// The space between the edge of a field and its text.
-pub(crate) const FIELD_PADDING: f64 = 8.0;
-/// The space between two lines of a menu.
-pub(crate) const MENU_GAP: f64 = 2.0;
-/// A slider: the height of its rail, the diameter of its thumb.
-pub(crate) const SLIDER: (f64, f64) = (4.0, 14.0);
-/// The room a list that scrolls keeps at its end, for the bar drawn over it.
-pub(crate) const SCROLL_ROOM: f64 = 8.0;
-/// The shadow of a bar of tools: its blur and its drop (the chart's `0 1px 2px`).
-pub(crate) const FURNITURE_SHADOW_BLUR: f64 = 2.0;
-pub(crate) const FURNITURE_SHADOW_DROP: f64 = 1.0;
-/// A tab of a document: the space around it, down and across, and inside it, across.
-pub(crate) const TAB_MARGIN: (f64, f64) = (6.0, 2.0);
-pub(crate) const TAB_PADDING: f64 = 4.0;
-/// The space inside a line of a list across, and around the tile of a line.
-pub(crate) const ROW_PADDING: f64 = 4.0;
-/// The width of a readout at the end of a line.
-pub(crate) const READOUT_WIDTH: f64 = 56.0;
-/// The swatch of a color: its width, and the space inside it.
-pub(crate) const SWATCH: (f64, f64) = (32.0, 2.0);
-/// The picker of a color: its width, the height of its square, the height of its band of hues.
-pub(crate) const PICKER: (f64, f64, f64) = (224.0, 140.0, 12.0);
-/// A bar of progress: its height, and its width in an empty panel; the width of the bar of a task
-/// in the status bar.
-pub(crate) const PROGRESS: (f64, f64) = (4.0, 160.0);
-pub(crate) const STATUS_PROGRESS: f64 = 48.0;
-/// The widest a sentence of an empty panel runs.
-pub(crate) const EMPTY_WIDTH: f64 = 224.0;
-/// The space above and under a line of a setting.
-pub(crate) const SETTING_PADDING: f64 = 12.0;
-/// The diameter of the mark of a value changed from its default.
-pub(crate) const MODIFIED_MARK: f64 = 6.0;
-/// The space at each end of a chip.
-pub(crate) const CHIP_PADDING: f64 = 8.0;
-/// The widest the legend of a page runs before it wraps.
-pub(crate) const LEGEND_WIDTH: f64 = 512.0;
-/// The space inside a dialog.
-pub(crate) const DIALOG_PADDING: f64 = 16.0;
-/// A tile of a grid: its side, its least and its greatest, and the step a press on smaller or
-/// larger changes it by.
-pub(crate) const TILE: (f64, f64, f64) = (96.0, 64.0, 208.0);
-pub(crate) const TILE_STEP: f64 = 24.0;
-/// The search in the title of a panel: its width, and the least it shrinks to.
-pub(crate) const PANEL_SEARCH: (f64, f64) = (280.0, 140.0);

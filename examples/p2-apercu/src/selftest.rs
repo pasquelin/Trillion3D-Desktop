@@ -50,7 +50,7 @@ use crate::shell::Row;
 use crate::surfaces::Owner;
 use crate::ui::{Edge, Hit, Look};
 use crate::view_tools::{self, Bar};
-use crate::widgets::{Cursor, Key, Mods};
+use t3dd_controls::widgets::{Cursor, Key, Mods};
 
 /// The rounds of sizes.
 const ROUNDS: usize = 3;
@@ -384,7 +384,7 @@ pub(crate) struct Seen {
     /// The steps that can be undone.
     pub(crate) undo_steps: usize,
     /// The shape of the pointer the window was last given.
-    pub(crate) pointer: crate::widgets::Cursor,
+    pub(crate) pointer: t3dd_controls::widgets::Cursor,
 }
 
 /// What a step waits for once its order is given.
@@ -477,7 +477,7 @@ enum Expect {
     /// more than before the order.
     PickerClosed(usize),
     /// Images after the window was given this shape of the pointer.
-    Pointer(crate::widgets::Cursor),
+    Pointer(t3dd_controls::widgets::Cursor),
     /// The preview asked to quit.
     Quit,
 }

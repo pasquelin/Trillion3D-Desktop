@@ -21,8 +21,6 @@ mod asks;
 mod bands;
 #[cfg(target_os = "macos")]
 mod bundle;
-#[cfg(target_os = "macos")]
-mod canvas;
 // The icon of a panel held on its rail: a click, carried, landed, or sent back.
 #[cfg(target_os = "macos")]
 mod carry;
@@ -47,8 +45,6 @@ mod engine_settings;
 // The journal of the events, written when `--events-log` asks it.
 #[cfg(target_os = "macos")]
 mod events_log;
-#[cfg(target_os = "macos")]
-mod font;
 // The guard: no control drawn by hand outside the components.
 #[cfg(all(test, target_os = "macos"))]
 mod guard;
@@ -60,8 +56,6 @@ mod hand;
 mod handoff;
 #[cfg(target_os = "macos")]
 mod history;
-#[cfg(target_os = "macos")]
-mod icons;
 #[cfg(target_os = "macos")]
 mod input;
 #[cfg(target_os = "macos")]
@@ -98,8 +92,6 @@ mod session;
 #[cfg(target_os = "macos")]
 mod shell;
 #[cfg(target_os = "macos")]
-mod snapshot;
-#[cfg(target_os = "macos")]
 mod space;
 // What a control opens over the content, in a window of its own.
 #[cfg(target_os = "macos")]
@@ -111,8 +103,9 @@ mod sysmenu;
 // The three buttons of the system of the main window, on the line of the header.
 #[cfg(target_os = "macos")]
 mod system_buttons;
-#[cfg(target_os = "macos")]
-mod text;
+// What the tests of the editor share.
+#[cfg(all(test, target_os = "macos"))]
+mod test_kit;
 #[cfg(target_os = "macos")]
 mod theme;
 #[cfg(target_os = "macos")]
@@ -120,8 +113,6 @@ mod ui;
 // The bars of tools over the view.
 #[cfg(target_os = "macos")]
 mod view_tools;
-#[cfg(target_os = "macos")]
-mod widgets;
 
 use std::process::ExitCode;
 

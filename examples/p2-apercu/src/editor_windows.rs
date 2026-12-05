@@ -18,9 +18,7 @@ use winit::window::Window;
 
 use crate::app::Wake;
 use crate::asks::Question;
-use crate::canvas::{Canvas, Pixel};
 use crate::command::Action;
-use crate::icons::Icon;
 use crate::labels::{self, Label, Language};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::presenter::Gpu;
@@ -29,9 +27,11 @@ use crate::sample_data::{
     NEW_TILES_MOST, NewKind,
 };
 use crate::session::WindowKind;
-use crate::text::Text;
 use crate::theme;
-use crate::widgets::{
+use t3dd_controls::canvas::{Canvas, Pixel};
+use t3dd_controls::icons::Icon;
+use t3dd_controls::text::Text;
+use t3dd_controls::widgets::{
     self, AboutCard, AboutWords, Button, ButtonKind, ButtonState, Cells, Column, Cursor,
     EmptyState, Event, FieldFace, FieldKind, FileNameField, FolderColumns, FolderTree, Intent, Key,
     Look, NavList, Order, RadioList, Rect, Round, ScrollBar, Table, TableIntent, TextField,
@@ -926,17 +926,19 @@ impl EditorWindow {
     /// Opens the window `kind` centred over `over`, in `language`, at the zoom `zoom`. Off the
     /// images: it makes a window and its surface, and writes its captions.
     /// A new document goes to a folder of `project`, its folders read off the loop, which `wake`
-    /// wakes once a folder is read.
+    /// wakes once a folder is read. Its content goes under the bar of the system when `under`
+    /// (what the editor read of the system).
     pub(crate) fn open(
         (event_loop, gpu): (&ActiveEventLoop, &mut Gpu),
         (over, main): (&Window, MainThreadMarker),
         (kind, language, zoom): (WindowKind, Language, f64),
-        (project, wake): (&crate::panels::Project, &EventLoopProxy<Wake>),
+        (project, wake, under): (&crate::panels::Project, &EventLoopProxy<Wake>, bool),
     ) -> Result<Self, String> {
         let (size, least) = sizes(kind, zoom);
         let pane_kind = PaneKind::Window {
             title: title(kind).text(language),
             least: Some(least),
+            under,
         };
         let pane = Pane::open(
             (event_loop, gpu),
@@ -1802,8 +1804,8 @@ impl EditorWindow {
 fn find_modules(shown: &mut Vec<usize>, searched: &str, language: Language) {
     shown.clear();
     shown.extend(MODULES.iter().enumerate().filter_map(|(place, module)| {
-        let found = crate::widgets::holds(module.name.text(language), searched)
-            || crate::widgets::holds(module.about.text(language), searched);
+        let found = t3dd_controls::widgets::holds(module.name.text(language), searched)
+            || t3dd_controls::widgets::holds(module.about.text(language), searched);
         found.then_some(place)
     }));
 }
@@ -1850,12 +1852,15 @@ fn tab_in_new_document(
     let Some(backward) = widgets::tab_way(key, mods) else {
         return false;
     };
-    // The name first, then the folders: `true` where the keys walk the folders.
-    let places = [(0, false), (1, true)];
-    let places = places
+    // The name first, then the folders, in one column: each known by whether the keys walk the
+    // folders there.
+    let places = [((0, 0), false), ((1, 0), true)];
+    let mut places = places
         .into_iter()
-        .filter(|(_, folders)| has_place || !folders);
-    *walking = widgets::tab_target(places, Some(usize::from(*walking)), backward) == Some(true);
+        .filter(|(_, folders)| has_place || !folders)
+        .map(|(place, folders)| (place, usize::from(folders)));
+    let from = (i64::from(*walking), 0);
+    *walking = widgets::tab_target(&mut places, Some(from), backward) == Some(usize::from(true));
     if !*walking {
         name.start_selected();
     }
@@ -1922,8 +1927,8 @@ mod tests {
 
     #[test]
     fn the_wheel_over_the_list_of_the_modules_shows_its_bar() {
-        use super::{Event, Look, Rect, ScrollBar, scroll_list};
-        let look = Look::chart(1.0);
+        use super::{Event, Rect, ScrollBar, scroll_list};
+        let look = crate::test_kit::look(1.0);
         let view = Rect::new(0, 0, 300, 100);
         let (mut offset, mut bar) = (0, ScrollBar::default());
         scroll_list(Event::Tick(0), &look, (view, 1000), (&mut offset, &mut bar));
@@ -1938,9 +1943,9 @@ mod tests {
 
     #[test]
     fn time_passing_draws_a_window_again_only_when_its_bar_hides() {
-        use super::{Column, Content, Event, LICENCES, Licences, Look, Rect, Table, draws_again};
-        let mut look = Look::chart(1.0);
-        look.scroll_shown = crate::widgets::ScrollShown::WhileScrolling;
+        use super::{Column, Content, Event, LICENCES, Licences, Rect, Table, draws_again};
+        let mut look = crate::test_kit::look(1.0);
+        look.scroll_shown = t3dd_controls::widgets::ScrollShown::WhileScrolling;
         let linger = look.scroll_linger;
         // The head and two rows of the licences: they scroll.
         let rect = Rect::new(0, 0, 300, 3 * look.control);
@@ -2004,7 +2009,7 @@ mod tests {
 
     #[test]
     fn the_words_of_the_table_of_the_licences_start_at_the_margin_of_its_introduction() {
-        let look = crate::widgets::Look::chart(2.0);
+        let look = crate::test_kit::look(2.0);
         let body = super::Rect::new(64, 80, 900, 600);
         let table = super::licences_table(&look, body, 200);
         // A cell writes its words past the space it keeps: those of the first column at the
@@ -2019,10 +2024,10 @@ mod tests {
     /// its text selected; Tab with Command or Option walks nowhere.
     #[test]
     fn tab_passes_the_keys_between_the_name_of_a_new_document_and_its_folders() {
-        use super::{Event, FieldKind, Key, Look, Rect, TextField, tab_in_new_document};
-        use crate::widgets::Mods;
-        let look = Look::chart(1.0);
-        let text = crate::widgets::test_kit::text(1.0);
+        use super::{Event, FieldKind, Key, Rect, TextField, tab_in_new_document};
+        use t3dd_controls::widgets::Mods;
+        let look = crate::test_kit::look(1.0);
+        let text = crate::test_kit::text(1.0);
         let rect = Rect::new(0, 0, 300, look.control);
         let mut name = TextField::new(FieldKind::Text, "Scène", 64);
         let mut walking = false;
@@ -2049,7 +2054,10 @@ mod tests {
 
     #[test]
     fn the_button_that_makes_a_project_is_of_its_own_kind() {
-        assert_eq!(super::PROJECT_BUTTON, crate::widgets::ButtonKind::Project);
+        assert_eq!(
+            super::PROJECT_BUTTON,
+            t3dd_controls::widgets::ButtonKind::Project
+        );
     }
 
     #[test]
@@ -2357,10 +2365,9 @@ mod tests {
     #[test]
     fn the_search_of_the_modules_given_the_focus_back_is_typed_over_whole() {
         use super::{Content, Event, FieldKind, Rect, ScrollBar, TextField, Toggle};
-        use crate::text::Text;
-        use crate::widgets::{Look, Mods};
-        let text = Text::load(std::path::Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
+        use t3dd_controls::widgets::Mods;
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
         let rect = Rect::new(0, 0, 300, look.control);
         let inside = (40.0, 10.0);
         let mut search = TextField::new(FieldKind::Search, "", 64);
@@ -2398,7 +2405,7 @@ mod tests {
     #[test]
     fn a_pointer_moved_over_nothing_draws_no_window_again() {
         use super::{ButtonState, Content, Event, Rect, draws_again};
-        use crate::widgets::Mods;
+        use t3dd_controls::widgets::Mods;
         let button = Rect::new(100, 100, 80, 24);
         let mut content = Content::About {
             licences: ButtonState::default(),
@@ -2427,8 +2434,8 @@ mod tests {
     #[test]
     fn the_list_of_the_modules_follows_the_thumb_of_its_bar_while_it_is_dragged() {
         use super::{Content, Event, Rect, ScrollBar, Toggle, draws_again, scroll_list};
-        use crate::widgets::{Look, Mods};
-        let look = Look::chart(1.0);
+        use t3dd_controls::widgets::Mods;
+        let look = crate::test_kit::look(1.0);
         let view = Rect::new(0, 0, 300, 200);
         let content = 2_000;
         let mut window = Content::Modules {
@@ -2472,7 +2479,7 @@ mod tests {
             licences: ButtonState::default(),
             version: String::new(),
         };
-        let mut look = crate::widgets::Look::chart(2.0);
+        let mut look = crate::test_kit::look(2.0);
         look.window_bar = 56;
         let key = LaidFor::of((800, 600), Language::French, &look, &about);
         // Another screen, its bar of the system higher at the same zoom: laid out again.

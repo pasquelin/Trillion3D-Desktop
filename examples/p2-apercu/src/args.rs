@@ -15,7 +15,7 @@ const DEFAULT_HEIGHT_POINTS: f64 = 900.0;
 
 /// Default: the font of the text of the window, the system's on macOS; one that cannot be read
 /// leaves the small font of dots of the preview.
-const DEFAULT_FONT: &str = "/System/Library/Fonts/SFNS.ttf";
+pub(crate) const DEFAULT_FONT: &str = "/System/Library/Fonts/SFNS.ttf";
 
 /// Default: the boxes of the swarm at the opening: none, the scene alone.
 const DEFAULT_SWARM: u64 = 0;
@@ -200,7 +200,7 @@ pub(crate) struct Options {
     /// The edits undo keeps.
     pub(crate) history: usize,
     /// The icons and the bytes each of the two generations of the cache of icons holds.
-    pub(crate) icon_bounds: (usize, usize),
+    pub(crate) icon_bounds: (u32, u32),
     /// Where the camera of the view stands at the opening (x, y, z in metres), its yaw and its
     /// tilt in degrees, as the bar of the view writes them, if asked.
     pub(crate) camera: Option<([f32; 3], f32, f32)>,
@@ -266,7 +266,10 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         zoom: DEFAULT_ZOOM,
         project: PathBuf::from(DEFAULT_PROJECT),
         history: crate::history::DEPTH,
-        icon_bounds: (crate::icons::CACHE_ICONS, crate::icons::CACHE_ICON_BYTES),
+        icon_bounds: (
+            t3dd_controls::icons::CACHE_ICONS,
+            t3dd_controls::icons::CACHE_ICON_BYTES,
+        ),
         camera: None,
         spin: None,
         cadence: CadenceRules {
@@ -298,8 +301,8 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 options.swarm = value as u64;
             }
             "--history" => options.history = whole(&name, arguments.next())?,
-            "--icons" => options.icon_bounds.0 = whole(&name, arguments.next())?,
-            "--icon-bytes" => options.icon_bounds.1 = whole(&name, arguments.next())?,
+            "--icons" => options.icon_bounds.0 = whole_u32(&name, arguments.next())?,
+            "--icon-bytes" => options.icon_bounds.1 = whole_u32(&name, arguments.next())?,
             "--zoom" => options.zoom = positive(&name, arguments.next())?,
             "--settings" => {
                 let page = arguments
@@ -516,6 +519,11 @@ fn whole(name: &str, value: Option<OsString>) -> Result<usize, String> {
             "{name} needs a whole number above zero, not {text}"
         )),
     }
+}
+
+/// The value of `name`: a whole number above zero that holds in 32 bits.
+fn whole_u32(name: &str, value: Option<OsString>) -> Result<u32, String> {
+    u32::try_from(whole(name, value)?).map_err(|_| format!("{name} needs a smaller number"))
 }
 
 /// The value of `name`: whole milliseconds within `bounds`, both included.

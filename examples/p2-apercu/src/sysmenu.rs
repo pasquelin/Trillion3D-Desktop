@@ -16,15 +16,15 @@ use muda::{
     CheckMenuItem, IconMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
 };
 
-use crate::canvas::Pixel;
 use crate::command::{self, Combination, Shortcuts};
 use crate::documents::{document_tile, held};
-use crate::icons::Icon;
 use crate::labels::{Label, Language};
 use crate::sample_data::DOCUMENT_COUNT;
 use crate::session::Editor;
 use crate::shell::{Line, MENUS, Row};
 use crate::theme;
+use t3dd_controls::canvas::Pixel;
+use t3dd_controls::icons::Icon;
 
 /// The keys a field of text edits with (cut, copy, paste, all): the bar never holds them, neither
 /// for their rows while the engine plays none of them nor for a row a shortcut of the session
@@ -186,7 +186,7 @@ fn recent_rows(at: (usize, usize), recent: &[usize], language: Language) -> Vec<
 fn picture_pixels((icon, tint): (Icon, Pixel), scale: f64) -> (Vec<u8>, u32) {
     let side = theme::px(theme::SYSTEM_MENU_PICTURE, scale);
     let glyph = theme::px(theme::ICON_SMALL, scale);
-    crate::widgets::Glyph::picture(icon, tint, (side, glyph))
+    t3dd_controls::widgets::Glyph::picture(icon, tint, (side, glyph))
 }
 
 /// Puts `rows` in `submenu`, each with the picture of its kind at `scale`; the greyed one alone.
@@ -292,7 +292,7 @@ fn accelerator(line: &Line) -> Option<Accelerator> {
 fn table_combination(keys: &str) -> Option<Combination> {
     let mut parts = keys.split('+');
     let key = parts.next_back()?;
-    let mut mods = crate::widgets::Mods::NONE;
+    let mut mods = t3dd_controls::widgets::Mods::NONE;
     for part in parts {
         mods = match part {
             "Shift" => mods.with_shift(true),
@@ -302,7 +302,7 @@ fn table_combination(keys: &str) -> Option<Combination> {
         };
     }
     let key = match command::place_sign(key) {
-        Some(sign) => crate::widgets::Key::Letter(sign),
+        Some(sign) => t3dd_controls::widgets::Key::Letter(sign),
         None => command::key_named(key)?,
     };
     Some((key, mods))
@@ -353,8 +353,10 @@ fn held_accelerator(line: &Line, shortcuts: &Shortcuts) -> Option<KeyAccelerator
     held.set(Modifiers::SHIFT, mods.shift);
     held.set(Modifiers::ALT, mods.alt);
     let key = match key {
-        crate::widgets::Key::Letter(letter) => muda::accelerator::Key::Character(letter.into()),
-        crate::widgets::Key::Space => muda::accelerator::Key::Character(" ".into()),
+        t3dd_controls::widgets::Key::Letter(letter) => {
+            muda::accelerator::Key::Character(letter.into())
+        }
+        t3dd_controls::widgets::Key::Space => muda::accelerator::Key::Character(" ".into()),
         named => format!("{:?}", command::named_key(named)?).parse().ok()?,
     };
     Some(KeyAccelerator::new(held, key))
@@ -818,7 +820,7 @@ mod tests {
 
     /// The keys of `combination` as the editor of the style writes them (`Shift+Meta+KeyZ`).
     fn signature((key, mods): Combination) -> String {
-        use crate::widgets::Key;
+        use t3dd_controls::widgets::Key;
         let mut out = String::new();
         for (held, word) in [
             (mods.shift, "Shift+"),
@@ -1079,7 +1081,7 @@ mod tests {
     #[test]
     fn a_row_of_the_bar_holds_the_shortcut_the_session_gives_its_action() {
         use crate::command::Held;
-        use crate::widgets::{Key, Mods};
+        use t3dd_controls::widgets::{Key, Mods};
         let row = |action| {
             MENUS
                 .iter()
@@ -1147,7 +1149,7 @@ mod tests {
     /// Command, those of a field of text too; a row the session plays keeps none.
     #[test]
     fn a_combination_a_row_of_the_bar_keeps_names_that_row() {
-        use crate::widgets::{Key, Mods};
+        use t3dd_controls::widgets::{Key, Mods};
         let command = Mods::NONE.with_command(true);
         let kept = |key, mods| kept_by_bar((key, mods)).map(|line| line.text(Language::French));
         assert_eq!(
@@ -1171,7 +1173,7 @@ mod tests {
     #[test]
     fn a_row_of_the_bar_never_holds_a_key_a_field_or_another_row_keeps() {
         use crate::command::{Action, Held};
-        use crate::widgets::{Key, Mods};
+        use t3dd_controls::widgets::{Key, Mods};
         let Some(remove) = MENUS
             .iter()
             .flat_map(|(_, lines)| lines.iter())

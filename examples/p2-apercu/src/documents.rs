@@ -8,13 +8,13 @@
 //! The documents are those of example of the project (`sample_data::DOCUMENTS`): the engine opens
 //! no file yet.
 
-use crate::canvas::Canvas;
 use crate::labels::{self, Label, Language};
 use crate::sample_data::{DOCUMENT_COUNT, DOCUMENTS, NEW_KINDS};
-use crate::text::Text;
 use crate::theme;
 use crate::ui::{Hit, LibraryPlace, LibraryView, Paint, Rect};
-use crate::widgets::{
+use t3dd_controls::canvas::Canvas;
+use t3dd_controls::text::Text;
+use t3dd_controls::widgets::{
     self, EmptyState, Event, Look, PanelHead, Surface, Tab, TabIntent, TabStrip, TileLay, TileSpec,
     Tiles,
 };
@@ -394,7 +394,7 @@ pub(crate) fn held(recent: &[usize]) -> ([usize; DOCUMENT_COUNT], usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::icons::Icon;
+    use t3dd_controls::icons::Icon;
 
     /// Paints the documents of `inputs` at 2 pixels a point in a centre of 1 000 by 700 points.
     fn painted(inputs: &mut crate::ui::Inputs, ui: &mut crate::ui::Ui, text: &Text) -> Canvas {
@@ -419,12 +419,12 @@ mod tests {
     /// the header does, and only it; the band is laid with the mark until it is drawn again.
     #[test]
     fn the_tab_of_the_scene_edited_wears_the_mark_of_a_document_not_saved() {
-        let text = crate::widgets::test_kit::text(2.0);
+        let text = crate::test_kit::text(2.0);
         let mut ui = crate::ui::Ui::new();
         let mut inputs = crate::ui::Inputs::new();
-        inputs.look = Look::chart(2.0);
+        inputs.look = crate::test_kit::look(2.0);
         inputs.documents.open_document(2);
-        let setup = (&text, &Look::chart(2.0));
+        let setup = (&text, &crate::test_kit::look(2.0));
         let band = widgets::Rect::new(0, 0, 2000, setup.1.control);
         let mut laid = |inputs: &mut crate::ui::Inputs, unsaved: bool| {
             let mut canvas = Canvas::with_capacity(2400 * 1600);
@@ -460,10 +460,10 @@ mod tests {
     /// The welcome painted at 2 pixels a point, the tab of the scene closed: what it laid, the
     /// image, the text.
     fn welcome() -> (crate::ui::Inputs, crate::ui::Ui, Text) {
-        let text = crate::widgets::test_kit::text(2.0);
+        let text = crate::test_kit::text(2.0);
         let ui = crate::ui::Ui::new();
         let mut inputs = crate::ui::Inputs::new();
-        inputs.look = Look::chart(2.0);
+        inputs.look = crate::test_kit::look(2.0);
         inputs.documents.close(0);
         (inputs, ui, text)
     }
@@ -473,7 +473,7 @@ mod tests {
         canvas: &Canvas,
         line: widgets::Rect,
         (from, to): (i64, i64),
-    ) -> Vec<crate::canvas::Pixel> {
+    ) -> Vec<t3dd_controls::canvas::Pixel> {
         (from..to)
             .flat_map(|x| (line.y..line.bottom()).map(move |y| (x, y)))
             .filter_map(|(x, y)| canvas.pixel(x, y))
@@ -487,9 +487,9 @@ mod tests {
         line: widgets::Rect,
         count: usize,
     ) -> bool {
-        let written = widgets::Small::of(count);
+        let written = widgets::Small::of(&count);
         let end = line.right() - look.field_padding;
-        let width = text.width(crate::text::Style::Figures, written.as_str());
+        let width = text.width(t3dd_controls::text::Style::Figures, written.as_str());
         let ground = canvas.pixel(line.right() - 1, line.y + line.h / 2);
         band(canvas, line, (end - width, end))
             .iter()
@@ -556,7 +556,10 @@ mod tests {
         let column = crate::panels::LibraryColumn::new(Language::French, DOCUMENT_COUNT, look.text);
         assert_eq!(
             column.lines().0.first(),
-            Some(&(Some(crate::icons::Icon::History), "Documents récents"))
+            Some(&(
+                Some(t3dd_controls::icons::Icon::History),
+                "Documents récents"
+            ))
         );
         assert_eq!(
             column.lines().1.1.first(),
@@ -834,8 +837,8 @@ mod tests {
     /// after the menu of the overflow chose another tab.
     #[test]
     fn a_tab_chosen_is_drawn_again_even_when_its_band_did_not_change() {
-        let text = crate::widgets::test_kit::text(2.0);
-        let look = Look::chart(2.0);
+        let text = crate::test_kit::text(2.0);
+        let look = crate::test_kit::look(2.0);
         let setup = (&text, &look);
         let band = widgets::Rect::new(0, 0, 2000, look.control);
         let mut documents = Documents::new();

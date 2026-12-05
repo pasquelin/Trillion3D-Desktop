@@ -59,17 +59,9 @@ t3dd_frame = { path = "../../crates/t3dd_frame" }
 t3dd_engine = { path = "../../crates/t3dd_engine" }
 t3dd_project = { path = "../../crates/t3dd_project" }
 t3dd_scene = { path = "../../crates/t3dd_scene" }
-# The text: the fonts of the system and their fallback by script and language (Fontique), the
-# layout of a line (Parley), its shaping (HarfRust: kerning, ligatures, joined Arabic, the signs of
-# Devanagari) and its direction, the outlines of the glyphs (Skrifa), as the maintainer decided
-# (DEC-192). Under macOS alone: elsewhere its fonts of the system would build other bindings.
-# Apache-2.0 or MIT, its ICU4X data Unicode-3.0.
-parley = { version = "=0.13.0" }
-# The outlines of the glyphs Parley lays out, hinted onto the grid of pixels: the version Parley
-# takes (MIT or Apache-2.0).
-skrifa = { version = "=0.49.0" }
-# The rasterizing of an outline by its coverage, 8 bits a pixel (Apache-2.0).
-ab_glyph_rasterizer = { version = "=0.1.10" }
+# The controls of the interface, each written once (DEC-265): its fields, lists, menus, tabs, their
+# drawing, their text and icons (docs/design/editeur.md §3.2, lot E1b).
+t3dd_controls = { path = "../../crates/t3dd_controls" }
 
 # For the tests only: counts the allocations of a thread, to prove that a text and an icon already
 # drawn are drawn again with no allocation.

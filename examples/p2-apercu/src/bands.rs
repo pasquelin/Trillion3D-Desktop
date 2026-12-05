@@ -17,9 +17,9 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::thread::{JoinHandle, Thread};
 use std::time::Duration;
 
-use crate::canvas::{Canvas, Pixel};
 use crate::space::{Draw, FloorGrid, Mark, ScreenPoint, Target, Viewport};
 use crate::theme;
+use t3dd_controls::canvas::{Canvas, Pixel};
 
 /// The marks of an image held in store at the start, before a first image says how many it takes.
 const MARKS_RESERVED: usize = 4096;
@@ -485,14 +485,14 @@ mod tests {
     use std::time::Duration;
 
     use super::{Sketch, Split, wait_for};
-    use crate::canvas::rgb;
     use crate::space::{Draw, FloorGrid, Mark, ScreenPoint, Viewport};
+    use t3dd_controls::canvas::rgb;
 
     /// A mark is no larger than a triangle and its colour, a tag and a word of room: the floor, a
     /// hundred bytes, is kept beside the marks, not in each.
     #[test]
     fn a_mark_is_as_small_as_a_triangle_the_floor_kept_beside_the_marks() {
-        let triangle = std::mem::size_of::<([ScreenPoint; 3], crate::canvas::Pixel)>();
+        let triangle = std::mem::size_of::<([ScreenPoint; 3], t3dd_controls::canvas::Pixel)>();
         assert!(
             std::mem::size_of::<Mark>() <= triangle + std::mem::size_of::<u64>(),
             "a mark of {} bytes, a triangle of {triangle}",

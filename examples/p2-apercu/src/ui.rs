@@ -7,14 +7,14 @@
 
 use t3dd_ecs::EntityHandle;
 
-use crate::canvas::{Canvas, Pixel};
 use crate::command::Action;
-use crate::icons::Icon;
 use crate::labels::{Label, Language};
 use crate::session::PanelId;
-use crate::text::{Style, Text};
 use crate::theme;
-use crate::widgets::{self, ToolHost};
+use t3dd_controls::canvas::{Canvas, Pixel};
+use t3dd_controls::icons::Icon;
+use t3dd_controls::text::{Style, Text};
+use t3dd_controls::widgets::{self, ToolHost};
 
 /// A rectangle of the image, in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -221,8 +221,8 @@ pub(crate) fn search_of(panel: PanelId) -> Option<u8> {
 
 impl Rect {
     /// The same rectangle, as the controls take it.
-    pub(crate) fn control(self) -> crate::widgets::Rect {
-        crate::widgets::Rect::new(self.x, self.y, self.width, self.height)
+    pub(crate) fn control(self) -> t3dd_controls::widgets::Rect {
+        t3dd_controls::widgets::Rect::new(self.x, self.y, self.width, self.height)
     }
 }
 
@@ -381,14 +381,17 @@ impl Ui {
         let place = |rect: &Rect| (rect.y, rect.x);
         let start = self.rect_of(from)?;
         let panel = self.panel_of(&start);
-        let fields = self
+        // Each field known by its rank among the pieces drawn.
+        let mut fields = self
             .under
             .iter()
-            .filter(|(rect, hit)| {
+            .enumerate()
+            .filter(|(_, (rect, hit))| {
                 (*hit == from || typed(*hit) && takes(*hit)) && self.panel_of(rect) == panel
             })
-            .map(|(rect, hit)| (place(rect), *hit));
-        widgets::tab_target(fields, Some(place(&start)), backward)
+            .map(|(rank, (rect, _))| (place(rect), rank));
+        let rank = widgets::tab_target(&mut fields, Some(place(&start)), backward)?;
+        self.under.get(rank).map(|(_, hit)| *hit)
     }
 
     /// Where the piece `hit` is drawn, if it is.
@@ -646,7 +649,12 @@ impl Inputs {
     }
 
     pub(crate) fn new() -> Self {
-        let look = widgets::Look::chart(1.0);
+        // Made again by the window, with what it read of the system, before anything is drawn.
+        let look = widgets::Look::chart(
+            &t3dd_controls::settings::LookValues::default(),
+            &widgets::SystemLook::default(),
+            1.0,
+        );
         Self {
             look,
             carried_shadow: widgets::Shadow::default(),

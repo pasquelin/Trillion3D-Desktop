@@ -8,7 +8,7 @@ use crate::command::{Action, panel_title};
 use crate::labels::{Label, Language};
 use crate::layout::Frame;
 use crate::session::{Editor, PanelId, PanelZone, ZONE_COUNT};
-use crate::widgets::{MenuEntry, MenuItem};
+use t3dd_controls::widgets::{MenuEntry, MenuItem};
 
 /// The words of each place, in the order of [`PanelZone::ALL`].
 const PLACES: [Label; ZONE_COUNT] = [

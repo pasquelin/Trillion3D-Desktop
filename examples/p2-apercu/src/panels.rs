@@ -9,9 +9,7 @@ use std::fmt::Write as _;
 
 use t3dd_ecs::EntityHandle;
 
-use crate::canvas::Pixel;
 use crate::command::{Action, Log, LogLevel, LogTopic};
-use crate::icons::Icon;
 use crate::labels::{self, Label, Language};
 use crate::sample_data::{
     CHARACTER_GROUPS, DOCUMENT_COUNT, GENERATION_DONE, GENERATION_FIELDS, MODELS, NEW_KIND_COUNT,
@@ -19,11 +17,13 @@ use crate::sample_data::{
 };
 use crate::session::{PanelId, Session};
 use crate::swarm::{self, EntityKind, Seen};
-use crate::text::Style;
 use crate::theme;
 use crate::ui::{Fold, Hit, LibraryPlace, LibraryView, Paint, Rect, Tool};
-use crate::widgets::holds;
-use crate::widgets::{
+use t3dd_controls::canvas::Pixel;
+use t3dd_controls::icons::Icon;
+use t3dd_controls::text::Style;
+use t3dd_controls::widgets::holds;
+use t3dd_controls::widgets::{
     Answer, BarLay, BarPart, BarTool, BarView, BarWords, BrowserBar, Button, ButtonKind,
     ButtonState, Catalog, Column, ColumnHead, FACETS, Facet, FoldShown, FormField, FormKind,
     FormValue, Intent, LogWords, Look, Models, Order, ScrolledTree, Small, TileIntent, TileLay,
@@ -171,7 +171,7 @@ impl FoldRows {
 /// some, the categories of the palette, the root of the tree of the scene.
 pub(crate) struct FoldPlaces<'a> {
     pub(crate) folds: &'a mut Folds,
-    pub(crate) shelves: &'a mut crate::widgets::Shelves,
+    pub(crate) shelves: &'a mut t3dd_controls::widgets::Shelves,
     pub(crate) editor: &'a crate::session::Editor,
     /// Whether the scene holds an entity: a branch under its root.
     pub(crate) entities: bool,
@@ -545,7 +545,7 @@ pub(crate) fn quality(
                     Some((width, height)) => crate::labels::fill(
                         value,
                         paint.word(Label::QualityDrawnValue),
-                        &[Small::of(width).as_str(), Small::of(height).as_str()],
+                        &[Small::of(&width).as_str(), Small::of(&height).as_str()],
                     ),
                     None => value.push_str(paint.word(Label::QualityDrawnNone)),
                 }
@@ -603,7 +603,7 @@ fn write_mode_words(
             share_words,
             &[
                 Label::QualityModeCustom.text(language),
-                Small::of(scale).as_str(),
+                Small::of(&scale).as_str(),
             ],
         ),
         (Some(_), Some(scale), Some(at)) => crate::labels::fill(
@@ -611,11 +611,11 @@ fn write_mode_words(
             share_words,
             &[
                 words.get(at).copied().unwrap_or(mode),
-                Small::of(scale).as_str(),
+                Small::of(&scale).as_str(),
             ],
         ),
         (Some(share), None, _) => {
-            crate::labels::fill(out, share_words, &[mode, Small::of(share).as_str()]);
+            crate::labels::fill(out, share_words, &[mode, Small::of(&share).as_str()]);
         }
         (None, ..) => out.push_str(mode),
     }
@@ -694,7 +694,7 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
         } else if let Ok(step) = u32::try_from(step) {
             paint.note(line, Hit::Act(Action::HistoryGo(step)));
         }
-        crate::widgets::TreeRow::default().draw_with(
+        t3dd_controls::widgets::TreeRow::default().draw_with(
             paint.canvas,
             (paint.text, &look),
             line.control(),
@@ -1091,7 +1091,7 @@ pub(crate) fn asset_spec(
     place: u8,
     language: Language,
     chosen: Option<usize>,
-) -> crate::widgets::AssetSpec<'static> {
+) -> t3dd_controls::widgets::AssetSpec<'static> {
     let (kind, empty, empty_glyph, opening) =
         ASSET_KINDS.get(usize::from(place)).copied().unwrap_or((
             (Icon::File, theme::TINT_GROUP),
@@ -1103,7 +1103,7 @@ pub(crate) fn asset_spec(
         .get(usize::from(place))
         .copied()
         .unwrap_or(&[]);
-    crate::widgets::AssetSpec {
+    t3dd_controls::widgets::AssetSpec {
         kind,
         name: chosen
             .or(opening)
@@ -1534,9 +1534,12 @@ pub(crate) fn form_laid(
 /// button that would send the generation is greyed.
 pub(crate) fn give_form(
     inputs: &mut crate::ui::Inputs,
-    text: &crate::text::Text,
+    text: &t3dd_controls::text::Text,
     (place, language): (u8, Language),
-    (event, rect): (crate::widgets::Event<'_>, crate::widgets::Rect),
+    (event, rect): (
+        t3dd_controls::widgets::Event<'_>,
+        t3dd_controls::widgets::Rect,
+    ),
 ) {
     let (fields, count, offset) = form_laid(inputs, place, language);
     let crate::ui::Inputs { forms, look, .. } = inputs;
@@ -1549,10 +1552,10 @@ pub(crate) fn give_form(
 /// named in `language`: where a press plays it.
 pub(crate) fn form_control(
     inputs: &crate::ui::Inputs,
-    text: &crate::text::Text,
+    text: &t3dd_controls::text::Text,
     (place, language): (u8, Language),
-    (rect, index): (crate::widgets::Rect, usize),
-) -> Option<crate::widgets::Rect> {
+    (rect, index): (t3dd_controls::widgets::Rect, usize),
+) -> Option<t3dd_controls::widgets::Rect> {
     let (fields, count, offset) = form_laid(inputs, place, language);
     inputs.forms.get(usize::from(place))?.control_of(
         (text, &inputs.look),
@@ -1600,23 +1603,20 @@ fn form(paint: &mut Paint<'_>, (block, offset): (Rect, i64), place: u8, fields: 
         paint.note(block, Hit::Form(place));
         return;
     }
-    let mut seen = [(0, Rect::default()); FORM_FIELDS_MOST];
-    let mut count = 0;
-    for (line, slot) in form
-        .lines_seen((paint.text, &look), (block.control(), offset), fields)
-        .zip(seen.iter_mut())
-    {
-        let (index, line) = line;
-        *slot = (index, Rect::new(line.x, line.y, line.w, line.h));
-        count += 1;
-    }
+    let mut seen = [(0, t3dd_controls::widgets::Rect::default()); FORM_FIELDS_MOST];
+    let count = form.lines_seen(
+        (paint.text, &look),
+        (block.control(), offset),
+        fields,
+        &mut seen,
+    );
     let rows = form_rows(place);
     for (index, line) in &seen[..count] {
         // After « Not developed yet », what the setting does, when the web editor says it.
         let help = rows
             .get(*index)
             .and_then(|(name, ..)| form_help(place, *name));
-        paint.note_unbuilt(*line, help);
+        paint.note_unbuilt(Rect::new(line.x, line.y, line.w, line.h), help);
     }
 }
 
@@ -1791,7 +1791,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
         if section == 0 {
             lines.choice(paint, Label::GenFamily, LIST_GEN_FAMILY);
             lines.choice(paint, Label::GenOperation, LIST_GEN_OPERATION);
-            let height = crate::widgets::ModelChoice::height(&look);
+            let height = t3dd_controls::widgets::ModelChoice::height(&look);
             if let Some(row) = lines.next_high(paint, Label::GenModel, height) {
                 // Its list, with its search, opens in a surface of its own.
                 paint.note(row, Hit::Model);
@@ -1810,7 +1810,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
         lines.form(paint, FORM_GENERATION);
         // The generation of example launched from the panel, and how far it has got.
         if let (Some(row), Some(model)) = (lines.block(control), MODELS.first()) {
-            crate::widgets::draw_task(
+            t3dd_controls::widgets::draw_task(
                 paint.canvas,
                 (paint.text, &look),
                 row.control(),
@@ -2006,20 +2006,20 @@ fn band_card(
 ) -> (Rect, Rect, (i64, i64)) {
     paint.card(rect);
     let look = paint.inputs.look;
-    let (head, body) = rect.split_top(crate::widgets::PanelHead::height(&look));
+    let (head, body) = rect.split_top(t3dd_controls::widgets::PanelHead::height(&look));
     let (tool, hit) = match tool {
         // A tool refused for now is greyed; its bubble says why.
         Some((icon, hit)) => (
-            crate::widgets::Tool {
+            t3dd_controls::widgets::Tool {
                 disabled: matches!(hit, Hit::Refused(_)),
-                ..crate::widgets::Tool::new(icon)
+                ..t3dd_controls::widgets::Tool::new(icon)
             },
             hit,
         ),
         None => (
-            crate::widgets::Tool {
+            t3dd_controls::widgets::Tool {
                 disabled: true,
-                ..crate::widgets::Tool::new(Icon::Collapse)
+                ..t3dd_controls::widgets::Tool::new(Icon::Collapse)
             },
             Hit::Inert(0),
         ),
@@ -2125,8 +2125,8 @@ fn recent_in_front(view: &LibraryView, recent: usize) -> bool {
 /// the library shows.
 pub(crate) fn library_column_event(
     inputs: &mut crate::ui::Inputs,
-    (place, rect): (LibraryPlace, crate::widgets::Rect),
-    event: crate::widgets::Event<'_>,
+    (place, rect): (LibraryPlace, t3dd_controls::widgets::Rect),
+    event: t3dd_controls::widgets::Event<'_>,
     language: Language,
 ) -> bool {
     let recent = library_recent(inputs, place).1;
@@ -2172,8 +2172,11 @@ pub(crate) fn library_tile_count(
 /// the one in front, which the caller tells the session.
 pub(crate) fn library_tiles_event(
     inputs: &mut crate::ui::Inputs,
-    (place, (rect, side)): (LibraryPlace, (crate::widgets::Rect, i64)),
-    (event, text): (crate::widgets::Event<'_>, &crate::text::Text),
+    (place, (rect, side)): (LibraryPlace, (t3dd_controls::widgets::Rect, i64)),
+    (event, text): (
+        t3dd_controls::widgets::Event<'_>,
+        &t3dd_controls::text::Text,
+    ),
     found: (&str, Language),
 ) -> crate::documents::DocumentAsk {
     use crate::documents::DocumentAsk;
@@ -2356,7 +2359,12 @@ pub(crate) fn library_browser(
     );
     if shows_preview {
         let look = paint.inputs.look;
-        crate::widgets::Rule::down(paint.canvas, &look, (preview.x, preview.y), preview.height);
+        t3dd_controls::widgets::Rule::down(
+            paint.canvas,
+            &look,
+            (preview.x, preview.y),
+            preview.height,
+        );
     }
     let (specs, count) = library_templates(kind, searched, language);
     let tiles = Rect::new(
@@ -2437,7 +2445,7 @@ pub(crate) fn library_browser(
     // Its card: its picture, its name, its kind; the button that creates it, greyed.
     let kind_name = kinds.get(kind).map_or("", |(_, name)| name);
     let words = paint.word(Label::NewDocumentCreate);
-    let button = crate::widgets::TileCard::draw(
+    let button = t3dd_controls::widgets::TileCard::draw(
         paint.canvas,
         (paint.text, &look),
         inner.control(),
@@ -2460,7 +2468,7 @@ fn recent_card(paint: &mut Paint<'_>, rect: Rect, document: usize) {
     let note = paint.word(Label::RecentReopen);
     let words = paint.word(Label::FileToolOpen);
     let state = ButtonState::hovering(paint.ui.look(Hit::RecentOpen) != crate::ui::Look::Resting);
-    let button = crate::widgets::TileCard::draw(
+    let button = t3dd_controls::widgets::TileCard::draw(
         paint.canvas,
         (paint.text, &look),
         rect.control(),
@@ -2679,7 +2687,7 @@ pub(crate) fn scene_open(editor: &crate::session::Editor) -> bool {
     editor.scene_open || !searched(editor, PanelId::SceneTree).is_empty()
 }
 
-impl crate::widgets::Branches for SceneBranches<'_> {
+impl t3dd_controls::widgets::Branches for SceneBranches<'_> {
     fn count(&self) -> usize {
         if self.open { self.rows.count } else { 1 }
     }
@@ -2736,7 +2744,7 @@ fn read_tree(
     session: &mut Session,
     rows: &mut TreeRows,
     (look, tree): (&Look, &ScrolledTree),
-    list: crate::widgets::Rect,
+    list: t3dd_controls::widgets::Rect,
 ) -> Result<(), String> {
     if !scene_open(&session.editor) {
         // Folded: its root alone, no entity read.
@@ -2874,10 +2882,10 @@ pub(crate) fn tree(
     match refused {
         Some(why) => {
             let ui = &mut *paint.ui;
-            let mut tell = |eye: crate::widgets::Rect| {
+            let mut tell = |eye: t3dd_controls::widgets::Rect| {
                 ui.note(Rect::new(eye.x, eye.y, eye.w, eye.h), Hit::Refused(why));
             };
-            let source = (list, &branches);
+            let source: (_, &dyn t3dd_controls::widgets::Branches) = (list, &branches);
             inputs
                 .tree
                 .draw_telling_eyes(paint.canvas, setup, source, renamed, &mut tell);
@@ -3204,8 +3212,8 @@ const STILL_SCALE: [f64; 3] = [1.0; 3];
 /// The vector of place `place` of [`crate::ui::Inputs::vectors`]: a line of the transform puts
 /// back the transform that leaves the entity as it is and unfolds into a line per axis, each with
 /// its padlock; the scale alone keeps its proportions on demand. The velocity is a row of three.
-pub(crate) fn vector_field(place: usize) -> crate::widgets::VectorField {
-    use crate::widgets::VectorField;
+pub(crate) fn vector_field(place: usize) -> t3dd_controls::widgets::VectorField {
+    use t3dd_controls::widgets::VectorField;
     let line = |still: [f64; 3], link: bool| {
         VectorField::new(still, link)
             .with_defaults(still)
@@ -3223,12 +3231,13 @@ pub(crate) fn vector_field(place: usize) -> crate::widgets::VectorField {
 /// The first line of the vector noted at `block` (as [`Lines::transform`] notes it): its row
 /// is the block less the reach of its column of actions past it, a control high.
 pub(crate) fn vector_line(
-    look: &crate::widgets::Look,
+    look: &t3dd_controls::widgets::Look,
     block: Rect,
-) -> crate::widgets::PropertyLine {
-    let reach = crate::widgets::PropertyLine::bleed(look);
-    let row = crate::widgets::Rect::new(block.x, block.y, block.width - reach, look.control);
-    crate::widgets::PropertyLine::at(look, row)
+) -> t3dd_controls::widgets::PropertyLine {
+    let reach = t3dd_controls::widgets::PropertyLine::bleed(look);
+    let row =
+        t3dd_controls::widgets::Rect::new(block.x, block.y, block.width - reach, look.control);
+    t3dd_controls::widgets::PropertyLine::at(look, row)
 }
 
 /// Gives the position the axes held of `entity`, and says whether the engine moves it (`live`).
@@ -3269,7 +3278,7 @@ struct Lines<'f> {
     section: Label,
     /// Whether a line of the section laid last wears a glyph of its own (a file, a list of the
     /// modes of play): every chooser of it then keeps the columns of its glyph
-    /// ([`crate::widgets::ChooserColumns`]). The section decides, each for itself.
+    /// ([`t3dd_controls::widgets::ChooserColumns`]). The section decides, each for itself.
     columns: bool,
     /// Whether a line shown did not fit above the bottom of the area: the end of the lines was
     /// not in view, and the panel still scrolls down.
@@ -3563,7 +3572,7 @@ impl Lines<'_> {
         };
         let look = paint.inputs.look;
         let whole = self.row_at(row.y, row.height);
-        let line = crate::widgets::PropertyLine::at(&look, whole.control());
+        let line = t3dd_controls::widgets::PropertyLine::at(&look, whole.control());
         line.grey(paint.canvas, &look, look.panel);
         let whole = line.whole();
         paint.note_unbuilt(Rect::new(whole.x, whole.y, whole.w, whole.h), help);
@@ -3591,7 +3600,8 @@ impl Lines<'_> {
             paint.list(row, place, value);
             return;
         }
-        let columns = crate::widgets::ChooserColumns::of(&look, row.control()).without_tools();
+        let columns =
+            t3dd_controls::widgets::ChooserColumns::of(&look, row.control()).without_tools();
         let chosen = paint.inputs.list_chosen.get(usize::from(place)).copied();
         let (glyph, ink) = match mode_glyph(place, chosen.unwrap_or(0)) {
             Some(glyph) => (glyph, look.text),
@@ -3635,7 +3645,7 @@ impl Lines<'_> {
     /// of the panel, what is left of it is drawn. Whether it ended within the panel.
     fn note(&mut self, paint: &mut Paint<'_>, words: Label) -> bool {
         let words = paint.word(words);
-        let height = crate::widgets::about_height(paint.text, self.row_width(), words);
+        let height = t3dd_controls::widgets::about_height(paint.text, self.row_width(), words);
         if !self.fits(height) {
             return false;
         }
@@ -3649,7 +3659,7 @@ impl Lines<'_> {
             .canvas
             .clip_to((area.x, area.y, area.width, area.height));
         let look = paint.inputs.look;
-        crate::widgets::draw_about(
+        t3dd_controls::widgets::draw_about(
             paint.canvas,
             (paint.text, &look),
             ((block.x, block.y), block.width),
@@ -3670,7 +3680,7 @@ impl Lines<'_> {
         }
         // A path is cut at its start: the name of the file stays (§2.6).
         let look = paint.inputs.look;
-        crate::widgets::draw_value(
+        t3dd_controls::widgets::draw_value(
             paint.canvas,
             (paint.text, &look),
             row.control(),
@@ -3759,7 +3769,7 @@ impl Lines<'_> {
         if row.y < self.area.y {
             return;
         }
-        let reach = crate::widgets::PropertyLine::bleed(&look);
+        let reach = t3dd_controls::widgets::PropertyLine::bleed(&look);
         let block = Rect::new(row.x, row.y, row.width + reach, height);
         let line = vector_line(&look, block);
         paint.note(block, Hit::Vector(place));
@@ -3770,7 +3780,7 @@ impl Lines<'_> {
             (true, Some(why)) => paint.note(controls, Hit::Refused(why)),
             (true, None) => {}
         }
-        let spec = crate::widgets::NumberSpec::new(theme::POSITION_STEP, decimals);
+        let spec = t3dd_controls::widgets::NumberSpec::new(theme::POSITION_STEP, decimals);
         let words = paint.word(name);
         if let Some(field) = paint.inputs.vectors.get_mut(usize::from(place)) {
             field.set(values);
@@ -3792,7 +3802,7 @@ impl Lines<'_> {
             return;
         };
         paint.note_inert(row);
-        let spec = crate::widgets::NumberSpec::new(theme::POSITION_STEP, decimals);
+        let spec = t3dd_controls::widgets::NumberSpec::new(theme::POSITION_STEP, decimals);
         if let Some(field) = paint.inputs.vectors.get_mut(place) {
             field.set(values);
             field.draw(
@@ -3872,8 +3882,8 @@ pub(crate) const FOLDER_COLLECTIONS: usize = 1;
 /// Whether a list of the file browser (its folders, its files) took an event: it changed, or
 /// it asks something it plays. It removes nothing yet: Delete asked of it goes on to the editor,
 /// as any key it does not move with (Command and Z).
-pub(crate) fn browser_took(changed: bool, intent: crate::widgets::TreeIntent) -> bool {
-    use crate::widgets::TreeIntent;
+pub(crate) fn browser_took(changed: bool, intent: t3dd_controls::widgets::TreeIntent) -> bool {
+    use t3dd_controls::widgets::TreeIntent;
     changed || !matches!(intent, TreeIntent::None | TreeIntent::Remove)
 }
 
@@ -3937,7 +3947,7 @@ impl FolderBranches<'_> {
     }
 }
 
-impl crate::widgets::Branches for FolderBranches<'_> {
+impl t3dd_controls::widgets::Branches for FolderBranches<'_> {
     fn count(&self) -> usize {
         let folders = if self.opens(BRANCH_PROJECT) {
             self.project.folders.len()
@@ -4052,7 +4062,7 @@ pub(crate) struct FileBranches<'a> {
 /// What the list of the file browser writes for a value a folder has not (its size, its date).
 const NO_VALUE: &str = "—";
 
-impl crate::widgets::Branches for FileBranches<'_> {
+impl t3dd_controls::widgets::Branches for FileBranches<'_> {
     fn count(&self) -> usize {
         self.rows.places.len()
     }
@@ -4427,7 +4437,7 @@ pub(crate) fn files(
         area.height,
     );
     let look = paint.inputs.look;
-    crate::widgets::Rule::down(paint.canvas, &look, (folders.right(), area.y), area.height);
+    t3dd_controls::widgets::Rule::down(paint.canvas, &look, (folders.right(), area.y), area.height);
     let tree = Rect::new(folders.x, folders.y, folders.width - inset, folders.height);
     paint.note(tree, Hit::Folders);
     let branches = FolderBranches {
@@ -4520,7 +4530,7 @@ pub(crate) fn files(
     } else {
         Label::Items
     });
-    labels::fill(count, template, &[Small::of(total).as_str()]);
+    labels::fill(count, template, &[Small::of(&total).as_str()]);
     paint.write_right(
         (foot_rect.right() - inset * 2, foot_rect.y, foot),
         Style::Label,
@@ -4606,7 +4616,7 @@ fn level_glyph(level: LogLevel) -> Icon {
 }
 
 /// The ink of the glyph of a line of `level`: muted, the warning's, the danger's.
-fn level_ink(look: &crate::widgets::Look, level: LogLevel) -> crate::canvas::Pixel {
+fn level_ink(look: &t3dd_controls::widgets::Look, level: LogLevel) -> t3dd_controls::canvas::Pixel {
     match level {
         LogLevel::Info => look.muted,
         LogLevel::Warning => look.warning,
@@ -4648,7 +4658,7 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
     }
     if kept().next().is_none() {
         let words = paint.word(Label::LogNoMatch);
-        let under = crate::widgets::EmptyState::draw(
+        let under = t3dd_controls::widgets::EmptyState::draw(
             paint.canvas,
             paint.text,
             &look,
@@ -4678,7 +4688,7 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
     for (rank, line) in (0..).zip(newest.take(shown)) {
         let y = area.y + rank * row;
         let x = area.x + inset;
-        let tagged = crate::widgets::Tagged {
+        let tagged = t3dd_controls::widgets::Tagged {
             glyph: (level_glyph(line.level), level_ink(&look, line.level)),
             words: (&line.text, Style::Label, theme::TEXT),
             sizes: (glyph, gap),
@@ -4691,7 +4701,7 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
 fn empty(paint: &mut Paint<'_>, area: Rect, icon: Icon, phrase: Label) {
     let look = paint.inputs.look;
     let words = paint.word(phrase);
-    crate::widgets::EmptyState::draw(
+    t3dd_controls::widgets::EmptyState::draw(
         paint.canvas,
         paint.text,
         &look,
@@ -4709,8 +4719,9 @@ mod tests {
     /// hung from where its line lies as last drawn; after, it is taken again.
     #[test]
     fn the_thing_that_places_waits_greyed_while_a_world_is_being_made_and_says_why() {
-        use crate::widgets::{Event, Key, Mods, Rect, ShelfIntent, ShelfPart, Shelves, test_kit};
-        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        use crate::test_kit;
+        use t3dd_controls::widgets::{Event, Key, Mods, Rect, ShelfIntent, Shelves};
+        let (look, text) = (crate::test_kit::look(1.0), test_kit::text(1.0));
         let rect = Rect::new(0, 0, 400, 4000);
         let Some(thing) = (0..PALETTE_CATEGORIES)
             .flat_map(|category| (0..PALETTE[category].1.len()).map(move |at| (category, at)))
@@ -4723,8 +4734,15 @@ mod tests {
         let mut shelves = Shelves::new(PALETTE_CATEGORIES, 64);
         let all = "Toutes";
         let making = Palette::new(Language::French, &editor);
-        let part = ShelfPart::Thing(thing.0, thing.1);
-        let Some(at) = shelves.part_rect(&look, (rect, true), &making, part) else {
+        // Where the thing lies: met by the pointer moved down the panel, its bubble hung from it.
+        let x = (rect.w / 2) as f32;
+        let Some(at) = (0..rect.h).step_by(4).find_map(|y| {
+            let moved = Event::Move((x, y as f32), Mods::NONE);
+            shelves.event_listed(moved, (&text, &look), rect, (&making, all));
+            shelves
+                .greyed_under(&making)
+                .and_then(|(met, lies)| (met == thing).then_some(lies))
+        }) else {
             panic!("the thing is laid");
         };
         let play = |shelves: &mut Shelves, catalog: &Palette| {
@@ -4742,20 +4760,24 @@ mod tests {
         };
         assert!(!play(&mut shelves, &making), "taken while a world is made");
         assert_eq!(making.waits(thing.0, thing.1), Some(Label::RefusedMaking));
-        // Asked at each image while the pointer rests: the places are not walked again.
-        crate::widgets::WALKS.with(|walks| walks.set(0));
-        for _ in 0..3 {
-            let greyed = shelves.greyed_under(&making);
-            assert_eq!(greyed, Some((thing, at)), "its bubble hangs from it");
-        }
-        let walks = crate::widgets::WALKS.with(std::cell::Cell::get);
-        assert_eq!(walks, 0, "nothing laid again while nothing changes");
+        // Asked at each image while the pointer rests: read from what was kept (no look to lay the
+        // places with), the same each time, and nothing made for it.
+        let counted = allocation_counter::measure(|| {
+            for _ in 0..3 {
+                let greyed = shelves.greyed_under(&making);
+                assert_eq!(greyed, Some((thing, at)), "its bubble hangs from it");
+            }
+        });
+        assert_eq!(
+            counted.count_total, 0,
+            "nothing laid again while nothing changes"
+        );
         // A panel short enough to scroll: scrolled a little under the pointer that stays, then
         // drawn, its bubble hangs from where the line lies now; scrolled out of view by the arrows,
         // from nowhere: a bubble then hangs only from a line come under the pointer.
         let short = Rect::new(0, 0, 400, at.bottom() + at.h);
         let draw = |shelves: &mut Shelves| {
-            let mut canvas = crate::canvas::Canvas::with_capacity(0);
+            let mut canvas = t3dd_controls::canvas::Canvas::with_capacity(0);
             canvas.resize(400, u32::try_from(short.h).unwrap_or(u32::MAX));
             shelves.draw_listed(&mut canvas, (&text, &look), short, (&making, all), "");
         };
@@ -4766,28 +4788,28 @@ mod tests {
         short_play(&mut shelves, Event::Move(middle, Mods::NONE));
         let nudge = 2;
         short_play(&mut shelves, Event::Wheel(middle, nudge as f32));
-        let Some(scrolled) = shelves.part_rect(&look, (short, true), &making, part) else {
-            panic!("the thing still in view");
-        };
-        assert_eq!(
-            scrolled,
-            Rect::new(at.x, at.y - nudge, at.w, at.h),
-            "scrolled"
-        );
+        let scrolled = Rect::new(at.x, at.y - nudge, at.w, at.h);
         draw(&mut shelves);
         assert_eq!(
             shelves.greyed_under(&making),
             Some((thing, scrolled)),
             "where it lies"
         );
-        while shelves
-            .part_rect(&look, (short, true), &making, part)
-            .is_some()
-        {
+        // Down by the arrows until, drawn, the thing lies under the pointer no more.
+        let presses_most = PALETTE
+            .iter()
+            .map(|(_, things)| things.len())
+            .sum::<usize>();
+        for presses in 0.. {
+            assert!(presses < presses_most, "the thing leaves the pointer");
             let lit = short_play(&mut shelves, Event::Key(Key::Down, Mods::NONE));
             assert_ne!(lit, ShelfIntent::None, "a line lit further down");
+            draw(&mut shelves);
+            let under = shelves.greyed_under(&making);
+            if under.is_none_or(|(met, _)| met != thing) {
+                break;
+            }
         }
-        draw(&mut shelves);
         let come = shelves.greyed_under(&making);
         assert!(
             come.is_none_or(|(other, lies)| other != thing && lies.contains(middle)),
@@ -4886,18 +4908,21 @@ mod tests {
             usize::from(FORM_CHARACTER_FIRST) + CHARACTER_GROUPS.len()
         );
         let (fields, count) = form_fields(FORM_RESOLUTION, french);
-        let said: Vec<(&str, crate::widgets::FormValue<'_>)> = fields[..count]
+        let said: Vec<(&str, t3dd_controls::widgets::FormValue<'_>)> = fields[..count]
             .iter()
             .map(|field| (field.name, field.default))
             .collect();
         assert_eq!(
             said,
             [
-                ("Échelle (%)", crate::widgets::FormValue::Number(100.0)),
-                ("Adaptative", crate::widgets::FormValue::On(false)),
+                (
+                    "Échelle (%)",
+                    t3dd_controls::widgets::FormValue::Number(100.0)
+                ),
+                ("Adaptative", t3dd_controls::widgets::FormValue::On(false)),
             ]
         );
-        let crate::widgets::FormKind::Number(scale) = fields[0].kind else {
+        let t3dd_controls::widgets::FormKind::Number(scale) = fields[0].kind else {
             panic!("the scale is a number");
         };
         assert_eq!((scale.min, scale.max, scale.step), (33.0, 100.0, 1.0));
@@ -4952,7 +4977,7 @@ mod tests {
         let first = place(&bench, Hit::List(LIST_QUALITY_FIRST + 1));
         let words = Label::QualityGroupsHint.text(french);
         let width = head.width - 2 * theme::px(theme::INSET, 2.0);
-        let said = crate::widgets::about_height(&bench.text, width, words);
+        let said = t3dd_controls::widgets::about_height(&bench.text, width, words);
         assert!(
             said > bench.text.line_height(Style::Label),
             "on two lines at least"
@@ -4974,7 +4999,7 @@ mod tests {
         bench.paint(panel);
         let under_fine = place(&bench, resolution).y;
         let none = Label::QualityMeasuredNone.text(french);
-        let note = crate::widgets::about_height(&bench.text, width, none);
+        let note = t3dd_controls::widgets::about_height(&bench.text, width, none);
         assert_eq!(under_auto - under_fine, note + bench.inputs.look.gap);
     }
 
@@ -5089,12 +5114,12 @@ mod tests {
     fn a_light_wears_the_warning_s_ink_and_the_floor_the_tint_of_3d() {
         // The web editor's icons of the kinds of entities: a light `text-warning`
         // (rgb(224,163,80)), a shape `text-domain-3d` (rgb(202,159,71)), the floor being a plane.
-        assert_eq!(theme::TINT_LIGHT, crate::canvas::rgb(224, 163, 80));
+        assert_eq!(theme::TINT_LIGHT, t3dd_controls::canvas::rgb(224, 163, 80));
         assert_eq!(kind_icon(EntityKind::Sun).1, theme::TINT_LIGHT);
         assert_eq!(kind_icon(EntityKind::Ambient).1, theme::TINT_LIGHT);
         assert_eq!(
             kind_icon(EntityKind::Plane).1,
-            crate::canvas::rgb(202, 159, 71)
+            t3dd_controls::canvas::rgb(202, 159, 71)
         );
         assert_eq!(kind_icon(EntityKind::Cube).1, theme::TINT_SCENE);
     }
@@ -5104,7 +5129,7 @@ mod tests {
         // Measured on the web editor's « Placer des acteurs »: the group grey, the start of the
         // player light blue, the camera pink, its arm red-orange, the capsule the accent, the
         // trigger sea green, the shapes ochre.
-        use crate::canvas::rgb;
+        use t3dd_controls::canvas::rgb;
         let (_, rows) = PALETTE[0];
         let tints: Vec<_> = rows.iter().take(8).map(|row| row.tint).collect();
         assert_eq!(
@@ -5136,7 +5161,7 @@ mod tests {
     #[test]
     fn the_tree_of_the_folders_greys_its_empty_groups_keeps_its_plus_and_hangs_the_folders_under_the_project()
      {
-        use crate::widgets::Branches;
+        use t3dd_controls::widgets::Branches;
         let project = sample_project();
         let none = FolderBranches {
             language: Language::French,
@@ -5180,7 +5205,7 @@ mod tests {
     /// Z, Delete change nothing in it, and go on to the editor (undo, remove).
     #[test]
     fn the_tree_of_the_folders_leaves_the_keys_it_does_not_move_with_to_the_editor() {
-        use crate::widgets::{Event, Key, Mods, ScrolledTree};
+        use t3dd_controls::widgets::{Event, Key, Mods, ScrolledTree};
         let project = sample_project();
         let branches = FolderBranches {
             language: Language::French,
@@ -5188,8 +5213,8 @@ mod tests {
             collections: &[],
             open: [true; crate::session::FOLDER_BRANCHES],
         };
-        let look = crate::widgets::Look::chart(2.0);
-        let rect = crate::widgets::Rect::new(0, 0, 400, 600);
+        let look = crate::test_kit::look(2.0);
+        let rect = t3dd_controls::widgets::Rect::new(0, 0, 400, 600);
         let mut tree = ScrolledTree::default();
         let mut used = |event| {
             let before = tree;
@@ -5207,7 +5232,7 @@ mod tests {
 
     #[test]
     fn the_project_in_the_tree_of_the_folders_wears_the_folder_of_the_home_and_its_branches_fold() {
-        use crate::widgets::Branches;
+        use t3dd_controls::widgets::Branches;
         let project = sample_project();
         let made = ["Ma collection".to_owned(), "Autre".to_owned()];
         let open = FolderBranches {
@@ -5286,7 +5311,7 @@ mod tests {
 
     #[test]
     fn the_list_of_the_browser_shows_the_folders_found_in_their_order_and_writes_their_kind() {
-        use crate::widgets::Branches;
+        use t3dd_controls::widgets::Branches;
         let project = sample_project();
         let mut rows = FileRows::default();
         rows.gather(&project, "", true);
@@ -5379,12 +5404,12 @@ mod tests {
     /// at 2 pixels a point: the first, the second, then the first of each kind chosen.
     fn library_images() -> Vec<f64> {
         let scale = 2.0;
-        let text = crate::widgets::test_kit::text(scale);
-        let mut canvas = crate::canvas::Canvas::with_capacity(2880 * 1800);
+        let text = crate::test_kit::text(scale);
+        let mut canvas = t3dd_controls::canvas::Canvas::with_capacity(2880 * 1800);
         canvas.resize(2880, 1800);
         let mut ui = crate::ui::Ui::new();
         let mut inputs = crate::ui::Inputs::new();
-        inputs.look = crate::widgets::Look::chart(scale);
+        inputs.look = crate::test_kit::look(scale);
         let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
             Ok(swarm) => swarm,
             Err(error) => panic!("a world: {error}"),
@@ -5418,8 +5443,8 @@ mod tests {
     /// A panel that carries the button that folds everything, and all it is painted with, at 2
     /// pixels a point.
     struct FoldBench {
-        text: crate::text::Text,
-        canvas: crate::canvas::Canvas,
+        text: t3dd_controls::text::Text,
+        canvas: t3dd_controls::canvas::Canvas,
         ui: crate::ui::Ui,
         inputs: crate::ui::Inputs,
         host: crate::session::Host,
@@ -5445,11 +5470,12 @@ mod tests {
     impl FoldBench {
         fn new() -> Self {
             let scale = 2.0;
-            let mut canvas =
-                crate::canvas::Canvas::with_capacity(crate::canvas::pixel_count(BENCH.0, BENCH.1));
+            let mut canvas = t3dd_controls::canvas::Canvas::with_capacity(
+                t3dd_controls::canvas::pixel_count(BENCH.0, BENCH.1),
+            );
             canvas.resize(BENCH.0, BENCH.1);
             let mut inputs = crate::ui::Inputs::new();
-            inputs.look = crate::widgets::Look::chart(scale);
+            inputs.look = crate::test_kit::look(scale);
             let swarm = match crate::swarm::Swarm::new(crate::swarm::BASE_ENTITIES, Some(120)) {
                 Ok(swarm) => swarm,
                 Err(error) => panic!("a world: {error}"),
@@ -5459,7 +5485,7 @@ mod tests {
                 Err(error) => panic!("the registry: {error}"),
             };
             Self {
-                text: crate::widgets::test_kit::text(scale),
+                text: crate::test_kit::text(scale),
                 canvas,
                 ui: crate::ui::Ui::new(),
                 inputs,
@@ -5572,7 +5598,7 @@ mod tests {
             let Some(button) = self.ui.rect_of(hit) else {
                 panic!("{panel:?} shows {hit:?}");
             };
-            let middle = crate::widgets::middle_of(button.control());
+            let middle = t3dd_controls::widgets::middle_of(button.control());
             self.ui.hovered = self.ui.at(middle);
             assert_eq!(self.ui.press(middle), Some(hit), "{panel:?}");
             self.paint(panel);
@@ -5653,11 +5679,11 @@ mod tests {
     #[test]
     fn the_search_of_the_library_is_as_wide_as_the_search_of_a_bar_in_a_line_of_title() {
         let scale = 1.0;
-        let text = crate::widgets::test_kit::text(scale);
-        let mut canvas = crate::canvas::Canvas::with_capacity(1800 * 600);
+        let text = crate::test_kit::text(scale);
+        let mut canvas = t3dd_controls::canvas::Canvas::with_capacity(1800 * 600);
         canvas.resize(1800, 600);
         let mut inputs = crate::ui::Inputs::new();
-        inputs.look = crate::widgets::Look::chart(scale);
+        inputs.look = crate::test_kit::look(scale);
         let (wide, least) = inputs.look.header_search;
         let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
             Ok(swarm) => swarm,
@@ -5683,15 +5709,19 @@ mod tests {
             let view = setup.view();
             assert!(view.orders.is_empty() && view.tools.is_empty() && !view.display);
             let part = |part| {
-                crate::widgets::BrowserBar::part_rect(
+                t3dd_controls::widgets::BrowserBar::part_rect(
                     (&text, &inputs.look),
                     (bar, setup.lay),
                     &view,
                     part,
                 )
             };
-            assert_eq!(part(crate::widgets::BarPart::Order), None, "no order");
-            part(crate::widgets::BarPart::Search).map(|rect| rect.w)
+            assert_eq!(
+                part(t3dd_controls::widgets::BarPart::Order),
+                None,
+                "no order"
+            );
+            part(t3dd_controls::widgets::BarPart::Search).map(|rect| rect.w)
         };
         assert_eq!(search_at(1800), Some(wide), "wide in a wide band");
         let narrow = search_at(least + 200);
@@ -5742,7 +5772,7 @@ mod tests {
 
     #[test]
     fn the_tree_of_the_scene_reads_its_rows_in_view_its_root_first_and_follows_its_search() {
-        use crate::widgets::{Branches, Look};
+        use t3dd_controls::widgets::Branches;
         let swarm = match crate::swarm::Swarm::new(crate::swarm::BASE_ENTITIES, Some(120)) {
             Ok(swarm) => swarm,
             Err(error) => panic!("a world: {error}"),
@@ -5751,9 +5781,9 @@ mod tests {
             Ok(opened) => opened,
             Err(error) => panic!("the registry: {error}"),
         };
-        let look = Look::chart(1.0);
+        let look = crate::test_kit::look(1.0);
         // Ten rows in view.
-        let list = crate::widgets::Rect::new(0, 0, 444, 10 * look.control);
+        let list = t3dd_controls::widgets::Rect::new(0, 0, 444, 10 * look.control);
         let mut tree = ScrolledTree::default();
         let mut rows = TreeRows::new();
         let read = |session: &mut Session, rows: &mut TreeRows, tree: &ScrolledTree| {
@@ -5871,8 +5901,8 @@ mod tests {
     #[test]
     fn the_lines_of_the_transform_put_back_their_defaults_and_only_the_scale_keeps_its_proportions()
     {
-        use crate::widgets::{Cursor, Look, PropertyLine};
-        let look = Look::chart(1.0);
+        use t3dd_controls::widgets::{Cursor, PropertyLine};
+        let look = crate::test_kit::look(1.0);
         let row = Rect::new(10, 20, 436, look.control);
         // The block a line notes reaches past its row by its column of actions: the line read
         // back from it is the line drawn.
@@ -5885,8 +5915,10 @@ mod tests {
         let line = vector_line(&look, block);
         assert_eq!(line, PropertyLine::at(&look, row.control()));
         let (link, reset) = (line.action(&look, 0), line.action(&look, 1));
-        let spec = crate::widgets::NumberSpec::new(theme::POSITION_STEP, theme::POSITION_DECIMALS);
-        let over = |field: &crate::widgets::VectorField, rect: crate::widgets::Rect| {
+        let spec =
+            t3dd_controls::widgets::NumberSpec::new(theme::POSITION_STEP, theme::POSITION_DECIMALS);
+        let over = |field: &t3dd_controls::widgets::VectorField,
+                    rect: t3dd_controls::widgets::Rect| {
             field.cursor_line(&look, (&line, &spec), rect.middle())
         };
         for place in [VECTOR_POSITION, VECTOR_ROTATION, VECTOR_SCALE] {
@@ -5949,7 +5981,7 @@ mod tests {
     /// every other control of the lines ends (a number, the last tool of a file), never short of it.
     #[test]
     fn every_chooser_of_a_panel_shares_its_edges_and_none_leaves_a_hole() {
-        use crate::widgets::ChooserColumns;
+        use t3dd_controls::widgets::ChooserColumns;
         let panels = [
             (PanelId::Properties, true),
             (PanelId::GameSetup, true),
@@ -6003,7 +6035,7 @@ mod tests {
     /// keeps the room of one tool, « ⋯ ».
     #[test]
     fn the_section_decides_the_columns_of_its_lists_and_a_narrow_one_folds_and_gives_way() {
-        use crate::widgets::ChooserColumns;
+        use t3dd_controls::widgets::ChooserColumns;
         let list = |bench: &FoldBench, place: u8| match bench.ui.rect_of(Hit::List(place)) {
             Some(rect) => rect,
             None => panic!("the list {place} shown"),
@@ -6109,7 +6141,7 @@ mod tests {
     #[test]
     fn the_switch_of_a_part_plays_its_command_and_the_rest_of_its_head_folds_it() {
         let mut bench = FoldBench::new();
-        let middle = crate::widgets::middle_of;
+        let middle = t3dd_controls::widgets::middle_of;
         let mut parts = 0;
         for sun_on in [false, true] {
             if sun_on {
@@ -6135,7 +6167,8 @@ mod tests {
                 }
                 parts += 1;
                 let on = bench.session.editor.parts & (1 << section) != 0;
-                let at = crate::widgets::SectionHead::switch(&bench.inputs.look, head.control());
+                let at =
+                    t3dd_controls::widgets::SectionHead::switch(&bench.inputs.look, head.control());
                 let plays = Hit::Act(Action::Part(u32::from(section), !on));
                 assert_eq!(bench.ui.at(middle(at)), Some(plays), "{title:?}");
             }
@@ -6192,7 +6225,7 @@ mod tests {
         };
         let width = head.width - 2 * theme::px(theme::INSET, 2.0);
         let words = Label::SetupWalkingHelp.text(Language::French);
-        let said = crate::widgets::about_height(&bench.text, width, words);
+        let said = t3dd_controls::widgets::about_height(&bench.text, width, words);
         assert!(first - head.bottom() >= said, "{head:?} {first}");
         // The project and the start sequence folded, this scene's groups are seen: each says what
         // it holds.
@@ -6559,14 +6592,15 @@ mod tests {
             shown: None,
             greyed: false,
         };
-        let line = crate::widgets::Rect::new(0, 0, 400, 40);
-        let name = crate::widgets::TreeRow::name_rect(&look, line, &spec);
+        let line = t3dd_controls::widgets::Rect::new(0, 0, 400, 40);
+        let name = t3dd_controls::widgets::TreeRow::rename_rect(&look, line, (&spec, None));
         assert_eq!(name.x, look.row_padding, "no room kept for a glyph");
         let glyphed = TreeSpec {
             icon: Some((Icon::Cube, None)),
             ..spec
         };
-        assert!(crate::widgets::TreeRow::name_rect(&look, line, &glyphed).x > look.row_padding);
+        let glyphed = t3dd_controls::widgets::TreeRow::rename_rect(&look, line, (&glyphed, None));
+        assert!(glyphed.x > look.row_padding);
     }
 
     /// The form of the parameters of the generation takes the pointer where it lays its prompt,
@@ -6574,7 +6608,7 @@ mod tests {
     /// it.
     #[test]
     fn the_prompt_of_the_generation_takes_what_is_typed_where_its_form_lays_it() {
-        use crate::widgets::{Event, Key, Mods, middle_of};
+        use t3dd_controls::widgets::{Event, Key, Mods, middle_of};
         let mut bench = FoldBench::new();
         bench.paint(PanelId::Generation);
         let hit = Hit::Form(FORM_GENERATION);
@@ -6838,7 +6872,7 @@ mod tests {
         bench.inputs.start_typing(
             Hit::EntityName,
             false,
-            &crate::widgets::NumberSpec::new(0.1, 2),
+            &t3dd_controls::widgets::NumberSpec::new(0.1, 2),
         );
         bench.inputs.entity_name.replace("Typed");
         bench.paint(PanelId::Properties);
@@ -6982,12 +7016,13 @@ mod tests {
         // The note of the groups lies over their first line, the gap of a line between.
         let words = Label::QualityGroupsHint.text(Language::French);
         let inset = theme::px(theme::INSET, look.scale);
-        let height = crate::widgets::about_height(&bench.text, bench.width - 2 * inset, words);
+        let height =
+            t3dd_controls::widgets::about_height(&bench.text, bench.width - 2 * inset, words);
         let top = line.y - theme::px(theme::GAP, look.scale) - height;
-        let area = crate::widgets::PanelHead::height(&look);
+        let area = t3dd_controls::widgets::PanelHead::height(&look);
         // The head within its round corners, which blend over what the canvas held.
         let across = bench.width - inset;
-        let head_of = |canvas: &crate::canvas::Canvas| -> Vec<_> {
+        let head_of = |canvas: &t3dd_controls::canvas::Canvas| -> Vec<_> {
             (area / 2..area)
                 .flat_map(|y| (inset..across).map(move |x| canvas.pixel(x, y)))
                 .collect()

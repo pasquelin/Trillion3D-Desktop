@@ -13,11 +13,11 @@ use winit::dpi::PhysicalPosition;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowLevel};
 
-use crate::canvas::{Canvas, pixel_count};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::presenter::Gpu;
-use crate::text::Text;
-use crate::widgets::{ColorField, Event, Look, Rect, WindowButton, WindowHead};
+use t3dd_controls::canvas::{Canvas, pixel_count};
+use t3dd_controls::text::Text;
+use t3dd_controls::widgets::{ColorField, Event, Look, Rect, WindowButton, WindowHead};
 
 /// Whose field of a colour a picker sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +83,7 @@ impl PickerWindow {
         let kind = PaneKind::Window {
             title: "",
             least: None,
+            under: look.system_buttons,
         };
         let pane = Pane::open(
             (event_loop, gpu),
@@ -133,14 +134,20 @@ impl PickerWindow {
 
     /// What the pointer looks like over `point` of its head, in its pixels: the hand over a
     /// button it draws, the arrow elsewhere.
-    pub(crate) fn head_cursor(&self, look: &Look, point: (f32, f32)) -> crate::widgets::Cursor {
+    pub(crate) fn head_cursor(
+        &self,
+        look: &Look,
+        point: (f32, f32),
+    ) -> t3dd_controls::widgets::Cursor {
         let bounds = self.pane.bounds();
         match self
             .head
             .part_at(look, ((bounds.w, bounds.h), false), point)
         {
-            crate::widgets::WindowPart::Button(_) => crate::widgets::Cursor::hand(false),
-            _ => crate::widgets::Cursor::Default,
+            t3dd_controls::widgets::WindowPart::Button(_) => {
+                t3dd_controls::widgets::Cursor::hand(false)
+            }
+            _ => t3dd_controls::widgets::Cursor::Default,
         }
     }
 
