@@ -205,22 +205,73 @@ impl Sections {
     }
 }
 
-/// A type of a section: its key here, and its key in the world of arrival.
-type TypePair = (ComponentKey, ComponentKey);
+/// The keyed stores that hold a value, each with its type, borrowed once for an extraction.
+type KeyedStores<'a> = Vec<(ComponentKey, AtomicRef<'a, Box<dyn KeyedColumn>>)>;
+
+/// Where the values of a type of a section come from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Source {
+    /// Its store of columns, at the row of the entity.
+    Column,
+    /// None: a marker, without a value in the world; its rows take its starting value.
+    Marker,
+    /// Its keyed store: the one of this rank in the `KeyedStores` of the extraction.
+    Keyed(usize),
+}
+
+/// A type of a section, judged once for the section: its key here, its key in the world of
+/// arrival, where its values come from, and whether they may hold a reference to an entity.
+#[derive(Clone, Copy, Debug)]
+struct SectionType {
+    key: ComponentKey,
+    there: ComponentKey,
+    source: Source,
+    references: bool,
+}
+
+impl SectionType {
+    /// The type `key` of this world, of key `there` in the world of arrival, judged by its
+    /// declaration; a keyed type finds its store among `keyed`.
+    fn judged(
+        cells: &WorldCells,
+        key: ComponentKey,
+        there: ComponentKey,
+        keyed: &KeyedStores<'_>,
+    ) -> Result<Self, EcsError> {
+        #[cfg(test)]
+        counts::add(&counts::TYPES_JUDGED);
+        let source = match cells.types.decl(key)?.storage {
+            Storage::Dense if cells.stores.has_store(key) => Source::Column,
+            Storage::Dense => Source::Marker,
+            Storage::Keyed => Source::Keyed(
+                keyed
+                    .iter()
+                    .position(|(held, _)| *held == key)
+                    .ok_or(EcsError::NoComponent)?,
+            ),
+        };
+        Ok(Self {
+            key,
+            there,
+            source,
+            references: cells.deferred.may_hold_references(key),
+        })
+    }
+}
 
 /// A marker of a section: a type without a value in the world, its starting value made once,
 /// and its key in the world of arrival. Each row of the section takes a copy of the value.
 type Marker = (Box<dyn Reflect>, ComponentKey);
 
-/// The types of each section of an extraction, with their key in the world of arrival, and
-/// the starting value of each of its markers: ranges of tables shared by every section.
+/// The types of each section of an extraction, each judged once, and the starting value of
+/// each of its markers: ranges of tables shared by every section.
 struct SectionTypes {
     /// The section in the batch.
     ids: Vec<SectionId>,
-    /// The types of each section: a range of `pairs`.
-    pairs_of: Vec<Range<usize>>,
+    /// The types of each section: a range of `entries`.
+    entries_of: Vec<Range<usize>>,
     /// The types of every section, one after the other.
-    pairs: Vec<TypePair>,
+    entries: Vec<SectionType>,
     /// The markers of each section: a range of `markers`.
     markers_of: Vec<Range<usize>>,
     /// The markers of every section, one after the other.
@@ -229,19 +280,19 @@ struct SectionTypes {
 
 impl SectionTypes {
     /// The section in the batch of the section of rank `rank`, its types and its markers.
-    fn of(&self, rank: usize) -> Result<(SectionId, &[TypePair], &[Marker]), EcsError> {
+    fn of(&self, rank: usize) -> Result<(SectionId, &[SectionType], &[Marker]), EcsError> {
         let id = self.ids.get(rank).copied().ok_or(EcsError::NoSuchRow)?;
-        let pairs = self
-            .pairs_of
+        let entries = self
+            .entries_of
             .get(rank)
-            .and_then(|range| self.pairs.get(range.clone()))
+            .and_then(|range| self.entries.get(range.clone()))
             .ok_or(EcsError::NoSuchRow)?;
         let markers = self
             .markers_of
             .get(rank)
             .and_then(|range| self.markers.get(range.clone()))
             .ok_or(EcsError::NoSuchRow)?;
-        Ok((id, pairs, markers))
+        Ok((id, entries, markers))
     }
 }
 
@@ -275,17 +326,17 @@ impl World {
         // entity that needs it; each entity's row in its section.
         let mut sections = Sections::default();
         let mut placed: Vec<Placed> = Vec::with_capacity(chosen.len());
+        // The keyed stores that hold a value, borrowed once for the extraction (given back
+        // before the entities leave, in `Move`): an empty one holds nothing of any entity.
+        let mut live_keyed: KeyedStores<'_> = Vec::new();
+        for &key in cells.keyed_keys.iter() {
+            let store = cells.keyed(key)?.shared()?;
+            if store.len() != 0 {
+                live_keyed.push((key, store));
+            }
+        }
         {
             let entities = cells.entities()?;
-            // The keyed stores that hold a value, borrowed once: an empty one holds nothing
-            // of any entity.
-            let mut live_keyed = Vec::new();
-            for &key in cells.keyed_keys.iter() {
-                let store = cells.keyed(key)?.shared()?;
-                if store.len() != 0 {
-                    live_keyed.push((key, store));
-                }
-            }
             let mut keyed_present = Vec::with_capacity(live_keyed.len());
             for &entity in &chosen {
                 let location = entities.locate(entity)?;
@@ -312,8 +363,8 @@ impl World {
         // The types of each section in the world of arrival; the types it lacks, named.
         let mut types = SectionTypes {
             ids: Vec::with_capacity(sections.len()),
-            pairs_of: Vec::with_capacity(sections.len()),
-            pairs: Vec::new(),
+            entries_of: Vec::with_capacity(sections.len()),
+            entries: Vec::new(),
             markers_of: Vec::with_capacity(sections.len()),
             markers: Vec::new(),
         };
@@ -329,19 +380,24 @@ impl World {
                 .keyed_keys
                 .get(keyed.clone())
                 .ok_or(EcsError::NoSuchRow)?;
-            let start = types.pairs.len();
+            let start = types.entries.len();
             let markers_start = types.markers.len();
             keys_there.clear();
             for &key in described.by_name().iter().chain(keyed.iter()) {
                 match ask(&mut arrival, cells, out.types(), key) {
                     Some(there) => {
-                        types.pairs.push((key, there));
+                        let entry = SectionType::judged(cells, key, there, &live_keyed)?;
+                        types.entries.push(entry);
                         keys_there.push(there);
                         // A marker has no value in the world: its rows take its starting
                         // value, made once here.
-                        let decl = cells.types.decl(key)?;
-                        if matches!(decl.storage, Storage::Dense) && !cells.stores.has_store(key) {
-                            let made = decl.desc.default_value.ok_or(EcsError::NoComponent)?;
+                        if entry.source == Source::Marker {
+                            let made = cells
+                                .types
+                                .decl(key)?
+                                .desc
+                                .default_value
+                                .ok_or(EcsError::NoComponent)?;
                             #[cfg(test)]
                             counts::add(&counts::DEFAULTS_MADE);
                             types.markers.push((made(), there));
@@ -361,7 +417,7 @@ impl World {
             // world of arrival lacks) says its rows.
             out.rows(section, count)?;
             types.ids.push(section);
-            types.pairs_of.push(start..types.pairs.len());
+            types.entries_of.push(start..types.entries.len());
             types.markers_of.push(markers_start..types.markers.len());
         }
         drop(graph);
@@ -440,9 +496,15 @@ impl World {
                 for placed in &placed {
                     let step = types
                         .of(placed.section)
-                        .and_then(|(section, keys, markers)| {
-                            copy_values(&self.cells, placed, section, keys, markers, out)?;
-                            localize_row(&self.cells, section, keys, out, &local, &mut dangling)
+                        .and_then(|(section, entries, markers)| {
+                            copy_values(
+                                &self.cells,
+                                &live_keyed,
+                                placed,
+                                (section, entries, markers),
+                                out,
+                            )?;
+                            localize_row(section, entries, out, &local, &mut dangling)
                         });
                     match step {
                         Ok(made) => localized |= made,
@@ -452,10 +514,14 @@ impl World {
                         }
                     }
                 }
+                // The keyed stores given back before the notice.
+                drop(live_keyed);
                 outcome
             }
             // One change for the whole passage: every entity moved, never copied.
             ExtractMode::Move => {
+                // The entities leave with their keyed values: their stores are given back.
+                drop(live_keyed);
                 let mut all = MoveAll {
                     placed: &placed,
                     types: &types,
@@ -692,37 +758,35 @@ fn handle_key(handle: EntityHandle) -> u64 {
     (u64::from(raw.index()) << 32) | u64::from(raw.generation().get())
 }
 
-/// Copies the values of `placed` into its row of `section` of `out`, through the reflection;
-/// its markers take their starting value, made once for the section.
+/// Copies the values of `placed` into its row of `section` of `out`, through the reflection,
+/// each type as its section judged it once (`entries`), a keyed value read from its store in
+/// `keyed`; its markers take their starting value, made once for the section.
 fn copy_values(
     cells: &WorldCells,
+    keyed: &KeyedStores<'_>,
     placed: &Placed,
-    section: SectionId,
-    keys: &[TypePair],
-    markers: &[Marker],
+    (section, entries, markers): (SectionId, &[SectionType], &[Marker]),
     out: &mut CreationBatch,
 ) -> Result<(), EcsError> {
     let location = placed.location;
-    for &(key, there) in keys {
-        let decl = cells.types.decl(key)?;
-        match decl.storage {
-            Storage::Dense if cells.stores.has_store(key) => {
-                let column = out.column(section, there)?;
+    for entry in entries {
+        match entry.source {
+            Source::Column => {
+                let column = out.column(section, entry.there)?;
                 let mut pushed = Ok(0);
                 cells
                     .stores
-                    .read(key, location.archetype, location.row, &mut |value| {
+                    .read(entry.key, location.archetype, location.row, &mut |value| {
                         pushed = column.push_reflected(value);
                     })?;
                 pushed?;
             }
             // A marker: pushed below.
-            Storage::Dense => {}
-            Storage::Keyed => {
-                let column = out.column(section, there)?;
-                let store = cells.keyed(key)?.shared()?;
+            Source::Marker => {}
+            Source::Keyed(rank) => {
+                let (_, store) = keyed.get(rank).ok_or(EcsError::NoComponent)?;
                 let value = store.value(placed.entity).ok_or(EcsError::NoComponent)?;
-                column.push_reflected(value)?;
+                out.column(section, entry.there)?.push_reflected(value)?;
             }
         }
     }
@@ -775,10 +839,11 @@ impl TakeOutAll for MoveAll<'_> {
         Ok(self)
     }
 
-    fn left(&mut self, cells: &WorldCells) -> Result<(), EcsError> {
+    // Each type of the section was judged once for it: nothing of the world is read here.
+    fn left(&mut self, _: &WorldCells) -> Result<(), EcsError> {
         let (section, rank) = self.current.ok_or(EcsError::NoSuchRow)?;
-        let (_, keys, _) = self.types.of(rank)?;
-        let made = localize_row(cells, section, keys, self.out, self.local, self.dangling)?;
+        let (_, entries, _) = self.types.of(rank)?;
+        let made = localize_row(section, entries, self.out, self.local, self.dangling)?;
         self.localized |= made;
         Ok(())
     }
@@ -806,21 +871,18 @@ impl RowTarget for MoveAll<'_> {
 
 /// Replaces the references of the last row of `section` of `out`: to an entity of the
 /// selection, by the local reference of its row in the batch; to another entity, by
-/// `EntityHandle::DANGLING`, counted. Whether one was made local.
+/// `EntityHandle::DANGLING`, counted. Only the types of `entries` judged to hold references
+/// are looked at. Whether one was made local.
 fn localize_row(
-    cells: &WorldCells,
     section: SectionId,
-    keys: &[TypePair],
+    entries: &[SectionType],
     out: &mut CreationBatch,
     local: &dyn Fn(EntityHandle) -> Option<(SectionId, u32)>,
     dangling: &mut u32,
 ) -> Result<bool, EcsError> {
     let mut localized = false;
-    for &(key, there) in keys {
-        if !cells.deferred.may_hold_references(key) {
-            continue;
-        }
-        let column = out.column(section, there)?;
+    for entry in entries.iter().filter(|entry| entry.references) {
+        let column = out.column(section, entry.there)?;
         let row = column.len().saturating_sub(1);
         let Some(value) = column.row_mut(row) else {
             continue;
@@ -865,6 +927,9 @@ mod counts {
         pub(super) static KEYED_PROBES: Cell<u64> = const { Cell::new(0) };
         /// The entries read to find the key in the world of arrival of a moved value.
         pub(super) static ARRIVAL_LOOKS: Cell<u64> = const { Cell::new(0) };
+        /// The types of a section judged: where their values come from, whether they may hold
+        /// references.
+        pub(super) static TYPES_JUDGED: Cell<u64> = const { Cell::new(0) };
         /// The starting values of markers made.
         pub(super) static DEFAULTS_MADE: Cell<u64> = const { Cell::new(0) };
     }
@@ -1249,6 +1314,32 @@ mod tests {
         extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
         // Five values per entity, each one look.
         assert_eq!(counts::take(&counts::ARRIVAL_LOOKS), 20 * 5);
+        Ok(())
+    }
+
+    /// Each type of a section is judged once for the section (where its values come from,
+    /// whether they may hold references), not once per row, in both modes.
+    #[test]
+    fn a_type_is_judged_once_per_section() -> Result<(), EcsError> {
+        let arrival = types(&[&PASS_TYPES])?;
+        for mode in [ExtractMode::Copy, ExtractMode::Move] {
+            let mut world = world()?;
+            let entities = made(&mut world, 20, |_| 0b11_1111)?;
+            for &entity in &entities {
+                world.insert_now(entity, Note(4))?;
+            }
+            counts::take(&counts::TYPES_JUDGED);
+            let mut batch = extract(&mut world, &entities, mode, &arrival)?;
+            // One section of six types of the archetype and one keyed type.
+            assert_eq!(counts::take(&counts::TYPES_JUDGED), 7, "{mode:?}");
+            let note = arrival.key_of::<Note>().ok_or(EcsError::UnknownType)?;
+            let column = batch.column(section(&arrival, 0)?, note)?;
+            let notes = (0..column.len())
+                .filter_map(|row| column.row(row))
+                .filter(|value| t3dd_reflect::value_as::<Note>(*value) == Some(&Note(4)))
+                .count();
+            assert_eq!(notes, 20, "{mode:?}");
+        }
         Ok(())
     }
 
