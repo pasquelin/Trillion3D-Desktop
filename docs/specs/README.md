@@ -74,11 +74,11 @@ Le 2026-12-05, pour le chantier P7, la spec `jeu-livre` a été écrite (empaque
 | [`script-et-code-de-jeu`](script-et-code-de-jeu.md) | P7 | `SCR-F#` | 17 | 7 | 26 | 14 | 15 | 9805 |
 | [`jeu-livre`](jeu-livre.md) | P7 | `LVR-F#` | 13 | 3 | 12 | 10 | 15 | 6431 |
 | [`reseau`](reseau.md) | P9 | `NET-F#` | 22 | 6 | 42 | 25 | 16 | 16116 |
-| [`geometrie-virtualisee`](geometrie-virtualisee.md) | P10 | `NAN-F#` | 11 | 4 | 15 | 15 | 10 | 8602 |
-| [`ombres-virtuelles`](ombres-virtuelles.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 3 | 8382 |
-| [`illumination-globale`](illumination-globale.md) | P10 | `LUM-F#` | 15 | 6 | 15 | 12 | 7 | 7592 |
-| [`texturing-virtuel`](texturing-virtuel.md) | P10 | `VTX-F#` | 14 | 3 | 14 | 12 | 4 | 8506 |
-| **Total : 31 specs** | | | **667** | **184** | | | | **407855** |
+| [`geometrie-virtualisee`](geometrie-virtualisee.md) | P10 | `NAN-F#` | 14 | 5 | 19 | 17 | 10 | 9797 |
+| [`ombres-virtuelles`](ombres-virtuelles.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 5 | 8736 |
+| [`illumination-globale`](illumination-globale.md) | P10 | `LUM-F#` | 27 | 8 | 23 | 16 | 7 | 12227 |
+| [`texturing-virtuel`](texturing-virtuel.md) | P10 | `VTX-F#` | 16 | 3 | 14 | 14 | 2 | 9194 |
+| **Total : 31 specs** | | | **684** | **187** | | | | **414727** |
 
 `core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux
 specs du chantier et en rassemble les défauts graves.
@@ -93,20 +93,20 @@ concernées. Un défaut de spec peut citer plusieurs références.
 | D1 | 35 | 14 |
 | D2 | 58 | 20 |
 | D3 | 13 | 9 |
-| D4 | 57 | 22 |
+| D4 | 60 | 23 |
 | D5 | 13 | 7 |
-| D6 | 29 | 13 |
-| D7 | 24 | 11 |
+| D6 | 30 | 13 |
+| D7 | 25 | 11 |
 | D8 | 15 | 4 |
 | D9 | 8 | 4 |
 | D10 | 39 | 13 |
 | D11 | 7 | 2 |
 | D12 | 23 | 4 |
-| D13 | 27 | 12 |
+| D13 | 29 | 12 |
 | D14 | 9 | 4 |
 | D15 | 48 | 13 |
-| D16 | 98 | 28 |
-| hors liste | 264 | |
+| D16 | 101 | 28 |
+| hors liste | 274 | |
 
 Les défauts « hors liste » sont des constats de lecture qui ne relèvent d'aucun des seize
 points du brief. Ils sont légitimes : le design de leur système doit y répondre aussi.
