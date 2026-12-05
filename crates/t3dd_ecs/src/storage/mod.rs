@@ -1392,7 +1392,7 @@ impl<'s> StoreGuard<'s> {
         archetype: ArchetypeId,
         block: BlockIndex,
     ) -> Result<MetaShared<'_>, EcsError> {
-        self.meta_column(archetype)?.meta(block)
+        Ok(MetaShared(self.0.chunk_meta(archetype, block.0)?))
     }
 
     /// What the chunks of the column of `archetype` hold beside their rows, whatever the type:

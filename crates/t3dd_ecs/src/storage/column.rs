@@ -424,6 +424,13 @@ pub(super) trait ErasedColumns: Any + Send + Sync {
         on: bool,
         version: u64,
     ) -> Result<bool, EcsError>;
+    /// What the chunk `slot` of the column of `archetype` holds beside its rows, borrowed in
+    /// shared mode: one call for a chunk read alone.
+    fn chunk_meta(
+        &self,
+        archetype: ArchetypeId,
+        slot: u32,
+    ) -> Result<AtomicRef<'_, ChunkMeta>, EcsError>;
     /// What the chunks of the column of `archetype` hold beside their rows: the column found
     /// once, each chunk then read without looking for it again.
     fn column_metas(&self, archetype: ArchetypeId) -> Result<&dyn ColumnMetas, EcsError>;
@@ -728,6 +735,14 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
             raise(column_version, version);
         }
         Ok(changed)
+    }
+
+    fn chunk_meta(
+        &self,
+        archetype: ArchetypeId,
+        slot: u32,
+    ) -> Result<AtomicRef<'_, ChunkMeta>, EcsError> {
+        self.column(archetype)?.chunk_meta(slot)
     }
 
     fn column_metas(&self, archetype: ArchetypeId) -> Result<&dyn ColumnMetas, EcsError> {
