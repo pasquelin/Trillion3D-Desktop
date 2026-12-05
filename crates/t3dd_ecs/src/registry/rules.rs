@@ -318,7 +318,7 @@ impl EcsRules {
 }
 
 /// The name of `setting`, as its declaration names it.
-fn name_of(setting: SettingRef) -> &'static str {
+pub(crate) fn name_of(setting: SettingRef) -> &'static str {
     setting.decl().map_or(setting.set.domain, |decl| decl.name)
 }
 
@@ -353,21 +353,6 @@ fn out_of_range(setting: SettingRef, value: u64, range: &RangeInclusive<u64>) ->
     )
 }
 
-/// Refuses a window `value` a reader of the structure log asks for past `most`, the bound of
-/// `setting`: the refusal says the range of a request, from the least value of the type (0
-/// withdraws a request), formed on the refusal only.
-pub(crate) fn at_most(setting: SettingRef, value: u32, most: u32) -> Result<(), EcsError> {
-    if value <= most {
-        return Ok(());
-    }
-    Err(EcsError::WindowOutOfRange {
-        setting: name_of(setting),
-        value: BoundValue(f64::from(value)),
-        min: BoundValue(f64::from(u32::MIN)),
-        max: BoundValue(f64::from(most)),
-    })
-}
-
 /// `whole`, for a setting of 32 bits.
 fn narrow(setting: SettingRef, value: u32, range: &RangeInclusive<u32>) -> Result<(), EcsError> {
     whole(
@@ -384,12 +369,6 @@ fn real(setting: SettingRef, value: f64, range: &RangeInclusive<f64>) -> Result<
     } else {
         Err(refusal(setting, value, *range.start(), *range.end()))
     }
-}
-
-/// `value` within the bounds `range` declares: the rule `auto` of the steps the log keeps is
-/// defined so.
-fn within<T: Ord + Copy>(value: T, range: &RangeInclusive<T>) -> T {
-    value.clamp(*range.start(), *range.end())
 }
 
 /// `ecs.chunk.target_bytes`: the greatest power of two at or below `l1_fraction` × the
@@ -472,9 +451,9 @@ fn share_of_bytes(bytes: u64, fraction: f64) -> u64 {
 /// `ecs.log.retained_ticks` = `auto`: `factor` times `frame.sim.max_backlog_ticks`, within the
 /// bounds its declaration gives (32 at 120 steps per second, whose backlog is 16).
 pub(crate) fn log_retained_ticks_rule(max_backlog_ticks: u32, factor: u32) -> u32 {
-    within(
-        max_backlog_ticks.saturating_mul(factor),
-        &EcsLogSettings::RETAINED_TICKS_RANGE,
+    max_backlog_ticks.saturating_mul(factor).clamp(
+        *EcsLogSettings::RETAINED_TICKS_RANGE.start(),
+        *EcsLogSettings::RETAINED_TICKS_RANGE.end(),
     )
 }
 
@@ -637,9 +616,6 @@ impl RuleField {
 pub struct RuleFields(u32);
 
 impl RuleFields {
-    /// No field.
-    pub const NONE: Self = Self(0);
-
     /// These fields and `field`.
     #[must_use]
     pub const fn with(self, field: RuleField) -> Self {
@@ -701,7 +677,8 @@ impl RulesApplied {
         applied
     }
 
-    /// Whether nothing changed.
+    /// Whether nothing changed: what the tests read.
+    #[cfg(test)]
     pub const fn is_empty(&self) -> bool {
         self.now.is_empty()
             && self.next_step.is_empty()
@@ -1419,21 +1396,21 @@ mod tests {
         new.entity_max = 1024;
         new.facts.step_nanos = 1;
         let applied = RulesApplied::between(&old, &new);
-        let now = RuleFields::NONE
+        let now = RuleFields::default()
             .with(RuleField::ChunkSparePerColumn)
             .with(RuleField::Facts);
         assert_eq!(applied.now, now);
         assert_eq!(
             applied.next_step,
-            RuleFields::NONE.with(RuleField::WorldBatchRowsPerStep)
+            RuleFields::default().with(RuleField::WorldBatchRowsPerStep)
         );
         assert_eq!(
             applied.new_archetypes,
-            RuleFields::NONE.with(RuleField::ChunkMinRows)
+            RuleFields::default().with(RuleField::ChunkMinRows)
         );
         assert_eq!(
             applied.at_reload,
-            RuleFields::NONE.with(RuleField::EntityMax)
+            RuleFields::default().with(RuleField::EntityMax)
         );
         // A real compared by its bits: the same value is no change, NaN included.
         let mut same = old;
@@ -1444,7 +1421,7 @@ mod tests {
     }
 
     #[test]
-    fn rules_applied_allocate_nothing() {
+    fn between_allocates_nothing() {
         let facts = unread_cache_facts();
         let old = EcsRules::from_settings(&EcsSettings::default(), facts);
         let mut new = old;
