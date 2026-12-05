@@ -114,7 +114,7 @@ pub(crate) struct RowMove {
 pub(crate) struct RowAt<'a> {
     /// The archetype.
     pub(crate) archetype: ArchetypeId,
-    /// Its types that have a column.
+    /// Its types that have a column, sorted by key.
     pub(crate) columns: &'a [ComponentKey],
     /// The row.
     pub(crate) row: Row,
@@ -908,8 +908,11 @@ impl Change<'_> {
             .get_mut(from.archetype.index())
             .ok_or(EcsError::UnknownArchetype)?;
         let last = layout.last_of_group(from.row)?;
+        // Both lists of columns are sorted by key: one walk of those of `to` for the row.
+        let mut arrival = to.columns.iter().copied().peekable();
         for &key in from.columns {
-            let kept = to.columns.contains(&key) && replaced != Some(key);
+            while arrival.next_if(|&other| other < key).is_some() {}
+            let kept = arrival.peek() == Some(&key) && replaced != Some(key);
             let target = kept.then_some((to.archetype, to.row));
             held_store(held, stores, key)?.take_into(from.archetype, from.row, last, target)?;
         }

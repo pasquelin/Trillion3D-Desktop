@@ -20,7 +20,7 @@ pub(crate) struct Archetype {
     bits: BitSet,
     /// The dense types, in the order of their stable names: the order of the fingerprints.
     by_name: Box<[ComponentKey]>,
-    /// The types that have a column (of a size, or with a switch).
+    /// The types that have a column (of a size, or with a switch), sorted by key.
     columns: Box<[ComponentKey]>,
     /// The rows of a chunk: a power of two, chosen at the creation of the archetype.
     rows_per_chunk: u32,
