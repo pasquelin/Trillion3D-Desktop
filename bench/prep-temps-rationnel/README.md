@@ -374,7 +374,8 @@ réglages, conditions avant et après, `machine_at_rest`), dont `result` porte :
 - `toolchain`, `resolved_versions` (versions et licences de `serde_json` et `serde_core`),
   `cpu_level` (le niveau lu, son écart, et si le contrôle du build le distingue du niveau par
   défaut), `build` (la ligne qui rejoue le build), `compiled` (ce que le programme dit avoir
-  reçu) ;
+  reçu, par `bench_runner::build_description` : depuis le 2026-12-05, sa stratégie de panique
+  aussi) ;
 - `noise_rule` : le texte commun de la règle du bruit, avec le pas, suivi du pas par appel ;
 - `rules` : les quatre points de la règle, lus ; la règle 2 écrit ses cas (`cases`) et ceux
   qu'elle n'a pas pu lire (`cases_skipped`, qui rendent son verdict partiel) ; la règle 3 ses

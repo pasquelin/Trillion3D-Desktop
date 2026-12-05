@@ -2574,8 +2574,9 @@ pub fn build_description() -> Value {
 pub struct ParamsReader<'a>(pub &'a Value);
 
 impl<'a> ParamsReader<'a> {
-    /// The field `key`, read by `read`; `kind` names what it must be, for the error.
-    fn one<T>(
+    /// The field `key`, read by `read`; `kind` names what it must be, for the error. A reading
+    /// of a type of the program's own goes through it.
+    pub fn field<T>(
         &self,
         key: &str,
         kind: &str,
@@ -2588,22 +2589,45 @@ impl<'a> ParamsReader<'a> {
         read(field).ok_or_else(|| format!("--params: '{key}' is not {kind}"))
     }
 
+    /// The list `key`, each value read by `read`; `kind` names what each must be, for the error.
+    pub fn list<T>(
+        &self,
+        key: &str,
+        kind: &str,
+        read: impl Fn(&'a Value) -> Option<T>,
+    ) -> Result<Vec<T>, String> {
+        self.field(key, "a list", Value::as_array)?
+            .iter()
+            .map(|v| {
+                read(v).ok_or_else(|| format!("--params: '{key}' holds a value that is not {kind}"))
+            })
+            .collect()
+    }
+
     /// A whole number.
     pub fn whole(&self, key: &str) -> Result<u64, String> {
-        self.one(key, "a whole number", Value::as_u64)
+        self.field(key, "a whole number", Value::as_u64)
+    }
+
+    /// A list of whole numbers.
+    pub fn wholes(&self, key: &str) -> Result<Vec<u64>, String> {
+        self.list(key, "whole", Value::as_u64)
+    }
+
+    /// A text.
+    pub fn text(&self, key: &str) -> Result<String, String> {
+        self.field(key, "text", owned_text)
     }
 
     /// A list of texts.
     pub fn texts(&self, key: &str) -> Result<Vec<String>, String> {
-        self.one(key, "a list", Value::as_array)?
-            .iter()
-            .map(|v| {
-                v.as_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| format!("--params: '{key}' holds a value that is not text"))
-            })
-            .collect()
+        self.list(key, "text", owned_text)
     }
+}
+
+/// The text of a value that is one.
+fn owned_text(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -2627,6 +2651,34 @@ mod tests {
         let arguments: Vec<&OsStr> = command.get_args().collect();
         assert_eq!(arguments, ["--no-optional-locks", "-C", "/w"]);
         assert_eq!(command.get_current_dir(), None);
+    }
+
+    #[test]
+    fn a_missing_or_malformed_param_is_an_error() {
+        let v = json!({ "n": 3, "list": [1, 2], "name": "x", "names": ["a"], "bad": [-1] });
+        let r = ParamsReader(&v);
+        assert_eq!(r.whole("n"), Ok(3));
+        assert_eq!(r.wholes("list"), Ok(vec![1, 2]));
+        assert_eq!(r.text("name"), Ok("x".to_owned()));
+        assert_eq!(r.texts("names"), Ok(vec!["a".to_owned()]));
+        assert_eq!(
+            r.whole("missing"),
+            Err("--params lacks 'missing'".to_owned())
+        );
+        assert_eq!(
+            r.whole("name"),
+            Err("--params: 'name' is not a whole number".to_owned())
+        );
+        assert_eq!(
+            r.wholes("bad"),
+            Err("--params: 'bad' holds a value that is not whole".to_owned())
+        );
+        assert_eq!(
+            r.texts("list"),
+            Err("--params: 'list' holds a value that is not text".to_owned())
+        );
+        assert_eq!(r.texts("n"), Err("--params: 'n' is not a list".to_owned()));
+        assert_eq!(r.text("n"), Err("--params: 'n' is not text".to_owned()));
     }
 
     #[test]
@@ -2663,18 +2715,6 @@ mod tests {
             assert!(quantile(&[], q).is_nan(), "{q}");
         }
         assert_eq!(json!({ "p50": quantile(&[], 0.5) }), json!({ "p50": null }));
-    }
-
-    #[test]
-    fn a_missing_or_malformed_param_is_an_error() {
-        let params = json!({ "n": 3, "names": ["a", "b"], "bad": ["a", 2] });
-        let r = ParamsReader(&params);
-        assert_eq!(r.whole("n"), Ok(3));
-        assert!(r.whole("missing").is_err());
-        assert!(r.whole("names").is_err());
-        assert_eq!(r.texts("names"), Ok(vec!["a".to_owned(), "b".to_owned()]));
-        assert!(r.texts("bad").is_err());
-        assert!(r.texts("n").is_err());
     }
 
     /// The description names the build this test is: its debug assertions, its architecture,

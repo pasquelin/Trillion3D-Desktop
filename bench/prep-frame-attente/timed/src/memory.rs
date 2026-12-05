@@ -13,9 +13,9 @@
 //! counter, no lock; the main thread takes the first range and times each sample from the
 //! release of its first pass to the end of the last range of its last pass.
 
-use crate::params::Reader;
 use crate::stats;
 use crate::{Line, NS_PER_SECOND, nanos};
+use bench_runner::ParamsReader;
 use bench_runner::{Gap, SplitMix64};
 use serde_json::{Value, json};
 use std::hint::black_box;
@@ -430,7 +430,7 @@ fn bytes(pass: &str) -> (u64, u64) {
     }
 }
 
-pub fn run(r: &Reader) -> Result<(Value, Value), String> {
+pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     let passes = r.texts("passes")?;
     if let Some(bad) = passes.iter().find(|p| *p != "D1" && *p != "D2") {
         return Err(format!("unknown pass '{bad}'"));

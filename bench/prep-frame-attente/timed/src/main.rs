@@ -16,13 +16,12 @@
 mod class;
 mod load;
 mod memory;
-mod params;
 mod sleeper;
 mod stats;
 mod waits;
 mod wake;
 
-use params::Reader;
+use bench_runner::ParamsReader;
 use serde_json::{Value, json};
 use std::process::ExitCode;
 use std::sync::atomic::AtomicU64;
@@ -114,7 +113,7 @@ fn run() -> Result<(), String> {
     let part = get("--part")?;
     let params: Value =
         serde_json::from_str(&get("--params")?).map_err(|e| format!("--params: {e}"))?;
-    let reader = Reader(&params);
+    let reader = ParamsReader(&params);
     let (summary, raw) = match part.as_str() {
         "sleeper" => return sleeper::run(&reader),
         "waits" => waits::run(&reader)?,

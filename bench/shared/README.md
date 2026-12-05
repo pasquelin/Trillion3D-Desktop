@@ -33,8 +33,10 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   (`NaN`), que le JSON d'un résultat écrit `null`, à côté du compte de la série (un 0 se lirait
   comme une mesure) ;
   `ParamsReader(&json)`, la lecture des réglages qu'une commande donne à son programme mesuré
-  (`--params`), `whole` (un nombre entier) et `texts` (une liste de textes), un champ absent ou
-  mal formé étant une erreur, jamais un défaut du programme ; `build_description()`, ce pour quoi
+  (`--params`), `whole` (un nombre entier), `wholes` (une liste d'entiers), `text` (un texte),
+  `texts` (une liste de textes), et pour un type propre au programme `field` (un champ) et
+  `list` (une liste), un champ absent ou mal formé étant une erreur, jamais un défaut du
+  programme ; `build_description()`, ce pour quoi
   le programme mesuré a été compilé (`--describe` : assertions de débogage, stratégie de panique,
   architecture et quelques extensions de chaque architecture visée), que
   `CpuLevel::check_described` contrôle ; appelée dans le programme mesuré, elle décrit son build,
@@ -49,8 +51,13 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   (`timed/`), `prep-scene-formats`, `prep-temps-rationnel` (`timed/`). Le ménage du 2026-12-05
   a retiré leurs copies, qui rendaient pour une série vide les unes 0, les autres `NaN`, les
   dernières une panique ; les résultats versés avant gardent ce qu'elles y écrivaient (0 pour
-  `earliness_ns` de `prep-frame-attente` quand aucun appel ne revient en avance). Les copies de
-  `Reader` et `compiled()` des programmes mesurés restent les leurs jusqu'à un lot de ménage.
+  `earliness_ns` de `prep-frame-attente` quand aucun appel ne revient en avance).
+  `ParamsReader` sert aussi les programmes mesurés de `prep-frame-attente`,
+  `prep-reglages-lecture` et `prep-temps-rationnel` (qui y lit ses cadences par un trait à lui,
+  `RateParams`) ; `build_description()` celui de `prep-temps-rationnel`. Gardent leur
+  description, qui ajoute à la commune ce que leur contrôle lit : `prep-pistes/timed`
+  (`simd128`), `prep-reglages-lecture/timed` (`rcpc`, `lse`, les cœurs et la ligne de cache),
+  `prep-frame-attente/timed` (l'attente active par défaut, les cœurs).
 
 - **Le profil `release` épinglé** (`src/profile.rs`) : `PINNED_RELEASE`, le profil `release`
   du moteur (`Cargo.toml` de la racine, T-BUILD-1) sans `strip`, en réglages `--config` qu'un

@@ -10,9 +10,9 @@
 //! the conversion each way, on the frames drawn over a day.
 
 use crate::forms::Rate;
-use crate::params::Reader;
 use crate::span::LARGEST_NOMINAL;
 use crate::stats::{nanos, series, stream, tag};
+use bench_runner::ParamsReader;
 use bench_runner::{clock_step_changes, clock_step_ns};
 use serde_json::{Value, json};
 use std::hint::black_box;
@@ -459,7 +459,7 @@ fn format_of(v: &Value) -> Option<Format> {
 }
 
 /// Part T3.
-pub fn run(r: &Reader) -> Result<Value, String> {
+pub fn run(r: &ParamsReader) -> Result<Value, String> {
     let formats = r.list("formats", "a format", format_of)?;
     let changes = clock_step_changes()?;
     let settings = Settings {
@@ -621,7 +621,7 @@ mod tests {
             "values": 100, "minute_window": 2, "days": 1, "samples": 1,
             "warmup_rounds": 0, "seed": 1,
         });
-        let read = run(&Reader(&params));
+        let read = run(&ParamsReader(&params));
         assert!(read.is_ok(), "{read:?}");
         let read = read.unwrap_or_default();
         let first = &read["formats"][0];
