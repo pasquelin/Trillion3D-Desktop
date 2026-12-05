@@ -490,12 +490,12 @@ impl World {
         // and counted, those from the outside counted.
         let mut dangling = 0_u32;
         for &relation in cells.relations_by_name.iter() {
-            let name = cells.types.name_of(relation);
             let pairs = cells.pairs(relation)?.shared()?;
             // An empty store holds no link of any entity.
             if pairs.len() == 0 {
                 continue;
             }
+            let name = cells.types.name_of(relation);
             #[cfg(test)]
             counts::add(&counts::LINK_STORES_READ);
             for placed in &placed {
@@ -1035,6 +1035,7 @@ mod tests {
 
     use super::counts;
     use crate::deferred::batch::SectionId;
+    use crate::entity::world::destroy_counts;
     use crate::registry::error::BorrowNow;
     use crate::{
         Component, ComponentDecl, ComponentSet, CreationBatch, EcsError, EcsFacts, EcsRules,
@@ -1677,11 +1678,11 @@ mod tests {
                 world.insert_now(entity, Note(1))?;
             }
             counts::take(&counts::LINK_STORES_READ);
-            crate::entity::world::destroy_counts::take();
+            destroy_counts::take();
             extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
             asked.push((
                 counts::take(&counts::LINK_STORES_READ),
-                crate::entity::world::destroy_counts::take(),
+                destroy_counts::take(),
             ));
         }
         // The one store that holds something, the notes, asked once per entity as it leaves;
@@ -1703,10 +1704,10 @@ mod tests {
             world.relate_now(tie, source, target, &Tie)?;
         }
         counts::take(&counts::LINK_STORES_READ);
-        crate::entity::world::destroy_counts::take();
+        destroy_counts::take();
         extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
         assert_eq!(counts::take(&counts::LINK_STORES_READ), 1);
-        assert_eq!(crate::entity::world::destroy_counts::take(), 20 + 2 * 20);
+        assert_eq!(destroy_counts::take(), 20 + 2 * 20);
         // The link left with its entities.
         assert_eq!(world.cells.pairs(tie)?.shared()?.len(), 0);
         Ok(())
