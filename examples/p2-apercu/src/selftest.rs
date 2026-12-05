@@ -187,8 +187,12 @@ pub(crate) enum Gesture {
     /// Presses the window of settings away from its controls, on the title of its page.
     PressAway,
     /// Clicks the line of this rank of the list open in its surface (in the menu of the project,
-    /// its rules counted).
+    /// its rules counted; in the list of the models, among those found).
     ChooseInSurface(usize),
+    /// Presses the line of this rank of the list open in its surface, without releasing.
+    PressInSurface(usize),
+    /// Releases the press over the line of this rank of the list open in its surface.
+    ReleaseInSurface(usize),
     /// Clicks the swatch of the field of the colour of the actor chosen: its picker opens.
     Swatch,
     /// Clicks the middle of this piece of the main window, as the mouse would.
@@ -349,6 +353,8 @@ pub(crate) struct Seen {
     pub(crate) lists: [usize; crate::panels::LISTS],
     /// The line chosen in the list of the speed of the camera of the bar of the view.
     pub(crate) speed: Option<usize>,
+    /// The model chosen for a generation, among all.
+    pub(crate) model: usize,
     /// The category the panel of things to place shows (none: all of them).
     pub(crate) category: Option<usize>,
     /// The collections the content browser holds.
@@ -439,6 +445,8 @@ enum Expect {
     /// Images where the list of the speed of the camera of the bar of the view has chosen this
     /// line.
     Speed(usize),
+    /// Images where the model chosen for a generation is this one, and its list is open or not.
+    Model(usize, bool),
     /// Images where the system's box to choose files is open, or not.
     Picking(bool),
     /// Images where the centre shows this document (none: the welcome), this many open.
@@ -1215,6 +1223,14 @@ impl SelfTest {
                 Expect::Surface(Some(Owner::Model)),
             ),
             step(key(KeyCode::Escape), Expect::Surface(None)),
+            // A model is taken at the release of the press on its line, as in any list: pressed,
+            // the list stays open on the model before.
+            step(
+                Gesture::ClickPiece(Hit::Model),
+                Expect::Surface(Some(Owner::Model)),
+            ),
+            step(Gesture::PressInSurface(2), Expect::Model(0, true)),
+            step(Gesture::ReleaseInSurface(2), Expect::Model(2, false)),
             // The family of the generation, then what it makes: another family, its first
             // operation.
             step(
@@ -1681,6 +1697,9 @@ impl SelfTest {
             }
             Expect::List(place, line) => seen.lists.get(usize::from(place)) == Some(&line),
             Expect::Speed(line) => seen.speed == Some(line),
+            Expect::Model(model, open) => {
+                seen.model == model && (seen.opened == Some(Owner::Model)) == open
+            }
             Expect::Category(shown) => seen.category == shown,
             Expect::Collections(count) => seen.collections == count,
             Expect::Picking(open) => seen.picking == open,
@@ -1832,6 +1851,7 @@ mod tests {
             tip_delay: 0,
             lists: [0; crate::panels::LISTS],
             speed: None,
+            model: 0,
             category: None,
             collections: 0,
             picking: false,

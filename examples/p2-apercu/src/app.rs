@@ -6325,6 +6325,7 @@ impl App {
                         tip_delay: running.inputs.look.tooltip_delay,
                         lists: running.inputs.list_chosen,
                         speed,
+                        model: running.inputs.model_chosen,
                         category: running.inputs.shelves.shown(),
                         collections: running.inputs.collections.len(),
                         picking: running.picking.is_some(),
@@ -8202,39 +8203,57 @@ impl App {
                 running.give_settings(widgets::Event::Up(point, mods));
                 Ok(())
             }
-            Gesture::ChooseInSurface(rank) => {
+            Gesture::ChooseInSurface(rank)
+            | Gesture::PressInSurface(rank)
+            | Gesture::ReleaseInSurface(rank) => {
                 let running = self.running.as_mut().ok_or("no window")?;
-                if running.surface.owner().is_none() {
-                    return Err("no surface open".to_owned());
-                }
+                let owner = running.surface.owner().ok_or("no surface open")?;
                 let look = running.inputs.look;
                 let size = running.surface.size();
-                // The menu of the project holds rules, thinner than a line: its line is found
-                // where the menu lays it. A plain list lays a line a pitch apart.
-                let point = if running.surface.owner() == Some(Owner::Project) {
-                    let lines = shell::project_lines(running.language, &running.project.name);
-                    let row = running
-                        .inputs
-                        .project_menu
-                        .line_rect(&look, &lines, (size, rank))
-                        .ok_or_else(|| format!("no line {rank} in the menu of the project"))?;
-                    row.middle()
-                } else {
-                    let rank = i64::try_from(rank).unwrap_or_default();
-                    (
-                        (size.0 / 2) as f32,
-                        (look.menu_padding
-                            + rank * (look.control + look.menu_gap)
-                            + look.control / 2) as f32,
-                    )
+                // The menu of the project holds rules, thinner than a line, and the list of the
+                // models its search over its lines: their line is found where they lay it. A
+                // plain list lays a line a pitch apart.
+                let point = match owner {
+                    Owner::Project => {
+                        let lines = shell::project_lines(running.language, &running.project.name);
+                        let row = running
+                            .inputs
+                            .project_menu
+                            .line_rect(&look, &lines, (size, rank))
+                            .ok_or_else(|| format!("no line {rank} in the menu of the project"))?;
+                        row.middle()
+                    }
+                    Owner::Model => {
+                        let row = running
+                            .inputs
+                            .model
+                            .line_rect(&look, &panels::SampleModels, (size, rank))
+                            .ok_or_else(|| format!("no line {rank} in the list of the models"))?;
+                        row.middle()
+                    }
+                    _ => {
+                        let rank = i64::try_from(rank).unwrap_or_default();
+                        (
+                            (size.0 / 2) as f32,
+                            (look.menu_padding
+                                + rank * (look.control + look.menu_gap)
+                                + look.control / 2) as f32,
+                        )
+                    }
                 };
                 let mods = widgets::Mods::default();
-                for event in [
+                let press = [
                     widgets::Event::Move(point, mods),
                     widgets::Event::Down(point, mods),
-                    widgets::Event::Up(point, mods),
-                ] {
-                    running.give_surface(widgets::Level::List, event);
+                ];
+                let release = [widgets::Event::Up(point, mods)];
+                let events: &[widgets::Event<'_>] = match gesture {
+                    Gesture::PressInSurface(_) => &press,
+                    Gesture::ReleaseInSurface(_) => &release,
+                    _ => &[press[0], press[1], release[0]],
+                };
+                for event in events {
+                    running.give_surface(widgets::Level::List, *event);
                 }
                 Ok(())
             }

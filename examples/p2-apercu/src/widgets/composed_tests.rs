@@ -2299,6 +2299,24 @@ fn opened_models(look: &Look, text: &Text, models: &Studio) -> (ModelChoice, (i6
     (choice, size)
 }
 
+/// The line of a model the self-test points at is the line the list lays there, and the list
+/// takes it at the release of the press, not before.
+#[test]
+fn the_line_of_a_model_the_self_test_points_at_is_taken_at_its_release() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (_, line) = model_places(&look);
+    let models = studio(0);
+    let (mut choice, size) = opened_models(&look, &text, &models);
+    let Some(row) = choice.line_rect(&look, &models, (size, 3)) else {
+        panic!("the line 3 of the models is seen");
+    };
+    assert!(row.contains(line(3)), "{row:?}");
+    let mut play = |event| choice.event_surface(event, (&text, &look), &models, size);
+    play(Event::Move(row.middle(), NONE));
+    assert_eq!(play(Event::Down(row.middle(), NONE)), ModelIntent::None);
+    assert_eq!(play(Event::Up(row.middle(), NONE)), ModelIntent::Chosen(3));
+}
+
 #[test]
 fn a_press_on_the_bar_of_the_models_released_over_a_line_chooses_nothing() {
     let (look, text) = (Look::chart(1.0), text(1.0));

@@ -644,7 +644,18 @@ impl Menu {
         lines: &L,
         (size, index): ((i64, i64), usize),
     ) -> Option<Rect> {
-        let view = self.view(look, lines, Rect::new(0, 0, size.0, size.1));
+        self.framed_line_rect(look, lines, (Rect::new(0, 0, size.0, size.1), index))
+    }
+
+    /// Where the line `index` of the list of `lines` lying at `frame` of a surface that holds more
+    /// than it (a search over it) lies, in the pixels of that surface, if it is seen there.
+    pub(crate) fn framed_line_rect<L: Lines + ?Sized>(
+        &self,
+        look: &Look,
+        lines: &L,
+        (frame, index): (Rect, usize),
+    ) -> Option<Rect> {
+        let view = self.view(look, lines, frame);
         seen(look, lines, view)
             .find(|(at, ..)| *at == index)
             .map(|(.., row)| row)

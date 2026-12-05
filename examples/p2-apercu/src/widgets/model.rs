@@ -194,6 +194,19 @@ impl ModelChoice {
         self.list.cursor_framed(look, &listed, (list, point))
     }
 
+    /// Where the line `place` among the models found lies in the surface of its open list, `size`
+    /// large, if it is seen there (the self-test points at it).
+    pub(crate) fn line_rect<M: Models + ?Sized>(
+        &self,
+        look: &Look,
+        models: &M,
+        (size, place): ((i64, i64), usize),
+    ) -> Option<Rect> {
+        let (_, _, list) = Self::inside(look, Rect::new(0, 0, size.0, size.1));
+        let listed = Self::listed(&self.finds, self.search.text(), models);
+        self.list.framed_line_rect(look, &listed, (list, place))
+    }
+
     /// The surface of a list of `found` lines under the control at `rect`: as tall as its search
     /// and its lines up to the height of the look, down to one line.
     fn surface_of(look: &Look, rect: Rect, found: usize) -> Surface {
