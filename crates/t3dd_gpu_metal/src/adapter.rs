@@ -119,8 +119,23 @@ const WITHOUT_APPLE_FAMILY: WithoutAppleFamily = WithoutAppleFamily {
     tiles: true,
 };
 
+/// Fixed (format): what the boundary says a system under its floor misses.
+const MISSING_SYSTEM_VERSION: &str = "system.version";
+/// Fixed (format): what the boundary says an adapter under the second tier of argument buffers
+/// misses.
+const MISSING_ARGUMENT_BUFFERS: &str = "gpu.argument_buffers.tier2";
+/// Fixed (format): why an adapter with an Apple family is under the floor of the system.
+const SYSTEM_UNDER_FLOOR: &str = "the version of the system is under its floor";
+/// Fixed (format): why an adapter with an Apple family is under the floor of its argument
+/// buffers.
+const ARGUMENT_BUFFERS_UNDER_FLOOR: &str = "argument buffers under the second tier";
+/// Fixed (format): why an adapter with an Apple family misses what the boundary names, when it
+/// names something else.
+const UNDER_FLOOR: &str = "under the floor of the realization";
+
 /// The verdict of an adapter against the floor, by name (§3.6): an adapter without an Apple
-/// family, from the floor up, is refused by the family it misses, with its reason.
+/// family, from the floor up, is refused by the family it misses, with its reason; one with a
+/// family, by what it misses, with the reason of that.
 fn floor_of(read: &bridge::AdapterInfo) -> FloorVerdict {
     match (read.floor, read.family) {
         (bridge::FloorVerdict::Meets, _) => FloorVerdict::Meets,
@@ -130,7 +145,11 @@ fn floor_of(read: &bridge::AdapterInfo) -> FloorVerdict {
         },
         (bridge::FloorVerdict::Below { missing }, Some(_)) => FloorVerdict::Below {
             missing,
-            reason: "the version of the system is under its floor",
+            reason: match missing {
+                MISSING_SYSTEM_VERSION => SYSTEM_UNDER_FLOOR,
+                MISSING_ARGUMENT_BUFFERS => ARGUMENT_BUFFERS_UNDER_FLOOR,
+                _ => UNDER_FLOOR,
+            },
         },
     }
 }
@@ -294,6 +313,130 @@ mod tests {
         );
         let apple9 = links_of(&read(Some(bridge::AppleFamily::Apple9), true));
         assert_ne!(apple9[atomic], LinkSet::NONE);
+    }
+
+    /// The records of the journal a refusal wrote: per record, whether a
+    /// value was dropped, and its values, each text with whether it was cut.
+    struct Records {
+        /// The text that tells the records of a refusal from any other: its realization.
+        realization: &'static str,
+        /// The records that hold it.
+        found: Vec<(bool, Vec<(String, bool)>)>,
+    }
+
+    impl t3dd_journal::JournalSink for Records {
+        fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
+            let args = entry.message_args();
+            let view = args.view();
+            let values: Vec<(String, bool)> = view
+                .values()
+                .map(|value| match value {
+                    t3dd_base::ArgValue::Text { text, truncated } => (text.to_owned(), truncated),
+                    t3dd_base::ArgValue::Unsigned(number) => (number.to_string(), false),
+                    t3dd_base::ArgValue::Name(raw) => (
+                        t3dd_collections::NameId::from_raw(raw)
+                            .map_or("", t3dd_collections::NameId::text)
+                            .to_owned(),
+                        false,
+                    ),
+                    other => (format!("{other:?}"), false),
+                })
+                .collect();
+            if values
+                .first()
+                .is_some_and(|(text, _)| text == self.realization)
+            {
+                self.found.push((view.dropped(), values));
+            }
+        }
+
+        fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
+    }
+
+    /// `the_floor_line_holds_every_metal_verdict` (`docs/design/gpu.md` amendment 21 line 8 (e),
+    /// amendments 23 and 24 line 2): for each pair (`missing`, `reason`) an adapter of Metal may
+    /// be refused with, the record of the verdict `say_refused_adapter` writes, read in the
+    /// history of the journal, is whole (no value cut, none dropped); a name of 256 bytes goes in
+    /// its own record, interned cut at a character and marked. Fault seen failing: a reason of a
+    /// refusal past what a text of a record holds.
+    #[test]
+    fn the_floor_line_holds_every_metal_verdict() {
+        // The realization as the module names it, the value `metal` of `gpu.backend`: its
+        // records are this test's, no other test of this program refusing an adapter.
+        let realization = "metal";
+        /// The bytes of the longest name Vulkan writes, its closing zero included.
+        const NAME_BYTES: usize = 256;
+        /// The rounds of draining the journal before its history is read.
+        const DRAINS: u32 = 2;
+        let below = |family, missing| bridge::AdapterInfo {
+            floor: bridge::FloorVerdict::Below { missing },
+            ..read(family, false)
+        };
+        let family = Some(bridge::AppleFamily::Apple8);
+        let verdicts: Vec<(&str, &str)> = [
+            read(None, false),
+            below(family, MISSING_SYSTEM_VERSION),
+            below(family, MISSING_ARGUMENT_BUFFERS),
+        ]
+        .iter()
+        .filter_map(|adapter| match floor_of(adapter) {
+            FloorVerdict::Below { missing, reason } => Some((missing, reason)),
+            FloorVerdict::Meets => None,
+        })
+        .collect();
+        assert_eq!(verdicts.len(), 3, "every refusal is below the floor");
+        let name = "\u{e9}".repeat(NAME_BYTES / 2);
+        let interned = intern_adapter_name(&name)
+            .unwrap_or_else(|error| panic!("the name is interned: {error:?}"));
+        assert!(interned.text().len() < name.len(), "the name is cut");
+        assert!(interned.text().ends_with('\u{2026}'), "the cut is marked");
+        let before = t3dd_journal::newest_sequence();
+        for (rank, (missing, reason)) in verdicts.iter().enumerate() {
+            t3dd_gpu::say_refused_adapter(
+                realization,
+                rank,
+                interned,
+                t3dd_gpu::RefusedWhy::Below { missing, reason },
+            );
+        }
+        let mut drained = 0;
+        while drained < DRAINS {
+            if t3dd_journal::drain().busy {
+                std::thread::yield_now();
+            } else {
+                drained += 1;
+            }
+        }
+        let mut records = Records {
+            realization,
+            found: Vec::new(),
+        };
+        // Every channel: the realization named tells the records of this test.
+        t3dd_journal::read_after(before, &t3dd_journal::JournalFilter::ALL, &mut records);
+        let whole = |text: &str| (text.to_owned(), false);
+        let expected: Vec<(bool, Vec<(String, bool)>)> = verdicts
+            .iter()
+            .enumerate()
+            .flat_map(|(rank, (missing, reason))| {
+                let rank = rank.to_string();
+                [
+                    (
+                        false,
+                        vec![
+                            whole(realization),
+                            whole(&rank),
+                            whole(missing),
+                            whole(reason),
+                        ],
+                    ),
+                    (
+                        false,
+                        vec![whole(realization), whole(&rank), whole(interned.text())],
+                    ),
+                ]
+            })
+            .collect();
+        assert_eq!(records.found, expected);
     }
 
     #[test]
