@@ -1366,7 +1366,7 @@ mod tests {
         let visited = VISITED.get() - before;
         // Entered: each list whose chain is cut, from 33 containers down to `REFERENCE_DEPTH`
         // + 1; the items of the last, `REFERENCE_DEPTH` containers, are judged « no ».
-        let containers = u64::try_from(crate::settings::REFERENCE_DEPTH_MOST).unwrap_or(0) + 1;
+        let containers = crate::settings::REFERENCE_DEPTH_MOST + 1;
         let most = containers - u64::from(REFERENCE_DEPTH);
         assert!(visited <= most, "{visited} values entered");
         let mut references = lists!(vec![handle(1)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
