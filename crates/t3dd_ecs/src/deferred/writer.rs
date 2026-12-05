@@ -26,6 +26,7 @@ use crate::registry::ComponentKey;
 use crate::registry::decl::{BundleValue, Component, ComponentDecl, GroupKey};
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
+use crate::settings::CACHED_TYPES_SETTING;
 
 /// An entity a deferred change aims at: one that exists, or one created by the same writer
 /// in the same block, not created yet.
@@ -116,16 +117,16 @@ pub struct DeferredWriter<'w> {
     cache: ValueCache<'w>,
 }
 
-/// Fixed (structure): how many types of value a writer keeps at hand, keys and queues. Not a
-/// behavior: it changes no result, only how often a key and a queue are searched again.
-/// Eight holds every type of a usual bundle of creation (a placement, a shape, a few values of
-/// its own), so that a creation made again and again searches each key once per task and
-/// borrows each queue once per block; the whole cache is scanned at each record, eight
-/// comparisons of type identities, less than one hashed search in the table of the types. Once
-/// the cache is full, a new type always takes the last entry, without error: the first seven
-/// types stay, whatever comes after them, where replacing the oldest entry would make a bundle
-/// of nine types, recorded in turn, chase out at each record the type the next one needs.
-pub(super) const CACHED_TYPES: usize = 8;
+/// Setting (`ecs.deferred.cached_types`, a build setting): how many types of value a writer
+/// keeps at hand, keys and queues. It changes no result, only how often a key and a queue are
+/// searched again. A cache that holds every type of a bundle of creation made again and again
+/// searches each key once per task and borrows each queue once per block; the whole cache is
+/// scanned at each record, `CACHED_TYPES` comparisons of type identities before a hashed
+/// search in the table of the types. Once the cache is full, a new type always takes the last
+/// entry, without error: the first `CACHED_TYPES` − 1 types stay, whatever comes after them,
+/// where replacing the oldest entry would make a bundle of one type more than the cache,
+/// recorded in turn, chase out at each record the type the next one needs.
+pub(crate) const CACHED_TYPES: usize = CACHED_TYPES_SETTING.value_usize();
 
 /// The entry after `slot`, until the last: a full cache gives its last entry to each new type.
 fn next_slot(slot: usize) -> usize {
