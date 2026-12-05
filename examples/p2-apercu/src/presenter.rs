@@ -1,32 +1,40 @@
 //! What presents the images of the preview, through the engine's bridge to Metal
 //! (`t3dd_metal_bridge`): the device and its queue, opened once for every window ([`Gpu`]); and
-//! for each window ([`Presenter`]) its surface, the output image the surface copies from, the
-//! upload ring the composed image goes through, and one command pool per image in flight.
+//! for each window ([`Presenter`]) its surface and its display link, the upload ring the composed
+//! image goes through, and its thread of presentation (`handoff.rs`), which holds the surface, the
+//! output image the surface copies from, and one command pool per image in flight.
 //!
-//! Each image: the composed pixels are written into a region of the upload ring, copied into the
-//! output image, which the batch copies into the image of the surface, then presented. Nothing is
-//! allocated and nothing waits, past the first images: a region or a pool still read by the GPU
-//! makes the image skipped, never waited for; the one wait is the surface's, for its next image,
-//! which paces the preview at the rate of the screen. An image skipped so is kept and presented
-//! again as it is a moment later ([`again_after`]), for every window alike: never composed again
-//! for that.
+//! Each image: the main thread writes the composed pixels into a region of the upload ring and
+//! hands the region over, never waiting; the thread of presentation, woken by the display link at
+//! each update of the screen, takes the image of the update (which never waits under a link),
+//! copies the region into the output image, which the batch copies into the image of the surface,
+//! and presents it. Nothing is allocated and nothing waits, past the first images: a region still
+//! read by the GPU is never written, a pool still read makes the thread try at the next update.
+//! The images the window asks only because it is live are paced by the screen: the next is
+//! composed once the one before is taken.
 
 use crate::readout::MILLI;
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::time::Duration;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Weak};
 use std::time::Instant;
 
-use raw_window_handle::WindowHandle;
+use raw_window_handle::HasWindowHandle;
 use t3dd_metal_bridge::{
     AdapterInfo, ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, BufferDesc,
-    BufferToTexture, BufferUsage, CommandPool, Cut, FinalCopy, FloorVerdict, LayerColorSpace,
-    LayerDesc, LayerExtent, MainThreadMarker, MemoryKind, NativeBatch, NativeQueue, NativeSlot,
-    NativeWait, OpenOptions, OpenedDevice, PassStages, PoolSizes, PresentReserves,
-    PresentedTimesMode, RegionOutcome, ReleaseRefusal, SpentBatch, SurfaceImage, SurfaceTimes,
-    TextureDesc, TextureFormat, TextureUsage, UploadRing, adapters, create_surface, open,
+    BufferToTexture, BufferUsage, CommandPool, Cut, DisplayLinkDesc, DisplayLinkSink, FinalCopy,
+    FloorVerdict, FrameRateRange, LayerColorSpace, LayerDesc, LayerExtent, MainThreadMarker,
+    MemoryKind, NativeBatch, NativeQueue, NativeSlot, NativeWait, OpenOptions, PassStages,
+    PoolSizes, PresentReserves, PresentedTimesMode, RegionOutcome, ReleaseRefusal, ServicePoint,
+    SpentBatch, SurfaceImage, SurfaceTimes, TextureDesc, TextureFormat, TextureUsage, UploadRing,
+    Watcher, adapters, create_surface, open,
 };
+use winit::event_loop::EventLoopProxy;
 
+use crate::app::Wake;
 use crate::canvas::pixel_count;
+use crate::handoff::{Handoff, PresentTimes, Screen, Shown};
 
 /// The path of Metal the device is opened on: Metal 3. Under Metal 4, the bridge has a known
 /// fault, a batch opened right after the end of the one before that sometimes stops the process;
@@ -34,12 +42,23 @@ use crate::canvas::pixel_count;
 const API: ApiPath = ApiPath::Metal3;
 
 /// The images in flight: as many command pools and regions of the upload ring. One more than
-/// the images of a layer of Metal (three), so that the region of an image is free by the time
-/// the surface gives its next image.
+/// the images of a layer of Metal (three), so that a region is free by the time the next image is
+/// composed.
 const IMAGES_IN_FLIGHT: usize = 4;
+
+/// Fixed (count): the regions of a window alive at once: those of its ring, and as many of the
+/// ring before a growth, given back by the thread after it.
+const REGIONS_ALIVE: usize = 2 * IMAGES_IN_FLIGHT;
 
 /// The format of the images of a layer: 8-bit BGRA in sRGB.
 const LAYER_FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
+
+/// Fixed (default): the images in flight the display link keeps, the deeper of the two a link
+/// admits, so that a late image is never shown late by more than one period.
+const LINK_LATENCY_FRAMES: u8 = 2;
+
+/// The name of the thread of presentation of a window.
+const PRESENT_THREAD: &str = "p2-apercu-present";
 
 /// The layer of a window, `opaque` or not (a window that floats lets what lies under its clear
 /// pixels show, its images premultiplied): the output image copied into its images (the bridge
@@ -72,24 +91,6 @@ pub(crate) fn screen_period_ms(window: &winit::window::Window) -> f32 {
         .map_or(ASSUMED_PERIOD_MS, |millihertz| {
             (MILLI * MILLI / f64::from(millihertz)) as f32
         })
-}
-
-/// When an image presented at `now` and `shown` so is presented again, the screen's period being
-/// `period_ms`: none when the screen took it; else [`crate::theme::PRESENT_AGAIN_PERIODS`] of a
-/// period later, its pixels kept as they are.
-pub(crate) fn again_after(shown: Shown, now: Instant, period_ms: f32) -> Option<Instant> {
-    (shown != Shown::Presented).then(|| {
-        let wait = f64::from(period_ms) * crate::theme::PRESENT_AGAIN_PERIODS / MILLI;
-        now + Duration::from_secs_f64(wait.max(0.0))
-    })
-}
-
-/// Whether a window presents again at `now`, as it is, the image the screen did not take rather
-/// than composing one: one waits, due by `again` ([`again_after`]), and nothing the window shows
-/// `changed` since (an event, a world that moves, what it shows to draw again). The one rule of
-/// every window.
-pub(crate) fn presents_kept(again: Option<Instant>, now: Instant, changed: bool) -> bool {
-    !changed && again.is_some_and(|due| now >= due)
 }
 
 /// The bytes of a pixel of the layer's format.
@@ -187,64 +188,121 @@ const COPY_AFTER_COPY: Cut = Cut {
     after: PassStages::COPY,
 };
 
-/// What became of an image asked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Shown {
-    /// Presented.
-    Presented,
-    /// Skipped: the region or the pool of this image is still read by the GPU, or the output image
-    /// of a new size is not resident yet.
-    InFlight,
-    /// Skipped: the surface gave no image within its bound.
-    NoImage,
+/// What lets an object of the device go from any thread: retired on the device, then given to
+/// the service point of [`Gpu`], which gives it back once the GPU is done with it.
+#[derive(Debug, Clone)]
+struct Retirer {
+    device: Weak<BridgeDevice>,
+    retired: Sender<NativeSlot>,
 }
 
-/// One image in flight: its command pool, and the value its last submission signals.
+impl Retirer {
+    /// Lets `slot` go; nothing once the device is ended.
+    fn retire(&self, slot: NativeSlot) -> Result<(), String> {
+        let Some(device) = self.device.upgrade() else {
+            return Ok(());
+        };
+        device
+            .retire(slot)
+            .map_err(|error| refused("an object let go", error))?;
+        // The service point gone, the device ends with what it holds.
+        let _ = self.retired.send(slot);
+        Ok(())
+    }
+}
+
+/// An upload ring a window writes its images into, shared by the main thread, which writes, and
+/// its thread of presentation, which reads: let go once neither holds a region of it.
 #[derive(Debug)]
-struct Flight {
-    pool: CommandPool,
-    value: u64,
+struct SharedRing {
+    ring: UploadRing,
+    retirer: Retirer,
+}
+
+impl Drop for SharedRing {
+    /// Its last region given back: let go, given back by the device once the GPU is done with it.
+    fn drop(&mut self) {
+        let _ = self.retirer.retire(self.ring.slot());
+    }
+}
+
+/// A region of the upload ring of a window: where the main thread writes an image, handed over
+/// to the thread of presentation, given back once presented or replaced.
+#[derive(Debug)]
+pub(crate) struct Region {
+    ring: Arc<SharedRing>,
+    index: usize,
+    /// The value of the last submission that read it; zero before.
+    after: u64,
+    /// Where the image written starts, in bytes.
+    offset: u64,
 }
 
 /// The device every window presents through, opened once: its queue, and the objects the
 /// windows let go, given back once the GPU is done with them. It ends after every [`Presenter`].
 #[derive(Debug)]
 pub(crate) struct Gpu {
-    opened: OpenedDevice,
+    /// Shared with the threads of presentation, which hold it only while they present.
+    device: Arc<BridgeDevice>,
+    service: ServicePoint,
+    /// The watcher of its queues, kept for the life of the device.
+    _watcher: Watcher,
     queue: NativeQueue,
     /// Objects let go, given back once the GPU is done with them.
     retiring: Vec<NativeSlot>,
+    /// The way objects let go on other threads come to the service point.
+    retired: Sender<NativeSlot>,
+    retired_in: Receiver<NativeSlot>,
+    /// What wakes the loop of the main thread.
+    wake: EventLoopProxy<Wake>,
 }
 
 impl Gpu {
-    /// The device of `adapter`, on the path [`API`], and its queue. Off the images.
-    pub(crate) fn open(adapter: &AdapterInfo) -> Result<Self, String> {
+    /// The device of `adapter`, on the path [`API`], and its queue; `wake` wakes the loop of the
+    /// main thread for the threads of presentation. Off the images.
+    pub(crate) fn open(adapter: &AdapterInfo, wake: EventLoopProxy<Wake>) -> Result<Self, String> {
         let opened = open_device(adapter)?;
         let queue = opened
             .device
             .queue(0)
             .map_err(|error| refused("the queue", error))?;
+        let (retired, retired_in) = channel();
         Ok(Self {
-            opened,
+            device: Arc::new(opened.device),
+            service: opened.service,
+            _watcher: opened.watcher,
             queue,
             retiring: Vec::with_capacity(MAX_TEXTURES),
+            retired,
+            retired_in,
+            wake,
         })
     }
 
     /// The path of Metal the device is opened on.
     pub(crate) fn api(&self) -> ApiPath {
-        self.opened.device.api()
+        self.device.api()
+    }
+
+    /// What lets an object of the device go from a thread of presentation.
+    fn retirer(&self) -> Retirer {
+        Retirer {
+            device: Arc::downgrade(&self.device),
+            retired: self.retired.clone(),
+        }
     }
 
     /// The service point of the device; what was let go is given back once the GPU is done
     /// with it.
     fn service(&mut self) -> Result<(), String> {
-        let OpenedDevice {
-            device, service, ..
-        } = &mut self.opened;
-        service
+        while let Ok(slot) = self.retired_in.try_recv() {
+            self.retiring.push(slot);
+        }
+        let device = &*self.device;
+        self.service
             .service(device)
             .map_err(|error| format!("the service point of the device: {error:?}"))?;
+        let service = &mut self.service;
         self.retiring.retain(|slot| {
             matches!(
                 service.release(device, *slot),
@@ -253,21 +311,6 @@ impl Gpu {
         });
         Ok(())
     }
-}
-
-/// What presents the images of one window, through the device of [`Gpu`].
-#[derive(Debug)]
-pub(crate) struct Presenter {
-    /// First, so that it ends before the window.
-    surface: BridgeSurface,
-    ring: UploadRing,
-    output: NativeSlot,
-    flights: Box<[Flight]>,
-    next: usize,
-    batches: Vec<NativeBatch>,
-    spent: Vec<SpentBatch>,
-    /// When the last image, which the screen did not take, is presented again ([`again_after`]).
-    again: Option<Instant>,
 }
 
 /// The adapter the preview opens: one at the floor of the engine that drives a screen, the
@@ -283,7 +326,7 @@ pub(crate) fn choose_adapter() -> Result<AdapterInfo, String> {
 }
 
 /// The device opened on `adapter`, on the path [`API`].
-fn open_device(adapter: &AdapterInfo) -> Result<OpenedDevice, String> {
+fn open_device(adapter: &AdapterInfo) -> Result<t3dd_metal_bridge::OpenedDevice, String> {
     let options = OpenOptions {
         api: API,
         queues: QUEUES,
@@ -321,128 +364,242 @@ pub(crate) fn image_bytes(extent: LayerExtent) -> usize {
     image_pixels(extent) * PIXEL_BYTES
 }
 
+/// What presents the images of one window, through the device of [`Gpu`]: the main thread's side.
+#[derive(Debug)]
+pub(crate) struct Presenter {
+    /// First, so that its thread ends, and its surface with it, before the window.
+    handoff: Handoff<WindowScreen>,
+    /// The size of the images the main thread composes: the one asked of the surface last.
+    extent: LayerExtent,
+    /// The ring images are written into now.
+    ring: Arc<SharedRing>,
+    /// Its regions on this side, free.
+    free: Vec<Region>,
+    /// A region opened, for the next image.
+    opened: Option<Region>,
+    /// What lets a ring go, for the ring this side makes.
+    retirer: Retirer,
+}
+
 impl Presenter {
-    /// The presenter of the window `window`, its images of `extent` pixels; its upload ring holds
-    /// images of `largest_pixels` pixels without being made again; its `layer` ([`layer`]). On the
-    /// main thread.
+    /// The presenter of `window`, its images of `extent` pixels; its upload ring holds images of
+    /// `largest_pixels` pixels without being made again; its `layer` ([`layer`]); its display
+    /// link at the rate of the screen of the window, waking its thread of presentation. On the
+    /// main thread. Off the images: it makes a thread, a surface, a ring and pools.
     pub(crate) fn new(
         gpu: &mut Gpu,
-        window: &WindowHandle<'_>,
+        window: &winit::window::Window,
         (extent, largest_pixels): (LayerExtent, usize),
         layer: &LayerDesc,
         main: MainThreadMarker,
     ) -> Result<Self, String> {
+        let proxy = gpu.wake.clone();
+        let wake = Box::new(move || {
+            // A loop already ended wakes for nothing.
+            let _ = proxy.send_event(Wake::Presentation);
+        });
+        let mut handoff = Handoff::spawn(PRESENT_THREAD, REGIONS_ALIVE, wake)?;
         let times = SurfaceTimes {
             history_images: PRESENTED_HISTORY,
             mode: PresentedTimesMode::Keep,
         };
         let queue = gpu.queue;
-        let device = &gpu.opened.device;
+        let device = &*gpu.device;
         let reserves = PresentReserves {
             queue,
             count: PRESENT_RESERVES,
         };
-        let surface = create_surface(device, window, layer, extent, times, reserves, main)
+        let handle = window
+            .window_handle()
+            .map_err(|error| format!("the handle of a window: {error}"))?;
+        let mut surface = create_surface(device, &handle, layer, extent, times, reserves, main)
             .map_err(|error| refused("the surface of the window", error))?;
-        let ring = new_ring(device, largest_pixels.max(image_pixels(extent)))?;
+        let rate_hz = (MILLI / f64::from(screen_period_ms(window))) as f32;
+        let rate = FrameRateRange {
+            minimum_hz: rate_hz,
+            maximum_hz: rate_hz,
+            preferred_hz: Some(rate_hz),
+        };
+        // The link lives with the surface; its settings are not changed afterwards.
+        surface
+            .display_link(
+                &DisplayLinkDesc {
+                    latency_frames: LINK_LATENCY_FRAMES,
+                    rate,
+                },
+                DisplayLinkSink {
+                    wake: handoff.thread(),
+                },
+                main,
+            )
+            .map_err(|error| refused("the display link of the window", error))?;
+        let retirer = gpu.retirer();
+        let ring = new_ring(device, largest_pixels.max(image_pixels(extent)), &retirer)?;
         let output = new_output(device, extent)?;
         let flights = (0..IMAGES_IN_FLIGHT)
             .map(|_| {
                 device
                     .create_pool(queue)
-                    .map(|pool| Flight { pool, value: 0 })
                     .map_err(|error| refused("a command pool", error))
             })
             .collect::<Result<Box<[_]>, _>>()?;
-        gpu.service()?;
-        Ok(Self {
-            surface,
-            ring,
+        handoff.start(WindowScreen {
+            device: Arc::downgrade(&gpu.device),
+            surface: Some(surface),
             output,
-            flights,
+            output_extent: extent,
+            retirer: retirer.clone(),
+            pools: flights,
             next: 0,
             batches: Vec::with_capacity(1),
             spent: Vec::with_capacity(1),
-            again: None,
-        })
+        })?;
+        gpu.service()?;
+        let mut presenter = Self {
+            handoff,
+            extent,
+            free: Vec::with_capacity(IMAGES_IN_FLIGHT),
+            ring: Arc::clone(&ring),
+            opened: None,
+            retirer,
+        };
+        presenter.fill_regions();
+        Ok(presenter)
     }
 
-    /// Its window closes: its output image and its upload ring are let go, given back by the
-    /// device once the GPU is done with them; its surface ends with it. Off the images.
+    /// The regions of its ring, all free on this side.
+    fn fill_regions(&mut self) {
+        self.free.clear();
+        self.opened = None;
+        self.free.extend((0..IMAGES_IN_FLIGHT).map(|index| Region {
+            ring: Arc::clone(&self.ring),
+            index,
+            after: 0,
+            offset: 0,
+        }));
+    }
+
+    /// Its window closes: its thread ends, its surface with it, here; its output image and its
+    /// ring are let go, given back by the device once the GPU is done with them. Off the images:
+    /// it waits for its thread to end its turn.
     pub(crate) fn close(self, gpu: &mut Gpu) -> Result<(), String> {
-        let device = &gpu.opened.device;
-        retire(device, self.output, &mut gpu.retiring)?;
-        retire(device, self.ring.slot(), &mut gpu.retiring)?;
-        gpu.service()
-    }
-
-    /// The size of the images of the surface, in pixels.
-    pub(crate) fn extent(&self) -> LayerExtent {
-        self.surface.extent()
-    }
-
-    /// Sets the images of the surface to `extent` pixels, after a change of the size or of the
-    /// density of the window: the layer, the output image, and the upload ring if it is too small
-    /// (grown up to the pixels of the `screen` the window is on, see [`ring_grown`]). On the main
-    /// thread. Off the image: it allocates.
-    pub(crate) fn resize(
-        &mut self,
-        gpu: &mut Gpu,
-        (extent, screen): (LayerExtent, Option<usize>),
-        main: MainThreadMarker,
-    ) -> Result<(), String> {
-        self.surface
-            .resize_layer(extent, main)
-            .map_err(|error| refused("the size of the layer", error))?;
-        self.surface.recreate();
-        // An image kept of the size before is of no use: the next is composed at the new size.
-        self.again = None;
-        let extent = self.surface.extent();
-        let device = &gpu.opened.device;
-        let output = new_output(device, extent)?;
-        let before = core::mem::replace(&mut self.output, output);
-        retire(device, before, &mut gpu.retiring)?;
-        if let Some(pixels) = ring_grown(self.ring.region_bytes(), image_pixels(extent), screen) {
-            let ring = new_ring(device, pixels)?;
-            let before = core::mem::replace(&mut self.ring, ring);
-            retire(device, before.slot(), &mut gpu.retiring)?;
+        let Self {
+            handoff,
+            ring,
+            free,
+            opened,
+            ..
+        } = self;
+        let screen = handoff.finish()?;
+        // Its regions let go, then its ring with the last of them, before the service point.
+        drop((free, opened, ring));
+        if let Some(screen) = screen {
+            screen.retirer.retire(screen.output)?;
         }
         gpu.service()
     }
 
-    /// Presents `pixels`, an image of the size of the surface in the layer's format, rows packed;
-    /// when the screen does not take them, keeps when they are presented again
-    /// ([`again_after`]), the period of the screen read by `period_ms` then only.
-    ///
-    /// Cost: see [`Self::show`]; the clock read once.
-    pub(crate) fn present(
+    /// The size of the images it presents, in pixels: the one asked last.
+    pub(crate) fn extent(&self) -> LayerExtent {
+        self.extent
+    }
+
+    /// Asks the images of the surface at `extent` pixels, after a change of the size or of the
+    /// density of the window: the surface lent by its thread, its layer set by [`Self::follow`];
+    /// the upload ring made again here if it is too small (grown up to the pixels of the
+    /// `screen` the window is on, see [`ring_grown`]). Never waits; off the image when the ring
+    /// grows: it allocates.
+    pub(crate) fn resize(
         &mut self,
         gpu: &mut Gpu,
-        pixels: &[u8],
-        period_ms: impl FnOnce() -> f32,
-    ) -> Result<Shown, String> {
-        let shown = self.show(gpu, pixels)?;
-        self.again = match shown {
-            Shown::Presented => None,
-            Shown::InFlight | Shown::NoImage => again_after(shown, Instant::now(), period_ms()),
+        (extent, screen): (LayerExtent, Option<usize>),
+    ) -> Result<(), String> {
+        self.extent = extent;
+        self.handoff.ask_lend();
+        if let Some(pixels) =
+            ring_grown(self.ring.ring.region_bytes(), image_pixels(extent), screen)
+        {
+            // The regions of the ring before, given back by the thread, are let go with it.
+            self.ring = new_ring(&gpu.device, pixels, &self.retirer)?;
+            self.fill_regions();
+        }
+        gpu.service()
+    }
+
+    /// Follows its thread, never waiting, on the main thread: its failure, if it failed; its
+    /// surface lent, set to the size asked, then sent back.
+    ///
+    /// Cost: two receives; for the surface lent, its layer set and one send. No allocation.
+    pub(crate) fn follow(&mut self, main: MainThreadMarker) -> Result<(), String> {
+        let extent = self.extent;
+        self.handoff.follow(|surface| {
+            if surface.extent() != extent {
+                surface
+                    .resize_layer(extent, main)
+                    .map_err(|error| refused("the size of the layer", error))?;
+                surface.recreate();
+            }
+            Ok(())
+        })
+    }
+
+    /// Whether an image can be handed over now: a region of the ring free and no longer read by
+    /// the GPU, and, `paced`, none handed over still waiting for the screen (images then follow
+    /// the rate of the screen). When not, the loop is woken when it can (an image given back, or
+    /// the next update of the screen); a refusal of the bridge is told by [`Self::present`].
+    ///
+    /// Cost: a few atomic reads and receives; a region opened. No allocation.
+    pub(crate) fn ready(&mut self, gpu: &Gpu, paced: bool) -> bool {
+        let ready = |presenter: &mut Self| {
+            presenter.open_region(gpu).unwrap_or(true) && !(paced && presenter.handoff.waiting())
         };
-        Ok(shown)
+        if ready(self) {
+            return true;
+        }
+        self.handoff.ask_wake();
+        ready(self)
     }
 
-    /// When the image the screen did not take is presented again, if one waits.
-    pub(crate) fn again_at(&self) -> Option<Instant> {
-        self.again
+    /// Whether a region is opened for the next image: one given back first, of the ring of now (one
+    /// of a ring before is let go), then the first free one the GPU no longer reads.
+    fn open_region(&mut self, gpu: &Gpu) -> Result<bool, String> {
+        while let Some(region) = self.handoff.given_back() {
+            if Arc::ptr_eq(&region.ring, &self.ring) {
+                self.free.push(region);
+            }
+        }
+        if self.opened.is_some() {
+            return Ok(true);
+        }
+        for at in 0..self.free.len() {
+            let region = &self.free[at];
+            // A value of zero, never submitted, is reached: the region opens empty all the same.
+            let after = Some(NativeWait {
+                queue: gpu.queue,
+                value: region.after,
+            });
+            let outcome = region
+                .ring
+                .ring
+                .begin_region(&gpu.device, region.index, after)
+                .map_err(|error| refused("a region of the upload ring", error))?;
+            if outcome == RegionOutcome::Opened {
+                self.opened = Some(self.free.swap_remove(at));
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
-    /// Presents `pixels` once.
+    /// Hands `pixels` over, an image of the size asked in the layer's format, rows packed: written
+    /// into a region of the ring; true. False when no region is free yet ([`Self::ready`]): the
+    /// loop is woken when one is.
     ///
     /// Cost: one service point of the device; one copy of the pixels into the upload ring; one
-    /// batch of two copies and a presentation. No allocation once the first images are made.
-    fn show(&mut self, gpu: &mut Gpu, pixels: &[u8]) -> Result<Shown, String> {
+    /// send. No allocation, no wait.
+    pub(crate) fn present(&mut self, gpu: &mut Gpu, pixels: &[u8]) -> Result<bool, String> {
         gpu.service()?;
-        let queue = gpu.queue;
-        let device = &gpu.opened.device;
-        let extent = self.surface.extent();
+        let extent = self.extent;
         if pixels.len() != image_bytes(extent) {
             return Err(format!(
                 "an image of {} bytes for a surface of {}x{} pixels",
@@ -451,31 +608,17 @@ impl Presenter {
                 extent.height
             ));
         }
-        let ready = device
-            .is_ready(self.output)
-            .map_err(|error| refused("the output image", error))?;
-        if !ready {
-            return Ok(Shown::InFlight);
+        if !self.open_region(gpu)? {
+            self.handoff.ask_wake();
+            return Ok(false);
         }
-        let index = self.next;
-        let flight = &mut self.flights[index];
-        let after = (flight.value > 0).then_some(NativeWait {
-            queue,
-            value: flight.value,
-        });
-        let region = self
-            .ring
-            .begin_region(device, index, after)
-            .map_err(|error| refused("a region of the upload ring", error))?;
-        if region == RegionOutcome::NotYet {
-            return Ok(Shown::InFlight);
-        }
-        let Some(image) = self.surface.acquire() else {
-            return Ok(Shown::NoImage);
+        let Some(mut region) = self.opened.take() else {
+            return Ok(false);
         };
-        let mut slice = self
+        let mut slice = region
             .ring
-            .upload_slice(index, pixels.len())
+            .ring
+            .upload_slice(region.index, pixels.len())
             .map_err(|refusal| {
                 format!(
                     "a slice of the upload ring: refused ({}, {refusal:?})",
@@ -483,42 +626,127 @@ impl Presenter {
                 )
             })?;
         slice.bytes().write_copy_of_slice(pixels);
-        let source_offset = slice.offset();
-        let mut batch = match device.open_batch(&mut flight.pool, BatchKind::Frame) {
+        region.offset = slice.offset();
+        drop(slice);
+        self.handoff.post(region, extent)?;
+        Ok(true)
+    }
+
+    /// What its thread of presentation measured so far.
+    pub(crate) fn times(&self) -> PresentTimes {
+        self.handoff.times()
+    }
+}
+
+/// What the thread of presentation of a window holds: its surface, the output image the
+/// surface copies from, one command pool per image in flight.
+#[derive(Debug)]
+struct WindowScreen {
+    /// Held only while it presents: the surface never keeps the device.
+    device: Weak<BridgeDevice>,
+    /// None while lent to the main thread.
+    surface: Option<BridgeSurface>,
+    output: NativeSlot,
+    output_extent: LayerExtent,
+    retirer: Retirer,
+    pools: Box<[CommandPool]>,
+    next: usize,
+    batches: Vec<NativeBatch>,
+    spent: Vec<SpentBatch>,
+}
+
+impl Screen for WindowScreen {
+    type Image = Region;
+    type Lent = BridgeSurface;
+
+    fn updated(&mut self) -> bool {
+        self.surface
+            .as_mut()
+            .is_some_and(|surface| surface.link_update().is_some())
+    }
+
+    fn extent(&self) -> Option<LayerExtent> {
+        self.surface.as_ref().map(BridgeSurface::extent)
+    }
+
+    /// Cost: one look at the output image; one batch opened; the image of the update taken, never
+    /// waiting under the link; two copies and a presentation encoded; one submission. No
+    /// allocation.
+    fn show(&mut self, region: &mut Region) -> Result<Shown, String> {
+        let Some(device) = self.device.upgrade() else {
+            return Err("the device ended before its window".to_owned());
+        };
+        let Some(surface) = self.surface.as_mut() else {
+            return Ok(Shown::Later);
+        };
+        let ready = device
+            .is_ready(self.output)
+            .map_err(|error| refused("the output image", error))?;
+        if !ready {
+            return Ok(Shown::Later);
+        }
+        let pool = &mut self.pools[self.next];
+        let mut batch = match device.open_batch(pool, BatchKind::Frame) {
             Ok(batch) => batch,
-            Err(BridgeError::PoolBusy) => return Ok(Shown::InFlight),
+            Err(BridgeError::PoolBusy) => return Ok(Shown::Later),
             Err(error) => return Err(refused("a batch", error)),
         };
+        let asked = Instant::now();
+        let Some(image) = surface.acquire() else {
+            let acquired_in = asked.elapsed();
+            let _ = pool.discard(batch);
+            return Ok(Shown::NoImage { acquired_in });
+        };
+        let acquired_in = asked.elapsed();
+        let extent = surface.extent();
         let copy = BufferToTexture {
-            source: self.ring.slot(),
-            source_offset,
+            source: region.ring.ring.slot(),
+            source_offset: region.offset,
             bytes_per_row: (extent.width as usize * PIXEL_BYTES) as u64,
             destination: self.output,
             origin: [0, 0],
             extent: [extent.width, extent.height],
         };
-        if let Err(error) = encode(device, &mut batch, &mut self.surface, &copy, image) {
-            let _ = flight.pool.discard(batch);
+        if let Err(error) = encode(&device, &mut batch, surface, &copy, image) {
+            let _ = pool.discard(batch);
             return Err(refused("the commands of the image", error));
         }
         self.batches.push(batch);
         match device.submit(&mut self.batches, &[], &mut self.spent) {
-            Ok(value) => flight.value = value,
+            Ok(value) => region.after = value,
             Err(error) => {
                 for batch in self.batches.drain(..) {
-                    let _ = flight.pool.discard(batch);
+                    let _ = pool.discard(batch);
                 }
                 return Err(refused("the submission", error));
             }
         }
         while let Some(spent) = self.spent.pop() {
-            flight
-                .pool
-                .recycle(spent)
+            pool.recycle(spent)
                 .map_err(|error| refused("the parts of a batch back to their pool", error))?;
         }
-        self.next = (index + 1) % self.flights.len();
-        Ok(Shown::Presented)
+        self.next = (self.next + 1) % self.pools.len();
+        Ok(Shown::Presented { acquired_in })
+    }
+
+    fn lend(&mut self) -> Option<BridgeSurface> {
+        self.surface.take()
+    }
+
+    /// Off the images when the size changed: it makes an output image.
+    fn take_back(&mut self, surface: BridgeSurface) -> Result<(), String> {
+        let extent = surface.extent();
+        self.surface = Some(surface);
+        if extent != self.output_extent {
+            let Some(device) = self.device.upgrade() else {
+                return Err("the device ended before its window".to_owned());
+            };
+            let output = new_output(&device, extent)?;
+            let before = core::mem::replace(&mut self.output, output);
+            self.output_extent = extent;
+            self.retirer.retire(before)?;
+        }
+        Ok(())
     }
 }
 
@@ -557,8 +785,12 @@ pub(crate) fn screen_pixels(window: &winit::window::Window) -> Option<usize> {
     })
 }
 
-/// An upload ring of [`IMAGES_IN_FLIGHT`] regions of `pixels` pixels each.
-fn new_ring(device: &BridgeDevice, pixels: usize) -> Result<UploadRing, String> {
+/// An upload ring of [`IMAGES_IN_FLIGHT`] regions of `pixels` pixels each, let go by `retirer`.
+fn new_ring(
+    device: &BridgeDevice,
+    pixels: usize,
+    retirer: &Retirer,
+) -> Result<Arc<SharedRing>, String> {
     let regions = NonZeroUsize::new(IMAGES_IN_FLIGHT).unwrap_or(NonZeroUsize::MIN);
     let bytes = pixels
         .checked_mul(PIXEL_BYTES)
@@ -571,9 +803,13 @@ fn new_ring(device: &BridgeDevice, pixels: usize) -> Result<UploadRing, String> 
         usage: BufferUsage::COPY_SOURCE,
         upload_ring: true,
     };
-    device
+    let ring = device
         .create_upload_ring(&desc, regions)
-        .map_err(|error| refused("the upload ring", error))
+        .map_err(|error| refused("the upload ring", error))?;
+    Ok(Arc::new(SharedRing {
+        ring,
+        retirer: retirer.clone(),
+    }))
 }
 
 /// The output image of `extent`: written by the upload, read by the copy into the surface.
@@ -587,19 +823,6 @@ fn new_output(device: &BridgeDevice, extent: LayerExtent) -> Result<NativeSlot, 
             kind: MemoryKind::Device,
         })
         .map_err(|error| refused("the output image", error))
-}
-
-/// Lets `slot` go: given back once the GPU is done with it.
-fn retire(
-    device: &BridgeDevice,
-    slot: NativeSlot,
-    retiring: &mut Vec<NativeSlot>,
-) -> Result<(), String> {
-    device
-        .retire(slot)
-        .map_err(|error| refused("an object let go", error))?;
-    retiring.push(slot);
-    Ok(())
 }
 
 #[cfg(test)]
@@ -630,31 +853,6 @@ mod tests {
         // From 400 by 300 to 4396 by 2298, 84 times the pixels: seven doublings, never more.
         assert!(made <= 7, "{made} rings made");
         assert_eq!(ring_grown(held, held / PIXEL_BYTES, None), None, "kept");
-    }
-
-    /// An image the screen did not take, in any window, is presented again a moment later, its
-    /// pixels kept: not at once (the loop would turn on it), within a period; one taken is not.
-    #[test]
-    fn an_image_the_screen_did_not_take_is_presented_again_later_within_a_period() {
-        let now = Instant::now();
-        let period_ms = 1000.0 / 120.0;
-        let period = Duration::from_secs_f64(f64::from(period_ms) / 1000.0);
-        for shown in [Shown::InFlight, Shown::NoImage] {
-            let Some(due) = again_after(shown, now, period_ms) else {
-                panic!("{shown:?}: not presented again");
-            };
-            assert!(due > now, "{shown:?}: not at once");
-            assert!(due < now + period, "{shown:?}: within a period");
-        }
-        assert_eq!(again_after(Shown::Presented, now, period_ms), None, "shown");
-        // Due, nothing changed: presented again as it is, none composed; not before it is due,
-        // never once something changed (a new image is composed then), nor with none waiting.
-        let again = again_after(Shown::InFlight, now, period_ms);
-        let due = again.unwrap_or(now);
-        assert!(presents_kept(again, due, false));
-        assert!(!presents_kept(again, now, false), "not yet due");
-        assert!(!presents_kept(again, due, true), "something changed");
-        assert!(!presents_kept(None, due, false), "none waits");
     }
 
     /// A ring grown by doubling never holds more than the screen the window is on: a window made

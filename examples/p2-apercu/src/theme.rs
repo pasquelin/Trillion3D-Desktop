@@ -133,10 +133,6 @@ pub(crate) const READOUT_MEMORY_DIGITS: u32 = 3;
 /// The longest time of an image the readout writes, in tenths of a millisecond (999,9 ms; a
 /// longer one is written so, in the colour of a refusal).
 pub(crate) const READOUT_MOST_TENTHS: u32 = 9_999;
-/// An image the screen did not take (the GPU still read the place it goes through, or the surface
-/// gave no image) is presented again, its pixels kept, this many periods of the screen later: soon
-/// enough to lose no period, late enough not to keep a core turning while the GPU is busy.
-pub(crate) const PRESENT_AGAIN_PERIODS: f64 = 0.25;
 
 /// The space inside a panel, and at the sides of a bar.
 pub(crate) const INSET: f64 = 8.0;

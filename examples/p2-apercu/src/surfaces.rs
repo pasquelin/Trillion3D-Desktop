@@ -384,10 +384,11 @@ impl SurfaceHost {
         }
     }
 
-    /// Asks the system to draw the surface shown, when it changed.
-    pub(crate) fn request(&self) {
-        if let (Some(_), Some((pane, _))) = (self.shown, self.pane.as_ref())
-            && pane.stale
+    /// Asks the system to draw the surface shown, when it changed and its presenter can take an
+    /// image (else the loop is woken when it can).
+    pub(crate) fn request(&mut self, gpu: &Gpu) {
+        if let (Some(_), Some((pane, _))) = (self.shown, self.pane.as_mut())
+            && pane.wants_drawing(gpu)
         {
             pane.window.request_redraw();
         }

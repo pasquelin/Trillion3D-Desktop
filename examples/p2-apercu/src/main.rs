@@ -55,6 +55,9 @@ mod guard;
 // Who has the hand: where the keys that are no field's go.
 #[cfg(target_os = "macos")]
 mod hand;
+// The thread of presentation of a window, and the hand-off of its images to it.
+#[cfg(target_os = "macos")]
+mod handoff;
 #[cfg(target_os = "macos")]
 mod history;
 #[cfg(target_os = "macos")]

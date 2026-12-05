@@ -72,9 +72,6 @@ const WORLD_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the window stays hidden.
 const HIDDEN_HOLD: Duration = Duration::from_millis(1500);
 
-/// The images the surface may refuse in a row.
-const MAX_MISSES_IN_A_ROW: u32 = 3;
-
 /// The most turns a second the loop may make while nothing shows.
 const MAX_IDLE_TURNS_PER_SECOND: f64 = 30.0;
 
@@ -497,7 +494,6 @@ pub(crate) struct SelfTest {
     /// The images of the step under way that showed its fact, and all its images.
     held: u32,
     images: u32,
-    misses_in_a_row: u32,
     idle_turns: u32,
     woken: bool,
     sizes_reached: u32,
@@ -1453,7 +1449,6 @@ impl SelfTest {
             since: now,
             held: 0,
             images: 0,
-            misses_in_a_row: 0,
             idle_turns: 0,
             woken: false,
             sizes_reached: 0,
@@ -1611,7 +1606,6 @@ impl SelfTest {
     /// An image composed (presented, or not presented because the window is covered), and what
     /// the loop of events saw as it was made.
     pub(crate) fn composed(&mut self, seen: &Seen) {
-        self.misses_in_a_row = 0;
         let (composed, surface, window) = (seen.composed, seen.surface, seen.window);
         if composed != surface || surface != window {
             self.fail(format!(
@@ -1758,16 +1752,6 @@ impl SelfTest {
                 }
                 self.advance();
             }
-        }
-    }
-
-    pub(crate) fn missed(&mut self) {
-        self.misses_in_a_row += 1;
-        if self.misses_in_a_row > MAX_MISSES_IN_A_ROW {
-            self.fail(format!(
-                "the surface gave no image {} times in a row",
-                self.misses_in_a_row
-            ));
         }
     }
 
@@ -1958,16 +1942,6 @@ mod tests {
             });
         }
         assert_eq!(test.step, 1);
-    }
-
-    #[test]
-    fn refused_images_in_a_row_fail() {
-        let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 5, now);
-        for _ in 0..=MAX_MISSES_IN_A_ROW {
-            test.missed();
-        }
-        assert!(matches!(test.next(now, true), Next::Failed(_)));
     }
 
     #[test]
