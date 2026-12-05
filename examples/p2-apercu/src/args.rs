@@ -79,8 +79,10 @@ Options:
                      preview)
   --history <n>      the edits undo keeps (default 64)
   --icons <n>        the icons each of the two generations of the cache of icons holds (an icon
-                     at each of its sides apart; default 512)
-  --icon-bytes <n>   the bytes of coverage each of those generations holds (default 1048576)
+                     at each of its sides apart; the setting controls.text.cache_icons, default
+                     512, for the session)
+  --icon-bytes <n>   the bytes of coverage each of those generations holds (the setting
+                     controls.text.cache_icon_bytes, default 1048576, for the session)
   --camera <x,y,z,yaw,tilt>
                      place the camera of the view at the opening as the bar of the view writes it:
                      where it stands (metres) then its yaw and its tilt (degrees, looking down is
@@ -199,8 +201,9 @@ pub(crate) struct Options {
     pub(crate) project: PathBuf,
     /// The edits undo keeps.
     pub(crate) history: usize,
-    /// The icons and the bytes each of the two generations of the cache of icons holds.
-    pub(crate) icon_bounds: (u32, u32),
+    /// The icons and the bytes each of the two generations of the cache of icons holds, if given:
+    /// written for the session in the settings of the text of the controls.
+    pub(crate) icon_bounds: (Option<usize>, Option<usize>),
     /// Where the camera of the view stands at the opening (x, y, z in metres), its yaw and its
     /// tilt in degrees, as the bar of the view writes them, if asked.
     pub(crate) camera: Option<([f32; 3], f32, f32)>,
@@ -266,10 +269,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         zoom: DEFAULT_ZOOM,
         project: PathBuf::from(DEFAULT_PROJECT),
         history: crate::history::DEPTH,
-        icon_bounds: (
-            t3dd_controls::icons::CACHE_ICONS,
-            t3dd_controls::icons::CACHE_ICON_BYTES,
-        ),
+        icon_bounds: (None, None),
         camera: None,
         spin: None,
         cadence: CadenceRules {
@@ -301,8 +301,8 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 options.swarm = value as u64;
             }
             "--history" => options.history = whole(&name, arguments.next())?,
-            "--icons" => options.icon_bounds.0 = whole_u32(&name, arguments.next())?,
-            "--icon-bytes" => options.icon_bounds.1 = whole_u32(&name, arguments.next())?,
+            "--icons" => options.icon_bounds.0 = Some(whole(&name, arguments.next())?),
+            "--icon-bytes" => options.icon_bounds.1 = Some(whole(&name, arguments.next())?),
             "--zoom" => options.zoom = positive(&name, arguments.next())?,
             "--settings" => {
                 let page = arguments
@@ -521,11 +521,6 @@ fn whole(name: &str, value: Option<OsString>) -> Result<usize, String> {
     }
 }
 
-/// The value of `name`: a whole number above zero that holds in 32 bits.
-fn whole_u32(name: &str, value: Option<OsString>) -> Result<u32, String> {
-    u32::try_from(whole(name, value)?).map_err(|_| format!("{name} needs a smaller number"))
-}
-
 /// The value of `name`: whole milliseconds within `bounds`, both included.
 fn millis_within(
     name: &str,
@@ -581,7 +576,7 @@ mod tests {
         let Ok(Parsed::Run(options)) = parse(words("--icons 64 --icon-bytes 4096")) else {
             panic!("the bounds are read");
         };
-        assert_eq!(options.icon_bounds, (64, 4096));
+        assert_eq!(options.icon_bounds, (Some(64), Some(4096)));
         assert!(parse(words("--icons 0")).is_err());
         assert!(parse(words("--history 1.5")).is_err());
     }

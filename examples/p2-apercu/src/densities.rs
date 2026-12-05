@@ -5,6 +5,7 @@
 //! window of its own draws or hears an event, the text at its density stands in the main window's,
 //! so that the one code of drawing and measuring serves every density (no second copy of it).
 
+use t3dd_controls::settings::TextValues;
 use t3dd_controls::text::Text;
 use t3dd_controls::widgets::Look;
 
@@ -39,6 +40,14 @@ impl Densities {
         match self.texts.iter_mut().find(|text| text.scale() == scale) {
             Some(text) => text.prepare_like(scale, main),
             None => self.texts.push(main.at_density(scale)),
+        }
+    }
+
+    /// Gives the settings of the text of the controls `values` to every text kept, as the main
+    /// window's takes them ([`Text::apply`]). Out of a trade; off the images (a setting changed).
+    pub(crate) fn apply(&mut self, values: &TextValues) {
+        for text in &mut self.texts {
+            text.apply(values);
         }
     }
 

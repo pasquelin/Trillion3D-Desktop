@@ -2,23 +2,28 @@
 //! (`t3dd_settings`) with every set the engine's crates declare, inscribed as the engine
 //! inscribes them at its start (the registry's own, the scheduler's, the engine's, the world's,
 //! the conductor's, then the project's and the scene's as a host passes them), frozen once at
-//! the opening. A line of the window reads a setting here by its name, and the commands
+//! the opening, with the settings of the text of the controls (`controls.text.*`, which the
+//! editor's text follows, `t3dd_controls::text::Text::apply`). A line of the window reads a
+//! setting here by its name, and the commands
 //! `preview.setting.set` and `preview.setting.clear` write it here, in the source of the
 //! session, through one batch of the registry.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName};
+use t3dd_controls::settings::TextValues;
 use t3dd_reflect::{NumericRange, Reflect, VariantDesc};
 use t3dd_settings::commands::SETTING_MODULE;
 use t3dd_settings::{
-    Address, ClearRequest, ClearWhat, EntryValue, Lookup, Position, ReplyOutcome, ScalarKind,
-    SettingKey, SettingKind, SettingTarget, SettingValue, Settings, SettingsBatch, SettingsBuilder,
-    SettingsEntry, SettingsRegistry, Source, VersionOut, WriteRequest,
+    Address, ClearRequest, ClearWhat, EntryValue, FieldIndex, Lookup, Position, ReplyOutcome,
+    ScalarKind, SettingKey, SettingKind, SettingSetValue, SettingTarget, SettingValue, Settings,
+    SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry, Source, VersionOut,
+    WriteRequest,
 };
 
 /// The modules the sets are inscribed for, as the engine inscribes them; the preview's own.
 const ENGINE_MODULE: ModuleName = ModuleName("engine");
 const ECS_MODULE: ModuleName = ModuleName("ecs");
 const FRAME_MODULE: ModuleName = ModuleName("frame");
+const CONTROLS_MODULE: ModuleName = ModuleName("controls");
 const PREVIEW_MODULE: ModuleName = ModuleName("preview");
 
 /// Setting bound (preview.most_boxes): the most boxes a swarm takes, from `--swarm` as from the
@@ -151,6 +156,12 @@ pub(crate) struct EngineSettings {
     /// The settings of the preview as they stand, read again after each write: a key pressed,
     /// a line of the wheel or a command reads them without a search of the registry.
     preview_now: PreviewSettings,
+    /// Where the settings of the text of the controls lie, in the order of their set.
+    text_keys: Box<[SettingKey]>,
+    /// The settings of the text of the controls as they stand, read again after each write that
+    /// changed one, and how many times they changed: the text of the editor follows them.
+    text_now: TextValues,
+    text_version: u64,
 }
 
 impl std::fmt::Debug for EngineSettings {
@@ -213,6 +224,11 @@ impl EngineSettings {
         builder
             .add_set(PREVIEW_MODULE, PreviewSettings::DECL)
             .map_err(|error| failed("preview.*", &error))?;
+        // The text of the controls the editor draws with; the look of the controls follows its
+        // settings with the lot that reads them (docs/design/editeur.md §14.1, E2).
+        builder
+            .add_set(CONTROLS_MODULE, TextValues::DECL)
+            .map_err(|error| failed("controls.text.*", &error))?;
         let (registry, _) = builder
             .freeze()
             .map_err(|error| failed("the registry of settings", &error))?;
@@ -231,6 +247,11 @@ impl EngineSettings {
             key_steps: found("preview.key_steps")?,
             log_lines: found("preview.log_lines")?,
         };
+        let text_keys = TextValues::DECL
+            .settings
+            .iter()
+            .map(|setting| found(setting.name))
+            .collect::<Result<_, _>>()?;
         let mut settings = Self {
             registry,
             sources,
@@ -239,8 +260,12 @@ impl EngineSettings {
             invocation: 0,
             preview,
             preview_now: PreviewSettings::default(),
+            text_keys,
+            text_now: TextValues::default(),
+            text_version: 0,
         };
         settings.preview_now = settings.read_preview();
+        settings.text_now = settings.read_text();
         Ok(settings)
     }
 
@@ -272,6 +297,32 @@ impl EngineSettings {
             log_lines: u32::try_from(whole(keys.log_lines, defaults.log_lines.into()))
                 .unwrap_or(defaults.log_lines),
         }
+    }
+
+    /// The settings of the text of the controls as they stand.
+    pub(crate) fn text(&self) -> &TextValues {
+        &self.text_now
+    }
+
+    /// How many times the settings of the text of the controls changed since the opening: the
+    /// text of the editor takes them again only when it moved.
+    pub(crate) fn text_version(&self) -> u64 {
+        self.text_version
+    }
+
+    /// The settings of the text of the controls read from the registry, each into its field of
+    /// the set by its rank. A value the registry would not hold (none: never) leaves its default.
+    fn read_text(&self) -> TextValues {
+        let mut values = TextValues::default();
+        for (rank, key) in self.text_keys.iter().enumerate() {
+            if let (Ok(field), Some(value)) = (u16::try_from(rank), self.value(*key)) {
+                // A kind that does not fit (none: the registry holds the kind declared) leaves
+                // the default.
+                let written = values.write(FieldIndex(field), value);
+                debug_assert!(written.is_ok(), "the registry holds the kind declared");
+            }
+        }
+        values
     }
 
     /// How many writes were asked (each written or refused): what reads the settings reads them
@@ -409,6 +460,11 @@ impl EngineSettings {
             self.batch.give_back_version(version);
         }
         self.preview_now = self.read_preview();
+        let text = self.read_text();
+        if text != self.text_now {
+            self.text_now = text;
+            self.text_version += 1;
+        }
         match self.out.replies.first().map(|reply| &reply.outcome) {
             Some(ReplyOutcome::Written(Err(_)) | ReplyOutcome::Cleared(Err(_))) => {
                 Err(Refusal::Unfit)
@@ -517,6 +573,66 @@ mod tests {
             Err(Refusal::Unfit),
             "no more boxes than a machine holds"
         );
+    }
+
+    /// The settings of the text of the controls are the registry's: their defaults the text's,
+    /// a write of one read back in the values the text takes, their version moved by it alone.
+    #[test]
+    fn the_settings_of_the_text_hold_their_defaults_and_follow_a_write_of_their_own() {
+        let Ok(mut settings) = EngineSettings::open() else {
+            panic!("the registry of settings opens");
+        };
+        assert_eq!(*settings.text(), TextValues::default());
+        let version = settings.text_version();
+        assert_eq!(settings.set("preview.log_lines", "16"), Ok(()));
+        assert_eq!(settings.text_version(), version, "another setting written");
+        assert_eq!(settings.set("controls.text.size_body", "20"), Ok(()));
+        assert_eq!(settings.text().size_body, 20.0);
+        assert_eq!(settings.text_version(), version + 1);
+        assert_eq!(settings.set("controls.text.mono_family", "Menlo"), Ok(()));
+        assert_eq!(settings.text().mono_family, "Menlo");
+        assert_eq!(settings.reset("controls.text.size_body"), Ok(()));
+        assert_eq!(settings.text().size_body, TextValues::default().size_body);
+        assert_eq!(settings.text_version(), version + 3);
+    }
+
+    /// A value of the text of the controls changed in the registry changes the text made from it
+    /// with no restart: a line of the body is laid again at its new size, taller and wider; the
+    /// texts at the other densities follow (lot E1b, editeur.md amendment 2, point 3.3).
+    #[test]
+    fn changing_the_size_of_the_body_changes_the_line_with_no_restart() {
+        use crate::densities::Densities;
+        use t3dd_controls::text::{Style, Text};
+        let Ok(mut settings) = EngineSettings::open() else {
+            panic!("the registry of settings opens");
+        };
+        let mut text = Text::load(
+            Some(std::path::Path::new(crate::args::DEFAULT_FONT)),
+            settings.text(),
+        );
+        text.prepare(2.0);
+        let mut densities = Densities::new();
+        densities.ready(&text, 1.0);
+        let words = "Background of the sky";
+        let before = (
+            text.line_height(Style::Body),
+            text.width(Style::Body, words),
+        );
+        assert!(!text.apply(settings.text()), "nothing changed yet");
+        let size = TextValues::default().size_body * 1.5;
+        assert_eq!(
+            settings.set("controls.text.size_body", &size.to_string()),
+            Ok(())
+        );
+        densities.apply(settings.text());
+        assert!(text.apply(settings.text()), "the text takes the new size");
+        let after = (
+            text.line_height(Style::Body),
+            text.width(Style::Body, words),
+        );
+        assert!(after.0 > before.0, "taller: {before:?} then {after:?}");
+        assert!(after.1 > before.1, "wider: {before:?} then {after:?}");
+        assert!(!text.apply(settings.text()), "taken once");
     }
 
     /// What each write replaces (the value, the source, the answers) is freed before the next:

@@ -648,6 +648,8 @@ struct Running {
     /// The values the look of the controls is made from (`controls.look.*`): their defaults, the
     /// chart.
     look_values: LookValues,
+    /// The version of the settings of the text of the controls the text took last.
+    text_version: u64,
     system_menu: SystemMenu,
     /// Whether an image is asked: an event came, a command plays, the window changed.
     woken: bool,
@@ -1867,6 +1869,7 @@ impl Running {
         }
         self.follow_language();
         self.follow_text_scale();
+        self.follow_text_values();
     }
 
     /// The text of the whole interface follows the line of its size in the window of settings:
@@ -1879,6 +1882,22 @@ impl Running {
             return;
         }
         self.text_laid_again();
+    }
+
+    /// The text of the whole interface follows the settings of the text of the controls
+    /// (`controls.text.*`) when one changed, with no restart: the texts at the other densities
+    /// with it, and every place that lays text out does it again.
+    fn follow_text_values(&mut self) {
+        let settings = &self.session.settings;
+        if settings.text_version() == self.text_version {
+            return;
+        }
+        self.text_version = settings.text_version();
+        let values = settings.text();
+        self.densities.apply(values);
+        if self.text.apply(values) {
+            self.text_laid_again();
+        }
     }
 
     /// What was laid out with the text is laid out again, and drawn: the panels, the window of
@@ -5970,6 +5989,19 @@ impl App {
             rate_hz.filter(|hz| *hz > 0).unwrap_or(ASSUMED_RATE_HZ),
             self.options.history,
         )?;
+        // The bounds of the cache of icons the command line gave, for the session.
+        let bounds = [
+            (TextValues::CACHE_ICONS, self.options.icon_bounds.0),
+            (TextValues::CACHE_ICON_BYTES, self.options.icon_bounds.1),
+        ];
+        for (setting, bound) in bounds {
+            if let (Some(bound), Some(decl)) = (bound, setting.decl()) {
+                session
+                    .settings
+                    .set(decl.name, &bound.to_string())
+                    .map_err(|refusal| format!("{}: {refusal:?}", decl.name))?;
+            }
+        }
         // The layout the person left, unless the self-test or a snapshot wants the opening's.
         let mut log = Log::of(session.settings.preview());
         if let Some(path) = self.preferences_file(crate::layout::FILE_NAME) {
@@ -5999,19 +6031,13 @@ impl App {
             system_buttons,
             system,
             look_values: LookValues::default(),
+            text_version: session.settings.text_version(),
             adapter_name: adapter.name,
             layer: Canvas::with_capacity(largest_pixels),
             layer_stale: true,
             frame: Canvas::with_capacity(largest_pixels),
             frame_holds: None,
-            text: Text::load(
-                Some(&self.options.font),
-                &TextValues {
-                    cache_icons: self.options.icon_bounds.0,
-                    cache_icon_bytes: self.options.icon_bounds.1,
-                    ..TextValues::default()
-                },
-            ),
+            text: Text::load(Some(&self.options.font), session.settings.text()),
             host,
             session,
             space: Space::new(largest_pixels),
