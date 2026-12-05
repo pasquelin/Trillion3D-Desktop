@@ -149,7 +149,9 @@ impl<T: Reflected> ValueQueue for Values<T> {
     }
 
     /// The capacity of the rows. The spare slot lives in the queue itself, like its other
-    /// fields, and is never counted: neither `trim` nor `clear` gives its bytes back.
+    /// fields, and is never counted: neither `trim` nor `clear` gives its bytes back, the slot
+    /// stays. The memory a copy left in it owns is freed by `trim` and by `clear`, without
+    /// being counted.
     fn held(&self) -> u64 {
         u64::try_from(self.rows.capacity().saturating_mul(size_of::<Option<T>>()))
             .unwrap_or(u64::MAX)
@@ -1098,10 +1100,7 @@ mod tests {
         assert!(!without_references(<Vec<Outer> as Reflected>::TYPE_DESC));
         assert!(!without_references(<Holder as Reflected>::TYPE_DESC));
         assert!(!without_references(<Inner as Reflected>::TYPE_DESC));
-        // Two levels of composite, judged as soon as the build lets a judgment enter two; a
-        // type that contains itself twice is judged through its loop, entered three times at
-        // most (the compiler gives a constant no single address: the tree the test names, then
-        // the one its lists name, once for each list).
+        // Two levels of composite, judged as soon as the build lets a judgment enter two.
         assert_eq!(
             without_references(<NumberHolder as Reflected>::TYPE_DESC),
             REFERENCE_DEPTH >= 2
@@ -1110,9 +1109,20 @@ mod tests {
             without_references(<Vec<Vertex> as Reflected>::TYPE_DESC),
             REFERENCE_DEPTH >= 2
         );
-        if REFERENCE_DEPTH >= 3 {
-            assert!(without_references(<Tree as Reflected>::TYPE_DESC));
-        }
+        // A type that contains itself twice is judged through its loop: each description of it
+        // entered once on the way, however many the compiler gives it (a constant has no single
+        // address). Judged with room for as many composites as the deepest build enters,
+        // whatever this build, so that the count of those descriptions does not matter.
+        let mut composites = u32::try_from(crate::settings::REFERENCE_DEPTH_MOST).unwrap_or(0);
+        assert_eq!(
+            judge(
+                <Tree as Reflected>::TYPE_DESC,
+                None,
+                &mut composites,
+                &mut Judged::new()
+            ),
+            Verdict::No
+        );
     }
 
     /// A chain of distinct types, each holding the next twice, 31 composites deep: the
