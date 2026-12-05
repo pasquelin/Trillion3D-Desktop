@@ -334,8 +334,6 @@ impl World {
     /// The key of `Placement` in this build; `UnknownType` when the module `spatial` is not
     /// declared.
     fn placement_key(&self) -> Result<crate::registry::ComponentKey, EcsError> {
-        self.types()
-            .key_of::<Placement>()
-            .ok_or(EcsError::UnknownType)
+        self.spatial_key::<Placement>()
     }
 }

@@ -22,7 +22,7 @@ pub const PARENT_LINK_NAME: &str = ParentLink::DECL.stable_name();
 impl World {
     /// The key of `T`, a type of the module `spatial`: a single search of the types, for the
     /// one type a read needs; `UnknownType` when it is not declared.
-    fn spatial_key<T: Component>(&self) -> Result<ComponentKey, EcsError> {
+    pub(super) fn spatial_key<T: Component>(&self) -> Result<ComponentKey, EcsError> {
         self.types().key_of::<T>().ok_or(EcsError::UnknownType)
     }
 
