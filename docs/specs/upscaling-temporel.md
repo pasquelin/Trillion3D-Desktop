@@ -550,8 +550,8 @@ Constats de lecture ; aucune mesure.
   convolutions, l'anti-crénelage spatial de rejet, la visualisation interne, le reste du
   shader d'upscale spatial, la détection de géométrie fine en détail. Les algorithmes sont
   décrits par leur effet, pas par leur formule.
-- Non lu : l'ancien anti-crénelage temporel (legacy, ignoré) ; la fin du calcul exact de
-  la pré-exposition [à vérifier] ; le comportement de l'historique TSR en écran partagé
+- Lu depuis, dans `ombres-ciel-et-image` (section 4.9) : le calcul de la pré-exposition : teinte de la scène, multipliée par l'exposition de la frame précédente relue du GPU avec retard, multipliée par l'exposition locale moyenne ; le même nombre pré-expose l'éclairage et tous les historiques temporels.
+- Non lu : l'ancien anti-crénelage temporel (legacy, ignoré) ; le comportement de l'historique TSR en écran partagé
   [à vérifier] ; la liaison exacte entre la boucle de frame et l'événement de résolution
   dynamique (relève de `presentation-et-latence`).
 - Non lu `[à vérifier]` : la durée réelle de compilation des permutations d'onde, et les effets d'un GPU Apple sur la précision 16 bits (réglages propres à certains fournisseurs de GPU de bureau).
