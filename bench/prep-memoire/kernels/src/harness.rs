@@ -1,6 +1,7 @@
-//! What every part shares: the settings given by the command, the pseudo-random draws, the
-//! samples bounded by time, the records of the cases, the rounds that interleave the cases of a
-//! group, and the histogram of single timings.
+//! What every part shares: the settings given by the command, the samples bounded by time, the
+//! records of the cases, the rounds that interleave the cases of a group, and the histogram of
+//! single timings. The pseudo-random draws come from `bench_runner::SplitMix64`, the generator
+//! every bench shares.
 
 use bench_runner::SplitMix64;
 use serde_json::{Map, Value, json};

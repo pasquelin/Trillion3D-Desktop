@@ -56,6 +56,11 @@ const MODES_SPREAD: u64 = 4;
 /// The fewest codes a tool answers with, and the spread drawn above it (3 to 7 of the eight).
 const CODES_FEWEST: usize = 3;
 const CODES_SPREAD: u64 = 5;
+/// Fixed (math): what the index of a tool is multiplied by before it is mixed (exclusive or)
+/// with the seed: it sets the draws of each tool apart from those of the others. Any odd number
+/// would do (an odd multiplier keeps two indices apart); part of what the catalogue is, not a
+/// setting.
+const TOOL_MIX: u64 = 0x2545_F491_4F6C_DD1D;
 
 fn string_property(draw: &mut SplitMix64, noun: &str) -> Value {
     json!({
@@ -144,7 +149,7 @@ fn output_schema(draw: &mut SplitMix64) -> Map<String, Value> {
 
 /// The tool `index` of the catalogue drawn from `seed`.
 fn tool(index: u64, seed: u64) -> Tool {
-    let mut draw = SplitMix64::new(seed ^ index.wrapping_mul(0x2545_F491_4F6C_DD1D));
+    let mut draw = SplitMix64::new(seed ^ index.wrapping_mul(TOOL_MIX));
     let domain = pick(&mut draw, &DOMAINS);
     let verb = pick(&mut draw, &VERBS);
     let name = format!("{domain}.{verb}_{index:04}");

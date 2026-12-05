@@ -158,6 +158,12 @@ const RETURN_MODES: [&str; 2] = [MODE_PURGE_ZERO, MODE_NUDGE];
 /// Every mode of A5 a run may hold, for the names it writes.
 const ALL_A5_MODES: [&str; 4] = ["idle", "active", MODE_PURGE_ZERO, MODE_NUDGE];
 
+/// Fixed (math): what the number of a pass is multiplied by before it is mixed (exclusive or)
+/// with the seed, to draw the order of its launches: it sets the order of each pass apart from
+/// the others. Any odd number would do (an odd multiplier keeps two passes apart); part of what
+/// the order is, not a setting.
+const PASS_MIX: u64 = 0x2545_F491_4F6C_DD1D;
+
 /// The result of the first measure, and of the complements (`--output` writes elsewhere).
 const FIRST_OUTPUT: &str = "bench/resultats/P1/prep-memoire.json";
 const COMPLEMENTS_OUTPUT: &str = "bench/resultats/P1/prep-memoire-suite.json";
@@ -1361,10 +1367,7 @@ fn plan_launches(p: &Params, run: u64) -> Vec<Launch> {
     } else {
         plan_first_measure(p, run)
     };
-    shuffle(
-        &mut out,
-        p.whole("seed") ^ run.wrapping_mul(0x2545_F491_4F6C_DD1D),
-    );
+    shuffle(&mut out, p.whole("seed") ^ run.wrapping_mul(PASS_MIX));
     out
 }
 

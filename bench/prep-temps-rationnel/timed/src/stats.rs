@@ -43,12 +43,18 @@ pub fn series(samples: &[f64]) -> Value {
     })
 }
 
+/// Fixed (math): what the tag of a [`stream`] is multiplied by before it is mixed (exclusive or)
+/// with the seed: it sets the sequence of each use of one seed apart from the others. Any odd
+/// number would do (an odd multiplier keeps two tags apart); part of what the draws are, not a
+/// setting.
+const STREAM_MIX: u64 = 0xD6E8_FEB8_6659_FD93;
+
 /// The pseudo-random numbers of the bench (orders of the rounds, frames drawn over a day), on
 /// the generator every bench shares: a stream from `seed`, the seed the result writes, mixed
 /// with `stream` so that two uses of one seed differ, its first number left out. A draw below a
 /// bound leans to the low numbers by at most `bound / 2⁶⁴`: under 10⁻¹² for a day of frames.
 pub fn stream(seed: u64, stream: u64) -> SplitMix64 {
-    let mut rng = SplitMix64::new(seed ^ stream.wrapping_mul(0xD6E8_FEB8_6659_FD93));
+    let mut rng = SplitMix64::new(seed ^ stream.wrapping_mul(STREAM_MIX));
     rng.next_u64();
     rng
 }
