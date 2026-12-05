@@ -4,7 +4,8 @@
 //! link `spatial.parent`.
 
 use t3dd_ecs::spatial::{
-    ChildPlace, HierarchyDepth, PARENT_LINK_NAME, PROPAGATE, ParentLink, ParentRefusal,
+    ChildPlace, GlobalPlacement, HierarchyDepth, HierarchyLinks, PARENT_LINK_NAME, PROPAGATE,
+    ParentLink, ParentRefusal,
 };
 use t3dd_ecs::{EcsError, EntityHandle, World};
 
@@ -280,6 +281,44 @@ fn a_child_set_at_a_place_among_its_siblings() -> Outcome {
         Err(EcsError::NoSuchRow)
     );
     assert_eq!(children(&world, root)?, [e, a, d, b, c]);
+    Ok(())
+}
+
+/// A child set again under its parent, at the place it holds: first, last, before its next
+/// sibling, after its previous one. Nothing changes: no version of the types of the hierarchy
+/// moves, the keeper applies nothing and writes nothing, the order of the siblings is kept.
+#[test]
+fn a_child_set_at_its_own_place_changes_nothing() -> Outcome {
+    let mut world = world()?;
+    let here = placement([0.0; 3], 0.0, [1.0; 3]);
+    let root = spawn(&mut world, here, None)?;
+    let a = spawn(&mut world, here, Some(root))?;
+    let b = spawn(&mut world, here, Some(root))?;
+    let c = spawn(&mut world, here, Some(root))?;
+    // A step played, so that a change made now is marked past the versions of the tree.
+    let next = crate::track::next(&world);
+    crate::track::track_step(&mut world, next)?;
+    let types = world.types();
+    let keys = [
+        types.key_of::<ParentLink>().ok_or("parent link")?,
+        types.key_of::<HierarchyLinks>().ok_or("links")?,
+        types.key_of::<HierarchyDepth>().ok_or("depth")?,
+        types.key_of::<GlobalPlacement>().ok_or("global")?,
+    ];
+    let versions = |world: &World| {
+        keys.iter()
+            .map(|&key| world.type_version(key))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let versions_before = versions(&world)?;
+    let status_before = world.hierarchy_status()?;
+    world.set_parent_now(a, Some(root), ChildPlace::First)?;
+    world.set_parent_now(c, Some(root), ChildPlace::Last)?;
+    world.set_parent_now(b, Some(root), ChildPlace::Before(c))?;
+    world.set_parent_now(b, Some(root), ChildPlace::After(a))?;
+    assert_eq!(versions(&world)?, versions_before);
+    assert_eq!(world.hierarchy_status()?, status_before);
+    assert_eq!(children(&world, root)?, [a, b, c]);
     Ok(())
 }
 
