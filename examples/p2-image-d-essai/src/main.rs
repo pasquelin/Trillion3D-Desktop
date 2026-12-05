@@ -1,10 +1,10 @@
 //! The first image of the engine, written to a PNG file without a window, or shown in a window.
 //!
 //! The module `gpu` opens its device on the reference backend (`gpu.backend = reference`,
-//! `gpu.headless = offscreen`), or on Metal (`--backend metal`). A test pattern is sent through a background region of the upload
-//! ring and copied into a texture; a part of it is cleared in a render pass and copied in; the
-//! texture is then written to a file by the command `gpu.texture.export`, called through the
-//! registry as any client calls it.
+//! `gpu.headless = offscreen`), or on Metal (`--backend metal`). A test pattern is sent through a
+//! background region of the upload ring and copied into a texture; a part of it is cleared in a
+//! render pass and copied in; the texture is then written to a file by the command
+//! `gpu.texture.export`, called through the registry as any client calls it.
 //!
 //! The example is a tool, and no thread of an image exists: its main thread serves the host of
 //! the modules itself, on a scheduler it starts, and plays node S2 of the registry. It reaches
@@ -267,6 +267,7 @@ impl Options {
             backend: BackendChoice::Reference,
             window: None,
         };
+        let mut shown_ms = None;
         let mut minimize_at_ms = None;
         let mut minimized_ms = DEFAULT_MINIMIZED_MS;
         let mut arguments = arguments.into_iter();
@@ -294,22 +295,19 @@ impl Options {
                         }
                     }
                 }
-                "--window" => {
-                    options.window = Some(WindowRun {
-                        shown_ms: number_of(&option, &value)?,
-                        minimize_at_ms: None,
-                        minimized_ms,
-                    });
-                }
+                "--window" => shown_ms = Some(number_of(&option, &value)?),
                 "--minimize-at-ms" => minimize_at_ms = Some(number_of(&option, &value)?),
                 "--minimized-ms" => minimized_ms = number_of(&option, &value)?,
                 _ => return Err(format!("unknown option {option}")),
             }
         }
-        match &mut options.window {
-            Some(window) if options.backend == BackendChoice::Metal => {
-                window.minimize_at_ms = minimize_at_ms;
-                window.minimized_ms = minimized_ms;
+        match shown_ms {
+            Some(shown_ms) if options.backend == BackendChoice::Metal => {
+                options.window = Some(WindowRun {
+                    shown_ms,
+                    minimize_at_ms,
+                    minimized_ms,
+                });
             }
             Some(_) => return Err("--window takes --backend metal: a window shows Metal's".into()),
             None if minimize_at_ms.is_some() => {
@@ -803,10 +801,10 @@ impl Session {
 }
 
 /// One step on `device`: a lease of a background region, then two textures of `format`, the test
-/// pattern `pattern` of `size` sent and copied into the first, the second cleared in a render pass and
-/// copied into the middle of the first; submitted off the image on the main queue with the lease,
-/// then waited for at most `wait`. The first texture; `None` when every background region is
-/// busy, nothing made.
+/// pattern `pattern` of `size` sent and copied into the first, the second cleared in a render pass
+/// and copied into the middle of the first; submitted off the image on the main queue with the
+/// lease, then waited for at most `wait`. The first texture; `None` when every background region
+/// is busy, nothing made.
 fn draw_step(
     device: &GpuDevice,
     pattern: &[u8],
@@ -935,17 +933,17 @@ fn draw_step(
 /// Runs the example with `options`, a file being written made aside in a folder of the
 /// temporary folder of the system, removed at the end.
 fn run(options: &Options) -> Outcome<Report> {
-    let backup = backup_folder();
-    let ran = run_in(options, backup.clone());
-    // Nothing is left on the machine, whatever the outcome; a folder never made is no failure.
-    let _ = std::fs::remove_dir_all(&backup);
-    ran
+    in_backup(|backup| run_in(options, backup))
 }
 
-/// The folder a file being written is made aside in, in the temporary folder of the system, of
-/// this process.
-fn backup_folder() -> PathBuf {
-    std::env::temp_dir().join(format!("p2-image-d-essai-{}", std::process::id()))
+/// What `work` gives, a file being written made aside in a folder of this process in the
+/// temporary folder of the system, removed once `work` is done.
+fn in_backup<T>(work: impl FnOnce(PathBuf) -> T) -> T {
+    let backup = std::env::temp_dir().join(format!("p2-image-d-essai-{}", std::process::id()));
+    let done = work(backup.clone());
+    // Nothing is left on the machine, whatever the outcome; a folder never made is no failure.
+    let _ = std::fs::remove_dir_all(&backup);
+    done
 }
 
 /// The time between two service points the loop of a window serves: one step of the host.
@@ -957,11 +955,7 @@ fn service_period() -> Duration {
 /// Shows the test pattern in a window as `run` says, under Metal: the report of its images.
 #[cfg(target_os = "macos")]
 fn show_window(options: &Options, run: WindowRun) -> Outcome<String> {
-    let backup = backup_folder();
-    let shown = window::show(options, run, backup.clone());
-    // Nothing is left on the machine, whatever the outcome.
-    let _ = std::fs::remove_dir_all(&backup);
-    Ok(shown?.lines())
+    Ok(in_backup(|backup| window::show(options, run, backup))?.lines())
 }
 
 /// A window is shown under Metal only, on the systems of Apple where this example opens one.

@@ -3945,9 +3945,9 @@ pub(crate) mod tests {
     /// `close_counts_its_wait_from_the_stop_noted` (F3, `docs/design/gpu.md` amendment 26 line 1),
     /// on the machine of measure: a device opened with `close_wait` at 150 ms, its GPU held past
     /// the wait by a batch that copies its buffers. The stop noted, then 100 ms, the destruction
-    /// ends within 50 ms and a step of the close (and a slack of the machine), the objects kept and counted; a second note 100
-    /// ms after the first does not push the deadline; without a note, the destruction lasts at
-    /// least 150 ms. Fault seen failing: the deadline counted from the start of the destruction,
+    /// ends within 50 ms and a step of the close (and a slack of the machine), the objects kept
+    /// and counted; a second note 100 ms after the first does not push the deadline; without a
+    /// note, the destruction lasts at least 150 ms. Fault seen failing: the deadline counted from the start of the destruction,
     /// which then lasts 150 ms.
     #[test]
     fn close_counts_its_wait_from_the_stop_noted() {

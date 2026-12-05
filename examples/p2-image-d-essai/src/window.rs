@@ -14,8 +14,9 @@
 //! shown again.
 
 use core::time::Duration;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -103,7 +104,7 @@ pub(crate) struct WindowReport {
     /// The rate the link was asked, in hertz.
     pub(crate) rate_hz: f32,
     /// The times of each phase.
-    pub(crate) phases: [PhaseTimes; 3],
+    pub(crate) phases: [PhaseTimes; PHASES.len()],
     /// The acquisitions of the layer that waited past its bound.
     pub(crate) expired_acquisitions: u64,
     /// The times of presentation the surface gave.
@@ -140,21 +141,21 @@ impl WindowReport {
 }
 
 /// What the thread of presentation gives back at its end: the surface, to end on the main thread.
-type Returned = (GpuSurface, [PhaseTimes; 3], Option<String>);
+type Returned = (GpuSurface, [PhaseTimes; PHASES.len()], Option<String>);
 
 /// What the main thread shares with the thread of presentation.
 struct Shared {
     /// Raised to end the thread.
     stop: AtomicBool,
     /// The phase the window is in, written by the main thread.
-    phase: core::sync::atomic::AtomicUsize,
+    phase: AtomicUsize,
 }
 
 /// The window, the session and the thread of presentation, on the loop of the window.
 struct Shown<'o> {
     options: &'o Options,
     /// Where a file being written is made aside.
-    backup: std::path::PathBuf,
+    backup: PathBuf,
     run: WindowRun,
     session: Option<Session>,
     window: Option<Arc<Window>>,
@@ -170,11 +171,7 @@ struct Shown<'o> {
 
 /// Shows the test pattern in a window as `options` and `run` say, then ends: the times of its
 /// images.
-pub(crate) fn show(
-    options: &Options,
-    run: WindowRun,
-    backup: std::path::PathBuf,
-) -> Outcome<WindowReport> {
+pub(crate) fn show(options: &Options, run: WindowRun, backup: PathBuf) -> Outcome<WindowReport> {
     let event_loop = EventLoop::new()?;
     let mut shown = Shown {
         options,
@@ -187,7 +184,7 @@ pub(crate) fn show(
         back: None,
         shared: Arc::new(Shared {
             stop: AtomicBool::new(false),
-            phase: core::sync::atomic::AtomicUsize::new(0),
+            phase: AtomicUsize::new(0),
         }),
         began: None,
         extent: options.size,
@@ -383,7 +380,7 @@ fn present_by_the_link(
     let Ok(mut surface) = lent.recv() else {
         return;
     };
-    let mut phases = [PhaseTimes::default(); 3];
+    let mut phases = [PhaseTimes::default(); PHASES.len()];
     let mut first_refusal = None;
     let mut last = None::<Instant>;
     let mut frame = 0_u64;
