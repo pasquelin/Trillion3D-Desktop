@@ -45,6 +45,8 @@ impl<V> Default for BlockNode<V> {
 /// A sum by pairs aligned on the rank of the rows, the same for any machine.
 pub struct ReduceInOrder<V> {
     cases: BlockOutput<BlockNode<V>>,
+    /// Whether a round began and was not finished yet: its cases are the nodes of this round.
+    open: bool,
 }
 
 impl<V: PairwiseSum> ReduceInOrder<V> {
@@ -52,6 +54,7 @@ impl<V: PairwiseSum> ReduceInOrder<V> {
     pub fn with_capacity(blocks: u32) -> Self {
         Self {
             cases: BlockOutput::with_capacity(blocks, BlockNode::default),
+            open: false,
         }
     }
 
@@ -61,7 +64,9 @@ impl<V: PairwiseSum> ReduceInOrder<V> {
         if self.cases.capacity() < blocks {
             self.cases.grow(blocks, BlockNode::default);
         }
-        self.cases.begin(blocks).map_err(output_error)
+        self.cases.begin(blocks).map_err(output_error)?;
+        self.open = true;
+        Ok(())
     }
 
     /// The node of the block `block`, by the batch that treats it: the sum of `values`, the
@@ -123,7 +128,12 @@ impl<V: PairwiseSum> ReduceInOrder<V> {
     /// not known. A block of the round that no batch wrote is refused (`NoSuchRow`): a hole in
     /// the tree would give a wrong sum, never an empty one (a block where no row counted writes
     /// its node, absent). Held by `&mut`, no case can be borrowed while the tree ends.
+    /// `finish` closes the round, ended or refused: a `finish` without a `begin` since the
+    /// last one is refused (`NoSuchRow`), never the sum of the round before.
     pub fn finish(&mut self) -> Result<Option<V>, EcsError> {
+        if !core::mem::replace(&mut self.open, false) {
+            return Err(EcsError::NoSuchRow);
+        }
         let mut total: Option<V> = None;
         let mut current: Option<(u32, u128)> = None;
         let mut tree = GroupTree::new();
@@ -556,6 +566,22 @@ mod tests {
             Err(EcsError::NoSuchRow)
         );
         assert_eq!(sum.finish(), Ok(Some(15.0)));
+        Ok(())
+    }
+
+    /// `finish` closes the round: a second `finish` without a new `begin` is refused, never
+    /// the sum of the round before, and the round after counts again.
+    #[test]
+    fn a_second_finish_without_a_round_is_refused() -> Result<(), EcsError> {
+        let mut sum = ReduceInOrder::<f32>::with_capacity(2);
+        sum.begin(2)?;
+        sum.write_block(0, ArchetypeId(0), 0, 0, &mut [1.0])?;
+        sum.write_block(1, ArchetypeId(0), 0, 1, &mut [2.0])?;
+        assert_eq!(sum.finish(), Ok(Some(3.0)));
+        assert_eq!(sum.finish(), Err(EcsError::NoSuchRow));
+        sum.begin(1)?;
+        sum.write_block(0, ArchetypeId(0), 0, 0, &mut [4.0])?;
+        assert_eq!(sum.finish(), Ok(Some(4.0)));
         Ok(())
     }
 
