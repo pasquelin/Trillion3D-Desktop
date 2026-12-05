@@ -2137,18 +2137,14 @@ impl Config {
     /// then the fields of the lines the page shows that the window sets, in their order, turning
     /// round at the ends; none when the window has no other. No allocation.
     fn field_after(&self, from: Focus, backward: bool) -> Option<Focus> {
-        let fields = std::iter::once(Focus::Search).chain(self.items.iter().filter_map(|item| {
-            match *item {
-                Item::Row(index)
-                    if self.rows.get(index).is_some_and(|row| {
-                        row.settable() && matches!(row.control, Control::Text(_) | Control::Number(..))
-                    }) =>
-                {
-                    Some(Focus::Row(index))
-                }
-                _ => None,
-            }
-        }));
+        let typed = |row: &Row| {
+            row.settable() && matches!(row.control, Control::Text(_) | Control::Number(..))
+        };
+        let rows = self.items.iter().filter_map(|item| match *item {
+            Item::Row(index) if self.rows.get(index).is_some_and(typed) => Some(Focus::Row(index)),
+            _ => None,
+        });
+        let fields = std::iter::once(Focus::Search).chain(rows);
         let count = fields.clone().count();
         // A field no longer shown (its page left): the walk starts from the search.
         let at = fields.clone().position(|field| field == from).unwrap_or(0);
@@ -3754,7 +3750,11 @@ mod tests {
                 None => panic!("Tab left no field with the keys"),
             }
         }
-        assert_eq!(config.focus, Some(Focus::Search), "past the last field, the search");
+        assert_eq!(
+            config.focus,
+            Some(Focus::Search),
+            "past the last field, the search"
+        );
         assert!(config.search.is_editing());
         // A page of numbers: Tab types in the next one.
         let mut config = window(&session, setup, PageId::Physics);
@@ -4256,7 +4256,10 @@ mod tests {
         let is_colour = |row: &Row| matches!(row.control, Control::Color(_));
         let (index, swatch) = shown_line(config, PageId::Appearance, &is_colour, setup);
         let row = &mut config.rows[index];
-        assert!(!row.settable(), "the accent is greyed while the editor does not apply it");
+        assert!(
+            !row.settable(),
+            "the accent is greyed while the editor does not apply it"
+        );
         row.greyed = None;
         if let Control::Color(field) = &mut row.control {
             field.disabled = false;

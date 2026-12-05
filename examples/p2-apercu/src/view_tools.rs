@@ -1173,7 +1173,11 @@ mod tests {
             assert!((speed - wanted).abs() < theme::NUMBER_EPSILON, "{speed}");
         }
         let (least, most) = theme::CAMERA_SPEED_BOUNDS;
-        assert!(theme::CAMERA_SPEEDS.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(
+            theme::CAMERA_SPEEDS
+                .windows(2)
+                .all(|pair| pair[0] < pair[1])
+        );
         assert!(
             theme::CAMERA_SPEEDS
                 .iter()
