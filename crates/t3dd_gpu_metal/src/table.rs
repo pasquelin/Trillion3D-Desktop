@@ -73,11 +73,32 @@ pub(crate) enum Native {
     },
     /// A buffer of the upload ring, with the regions the boundary cuts it in.
     Ring {
-        /// The ring.
-        ring: Arc<bridge::UploadRing>,
+        /// The ring, and whether it was switched out.
+        ring: Arc<HeldUpload>,
         /// The bytes of its buffer and the uses it was made with.
         shape: BufferShape,
     },
+}
+
+/// An upload ring of the device, and its mark of a ring switched out: retired then, it never
+/// opens again, and a switch back to it is refused before the ring in use is retired.
+#[derive(Debug)]
+pub(crate) struct HeldUpload {
+    /// The ring of the boundary.
+    pub(crate) ring: bridge::UploadRing,
+    /// Set once the ring is retired by a switch to another; written and read by the switches
+    /// alone, at the service point.
+    pub(crate) retired: AtomicBool,
+}
+
+impl HeldUpload {
+    /// The ring `ring`, never retired yet.
+    pub(crate) const fn new(ring: bridge::UploadRing) -> Self {
+        Self {
+            ring,
+            retired: AtomicBool::new(false),
+        }
+    }
 }
 
 /// The bytes of a buffer and the uses it was made with, which an encoding checks a copy by
@@ -98,7 +119,7 @@ impl Native {
             Self::Buffer { slot, .. } | Self::Texture { slot, .. } | Self::View { slot } => {
                 Some(*slot)
             }
-            Self::Ring { ring, .. } => Some(ring.slot()),
+            Self::Ring { ring, .. } => Some(ring.ring.slot()),
             Self::Heap { .. } => None,
         }
     }

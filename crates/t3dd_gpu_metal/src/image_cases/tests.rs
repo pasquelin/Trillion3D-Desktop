@@ -373,6 +373,15 @@ fn a_refused_growth_is_said_and_not_retried() {
         refused.map(|refused| (refused.wanted, refused.error.code().as_str())),
         Some((GROWN_PARTS, "gpu.table_full")),
     );
+    // The capacity said is the value of the setting it names.
+    assert!(
+        matches!(
+            refused.map(|refused| refused.error),
+            Some(GpuError::TableFull { capacity, setting: "gpu.pools.max_per_queue", .. })
+                if capacity == metal.pools_per_queue.get()
+        ),
+        "{refused:?}"
+    );
     assert_eq!(made(), GROWN_PARTS / 2, "the parts made kept");
     // Nothing changed: never tried again.
     let counts = metal.bridge().pool_counts();

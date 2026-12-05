@@ -18,7 +18,7 @@ use t3dd_metal_bridge as bridge;
 use crate::encode_base::{Batches, ReadRings};
 use crate::image_cases::ImageCases;
 use crate::memory::ServiceSleep;
-use crate::table::{ObjectTable, widen};
+use crate::table::{HeldUpload, ObjectTable, widen};
 use crate::watch::Watch;
 
 /// The tag the next device opened carries in its slots: two devices never share one.
@@ -62,7 +62,7 @@ pub(crate) struct MetalDevice {
     /// The rings of readback slots the layer made.
     pub(crate) rings: ReadRings,
     /// The upload ring the slices come from.
-    pub(crate) upload: ArcSwapOption<bridge::UploadRing>,
+    pub(crate) upload: ArcSwapOption<HeldUpload>,
     /// The regions of every upload ring: the images in flight and the regions of background.
     pub(crate) upload_regions: NonZeroUsize,
     /// The service point, taken and given back by the one thread of the service point.

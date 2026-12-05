@@ -450,12 +450,13 @@ impl MetalSurface {
     }
 }
 
-/// The image of the engine the drawable `drawable` was presented for: the oldest presentation
-/// waiting of that drawable; those before it, never presented (their batch thrown away), let go.
+/// The image of the engine the drawable `drawable` was presented for, its presentation taken
+/// off alone: the times may come out of order (those that found the way back full first, then
+/// older ones), so the others wait for theirs; one never presented (its batch thrown away) goes
+/// at the bound, by `note_pending`.
 fn take_pending(pending: &mut VecDeque<Pending>, drawable: usize) -> Option<FrameIndex> {
     let at = pending.iter().position(|(id, _)| *id == drawable)?;
-    pending.drain(..at);
-    pending.pop_front().map(|(_, frame)| frame)
+    pending.remove(at).map(|(_, frame)| frame)
 }
 
 /// Notes a presentation of `drawable` for `frame`, waiting for its time: one of the same drawable

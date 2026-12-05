@@ -535,7 +535,7 @@ impl MetalDevice {
     ) -> Result<(bridge::NativeSlot, BufferShape), Skip> {
         match self.named(handles, word)?.as_deref() {
             Some(Native::Buffer { slot, shape }) => Ok((*slot, *shape)),
-            Some(Native::Ring { ring, shape }) => Ok((ring.slot(), *shape)),
+            Some(Native::Ring { ring, shape }) => Ok((ring.ring.slot(), *shape)),
             _ => Err(misuse("a buffer named by a handle of another sort")),
         }
     }

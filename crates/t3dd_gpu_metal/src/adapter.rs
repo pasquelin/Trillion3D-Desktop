@@ -119,11 +119,6 @@ const WITHOUT_APPLE_FAMILY: WithoutAppleFamily = WithoutAppleFamily {
     tiles: true,
 };
 
-/// Fixed (format): what the boundary says a system under its floor misses.
-const MISSING_SYSTEM_VERSION: &str = "system.version";
-/// Fixed (format): what the boundary says an adapter under the second tier of argument buffers
-/// misses.
-const MISSING_ARGUMENT_BUFFERS: &str = "gpu.argument_buffers.tier2";
 /// Fixed (format): why an adapter with an Apple family is under the floor of the system.
 const SYSTEM_UNDER_FLOOR: &str = "the version of the system is under its floor";
 /// Fixed (format): why an adapter with an Apple family is under the floor of its argument
@@ -146,8 +141,8 @@ fn floor_of(read: &bridge::AdapterInfo) -> FloorVerdict {
         (bridge::FloorVerdict::Below { missing }, Some(_)) => FloorVerdict::Below {
             missing,
             reason: match missing {
-                MISSING_SYSTEM_VERSION => SYSTEM_UNDER_FLOOR,
-                MISSING_ARGUMENT_BUFFERS => ARGUMENT_BUFFERS_UNDER_FLOOR,
+                bridge::MISSING_SYSTEM_VERSION => SYSTEM_UNDER_FLOOR,
+                bridge::MISSING_ARGUMENT_BUFFERS => ARGUMENT_BUFFERS_UNDER_FLOOR,
                 _ => UNDER_FLOOR,
             },
         },
@@ -247,7 +242,7 @@ mod tests {
             floor: match family {
                 Some(_) => bridge::FloorVerdict::Meets,
                 None => bridge::FloorVerdict::Below {
-                    missing: "gpu.family.apple7",
+                    missing: bridge::MISSING_APPLE_FAMILY,
                 },
             },
         }
@@ -264,7 +259,7 @@ mod tests {
         assert_eq!(
             listed.floor,
             FloorVerdict::Below {
-                missing: "gpu.family.apple7",
+                missing: bridge::MISSING_APPLE_FAMILY,
                 reason: "Mac with an Intel processor (family Mac2)",
             }
         );
@@ -299,6 +294,28 @@ mod tests {
         assert_eq!(without.tile_based, !cfg!(target_os = "macos"));
     }
 
+    /// An adapter with a family under the floor is refused with the reason of what the boundary
+    /// says it misses, read from the names the boundary exports. Fault posed, seen failing: a
+    /// name of the boundary changed, the copies of the realization left behind.
+    #[test]
+    fn a_reason_follows_what_the_boundary_says_missing() {
+        let below = |missing| {
+            let mut adapter = read(Some(bridge::AppleFamily::Apple8), true);
+            adapter.floor = bridge::FloorVerdict::Below { missing };
+            floor_of(&adapter)
+        };
+        for (missing, reason) in [
+            (bridge::MISSING_SYSTEM_VERSION, SYSTEM_UNDER_FLOOR),
+            (
+                bridge::MISSING_ARGUMENT_BUFFERS,
+                ARGUMENT_BUFFERS_UNDER_FLOOR,
+            ),
+            (bridge::MISSING_APPLE_FAMILY, UNDER_FLOOR),
+        ] {
+            assert_eq!(below(missing), FloorVerdict::Below { missing, reason });
+        }
+    }
+
     #[test]
     fn metal4_links_follow_the_adapter() {
         let binding = Technique::Binding.rank();
@@ -319,10 +336,18 @@ mod tests {
         assert_ne!(apple9[atomic], LinkSet::NONE);
     }
 
+    /// Fixed (test): the two templates of the records of a refusal of an adapter, as the layer
+    /// writes them (`say_refused_adapter`): the records of this test, told by their site.
+    const REFUSAL_TEMPLATES: [&str; 2] = [
+        "the realization {} did not take the adapter rank:{}: it misses {} ({})",
+        "the realization {} names the adapter rank:{} {}",
+    ];
+
     /// The records of the journal a refusal wrote: per record, whether a
     /// value was dropped, and its values, each text with whether it was cut.
     struct Records {
-        /// The text that tells the records of a refusal from any other: its realization.
+        /// The text that tells the records of a refusal of this test: its realization, in a
+        /// record of one of the templates of a refusal.
         realization: &'static str,
         /// The records that hold it.
         found: Vec<(bool, Vec<(String, bool)>)>,
@@ -346,9 +371,13 @@ mod tests {
                     other => (format!("{other:?}"), false),
                 })
                 .collect();
-            if values
-                .first()
-                .is_some_and(|(text, _)| text == self.realization)
+            let of_a_refusal = entry
+                .site()
+                .is_some_and(|site| REFUSAL_TEMPLATES.contains(&site.format()));
+            if of_a_refusal
+                && values
+                    .first()
+                    .is_some_and(|(text, _)| text == self.realization)
             {
                 self.found.push((view.dropped(), values));
             }
@@ -361,8 +390,9 @@ mod tests {
     /// amendments 23 and 24 line 2): for each pair (`missing`, `reason`) an adapter of Metal may
     /// be refused with, the record of the verdict `say_refused_adapter` writes, read in the
     /// history of the journal, is whole (no value cut, none dropped); a name of 256 bytes goes in
-    /// its own record, interned cut at a character and marked. Fault seen failing: a reason of a
-    /// refusal past what a text of a record holds.
+    /// its own record, interned cut at a character and marked; a record of another site that
+    /// names the realization first is not taken for one of them. Faults seen failing: a reason of
+    /// a refusal past what a text of a record holds; the records told by their realization alone.
     #[test]
     fn the_floor_line_holds_every_metal_verdict() {
         // The realization as the module names it, the value `metal` of `gpu.backend`: its
@@ -379,8 +409,8 @@ mod tests {
         let family = Some(bridge::AppleFamily::Apple8);
         let verdicts: Vec<(&str, &str)> = [
             read(None, false),
-            below(family, MISSING_SYSTEM_VERSION),
-            below(family, MISSING_ARGUMENT_BUFFERS),
+            below(family, bridge::MISSING_SYSTEM_VERSION),
+            below(family, bridge::MISSING_ARGUMENT_BUFFERS),
         ]
         .iter()
         .filter_map(|adapter| match floor_of(adapter) {
@@ -395,6 +425,14 @@ mod tests {
         assert!(interned.text().len() < name.len(), "the name is cut");
         assert!(interned.text().ends_with('\u{2026}'), "the cut is marked");
         let before = t3dd_journal::newest_sequence();
+        // A record of another site that names the realization first, as another test of this
+        // program may write meanwhile: never one of this test's.
+        t3dd_journal::journal!(
+            warn,
+            "gpu",
+            "the realization {} reads its adapters",
+            realization
+        );
         for (rank, (missing, reason)) in verdicts.iter().enumerate() {
             t3dd_gpu::say_refused_adapter(
                 realization,

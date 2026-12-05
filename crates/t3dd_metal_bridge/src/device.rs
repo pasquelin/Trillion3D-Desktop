@@ -206,6 +206,13 @@ pub enum AppleFamily {
     Apple10,
 }
 
+/// Fixed (format): what a system under its floor misses, as [`FloorVerdict::Below`] names it.
+pub const MISSING_SYSTEM_VERSION: &str = "system.version";
+/// Fixed (format): what an adapter without a family of the floor misses.
+pub const MISSING_APPLE_FAMILY: &str = "gpu.family.apple7";
+/// Fixed (format): what an adapter under the second tier of argument buffers misses.
+pub const MISSING_ARGUMENT_BUFFERS: &str = "gpu.argument_buffers.tier2";
+
 /// The verdict of an adapter against the floor: refused by name, never chosen silently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FloorVerdict {
@@ -277,7 +284,7 @@ fn this_system() -> ThisSystem {
         FloorVerdict::Meets
     } else {
         FloorVerdict::Below {
-            missing: "system.version",
+            missing: MISSING_SYSTEM_VERSION,
         }
     };
     ThisSystem {
@@ -295,13 +302,13 @@ fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: ThisSystem) -> A
         .map(|(_, family)| *family);
     let floor = match family {
         None => FloorVerdict::Below {
-            missing: "gpu.family.apple7",
+            missing: MISSING_APPLE_FAMILY,
         },
         // Every family of the floor has the second tier (Apple6 and later): an adapter that says a
         // lower one is below the floor; a later tier holds the second.
         Some(_) if device.argumentBuffersSupport() < MTLArgumentBuffersTier::Tier2 => {
             FloorVerdict::Below {
-                missing: "gpu.argument_buffers.tier2",
+                missing: MISSING_ARGUMENT_BUFFERS,
             }
         }
         Some(_) => system.floor,
@@ -1585,7 +1592,7 @@ pub(crate) mod tests {
     fn system_below_its_floor_is_refused_before_metal() {
         let below = ThisSystem {
             floor: FloorVerdict::Below {
-                missing: "system.version",
+                missing: MISSING_SYSTEM_VERSION,
             },
             metal4: true,
         };

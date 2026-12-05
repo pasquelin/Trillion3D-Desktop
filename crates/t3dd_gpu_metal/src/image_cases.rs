@@ -244,11 +244,13 @@ impl ImageCases {
 
     /// At the service point, by its one thread: makes the parts wanted and not made, unless the
     /// same growth was refused and no native object was destroyed since. A refusal keeps the parts
-    /// made, notes what it wanted, and is returned once.
+    /// made, notes what it wanted, and is returned once; a full table of the boundary says
+    /// `places`, the places of a native queue for its pools (`gpu.pools.max_per_queue`).
     pub(crate) fn grow(
         &self,
         device: &bridge::BridgeDevice,
         queues: &[bridge::NativeQueue],
+        places: u32,
     ) -> Option<GrowthRefusal> {
         if !self.wants_more() {
             return None;
@@ -271,11 +273,10 @@ impl ImageCases {
                 Some(GrowthRefusal {
                     wanted,
                     error: match error {
-                        // The size of the table of the boundary is not known here: the parts
-                        // the cases hold say how far the growth went.
+                        // The places of a queue for its pools, as at the opening.
                         bridge::BridgeError::TableFull => GpuError::TableFull {
                             table: "reserves of image",
-                            capacity: self.made.load(Ordering::Relaxed),
+                            capacity: places,
                             setting: "gpu.pools.max_per_queue",
                         },
                         other => refusal(other),

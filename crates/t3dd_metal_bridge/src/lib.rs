@@ -74,8 +74,9 @@ mod window_buttons;
 pub use budget::MemoryBudget;
 pub use cut::{Cut, PassStages};
 pub use device::{
-    AdapterInfo, AppleFamily, BridgeDevice, DeviceId, FloorVerdict, OpenOptions, OpenedDevice,
-    adapters, kept_at_close, open,
+    AdapterInfo, AppleFamily, BridgeDevice, DeviceId, FloorVerdict, MISSING_APPLE_FAMILY,
+    MISSING_ARGUMENT_BUFFERS, MISSING_SYSTEM_VERSION, OpenOptions, OpenedDevice, adapters,
+    kept_at_close, open,
 };
 pub use encode::{
     APPLE_COLOR_TARGETS_PER_PASS, BufferCopy, BufferFill, BufferToTexture, ClearColor, CommandPool,

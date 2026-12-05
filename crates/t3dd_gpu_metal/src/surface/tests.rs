@@ -10,9 +10,12 @@ use crate::tests::name;
 /// The milliseconds the clock of the engine runs before the gap is read.
 const SETTLE_MS: u64 = 20;
 
-/// The error the gap may carry: the time between its two readings, which a busy machine may
-/// stretch, well under twice [`SETTLE_MS`].
-const TOLERANCE_NS: u64 = 5_000_000;
+/// The readings of the gap and of its check: the tightest is kept, a busy machine stretching a
+/// few of them, never all.
+const READINGS: usize = 16;
+
+/// The rounding of the conversions between the two clocks, in nanoseconds of the engine.
+const ROUNDING_NS: u64 = 1_000;
 
 /// The last write of an output drawn by a render pass.
 const DRAWN: OutputLastWrite = OutputLastWrite {
@@ -57,8 +60,9 @@ fn copy_is_cut_from_the_last_write_of_its_output() {
 /// The times of Core Animation come to the clock of the engine by the gap read at the making,
 /// and an instant of the engine goes back the same way; an instant before the origin of the
 /// engine is its origin. The gap read now brings the clock of Core Animation between two readings
-/// of the clock of the engine, within the error of the gap. Fault posed: the gap added instead of taken away,
-/// seen failing.
+/// of the clock of the engine, within the error of the gap: the time between the two readings of
+/// the clock of the engine around it, of the tightest of several readings. Fault posed: the gap
+/// added instead of taken away, seen failing.
 #[test]
 fn times_of_the_layer_come_to_the_clock_of_the_engine() {
     let gap = ClockGap { origin: 100.0 };
@@ -69,22 +73,34 @@ fn times_of_the_layer_come_to_the_clock_of_the_engine() {
     // The clock of the engine some milliseconds past its origin, so that a gap of the wrong sign
     // shows by twice as much.
     std::thread::sleep(core::time::Duration::from_millis(SETTLE_MS));
-    let gap = ClockGap::read(&clock);
-    let before = clock.now();
-    let layer = gap.engine(bridge::media_time());
-    let after = clock.now();
+    let reading = || {
+        let opened = clock.now();
+        let gap = ClockGap::read(&clock);
+        let error = clock.now().0.saturating_sub(opened.0) + ROUNDING_NS;
+        let before = clock.now();
+        let layer = gap.engine(bridge::media_time());
+        let after = clock.now();
+        (error, before, layer, after)
+    };
+    let tightest = (0..READINGS)
+        .map(|_| reading())
+        .min_by_key(|(error, before, _, after)| error + after.0.saturating_sub(before.0));
+    let Some((error, before, layer, after)) = tightest else {
+        panic!("a reading at least");
+    };
     assert!(
-        before.0.saturating_sub(TOLERANCE_NS) <= layer.0
-            && layer.0 <= after.0.saturating_add(TOLERANCE_NS),
-        "the clock of Core Animation brought between {before:?} and {after:?}: {layer:?}"
+        before.0.saturating_sub(error) <= layer.0 && layer.0 <= after.0.saturating_add(error),
+        "the clock of Core Animation brought between {before:?} and {after:?}, within {error} ns: \
+         {layer:?}"
     );
 }
 
-/// A time of the boundary finds the image of the engine its drawable was presented for, the
-/// oldest presentation of that drawable first; a presentation of a drawable presented again
-/// before its time came (its batch thrown away) is replaced; those older than the one found,
-/// never presented, go; full, the oldest goes and the room never grows. Fault posed: the older
-/// ones kept, seen failing.
+/// A time of the boundary finds the image of the engine its drawable was presented for; a
+/// presentation of a drawable presented again before its time came (its batch thrown away) is
+/// replaced; the times may come out of order (those that found the way back full first, then
+/// older ones), so a time takes its own presentation alone, and the others wait for theirs; full,
+/// the oldest goes and the room never grows. Faults posed, seen failing: the older ones kept at
+/// the bound; the older ones let go at a time found, a time of an older image then lost.
 #[test]
 fn a_time_finds_the_image_it_was_presented_for() {
     let mut pending = VecDeque::with_capacity(3);
@@ -96,7 +112,12 @@ fn a_time_finds_the_image_it_was_presented_for() {
     note_pending(&mut pending, 5, FrameIndex(4));
     note_pending(&mut pending, 6, FrameIndex(5));
     assert_eq!(take_pending(&mut pending, 6), Some(FrameIndex(5)));
-    assert_eq!(take_pending(&mut pending, 5), None, "never presented, gone");
+    assert_eq!(
+        take_pending(&mut pending, 5),
+        Some(FrameIndex(4)),
+        "an older time after a newer one still finds its image"
+    );
+    assert_eq!(take_pending(&mut pending, 5), None, "taken once");
     let room = pending.capacity();
     for frame in 0..10 {
         note_pending(&mut pending, frame, FrameIndex(frame as u64));

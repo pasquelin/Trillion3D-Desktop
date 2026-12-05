@@ -3,7 +3,7 @@
 //! rings let go, the service point held, a retirement being marked, the upload ring switched
 //! under a slice).
 
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Barrier};
 use std::time::Instant;
@@ -1043,6 +1043,45 @@ fn the_upload_ring_switches_only_without_a_live_slice() {
         metal.upload_write(0, 1, &mut |_| {}),
         Err(GpuError::UsageMismatch { .. })
     ));
+    assert_eq!(metal.open_upload_region(0, None), Ok(RegionOutcome::Opened));
+    assert!(metal.upload_write(0, 1, &mut |_| {}).is_ok());
+}
+
+/// A ring switched out is retired and never opens again: a switch back to it is refused by
+/// `gpu.usage_mismatch`, nothing changed, and the ring in use still gives its slices, as the
+/// reference refuses it. Fault seen failing: the retired ring switched to, every region of it
+/// refused from then on.
+#[test]
+fn a_switch_back_to_a_retired_ring_is_refused() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let regions = u64::try_from(metal.upload_regions.get()).unwrap_or(u64::MAX);
+    let desc = buffer_desc(
+        regions * READ_SLOT_BYTES,
+        MemoryKind::Upload,
+        BufferUsage::COPY_SOURCE,
+    );
+    let make = || {
+        metal
+            .create(&CreateRequest::Buffer {
+                desc: &desc,
+                at: None,
+                upload_ring: true,
+            })
+            .unwrap_or_else(|error| panic!("an upload ring: {error:?}"))
+    };
+    let (first, second) = (make(), make());
+    assert_eq!(metal.switch_upload_ring(first), Ok(RegionOutcome::Opened));
+    assert_eq!(metal.switch_upload_ring(second), Ok(RegionOutcome::Opened));
+    assert!(
+        matches!(
+            metal.switch_upload_ring(first),
+            Err(GpuError::UsageMismatch { .. })
+        ),
+        "a ring retired is never switched to"
+    );
     assert_eq!(metal.open_upload_region(0, None), Ok(RegionOutcome::Opened));
     assert!(metal.upload_write(0, 1, &mut |_| {}).is_ok());
 }
@@ -2500,4 +2539,24 @@ fn own_allocation_ready_is_noted_by_its_service_point() {
     );
     assert!(backend.release_readback_ring(ring).is_ok());
     assert_eq!(device.destroy(DeviceObject::Texture(texture)), Ok(()));
+}
+
+/// A service point refused (another caller of the epochs) made nothing ready: it says nothing,
+/// and the resources it read off the count go back to it, said by the next one that serves.
+/// Fault seen failing: the count taken before the service, never given back on a refusal.
+#[test]
+fn a_refused_service_point_leaves_its_resources_to_the_next() {
+    let awaiting = AtomicU32::new(2);
+    let taken = awaiting.swap(0, Ordering::SeqCst);
+    assert!(
+        !crate::memory::made_ready_by(&awaiting, taken, false),
+        "a refused service point made nothing ready"
+    );
+    let taken = awaiting.swap(0, Ordering::SeqCst);
+    assert_eq!(taken, 2, "the resources wait for the next service point");
+    assert!(
+        crate::memory::made_ready_by(&awaiting, taken, true),
+        "the next one that serves says them"
+    );
+    assert_eq!(awaiting.load(Ordering::SeqCst), 0, "said once");
 }

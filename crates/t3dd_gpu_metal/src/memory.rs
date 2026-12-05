@@ -16,7 +16,7 @@ use t3dd_gpu::{
 use t3dd_metal_bridge as bridge;
 
 use crate::device::{MetalDevice, blocked, refusal};
-use crate::table::{BufferShape, Found, Native, widen};
+use crate::table::{BufferShape, Found, HeldUpload, Native, widen};
 
 /// Fixed (structure): the refusal of a region asked before the device made its upload ring.
 const NO_RING: GpuError = GpuError::UsageMismatch {
@@ -349,7 +349,7 @@ impl MetalDevice {
                     .create_upload_ring(&buffer_of(desc, true), self.upload_regions)
                     .map_err(refused)?;
                 Ok(Native::Ring {
-                    ring: Arc::new(ring),
+                    ring: Arc::new(HeldUpload::new(ring)),
                     shape: BufferShape {
                         bytes: desc.bytes,
                         usage: desc.usage,
@@ -535,15 +535,20 @@ impl ObjectBackend for MetalDevice {
         self.try_with_service_point(|service| {
             // The resources made before this service point, which it makes ready; those made
             // after the read wait for the next one.
-            let made_ready = self.awaiting_ready.swap(0, Ordering::SeqCst) > 0;
+            let taken = self.awaiting_ready.swap(0, Ordering::SeqCst);
             // A second caller of the epochs returns at once: nothing to say here.
             let report = service.service(self.bridge()).ok();
+            let made_ready = made_ready_by(&self.awaiting_ready, taken, report.is_some());
             self.rings.release_pending(self.bridge(), service);
             // The reserves of image a growth of the workers asked, off the image (`docs/design/
             // gpu.md` amendment 20 line 1, amendment 25 line 4): refused, the parts made are
             // kept, the image takes those, encoded more in series, and the layer says it.
             ServiceNote {
-                growth_refused: self.image_cases.grow(self.bridge(), &self.queues),
+                growth_refused: self.image_cases.grow(
+                    self.bridge(),
+                    &self.queues,
+                    self.pools_per_queue.get(),
+                ),
                 epochs_held: report.and_then(epochs_held_of),
                 made_ready,
             }
@@ -630,7 +635,7 @@ impl ObjectBackend for MetalDevice {
         };
         // The word of the region is the boundary's: a live slice, or a switch of the ring in
         // progress, makes it say not yet.
-        match ring.begin_region(self.bridge(), region, after) {
+        match ring.ring.begin_region(self.bridge(), region, after) {
             Ok(bridge::RegionOutcome::Opened) => Ok(RegionOutcome::Opened),
             Ok(bridge::RegionOutcome::NotYet) => Ok(RegionOutcome::NotYet),
             Err(error) => Err(self.wait_refusal(error, after.as_slice())),
@@ -655,6 +660,7 @@ impl ObjectBackend for MetalDevice {
         // The one count of a slice is the boundary's: its word counts it live, and its position
         // the bytes taken (`docs/design/gpu.md` amendment 21 line 3).
         let mut slice = ring
+            .ring
             .upload_slice(region, asked)
             .map_err(|refused| match refused {
                 bridge::SliceRefused::Full(full) => GpuError::UploadFull {
@@ -676,7 +682,8 @@ impl ObjectBackend for MetalDevice {
         let region = self.region(region)?;
         // No ring made: nothing taken.
         self.upload.load().as_deref().map_or(Ok(0), |ring| {
-            ring.taken(region)
+            ring.ring
+                .taken(region)
                 .map(|taken| u64::try_from(taken).unwrap_or(u64::MAX))
                 .map_err(refusal)
         })
@@ -689,17 +696,24 @@ impl ObjectBackend for MetalDevice {
                 what: "a buffer without the mark of the upload ring",
             });
         };
+        // A ring retired never opens again: one switched out before is never switched back to,
+        // refused before the ring in use is retired, as the reference refuses it.
+        if ring.retired.load(Ordering::Acquire) {
+            return Err(GpuError::UsageMismatch {
+                what: "a switch to an upload ring retired",
+            });
+        }
         let current = self.upload.load();
         if let Some(current) = current.as_deref() {
-            // A ring retired never opens again: the one in use is never switched to.
+            // Nor is the one in use.
             if core::ptr::eq(current, &**ring) {
                 return Err(GpuError::UsageMismatch {
                     what: "a switch to the upload ring in use",
                 });
             }
             // Retired once no slice of it lives: a slice alive leaves everything as it was.
-            match current.retire(self.bridge()).map_err(refusal)? {
-                bridge::RetireOutcome::Retired => {}
+            match current.ring.retire(self.bridge()).map_err(refusal)? {
+                bridge::RetireOutcome::Retired => current.retired.store(true, Ordering::Release),
                 bridge::RetireOutcome::NotYet => return Ok(RegionOutcome::NotYet),
             }
         }
@@ -708,6 +722,17 @@ impl ObjectBackend for MetalDevice {
         self.upload.store(Some(Arc::clone(ring)));
         Ok(RegionOutcome::Opened)
     }
+}
+
+/// Whether a service point made ready resources made before it, `taken` of them read off the
+/// count `awaiting` before it ran: only when it `served`. A service point refused made nothing
+/// ready: `taken` goes back to the count, said by the next one that serves.
+pub(crate) fn made_ready_by(awaiting: &AtomicU32, taken: u32, served: bool) -> bool {
+    if !served {
+        awaiting.fetch_add(taken, Ordering::SeqCst);
+        return false;
+    }
+    taken > 0
 }
 
 /// Gives the heap of `placer` back by `service`, its placer kept on a refusal.
