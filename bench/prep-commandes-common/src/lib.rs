@@ -278,10 +278,7 @@ impl Build {
 /// those of the level for one given by [`CPU_SETTING`]; one of them at least on); then, its
 /// own: no debug assertions; the allocations counted as asked.
 fn built_as_asked(described: &Value, cpu: &CpuLevel, counts: bool) -> Result<(), String> {
-    cpu.check_described(described)?;
-    if described["debug_assertions"].as_bool() != Some(false) {
-        return Err("built with debug assertions".to_owned());
-    }
+    cpu.check_release_described(described)?;
     if described["counts_allocations"].as_bool() != Some(counts) {
         return Err(format!("allocations counted: not {counts} as asked"));
     }
@@ -869,6 +866,7 @@ pub const CLASSES: [&str; 6] = ["critical", "prompt", "standard", "economy", "id
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::test_support::{self, cpu_level};
 
     #[test]
     fn a_summary_sorts_its_values_and_is_the_count_alone_when_empty() {
@@ -935,18 +933,10 @@ mod tests {
 
     /// A level read on a machine: `host`, `level`, `arch`, and the features `on` at it.
     fn level(host: &str, level: &str, arch: &str, on: &[&str]) -> Level {
-        let mut features = owned(on);
-        features.sort();
+        let mut features = on.to_vec();
+        features.sort_unstable();
         Level {
-            cpu: CpuLevel {
-                version: String::new(),
-                host: host.into(),
-                level: level.into(),
-                arch: arch.into(),
-                level_features: features.clone(),
-                features,
-                default_features: Vec::new(),
-            },
+            cpu: cpu_level(host, level, arch, &features),
             given: false,
         }
     }
@@ -984,12 +974,10 @@ mod tests {
 
     /// What the probe says of a build: the extensions it describes, those named on.
     fn described(arch: &str, on: &[&str], debug: bool, counts: bool) -> Value {
-        let features: Map<String, Value> = probe_features()
-            .iter()
-            .map(|n| (n.clone(), json!(on.contains(&n.as_str()))))
-            .collect();
-        json!({ "target_arch": arch, "target_features": features,
-                "debug_assertions": debug, "counts_allocations": counts })
+        let names: Vec<&str> = probe_features().iter().map(String::as_str).collect();
+        let mut described = test_support::described(arch, &names, on, debug);
+        described["counts_allocations"] = json!(counts);
+        described
     }
 
     #[test]

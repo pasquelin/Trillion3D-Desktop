@@ -104,31 +104,6 @@ fn program(root: &Path) -> PathBuf {
     root.join(BUILD_FOLDER).join("release").join(TIMED_PROGRAM)
 }
 
-/// Whether the build is the one asked for, or why not: the check every bench shares
-/// (`CpuLevel::check_described`), then its own: no debug assertions.
-fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
-    cpu.check_described(compiled)?;
-    if compiled["debug_assertions"].as_bool() != Some(false) {
-        return Err("built with debug assertions".to_owned());
-    }
-    Ok(())
-}
-
-/// What `result.cpu_level` writes: the level read and its gap ([`CpuLevel::written`]), and the
-/// features the timed program reports that native sets otherwise than the compiler's default,
-/// through which alone the check tells the level from the default.
-fn cpu_level_written(compiled: &Value, cpu: &CpuLevel) -> Value {
-    let reported = compiled["target_features"].as_object();
-    let names = reported
-        .into_iter()
-        .flat_map(|f| f.keys().map(String::as_str));
-    let differing = cpu.differing_from_default(names);
-    let mut written = cpu.written(CPU_READ_IN);
-    written["level_checked_against_default"] = json!(!differing.is_empty());
-    written["features_differing_from_default"] = json!(differing);
-    written
-}
-
 /// `count` logical processors in words, one said in the singular.
 fn logical_processors(count: u64) -> String {
     if count == 1 {
@@ -402,7 +377,7 @@ impl Bench for PrepReading {
         .map_err(Stop::Failed)?;
         let compiled: Value = serde_json::from_str(&described)
             .map_err(|e| Stop::Failed(format!("--describe: {e}")))?;
-        if let Err(why) = built_as_asked(&compiled, &cpu) {
+        if let Err(why) = cpu.check_release_described(&compiled) {
             return Err(Stop::Failed(format!(
                 "the build is not the one asked for (host {}, level {}): {why}; it was compiled \
                  for {compiled}",
@@ -438,7 +413,7 @@ impl Bench for PrepReading {
         Ok(json!({
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
-            "cpu_level": cpu_level_written(&self.compiled, cpu),
+            "cpu_level": cpu.written_with_default_check(&self.compiled, CPU_READ_IN),
             "build": replay_build(cpu),
             "compiled": self.compiled,
             "noise_rule": rules::noise_rule(),
@@ -452,7 +427,7 @@ impl Bench for PrepReading {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::pinned_profile_mismatch;
+    use bench_runner::test_support::{cpu_level, pinned_profile_mismatch};
 
     #[test]
     fn the_pinned_profile_is_the_one_of_the_timed_program() {
@@ -463,65 +438,21 @@ mod tests {
         );
     }
 
-    fn level(host: &str, name: &str, arch: &str, features: &[&str]) -> CpuLevel {
-        CpuLevel {
-            version: String::new(),
-            host: host.to_owned(),
-            level: name.to_owned(),
-            arch: arch.to_owned(),
-            features: features.iter().map(|f| (*f).to_owned()).collect(),
-            level_features: features.iter().map(|f| (*f).to_owned()).collect(),
-            default_features: vec!["neon".to_owned()],
-        }
-    }
-
     /// The level applies to the host read: on an x86-64 Linux host, the key is that host's.
     #[test]
     fn the_build_line_carries_the_level_for_the_host_read() {
-        let m2 = level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
+        let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
         let line = replay_build(&m2);
         assert!(line.starts_with("(cd bench/prep-reglages-lecture/timed && cargo build"));
         assert!(line.contains(
             "'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
         ));
-        let linux = level("x86_64-unknown-linux-gnu", "znver4", "x86_64", &["avx2"]);
+        let linux = cpu_level("x86_64-unknown-linux-gnu", "znver4", "x86_64", &["avx2"]);
         assert!(!replay_build(&linux).contains("aarch64"));
         assert_eq!(
             TIMED_TO_ROOT.split('/').count(),
             Path::new(TIMED).components().count()
         );
-    }
-
-    fn described(arch: &str, on: &[&str], debug: bool) -> Value {
-        let names = ["neon", "bf16", "i8mm", "rcpc", "lse", "sse2", "avx2"];
-        let features: Map<String, Value> = names
-            .iter()
-            .map(|n| ((*n).to_owned(), json!(on.contains(n))))
-            .collect();
-        json!({ "target_arch": arch, "target_features": features, "debug_assertions": debug })
-    }
-
-    /// The build is checked by the common check, then by this bench's own: no debug assertions.
-    #[test]
-    fn a_build_is_checked_by_the_common_check_then_its_own() {
-        let m2 = level(
-            "aarch64-apple-darwin",
-            "apple-m2",
-            "aarch64",
-            &["bf16", "i8mm", "lse", "neon", "rcpc"],
-        );
-        let m2_build = ["neon", "bf16", "i8mm", "rcpc", "lse"];
-        assert!(built_as_asked(&described("aarch64", &m2_build, false), &m2).is_ok());
-        let missing = described("aarch64", &["neon"], false);
-        assert_eq!(built_as_asked(&missing, &m2), m2.check_described(&missing));
-        assert!(built_as_asked(&missing, &m2).is_err());
-        let debug = described("aarch64", &m2_build, true);
-        assert_eq!(
-            built_as_asked(&debug, &m2),
-            Err("built with debug assertions".to_owned())
-        );
-        let written = cpu_level_written(&described("aarch64", &m2_build, false), &m2);
-        assert_eq!(written["level_checked_against_default"], json!(true));
     }
 
     /// A topology of `logical` logical processors, `fastest` of them in the fastest level, its

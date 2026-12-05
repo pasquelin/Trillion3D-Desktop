@@ -74,7 +74,7 @@ pub use clock::{
     DEFAULT_CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES, MOST_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR,
     clock_step_ns,
 };
-pub use cpu::{AtLevel, CpuLevel, at_level, machine_cpu};
+pub use cpu::{AtLevel, CpuLevel, at_level, check_no_debug_assertions, machine_cpu};
 pub use date::{rfc3339_utc, utc_now, utc_stamp};
 pub use load_limit::{
     CoreLevels, DEFAULT_SAME_LEVEL_PERCENT, DERIVED, LEAST_LOAD_LIMIT_PERCENT, LoadLimit,

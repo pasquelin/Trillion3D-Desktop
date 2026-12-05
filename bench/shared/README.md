@@ -76,7 +76,10 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   de la table `[profile.<profil>]` d'un manifeste (`None` quand chaque clé écrite est épinglée
   à sa valeur, `inherits` passé, `strip` passé quand il n'est pas épinglé, quatre clés au
   moins), que l'essai de chaque banc appelle sur le manifeste de son programme mesuré ;
-  `profile_table`, les lignes d'une table de profil.
+  `profile_table`, les lignes d'une table de profil ; `cpu_level(hôte, niveau, arch,
+  extensions)`, un niveau fait à la main (son nom et `native` aux mêmes extensions, aucune au
+  défaut), et `described(arch, noms, posées, assertions)`, la description d'un build par son
+  programme mesuré, auxquels un banc ajoute ses champs (`counts_allocations`, `panic`).
 - **Le générateur pseudo-aléatoire** (`SplitMix64`, `src/split_mix.rs`) : SplitMix64, la même
   suite pour une graine sur toute machine, écrit une fois. `new(état)` part de l'état donné (la
   graine, ou la graine mêlée à la façon du banc) ; `labelled(graine, étiquette)` donne un flux à
@@ -354,11 +357,22 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   décrit, présente ou non) : la même architecture ; chaque extension décrite présente si et
   seulement si `native` l'a ; l'une d'elles au moins présente, car une liste qui ne vérifie rien
   est refusée (sur une autre architecture, un niveau jamais appliqué passerait). C'est la partie
-  commune du contrôle du build ; chaque banc y ajoute la sienne : `prep-frame-attente` et
-  `prep-temps-rationnel`, pas d'assertions de débogage ; `prep-pistes`, pas d'assertions de débogage ; `prep-reglages-lecture`, pas d'assertions de débogage, puis une
-  ligne de cache lue au départ qui tient dans l'alignement que le programme mesuré dit donner à
-  ses sources (`lines_hold`, comme `prep-memoire`) ; `bench/prep-commandes-common/`, pas
-  d'assertions de débogage et le compte des allocations tel que demandé. Ses messages : « built
+  commune du contrôle du build. `check_release_described(décrit)` la fait, puis refuse un build
+  avec assertions de débogage (`check_no_debug_assertions`, « built with debug assertions »,
+  seul pour un build WebAssembly, qui n'a pas de niveau à contrôler) : le contrôle d'un
+  programme mesuré construit en `release`, écrit une fois. Chaque banc y ajoute le sien :
+  `prep-frame-attente`, `prep-temps-rationnel`, `prep-pistes` rien de plus ;
+  `prep-reglages-lecture`, une ligne de cache lue au départ qui tient dans l'alignement que le
+  programme mesuré dit donner à ses sources (`lines_hold`, comme `prep-memoire`) ;
+  `bench/prep-commandes-common/`, le compte des allocations tel que demandé ; `ordonnanceur`,
+  un profil qui se déroule. `written_with_default_check(décrit, lu_dans)` écrit le niveau
+  (`written`) et si le contrôle du build distingue `native` du défaut
+  (`level_checked_against_default`, `features_differing_from_default`, les extensions décrites
+  que `described_differing_from_default` trouve posées autrement par les deux) : le
+  `result.cpu_level` de `prep-frame-attente`, `prep-pistes`, `prep-reglages-lecture` et
+  `prep-temps-rationnel`. Les essais de ces bancs fabriquent leur niveau et leur description
+  par `test_support::cpu_level` et `test_support::described` (option `test-support`). Ses
+  messages : « built
   for the architecture <lue ou none>, not <arch> of the host <hôte> » ; « the program describes
   no target features » ;
   « these features are not as the level <nom> with its gap [<écart>] sets them: <extensions> » ;
