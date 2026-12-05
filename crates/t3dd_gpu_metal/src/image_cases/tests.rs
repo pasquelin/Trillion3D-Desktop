@@ -11,14 +11,16 @@ use std::time::Instant;
 use t3dd_base::HasErrorCode;
 use t3dd_gpu::{
     BufferId, BufferRange, BufferRef, BufferUsage, DeviceObject, DeviceOptions, GpuDevice,
-    ImageTape, MemoryKind, MetalApi, ObjectBackend, PassHeader, PassRegion, QueueRole, ReadOutcome,
-    ReadSource, ReadTicket, ReadbackRing, ResourceState, ServiceNote, SubmitBackend,
+    ImageTape, MemoryKind, MetalApi, ObjectBackend, QueueRole, ReadOutcome, ReadSource, ReadTicket,
+    ReadbackRing, ResourceState, ServiceNote, SubmitBackend,
 };
 
 use crate::table::widen;
 use t3dd_metal_bridge as bridge;
 
-use crate::tests::{Images, PATIENCE, buffer_desc, metal, open};
+use crate::tests::{
+    AFTER_COPY, Images, PATIENCE, buffer_desc, header, metal, open, reach, read_ticket, serve_until,
+};
 
 /// The bytes of the buffer an image fills: enough that the card is still at it when the next
 /// image claims its cases, and that the feedback of an image, which frees its reserve after its
@@ -50,6 +52,18 @@ const fn word_of(byte: u8) -> u32 {
     u32::from_le_bytes([byte; 4])
 }
 
+/// A small buffer of `device` the copies write: a mark, or an object retired.
+fn small_buffer(device: &GpuDevice, usage: BufferUsage) -> BufferId {
+    device
+        .create_buffer(&buffer_desc(MARK_BYTES, MemoryKind::Device, usage), None)
+        .unwrap_or_else(|error| panic!("a buffer: {error:?}"))
+}
+
+/// The regions of image of `device`.
+fn regions(device: &GpuDevice) -> u32 {
+    u32::try_from(metal(device).image_cases.regions).unwrap_or(u32::MAX)
+}
+
 /// A device of Metal shared with the nodes of its images, its buffers and its ring of reading
 /// back.
 struct Card {
@@ -67,29 +81,26 @@ impl Card {
         let ring = device
             .create_readback_ring(1, MARK_BYTES)
             .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
-        let make = |bytes, usage| {
-            device
-                .create_buffer(&buffer_desc(bytes, MemoryKind::Device, usage), None)
-                .unwrap_or_else(|error| panic!("a buffer: {error:?}"))
-        };
-        let long = make(LONG_FILL_BYTES, BufferUsage::COPY_DESTINATION);
-        let mark = make(
-            MARK_BYTES,
+        let long = device
+            .create_buffer(
+                &buffer_desc(
+                    LONG_FILL_BYTES,
+                    MemoryKind::Device,
+                    BufferUsage::COPY_DESTINATION,
+                ),
+                None,
+            )
+            .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
+        let mark = small_buffer(
+            &device,
             BufferUsage::COPY_DESTINATION.with(BufferUsage::COPY_SOURCE),
         );
         // A service point at least: the ring of reading back becomes resident there.
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            let _ = device.serve_objects();
-            if [long, mark]
+        serve_until(&device, "the buffers become resident", || {
+            [long, mark]
                 .iter()
                 .all(|buffer| device.buffer_state(*buffer) == ResourceState::Ready)
-            {
-                break;
-            }
-            assert!(Instant::now() < deadline, "the buffers become resident");
-            std::thread::yield_now();
-        }
+        });
         let images = Images::new(&device);
         Some(Self {
             device,
@@ -100,19 +111,13 @@ impl Card {
         })
     }
 
-    /// The tape of an image: the long fill, then `value` written into each byte of the mark
+    /// The tape of an image: the long fill, then `value` written into each byte of `target`
     /// (Metal fills by a byte), read back when `read`.
-    fn tape(&self, value: u8, read: bool) -> (ImageTape, Option<ReadTicket>) {
+    fn tape(&self, target: BufferId, value: u8, read: bool) -> (ImageTape, Option<ReadTicket>) {
         let value = word_of(value);
-        let header = PassHeader {
-            pass: 1,
-            queue: QueueRole::Main,
-            region: PassRegion::without(),
-            accesses: &[],
-        };
         let mut pass = self
             .device
-            .begin_copy(&header)
+            .begin_copy(&header(1))
             .unwrap_or_else(|error| panic!("a pass: {error:?}"));
         pass.fill_buffer(
             BufferRange {
@@ -123,13 +128,13 @@ impl Card {
             value,
         );
         let mark = BufferRange {
-            buffer: BufferRef::Buffer(self.mark),
+            buffer: BufferRef::Buffer(target),
             offset: 0,
             bytes: MARK_BYTES,
         };
         pass.fill_buffer(mark, value);
         let ticket = read.then(|| {
-            pass.cuts(&[crate::tests::AFTER_COPY]);
+            pass.cuts(&[AFTER_COPY]);
             pass.read_back(&self.ring, ReadSource::Buffer(mark))
                 .unwrap_or_else(|error| panic!("a read back: {error:?}"))
         });
@@ -152,7 +157,7 @@ impl Card {
 
     /// The tape of an image encoded and submitted, its cases claimed already.
     fn run(&mut self, value: u8, read: bool) -> Option<ReadTicket> {
-        let (tape, ticket) = self.tape(value, read);
+        let (tape, ticket) = self.tape(self.mark, value, read);
         self.submit(tape);
         ticket
     }
@@ -173,30 +178,17 @@ impl Card {
     }
 
     /// The word `ticket` read back, once its image is done.
-    fn read(&self, mut ticket: ReadTicket) -> u32 {
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            let mut word = [0; 4];
-            let outcome = self.ring.try_take(&self.device, ticket, &mut |bytes| {
-                word.copy_from_slice(bytes.get(..4).unwrap_or(&[0; 4]));
-            });
-            match outcome {
-                Ok(ReadOutcome::NotYet(again)) if Instant::now() < deadline => ticket = again,
-                Ok(ReadOutcome::Ready) => return u32::from_le_bytes(word),
-                Ok(outcome) => panic!("the mark of the image is read: {outcome:?}"),
-                Err(refused) => panic!("a reading is taken: {:?}", refused.error),
-            }
-            std::thread::yield_now();
-        }
+    fn read(&self, ticket: ReadTicket) -> u32 {
+        let (outcome, bytes) = read_ticket(&self.device, &self.ring, ticket);
+        assert_eq!(outcome, ReadOutcome::Ready, "the mark of the image is read");
+        let mut word = [0; 4];
+        word.copy_from_slice(bytes.get(..4).unwrap_or(&[0; 4]));
+        u32::from_le_bytes(word)
     }
 
     /// Waits until the card reached `value` on the main queue.
     fn reach(&self, value: u64) {
-        let deadline = Instant::now() + PATIENCE;
-        while self.device.completed(QueueRole::Main) < value {
-            assert!(Instant::now() < deadline, "the card reaches {value}");
-            std::thread::yield_now();
-        }
+        reach(&self.device, QueueRole::Main, value);
     }
 }
 
@@ -279,7 +271,7 @@ fn steady_state_never_takes_a_spare() {
     let Some(mut card) = Card::open(&options) else {
         return;
     };
-    let regions = u32::try_from(metal(&card.device).image_cases.regions).unwrap_or(u32::MAX);
+    let regions = regions(&card.device);
     let first = card.device.completed(QueueRole::Main);
     for image in 0..STEADY_IMAGES {
         // The rhythm of the images: the image `KEPT_IN_FLIGHT` before is done.
@@ -374,21 +366,11 @@ fn a_refused_growth_is_said_and_not_retried() {
         assert_eq!(metal.bridge().pool_counts(), counts);
     }
     // A native object destroyed: tried again, and made.
-    let buffer = device
-        .create_buffer(
-            &buffer_desc(
-                MARK_BYTES,
-                MemoryKind::Device,
-                BufferUsage::COPY_DESTINATION,
-            ),
-            None,
-        )
-        .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
+    let buffer = small_buffer(&device, BufferUsage::COPY_DESTINATION);
     assert_eq!(device.destroy(DeviceObject::Buffer(buffer)), Ok(()));
-    let start = Instant::now();
-    while device.resource(DeviceObject::Buffer(buffer)).is_some() && start.elapsed() < PATIENCE {
-        let _ = device.serve_objects();
-    }
+    serve_until(&device, "the buffer is given back", || {
+        device.resource(DeviceObject::Buffer(buffer)).is_none()
+    });
     assert_eq!(metal.service(), ServiceNote::default());
     assert_eq!(made(), GROWN_PARTS, "tried again after the destruction");
     // More parts wanted: made at the next service point.
@@ -437,7 +419,7 @@ fn reserves_stay_within_max_per_queue_on_both_paths() {
             "{api:?}: the cases grown to B"
         );
         let regions = u64::try_from(cases.regions).unwrap_or(u64::MAX);
-        let made = u64::from(cases.made.load(core::sync::atomic::Ordering::Relaxed));
+        let made = u64::from(cases.made.load(Ordering::Relaxed));
         let reservoirs = (u64::from(pools.spare.get()) + u64::from(pools.background.get()))
             * u64::from(pools.max_growth_factor.get());
         let alive = made * regions + reservoirs + u64::from(surfaces.get()) * regions;
@@ -460,65 +442,22 @@ fn epoch_advances_every_service_point_under_load() {
     let Some(mut card) = Card::open(&DeviceOptions::default()) else {
         return;
     };
-    let regions = u32::try_from(metal(&card.device).image_cases.regions).unwrap_or(u32::MAX);
+    let regions = regions(&card.device);
     let retired: Vec<BufferId> = (0..RETIRING_IMAGES)
-        .map(|_| {
-            card.device
-                .create_buffer(
-                    &buffer_desc(
-                        MARK_BYTES,
-                        MemoryKind::Device,
-                        BufferUsage::COPY_DESTINATION,
-                    ),
-                    None,
-                )
-                .unwrap_or_else(|error| panic!("a buffer: {error:?}"))
-        })
+        .map(|_| small_buffer(&card.device, BufferUsage::COPY_DESTINATION))
         .collect();
-    let deadline = Instant::now() + PATIENCE;
-    while retired
-        .iter()
-        .any(|buffer| card.device.buffer_state(*buffer) != ResourceState::Ready)
-    {
-        assert!(Instant::now() < deadline, "the buffers become resident");
-        let _ = card.device.serve_objects();
-        std::thread::yield_now();
-    }
+    serve_until(&card.device, "the buffers become resident", || {
+        retired
+            .iter()
+            .all(|buffer| card.device.buffer_state(*buffer) == ResourceState::Ready)
+    });
     let first = card.device.completed(QueueRole::Main);
     let mut released = 0;
     for (image, buffer) in (0..RETIRING_IMAGES).zip(&retired) {
         card.reach((first + u64::from(image) + 1).saturating_sub(KEPT_IN_FLIGHT));
         assert_eq!(card.device.claim_image_cases(image % regions), Ok(()));
-        let header = PassHeader {
-            pass: 1,
-            queue: QueueRole::Main,
-            region: PassRegion::without(),
-            accesses: &[],
-        };
-        let mut pass = card
-            .device
-            .begin_copy(&header)
-            .unwrap_or_else(|error| panic!("a pass: {error:?}"));
-        pass.fill_buffer(
-            BufferRange {
-                buffer: BufferRef::Buffer(card.long),
-                offset: 0,
-                bytes: LONG_FILL_BYTES,
-            },
-            0,
-        );
-        pass.fill_buffer(
-            BufferRange {
-                buffer: BufferRef::Buffer(*buffer),
-                offset: 0,
-                bytes: MARK_BYTES,
-            },
-            0,
-        );
-        let tape = pass
-            .finish()
-            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
-        card.submit(ImageTape::Recorded(tape));
+        let (tape, _) = card.tape(*buffer, 0, false);
+        card.submit(tape);
         assert_eq!(
             card.device.destroy(DeviceObject::Buffer(*buffer)),
             Ok(()),
@@ -563,7 +502,7 @@ fn leaked_guard_stalls_and_is_reported() {
         return;
     };
     let realization = metal(&card.device);
-    let regions = u32::try_from(realization.image_cases.regions).unwrap_or(u32::MAX);
+    let regions = regions(&card.device);
     let queue = realization
         .bridge()
         .queue(0)
@@ -590,17 +529,7 @@ fn leaked_guard_stalls_and_is_reported() {
     assert_eq!(said.len(), 1, "the epoch held said once: {said:?}");
     assert_eq!(said[0].open_batches, 1);
     assert_eq!(said[0].open_background, 0, "the delay of an image");
-    let buffer = card
-        .device
-        .create_buffer(
-            &buffer_desc(
-                MARK_BYTES,
-                MemoryKind::Device,
-                BufferUsage::COPY_DESTINATION,
-            ),
-            None,
-        )
-        .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
+    let buffer = small_buffer(&card.device, BufferUsage::COPY_DESTINATION);
     assert_eq!(card.device.destroy(DeviceObject::Buffer(buffer)), Ok(()));
     card.reach(first + u64::from(image));
     for _ in 0..RETIRING_IMAGES {

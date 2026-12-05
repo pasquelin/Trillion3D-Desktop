@@ -3,6 +3,7 @@
 //! rings let go, the service point held, a retirement being marked, the upload ring switched
 //! under a slice).
 
+use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::sync::{Arc, Barrier};
 use std::time::Instant;
@@ -110,8 +111,83 @@ pub(crate) fn metal(device: &GpuDevice) -> &MetalDevice {
         .unwrap_or_else(|| panic!("the realization is Metal"))
 }
 
+/// `duration` as the deadline of a wait of the realization.
+fn nanos(duration: Duration) -> NanoDuration {
+    NanoDuration(u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX))
+}
+
+/// Waits until the card reached `value` on `role` of `device`, at most [`PATIENCE`].
+pub(crate) fn reach(device: &GpuDevice, role: QueueRole, value: u64) {
+    let deadline = Instant::now() + PATIENCE;
+    while device.completed(role) < value {
+        assert!(
+            Instant::now() < deadline,
+            "the card reaches {value} on {role:?}"
+        );
+        std::thread::yield_now();
+    }
+}
+
+/// Service points of `device` until `done`, at most [`PATIENCE`]; past it, the test fails on
+/// `what`.
+pub(crate) fn serve_until(device: &GpuDevice, what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let _ = device.serve_objects();
+        if done() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::yield_now();
+    }
+}
+
+/// `tapes` submitted in the background on `role` after `waits`, a service point while the pools
+/// of the background run short, at most [`PATIENCE`]: the value of the submission.
+fn submit_in_background(
+    device: &GpuDevice,
+    role: QueueRole,
+    tapes: &[&CommandTape],
+    waits: &[t3dd_gpu::TimelinePoint],
+) -> u64 {
+    let deadline = Instant::now() + PATIENCE;
+    let submitted = loop {
+        match device.submit_background(role, tapes, waits, None) {
+            Err(GpuError::PoolExhausted { .. }) if Instant::now() < deadline => {
+                let _ = device.serve_objects();
+                std::thread::yield_now();
+            }
+            submitted => break submitted,
+        }
+    };
+    let Ok(BackgroundSubmit::Submitted(point)) = submitted else {
+        panic!("the tapes are submitted on {role:?}: {submitted:?}");
+    };
+    point.value
+}
+
+/// What `ticket` of `ring` gives once its writer is done, at most [`PATIENCE`], and the bytes
+/// it read.
+pub(crate) fn read_ticket(
+    device: &GpuDevice,
+    ring: &ReadbackRing,
+    mut ticket: ReadTicket,
+) -> (ReadOutcome, Vec<u8>) {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let mut read = Vec::new();
+        let outcome = ring.try_take(device, ticket, &mut |bytes| read = bytes.to_vec());
+        match outcome {
+            Ok(ReadOutcome::NotYet(again)) if Instant::now() < deadline => ticket = again,
+            Ok(outcome) => return (outcome, read),
+            Err(refused) => panic!("a reading is taken: {:?}", refused.error),
+        }
+        std::thread::yield_now();
+    }
+}
+
 /// The header of the pass `pass` on the main queue.
-const fn header(pass: u32) -> PassHeader<'static> {
+pub(crate) const fn header(pass: u32) -> PassHeader<'static> {
     PassHeader {
         pass,
         queue: QueueRole::Main,
@@ -247,6 +323,43 @@ impl Images {
     }
 }
 
+/// A render pass on `role` of `device` on `colors`, with nothing in it.
+fn render_pass(device: &GpuDevice, role: QueueRole, colors: &[ColorAttachment]) -> CommandTape {
+    let pass = RenderPassDesc {
+        colors,
+        depth: None,
+        resumes: false,
+        suspends: false,
+    };
+    device
+        .begin_render(
+            &pass,
+            &PassHeader {
+                queue: role,
+                ..header(1)
+            },
+        )
+        .and_then(|recorder| recorder.finish())
+        .unwrap_or_else(|error| panic!("a render pass: {error:?}"))
+}
+
+/// A pass of copies on `role` of `device`, recorded by `record`.
+fn copy_pass(
+    device: &GpuDevice,
+    role: QueueRole,
+    record: impl FnOnce(&mut PassRecorder<'_>),
+) -> CommandTape {
+    let mut pass = device
+        .begin_copy(&PassHeader {
+            queue: role,
+            ..header(2)
+        })
+        .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+    record(&mut pass);
+    pass.finish()
+        .unwrap_or_else(|error| panic!("a pass ends: {error:?}"))
+}
+
 /// A device, a ring of reading back, and the objects made, resident before a batch names them.
 struct Card {
     device: GpuDevice,
@@ -292,37 +405,20 @@ impl Card {
 
     /// Service points until every object made is resident.
     fn settle(&self) {
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            let _ = self.device.serve_objects();
-            let ready = self
-                .textures
+        serve_until(&self.device, "the objects become resident", || {
+            self.textures
                 .iter()
                 .all(|texture| self.device.texture_state(*texture) == ResourceState::Ready)
                 && self
                     .buffers
                     .iter()
-                    .all(|buffer| self.device.buffer_state(*buffer) == ResourceState::Ready);
-            if ready {
-                return;
-            }
-            assert!(Instant::now() < deadline, "the objects become resident");
-            std::thread::yield_now();
-        }
+                    .all(|buffer| self.device.buffer_state(*buffer) == ResourceState::Ready)
+        });
     }
 
     /// A render pass on `colors`, with nothing in it.
     fn render(&self, colors: &[ColorAttachment]) -> CommandTape {
-        let pass = RenderPassDesc {
-            colors,
-            depth: None,
-            resumes: false,
-            suspends: false,
-        };
-        self.device
-            .begin_render(&pass, &header(1))
-            .and_then(|recorder| recorder.finish())
-            .unwrap_or_else(|error| panic!("a render pass: {error:?}"))
+        render_pass(&self.device, QueueRole::Main, colors)
     }
 
     /// A pass of copies: `cut` first, then `copy` if any, then a read back of `texture` taken as
@@ -362,14 +458,7 @@ impl Card {
     /// The report of a pass of copies that `record` fills, encoded alone into a background batch
     /// of the main queue and thrown away; the pool of that batch back to its reservoir after.
     fn encode_alone(&self, record: impl FnOnce(&mut PassRecorder<'_>)) -> EncodeReport {
-        let mut pass = self
-            .device
-            .begin_copy(&header(2))
-            .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
-        record(&mut pass);
-        let tape = pass
-            .finish()
-            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
+        let tape = copy_pass(&self.device, QueueRole::Main, record);
         let metal = metal(&self.device);
         let report = metal.encode_report(
             &[&tape],
@@ -382,44 +471,14 @@ impl Card {
 
     /// Submits `tapes` in the background on the main queue, and waits for their value.
     fn run(&self, tapes: &[&CommandTape]) {
-        let deadline = Instant::now() + PATIENCE;
-        let submitted = loop {
-            match self
-                .device
-                .submit_background(QueueRole::Main, tapes, &[], None)
-            {
-                Err(GpuError::PoolExhausted { .. }) if Instant::now() < deadline => {
-                    let _ = self.device.serve_objects();
-                    std::thread::yield_now();
-                }
-                submitted => break submitted,
-            }
-        };
-        let Ok(BackgroundSubmit::Submitted(point)) = submitted else {
-            panic!("the tapes are submitted: {submitted:?}");
-        };
-        while self.device.completed(QueueRole::Main) < point.value {
-            assert!(Instant::now() < deadline, "the card reaches its value");
-            std::thread::yield_now();
-        }
+        let value = submit_in_background(&self.device, QueueRole::Main, tapes, &[]);
+        reach(&self.device, QueueRole::Main, value);
         let _ = self.device.serve_objects();
     }
 
     /// What `ticket` gives once its writer is done, and the bytes it read.
-    fn read(&self, mut ticket: ReadTicket) -> (ReadOutcome, Vec<u8>) {
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            let mut read = Vec::new();
-            let outcome = self
-                .ring
-                .try_take(&self.device, ticket, &mut |bytes| read = bytes.to_vec());
-            match outcome {
-                Ok(ReadOutcome::NotYet(again)) if Instant::now() < deadline => ticket = again,
-                Ok(outcome) => return (outcome, read),
-                Err(refused) => panic!("a reading is taken: {:?}", refused.error),
-            }
-            std::thread::yield_now();
-        }
+    fn read(&self, ticket: ReadTicket) -> (ReadOutcome, Vec<u8>) {
+        read_ticket(&self.device, &self.ring, ticket)
     }
 }
 
@@ -1051,10 +1110,9 @@ fn a_heap_footprint_is_what_metal_makes() {
         assert_eq!(made, Some(footprint.bytes), "{bytes} bytes asked");
         assert_eq!(device.memory_status().taken_bytes, before + footprint.bytes);
         assert_eq!(device.destroy(DeviceObject::Heap(heap)), Ok(()));
-        let start = Instant::now();
-        while device.resource(DeviceObject::Heap(heap)).is_some() && start.elapsed() < PATIENCE {
-            let _ = device.serve_objects();
-        }
+        serve_until(&device, "the heap is given back", || {
+            device.resource(DeviceObject::Heap(heap)).is_none()
+        });
         assert_eq!(device.memory_status().taken_bytes, before, "given back");
     }
     assert_eq!(device.memory_report().heaps_past_footprint, 0);
@@ -1530,15 +1588,9 @@ fn a_wait_is_reached_at_once_and_times_out_never_before_its_deadline() {
     };
     let metal = metal(&device);
     let queue = device.queues().native(QueueRole::Main);
-    let value = match device.submit_background(QueueRole::Main, &[], &[], None) {
-        Ok(BackgroundSubmit::Submitted(point)) => point.value,
-        other => panic!("the main queue submits: {other:?}"),
-    };
+    let value = submit_in_background(&device, QueueRole::Main, &[], &[]);
+    reach(&device, QueueRole::Main, value);
     let deadline = Instant::now() + PATIENCE;
-    while device.completed(QueueRole::Main) < value {
-        assert!(Instant::now() < deadline, "the card reaches its value");
-        std::thread::yield_now();
-    }
     let reached = metal.wait_any(&[NativeWait { queue, value }], NanoDuration(0));
     assert_eq!(
         reached,
@@ -1551,7 +1603,7 @@ fn a_wait_is_reached_at_once_and_times_out_never_before_its_deadline() {
         queue,
         value: value + 1_000,
     }];
-    let short = NanoDuration(u64::try_from(SHORT_DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    let short = nanos(SHORT_DEADLINE);
     let (late, took) = loop {
         let start = Instant::now();
         let outcome = metal.wait_any(&never, short);
@@ -1573,7 +1625,7 @@ fn posed_from_another_thread(
     armed: &[NativeWait],
     pose: &(dyn Fn() + Sync),
 ) -> (WaitOutcome, Option<Duration>) {
-    let long = NanoDuration(u64::try_from(CUT_DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    let long = nanos(CUT_DEADLINE);
     let ended = std::thread::scope(|scope| {
         let waiter = scope.spawn(|| {
             let outcome = metal.wait_any(armed, long);
@@ -1623,7 +1675,7 @@ fn a_cut_wait_returns_at_once() {
     };
     let metal = self::metal(&device);
     let armed = never_reached(&device);
-    let long = NanoDuration(u64::try_from(CUT_DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    let long = nanos(CUT_DEADLINE);
     metal.cut_wait();
     let started = Instant::now();
     for _ in 0..2 {
@@ -1654,7 +1706,7 @@ fn a_wake_wait_returns_at_once() {
     };
     let metal = self::metal(&device);
     let armed = never_reached(&device);
-    let short = NanoDuration(u64::try_from(SHORT_DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    let short = nanos(SHORT_DEADLINE);
     metal.wake_wait();
     assert_eq!(metal.wait_any(&armed, short), WaitOutcome::Woken);
     let started = Instant::now();
@@ -1703,7 +1755,7 @@ fn metal_watch_wakes_on_first_queue() {
         },
     ];
     let watch = &metal.watch;
-    let deadline = NanoDuration(u64::try_from(PATIENCE.as_nanos()).unwrap_or(u64::MAX));
+    let deadline = nanos(PATIENCE);
     let ready = Barrier::new(2);
     let (ended, posed, value) = std::thread::scope(|scope| {
         let waiter = scope.spawn(|| {
@@ -1776,15 +1828,8 @@ fn a_late_feedback_never_spins_the_watcher() {
     ));
     assert!(HOLD < hang / 2, "the hold fits in the deadline");
     let queue = device.queues().native(QueueRole::Main);
-    let value = match device.submit_background(QueueRole::Main, &[], &[], None) {
-        Ok(BackgroundSubmit::Submitted(point)) => point.value,
-        other => panic!("the main queue submits: {other:?}"),
-    };
-    let deadline = Instant::now() + PATIENCE;
-    while device.completed(QueueRole::Main) < value {
-        assert!(Instant::now() < deadline, "the card reaches its value");
-        std::thread::yield_now();
-    }
+    let value = submit_in_background(&device, QueueRole::Main, &[], &[]);
+    reach(&device, QueueRole::Main, value);
     let watch = &metal.watch;
     watch.hold_floor_under(value);
     let armed = [NativeWait { queue, value }];
@@ -1796,13 +1841,10 @@ fn a_late_feedback_never_spins_the_watcher() {
             // the one the watcher is bound to.
             let drain = NanoDuration(1_000_000);
             while metal.wait_any(&never, drain) != WaitOutcome::TimedOut {}
-            watch.turns.store(0, core::sync::atomic::Ordering::Relaxed);
+            watch.turns.store(0, Ordering::Relaxed);
             started.wait();
             let outcome = loop {
-                let outcome = metal.wait_any(
-                    &armed,
-                    NanoDuration(u64::try_from(hang.as_nanos()).unwrap_or(u64::MAX)),
-                );
+                let outcome = metal.wait_any(&armed, nanos(hang));
                 if outcome != WaitOutcome::Woken {
                     break outcome;
                 }
@@ -1811,7 +1853,7 @@ fn a_late_feedback_never_spins_the_watcher() {
         });
         started.wait();
         std::thread::sleep(HOLD);
-        let during = watch.turns.load(core::sync::atomic::Ordering::Relaxed);
+        let during = watch.turns.load(Ordering::Relaxed);
         let awaited = watch.awaited();
         let released = Instant::now();
         watch.let_the_floor_go();
@@ -1860,18 +1902,11 @@ fn background_wait_on_its_own_queue_begins_with_a_cut() {
                 .create_buffer(&buffer_desc(BUFFER_BYTES, MemoryKind::Device, both), None)
                 .unwrap_or_else(|error| panic!("a buffer: {error:?}"))
         });
-        let deadline = Instant::now() + PATIENCE;
-        while made
-            .iter()
-            .any(|buffer| device.buffer_state(*buffer) != ResourceState::Ready)
-        {
-            assert!(Instant::now() < deadline, "the buffers become resident");
-            let _ = device.serve_objects();
-        }
-        let value = match device.submit_background(QueueRole::Main, &[], &[], None) {
-            Ok(BackgroundSubmit::Submitted(point)) => point.value,
-            other => panic!("the main queue submits: {other:?}"),
-        };
+        serve_until(&device, "the buffers become resident", || {
+            made.iter()
+                .all(|buffer| device.buffer_state(*buffer) == ResourceState::Ready)
+        });
+        let value = submit_in_background(&device, QueueRole::Main, &[], &[]);
         let mut pass = device
             .begin_copy(&PassHeader {
                 queue: role,
@@ -1894,21 +1929,8 @@ fn background_wait_on_its_own_queue_begins_with_a_cut() {
             role: QueueRole::Main,
             value,
         }];
-        let submitted = loop {
-            match device.submit_background(role, &[&tape], &waits, None) {
-                Err(GpuError::PoolExhausted { .. }) if Instant::now() < deadline => {
-                    let _ = device.serve_objects();
-                }
-                submitted => break submitted,
-            }
-        };
-        let Ok(BackgroundSubmit::Submitted(point)) = submitted else {
-            panic!("{api:?}: the copy is submitted: {submitted:?}");
-        };
-        while device.completed(role) < point.value {
-            assert!(Instant::now() < deadline, "the card reaches its value");
-            std::thread::yield_now();
-        }
+        let copied = submit_in_background(&device, role, &[&tape], &waits);
+        reach(&device, role, copied);
         assert_eq!(
             metal(&device).bridge().own_queue_waits_kept(),
             0,
@@ -2037,15 +2059,12 @@ impl Folded {
         let ring = device
             .create_readback_ring(READ_SLOTS, READ_SLOT_BYTES)
             .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
-        let deadline = Instant::now() + PATIENCE;
-        while [shared, source, small]
-            .iter()
-            .any(|texture| device.texture_state(*texture) != ResourceState::Ready)
-            || !ring.is_ready(&device)
-        {
-            assert!(Instant::now() < deadline, "the objects become resident");
-            let _ = device.serve_objects();
-        }
+        serve_until(&device, "the objects become resident", || {
+            [shared, source, small]
+                .iter()
+                .all(|texture| device.texture_state(*texture) == ResourceState::Ready)
+                && ring.is_ready(&device)
+        });
         let images = Images::new(&device);
         Some(Self {
             device,
@@ -2064,36 +2083,12 @@ impl Folded {
             load: LoadAction::Clear(color),
             store: StoreAction::Store,
         }];
-        let pass = RenderPassDesc {
-            colors: &colors,
-            depth: None,
-            resumes: false,
-            suspends: false,
-        };
-        self.device
-            .begin_render(
-                &pass,
-                &PassHeader {
-                    queue: role,
-                    ..header(1)
-                },
-            )
-            .and_then(|recorder| recorder.finish())
-            .unwrap_or_else(|error| panic!("a render pass: {error:?}"))
+        render_pass(&self.device, role, &colors)
     }
 
     /// A pass of copies on `role`, recorded by `record`.
     fn copies(&self, role: QueueRole, record: impl FnOnce(&mut PassRecorder<'_>)) -> CommandTape {
-        let mut pass = self
-            .device
-            .begin_copy(&PassHeader {
-                queue: role,
-                ..header(2)
-            })
-            .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
-        record(&mut pass);
-        pass.finish()
-            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"))
+        copy_pass(&self.device, role, record)
     }
 
     /// The copy of the whole source into the shared texture.
@@ -2132,23 +2127,9 @@ impl Folded {
             self.clear(QueueRole::Main, self.shared, shared),
             self.clear(QueueRole::Main, self.source, source),
         ];
-        let deadline = Instant::now() + PATIENCE;
-        let point = loop {
-            match self
-                .device
-                .submit_background(QueueRole::Main, &[&tapes[0], &tapes[1]], &[], None)
-            {
-                Ok(BackgroundSubmit::Submitted(point)) => break point,
-                Err(GpuError::PoolExhausted { .. }) if Instant::now() < deadline => {
-                    let _ = self.device.serve_objects();
-                }
-                other => panic!("the preparation is submitted: {other:?}"),
-            }
-        };
-        while self.device.completed(QueueRole::Main) < point.value {
-            assert!(Instant::now() < deadline, "the card reaches its value");
-            std::thread::yield_now();
-        }
+        let value =
+            submit_in_background(&self.device, QueueRole::Main, &[&tapes[0], &tapes[1]], &[]);
+        reach(&self.device, QueueRole::Main, value);
         let _ = self.device.serve_objects();
     }
 
@@ -2169,23 +2150,14 @@ impl Folded {
         assert!(self.device.lend_image_tapes(lent).is_ok());
         self.images.run();
         assert!(self.device.take_back_image_tapes().is_some());
-        let deadline = Instant::now() + PATIENCE;
-        let mut ticket = ticket;
-        loop {
-            let mut read = Vec::new();
-            match self
-                .ring
-                .try_take(&self.device, ticket, &mut |bytes| read = bytes.to_vec())
-            {
-                Ok(ReadOutcome::NotYet(again)) if Instant::now() < deadline => ticket = again,
-                Ok(ReadOutcome::Ready) => {
-                    let _ = self.device.serve_objects();
-                    return read;
-                }
-                other => panic!("the shared texture is read back: {other:?}"),
-            }
-            std::thread::yield_now();
-        }
+        let (outcome, read) = read_ticket(&self.device, &self.ring, ticket);
+        assert_eq!(
+            outcome,
+            ReadOutcome::Ready,
+            "the shared texture is read back"
+        );
+        let _ = self.device.serve_objects();
+        read
     }
 }
 
@@ -2383,11 +2355,7 @@ fn a_background_round_allocates_nothing() {
     let Some(Ok(BackgroundSubmit::Submitted(point))) = submitted else {
         panic!("the round is submitted: {submitted:?}");
     };
-    let deadline = Instant::now() + PATIENCE;
-    while card.device.completed(QueueRole::Main) < point.value {
-        assert!(Instant::now() < deadline, "the card reaches its value");
-        std::thread::yield_now();
-    }
+    reach(&card.device, QueueRole::Main, point.value);
     assert_eq!(counted.count_total, 0, "the allocations of a round");
     // The reading of the round, its case taken by `read_slot`.
     let deadline = Instant::now() + PATIENCE;
