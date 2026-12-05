@@ -395,6 +395,49 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn values_of_one_part_compare_their_value() {
+        differs(true, false);
+        differs('a', 'b');
+        differs(u128::MAX, u128::MAX - 1);
+        differs(i128::MIN, i128::MIN + 1);
+        differs(String::from("studio"), String::from("stage"));
+        differs(String::from("studio"), String::from("studi"));
+        differs(Box::<str>::from("studio"), Box::<str>::from("stage"));
+        differs(Box::<str>::from("studio"), Box::<str>::from("studio_log"));
+    }
+
+    #[test]
+    fn sequences_compare_their_length_and_every_element() {
+        let boxed = Box::<[f32]>::from([1.0, -0.0]);
+        assert!(boxed.same_bits(&Box::from([1.0, -0.0])));
+        differs(boxed.clone(), Box::from([1.0, 0.0]));
+        differs(boxed, Box::from([1.0]));
+        let empty_boxed = Box::<[u8]>::from([]);
+        assert!(empty_boxed.same_bits(&Box::from([])));
+        assert!(!empty_boxed.same_bits(&Box::from([0])));
+        let empty: Vec<u8> = Vec::new();
+        assert!(empty.same_bits(&Vec::new()));
+        assert!(!empty.same_bits(&vec![0]));
+        assert!(!vec![0_u8].same_bits(&empty));
+        let none: [f32; 0] = [];
+        assert!(none.same_bits(&[]));
+        differs([1.0_f32, 2.0], [1.0, -2.0]);
+    }
+
+    #[test]
+    fn signalling_and_quiet_nans_differ() {
+        // The same payload, the quiet bit alone apart: two NaNs, not the same bits.
+        let signalling = f32::from_bits(0x7F80_0001);
+        let quiet = f32::from_bits(0x7FC0_0001);
+        assert!(signalling.is_nan() && quiet.is_nan());
+        differs(signalling, quiet);
+        let signalling = f64::from_bits(0x7FF0_0000_0000_0001);
+        let quiet = f64::from_bits(0x7FF8_0000_0000_0001);
+        assert!(signalling.is_nan() && quiet.is_nan());
+        differs(signalling, quiet);
+    }
+
     /// `one` is the same as itself and differs from `other`.
     fn differs<T: SameBits>(one: T, other: T) {
         assert!(one.same_bits(&one));
