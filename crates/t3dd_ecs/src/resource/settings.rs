@@ -27,8 +27,8 @@ type SocleRules = fn(&mut World) -> Result<(), EcsError>;
 
 /// The sets of settings of the modules of the socle a world reads besides its own (`ecs.*`),
 /// each with what takes its rules (docs/design/ecs.md amendment 27 point 8). Compared by the
-/// address of the declaration, once per set applied: nothing when the list is empty, as in
-/// this build.
+/// identity of the set (`SettingSetDecl::identity`), once per set applied: nothing when the
+/// list is empty, as in this build.
 const SOCLE_SETTINGS: [(&SettingSetDecl, SocleRules); 0] = [];
 
 /// The copies of the settings of a world, by the rank of their set in the registry, with the
@@ -186,11 +186,12 @@ impl World {
                 None => {}
                 Some(Ok(decl)) => {
                     applied = true;
+                    let identity = decl.identity();
                     own_changed |= EcsSettings::SETS
                         .iter()
-                        .any(|own| core::ptr::eq(*own, decl));
+                        .any(|own| own.identity() == identity);
                     for (&(socle, _), changed) in SOCLE_SETTINGS.iter().zip(&mut *socle_changed) {
-                        *changed |= core::ptr::eq(socle, decl);
+                        *changed |= socle.identity() == identity;
                     }
                 }
                 // A set refused (a value out of the bounds of this build): said, never lost
@@ -407,7 +408,10 @@ mod tests {
                 for value in [value, value + 1] {
                     let mut delta = delta_of(&mut registry, track, sets, value)?;
                     for run in 0..delta.set_count() {
-                        copies.write_run(&mut delta, run, 1);
+                        assert!(
+                            matches!(copies.write_run(&mut delta, run, 1), Some(Ok(_))),
+                            "{further} further, run {run} not written"
+                        );
                     }
                 }
                 assert_eq!(copies.touched.len(), sets.len(), "{further} further");
