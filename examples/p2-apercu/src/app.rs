@@ -1635,12 +1635,12 @@ impl Running {
         // Another document came in front, or a world was made, since: the rows of the menus
         // follow it.
         let moved_outside = std::mem::take(&mut self.moved_outside);
-        let mut applied = self.apply_calls();
+        let applied = self.apply_calls();
         // A world asked: once it is started, what edits the world under way is given up, what it
         // showed put back in what it is made of; from there the rule that refuses edits holds, and
         // what it greys is painted below. A world that cannot start gives up nothing.
         if let Some(asked) = self.session.editor.asked_world.take() {
-            applied += self.make_world(asked);
+            self.make_world(asked);
         }
         // Cleared once the answers are written: the answer of the command that clears it too.
         if std::mem::take(&mut self.session.editor.log_cleared) {
@@ -1729,8 +1729,9 @@ impl Running {
     }
 
     /// Gives up what edits the world under way ([`give_up_edits`]), as a world starts to be made:
-    /// what it showed is put back by its command, a field it was typed in lets the focus go, a
-    /// handle let go chooses nothing at its release. The entities whose values are put back.
+    /// what it showed is put back on the world ([`GivenUp::put_back`]), a field it was typed in
+    /// lets the focus go, a handle let go chooses nothing at its release. The entities whose
+    /// values are put back.
     fn give_up_edits(&mut self) -> [Option<EntityHandle>; 3] {
         let given_up = give_up_edits(
             &mut self.inputs,
@@ -1744,20 +1745,14 @@ impl Running {
         if given_up.handle.is_some() {
             self.pressed_at = None;
         }
-        let actions = [given_up.position, given_up.handle, given_up.colour];
-        for action in actions.into_iter().flatten() {
-            self.call(action, Source::Mouse);
-        }
+        let put_back = given_up.put_back(&mut self.session.swarm);
         if self.focus.is_some_and(given_up_with_edits) {
             self.focus = None;
         }
         self.naming = None;
         self.layer_stale = true;
         self.woken = true;
-        actions.map(|action| match action {
-            Some(Action::Place(entity, _) | Action::ColourShown(entity, _)) => Some(entity),
-            _ => None,
-        })
+        put_back
     }
 
     /// The editor's flag of the full screen, and the one last asked, as the window says it: the
@@ -4096,13 +4091,14 @@ impl Running {
     /// Starts making a world of the entities that do not move and `boxes` boxes in its swarm, on
     /// a thread of its own: off the image. One at a time. The world read and the thread started,
     /// what edits the world under way is given up ([`Self::give_up_edits`]) and what it put back
-    /// read again: a world that cannot start gives up nothing. The count of the calls applied.
-    fn make_world(&mut self, boxes: u64) -> u32 {
+    /// read again: a world that cannot start gives up nothing. No command is applied on the way:
+    /// none reaches the world between the start and the rule that refuses its edits.
+    fn make_world(&mut self, boxes: u64) {
         let mut still = match self.session.swarm.still() {
             Ok(still) => still,
             Err(message) => {
                 eprintln!("p2-apercu: {message}");
-                return 0;
+                return;
             }
         };
         let (given, taken) = sync_channel::<Vec<EntityValues>>(1);
@@ -4121,10 +4117,9 @@ impl Running {
             });
         if let Err(error) = started {
             eprintln!("p2-apercu: a world of {boxes} boxes: {error}");
-            return 0;
+            return;
         }
         let put_back = self.give_up_edits();
-        let applied = self.apply_calls();
         for entity in put_back.into_iter().flatten() {
             let read = self.session.swarm.read(entity);
             let kept = still.iter_mut().find(|(known, _)| *known == entity);
@@ -4137,7 +4132,6 @@ impl Running {
         let _ = given.send(values);
         self.session.editor.making = Some(boxes);
         self.making = Some((boxes, handles, receiver));
-        applied
     }
 
     /// Takes the world made, if it is ready, in place of this one, which ends on a thread of its
@@ -10033,20 +10027,45 @@ struct UnderWay<'a> {
     chosen: Option<EntityHandle>,
 }
 
-/// The commands that put back what the edits given up showed of the world: the entity the field
-/// of its position or a handle of the view moved, the colour its field changed.
+/// What the edits given up showed of the world, to put back: the entity the field of its position
+/// or a handle of the view moved and where it stood, the entity its colour field changed and the
+/// colour it had.
 #[derive(Debug, PartialEq)]
 struct GivenUp {
-    position: Option<Action>,
-    handle: Option<Action>,
-    colour: Option<Action>,
+    position: Option<(EntityHandle, Vec3)>,
+    handle: Option<(EntityHandle, Vec3)>,
+    colour: Option<(EntityHandle, [u8; 3])>,
+}
+
+impl GivenUp {
+    /// Puts back in `swarm` what the edits given up showed of it, as it was, no step of undo: on
+    /// the world itself, by no command, so that nothing else reaches the world between the start of
+    /// a world and the rule that refuses its edits. The entities whose values are put back.
+    fn put_back(&self, swarm: &mut Swarm) -> [Option<EntityHandle>; 3] {
+        let place = |swarm: &mut Swarm, placed: Option<(EntityHandle, Vec3)>| {
+            placed.map(|(entity, at)| {
+                swarm.place(entity, at);
+                entity
+            })
+        };
+        let colour = self.colour.map(|(entity, [red, green, blue])| {
+            swarm.paint(entity, swarm::Tint { red, green, blue });
+            entity
+        });
+        [
+            place(swarm, self.position),
+            place(swarm, self.handle),
+            colour,
+        ]
+    }
 }
 
 /// Gives up, in `inputs` and `under_way`, all that edits the world under way, as a world being
 /// made refuses it from now: the name typed in the details or over a row of the tree, the
 /// position typed or dragged in its field, the colour typed or chosen in its picker, a handle of
 /// the view dragged. Each is left as it was before, no step of undo; what it showed of the world
-/// on the way is to be put back by the commands it gives. The one writing of that moment.
+/// on the way is to be put back by what it gives ([`GivenUp::put_back`]). The one writing of that
+/// moment.
 fn give_up_edits(inputs: &mut Inputs, under_way: UnderWay<'_>) -> GivenUp {
     inputs.actor_name.give_up();
     inputs.rename.give_up();
@@ -10057,9 +10076,9 @@ fn give_up_edits(inputs: &mut Inputs, under_way: UnderWay<'_>) -> GivenUp {
     let position = under_way
         .gesture
         .take()
-        .map(|(entity, from, _)| Action::Place(entity, from));
+        .map(|(entity, from, _)| (entity, from));
     let handle = match under_way.drag.take() {
-        Some(Drag::Axis { entity, from, .. }) => Some(Action::Place(entity, from)),
+        Some(Drag::Axis { entity, from, .. }) => Some((entity, from)),
         other => {
             *under_way.drag = other;
             None
@@ -10073,7 +10092,7 @@ fn give_up_edits(inputs: &mut Inputs, under_way: UnderWay<'_>) -> GivenUp {
     let colour = match given_up {
         widgets::ColorIntent::Cancelled(colour) => shown_on
             .or(under_way.chosen)
-            .map(|entity| Action::ColourShown(entity, rgb_of(colour))),
+            .map(|entity| (entity, rgb_of(colour))),
         _ => None,
     };
     GivenUp {
@@ -10943,8 +10962,9 @@ mod tests {
 
     /// As a world starts to be made, what edits the world under way is given up: the name typed
     /// in the details and over a row of the tree, the position typed or dragged, the colour typed,
-    /// a handle dragged. Their commands put back what they showed, no step of undo; a drag of
-    /// another sort goes on.
+    /// a handle dragged. What they showed is put back on the world, no step of undo, while the
+    /// rule that refuses edits already holds: a call waiting then is refused. A drag of another
+    /// sort goes on.
     #[test]
     fn what_edits_the_world_under_way_is_given_up_and_put_back_as_a_world_starts_to_be_made() {
         let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
@@ -11015,8 +11035,8 @@ mod tests {
                 chosen: Some(cube),
             },
         );
-        let place = Some(Action::Place(cube, from));
-        let shown = Some(Action::ColourShown(cube, [tint.red, tint.green, tint.blue]));
+        let place = Some((cube, from));
+        let shown = Some((cube, [tint.red, tint.green, tint.blue]));
         assert_eq!(
             given_up,
             GivenUp {
@@ -11030,13 +11050,25 @@ mod tests {
         assert!(inputs.renaming.is_none(), "the name typed over a row");
         assert_eq!(inputs.vectors[0].editing(), None, "the position typed");
         assert!(!inputs.colours[0].is_typing(), "the colour typed");
-        // Put back before the world is made, which then refuses edits: as it was, no step.
-        for action in [given_up.position, given_up.colour].into_iter().flatten() {
-            play(&mut session, action);
+        // Put back on the world while the world asked already refuses edits: as it was, no step;
+        // a call waiting at that moment, a second world or an edit, is refused at its boundary.
+        session.editor.asked_world = Some(1);
+        for (name, args) in [("preview.swarm.add", "{}"), ("preview.entity.create", "{}")] {
+            assert!(host.call_json(name, args).is_none(), "{name} taken");
         }
-        session.editor.making = Some(1);
+        assert_eq!(given_up.put_back(&mut session.swarm), [Some(cube); 3]);
         assert_eq!(read(&mut session), (from, tint));
         assert_eq!(session.editor.history.depths(), depths, "no step of undo");
+        let entities = session.swarm.entities();
+        host.boundary(&mut session);
+        let mut refused = 0;
+        while let Some(envelope) = host.answer() {
+            assert_ne!(envelope.status, t3dd_command::Status::Done, "{envelope:?}");
+            refused += 1;
+        }
+        assert_eq!(refused, 2, "both answered");
+        assert_eq!(session.editor.asked_world, Some(1), "no second world");
+        assert_eq!(session.swarm.entities(), entities, "no edit");
         // Nothing under way: nothing to put back. A drag of a handle between zones goes on.
         let mut drag = Some(Drag::Edge(Edge::ALL[0]));
         let given_up = give_up_edits(
