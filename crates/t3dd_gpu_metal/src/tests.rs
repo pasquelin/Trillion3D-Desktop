@@ -13,12 +13,12 @@ use t3dd_collections::{NameId, intern};
 use t3dd_gpu::{
     AccessMask, AdapterChoice, BackendOptions, BackgroundSubmit, BufferDesc, BufferId, BufferRange,
     BufferRef, BufferTexels, BufferUsage, ColorAttachment, CommandTape, CreateRequest,
-    DeviceOptions, GpuDevice, GpuError, GpuSystem, HeapDesc, LoadAction, MemoryKind,
+    DeviceOptions, EncodeReport, GpuDevice, GpuError, GpuSystem, HeapDesc, LoadAction, MemoryKind,
     NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, PassHeader,
-    PassRegion, QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing, RegionOutcome,
-    Released, RenderPassDesc, ResourceDesc, ResourceState, SkipReason, StageMask, StoreAction,
-    SubmitBackend, SyncCut, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion,
-    TextureUsage, WaitOutcome,
+    PassRecorder, PassRegion, QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing,
+    RegionOutcome, Released, RenderPassDesc, ResourceDesc, ResourceState, SkipReason, StageMask,
+    StoreAction, SubmitBackend, SyncCut, TextureCopy, TextureDesc, TextureFormat, TextureId,
+    TextureRegion, TextureUsage, WaitOutcome,
 };
 
 use t3dd_metal_bridge as bridge;
@@ -250,6 +250,27 @@ impl Card {
         (tape, ticket)
     }
 
+    /// The report of a pass of copies that `record` fills, encoded alone into a background batch
+    /// of the main queue and thrown away; the pool of that batch back to its reservoir after.
+    fn encode_alone(&self, record: impl FnOnce(&mut PassRecorder<'_>)) -> EncodeReport {
+        let mut pass = self
+            .device
+            .begin_copy(&header(2))
+            .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+        record(&mut pass);
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
+        let metal = metal(&self.device);
+        let report = metal.encode_report(
+            &[&tape],
+            &self.device.handles(),
+            self.device.queues().native(QueueRole::Main),
+        );
+        metal.service();
+        report
+    }
+
     /// Submits `tapes` in the background on the main queue, and waits for their value.
     fn run(&self, tapes: &[&CommandTape]) {
         let deadline = Instant::now() + PATIENCE;
@@ -421,10 +442,6 @@ fn a_copy_into_a_part_of_a_texture_checks_its_rows_first() {
     let mut card = Card::open();
     let texture = card.texture(TextureFormat::Rgba8Unorm, TextureUsage::COPY_DESTINATION);
     let unwritable = card.texture(TextureFormat::Rgba8Unorm, TextureUsage::COPY_SOURCE);
-    let depth = card.texture(
-        TextureFormat::Depth32Float,
-        TextureUsage::COPY_DESTINATION.with(TextureUsage::RENDER_TARGET),
-    );
     let mut shared = texture_desc(TextureFormat::Rgba8Unorm, TextureUsage::COPY_DESTINATION);
     shared.kind = MemoryKind::Upload;
     let uploaded = card
@@ -453,22 +470,8 @@ fn a_copy_into_a_part_of_a_texture_checks_its_rows_first() {
             to: corner(into),
             extent: part,
         };
-        let mut pass = card
-            .device
-            .begin_copy(&header(2))
-            .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
-        pass.copy_texture(&copy);
-        let tape = pass
-            .finish()
-            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
-        let report = metal(&card.device).encode_report(
-            &[&tape],
-            &card.device.handles(),
-            card.device.queues().native(QueueRole::Main),
-        );
+        let report = card.encode_alone(|pass| pass.copy_texture(&copy));
         assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{report:?}");
-        // The pool of the batch thrown away back to its reservoir for the next copy.
-        metal(&card.device).service();
         report.first_skip
     };
     // A range one byte short of its last row.
@@ -496,20 +499,92 @@ fn a_copy_into_a_part_of_a_texture_checks_its_rows_first() {
         matches!(off_step, Some(GpuError::OutOfBounds { .. })),
         "{off_step:?}"
     );
-    // A buffer a copy may not read, a texture a copy may not write, a texture of depth, a
-    // texture in upload memory.
-    for (buffer, into) in [
-        (unreadable, texture),
-        (rows, unwritable),
-        (rows, depth),
-        (rows, uploaded),
-    ] {
+    // A buffer a copy may not read, a texture a copy may not write, a texture in upload memory.
+    for (buffer, into) in [(unreadable, texture), (rows, unwritable), (rows, uploaded)] {
         let refused = skip_of(buffer, 0, needed, ROW_BYTES, into);
         assert!(
             matches!(refused, Some(GpuError::UsageMismatch { .. })),
             "{refused:?}"
         );
     }
+}
+
+#[test]
+fn a_copy_of_rows_into_a_depth_texture_is_a_blocked_path() {
+    let mut card = Card::open();
+    // A texture of depth is made as a target, as the boundary takes it.
+    let target = TextureUsage::RENDER_TARGET;
+    let both = target
+        .with(TextureUsage::COPY_DESTINATION)
+        .with(TextureUsage::COPY_SOURCE);
+    let depth = card.texture(TextureFormat::Depth32Float, both);
+    let unwritable = card.texture(
+        TextureFormat::Depth32Float,
+        target.with(TextureUsage::COPY_SOURCE),
+    );
+    let unreadable = card.texture(
+        TextureFormat::Depth32Float,
+        target.with(TextureUsage::COPY_DESTINATION),
+    );
+    let rows = card.buffer(BufferUsage::COPY_SOURCE);
+    card.settle();
+    let copy_into = |into: TextureId| {
+        let copy = TextureCopy::BufferToTexture {
+            from: BufferTexels {
+                range: BufferRange {
+                    buffer: BufferRef::Buffer(rows),
+                    offset: 0,
+                    bytes: u64::from(EXTENT[1]) * u64::from(ROW_BYTES),
+                },
+                row_bytes: ROW_BYTES,
+            },
+            to: corner(into),
+            extent: EXTENT,
+        };
+        card.encode_alone(|pass| pass.copy_texture(&copy))
+    };
+    let read_of = |from: TextureId| {
+        let mut ticket = None;
+        let report = card.encode_alone(|pass| {
+            ticket = pass
+                .read_back(
+                    &card.ring,
+                    ReadSource::Texture {
+                        from: corner(from),
+                        extent: EXTENT,
+                        format: TextureFormat::Depth32Float,
+                    },
+                )
+                .ok();
+        });
+        // The slot was never written: given up, free for the next read.
+        let ticket = ticket.unwrap_or_else(|| panic!("a read of a texture of depth is recorded"));
+        assert_eq!(card.ring.abandon(&card.device, ticket), Ok(()));
+        report
+    };
+    let blocked = |report: &EncodeReport| {
+        report.skipped[SkipReason::PathBlocked as usize] == 1
+            && matches!(
+                report.first_skip,
+                Some(GpuError::PathBlocked {
+                    capability: "depth_texture_copy",
+                    ..
+                })
+            )
+    };
+    let faulty = |report: &EncodeReport| {
+        report.skipped[SkipReason::Faulty as usize] == 1
+            && matches!(report.first_skip, Some(GpuError::UsageMismatch { .. }))
+    };
+    // Every fault checked first: a path blocked only once the copy is right.
+    let rows_in = copy_into(depth);
+    assert!(blocked(&rows_in), "{rows_in:?}");
+    let not_written = copy_into(unwritable);
+    assert!(faulty(&not_written), "{not_written:?}");
+    let read_back = read_of(depth);
+    assert!(blocked(&read_back), "{read_back:?}");
+    let not_read = read_of(unreadable);
+    assert!(faulty(&not_read), "{not_read:?}");
 }
 
 #[test]

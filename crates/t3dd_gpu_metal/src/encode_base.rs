@@ -152,6 +152,8 @@ impl Batches {
 struct HeldRing {
     /// The ring of the boundary.
     native: bridge::ReadRingId,
+    /// The bytes of each slot, as the layer asked them.
+    slot_bytes: u64,
     /// For each slot, set when this realization took the command that writes it, encoded or
     /// skipped, and taken off when the slot is read, given up, or said never written: a slot
     /// the boundary holds free while its mark is set was never written, its command skipped at
@@ -295,8 +297,9 @@ fn skip(error: bridge::BridgeError) -> (SkipReason, GpuError) {
 }
 
 /// A copy of rows of a buffer of `source` uses into `target`, refused unless the buffer may be
-/// read by a copy and the texture written by one, and the texture is of colour and outside the
-/// memory of uploads, which the boundary does not copy rows into.
+/// read by a copy and the texture written by one, and the texture is outside the memory of
+/// uploads, which the boundary does not copy rows into. A texture of depth passes: its copy is a
+/// path blocked, said once every fault is checked (`docs/design/gpu.md` amendment 21 line 6).
 fn copy_uses(source: BufferUsage, target: NamedTexture) -> Result<(), Skip> {
     let refused = |what| Err((SkipReason::Faulty, GpuError::UsageMismatch { what }));
     if !source.contains(BufferUsage::COPY_SOURCE) {
@@ -304,9 +307,6 @@ fn copy_uses(source: BufferUsage, target: NamedTexture) -> Result<(), Skip> {
     }
     if !target.usage.contains(TextureUsage::COPY_DESTINATION) {
         return refused("a copy into a resource without copy_destination");
-    }
-    if target.format == TextureFormat::Depth32Float {
-        return refused("a copy of rows into a texture of a depth format");
     }
     if target.kind == MemoryKind::Upload {
         return refused("a copy of rows into a texture in upload memory");
@@ -326,6 +326,10 @@ const fn blocked(capability: &'static str) -> GpuError {
 const fn later(capability: &'static str) -> (SkipReason, GpuError) {
     (SkipReason::PathBlocked, blocked(capability))
 }
+
+/// The capability of a copy with a texture of depth, which the boundary does not carry before
+/// its states of depth (`docs/design/gpu.md` amendment 21 line 6).
+const DEPTH_TEXTURE_COPY: &str = "depth_texture_copy";
 
 /// Why a command is skipped.
 type Skip = (SkipReason, GpuError);
@@ -488,7 +492,7 @@ impl MetalDevice {
         let stale = |error| (SkipReason::StaleHandle, error);
         let read = self.rings.find(ring).map_err(stale)?;
         let ring = held(&read).map_err(stale)?;
-        let encoded = self.read_back_into(handles, ring.native, index, words, batch);
+        let encoded = self.read_back_into(handles, ring, index, words, batch);
         if !matches!(encoded, Err((_, GpuError::ReadbackInUse))) {
             ring.ask(index);
         }
@@ -499,14 +503,14 @@ impl MetalDevice {
     fn read_back_into(
         &self,
         handles: &HandleTable<'_>,
-        ring: bridge::ReadRingId,
+        ring: &HeldRing,
         index: u32,
         mut words: t3dd_gpu::CommandWords<'_>,
         batch: &mut bridge::NativeBatch,
     ) -> Result<(), Skip> {
         let slot = self
             .bridge
-            .readback_slot_in(ring, widen(index))
+            .readback_slot_in(ring.native, widen(index))
             .map_err(skip)?;
         let from = match ReadKind::of(words.word()).ok_or(OUTSIDE)? {
             ReadKind::Buffer => {
@@ -531,7 +535,38 @@ impl MetalDevice {
                         },
                     ));
                 }
-                let tight = u64::from(named.extent[0]) * named.format.texel_bytes();
+                // Every fault before a path blocked: the use, the region inside the texture, of
+                // its one level and its one layer, the rows on a texel, each as long as a row of
+                // the region, the last one tight, inside the slot.
+                if !named.usage.contains(TextureUsage::COPY_SOURCE) {
+                    return Err((
+                        SkipReason::Faulty,
+                        GpuError::UsageMismatch {
+                            what: "a read from a resource without copy_source",
+                        },
+                    ));
+                }
+                let [level, layer, x, y] = place;
+                let fits = |start: u32, axis: usize| {
+                    u64::from(start) + u64::from(extent[axis]) <= u64::from(named.extent[axis])
+                };
+                let texel = named.format.texel_bytes();
+                let row = u64::from(extent[0]) * texel;
+                let in_slot = u64::from(extent[1].saturating_sub(1))
+                    .checked_mul(row_bytes)
+                    .and_then(|rows| rows.checked_add(row))
+                    .is_some_and(|needed| needed <= ring.slot_bytes);
+                if !(level == 0 && layer == 0 && fits(x, 0) && fits(y, 1))
+                    || row_bytes < row
+                    || !row_bytes.is_multiple_of(texel)
+                    || !in_slot
+                {
+                    return Err(OUTSIDE);
+                }
+                if named.format == TextureFormat::Depth32Float {
+                    return Err(later(DEPTH_TEXTURE_COPY));
+                }
+                let tight = u64::from(named.extent[0]) * texel;
                 if place != [0; PLACE_FIELDS] || extent != named.extent || row_bytes != tight {
                     return Err(later("read_back_texture_region"));
                 }
@@ -622,6 +657,9 @@ impl MetalDevice {
                     return Err(OUTSIDE);
                 }
                 copy_uses(shape.usage, destination)?;
+                if destination.format == TextureFormat::Depth32Float {
+                    return Err(later(DEPTH_TEXTURE_COPY));
+                }
                 if place != [0; PLACE_FIELDS] || extent != destination.extent {
                     return Err(later("copy_texture_region"));
                 }
@@ -922,6 +960,7 @@ impl SubmitBackend for MetalDevice {
         };
         cell.ring.store(Some(Arc::new(HeldRing {
             native,
+            slot_bytes,
             asked: (0..slots).map(|_| AtomicBool::new(false)).collect(),
         })));
         Ok(ReadRingId::new(
