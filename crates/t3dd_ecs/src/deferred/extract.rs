@@ -666,14 +666,26 @@ impl World {
                 few
             }
         };
-        let mut closing: Vec<ComponentKey> = Vec::new();
+        // The types of link that close the selection, each with whether it closes it only for
+        // `Move` (a link that destroys its source, not followed): those followed, then in
+        // `Move` those that destroy their source. Of them, only those whose store holds
+        // something, judged once: an empty one holds no source of any entity.
+        let mut closing: Vec<(ComponentKey, bool)> = Vec::new();
+        for &relation in selection.follow {
+            if cells.pairs(relation)?.shared()?.len() != 0 {
+                closing.push((relation, false));
+            }
+        }
         if mode == ExtractMode::Move {
             for &relation in cells.relations_by_name.iter() {
                 let destroys = cells.types.decl(relation)?.relation.is_some_and(|rule| {
                     rule.on_target_destroyed == OnTargetDestroyed::DestroySource
                 });
-                if destroys && !selection.follow.contains(&relation) {
-                    closing.push(relation);
+                if destroys
+                    && !selection.follow.contains(&relation)
+                    && cells.pairs(relation)?.shared()?.len() != 0
+                {
+                    closing.push((relation, true));
                 }
             }
         }
@@ -682,7 +694,9 @@ impl World {
         let mut found = Vec::new();
         while let Some(&entity) = chosen.get(next) {
             next += 1;
-            for (rank, &relation) in selection.follow.iter().chain(&closing).enumerate() {
+            for &(relation, for_move) in &closing {
+                #[cfg(test)]
+                counts::add(&counts::CLOSING_LINKS_ASKED);
                 found.clear();
                 cells
                     .pairs(relation)?
@@ -692,7 +706,7 @@ impl World {
                     let taken = entities.locate(source).is_ok() && seen.insert(source);
                     if taken {
                         chosen.push(source);
-                        if rank >= selection.follow.len() {
+                        if for_move {
                             closed = closed.saturating_add(1);
                         }
                     }
@@ -1027,6 +1041,8 @@ mod counts {
         pub(super) static DEFAULTS_MADE: Cell<u64> = const { Cell::new(0) };
         /// The stores of links read entity by entity, for the links of the selection.
         pub(super) static LINK_STORES_READ: Cell<u64> = const { Cell::new(0) };
+        /// The stores of links asked entity by entity, to close the selection.
+        pub(super) static CLOSING_LINKS_ASKED: Cell<u64> = const { Cell::new(0) };
     }
 
     /// One more of `counter`.
@@ -1042,10 +1058,11 @@ mod counts {
 
 /// What an extraction costs, counted: what it looks at and the room it takes grow with what it
 /// takes, never with the entities, the archetypes or the other types of the world, the world of
-/// arrival or the rows of a marker. Beside that, in both modes, each keyed type and each type of
-/// link of the world is borrowed once per extraction (twice in `Move`), to read whether its
-/// store holds something; only those whose store does are asked about each entity taken, to
-/// place it and read its links, and in `Move` once more as it leaves.
+/// arrival or the rows of a marker. Beside that, each keyed type and each type of link of the
+/// world is borrowed once per extraction, to read whether its store holds something (a type of
+/// link followed, or in `Move` one that destroys its source, once more, to close the
+/// selection); only those whose store does are asked about each entity taken: to close the
+/// selection, to place it and read its links, and in `Move` once more as it leaves.
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::Ordering;
@@ -1736,6 +1753,57 @@ mod tests {
         assert_eq!(destroy_counts::take(), 20 + 2 * 20);
         // The link left with its entities.
         assert_eq!(world.cells.pairs(tie)?.shared()?.len(), 0);
+        Ok(())
+    }
+
+    /// A link that destroys its source with its target: it closes a selection in `Move`.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+    #[reflect(name = "cling.grip")]
+    struct Grip;
+
+    impl Component for Grip {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Grip>().with_relation(
+            RelationDecl::unordered(RelationTargets::Many, OnTargetDestroyed::DestroySource),
+        );
+    }
+
+    static CLING_TYPES: ComponentSet = ComponentSet {
+        module: "cling",
+        components: &[Grip::DECL],
+    };
+
+    /// The selection is closed by asking about each entity only the stores of links that hold
+    /// something: an empty type followed, or an empty type that destroys its source in `Move`,
+    /// is never asked about an entity.
+    #[test]
+    fn empty_stores_of_links_never_close_a_selection() -> Result<(), EcsError> {
+        let mut world = world_of(&[&PASS_TYPES, &IDLE_TYPES, &CLING_TYPES])?;
+        let entities = made(&mut world, 10, |_| 0b1)?;
+        let tie = world
+            .cells
+            .types
+            .key_of_decl(Tie::DECL)
+            .ok_or(EcsError::UnknownType)?;
+        let grip = world
+            .cells
+            .types
+            .key_of_decl(Grip::DECL)
+            .ok_or(EcsError::UnknownType)?;
+        let follow = [tie];
+        let selection = ExtractSelection::entities(&entities, &follow);
+        counts::take(&counts::CLOSING_LINKS_ASKED);
+        let (chosen, closed) = world.selection(&selection, ExtractMode::Move)?;
+        assert_eq!((chosen.len(), closed), (10, 0));
+        assert_eq!(counts::take(&counts::CLOSING_LINKS_ASKED), 0);
+        // A grip from outside fills its store: it is asked about each entity chosen, the one
+        // it brings in included; the ties, still empty, never.
+        let holder = make(&mut world, 0b1, 99)?;
+        if let Some(&first) = entities.first() {
+            world.relate_now(grip, holder, first, &Grip)?;
+        }
+        let (chosen, closed) = world.selection(&selection, ExtractMode::Move)?;
+        assert_eq!((chosen.len(), closed), (11, 1));
+        assert_eq!(counts::take(&counts::CLOSING_LINKS_ASKED), 11);
         Ok(())
     }
 }
