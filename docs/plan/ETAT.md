@@ -548,7 +548,7 @@ Légende : `—` pas commencé · `B` brouillon · `S` soumis · `V` validé · 
 | P10 | Rendu avancé | B (4) | 3 | — (0/4) | — | — | — | — | — |
 | P11 | Configurateurs, jumeaux numériques et revue (DEC-182) | — (étude d'entrée) | — | — (0/3) | — | — | — | — | — |
 
-Les 27 specs sont au statut BROUILLON : rédigées par des agents lecteurs, passées au
+Les 31 specs (les 27 d'origine, plus `ombres-ciel-et-image`, `particules`, `terrain-et-vegetation` et `jeu-livre`) sont au statut BROUILLON : rédigées par des agents lecteurs, passées au
 contrôle automatique, **relues trois fois par des agents le 2026-11-16** (deux fois face
 au source, une fois en conformité), jamais relues par un humain. Index : `docs/specs/README.md`.
 
@@ -600,36 +600,19 @@ Ce que cette relecture **n'est pas** : une relecture humaine, ni un contrôle ex
 Une affirmation non contrôlée n'est pas une affirmation confirmée. Chaque chantier
 commence toujours par relire ses specs.
 
-Lectures à compléter avant leur chantier, listées en section 15 des specs concernées :
-
-| Spec | Ce qui manque | Avant |
-|------|---------------|-------|
-| `interface-en-jeu.md` | saisie de texte, menus, glisser-déposer, arbres, styles, écritures complexes, accessibilité | les designs de P3b |
-| `editeur.md` | panneaux ancrables et leurs points d'accroche, arbre de scène, manipulateurs, vues multiples, raccourcis ; puis éditeurs spécialisés et extensibilité | P3b ; puis P8 |
-| `ombres-ciel-et-image.md` | la spec entière | les designs de P3c |
-| `animation.md` | cinématique inverse, reciblage, visages : lus en surface | le design de P6b |
-| `physique.md` | ce qui est propre à Jolt : formes, capacités, détection continue, couches | le design de P5, dans la documentation de Jolt |
-| `assets-registre-et-cook.md` | sortie du cook par type d'asset, navigateur d'assets, surveillance de fichiers sur macOS | les designs de P4 |
-| `monde.md` | constructeurs de niveaux de détail lointains | le design de P6 |
-
-Manques trouvés par la troisième revue, annoncés depuis en section 15 des specs :
+Lectures à compléter avant leur chantier, listées en section 15 des specs concernées. Le 2026-12-05
+(DEC-290), la campagne « finir les specs » a comblé tout le reste des deux anciens tableaux (interface,
+éditeur à l'exception de ce qui suit, ombres, animation, physique, monde, versions et identités, réglages,
+cœurs d'Apple, éclairage groupé, jeu livré, réseau, réplication de la physique, rééchantillonnage par
+réservoirs, schémas de l'export web). Reste :
 
 | Spec ou source | Ce qui manque | Avant |
 |----------------|---------------|-------|
-| `core-modele-objet.md`, avec les deux specs d'assets | versions d'un document et leur migration, compositions réutilisables, identités stables | le design `scene.md`, en P1 |
-| `pilotage-et-automatisation.md` | profils nommés, hiérarchie des fichiers de configuration, bornes et description d'un réglage | le design `reglages.md`, en P1 |
-| documentation Apple | niveaux de cœurs performance et efficacité, classes de qualité de service : Unreal ne les utilise pas sur macOS, rien à y lire | le design `ordonnanceur.md`, en P1 |
-| `shaders-et-pipelines.md` | spécialisation tardive et ubershaders, nombre de pipelines d'une scène type | les designs de P2 |
-| `renderer-shading-et-eclairage.md` | l'éclairage groupé par grille, les contraintes du G-buffer sur GPU à tuiles | le design `eclairage.md`, en P3 |
-| `interface-en-jeu.md` | contraintes de mise en page, primitives visuelles, animations d'interface, capture de la souris et curseur pour une vue 3D | les designs de P3b |
-| `editeur.md` | création, suppression et parentage d'entités avec leur annulation, dessin de l'éditeur dans la vue 3D, catalogue de l'inspecteur, document de scène, mode sans fenêtre | les designs de P3b |
-| `trillion3d-interface.md` | états de survol, d'appui et de focus par composant, icônes, courbes d'animation, captures de référence | les designs de P3b |
-| aucune spec | structure physique d'un squelette, mouvement de personnage, données de collision cuites, édition d'un monde plus grand que ce qui est chargé | les designs de P5, P6 et P6b |
-| aucune spec | ce qu'est un jeu livré : empaquetage, signature, symboles, démarrage | le design `application-native.md`, en P7 |
-| `reseau.md` | poignée de main et vie d'une connexion, appels distants, lien entre pertinence et zones du monde | le design de P9 |
-| `physique.md`, `reseau.md` | réplication et prédiction de la physique : aucune des deux specs ne les porte | le design de P5 (resimulation), puis celui de P9 (réplication) |
-| `illumination-globale.md` | rééchantillonnage par réservoirs, éclairage à nombreuses lumières, débruitage des reflets : lus en survol | les designs de P10 |
-| `trillion3d-export-web.md` | schémas champ par champ du niveau et des fichiers de tables, un exemple complet | le design de P8b |
+| `editeur.md` | éditeurs d'assets spécialisés (maillage, texture, son, tables de données, polices), accessibilité et méthode de saisie, déchargement d'un module en session | P8 |
+| `animation.md` | séquenceur et outillage d'édition de l'animation (le séquenceur est lu côté éditeur, § 21 de `editeur.md` : à recouper) | P8 |
+| `assets-registre-et-cook.md` | sortie du cook pour les instances de matière, les sons diffusés, la collision cuite, les polices et tables de localisation ; Interchange ; comportement réel du système d'Apple sur la surveillance de fichiers (documentation Apple) | les designs de P4 ; P8 pour Interchange |
+| `shaders-et-pipelines.md` | nombre réel de permutations et de pipelines d'une scène type, efficacité réelle du précache, efficacité GPU des variantes spécialisées : bancs | les designs de P2 |
+| `trillion3d-interface.md` (étude) | captures de référence (aucune prise : il faut lancer l'éditeur web), liste complète des icônes de sorte de fichier | les designs de P3b |
 
 ## Designs
 
