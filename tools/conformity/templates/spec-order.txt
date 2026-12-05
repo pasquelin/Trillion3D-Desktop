@@ -15,12 +15,15 @@ renderer-shading-et-eclairage
 upscaling-temporel
 interface-en-jeu
 editeur
+ombres-ciel-et-image
 assets-registre-et-cook
 assets-chargement-et-streaming
 physique
 monde
 animation
 audio
+particules
+terrain-et-vegetation
 script-et-code-de-jeu
 reseau
 geometrie-virtualisee

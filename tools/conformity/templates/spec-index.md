@@ -33,8 +33,13 @@ Toutes restent au statut **BROUILLON** : elles ont passé le contrôle automatiq
 humaine. Chaque chantier commence par relire les siennes.
 
 Les specs `interface-en-jeu` et `editeur` servent le chantier P3b (DEC-063) ; `editeur`
-sert aussi P8. Le chantier P3c n'a pas encore de spec : `ombres-ciel-et-image` est à
-écrire à son début (DEC-065).
+sert aussi P8. Le chantier P3c (DEC-065) a sa spec, `ombres-ciel-et-image`, écrite le
+2026-12-05, avant ses designs.
+
+Le 2026-12-05, pour le chantier P6b, la spec `particules` a été écrite, et `animation` et `audio` ont été
+complétées : leur section 15 ne garde que ce qui reste à lire.
+
+Le 2026-12-05, pour le chantier P6c, la spec `terrain-et-vegetation` a été écrite (terrain, végétation, vent).
 
 ## Index
 
