@@ -368,6 +368,10 @@ pub const MONO_FALLBACKS: [&str; 6] = [
     "Noto Sans Mono",
 ];
 
+/// Setting bound (controls.text.mono_fallbacks): the most families it names, each tried in turn
+/// when the text is read; past a few, none adds a monospace a system carries.
+pub const MONO_FALLBACKS_MOST: u32 = 32;
+
 /// Setting default (controls.text.scale): the scale of the text, from [`TEXT_SCALE_MIN`] to
 /// [`TEXT_SCALE_MAX`] by [`TEXT_SCALE_STEP`]; the sizes of controls do not follow it.
 pub const DEFAULT_TEXT_SCALE: f32 = 1.0;
@@ -505,6 +509,10 @@ pub const HAN_FALLBACKS: [&str; 4] = [
     "Source Han Sans SC",
     "Microsoft YaHei",
 ];
+
+/// Setting bound (controls.text.han_fallbacks): the most families it names, each asked in turn
+/// for every script of the ideographs when the text is read or the list changes.
+pub const HAN_FALLBACKS_MOST: u32 = 32;
 
 /// Fixed (format): the scripts of the ideographs, the kana and the zhuyin.
 const HAN_SCRIPTS: [[u8; 4]; 4] = [*b"Hani", *b"Hira", *b"Kana", *b"Bopo"];
@@ -831,9 +839,10 @@ impl Text {
     /// spacing of the styles are made again; the families asked first, the monospace, the caches
     /// whose bounds changed and the weight of a light text only when theirs changed, the fonts
     /// kept (not read again); the scale of the text follows the values when theirs or its step
-    /// changed. The caches are emptied, and the lines and the glyphs made again if the text was
-    /// made ready for a density. Says whether anything changed: what was laid with the text is
-    /// laid again. Off the images.
+    /// changed. Unless the weight of a light text or the bounds of the icons alone changed, which
+    /// touch no line and no glyph, the caches are emptied, and the lines and the glyphs made
+    /// again if the text was made ready for a density. Says whether anything changed: what was
+    /// laid with the text is laid again. Off the images.
     pub fn apply(&mut self, values: &TextValues) -> bool {
         if *values == self.values {
             return false;
@@ -851,14 +860,23 @@ impl Text {
         }
         let scale_changed = values.scale != self.values.scale;
         let step_changed = values.scale_step != self.values.scale_step;
+        // The old values given the weight of a light text and the bounds of the icons of the new
+        // ones: still apart, something a line or a glyph depends on changed.
+        self.values.light_gamma = values.light_gamma;
+        self.values.cache_icons = values.cache_icons;
+        self.values.cache_icon_bytes = values.cache_icon_bytes;
+        let laid_again = self.values != *values;
         self.styles = styles_of(values);
-        self.values = values.clone();
+        self.values.clone_from(values);
         if scale_changed || step_changed {
             self.text_scale = self.snapped(if scale_changed {
                 values.scale
             } else {
                 self.text_scale
             });
+        }
+        if !laid_again {
+            return true;
         }
         if self.scale > 0.0 {
             self.reset();
@@ -1280,7 +1298,8 @@ impl Smooth {
         }
     }
 
-    /// Empties the caches of the lines, the glyphs and the characters; their storage stays.
+    /// Empties the caches of the lines, the glyphs and the characters; their storage stays, but
+    /// for what the glyphs grew past their first bounds, given back.
     fn forget(&mut self) {
         self.layouts.clear();
         self.glyphs.clear();

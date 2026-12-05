@@ -1,5 +1,6 @@
 //! The tests of the text. They ask the fonts of the system by their generic family, as the text
-//! does; those that find none skip, said.
+//! does; those that find none skip, said, except under macOS, which always carries them: there,
+//! none found is a fault.
 
 use super::*;
 use crate::canvas::rgb;
@@ -9,13 +10,15 @@ const WHITE: Pixel = rgb(255, 255, 255);
 const BLACK: Pixel = rgb(0, 0, 0);
 
 /// The text of the fonts of the system at `scale` pixels to the point; `None`, said, where they
-/// are missing.
+/// are missing, a failure under macOS.
 fn system_text(scale: f64) -> Option<Text> {
     match Text::try_load(None, &TextValues::default()) {
         Ok(mut text) => {
             text.prepare(scale);
             Some(text)
         }
+        // Every macOS carries fonts its system names: none read there is a fault.
+        Err(error) if cfg!(target_os = "macos") => panic!("no font of the system read: {error}"),
         Err(error) => {
             eprintln!("skipped: {error}");
             None
@@ -249,13 +252,11 @@ fn a_separator_of_lines_takes_no_room_and_breaks_no_line() {
 #[test]
 fn a_font_in_a_collection_is_read() {
     let collection = Path::new("/System/Library/Fonts/Menlo.ttc");
-    if !collection.exists() {
-        eprintln!(
-            "skipped: no collection of fonts at {}",
-            collection.display()
-        );
-        return;
-    }
+    assert!(
+        collection.exists(),
+        "no collection of fonts at {}",
+        collection.display()
+    );
     let mut fonts = FontContext::new();
     assert!(register(&mut fonts, collection).is_ok());
 }
@@ -947,6 +948,52 @@ fn a_screen_of_more_glyphs_than_the_cache_holds_is_soon_drawn_with_none_rasteriz
     let before = rasterized();
     draw(&mut canvas);
     assert_eq!(rasterized(), before, "rasterized again at each image");
+    // Emptied, the cache goes back to its first bounds and gives back what it grew past them.
+    let ((grown, _), _) = smooth.borrow().glyphs.room();
+    assert!(grown > 32, "the cache grew to {grown} glyphs");
+    smooth.borrow_mut().glyphs.clear();
+    let (bound, rooms) = smooth.borrow().glyphs.room();
+    assert_eq!(bound, (32, 1 << 20));
+    assert!(rooms.iter().all(|room| *room <= 1 << 20), "{rooms:?}");
+}
+
+#[test]
+fn the_weight_of_a_light_text_or_the_bounds_of_the_icons_changed_keep_the_lines_and_the_glyphs() {
+    let Some(mut text) = system_text(2.0) else {
+        return;
+    };
+    let mut drawn = canvas(400, 60, BLACK);
+    text.draw(&mut drawn, (4, 4), Style::Body, WHITE, "Lines kept");
+    let held = |text: &Text| {
+        text.smooth.as_ref().map(|smooth| {
+            let smooth = smooth.borrow();
+            (
+                smooth.layouts.len(),
+                smooth.glyphs.storage(),
+                smooth.glyphs.rasterized(),
+            )
+        })
+    };
+    let before = held(&text);
+    let heavier = TextValues {
+        light_gamma: TextValues::default().light_gamma + 0.5,
+        ..TextValues::default()
+    };
+    assert!(text.apply(&heavier));
+    assert_eq!(held(&text), before, "the weight of a light text alone");
+    let icons = TextValues {
+        cache_icons: heavier.cache_icons * 2,
+        cache_icon_bytes: heavier.cache_icon_bytes * 2,
+        ..heavier.clone()
+    };
+    assert!(text.apply(&icons));
+    assert_eq!(held(&text), before, "the bounds of the icons alone");
+    let larger = TextValues {
+        size_row: SIZE_ROW * 2.0,
+        ..icons
+    };
+    assert!(text.apply(&larger));
+    assert_ne!(held(&text), before, "a size changed lays the lines again");
 }
 
 #[test]

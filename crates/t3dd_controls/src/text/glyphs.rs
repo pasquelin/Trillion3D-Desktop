@@ -167,6 +167,8 @@ struct Generations {
     forgotten: HashMap<GlyphKey, Bitmap>,
     /// The glyphs and the bytes of coverage a generation holds at most now.
     bound: (usize, usize),
+    /// The bound it starts at, and goes back to when emptied.
+    base: (usize, usize),
     /// The largest the bound grows to.
     most: (usize, usize),
     /// The glyphs rasterized again since the current generation began, that the generation
@@ -249,6 +251,7 @@ impl Glyphs {
                 previous: Generation::new(bound.0, bound.1),
                 forgotten: HashMap::with_capacity(bound.0),
                 bound,
+                base: bound,
                 most: (most.0.max(bound.0), most.1.max(bound.1)),
                 regrets: 0,
                 regrets_share: regrets_share.max(1),
@@ -270,12 +273,21 @@ impl Glyphs {
         self.steps
     }
 
-    /// Empties the cache; its storage stays.
+    /// Empties the cache and brings it back to its first bounds: the storage it reserved for
+    /// them stays, what it grew past them is given back (what made it grow was drawn with the
+    /// values left behind).
     pub(super) fn clear(&mut self) {
-        self.generations.current.clear();
-        self.generations.previous.clear();
-        self.generations.forgotten.clear();
-        self.generations.regrets = 0;
+        let generations = &mut self.generations;
+        let (glyphs, bytes) = generations.base;
+        generations.bound = generations.base;
+        for generation in [&mut generations.current, &mut generations.previous] {
+            generation.clear();
+            generation.index.shrink_to(glyphs);
+            generation.coverage.shrink_to(bytes);
+        }
+        generations.forgotten.clear();
+        generations.forgotten.shrink_to(glyphs);
+        generations.regrets = 0;
     }
 
     /// The bitmap of `key` and its coverage, rasterized from `font` (the data of the font, its
@@ -412,6 +424,19 @@ impl Glyphs {
         };
         kept.insert(key, bitmap);
         Some(bitmap)
+    }
+
+    /// The bound of a generation now, and the room of the coverage of each.
+    #[cfg(test)]
+    pub(super) fn room(&self) -> ((usize, usize), [usize; 2]) {
+        let generations = &self.generations;
+        (
+            generations.bound,
+            [
+                generations.current.coverage.capacity(),
+                generations.previous.coverage.capacity(),
+            ],
+        )
     }
 
     /// Where its current storage is and how much it holds: the same as long as nothing is added.

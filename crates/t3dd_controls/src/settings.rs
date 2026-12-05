@@ -1423,7 +1423,7 @@ pub struct TextValues {
     /// The families asked first, in this order, for the ideographs and the kana, before the
     /// fallbacks of the system; one a system lacks is passed. The first fallback a system gives can
     /// be a heavier face that calls itself regular: these hold a regular face and a bold one apart.
-    #[reflect(editor(title = "Families for the ideographs", category = "appearance"))]
+    #[reflect(length(0..=text::HAN_FALLBACKS_MOST), editor(title = "Families for the ideographs", category = "appearance"))]
     #[setting(default = SettingList::of(&text::HAN_FALLBACKS.map(String::from)), machine = none,
               origin = "reasoning: the families of the four systems that hold a regular face and a bold one apart",
               scope = user, sources = "user, session", writer = player)]
@@ -1441,7 +1441,7 @@ pub struct TextValues {
     /// The monospace families tried, in this order, where the fonts of the system name none for
     /// the monospace of their interface; one a system lacks is passed. Names of families, never
     /// paths.
-    #[reflect(editor(title = "Monospace families tried", category = "appearance"))]
+    #[reflect(length(0..=text::MONO_FALLBACKS_MOST), editor(title = "Monospace families tried", category = "appearance"))]
     #[setting(default = SettingList::of(&text::MONO_FALLBACKS.map(String::from)), machine = none,
               origin = "reasoning: the monospace families of the interfaces of the four systems, the system's own first",
               scope = user, sources = "user, session", writer = player)]
