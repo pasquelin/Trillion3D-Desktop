@@ -450,6 +450,130 @@ mod tests {
         Ok(())
     }
 
+    /// One node per block, in the order of the blocks: its archetype, its group, the rank of
+    /// its chunk.
+    type Leaf = (u32, u128, u32);
+
+    /// The value of the block `block`, so the order of the additions counts: 2²⁴ first, where
+    /// a float steps by two, then a one on each side of the seam of blocks 4 and 5; each one
+    /// added alone to 2²⁴ is lost, the two added together first are not.
+    fn leaf_value(block: u32) -> f32 {
+        match block {
+            0 => 16_777_216.0,
+            4 | 5 => 1.0,
+            _ => 0.0,
+        }
+    }
+
+    /// The sum of `leaves` by `ReduceInOrder`, one row per block.
+    fn reduce(leaves: &[Leaf]) -> Result<Option<f32>, EcsError> {
+        let blocks = u32::try_from(leaves.len()).unwrap_or(0);
+        let mut sum = ReduceInOrder::<f32>::with_capacity(blocks);
+        sum.begin(blocks)?;
+        for (block, &(archetype, group, chunk)) in (0_u32..).zip(leaves) {
+            sum.write_block(
+                block,
+                ArchetypeId(archetype),
+                group,
+                chunk,
+                &mut [leaf_value(block)],
+            )?;
+        }
+        sum.finish()
+    }
+
+    /// The sum of `leaves` written level by level: one tree over every rank per run of blocks
+    /// of one archetype and one group, as `same` cuts them, the trees added in their order.
+    fn by_levels(leaves: &[Leaf], same: impl Fn(&Leaf, &Leaf) -> bool) -> Option<f32> {
+        let mut total = None;
+        let mut at = 0;
+        while let Some(first) = leaves.get(at) {
+            let run = leaves
+                .iter()
+                .skip(at)
+                .take_while(|leaf| same(first, leaf))
+                .count();
+            let mut dense = vec![None; 64];
+            for (block, leaf) in (0_u32..).zip(leaves).skip(at).take(run) {
+                if let Some(slot) = dense.get_mut(leaf.2 as usize) {
+                    *slot = Some(leaf_value(block));
+                }
+            }
+            total = add_present(total, pairwise_present(&mut dense));
+            at += run;
+        }
+        total
+    }
+
+    /// Each group ends its own tree, the groups added in their order: two groups whose ranks
+    /// would fit in one tree are not merged into it.
+    #[test]
+    fn two_groups_each_end_their_tree() -> Result<(), EcsError> {
+        let leaves: Vec<Leaf> = (0..5)
+            .map(|chunk| (0, 3, chunk))
+            .chain((5..13).map(|chunk| (0, 9, chunk)))
+            .collect();
+        let wanted = by_levels(&leaves, |a, b| a.1 == b.1);
+        let merged = by_levels(&leaves, |_, _| true);
+        assert_ne!(wanted.map(f32::to_bits), merged.map(f32::to_bits));
+        assert_eq!(reduce(&leaves)?.map(f32::to_bits), wanted.map(f32::to_bits));
+        Ok(())
+    }
+
+    /// Each archetype ends its own tree, even under one group, the archetypes added in their
+    /// order.
+    #[test]
+    fn two_archetypes_each_end_their_tree() -> Result<(), EcsError> {
+        let leaves: Vec<Leaf> = (0..5)
+            .map(|chunk| (1, 7, chunk))
+            .chain((5..13).map(|chunk| (4, 7, chunk)))
+            .collect();
+        let wanted = by_levels(&leaves, |a, b| a.0 == b.0);
+        let merged = by_levels(&leaves, |_, _| true);
+        assert_ne!(wanted.map(f32::to_bits), merged.map(f32::to_bits));
+        assert_eq!(reduce(&leaves)?.map(f32::to_bits), wanted.map(f32::to_bits));
+        Ok(())
+    }
+
+    /// A round past the capacity grows the sum once, and every block of it counts; a block
+    /// past the round is refused.
+    #[test]
+    fn a_round_past_the_capacity_grows() -> Result<(), EcsError> {
+        let leaves: Vec<Leaf> = (0..5).map(|chunk| (0, 0, chunk)).collect();
+        let mut sum = ReduceInOrder::<f32>::with_capacity(2);
+        sum.begin(5)?;
+        for (block, &(_, _, chunk)) in (0_u32..).zip(&leaves) {
+            sum.write_block(block, ArchetypeId(0), 0, chunk, &mut [leaf_value(block)])?;
+        }
+        assert_eq!(
+            sum.write_block(5, ArchetypeId(0), 0, 5, &mut [1.0]),
+            Err(EcsError::NoSuchRow)
+        );
+        assert_eq!(
+            sum.finish()?.map(f32::to_bits),
+            by_levels(&leaves, |_, _| true).map(f32::to_bits)
+        );
+        Ok(())
+    }
+
+    /// A block written while its case is still borrowed is refused, never a wait.
+    #[test]
+    fn a_block_written_on_a_case_borrowed_is_refused() -> Result<(), EcsError> {
+        let mut sum = ReduceInOrder::<f32>::with_capacity(2);
+        sum.begin(2)?;
+        let held = sum.cases.read_in_order().nth(1);
+        assert!(held.is_some());
+        assert_eq!(
+            sum.write_block(1, ArchetypeId(0), 0, 1, &mut [1.0]),
+            Err(EcsError::Busy)
+        );
+        drop(held);
+        sum.write_block(0, ArchetypeId(0), 0, 0, &mut [1.0])?;
+        sum.write_block(1, ArchetypeId(0), 0, 1, &mut [1.0])?;
+        assert_eq!(sum.finish(), Ok(Some(2.0)));
+        Ok(())
+    }
+
     /// A block of the round that no batch wrote is a hole in the tree: refused, never counted
     /// as empty, wherever it sits.
     #[test]
