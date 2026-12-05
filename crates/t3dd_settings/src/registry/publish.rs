@@ -324,8 +324,9 @@ impl PublishedCopies {
     }
 
     /// Clears the changed fields of the sets a buffer changed since the last call, and only
-    /// those: done at each step 1c, before the buffer; nothing when nothing changed, whatever
-    /// the count of sets.
+    /// those: done by an owner that keeps these copies itself, an output stage at the start of
+    /// each image, before the buffers of its mailbox (a world keeps its own copies, and their
+    /// own marks). Nothing when nothing changed, whatever the count of sets.
     pub fn clear_changed(&mut self) {
         for at in self.touched.drain(..) {
             if let Some(changed) = self.changed.get_mut(at) {
