@@ -32,6 +32,7 @@ use crate::order;
 use crate::platform::{self, Class};
 use crate::stats::{clock_step, quantile, summary, to_u64, two_groups};
 use crate::throttle;
+use bench_runner::SplitMix64;
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::sync::Barrier;
@@ -94,8 +95,8 @@ impl ServiceSeries {
 
 /// Whether the next frame-alone run comes after its mix: the next draw of the sequence of the
 /// sides (seeded by the seed of the order mixed with [`SIDES_SEED`]), its top bit.
-fn frame_alone_after(sides: &mut u64) -> bool {
-    order::next(sides) >> 63 == 1
+fn frame_alone_after(sides: &mut SplitMix64) -> bool {
+    sides.next_u64() >> 63 == 1
 }
 
 /// What each thread computes.
@@ -351,7 +352,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     }
     // The side of each mix's frame-alone run: one draw per mix, only when that run is asked,
     // from a sequence of its own, apart from the order of the modes.
-    let mut sides = seed ^ SIDES_SEED;
+    let mut sides = SplitMix64::new(seed ^ SIDES_SEED);
     let mut mix_order = Vec::new();
     for mix in &mixes {
         let alone_after = beside_mixes && frame_alone_after(&mut sides);
@@ -1296,7 +1297,7 @@ mod tests {
         for seed in 0..4_000_u64 {
             let mut series: Vec<u32> = (0..40).collect();
             order::shuffle(&mut series, seed);
-            let mut sides = seed ^ SIDES_SEED;
+            let mut sides = SplitMix64::new(seed ^ SIDES_SEED);
             let side = usize::from(frame_alone_after(&mut sides));
             after[(series[0] % 2) as usize][side] += 1;
         }

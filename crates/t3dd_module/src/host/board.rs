@@ -149,6 +149,9 @@ pub(crate) struct BoardEntry {
     /// the host where the due it keeps changes, and put back to 0 when its state is published
     /// off; read by `module.status`.
     due: AtomicU64,
+    /// The dues of service it gave already passed at the end of their service, each served one
+    /// gap later (`module.service_min_gap_us`): written by the host, read by `module.status`.
+    dues_in_past: AtomicU64,
 }
 
 /// What a module waiting blocked misses, as the commands read it.
@@ -187,6 +190,7 @@ impl BoardEntry {
             blocked: SequencedPair::new(),
             last_cause: AtomicU8::new(0),
             due: AtomicU64::new(0),
+            dues_in_past: AtomicU64::new(0),
         }
     }
 
@@ -195,6 +199,16 @@ impl BoardEntry {
     pub(crate) fn set_due(&self, due: Option<Nanos>) {
         let word = due.map_or(0, |due| due.0.saturating_add(1));
         self.due.store(word, Ordering::Relaxed);
+    }
+
+    /// One more due of its service given already passed: one relaxed addition.
+    pub(crate) fn count_due_in_past(&self) {
+        self.dues_in_past.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The dues of its service given already passed: one relaxed load.
+    pub(crate) fn dues_in_past(&self) -> u64 {
+        self.dues_in_past.load(Ordering::Relaxed)
     }
 
     /// The due of its service, as the host last wrote it: one relaxed load.

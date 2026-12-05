@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::FactOrigin;
 use crate::pressure::{MemoryPressure, PressureThresholds};
 
 /// Fixed (format): the fields of a line of `/proc/self/cgroup`, `<id>:<controllers>:<path>`.
@@ -211,6 +212,39 @@ pub(crate) fn working_free_bytes(
         .min(limit_bytes)
 }
 
+/// The memory the process is allowed, and how it is known: once the process
+/// (`process_found`) and the system (`system_read`) are read, the smaller of the physical
+/// memory `total_bytes` and the memory limit of the process's control group
+/// (`group_limit_bytes`, `None` when the reading gives no limit); else `total_bytes`, with
+/// the reason.
+pub(crate) fn allowed_under_group(
+    process_found: bool,
+    system_read: bool,
+    group_limit_bytes: Option<u64>,
+    total_bytes: u64,
+) -> (u64, FactOrigin) {
+    if !process_found {
+        return (
+            total_bytes,
+            FactOrigin::Fallback {
+                reason: "the process cannot be found",
+            },
+        );
+    }
+    if !system_read {
+        return (
+            total_bytes,
+            FactOrigin::Fallback {
+                reason: "the system cannot be read",
+            },
+        );
+    }
+    (
+        group_limit_bytes.map_or(total_bytes, |limit| limit.min(total_bytes)),
+        FactOrigin::Read,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use t3dd_base::MIB;
@@ -246,6 +280,36 @@ mod tests {
             working_free_bytes(1000 * MIB, 600 * MIB, 1024 * MIB),
             1024 * MIB
         );
+    }
+
+    #[test]
+    fn the_allowed_memory_is_the_smaller_of_the_host_and_the_group_limit() {
+        let host = 64 * 1024 * MIB;
+        // A wide host, a narrow limit: the limit.
+        assert_eq!(
+            allowed_under_group(true, true, Some(512 * MIB), host),
+            (512 * MIB, FactOrigin::Read)
+        );
+        // No limit: the host.
+        assert_eq!(
+            allowed_under_group(true, true, None, host),
+            (host, FactOrigin::Read)
+        );
+        // A limit above the host (a group left at its largest value): the host.
+        assert_eq!(
+            allowed_under_group(true, true, Some(u64::MAX), host),
+            (host, FactOrigin::Read)
+        );
+        // Nothing read: the host, with the reason, whatever the limit.
+        for (process_found, system_read) in [(false, true), (true, false), (false, false)] {
+            let (allowed, origin) =
+                allowed_under_group(process_found, system_read, Some(512 * MIB), host);
+            assert_eq!(allowed, host);
+            assert!(
+                matches!(origin, FactOrigin::Fallback { .. }),
+                "{process_found} {system_read}: {origin:?}"
+            );
+        }
     }
 
     #[test]
@@ -373,6 +437,13 @@ mod tests {
         assert_eq!(
             parse_stall_shares(stalled).map(|s| s.level(&thresholds())),
             Some(MemoryPressure::Critical)
+        );
+
+        // Some tasks stall past the critical share, never all of them at once: a warning.
+        let some_only = "some avg10=80.00 avg60=40.00 avg300=10.00 total=700000\nfull avg10=10.00 avg60=5.00 avg300=1.00 total=90000\n";
+        assert_eq!(
+            parse_stall_shares(some_only).map(|s| s.level(&thresholds())),
+            Some(MemoryPressure::Warning)
         );
 
         // An old kernel's system-wide file without the `full` line.

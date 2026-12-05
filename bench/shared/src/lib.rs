@@ -62,6 +62,7 @@ mod cpu;
 mod date;
 mod load_limit;
 mod noise;
+mod split_mix;
 mod thermal;
 mod variables;
 mod variant;
@@ -83,6 +84,7 @@ pub use noise::{
 };
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
+pub use split_mix::SplitMix64;
 pub use variables::{
     BUILD_CHANGING_VARIABLES, BUILD_LOG_VARIABLES, BUILD_SITUATING_VARIABLES,
     BUILD_VARIABLE_GROUPS, BUILD_VARIABLE_PREFIXES, C_BUILD_VARIABLES, GIT_REDIRECTING_VARIABLES,
@@ -1916,19 +1918,23 @@ pub fn machine_facts() -> Value {
     })
 }
 
-/// git in `folder`, with no optional lock (it never takes `index.lock`, never rewrites the
-/// index: another session's `git add` or `git commit` there is not disturbed), and none of the
-/// variables that would point it elsewhere.
+/// What git prints in `folder`, run as [`git_command`] makes it; its error, when it fails.
 pub fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
+    output_of("git", git_command(folder).args(args))
+}
+
+/// A git command that acts on the repository of `folder` (given as `-C`, so that an error of
+/// git names it), with no optional lock (it never takes `index.lock`, never rewrites the index:
+/// another session's `git add` or `git commit` there is not disturbed), and none of the
+/// variables that would point it elsewhere: the one way the benches and the build-time tool run
+/// git, for [`git`] and for a bench that reads git's output as a stream.
+pub fn git_command(folder: &Path) -> Command {
     let mut command = Command::new("git");
     for variable in GIT_REDIRECTING_VARIABLES {
         command.env_remove(variable);
     }
+    command.arg("--no-optional-locks").arg("-C").arg(folder);
     command
-        .arg("--no-optional-locks")
-        .args(args)
-        .current_dir(folder);
-    output_of("git", &mut command)
 }
 
 /// What `program` prints, trimmed; its error, when it cannot run or fails.
@@ -2581,6 +2587,25 @@ impl<'a> ParamsReader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_acts_on_the_folder_it_is_given_with_no_optional_lock() {
+        use std::ffi::OsStr;
+        let command = git_command(Path::new("/w"));
+        let removed: Vec<&OsStr> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(removed.len(), GIT_REDIRECTING_VARIABLES.len());
+        for variable in GIT_REDIRECTING_VARIABLES {
+            assert!(removed.contains(&OsStr::new(variable)), "{variable}");
+        }
+        // The folder is in the command, as `-C`: an error of git names it.
+        let arguments: Vec<&OsStr> = command.get_args().collect();
+        assert_eq!(arguments, ["--no-optional-locks", "-C", "/w"]);
+        assert_eq!(command.get_current_dir(), None);
+    }
 
     #[test]
     fn quantiles_are_interpolated_between_ranks() {

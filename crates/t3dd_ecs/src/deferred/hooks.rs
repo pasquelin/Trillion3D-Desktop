@@ -203,12 +203,7 @@ impl World {
             scratch: decl.detached(),
         });
         // A sink unplugged gives the fast paths back when it was the last one.
-        self.hooks.any_sink = self
-            .cells
-            .deferred
-            .sinks
-            .iter()
-            .any(|slot| slot.try_borrow().map_or(true, |slot| slot.is_some()));
+        self.hooks.any_sink = self.cells.deferred.any_sink();
         Ok(())
     }
 

@@ -690,13 +690,27 @@ impl PlayerTable {
         Admission::Apply
     }
 
-    /// Frees the windows of a source that ended (a closed connection, a finished replay).
+    /// Frees the windows of a source that ended (a closed connection, a finished replay). A
+    /// source of a replay (`run` not 0) ends with its replay: every source derived for that
+    /// replay is freed with it.
     pub fn source_ended(&mut self, source: SourceId) {
         for window in &mut self.windows {
-            if window.source == Some(source) {
+            let ended = window
+                .source
+                .is_some_and(|held| held == source || (source.run != 0 && held.run == source.run));
+            if ended {
                 *window = SeqWindow::default();
             }
         }
+    }
+
+    /// The places taken in the windows of duplicates, every player together.
+    #[cfg(test)]
+    pub(crate) fn places_taken(&self) -> usize {
+        self.windows
+            .iter()
+            .filter(|window| window.source.is_some())
+            .count()
     }
 
     /// Copies this table into `dst`, of the same capacity: no allocation.

@@ -28,6 +28,8 @@ pub(super) struct BlockStore<T> {
     with_room: Vec<u32>,
     /// The blocks given back, ready to be taken again before a new block is made.
     given_back: Vec<u32>,
+    /// The held blocks, so that the capacity is read without a pass over the table.
+    held: u32,
     shift: u32,
     mask: u32,
     slots_per_block: u32,
@@ -41,12 +43,13 @@ impl<T> BlockStore<T> {
             blocks: Vec::with_capacity(initial),
             with_room: Vec::with_capacity(initial),
             given_back: Vec::new(),
+            held: 0,
             shift: limits.slots_per_block.trailing_zeros(),
             mask: limits.slots_per_block - 1,
             slots_per_block: limits.slots_per_block,
         };
-        // The blocks are made in reverse, so that the first block is on top of the stack
-        // of blocks with room and fills first.
+        // The blocks are made in order, then the stack of blocks with room is reversed, so
+        // that the first block is on its top and fills first.
         for _ in 0..initial {
             store.push_new_block(account);
         }
@@ -85,6 +88,7 @@ impl<T> BlockStore<T> {
         };
         let block = self.fresh_block();
         self.blocks.push(block);
+        self.held += 1;
         self.reserve_stacks();
         self.with_room.push(index);
         account.block_taken(self.block_bytes());
@@ -228,6 +232,7 @@ impl<T> BlockStore<T> {
         let held = Self::held_from(generations);
         let has_room = matches!(held, Block::Held { free, .. } if free > 0);
         *entry = held;
+        self.held += 1;
         account.block_resized(generations_bytes, block_bytes);
         if has_room {
             // Room is reserved for every block: this push never allocates.
@@ -266,14 +271,7 @@ impl<T> BlockStore<T> {
 
     /// The slots of the held blocks.
     pub(super) fn capacity_slots(&self) -> u64 {
-        let held = self
-            .blocks
-            .iter()
-            .filter(|block| matches!(block, Block::Held { .. }))
-            .count();
-        u64::try_from(held)
-            .unwrap_or(u64::MAX)
-            .saturating_mul(u64::from(self.slots_per_block))
+        u64::from(self.held) * u64::from(self.slots_per_block)
     }
 
     /// Gives back every held block with no value; returns the bytes given back.
@@ -296,6 +294,7 @@ impl<T> BlockStore<T> {
             }
             let generations: Box<[u32]> = slots.iter().map(Slot::generation).collect();
             *block = Block::GivenBack { generations };
+            self.held -= 1;
             if let Ok(index) = u32::try_from(at) {
                 self.given_back.push(index);
             }
@@ -343,14 +342,16 @@ impl<T> BlockStore<T> {
         (held, given_back, retired)
     }
 
-    /// Every value and its handle.
+    /// Every value and its handle. A block with no value, held or given back, is passed
+    /// over without reading its slots.
     pub(super) fn iter(&self) -> impl Iterator<Item = (RawHandle, &T)> {
-        let shift = self.shift;
+        let (shift, slots_per_block) = (self.shift, self.slots_per_block);
         self.blocks
             .iter()
             .enumerate()
             .flat_map(move |(block_at, block)| {
                 let slots: &[Slot<T>] = match block {
+                    Block::Held { free, retired, .. } if free + retired == slots_per_block => &[],
                     Block::Held { slots, .. } => slots,
                     Block::GivenBack { .. } => &[],
                 };

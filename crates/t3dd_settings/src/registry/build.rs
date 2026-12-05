@@ -502,6 +502,7 @@ impl SettingsBuilder {
         for (module, decl, keys) in self.sets {
             registry.declare(module, decl, &keys, &context)?;
         }
+        registry.reserve_marked_sets();
         registry.take_key_defaults()?;
         let order = registry.link()?;
         registry.order_scopes(&order);

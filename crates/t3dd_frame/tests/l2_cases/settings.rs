@@ -14,8 +14,8 @@ use t3dd_frame::track::TrackState;
 
 use crate::l2_common::settings::key;
 use crate::l2_common::{
-    ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph,
-    locked, main_service, spec, wait_for, within,
+    ImageProbe, Lift, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service,
+    image_graph, locked, main_service, service_lots, spec, wait_for, within,
 };
 
 #[test]
@@ -268,6 +268,186 @@ fn full_mailbox_holds_back_the_main_service() {
             "every version, in order"
         );
         assert!(applied.len() >= 6);
+    });
+}
+
+/// A track before the main one in the table, home with its list of returns over half full, and
+/// the main track, nothing asking for its service.
+struct BeforeOverHalf {
+    rig: Rig,
+    before: TrackId,
+    main: TrackId,
+    now: u64,
+    /// The probes of the track before and of the main track.
+    probes: [Arc<Probe>; 2],
+    _script: Arc<ServiceScript>,
+}
+
+/// Sets up a `BeforeOverHalf`.
+fn before_over_half() -> BeforeOverHalf {
+    let settings = FrameSettings {
+        settings_mailbox_slots: 2,
+        ..FrameSettings::default()
+    };
+    let mut rig = Rig::new(2, &settings);
+    let before_probe = Arc::new(Probe::default());
+    let main_probe = Arc::new(Probe::default());
+    let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+    // The track before the main one in the table, then the main track.
+    let service = idle_service(&rig.scheduler);
+    let before = rig.add_track("l2.before", Rate::whole(120), false, &before_probe, service);
+    let service = main_service(&rig.scheduler, &script);
+    let main = rig.add_track("l2.main", Rate::whole(120), false, &main_probe, service);
+    if let Err(error) = rig.conductor.set_main_track(main) {
+        panic!("{error}");
+    }
+    let _ = locked(&script.settings).track_born(before, "before");
+    let mut now = rig.conductor.time().0;
+    // One buffer more than half the list of returns (twice the places of the mailbox): each
+    // version applied by the track before, taken out of its list while it is home.
+    let mut kept: Vec<t3dd_settings::TrackDelta> = Vec::new();
+    for value in 1..=3 {
+        script.write("trial.track.weight@before", value);
+        rig.ask_service(main);
+        now += STEP_120;
+        rig.settle(Nanos(now));
+        now += STEP_120;
+        rig.settle(Nanos(now));
+        let lot = rig.home_lot(before);
+        while let Some(delta) = lot.returns.pop() {
+            kept.push(delta);
+        }
+    }
+    assert_eq!(kept.len(), 3, "a buffer applied per version");
+    let lot = rig.home_lot(before);
+    for delta in kept {
+        assert!(lot.returns.push(delta).is_ok());
+    }
+    assert!(lot.returns.over_half());
+    BeforeOverHalf {
+        rig,
+        before,
+        main,
+        now,
+        probes: [before_probe, main_probe],
+        _script: script,
+    }
+}
+
+/// A track out on a lot that left, at a cycle before, with its list of returns over half full
+/// holds back the service the main track asks for, until the lot is home; the lot of service
+/// that then leaves takes the list.
+#[test]
+fn a_lot_out_with_its_list_over_half_holds_the_main_service() {
+    within(|| {
+        let BeforeOverHalf {
+            mut rig,
+            before,
+            main,
+            mut now,
+            probes,
+            ..
+        } = before_over_half();
+        let services = service_lots(&rig, main);
+        let held = rig.conductor.status().settings_held_back;
+        {
+            let [before_probe, _] = &probes;
+            let _hold = Lift::holding(&before_probe.hold);
+            // The track before leaves with its list and stays out; nothing asks for the service.
+            now += STEP_120;
+            rig.cycle(Nanos(now));
+            assert!(rig.conductor.in_flight_of(before), "the track before left");
+            assert_eq!(service_lots(&rig, main), services);
+            wait_for("the main track home", || {
+                rig.cycle(Nanos(now));
+                !rig.conductor.in_flight_of(main)
+            });
+            // At a later cycle, the main track asks for its service: the lot out holds it back.
+            rig.ask_service(main);
+            rig.cycle(Nanos(now));
+            assert!(
+                rig.conductor.in_flight_of(before),
+                "the track before is out"
+            );
+            assert_eq!(
+                service_lots(&rig, main),
+                services,
+                "held back while the lot is out"
+            );
+            assert!(rig.conductor.status().settings_held_back > held);
+        }
+        // Let go: the lot comes home, the service leaves and takes the list.
+        rig.settle(Nanos(now));
+        assert_eq!(
+            service_lots(&rig, main),
+            services + 1,
+            "the service left once the lot was home"
+        );
+        assert!(
+            rig.home_lot(before).returns.is_empty(),
+            "the lot of service took the list"
+        );
+    });
+}
+
+/// A list of returns that comes home over half full in its lot asks for the service of the
+/// main track by itself, once the lot is home; the lot of service takes it.
+#[test]
+fn a_list_of_returns_back_over_half_asks_for_the_main_service() {
+    within(|| {
+        let BeforeOverHalf {
+            mut rig,
+            before,
+            main,
+            mut now,
+            ..
+        } = before_over_half();
+        let services = service_lots(&rig, main);
+        // The track before leaves with its list; nothing asks for the service in that cycle.
+        now += STEP_120;
+        rig.cycle(Nanos(now));
+        assert!(rig.conductor.in_flight_of(before), "the track before left");
+        assert_eq!(service_lots(&rig, main), services, "nothing asked for it");
+        // Home again, over half full: one lot of service, which takes it.
+        rig.settle(Nanos(now));
+        assert_eq!(
+            service_lots(&rig, main),
+            services + 1,
+            "the list back over half full asked for the service"
+        );
+        assert!(
+            rig.home_lot(before).returns.is_empty(),
+            "the lot of service took the list"
+        );
+    });
+}
+
+/// A list of returns over half full at home asks for the service of the main track by itself,
+/// even when it was filled from outside the conductor (`track_lot`); the lot of service takes it.
+#[test]
+fn a_list_of_returns_filled_at_home_asks_for_the_main_service() {
+    within(|| {
+        let BeforeOverHalf {
+            mut rig,
+            before,
+            main,
+            now,
+            ..
+        } = before_over_half();
+        let services = service_lots(&rig, main);
+        // At the same instant: no step is due, and nothing else asks for the service.
+        rig.settle(Nanos(now));
+        assert_eq!(
+            service_lots(&rig, main),
+            services + 1,
+            "the list over half full asked for the service"
+        );
+        assert!(
+            rig.home_lot(before).returns.is_empty(),
+            "the lot of service took the list"
+        );
+        rig.settle(Nanos(now));
+        assert_eq!(service_lots(&rig, main), services + 1, "and asks no more");
     });
 }
 
@@ -720,15 +900,10 @@ fn a_service_due_at_every_cycle_never_holds_lockstep() {
                     dues.push_back(Some(Nanos(0)));
                 }
             }
-            let service_lots = |rig: &Rig| {
-                rig.conductor
-                    .track_lots(main)
-                    .map_or(0, |(lots, _)| lots[1])
-            };
-            let first = service_lots(&rig);
+            let first = service_lots(&rig, main);
             rig.ask_service(main);
             let mut cycles = 0;
-            while service_lots(&rig) < first + 13 {
+            while service_lots(&rig, main) < first + 13 {
                 cycle(&mut rig);
                 cycles += 1;
                 assert!(cycles < 200, "offset {offset}: the lots of service");
@@ -807,11 +982,11 @@ fn service_due_lots_counts_each_lot_once() {
                 cycle_then_back(&mut rig, Nanos(start.0 + step * STEP_120));
             }
         }
-        let lots = rig
-            .conductor
-            .track_lots(main)
-            .map_or(0, |(lots, _)| lots[1]);
-        assert_eq!(lots, 12, "the lot asked, then eleven for the deadline");
+        assert_eq!(
+            service_lots(&rig, main),
+            12,
+            "the lot asked, then eleven for the deadline"
+        );
         assert_eq!(rig.conductor.status().service_due_lots, 11);
         assert!(probe.count_of(main) >= 39, "the steps went on");
     });

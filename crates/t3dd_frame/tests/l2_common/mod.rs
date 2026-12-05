@@ -22,7 +22,7 @@ use t3dd_ecs::{EcsRules, TypeRegistry, World};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorWaiter, CycleReport, FrameConductor, FrameSettings, ImageInput,
-    ImageReport, ImageRequest, LotChoice, NoServices, OutputId, OutputStage, ParkWaiter,
+    ImageReport, ImageRequest, LotChoice, LotKind, NoServices, OutputId, OutputStage, ParkWaiter,
     TrackGraphs, TrackHook, TrackLot,
 };
 use t3dd_frame::service::ServiceGraph;
@@ -87,6 +87,10 @@ pub const MS: u64 = 1_000_000;
 /// The period of a step at 120 per second, the default rate: what the tests move their
 /// synthetic time by.
 pub const STEP_120: u64 = 8_333_334;
+
+/// The period of an image at 60 per second, in nanoseconds, rounded up: what the tests of a
+/// host move its time by.
+pub const IMAGE_60: u64 = 16_666_667;
 
 /// Held to read by every test, to write by a test of real time: such a test runs with no
 /// other of the program beside it, for their load on the cores not to make its lots late.
@@ -1006,4 +1010,11 @@ pub fn spec(name: &str, rate: Rate, step_mode: StepMode, paused: bool) -> TrackS
 /// Whether two lots overlapped in time.
 pub fn overlap(a: &LotSeen, b: &LotSeen) -> bool {
     a.start < b.end && b.start < a.end
+}
+
+/// The lots of service `track` launched.
+pub fn service_lots(rig: &Rig, track: TrackId) -> u64 {
+    rig.conductor
+        .track_lots(track)
+        .map_or(0, |(lots, _)| lots[LotKind::Service.rank()])
 }

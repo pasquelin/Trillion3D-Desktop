@@ -642,7 +642,8 @@ essai (il tient à la définition du p99,9 : un échantillon sur mille ; écrit 
 sont figées par le commit, comme les bornes des tirages de `prep-maths`, chacune écrite dans
 le résultat (paragraphe suivant) ; la ligne de cache de 128 octets où vivent les valeurs
 partagées (celle des cœurs de la machine de mesure, le double de la plupart des autres :
-jamais trop petite) ; les constantes du générateur (SplitMix64) et du calcul de charge
+jamais trop petite) ; les constantes du générateur (SplitMix64, commun aux bancs,
+`bench/shared/src/split_mix.rs`) et du calcul de charge
 (celles du générateur MMIX de Knuth) ; la part des échéances que compare la dérive, la
 période de 1 s où Q-W5 lit le seuil de C-5, et les conversions d'unités (« Autres
 constantes »).

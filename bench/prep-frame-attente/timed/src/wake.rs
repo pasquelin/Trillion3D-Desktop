@@ -11,8 +11,9 @@
 //! rounds shuffled from the seed; each round has a conductor thread of its own.
 
 use crate::params::Reader;
-use crate::stats::{self, Rng};
+use crate::stats;
 use crate::{Line, NS_PER_US, load, nanos};
+use bench_runner::SplitMix64;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
@@ -360,7 +361,7 @@ fn round(
 
 pub fn run(r: &Reader) -> Result<(Value, Value), String> {
     let p = params(r)?;
-    let mut rng = Rng::new(p.seed);
+    let mut rng = SplitMix64::new(p.seed);
     let (mut out, mut raw) = (Vec::new(), Vec::new());
     // The step of the clock, measured as every bench measures it (bench/shared).
     let tick = bench_runner::clock_step_ns(p.tick_changes);

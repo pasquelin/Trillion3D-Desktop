@@ -16,7 +16,7 @@ use crate::forms::{
 };
 use crate::params::Reader;
 use crate::span::{Span, span, uses_64_bits};
-use crate::stats::{Rng, nanos, series, tag};
+use crate::stats::{nanos, series, stream, tag};
 use bench_runner::{clock_step_changes, clock_step_ns};
 use serde_json::{Value, json};
 use std::hint::black_box;
@@ -190,7 +190,7 @@ pub fn run(r: &Reader) -> Result<Value, String> {
             let span = span(family, rate.num, rate.den, start_index, day_seconds, calls)?;
             let forms = Form::of(rate, family);
             agree(&forms, rate, &span)?;
-            let mut order = Rng::new(seed, tag(&format!("{}/{family}", rate.text())));
+            let mut order = stream(seed, tag(&format!("{}/{family}", rate.text())));
             let mut taken: Vec<Vec<f64>> = vec![Vec::new(); forms.len()];
             let warmup = Instant::now();
             let mut warmup_ns = 0;

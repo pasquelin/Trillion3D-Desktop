@@ -10,7 +10,9 @@
 //! the steady state; then a cycle allocates nothing. The readers find the rings through a table
 //! set once per number, read without a lock.
 
+use core::convert::Infallible;
 use core::num::NonZeroUsize;
+use core::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -583,11 +585,13 @@ pub struct ConductorRecord {
     /// The requests of an image by the system that woke the conductor at rest: never in play,
     /// so never on an ordinary cycle.
     pub system_image_wakes: u64,
+    /// The lots of service of the main track that came back having done nothing.
+    pub service_lots_idle: u64,
 }
 
 impl FixedRecord for ConductorRecord {
     /// Fixed (format): the words of the record of the conductor, one per field.
-    const WORDS: usize = 37;
+    const WORDS: usize = 38;
     type Words = [u64; Self::WORDS];
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
@@ -630,6 +634,7 @@ impl FixedRecord for ConductorRecord {
         out.put(self.clock_reloads_refused);
         out.put(self.system_image_requests);
         out.put(self.system_image_wakes);
+        out.put(self.service_lots_idle);
     }
 
     fn from_words(words: &[u64]) -> Self {
@@ -677,6 +682,7 @@ impl FixedRecord for ConductorRecord {
             clock_reloads_refused: words.take(),
             system_image_requests: words.take(),
             system_image_wakes: words.take(),
+            service_lots_idle: words.take(),
         }
     }
 }
@@ -783,15 +789,17 @@ impl<R: FixedRecord> ReaderTable<R> {
         }
     }
 
-    /// The newest record of every number set, in the order of the numbers.
-    fn newest(&self, mut visit: impl FnMut(R)) {
+    /// The newest record of every number set, in the order of the numbers, until `visit`
+    /// breaks: the records after it are not read.
+    fn newest<B>(&self, mut visit: impl FnMut(R) -> ControlFlow<B>) -> ControlFlow<B> {
         for chunk in self.chunks.iter().filter_map(OnceLock::get) {
             for reader in chunk.iter().filter_map(OnceLock::get) {
                 if let Some(record) = newest(reader) {
-                    visit(record);
+                    visit(record)?;
                 }
             }
         }
+        ControlFlow::Continue(())
     }
 }
 
@@ -844,13 +852,19 @@ impl StatusReader {
         self.shared.lateness.get().map(LatenessReader::precision)
     }
 
-    /// The newest record of every track that exists, in the order of their numbers.
-    pub(crate) fn tracks(&self, mut visit: impl FnMut(TrackRecord)) {
+    /// The newest record of every track that exists, in the order of their numbers, until
+    /// `visit` breaks: the tracks after it are not read.
+    pub(crate) fn tracks<B>(
+        &self,
+        mut visit: impl FnMut(TrackRecord) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
         self.shared.tracks.newest(|record| {
             if record.live {
-                visit(record);
+                visit(record)
+            } else {
+                ControlFlow::Continue(())
             }
-        });
+        })
     }
 
     /// The newest record of the track `track`, if it exists.
@@ -864,8 +878,11 @@ impl StatusReader {
     }
 
     /// The newest record of every output stage, in the order of their numbers.
-    pub(crate) fn outputs(&self, visit: impl FnMut(OutputRecord)) {
-        self.shared.outputs.newest(visit);
+    pub(crate) fn outputs(&self, mut visit: impl FnMut(OutputRecord)) {
+        let ControlFlow::<Infallible>::Continue(()) = self.shared.outputs.newest(|record| {
+            visit(record);
+            ControlFlow::Continue(())
+        });
     }
 }
 
@@ -1276,6 +1293,7 @@ fn conductor_record(
         clock_reloads_refused: status.clock_reloads_refused,
         system_image_requests: status.system_image_requests,
         system_image_wakes: status.system_image_wakes,
+        service_lots_idle: status.service_lots_idle,
     }
 }
 

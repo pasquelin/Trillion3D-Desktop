@@ -204,6 +204,8 @@ impl ExclusiveTask for BoundaryNode {
             .as_ref()
             .is_some_and(|slot| !slot.step_index().is_empty());
         let clock = write_clock(&mut lot.world, self.clock, &lot.plan, later);
+        // Handed to node 10 in the lot: the one writer of the clock of the step is this node.
+        lot.step_clock = clock;
         if let Some(families) = &self.families {
             families.open(&mut lot.world, clock, lot.plan.step.duration_ns, boundary);
         }
