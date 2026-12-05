@@ -1644,12 +1644,15 @@ mod declared {
             return Ok(());
         }
         // The page starts at its cursor: the steps before it are neither read nor walked.
-        for (rank, step) in (cursor..).zip(list.starting_at(cursor)) {
-            if page.steps.len() >= limit {
-                page.next_cursor = u32::try_from(rank).unwrap_or(u32::MAX);
-                break;
-            }
-            page.steps.push(entry(rank, step));
+        page.steps.extend(
+            (cursor..)
+                .zip(list.starting_at(cursor))
+                .take(limit)
+                .map(|(rank, step)| entry(rank, step)),
+        );
+        let end = cursor.saturating_add(limit);
+        if end < list.len() {
+            page.next_cursor = u32::try_from(end).unwrap_or(u32::MAX);
         }
         Ok(())
     }
