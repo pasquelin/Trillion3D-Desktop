@@ -125,6 +125,13 @@ const MAX_TEXTURES: usize = 256;
 /// The heaps: none used, one reserved.
 const MAX_HEAPS: usize = 1;
 
+/// The slots of a chunk of the table of the native objects: the default of the bridge's setting
+/// (1 024), more than the objects of the preview, so that the table makes one chunk only.
+const TABLE_CHUNK_SLOTS: NonZeroUsize = match NonZeroUsize::new(1024) {
+    Some(slots) => slots,
+    None => NonZeroUsize::MIN,
+};
+
 /// The cases of the table of resources: none used, a few reserved.
 const TABLE_CASES: usize = 16;
 
@@ -282,6 +289,7 @@ fn open_device(adapter: &AdapterInfo) -> Result<OpenedDevice, String> {
         max_pipelines: 0,
         max_accels: 0,
         max_heaps: MAX_HEAPS,
+        table_chunk_slots: TABLE_CHUNK_SLOTS,
         close_wait: CLOSE_WAIT,
         close_step: CLOSE_STEP,
         snapshots: EPOCH_SNAPSHOTS,
@@ -465,7 +473,12 @@ impl Presenter {
         let mut slice = self
             .ring
             .upload_slice(index, pixels.len())
-            .map_err(|full| format!("the upload ring is full: {full:?}"))?;
+            .map_err(|refusal| {
+                format!(
+                    "a slice of the upload ring: refused ({}, {refusal:?})",
+                    refusal.code()
+                )
+            })?;
         slice.bytes().write_copy_of_slice(pixels);
         let source_offset = slice.offset();
         let mut batch = match device.open_batch(&mut flight.pool, BatchKind::Frame) {
@@ -478,6 +491,8 @@ impl Presenter {
             source_offset,
             bytes_per_row: (extent.width as usize * PIXEL_BYTES) as u64,
             destination: self.output,
+            origin: [0, 0],
+            extent: [extent.width, extent.height],
         };
         if let Err(error) = encode(device, &mut batch, &mut self.surface, &copy, image) {
             let _ = flight.pool.discard(batch);
