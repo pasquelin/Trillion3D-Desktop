@@ -1868,16 +1868,34 @@ impl NativeBatch {
 
     /// For the tests of the other crates only (the option `hold-on-gpu`, built with the debug
     /// assertions alone): makes the batch wait, on the GPU, until the hold it gives is released,
-    /// so that it stays in flight whatever the load of the machine. Called on an open batch,
+    /// so that it stays in flight whatever the load of the machine. Called once on an open batch,
     /// before its submission. The parts of the batch keep the event until they reopen, the GPU
     /// past it (P184).
+    ///
+    /// A batch held and never submitted: under Metal 3 the wait is written in its command buffer,
+    /// which never runs; under Metal 4 it is posed on the queue at this call, so every later
+    /// command buffer of the queue waits until the hold is released or let go. The [`GpuHold`]
+    /// signals in its `drop`, before it lets its own reference to the event go: the signal comes
+    /// before the release of the event whatever the order of destruction. A test keeps its hold
+    /// to the end of its body, declared after the device, so that the hold is let go, and the
+    /// queue released, before the device closes.
     ///
     /// # Errors
     ///
     /// `gpu.native_refused` when Metal makes no event, or for a batch of Metal 3 without its
     /// command buffer.
+    ///
+    /// # Panics
+    ///
+    /// On a second hold of the same batch (a debug assertion, which this call is always built
+    /// with): its parts keep one event, and under Metal 4 the first wait would stay posed on the
+    /// queue.
     #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
     pub fn hold_until_released(&mut self, device: &BridgeDevice) -> Result<GpuHold, BridgeError> {
+        debug_assert!(
+            self.parts.held.is_none(),
+            "a batch is held once: a second hold of the same batch"
+        );
         let event = self.hold_event(device)?;
         self.parts.held = Some(Retained::clone(&event));
         Ok(GpuHold { event })

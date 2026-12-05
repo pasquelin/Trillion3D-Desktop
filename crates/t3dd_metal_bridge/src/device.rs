@@ -4950,6 +4950,27 @@ pub(crate) mod tests {
         assert!(waited >= slice, "a slice of {slice:?} waited only {waited:?}");
     }
 
+    /// A batch is held once: a second hold of the same batch panics, its first hold kept, so that
+    /// no wait of Metal 4 stays posed on the queue without the hold that ends it. Fault seen
+    /// failing: the assertion taken off, the second hold is given.
+    #[cfg(feature = "hold-on-gpu")]
+    #[test]
+    fn a_batch_is_held_once() {
+        let Some(opened) = metal3() else {
+            return;
+        };
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let mut pool = device.create_pool(queue).must();
+        let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let first = batch.hold_until_released(device).must();
+        let second = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            batch.hold_until_released(device)
+        }));
+        assert!(second.is_err(), "a second hold of the same batch is refused");
+        first.release();
+    }
+
     /// P53: a copy between a buffer and a texture keeps its layout: the offset and the bytes of a
     /// row multiples of the pixel, the row at most a pixel times the largest side; the readback
     /// slots are spaced by `READBACK_SLOT_ALIGNMENT`, which takes any format admitted.
