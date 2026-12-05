@@ -4189,23 +4189,30 @@ mod tests {
     }
 
     /// A world asked is refused to what comes after it within the same image, as a world being
-    /// made: a second world asked, an edit of the world. The first is the one made.
+    /// made: a second world asked, the other way, an edit of the world, all applied at the one
+    /// boundary of that image. The first is the one made.
     #[test]
     fn a_world_asked_refuses_what_follows_it_in_the_same_image() {
         let (mut host, mut session) = opened_with(crate::swarm::BASE_ENTITIES);
         let boxes = session.swarm.swarm();
-        let mut play = |name: &str| code_of((&mut host, &mut session), name, "{}");
-        assert_eq!(play("preview.swarm.add"), None, "the first is taken");
-        assert_eq!(play("preview.swarm.add"), Some(codes::MAKING), "a second");
+        let calls = [
+            "preview.swarm.add",
+            "preview.swarm.add",
+            "preview.swarm.remove",
+            "preview.entity.create",
+        ];
+        for name in calls {
+            assert!(host.call_json(name, "{}").is_none(), "{name} taken");
+        }
+        assert_eq!(host.boundary(&mut session), 4, "one image applies them all");
+        let codes: Vec<_> = std::iter::from_fn(|| host.answer())
+            .map(|envelope| envelope.error_code())
+            .collect();
+        let refused = Some(codes::MAKING);
         assert_eq!(
-            play("preview.swarm.remove"),
-            Some(codes::MAKING),
-            "the other way"
-        );
-        assert_eq!(
-            play("preview.entity.create"),
-            Some(codes::MAKING),
-            "an edit"
+            codes,
+            [None, refused, refused, refused],
+            "the first taken, a second, the other way and an edit refused"
         );
         assert_eq!(
             session.editor.asked_world,
