@@ -91,7 +91,8 @@
 //! a part (`pointer`); one answer out of several (`choice`); the frame of a field and the surface
 //! of what floats (`paint`); the floating list (`menu`: the context menu, a submenu, the list of
 //! a select, the list of a file, the list of pictures of a model, the flyout of the status bar);
-//! the clipboard of the system (`clipboard`); the filter of a list by the words
+//! the clipboard of the system (`clipboard`); the walk of Tab between the fields of a window
+//! (`tab_walk`); the filter of a list by the words
 //! typed (`found::Found`); the lines in view of a list, a table, a tree, a grid (`scroll::Rows`).
 //!
 //! Drawing a control already seen allocates nothing; the text a field edits lives in storage
@@ -141,6 +142,7 @@ mod setting;
 mod slider;
 mod status;
 mod surface;
+mod tab_walk;
 mod table;
 mod tabs;
 mod tick;
@@ -200,6 +202,7 @@ pub(crate) use setting::SettingLine;
 pub(crate) use slider::{Slider, SliderSpec};
 pub(crate) use status::{StatusFlyout, StatusLine};
 pub(crate) use surface::Surface;
+pub(crate) use tab_walk::{tab_target, tab_way};
 pub(crate) use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
 pub(crate) use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabStrip};
 pub(crate) use tick::{Checkbox, Toggle};
@@ -306,6 +309,9 @@ pub(crate) struct Mods {
     pub(crate) command: bool,
     /// Option on a Mac, Alt elsewhere.
     pub(crate) alt: bool,
+    /// Control, as the system reads it (on a Mac, beside Command): Tab held with it walks
+    /// between no fields ([`tab_way`]).
+    pub(crate) control: bool,
     /// A press that is the second of a double click, as the host counts them by the interval of
     /// the system: a row renames or opens.
     pub(crate) double: bool,
@@ -318,6 +324,7 @@ impl Mods {
         shift: false,
         command: false,
         alt: false,
+        control: false,
         double: false,
     };
 
@@ -345,6 +352,14 @@ impl Mods {
     /// The same, Option (Alt where there is no Option key) held when `held`.
     pub(crate) const fn with_alt(self, held: bool) -> Self {
         Self { alt: held, ..self }
+    }
+
+    /// The same, Control held when `held`.
+    pub(crate) const fn with_control(self, held: bool) -> Self {
+        Self {
+            control: held,
+            ..self
+        }
     }
 }
 

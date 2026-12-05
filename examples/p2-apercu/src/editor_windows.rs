@@ -1374,6 +1374,9 @@ impl EditorWindow {
                 if !(*walking && typed) && field_takes(event) {
                     name.event(event, (text, look), layout.field, page_of(*kind).extension);
                 }
+                if tab_in_new_document(event, (walking, &mut name.field), has_place) {
+                    return None;
+                }
                 if has_place
                     && (*walking || !typed)
                     && let Intent::ChosenIn(column, index) =
@@ -1830,6 +1833,35 @@ fn sort_licences(order: &mut [usize], chosen: &mut Option<usize>, sort: Option<(
     *chosen = licence.and_then(|licence| order.iter().position(|place| *place == licence));
 }
 
+/// Tab in the window of a new document, by the walk every window shares ([`widgets::tab_target`]):
+/// the keys pass from the name to the folders, when its kind has some (`has_place`), or back to the
+/// name, all its text selected; a project, with no folder, keeps them in its name, all its text
+/// selected. The name left was validated by the Tab it took (`docs/specs/editeur.md`, 18.5).
+///
+/// Whether `event` was a Tab that walks ([`widgets::tab_way`]).
+fn tab_in_new_document(
+    event: Event<'_>,
+    (walking, name): (&mut bool, &mut TextField),
+    has_place: bool,
+) -> bool {
+    let Event::Key(key, mods) = event else {
+        return false;
+    };
+    let Some(backward) = widgets::tab_way(key, mods) else {
+        return false;
+    };
+    // The name first, then the folders: `true` where the keys walk the folders.
+    let places = [(0, false), (1, true)];
+    let places = places
+        .into_iter()
+        .filter(|(_, folders)| has_place || !folders);
+    *walking = widgets::tab_target(places, Some(usize::from(*walking)), backward) == Some(true);
+    if !*walking {
+        name.start_selected();
+    }
+    true
+}
+
 /// Whether the field typed in of a window takes `event`: all but the loss of the focus of the
 /// window, after which it keeps the keys; the window back, it holds them again, all its text
 /// selected (`docs/specs/editeur.md` 18.15).
@@ -1980,6 +2012,39 @@ mod tests {
         assert_eq!(table.x + look.field_padding, body.x);
         assert_eq!(table.right() - look.field_padding, body.right());
         assert_eq!((table.y, table.bottom()), (200, body.bottom()));
+    }
+
+    /// Tab passes the keys from the name of a new document, validated, to its folders, then back
+    /// to the name, all its text selected; a project, with no folder, keeps them in its name, all
+    /// its text selected; Tab with Command or Option walks nowhere.
+    #[test]
+    fn tab_passes_the_keys_between_the_name_of_a_new_document_and_its_folders() {
+        use super::{Event, FieldKind, Key, Look, Rect, TextField, tab_in_new_document};
+        use crate::widgets::Mods;
+        let look = Look::chart(1.0);
+        let text = crate::widgets::test_kit::text(1.0);
+        let rect = Rect::new(0, 0, 300, look.control);
+        let mut name = TextField::new(FieldKind::Text, "Scène", 64);
+        let mut walking = false;
+        name.start_selected();
+        let tab = Event::Key(Key::Tab, Mods::NONE);
+        let back = Event::Key(Key::Tab, Mods::NONE.with_shift(true));
+        let _ = name.event(tab, rect, &look, &text);
+        assert!(tab_in_new_document(tab, (&mut walking, &mut name), true));
+        assert!(walking && !name.is_editing(), "the keys to the folders");
+        assert!(tab_in_new_document(back, (&mut walking, &mut name), true));
+        assert!(!walking && name.is_editing(), "the keys back to the name");
+        for held in [Mods::NONE.with_command(true), Mods::NONE.with_alt(true)] {
+            let held = Event::Key(Key::Tab, held);
+            let _ = name.event(held, rect, &look, &text);
+            assert!(!tab_in_new_document(held, (&mut walking, &mut name), true));
+            assert!(!walking && name.is_editing(), "the name keeps the keys");
+        }
+        // A project: its name alone keeps the keys, validated, all its text selected again.
+        let _ = name.event(tab, rect, &look, &text);
+        assert!(!name.is_editing(), "validated by the Tab it took");
+        assert!(tab_in_new_document(tab, (&mut walking, &mut name), false));
+        assert!(!walking && name.is_editing(), "the keys kept in the name");
     }
 
     #[test]

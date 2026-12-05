@@ -88,7 +88,12 @@ Without the option nothing is written and nothing allocated.
   system, Command-V pastes from it in place of the selection (`src/widgets/clipboard.rs`; a field
   of a number refuses a text that holds no number); in the main window Tab passes from a field
   typed in (a search, an axis of a vector, the value of a colour) to the next in the order of
-  reading, Shift and Tab to the one before, turning round at the ends; the search of each panel keeps what holds its words (the tree, the palette, the lines of
+  reading, Shift and Tab to the one before, turning round at the ends; in the window of settings
+  it passes from the search to the fields of the page in their order, and in the window of a new
+  document between the name and the folders, the field left validated; one walk for the three
+  windows (`src/widgets/tab_walk.rs`): a field alone keeps the keys, all its text selected, Tab
+  held with Command, Control or Option walks nowhere, and in the window of settings Tab with no
+  field typed in goes to the search (Shift and Tab, to the last field); the search of each panel keeps what holds its words (the tree, the palette, the lines of
   the properties, the folders), through the command `preview.filter.set`.
 - **The panels** (`src/panels.rs`), each a rounded card with its line of title (its fold and its
   close): the palette « Placer des acteurs » (by category, a tile, a title and a line of help per
@@ -120,8 +125,8 @@ command (`+` and `-`, or the menu Acteur).
 of a renderer, the background and the sky, the rotation and the scale, the steps of the bar of the
 view, play and stop, the AI bridge) is drawn as the style draws it, dim, and does nothing; in the
 menus it says « pas encore dans le moteur ». In the window of settings, the settings of the engine
-are written, while the editor's own preferences (theme, density, accent, reduced motion) are kept
-but change nothing yet. The history goes back to a step at a click, and is forgotten once the
+are written, while the editor's own preferences that it does not apply yet (theme, density,
+accent, reduced motion) are greyed, and the bubble of each says so. The history goes back to a step at a click, and is forgotten once the
 person agreed.
 
 ## The actions are commands of the engine
@@ -190,7 +195,8 @@ are forgotten, and the preview says how many.
 An image is composed only when something asks for it (EX-2, EX-3): an input, a command, a world made
 on its thread, a change of the window. While the swarm moves, a world is being made, or a key of
 the flight is held, the view is drawn image after image; that demand has its reason
-(`Running::live_reason`) and ends with it. A test checks that a hundred turns of the loop without an event ask no image.
+(`Running::live_reason`) and ends with it. That the loop at rest asks no image is not measured yet:
+its proof is the bench of the editor at rest, still to write.
 
 ## Words and languages
 

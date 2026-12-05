@@ -75,7 +75,9 @@ impl KeyCapture {
         // The first key that is not a modifier ends it, Escape as any other; only the focus lost,
         // or a press away, leave it as it was.
         let combination = match event {
-            Event::Key(key, mods) => Some((key, mods)),
+            // Control is no part of a combination: no shortcut holds it, as `pressed` in
+            // `command.rs` reads none with Control held.
+            Event::Key(key, mods) => Some((key, mods.with_control(false))),
             // A key of one character pressed alone or with Shift comes as the text it types.
             Event::Text(typed) => single_key(typed),
             _ => None,

@@ -420,10 +420,12 @@ pub(crate) const VIEW_BOXES_AT_MOST: u64 = 40_000;
 pub(crate) const VIEW_DOT_POINTS: f64 = 1.0;
 pub(crate) const VIEW_CHOSEN_POINTS: f64 = 2.0;
 pub(crate) const HANDLE_GRAB_POINTS: f64 = 5.0;
-/// The lines of the lists of the bar of the view: the speeds of the camera (metres a second), the
-/// fields of view and the steps of an angle (degrees), the steps of the grid (metres) and of a
-/// scale (times).
-pub(crate) const CAMERA_SPEEDS: [f64; 5] = [1.0, 2.0, 4.0, 8.0, 16.0];
+/// The lines of the lists of the bar of the view: the speeds of the camera (metres a second, the
+/// twelve of the web editor, each inside `CAMERA_SPEED_BOUNDS`, rising), the fields of view and the
+/// steps of an angle (degrees), the steps of the grid (metres) and of a scale (times).
+pub(crate) const CAMERA_SPEEDS: [f64; 12] = [
+    0.5, 1.0, 2.0, 4.0, 8.0, 12.0, 16.0, 20.0, 50.0, 75.0, 100.0, 200.0,
+];
 /// The decimals a speed of the camera is written with at least, as the web editor's bar writes it
 /// (« 4,0 m/s »).
 pub(crate) const CAMERA_SPEED_DECIMALS: usize = 1;

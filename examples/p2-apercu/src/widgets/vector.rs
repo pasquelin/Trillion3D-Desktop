@@ -13,8 +13,8 @@
 
 use super::property::{PropertyLine, ResetButton};
 use super::{
-    ButtonState, Cursor, Event, Intent, Key, Look, NumberField, NumberSpec, Rect, ToolButton,
-    ToolHost,
+    ButtonState, Cursor, Event, Intent, Look, NumberField, NumberSpec, Rect, ToolButton, ToolHost,
+    tab_way,
 };
 use crate::canvas::Canvas;
 use crate::icons::Icon;
@@ -454,13 +454,17 @@ impl VectorField {
         // Tab goes from one axis to the next, Shift and Tab to the one before; past the ends, the
         // focus leaves the field, for the caller to move.
         let tabbed = match event {
-            Event::Key(Key::Tab, mods) => self.editing().and_then(|axis| {
-                if mods.shift {
-                    axis.checked_sub(1)
-                } else {
-                    Some(axis + 1).filter(|next| *next < self.fields.len())
-                }
-            }),
+            Event::Key(key, mods) => {
+                tab_way(key, mods)
+                    .zip(self.editing())
+                    .and_then(|(backward, axis)| {
+                        if backward {
+                            axis.checked_sub(1)
+                        } else {
+                            Some(axis + 1).filter(|next| *next < self.fields.len())
+                        }
+                    })
+            }
             _ => None,
         };
         let mut meant = VectorIntent::None;

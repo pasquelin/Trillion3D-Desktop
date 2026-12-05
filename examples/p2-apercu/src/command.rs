@@ -2930,6 +2930,7 @@ pub(crate) fn mods_of(modifiers: ModifiersState) -> crate::widgets::Mods {
         .with_shift(modifiers.shift_key())
         .with_command(modifiers.super_key())
         .with_alt(modifiers.alt_key())
+        .with_control(modifiers.control_key())
 }
 
 /// The key `logical` as a control reads it, if it is one it reads.

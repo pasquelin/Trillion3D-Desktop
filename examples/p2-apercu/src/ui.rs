@@ -369,8 +369,9 @@ impl Ui {
 
     /// The field typed in that Tab reaches from `from` (Shift and Tab, `backward`, the one before
     /// it) among those `takes` keeps (the fields that can be played): within the panel of `from`,
-    /// in the order of reading (from the top, then from the start of a line), turning round at its
-    /// ends; none when the panel shows no other. No allocation.
+    /// in the order of reading (from the top, then from the start of a line), by the walk every
+    /// window shares ([`widgets::tab_target`]): round at its ends, `from` kept when the panel
+    /// shows no other. None when `from` is not drawn. No allocation.
     pub(crate) fn field_after(
         &self,
         from: Hit,
@@ -379,27 +380,15 @@ impl Ui {
     ) -> Option<Hit> {
         let place = |rect: &Rect| (rect.y, rect.x);
         let start = self.rect_of(from)?;
-        let (here, panel) = (place(&start), self.panel_of(&start));
+        let panel = self.panel_of(&start);
         let fields = self
             .under
             .iter()
             .filter(|(rect, hit)| {
-                *hit != from && typed(*hit) && takes(*hit) && self.panel_of(rect) == panel
+                (*hit == from || typed(*hit) && takes(*hit)) && self.panel_of(rect) == panel
             })
             .map(|(rect, hit)| (place(rect), *hit));
-        // Whether `at` comes first in the way Tab goes, before `seen`.
-        let first = |at: (i64, i64), seen: (i64, i64)| if backward { at > seen } else { at < seen };
-        let (mut next, mut round) = (None, None);
-        for (at, hit) in fields {
-            if first(here, at) && next.is_none_or(|(seen, _)| first(at, seen)) {
-                next = Some((at, hit));
-            }
-            // Past the end, the first from the other end.
-            if round.is_none_or(|(seen, _)| first(at, seen)) {
-                round = Some((at, hit));
-            }
-        }
-        next.or(round).map(|(_, hit)| hit)
+        widgets::tab_target(fields, Some(place(&start)), backward)
     }
 
     /// Where the piece `hit` is drawn, if it is.
@@ -1172,12 +1161,15 @@ mod tests {
                 Hit::Search(1)
             ]
         );
-        // Alone, it reaches no other.
+        // Alone, it keeps the keys.
         let mut alone = Ui::new();
         alone
             .under
             .push((Rect::new(10, 40, 200, 28), Hit::Search(1)));
-        assert_eq!(alone.field_after(Hit::Search(1), false, |_| true), None);
+        assert_eq!(
+            alone.field_after(Hit::Search(1), false, |_| true),
+            Some(Hit::Search(1))
+        );
     }
 
     #[test]
@@ -1200,7 +1192,11 @@ mod tests {
             Some(Hit::Search(0)),
             "the greyed line stepped over, round the panel, never into the other"
         );
-        assert_eq!(next(Hit::Search(1)), None, "alone in its panel");
+        assert_eq!(
+            next(Hit::Search(1)),
+            Some(Hit::Search(1)),
+            "alone in its panel, kept"
+        );
     }
 
     #[test]

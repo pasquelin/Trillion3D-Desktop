@@ -237,22 +237,30 @@ struct Row {
     reset: ResetButton,
     /// Whether its setting is a whole number (written without decimals).
     whole: bool,
-    /// Whether the window sets it (a setting only the files of the project set is shown, its
-    /// control inactive).
-    settable: bool,
+    /// Why the window shows it greyed, its control inactive, if it does: a setting only the files of
+    /// the project set, a line of example the editor does not apply yet. Said by its tooltip.
+    greyed: Option<&'static str>,
     /// The width of its control ([`own_width`]), measured when the page area shows it.
     width: Option<i64>,
 }
 
 impl Row {
-    /// Whether its button that puts the default back plays, if it has one: a value the window
-    /// sets, not at its default (waiting for Apply or written); a shortcut, either place not at its
-    /// default. None for a button that acts and for what is only shown.
+    /// Whether the window sets it: not greyed.
+    fn settable(&self) -> bool {
+        self.greyed.is_none()
+    }
+
+    /// Whether its button that puts the default back plays, if it has one: a value of the window,
+    /// not at its default (waiting for Apply or written), a line the editor does not apply yet
+    /// included, which goes back to its default as any other; a shortcut, either place not at its
+    /// default. None for a button that acts, for what is only shown, and for a setting only the
+    /// files of the project set.
     fn reset_differs(&self) -> Option<bool> {
         match &self.control {
             Control::Capture(shortcut) => Some(shortcut.changed()),
             Control::Action(..) => None,
-            _ if self.source == Source::Shown || !self.settable => None,
+            _ if self.source == Source::Shown => None,
+            _ if matches!(self.source, Source::Engine(_)) && !self.settable() => None,
             _ => Some(self.differs || self.staged.is_some()),
         }
     }
@@ -370,8 +378,6 @@ pub(crate) struct Config {
     scope: usize,
     scope_buttons: [ButtonState; 2],
     scope_words: [(&'static str, &'static str); 2],
-    /// Why a line the window does not set is greyed.
-    fixed: &'static str,
     /// What the pointer is over that has a tooltip: its identity and its rectangle.
     tip: Option<(u64, Rect)>,
     /// A combination captured that another command holds, while its warning shows.
@@ -566,7 +572,6 @@ impl Config {
                     Label::ScopeThisSceneHint.text(language),
                 ),
             ],
-            fixed: Label::SetFixedByProject.text(language),
             tip: None,
             conflict: None,
             waiting_row: None,
@@ -655,7 +660,7 @@ impl Config {
     fn add_samples(&mut self, samples: &Samples) {
         let language = self.language;
         for (rank, row) in sample_data::ROWS.iter().enumerate() {
-            let control = match row.kind {
+            let mut control = match row.kind {
                 Kind::Toggle => Control::Toggle(Toggle::new(), false),
                 Kind::Choice(choices) => {
                     Control::Choice(Select::default(), choice_words(choices, language), 0)
@@ -697,6 +702,10 @@ impl Config {
                     Control::Action(state, words.text(language))
                 }
             };
+            let greyed = row.greyed.map(|why| why.text(language));
+            if greyed.is_some() {
+                disable(&mut control);
+            }
             let title = row.title.text(language);
             self.rows.push(Row {
                 page: row.page,
@@ -711,7 +720,7 @@ impl Config {
                 differs: samples.changed(rank),
                 reset: ResetButton::default(),
                 whole: false,
-                settable: true,
+                greyed,
                 width: None,
             });
         }
@@ -735,7 +744,7 @@ impl Config {
                 differs: false,
                 reset: ResetButton::default(),
                 whole: false,
-                settable: true,
+                greyed: None,
                 width: None,
             });
         };
@@ -876,8 +885,11 @@ impl Config {
                 ),
                 _ => (Control::Readout(String::new()), false),
             };
-            let settable = settings.source(key).is_some();
-            if !settable {
+            let greyed = settings
+                .source(key)
+                .is_none()
+                .then(|| Label::SetFixedByProject.text(self.language));
+            if greyed.is_some() {
                 disable(&mut control);
             }
             let help = settings.help(key);
@@ -894,7 +906,7 @@ impl Config {
                 differs: false,
                 reset: ResetButton::default(),
                 whole,
-                settable,
+                greyed,
                 width: None,
             });
         }
@@ -1276,7 +1288,7 @@ impl Config {
                 .get(usize::try_from(id - TIP_SCOPE).ok()?)?
         } else {
             let row = self.rows.get(usize::try_from(id - TIP_ROW).ok()?)?;
-            (&*row.title, self.fixed)
+            (&*row.title, row.greyed?)
         };
         Some((
             rect,
@@ -1318,7 +1330,7 @@ impl Config {
                 }
                 self.rows
                     .get(index)
-                    .is_some_and(|row| !row.settable && matches!(row.source, Source::Engine(_)))
+                    .is_some_and(|row| !row.settable())
                     .then(|| {
                         let line = SettingLine::at(text, look, *rect);
                         (TIP_ROW + index as u64, line.label)
@@ -1424,7 +1436,7 @@ impl Config {
         if !control.contains(point) {
             return Cursor::Default;
         }
-        if !row.settable {
+        if !row.settable() {
             return Cursor::NotAllowed;
         }
         match &row.control {
@@ -2050,8 +2062,21 @@ impl Config {
         true
     }
 
-    /// A key or a text, to what has the focus; the arrows move along the pages otherwise.
+    /// A key or a text, to what has the focus; the arrows move along the pages otherwise. Tab
+    /// passes from a field typed in to the next one (Shift and Tab, the one before), the field
+    /// left validated as a press away validates it (`docs/specs/editeur.md`, 18.5); with no field
+    /// typed in, to the first (the one before: the last).
     fn key_event(&mut self, event: Event<'_>, text: &Text, look: &Look) -> ConfigIntent {
+        if let Event::Key(key, mods) = event
+            && let Some(backward) = widgets::tab_way(key, mods)
+        {
+            let next = self.field_after(self.focus, backward);
+            self.lose_focus(text, look);
+            if let Some(next) = next {
+                self.start_field(next, text, look);
+            }
+            return ConfigIntent::None;
+        }
         let layout = self.layout;
         match self.focus {
             // A field keeps the keys while it is edited: a search validated by Enter, or emptied
@@ -2112,6 +2137,57 @@ impl Config {
             },
             None => {}
         }
+    }
+
+    /// The field Tab reaches from `from` (`backward`, Shift and Tab: the one before), by the walk
+    /// every window shares ([`widgets::tab_target`]): the search, then the fields of the lines the
+    /// page shows that the window sets, in their order; round at the ends, a field alone kept; from
+    /// no field, or one no longer shown (its page left), the first, or the last going back. No
+    /// allocation.
+    fn field_after(&self, from: Option<Focus>, backward: bool) -> Option<Focus> {
+        let typed = |row: &Row| {
+            row.settable() && matches!(row.control, Control::Text(_) | Control::Number(..))
+        };
+        // The search comes first, then each line at its place on the page.
+        let rows = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(at, item)| match *item {
+                Item::Row(index) if self.rows.get(index).is_some_and(typed) => {
+                    Some((at + 1, Focus::Row(index)))
+                }
+                _ => None,
+            });
+        let fields = std::iter::once((0, Focus::Search)).chain(rows);
+        let place = |focus: Focus| match focus {
+            Focus::Search => Some(0),
+            Focus::Row(index) => self
+                .items
+                .iter()
+                .position(|item| *item == Item::Row(index))
+                .map(|at| at + 1),
+        };
+        widgets::tab_target(fields, from.and_then(place), backward)
+    }
+
+    /// Gives the keys to the field `focus` reached by Tab, all its text selected; the line comes
+    /// whole into the view first.
+    fn start_field(&mut self, focus: Focus, text: &Text, look: &Look) {
+        match focus {
+            Focus::Search => self.search.start_selected(),
+            Focus::Row(index) => {
+                if self.bring_into_view(index, text, look).is_none() {
+                    return;
+                }
+                match self.rows.get_mut(index).map(|row| &mut row.control) {
+                    Some(Control::Text(field)) => field.start_selected(),
+                    Some(Control::Number(field, spec)) => field.start_typing(spec, look),
+                    _ => return,
+                }
+            }
+        }
+        self.focus = Some(focus);
     }
 
     /// Whether the field of the line `index` is edited.
@@ -2984,8 +3060,11 @@ fn disable(control: &mut Control) {
         Control::Toggle(toggle, _) => toggle.disabled = true,
         Control::Choice(select, ..) => select.disabled = true,
         Control::Number(field, _) => field.disabled = true,
+        Control::Slider(slider, ..) => slider.disabled = true,
         Control::Text(field) => field.disabled = true,
-        _ => {}
+        Control::Color(field) => field.disabled = true,
+        Control::Action(state, _) => state.disabled = true,
+        Control::Capture(_) | Control::Readout(_) | Control::None => {}
     }
 }
 
@@ -3129,7 +3208,7 @@ mod tests {
             &session,
             (Language::French, &look, &text),
             Rect::new(0, 0, 3000, 2000),
-            Some(PageId::Appearance),
+            Some(PageId::General),
         );
         // The page scrolled a moment ago: its bar shows.
         config.scroll.tick(0);
@@ -3497,7 +3576,7 @@ mod tests {
         );
         // The button of the default of a line at its default: its place, not allowed.
         let reset = config.visible.iter().find_map(|(item, rect)| match item {
-            Item::Row(index) if config.rows[*index].settable && !config.rows[*index].differs => {
+            Item::Row(index) if config.rows[*index].settable() && !config.rows[*index].differs => {
                 Some(SettingLine::at(&text, &look, *rect).reset)
             }
             _ => None,
@@ -3579,7 +3658,7 @@ mod tests {
         // A line the window shows without setting it says why it is greyed.
         world.place(&look);
         let greyed = world.visible.iter().find_map(|(item, rect)| match *item {
-            Item::Row(index) if !world.rows[index].settable => Some(*rect),
+            Item::Row(index) if !world.rows[index].settable() => Some(*rect),
             _ => None,
         });
         let Some(greyed) = greyed else {
@@ -3604,6 +3683,171 @@ mod tests {
         assert_eq!(english.page_id(), Some(PageId::World));
         assert_eq!(english.scope(), 1);
         assert_eq!(english.words[2], Label::SetOk.text(Language::English));
+    }
+
+    /// The theme, the density, the accent and the reduced motion, which the editor does not apply
+    /// yet, are greyed: a click changes nothing, no colour picker opens, and the tooltip of each
+    /// says why; the size of the text, which it applies, is set.
+    #[test]
+    fn the_appearance_the_editor_does_not_apply_yet_is_greyed_and_says_why() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Appearance);
+        let mods = Mods::default();
+        for name in [
+            "appearance.theme",
+            "appearance.density",
+            "appearance.accent",
+            "appearance.reduce_motion",
+        ] {
+            let index = row_named(&config, name);
+            let pick = |row: &Row| row.name == name;
+            let (_, control) = shown_line(&mut config, PageId::Appearance, &pick, setup);
+            assert!(!config.rows[index].settable(), "{name} greyed");
+            let _ = click(&mut config, Rect::middle(control), setup, &session);
+            let _ = config.event(Event::Key(Key::Down, mods), setup, &session);
+            let _ = config.event(Event::Key(Key::Enter, mods), setup, &session);
+            assert_eq!(config.rows[index].staged, None, "{name} set nothing");
+            assert_eq!(config.open_popup(), None, "{name} opened nothing");
+            assert!(!config.colour_clicked, "{name} opened no picker");
+            let (_, control) = shown_line(&mut config, PageId::Appearance, &pick, setup);
+            let _ = config.event(Event::Move(Rect::middle(control), mods), setup, &session);
+            let Some((_, tip)) = config.tip() else {
+                panic!("{name} has a tooltip");
+            };
+            assert_eq!(tip.explains, Label::SetNotAppliedYet.text(Language::French));
+        }
+        let size = row_named(&config, "appearance.font_scale");
+        assert!(config.rows[size].settable(), "the size of the text is set");
+    }
+
+    /// Tab passes from a field typed in to the next one of the page, the field left validated
+    /// (what it holds waits for Apply), all the text of the next one selected; Shift and Tab goes
+    /// back; past the last field, the search; a number reached by Tab is typed in too.
+    #[test]
+    fn tab_passes_to_the_next_field_of_the_settings_and_validates_the_one_left() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Project);
+        let tab = Event::Key(Key::Tab, Mods::NONE);
+        let back = Event::Key(Key::Tab, Mods::NONE.with_shift(true));
+        let (title, summary) = (
+            row_named(&config, "project.title"),
+            row_named(&config, "project.summary"),
+        );
+        let is_title = |row: &Row| row.name == "project.title";
+        let (_, field) = shown_line(&mut config, PageId::Project, &is_title, setup);
+        let _ = click(&mut config, Rect::middle(field), setup, &session);
+        let _ = config.event(Event::Text("z"), setup, &session);
+        let _ = config.event(tab, setup, &session);
+        assert!(
+            matches!(&config.rows[title].staged, Some(Value::Text(words)) if words.ends_with('z')),
+            "the field left is validated, its text waiting"
+        );
+        assert_eq!(config.focus, Some(Focus::Row(summary)));
+        assert!(config.row_edited(summary), "the next field is typed in");
+        // What is typed replaces all of its text.
+        let _ = config.event(Event::Text("w"), setup, &session);
+        assert!(matches!(&config.rows[summary].staged, Some(Value::Text(words)) if words == "w"));
+        let _ = config.event(back, setup, &session);
+        assert_eq!(config.focus, Some(Focus::Row(title)));
+        assert!(config.row_edited(title) && !config.row_edited(summary));
+        // On, each field reached typed in, up to the search past the last one.
+        for _ in 0..config.rows.len() {
+            let _ = config.event(tab, setup, &session);
+            match config.focus {
+                Some(Focus::Row(index)) => assert!(config.row_edited(index), "{index} typed in"),
+                Some(Focus::Search) => break,
+                None => panic!("Tab left no field with the keys"),
+            }
+        }
+        assert_eq!(
+            config.focus,
+            Some(Focus::Search),
+            "past the last field, the search"
+        );
+        assert!(config.search.is_editing());
+        // A page of numbers: Tab types in the next one.
+        let mut config = window(&session, setup, PageId::Physics);
+        let is_number = |row: &Row| row.settable() && matches!(row.control, Control::Number(..));
+        let (first, field) = shown_line(&mut config, PageId::Physics, &is_number, setup);
+        let _ = click(&mut config, Rect::middle(field), setup, &session);
+        assert_eq!(config.focus, Some(Focus::Row(first)));
+        let _ = config.event(tab, setup, &session);
+        let Some(Focus::Row(next)) = config.focus else {
+            panic!("a field of a number after the first");
+        };
+        assert!(next != first && config.row_edited(next));
+    }
+
+    /// With no field holding the keys, Tab gives them to the search and Shift and Tab to the last
+    /// field; Tab with Command or Option walks nowhere and leaves the field typed in; a search
+    /// alone, Tab keeps it, typed in.
+    #[test]
+    fn tab_starts_at_the_ends_walks_only_alone_or_with_shift_and_keeps_a_field_alone() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Project);
+        let tab = Event::Key(Key::Tab, Mods::NONE);
+        let back = Event::Key(Key::Tab, Mods::NONE.with_shift(true));
+        assert_eq!(config.focus, None);
+        let _ = config.event(tab, setup, &session);
+        assert_eq!(config.focus, Some(Focus::Search), "Tab: the search");
+        assert!(config.search.is_editing());
+        let away = Rect::middle(config.layout.title);
+        let _ = click(&mut config, away, setup, &session);
+        assert_eq!(config.focus, None);
+        let last = config.items.iter().rev().find_map(|item| match *item {
+            Item::Row(index)
+                if config.rows[index].settable()
+                    && matches!(config.rows[index].control, Control::Text(_)) =>
+            {
+                Some(index)
+            }
+            _ => None,
+        });
+        let _ = config.event(back, setup, &session);
+        assert_eq!(
+            config.focus,
+            last.map(Focus::Row),
+            "Shift and Tab: the last"
+        );
+        let title = row_named(&config, "project.title");
+        let is_title = |row: &Row| row.name == "project.title";
+        let (_, field) = shown_line(&mut config, PageId::Project, &is_title, setup);
+        let _ = click(&mut config, Rect::middle(field), setup, &session);
+        for held in [Mods::NONE.with_command(true), Mods::NONE.with_alt(true)] {
+            let _ = config.event(Event::Key(Key::Tab, held), setup, &session);
+            assert_eq!(config.focus, Some(Focus::Row(title)), "{held:?}");
+            assert!(config.row_edited(title), "{held:?}: still typed in");
+        }
+        let search = Rect::middle(config.layout.search);
+        let _ = click(&mut config, search, setup, &session);
+        let _ = config.event(Event::Text("qqqqzzzz"), setup, &session);
+        let _ = config.event(tab, setup, &session);
+        assert_eq!(config.focus, Some(Focus::Search), "alone, the search kept");
+        assert!(config.search.is_editing());
+    }
+
+    /// A line greyed because the editor does not apply it yet, not at its default, keeps its button
+    /// that puts the default back.
+    #[test]
+    fn a_line_greyed_until_the_editor_applies_it_can_be_put_back_to_its_default() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let config = &mut window(&session, (&text, &look), PageId::Appearance);
+        let theme = row_named(config, "appearance.theme");
+        assert!(!config.rows[theme].settable());
+        assert_eq!(config.rows[theme].reset_differs(), Some(false));
+        config.rows[theme].differs = true;
+        assert_eq!(config.rows[theme].reset_differs(), Some(true));
     }
 
     #[test]
@@ -4087,6 +4331,23 @@ mod tests {
         }
     }
 
+    /// The line of a colour of the page of the appearance and its swatch, set by the window as it
+    /// will be once the editor applies the accent: until then the window greys it.
+    fn colour_line(config: &mut Config, setup: (&Text, &Look)) -> (usize, Rect) {
+        let is_colour = |row: &Row| matches!(row.control, Control::Color(_));
+        let (index, swatch) = shown_line(config, PageId::Appearance, &is_colour, setup);
+        let row = &mut config.rows[index];
+        assert!(
+            !row.settable(),
+            "the accent is greyed while the editor does not apply it"
+        );
+        row.greyed = None;
+        if let Control::Color(field) = &mut row.control {
+            field.disabled = false;
+        }
+        (index, swatch)
+    }
+
     /// The window of the settings, over an editor of 3000 by 2000, open on `page`.
     fn window(session: &Session, (text, look): (&Text, &Look), page: PageId) -> Config {
         Config::open(
@@ -4104,7 +4365,7 @@ mod tests {
         let look = Look::chart(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Project);
-        let is_text = |row: &Row| row.settable && matches!(row.control, Control::Text(_));
+        let is_text = |row: &Row| row.settable() && matches!(row.control, Control::Text(_));
         let (index, field) = shown_line(&mut config, PageId::Project, &is_text, setup);
         let away = Rect::middle(config.layout.title);
         // Clicked in, then away: nothing changed, nothing waits.
@@ -4152,7 +4413,7 @@ mod tests {
         let look = Look::chart(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Project);
-        let is_text = |row: &Row| row.settable && matches!(row.control, Control::Text(_));
+        let is_text = |row: &Row| row.settable() && matches!(row.control, Control::Text(_));
         let (index, field) = shown_line(&mut config, PageId::Project, &is_text, setup);
         let escape = Event::Key(Key::Escape, Mods::NONE);
         let name = config.rows[index].name.to_string();
@@ -4221,7 +4482,7 @@ mod tests {
         let look = Look::chart(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Project);
-        let is_text = |row: &Row| row.settable && matches!(row.control, Control::Text(_));
+        let is_text = |row: &Row| row.settable() && matches!(row.control, Control::Text(_));
         let (index, field) = shown_line(&mut config, PageId::Project, &is_text, setup);
         let name = config.rows[index].name.to_string();
         // A text typed from nothing waiting, applied while typed.
@@ -4253,7 +4514,7 @@ mod tests {
         let look = Look::chart(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
-        let is_number = |row: &Row| row.settable && matches!(row.control, Control::Number(..));
+        let is_number = |row: &Row| row.settable() && matches!(row.control, Control::Number(..));
         let (index, field) = shown_line(&mut config, PageId::General, &is_number, setup);
         let away = Rect::middle(config.layout.title);
         let _ = click(&mut config, Rect::middle(field), setup, &session);
@@ -4319,7 +4580,7 @@ mod tests {
         let look = Look::chart(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
-        let is_number = |row: &Row| row.settable && matches!(row.control, Control::Number(..));
+        let is_number = |row: &Row| row.settable() && matches!(row.control, Control::Number(..));
         let (index, field) = shown_line(&mut config, PageId::General, &is_number, setup);
         let _ = click(&mut config, Rect::middle(field), setup, &session);
         assert!(config.row_edited(index));
@@ -4452,7 +4713,7 @@ mod tests {
         };
         // A switch changed, not applied, its section folded; then a search typed.
         let is_switch = |row: &Row| {
-            row.settable
+            row.settable()
                 && matches!(row.source, Source::Sample(_))
                 && matches!(row.control, Control::Toggle(..))
         };
@@ -4499,7 +4760,7 @@ mod tests {
         assert_eq!(config.close(setup), ConfigIntent::Close, "nothing waits");
         // A text typed, its field edited still: closing (the button of the system) ends the
         // edit, the text waiting, and asks.
-        let is_text = |row: &Row| row.settable && matches!(row.control, Control::Text(_));
+        let is_text = |row: &Row| row.settable() && matches!(row.control, Control::Text(_));
         let (index, field) = shown_line(&mut config, PageId::Project, &is_text, setup);
         let _ = click(&mut config, Rect::middle(field), setup, &session);
         let _ = config.event(Event::Text("abc"), setup, &session);
@@ -4657,7 +4918,7 @@ mod tests {
         let setup = (&text, &look);
         // A number clicked in, written by the terminal meanwhile, then left as it was.
         let mut config = window(&session, setup, PageId::General);
-        let is_number = |row: &Row| row.settable && matches!(row.control, Control::Number(..));
+        let is_number = |row: &Row| row.settable() && matches!(row.control, Control::Number(..));
         let (index, field) = shown_line(&mut config, PageId::General, &is_number, setup);
         let Control::Number(number, spec) = &config.rows[index].control else {
             panic!("a number");
@@ -4681,7 +4942,7 @@ mod tests {
         assert_eq!(number.value(), wanted, "the number written shows");
         // A text typed, written by the terminal meanwhile, then given up by Escape.
         let mut config = window(&session, setup, PageId::Project);
-        let is_text = |row: &Row| row.settable && matches!(row.control, Control::Text(_));
+        let is_text = |row: &Row| row.settable() && matches!(row.control, Control::Text(_));
         let (index, field) = shown_line(&mut config, PageId::Project, &is_text, setup);
         let name = config.rows[index].name.to_string();
         let _ = click(&mut config, Rect::middle(field), setup, &session);
@@ -4775,8 +5036,7 @@ mod tests {
         let look = Look::chart(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Appearance);
-        let is_colour = |row: &Row| matches!(row.control, Control::Color(_));
-        let (index, _) = shown_line(&mut config, PageId::Appearance, &is_colour, setup);
+        let (index, _) = colour_line(&mut config, setup);
         let (kept, dragged) = (crate::canvas::rgb(1, 2, 3), crate::canvas::rgb(4, 5, 6));
         for ends_by_apply in [false, true] {
             // A colour waits; the picker drags another; then Cancel, or Apply.
@@ -4876,8 +5136,7 @@ mod tests {
         let look = Look::chart(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Appearance);
-        let is_colour = |row: &Row| matches!(row.control, Control::Color(_));
-        let (index, swatch) = shown_line(&mut config, PageId::Appearance, &is_colour, setup);
+        let (index, swatch) = colour_line(&mut config, setup);
         let escape = Event::Key(Key::Escape, Mods::NONE);
         for ends_by_apply in [false, true] {
             // A colour waits, kept from the picker, when it opens again.
@@ -4921,8 +5180,7 @@ mod tests {
         let look = Look::chart(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Appearance);
-        let is_colour = |row: &Row| matches!(row.control, Control::Color(_));
-        let (index, swatch) = shown_line(&mut config, PageId::Appearance, &is_colour, setup);
+        let (index, swatch) = colour_line(&mut config, setup);
         let enter = Event::Key(Key::Enter, Mods::NONE);
         let mut apply = |config: &mut Config, session: &mut Session| {
             let calls = config.take_staged();
@@ -4958,8 +5216,7 @@ mod tests {
         let look = Look::chart(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Appearance);
-        let is_colour = |row: &Row| matches!(row.control, Control::Color(_));
-        let (index, swatch) = shown_line(&mut config, PageId::Appearance, &is_colour, setup);
+        let (index, swatch) = colour_line(&mut config, setup);
         // Opened, another colour dragged and applied, then kept by Enter: the session holds the
         // colour kept, which waits for nothing.
         let _ = click(&mut config, Rect::middle(swatch), setup, &session);
@@ -4985,8 +5242,7 @@ mod tests {
         let look = Look::chart(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Appearance);
-        let is_colour = |row: &Row| matches!(row.control, Control::Color(_));
-        let (index, swatch) = shown_line(&mut config, PageId::Appearance, &is_colour, setup);
+        let (index, swatch) = colour_line(&mut config, setup);
         let escape = Event::Key(Key::Escape, Mods::NONE);
         let mut apply = |config: &mut Config, session: &mut Session| {
             let calls = config.take_staged();

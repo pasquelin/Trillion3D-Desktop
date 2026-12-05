@@ -105,6 +105,9 @@ pub(crate) struct SampleRow {
     pub(crate) help: Option<Label>,
     pub(crate) kind: Kind,
     pub(crate) default: Initial,
+    /// Why the window shows the line greyed, without setting it, if it does: what it sets has no
+    /// effect in the editor yet.
+    pub(crate) greyed: Option<Label>,
 }
 
 /// The default of a line of example (a text without its storage).
@@ -243,6 +246,15 @@ const fn row(
         help,
         kind,
         default,
+        greyed: None,
+    }
+}
+
+/// `row`, greyed in the window, which says why: the editor does not apply it yet.
+const fn not_applied(row: SampleRow) -> SampleRow {
+    SampleRow {
+        greyed: Some(Label::SetNotAppliedYet),
+        ..row
     }
 }
 
@@ -260,11 +272,11 @@ const fn number(min: f64, max: f64, step: f64, decimals: usize) -> Kind {
 pub(crate) static ROWS: &[SampleRow] = &[
     row(PageId::General, "general.language", (Label::RowLanguage, Some(Label::RowLanguageHelp)), Kind::Choice(LANGUAGES), Initial::Choice(0)),
     row(PageId::General, "general.autosave", (Label::RowAutosave, Some(Label::RowAutosaveHelp)), Kind::Toggle, Initial::Bool(false)),
-    row(PageId::Appearance, "appearance.theme", (Label::RowTheme, Some(Label::RowThemeHelp)), Kind::Choice(THEMES), Initial::Choice(0)),
-    row(PageId::Appearance, "appearance.density", (Label::RowDensity, Some(Label::RowDensityHelp)), Kind::Choice(DENSITIES), Initial::Choice(0)),
-    row(PageId::Appearance, "appearance.accent", (Label::RowAccent, Some(Label::RowAccentHelp)), Kind::Color, Initial::Color(ACCENT)),
+    not_applied(row(PageId::Appearance, "appearance.theme", (Label::RowTheme, Some(Label::RowThemeHelp)), Kind::Choice(THEMES), Initial::Choice(0))),
+    not_applied(row(PageId::Appearance, "appearance.density", (Label::RowDensity, Some(Label::RowDensityHelp)), Kind::Choice(DENSITIES), Initial::Choice(0))),
+    not_applied(row(PageId::Appearance, "appearance.accent", (Label::RowAccent, Some(Label::RowAccentHelp)), Kind::Color, Initial::Color(ACCENT))),
     row(PageId::Appearance, TEXT_SIZE,(Label::RowFontScale, Some(Label::RowFontScaleHelp)), Kind::Slider { min: 0.85, max: 1.4, step: 0.05 }, Initial::Number(1.0)),
-    row(PageId::Appearance, "appearance.reduce_motion", (Label::RowReduceMotion, Some(Label::RowReduceMotionHelp)), Kind::Toggle, Initial::Bool(false)),
+    not_applied(row(PageId::Appearance, "appearance.reduce_motion", (Label::RowReduceMotion, Some(Label::RowReduceMotionHelp)), Kind::Toggle, Initial::Bool(false))),
     row(PageId::Project, "project.title", (Label::RowProjectName, Some(Label::RowProjectNameHelp)), Kind::Text, Initial::Text(PROJECT_NAME)),
     row(PageId::Project, "project.summary", (Label::RowProjectSummary, Some(Label::RowProjectSummaryHelp)), Kind::Text, Initial::Text("")),
     row(PageId::Quality, "quality.preset", (Label::RowQualityPreset, Some(Label::RowQualityPresetHelp)), Kind::Choice(PRESETS), Initial::Choice(0)),

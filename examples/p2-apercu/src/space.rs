@@ -3801,10 +3801,8 @@ mod tests {
     }
 
     /// The most the floor of the full screen of the maintainer (4112 by 2658 pixels) may take,
-    /// drawn on one thread band after band as the view draws it, in milliseconds: the strokes it
-    /// replaced took 4.4 (and drew hatchings); this one, set up with a root and a division a line
-    /// crossing a row and its finest cells the step of the grid, 4.8 to 5.0 on the machine of
-    /// measure under a load of 43 (the one before, 9.3 to 9.7 under a load of 20).
+    /// drawn on one thread band after band as the view draws it, in milliseconds: a bound for this
+    /// test run by its name, not measured by a bench (the benches of the editor, step 1, will).
     const FLOOR_FULL_SCREEN_MOST_MS: f64 = 5.5;
 
     /// The cost of the floor at full screen, from the maintainer's camera of image 165 and the

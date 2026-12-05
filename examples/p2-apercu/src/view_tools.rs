@@ -1161,6 +1161,31 @@ mod tests {
         assert_eq!(places(0.25), 2);
     }
 
+    /// The list « Speed » offers the twelve speeds of the web editor, rising, each one a speed the
+    /// command of the speed takes (a setting to come, `editor.navigation.speed_choices`, at the lot
+    /// E2).
+    #[test]
+    fn the_speeds_of_the_bar_are_the_twelve_of_the_web_rising_inside_the_bounds() {
+        let web = [
+            0.5, 1.0, 2.0, 4.0, 8.0, 12.0, 16.0, 20.0, 50.0, 75.0, 100.0, 200.0,
+        ];
+        assert_eq!(theme::CAMERA_SPEEDS.len(), web.len());
+        for (speed, wanted) in theme::CAMERA_SPEEDS.iter().zip(web) {
+            assert!((speed - wanted).abs() < theme::NUMBER_EPSILON, "{speed}");
+        }
+        let (least, most) = theme::CAMERA_SPEED_BOUNDS;
+        assert!(
+            theme::CAMERA_SPEEDS
+                .windows(2)
+                .all(|pair| pair[0] < pair[1])
+        );
+        assert!(
+            theme::CAMERA_SPEEDS
+                .iter()
+                .all(|speed| (least..=most).contains(speed))
+        );
+    }
+
     #[test]
     fn a_speed_of_the_camera_is_written_with_one_decimal_as_the_web_bar_writes_it() {
         let mut words = Words::new();
@@ -1412,7 +1437,7 @@ mod tests {
                 ToolAsk::Play(Action::CameraSpeed(*speed as f32))
             );
         }
-        assert_eq!(speed_line(8.0), Some(3));
+        assert_eq!(speed_line(8.0), Some(4));
         assert_eq!(speed_line(3.0), None);
         let words = {
             let mut words = Words::new();

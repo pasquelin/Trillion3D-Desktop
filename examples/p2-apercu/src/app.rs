@@ -6325,6 +6325,7 @@ impl App {
                         tip_delay: running.inputs.look.tooltip_delay,
                         lists: running.inputs.list_chosen,
                         speed,
+                        model: running.inputs.model_chosen,
                         category: running.inputs.shelves.shown(),
                         collections: running.inputs.collections.len(),
                         picking: running.picking.is_some(),
@@ -6447,7 +6448,8 @@ impl App {
         if running.focus.is_some() {
             let mods = mods_of(running.modifiers);
             let breaks_line = running.focus_breaks_lines();
-            let taken = match control_key(logical, mods) {
+            let key = control_key(logical, mods);
+            let taken = match key {
                 Some(key) => running.give_focused(widgets::Event::Key(key, mods)),
                 None => match typed.filter(|text| !mods.command && !text.is_empty()) {
                     Some(text) => running.give_focused(widgets::Event::Text(text)),
@@ -6456,7 +6458,8 @@ impl App {
             };
             // Tab passes from a field typed in to the next one (Shift and Tab, the one before),
             // unless it moved within the field (from an axis of a vector to the next).
-            if matches!(logical, Key::Named(winit::keyboard::NamedKey::Tab))
+            let walk = key.and_then(|key| widgets::tab_way(key, mods));
+            if let Some(backward) = walk
                 && let Some(from) = running.focus.filter(|hit| crate::ui::typed(*hit))
             {
                 if !running.inputs.typing(from) {
@@ -6464,9 +6467,9 @@ impl App {
                     let inputs = &running.inputs;
                     running.focus = running
                         .ui
-                        .field_after(from, mods.shift, |hit| inputs.can_type(hit));
+                        .field_after(from, backward, |hit| inputs.can_type(hit));
                     if let Some(next) = running.focus {
-                        running.inputs.start_typing(next, mods.shift, &VECTOR_SPEC);
+                        running.inputs.start_typing(next, backward, &VECTOR_SPEC);
                         running.naming = running.session.editor.chosen;
                     }
                 }
@@ -6474,7 +6477,7 @@ impl App {
                 running.woken = true;
                 return;
             }
-            if ends_edit(logical, breaks_line) {
+            if ends_edit(logical, walk.is_some(), breaks_line) {
                 running.give_focused(widgets::Event::FocusLost);
                 running.focus = None;
             }
@@ -8202,39 +8205,58 @@ impl App {
                 running.give_settings(widgets::Event::Up(point, mods));
                 Ok(())
             }
-            Gesture::ChooseInSurface(rank) => {
+            Gesture::ChooseInSurface(rank)
+            | Gesture::PressInSurface(rank)
+            | Gesture::ReleaseInSurface(rank) => {
                 let running = self.running.as_mut().ok_or("no window")?;
-                if running.surface.owner().is_none() {
-                    return Err("no surface open".to_owned());
-                }
+                let owner = running.surface.owner().ok_or("no surface open")?;
                 let look = running.inputs.look;
                 let size = running.surface.size();
-                // The menu of the project holds rules, thinner than a line: its line is found
-                // where the menu lays it. A plain list lays a line a pitch apart.
-                let point = if running.surface.owner() == Some(Owner::Project) {
-                    let lines = shell::project_lines(running.language, &running.project.name);
-                    let row = running
-                        .inputs
-                        .project_menu
-                        .line_rect(&look, &lines, (size, rank))
-                        .ok_or_else(|| format!("no line {rank} in the menu of the project"))?;
-                    row.middle()
-                } else {
-                    let rank = i64::try_from(rank).unwrap_or_default();
-                    (
-                        (size.0 / 2) as f32,
-                        (look.menu_padding
-                            + rank * (look.control + look.menu_gap)
-                            + look.control / 2) as f32,
-                    )
+                // The menu of the project holds rules, thinner than a line, and the list of the
+                // models its search over its lines: their line is found where they lay it. A
+                // plain list lays a line a pitch apart.
+                let point = match owner {
+                    Owner::Project => {
+                        let lines = shell::project_lines(running.language, &running.project.name);
+                        let row = running
+                            .inputs
+                            .project_menu
+                            .line_rect(&look, &lines, (size, rank))
+                            .ok_or_else(|| format!("no line {rank} in the menu of the project"))?;
+                        row.middle()
+                    }
+                    Owner::Model => {
+                        let row = running
+                            .inputs
+                            .model
+                            .line_rect(&look, &panels::SampleModels, (size, rank))
+                            .ok_or_else(|| format!("no line {rank} in the list of the models"))?;
+                        row.middle()
+                    }
+                    _ => {
+                        let rank = i64::try_from(rank).unwrap_or_default();
+                        (
+                            (size.0 / 2) as f32,
+                            (look.menu_padding
+                                + rank * (look.control + look.menu_gap)
+                                + look.control / 2) as f32,
+                        )
+                    }
                 };
                 let mods = widgets::Mods::default();
-                for event in [
+                // A click: the press (a move, then down), then its release.
+                let click = [
                     widgets::Event::Move(point, mods),
                     widgets::Event::Down(point, mods),
                     widgets::Event::Up(point, mods),
-                ] {
-                    running.give_surface(widgets::Level::List, event);
+                ];
+                let events = match gesture {
+                    Gesture::PressInSurface(_) => &click[..2],
+                    Gesture::ReleaseInSurface(_) => &click[2..],
+                    _ => &click[..],
+                };
+                for event in events {
+                    running.give_surface(widgets::Level::List, *event);
                 }
                 Ok(())
             }
@@ -9903,12 +9925,14 @@ const TAB: (winit::keyboard::NamedKey, winit::keyboard::KeyCode) = (
 );
 
 /// Whether the key `logical` ends the edit of the control with the focus, which gives the focus
-/// back: Escape and Tab always; Enter unless it breaks a line in the control (`breaks_line`, a box
-/// of several lines), where the edit goes on.
-fn ends_edit(logical: &Key, breaks_line: bool) -> bool {
+/// back: Escape always; Tab when it walks between the fields (`walks`, [`widgets::tab_way`]);
+/// Enter unless it breaks a line in the control (`breaks_line`, a box of several lines), where the
+/// edit goes on.
+fn ends_edit(logical: &Key, walks: bool, breaks_line: bool) -> bool {
     use winit::keyboard::NamedKey;
     match logical {
-        Key::Named(NamedKey::Escape | NamedKey::Tab) => true,
+        Key::Named(NamedKey::Escape) => true,
+        Key::Named(NamedKey::Tab) => walks,
         Key::Named(NamedKey::Enter) => !breaks_line,
         _ => false,
     }
@@ -11522,12 +11546,17 @@ mod tests {
     fn enter_ends_an_edit_except_in_a_box_where_it_breaks_a_line() {
         use winit::keyboard::NamedKey;
         let enter = Key::Named(NamedKey::Enter);
-        assert!(ends_edit(&enter, false), "a line of text");
-        assert!(!ends_edit(&enter, true), "a prompt goes on");
+        assert!(ends_edit(&enter, false, false), "a line of text");
+        assert!(!ends_edit(&enter, false, true), "a prompt goes on");
         for key in [NamedKey::Escape, NamedKey::Tab] {
-            assert!(ends_edit(&Key::Named(key), true), "{key:?}");
+            assert!(ends_edit(&Key::Named(key), true, true), "{key:?}");
         }
-        assert!(!ends_edit(&Key::Named(NamedKey::ArrowDown), false));
+        let tab = Key::Named(NamedKey::Tab);
+        assert!(
+            !ends_edit(&tab, false, false),
+            "Tab held with Command walks nowhere"
+        );
+        assert!(!ends_edit(&Key::Named(NamedKey::ArrowDown), false, false));
     }
 
     #[test]

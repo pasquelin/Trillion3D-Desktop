@@ -264,12 +264,13 @@ pub(crate) struct FullScreenSettings {
     pub(crate) exit_resend_span: Duration,
 }
 
-/// Default of `system_ui.full_screen.exit_answer_wait_ms` (16.17 (d)): the style of the window
-/// lost the full screen at most 56.5 ms after the message of the system's menu in the runs shown;
-/// 500 ms is nearly nine times that, the margin for a slower machine.
+/// Default of `system_ui.full_screen.exit_answer_wait_ms` (16.17 (d)): a wide margin over the time
+/// the style of the window takes to lose the full screen after the message of the system's menu,
+/// for a slower machine; not measured by a bench (the benches of the editor, step 1, will).
 pub(crate) const EXIT_ANSWER_WAIT_MS: u64 = 500;
-/// Its bounds: 100, above every time measured; 5000, past which an exit ignored would leave the
-/// commands without effect for seconds.
+/// Its bounds: 100, above the answers of the system seen in the runs of the window (not measured
+/// by a bench); 5000, past which an exit ignored would leave the commands without effect for
+/// seconds.
 pub(crate) const EXIT_ANSWER_WAIT_BOUNDS_MS: (u64, u64) = (100, 5000);
 /// Default of `system_ui.full_screen.exit_resend_span_ms` (16.17 (n)): twice the second winit
 /// writes a passage of spaces takes; four resends at the default bound.
