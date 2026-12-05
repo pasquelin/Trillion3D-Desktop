@@ -297,9 +297,9 @@ fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: ThisSystem) -> A
         None => FloorVerdict::Below {
             missing: "gpu.family.apple7",
         },
-        // Every family of the floor has the second tier (Apple6 and later): an adapter that says
-        // otherwise is below the floor.
-        Some(_) if device.argumentBuffersSupport() != MTLArgumentBuffersTier::Tier2 => {
+        // Every family of the floor has the second tier (Apple6 and later): an adapter that says a
+        // lower one is below the floor; a later tier holds the second.
+        Some(_) if device.argumentBuffersSupport() < MTLArgumentBuffersTier::Tier2 => {
             FloorVerdict::Below {
                 missing: "gpu.argument_buffers.tier2",
             }

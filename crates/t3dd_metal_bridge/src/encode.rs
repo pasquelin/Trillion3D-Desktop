@@ -1467,8 +1467,11 @@ impl BatchNative {
         match self.copy_encoder()? {
             CopyEncoder::Metal4(encoder) => {
                 // SAFETY: P53 — both ranges are inside their buffers and aligned (checked by
-                // `copy_buffer` and `read_back`); P55 — in one buffer they do not overlap; P56 —
-                // the uses are present; P68 — both buffers are live slots of this device, read in
+                // `copy_buffer` and `read_back`); P55 — in one buffer they do not overlap; two
+                // buffers placed in one heap may share its memory (the boundary keeps no map of
+                // the placements): their overlap is the caller's charge, bytes Metal leaves
+                // undefined, never an access outside the heap, each range being inside its buffer
+                // and each buffer inside its heap (P10); P56 — the uses are present; P68 — both buffers are live slots of this device, read in
                 // the batch's open guard, so alive until the GPU is done (invariant 1).
                 // P139 — the order with the other commands on the same resources is given by the
                 // cuts of the caller, which the boundary writes (see `impl BatchNative`): without
@@ -1485,7 +1488,8 @@ impl BatchNative {
             }
             CopyEncoder::Metal3(encoder) => {
                 // SAFETY: P53, P55, P56, P68, P139 — held as for the copy of Metal 4 just above,
-                // by the same checks, on the blit encoder of Metal 3.
+                // by the same checks, the overlap of two buffers of one heap the caller's charge
+                // as there, on the blit encoder of Metal 3.
                 unsafe {
                     encoder.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
                         source,
@@ -1521,7 +1525,10 @@ impl BatchNative {
                 // bytes of a row at least the region's row and at most a pixel times the largest
                 // side; every row is inside the destination, the last one packed, `offset +
                 // (h − 1) × bytes_per_row + ℓ` at most its bytes (all checked by `rows_span` and
-                // its caller); P56 — the texture has the use of a copy source, the buffer that of
+                // its caller); P55 — a texture and a buffer placed in one heap may share its
+                // memory: their overlap is the caller's charge, bytes Metal leaves undefined,
+                // never an access outside the heap (P10); P56 — the texture has the use of a copy
+                // source, the buffer that of
                 // a copy destination, or it is the device's readback ring, made for this; P68 —
                 // the texture is a live slot read in the open guard, the buffer a live slot read
                 // in it too, or the readback ring, alive with its slots, which the batch holds.
@@ -1536,8 +1543,9 @@ impl BatchNative {
                 }
             }
             CopyEncoder::Metal3(encoder) => {
-                // SAFETY: P53, P56, P68, P139 — held as for the copy of Metal 4 just above, by the
-                // same checks, on the blit encoder of Metal 3.
+                // SAFETY: P53, P55, P56, P68, P139 — held as for the copy of Metal 4 just above,
+                // by the same checks, the overlap in one heap the caller's charge as there, on the
+                // blit encoder of Metal 3.
                 unsafe {
                     encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
                         source, ONLY_SLICE, ONLY_LEVEL, origin, size, destination,
@@ -1568,8 +1576,10 @@ impl BatchNative {
                 // multiples of the pixel, the bytes of a row at least the region's row and at most
                 // a pixel times the largest side; every row is inside the source, the last one
                 // packed, `offset + (h − 1) × bytes_per_row + ℓ` at most its bytes (checked by
-                // `rows_span` and `NativeBatch::copy_buffer_to_texture`); P56 — the uses are
-                // present; P68 — both are live slots read in the open guard.
+                // `rows_span` and `NativeBatch::copy_buffer_to_texture`); P55 — a buffer and a
+                // texture placed in one heap may share its memory: their overlap is the caller's
+                // charge, bytes Metal leaves undefined, never an access outside the heap (P10);
+                // P56 — the uses are present; P68 — both are live slots read in the open guard.
                 // P139 — the order with the other commands on the same resources is given by the
                 // cuts of the caller, which the boundary writes (see `impl BatchNative`): without
                 // one, a wrong image, never an access outside these ranges.
@@ -1581,8 +1591,9 @@ impl BatchNative {
                 }
             }
             CopyEncoder::Metal3(encoder) => {
-                // SAFETY: P53, P56, P68, P139 — held as for the copy of Metal 4 just above, by the
-                // same checks, on the blit encoder of Metal 3.
+                // SAFETY: P53, P55, P56, P68, P139 — held as for the copy of Metal 4 just above,
+                // by the same checks, the overlap in one heap the caller's charge as there, on the
+                // blit encoder of Metal 3.
                 unsafe {
                     encoder.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
                         source, source_offset, bytes_per_row, BYTES_PER_IMAGE_2D, size,
@@ -1614,8 +1625,11 @@ impl BatchNative {
                 // level and one slice (all the boundary makes: slice and level 0 here); no format
                 // the boundary makes is compressed; both regions are inside their textures, their
                 // extent not empty, and apart in one texture (checked by `TexelRegion::of`,
-                // `TexelRegion::apart_from` and `NativeBatch::copy_texture`); P54 — the same
-                // format and the same count of samples; P56 — the uses are present; P68 — both are
+                // `TexelRegion::apart_from` and `NativeBatch::copy_texture`); two textures placed
+                // in one heap may share its memory (the boundary keeps no map of the placements):
+                // their overlap is the caller's charge, texels Metal leaves undefined, never an
+                // access outside the heap, each region being inside its texture and each texture
+                // inside its heap (P10); P54 — the same format and the same count of samples; P56 — the uses are present; P68 — both are
                 // live slots read in the open guard.
                 // P139 — the order with the other commands on the same resources is given by the
                 // cuts of the caller, which the boundary writes (see `impl BatchNative`): without
@@ -1629,7 +1643,8 @@ impl BatchNative {
             }
             CopyEncoder::Metal3(encoder) => {
                 // SAFETY: P213, P54, P56, P68, P139 — held as for the copy of Metal 4 just above,
-                // by the same checks, on the blit encoder of Metal 3.
+                // by the same checks, the overlap of two textures of one heap the caller's charge
+                // as there, on the blit encoder of Metal 3.
                 unsafe {
                     encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
                         read, ONLY_SLICE, ONLY_LEVEL, origin, size, written, ONLY_SLICE,
@@ -1888,7 +1903,9 @@ impl NativeBatch {
     /// the ranges inside them and aligned, disjoint in one buffer, the destination never memory
     /// the processor writes for upload (invariant 2): never `Upload`, and never a buffer marked as
     /// an upload ring, which has no use of destination (F6). An unmarked `DeviceVisible` buffer
-    /// may be one: the processor writes no slice of it. Two reads of the table, held for the
+    /// may be one: the processor writes no slice of it. Two buffers placed in one heap may share
+    /// its memory, which the boundary does not check: their overlap is the caller's charge, bytes
+    /// left undefined, never an access outside the heap. Two reads of the table, held for the
     /// native call.
     pub fn copy_buffer(
         &mut self,
@@ -1934,7 +1951,9 @@ impl NativeBatch {
     /// a texel, every row inside the buffer, the last one packed (`offset + (h − 1) ×
     /// bytes_per_row + ℓ` at most its bytes); the texture not a depth one, and never one the
     /// processor writes for upload (invariant 2). The whole texture is the origin `[0, 0]` and the
-    /// extent of its sides. Two reads of the table.
+    /// extent of its sides. A buffer and a texture placed in one heap may share its memory, which
+    /// the boundary does not check: their overlap is the caller's charge, texels left undefined,
+    /// never an access outside the heap. Two reads of the table.
     pub fn copy_buffer_to_texture(
         &mut self,
         device: &BridgeDevice,
@@ -1977,7 +1996,9 @@ impl NativeBatch {
     /// region's, a multiple of a texel, every row inside the buffer, the last one packed; the
     /// texture not a depth one; the buffer with the use of a copy destination, never one the
     /// processor writes for upload (invariant 2). The same native call as the reading of a texture
-    /// into a readback slot. Two reads of the table.
+    /// into a readback slot. A texture and a buffer placed in one heap may share its memory, which
+    /// the boundary does not check: their overlap is the caller's charge, bytes left undefined,
+    /// never an access outside the heap. Two reads of the table.
     pub fn copy_texture_to_buffer(
         &mut self,
         device: &BridgeDevice,
@@ -2024,7 +2045,9 @@ impl NativeBatch {
     /// of a copy destination and never one the processor writes for upload (invariant 2), neither a
     /// depth one until the boundary holds the states of depth (`gpu.usage_mismatch`); each region
     /// inside its texture, the extent not empty, two regions of one texture apart
-    /// (`gpu.out_of_bounds`). Two reads of the table.
+    /// (`gpu.out_of_bounds`). Two textures placed in one heap may share its memory, which the
+    /// boundary does not check: their overlap is the caller's charge, texels left undefined, never
+    /// an access outside the heap. Two reads of the table.
     pub fn copy_texture(
         &mut self,
         device: &BridgeDevice,

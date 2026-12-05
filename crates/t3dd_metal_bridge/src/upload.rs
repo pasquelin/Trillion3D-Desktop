@@ -512,7 +512,11 @@ impl UploadRing {
     /// state that takes no slice and that `begin_region` does not open ([`RegionOutcome::NotYet`]);
     /// a region that holds a live slice, or that another call holds (being opened again, or passed
     /// by another retirement), makes it say [`RetireOutcome::NotYet`], and the regions it passed
-    /// get their word back, kept in a word per region reserved at the making: nothing changed.
+    /// get their word back, kept in a word per region reserved at the making: once it returns,
+    /// each region is as it was. While it runs, a region it passed takes no slice
+    /// ([`SliceRefused::NotOpen`]) and is not opened ([`RegionOutcome::NotYet`]), which a ring
+    /// retired at the service point that switched it out, no recorder writing it any more, never
+    /// meets.
     /// Once every region is passed, each is written retired (`Release`): no slice is taken any
     /// more (`gpu.usage_mismatch`), and `begin_region` refuses it. A ring already retired says
     /// [`RetireOutcome::Retired`]; of two retirements at once, the second says not yet, never
