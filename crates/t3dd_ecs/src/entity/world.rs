@@ -1213,10 +1213,10 @@ impl World {
         for &relation in cells.relations_by_name.iter() {
             if cells.pairs(relation)?.shared()?.len() != 0 {
                 live_relations.push(relation);
-                let rule = cells.types.decl(relation)?.relation;
-                if rule.map(|rule| rule.on_target_destroyed)
-                    == Some(OnTargetDestroyed::DestroySource)
-                {
+                let destroys = cells.types.decl(relation)?.relation.is_some_and(|rule| {
+                    rule.on_target_destroyed == OnTargetDestroyed::DestroySource
+                });
+                if destroys {
                     live_destroying.push(relation);
                 }
             }

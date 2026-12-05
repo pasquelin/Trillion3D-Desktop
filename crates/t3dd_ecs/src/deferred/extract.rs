@@ -343,14 +343,12 @@ impl World {
         out: &mut CreationBatch,
     ) -> Result<ExtractReport, EcsError> {
         // The lists of the stores asked as the entities leave, the room of the world's, given
-        // back whatever the outcome.
+        // back whatever the outcome; emptied by whoever fills them next.
         let mut relations = core::mem::take(&mut self.live_relations);
         let mut keyed = core::mem::take(&mut self.live_keyed);
         relations.clear();
         keyed.clear();
         let outcome = self.extract_listed(selection, mode, out, &mut relations, &mut keyed);
-        relations.clear();
-        keyed.clear();
         self.live_relations = relations;
         self.live_keyed = keyed;
         outcome
