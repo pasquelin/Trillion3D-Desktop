@@ -122,6 +122,20 @@ fn written_in_ignores_a_resource_that_changes_every_step() -> Outcome {
 }
 
 #[test]
+fn removing_a_resource_the_world_lacks_writes_nothing() -> Outcome {
+    // A module that stops without ever having placed its resource.
+    let mut world = world(4096)?;
+    let key = world.types().resources().key_of::<Score>().ok_or("score")?;
+    let before = world.resource_version(key);
+    world.open_step(step(10), crate::track::next(&world))?;
+    world.enter_node(WorldVersion(10))?;
+    assert!(world.remove_resource::<Score>()?.is_none());
+    assert_eq!(world.resource_version(key), before);
+    assert!(!world.written_in(step(10), &NodeSet::with_capacity(4)));
+    Ok(())
+}
+
+#[test]
 fn a_step_that_only_emits_events_has_written() -> Outcome {
     let mut world = world(4096)?;
     let writer = world.add_writer(SystemId(NodeRank(1)))?;

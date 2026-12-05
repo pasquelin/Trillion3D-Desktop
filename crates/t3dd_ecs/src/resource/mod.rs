@@ -616,7 +616,8 @@ impl World {
         Ok(())
     }
 
-    /// Takes the resource `T` out of the world: the `stop` of its module.
+    /// Takes the resource `T` out of the world: the `stop` of its module. A world without it
+    /// writes nothing: no version raised, no step marked.
     pub fn remove_resource<T: Resource>(&mut self) -> Result<Option<T>, EcsError> {
         let key = self.cells.types.resources().key_or_unknown::<T>()?;
         let slot = self.cells.resources.slot(key)?;
@@ -625,7 +626,9 @@ impl World {
             .try_borrow_mut()
             .map_err(|_| EcsError::Busy)?
             .take();
-        self.cells.note_write(key, slot, self.version);
+        if taken.is_some() {
+            self.cells.note_write(key, slot, self.version);
+        }
         Ok(taken
             .and_then(|value| (value as Box<dyn Any>).downcast::<T>().ok())
             .map(|value| *value))
