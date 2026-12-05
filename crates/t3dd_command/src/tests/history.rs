@@ -394,7 +394,11 @@ fn a_page_of_the_list_moves_no_step() -> Outcome {
     // Room for eight, never more than five at once (the new one before the trim): the
     // ring never grows. Ten steps under a bound of four: the oldest left by the front,
     // the first kept at place 6, the ring wrapped.
-    track.history.reserve_steps(id, 8);
+    assert_eq!(
+        track.history.reserve_steps(id, 8),
+        8,
+        "the room of the ring"
+    );
     for seq in 0..10 {
         record_on(&mut track, seq)?;
     }
@@ -470,8 +474,9 @@ fn list_page(
 
 #[test]
 fn the_cursor_of_the_list_skips_no_step_when_the_oldest_leaves() -> Outcome {
-    // The bound of four steps holds past each call, when the boundary gives the history
-    // its bounds from the settings.
+    // The bound of four steps is set twice: by the settings, which each boundary gives the
+    // history as it opens (that of each `history.list` call), and by `HistoryStore::new`,
+    // since `record_on` records outside any call, before any boundary has passed.
     let mut values = settings();
     values.history_max_steps = 4;
     let registry = registry_past_bounds(&values, host(true), |_| Ok(()))?;

@@ -1563,7 +1563,9 @@ mod declared {
         #[reflect(range(0..=COUNTER_MAX))]
         pub group: Option<u64>,
         /// `history.list`: the `next_cursor` of a previous page, the number of the last step
-        /// it read; 0 for the first.
+        /// it read; 0 for the first. A `history.restore` between two pages puts back at the
+        /// head steps of smaller numbers, which the next page does not give: to see them,
+        /// read the list again from 0.
         #[reflect(range(0..=COUNTER_MAX))]
         pub cursor: u64,
         /// `history.list`: the size of the page; `command.list_limit` when 0, at most
