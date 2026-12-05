@@ -21,3 +21,6 @@ pub mod widgets;
 
 #[cfg(test)]
 mod public_surface_tests;
+
+#[cfg(test)]
+mod module_tests;

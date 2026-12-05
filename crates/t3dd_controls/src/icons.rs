@@ -1,7 +1,7 @@
 //! The icons of the window: the glyphs of the set the web editor draws with, Material Design Icons
-//! (their outlines in [`glyphs`], on a square of 24 units: each glyph as the set draws it, in
+//! (their outlines in `glyphs`, on a square of 24 units: each glyph as the set draws it, in
 //! strokes or filled, the strokes the chart prefers where the set has them:
-//! `docs/references/trillion3d-interface.md`, §2.9). Each outline is read ([`outline`]), scaled to
+//! `docs/references/trillion3d-interface.md`, §2.9). Each outline is read (`outline`), scaled to
 //! the size asked and filled by its coverage, smoothed, in the color asked.
 //!
 //! Sizes of the chart, in points: 12 (ticks of menus, small chevrons), 14 (rows of trees, menus,
@@ -1134,7 +1134,7 @@ mod tests {
     #[test]
     fn the_sheet_of_the_icons() {
         // Every icon at the five sizes of the chart, at the density 1 over the density 2, muted
-        // and in the color of the text, written where `P2_APERCU_ICON_SHEET` says, to be looked at.
+        // and in the color of the text, written where `T3DD_CONTROLS_ICON_SHEET` says, to be looked at.
         let columns = 6_i64;
         let (cell_width, cell_height) = (2 * 248, 128);
         let rows = (Icon::ALL.len() as i64 + columns - 1) / columns;
@@ -1162,7 +1162,7 @@ mod tests {
                 }
             }
         }
-        if let Some(path) = std::env::var_os("P2_APERCU_ICON_SHEET")
+        if let Some(path) = std::env::var_os("T3DD_CONTROLS_ICON_SHEET")
             && let Err(error) = crate::snapshot::write(&canvas, std::path::Path::new(&path))
         {
             panic!("{error}");

@@ -537,7 +537,7 @@ pub enum NavIntent {
 /// a glyph and a name each, and at its end, if given, how many things it holds (the families of
 /// the library); the chosen one on the soft accent across its whole height, the others taking the
 /// ground of a panel under the pointer; the arrows move the choice when it has the focus (the one engine of
-/// [`Choice`]). Its pages may hold pages under them, shown or folded by the chevron before them
+/// `Choice`). Its pages may hold pages under them, shown or folded by the chevron before them
 /// (Right and Left too); a list longer than its room scrolls, the page walked to kept in view.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NavList {

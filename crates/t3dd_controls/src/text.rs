@@ -579,12 +579,12 @@ impl Text {
         match Self::try_load(path, values) {
             Ok(text) => {
                 if !text.has_mono() {
-                    eprintln!("p2-apercu: no monospace font read; the sans-serif instead");
+                    eprintln!("t3dd_controls: no monospace font read; the sans-serif instead");
                 }
                 text
             }
             Err(error) => {
-                eprintln!("p2-apercu: {error}; the font of dots instead");
+                eprintln!("t3dd_controls: {error}; the font of dots instead");
                 Self::dots(values)
             }
         }

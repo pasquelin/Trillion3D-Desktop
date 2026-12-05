@@ -513,7 +513,7 @@ fn the_sheet_draws_and_a_text_seen_does_not_grow_the_cache() {
     sheet(&double, &mut second, 330, 10, 2.0);
     assert_eq!((state(&single), state(&double)), before);
     assert_eq!(first.bytes(), second.bytes(), "the same image twice");
-    keep_sheet(&second, "P2_APERCU_TEXT_SHEET");
+    keep_sheet(&second, "T3DD_CONTROLS_TEXT_SHEET");
 }
 
 /// The glyphs of the line of `text` in `style`, in the order drawn, and whether a run of it goes
@@ -637,7 +637,7 @@ fn the_sheet_of_the_fifteen_languages() {
             y += 20 * scale;
         }
     }
-    keep_sheet(&canvas, "P2_APERCU_LANGUAGES_SHEET");
+    keep_sheet(&canvas, "T3DD_CONTROLS_LANGUAGES_SHEET");
 }
 
 #[test]

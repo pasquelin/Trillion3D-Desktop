@@ -2074,7 +2074,7 @@ fn the_sheet_of_the_controls() {
         let mut state = SheetState::new(&look, &text);
         sheet(&mut canvas, &text, &look, (x, 10), &mut state);
     }
-    keep_sheet(&canvas, "P2_APERCU_WIDGET_SHEET");
+    keep_sheet(&canvas, "T3DD_CONTROLS_WIDGET_SHEET");
 }
 
 #[test]

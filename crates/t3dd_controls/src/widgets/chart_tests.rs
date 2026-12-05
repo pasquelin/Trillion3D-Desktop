@@ -738,7 +738,7 @@ fn the_sheet_of_the_controls_of_the_chart() {
     );
     chart_sheet(&mut canvas, 0, 1.0);
     chart_sheet(&mut canvas, 450, 2.0);
-    keep_sheet(&canvas, "P2_APERCU_CHART_SHEET");
+    keep_sheet(&canvas, "T3DD_CONTROLS_CHART_SHEET");
 }
 
 const TABS: [Tab<'static>; 3] = [
@@ -2087,7 +2087,7 @@ fn the_sheet_of_the_components_of_the_windows() {
         (&TABS, 0),
     );
     draw_panels(&mut canvas, &text, &look, &mut state);
-    keep_sheet(&canvas, "P2_APERCU_PANELS_SHEET");
+    keep_sheet(&canvas, "T3DD_CONTROLS_PANELS_SHEET");
 }
 
 #[test]
@@ -2786,7 +2786,7 @@ fn the_sheet_of_the_small_components() {
     );
     let mut state = SmallState::new();
     draw_small(&mut canvas, &text, &look, &mut state);
-    keep_sheet(&canvas, "P2_APERCU_SMALL_SHEET");
+    keep_sheet(&canvas, "T3DD_CONTROLS_SMALL_SHEET");
 }
 
 #[test]
@@ -3133,5 +3133,5 @@ fn the_sheet_of_the_second_group() {
     );
     let mut state = SecondState::new(&text, &look);
     draw_second(&mut canvas, &text, &look, &mut state);
-    keep_sheet(&canvas, "P2_APERCU_SECOND_SHEET");
+    keep_sheet(&canvas, "T3DD_CONTROLS_SECOND_SHEET");
 }

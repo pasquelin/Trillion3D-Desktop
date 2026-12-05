@@ -76,7 +76,7 @@ pub struct FormField<'a> {
     pub required: bool,
     /// Its default.
     pub default: FormValue<'a>,
-    /// Whether the preview cannot apply it yet (`unbuilt`): shown at its place, greyed, played
+    /// Whether the engine cannot apply it yet (`unbuilt`): shown at its place, greyed, played
     /// by nothing; its tooltip says so.
     pub unbuilt: bool,
     /// The glyph of a tool of the line, in the first place of its end, before the button of the

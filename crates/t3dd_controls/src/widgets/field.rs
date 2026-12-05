@@ -113,7 +113,7 @@ impl TextField {
         self.style = Some(style);
     }
 
-    /// Takes only what a number holds, its decimal sign `sign` ([`Edit::take_numbers`]).
+    /// Takes only what a number holds, its decimal sign `sign` (`Edit::take_numbers`).
     pub fn take_numbers(&mut self, sign: char) {
         self.edit.take_numbers(sign);
     }

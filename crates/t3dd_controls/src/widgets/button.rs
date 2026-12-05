@@ -236,7 +236,7 @@ impl ToolButton {
     }
 
     /// Draws the tool of a field of `icon` at `rect` (← 🔍 ↗ of a file): a box in the frame of the
-    /// list beside it, the one frame of a field ([`super::paint::field_frame`]: its edge, its
+    /// list beside it, the one frame of a field (`paint::field_frame`: its edge, its
     /// surface, its corners); under the pointer no ground, only its glyph in the color of text, as
     /// a list; faded when it cannot be played. The web editor's tool of a field (`SELECT_BOX`).
     pub fn draw_boxed(

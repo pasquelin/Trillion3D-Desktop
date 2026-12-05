@@ -1,5 +1,5 @@
 //! A small font of dots, 5 wide and 7 high, drawn on the processor: digits, capital letters and a
-//! few signs. The engine has no rendering of text yet; this one is for the preview alone.
+//! few signs: what the text draws when no font of the system can be read.
 //!
 //! Each glyph is seven rows, top first; in a row, bit 4 is the leftmost dot. A sign the font does
 //! not have is drawn as `?`.

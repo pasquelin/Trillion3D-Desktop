@@ -201,7 +201,7 @@ impl Generations {
                 (TWICE_USIZE * self.bound.1).min(self.most.1),
             );
             eprintln!(
-                "p2-apercu: the glyphs drawn do not fit the cache: it grows to {} glyphs",
+                "t3dd_controls: the glyphs drawn do not fit the cache: it grows to {} glyphs",
                 self.bound.0
             );
         }

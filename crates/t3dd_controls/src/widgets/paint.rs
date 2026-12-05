@@ -253,7 +253,7 @@ const BLUR_REACH: i64 = 2;
 /// over it, its clear pixels showing what lies under; every pixel premultiplied by its alpha, as
 /// the window, whose layer is not opaque, presents it. The shadow takes the corners of the
 /// surface: those of a bubble of help when `bubble`, of every other surface otherwise
-/// ([`corners`]).
+/// (`corners`).
 ///
 /// Cost: two clearings and one laying, the shadow over the window. No allocation once `content`
 /// holds the largest surface.
@@ -753,7 +753,7 @@ mod tests {
         }
     }
 
-    /// The shadows the preview draws, and some at the edges of the canvas, under a clip, of odd
+    /// The shadows the editor draws, and some at the edges of the canvas, under a clip, of odd
     /// sizes, of corners larger than the box: the kept mask lays the same bytes as the shadow
     /// worked out pixel by pixel, the same box moved included.
     #[test]

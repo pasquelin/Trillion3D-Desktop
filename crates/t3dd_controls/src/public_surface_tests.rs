@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 const TEST_FILES: &[&str] = &["tests.rs", "test_kit.rs"];
 
 /// Every file of Rust under `folder`, the files of tests left out.
-fn sources(folder: &Path, into: &mut Vec<PathBuf>) {
+pub(crate) fn sources(folder: &Path, into: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(folder) else {
         panic!("the folder {} reads", folder.display());
     };

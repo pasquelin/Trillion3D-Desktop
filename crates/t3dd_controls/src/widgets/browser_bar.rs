@@ -62,7 +62,7 @@ pub struct BarTool<'a> {
     /// Whether it stands at the end of the bar, after the search (else at its start).
     pub end: bool,
     /// The rank at which it folds into « ⋯ » as the bar narrows (the order and the sizes fold at
-    /// [`ORDER_RANK`], the views after every tool); none: it never leaves the bar.
+    /// `ORDER_RANK`, the views after every tool); none: it never leaves the bar.
     pub folds: Option<u8>,
     /// Whether it is a switch, and on: its line of « ⋯ » ticked or not; none for a button.
     pub tick: Option<bool>,

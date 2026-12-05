@@ -1608,7 +1608,7 @@ const FIELDS: [FormField<'static>; 4] = [
     },
 ];
 
-/// A field the preview cannot apply yet is greyed and played by nothing: a click on its number
+/// A field the engine cannot apply yet is greyed and played by nothing: a click on its number
 /// and a key typed leave its value as it was.
 #[test]
 fn a_field_not_developed_yet_is_played_by_nothing() {
@@ -3327,7 +3327,7 @@ fn the_sheet_of_the_composed_components() {
     );
     let mut state = ComposedState::new(&text, &look);
     draw_composed(&mut canvas, &text, &look, &mut state);
-    keep_sheet(&canvas, "P2_APERCU_COMPOSED_SHEET");
+    keep_sheet(&canvas, "T3DD_CONTROLS_COMPOSED_SHEET");
 }
 
 /// A tree of `count` rows laid flat, in fours: a branch open, a branch open under it, two leaves;
