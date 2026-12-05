@@ -554,13 +554,14 @@ struct Kept {
     /// Whether the walk asked for it (a field, the items of a list), not only a judgment met
     /// it inside a composite.
     asked: bool,
-    /// When it was kept, to give way to a newer one.
-    at: u64,
+    /// When it was kept, to give way to a newer one: 32 bits keep `Kept` to two `u64` (a clock
+    /// that wraps, past 2³² verdicts kept in one walk, only changes which one gives way: a
+    /// judgment more, never a wrong answer).
+    at: u32,
 }
 
 /// The verdicts a walk of one value already has, by the address of their description, on the
-/// stack, without an allocation (`JUDGED_ROOM` × 24 bytes: 384 at the default depth of 16, 768
-/// at the deepest of 32): each description is judged once for the value, and a part already
+/// stack, without an allocation (`JUDGED_ROOM` × `size_of::<Kept>()` bytes): each description is judged once for the value, and a part already
 /// looked at by a judgment higher up is not looked at again. Kept: the verdict of each
 /// description the walk asks for, and « yes » for each composite a judgment entered on its way
 /// to a reference (exact); never the « no » of a composite inside a judgment, which may rest on
@@ -576,7 +577,7 @@ struct Judged {
     /// The count of the verdicts kept.
     len: usize,
     /// The stamp of the next verdict kept.
-    clock: u64,
+    clock: u32,
 }
 
 impl Judged {
@@ -638,7 +639,7 @@ impl Judged {
                 asked,
                 at: self.clock,
             };
-            self.clock += 1;
+            self.clock = self.clock.wrapping_add(1);
         }
     }
 
@@ -1339,6 +1340,16 @@ mod tests {
         if REFERENCE_DEPTH >= 2 {
             assert_eq!(judged(100), one);
         }
+    }
+
+    /// A verdict kept takes two `u64` at most: the verdicts of a walk stay small on the stack.
+    #[test]
+    fn a_verdict_kept_stays_small() {
+        assert!(
+            size_of::<Kept>() <= 2 * size_of::<u64>(),
+            "{} bytes",
+            size_of::<Kept>()
+        );
     }
 
     /// Distinct structures, each holding a reference.
