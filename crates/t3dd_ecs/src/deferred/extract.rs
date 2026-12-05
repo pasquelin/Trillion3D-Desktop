@@ -1822,15 +1822,28 @@ mod tests {
             .types
             .key_of_decl(Weight::DECL)
             .ok_or(EcsError::UnknownType)?;
+        let note = world
+            .cells
+            .types
+            .key_of_decl(Note::DECL)
+            .ok_or(EcsError::UnknownType)?;
+        // What the lists hold: the one type of link and the one keyed type whose store holds
+        // something; the empty stores of the module `idle` never.
+        let listed = |world: &World| (world.live_relations.clone(), world.live_keyed.clone());
+        let filled = (vec![tie], vec![note]);
         let cells = std::sync::Arc::clone(&world.cells);
         let borrowed = cells.stores.borrow_store(weight)?;
         let refused = extract(&mut world, &entities, ExtractMode::Move, &arrival);
         assert_eq!(refused.err(), Some(EcsError::Busy));
         assert_eq!(room(&world), made_room);
+        assert_eq!(listed(&world), filled);
         drop(borrowed);
         drop(cells);
         extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
         assert_eq!(room(&world), made_room);
+        assert_eq!(listed(&world), filled);
+        // The link left with its entities.
+        assert_eq!(world.cells.pairs(tie)?.shared()?.len(), 0);
         Ok(())
     }
 
