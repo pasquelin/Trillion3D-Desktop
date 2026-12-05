@@ -79,8 +79,9 @@ struct AppliedFlag {
 
 /// The facade's service source.
 pub(crate) struct FacadeServices {
-    /// The host of the modules, at home between two lots of the main track.
-    host: Option<ModuleHost>,
+    /// The host of the modules, at home between two lots of the main track: boxed once, at the
+    /// start, so that lending it to a lot and taking it back allocates nothing.
+    host: Option<Box<ModuleHost>>,
     board: Arc<ModuleBoard>,
     /// The main track, once added.
     pub(crate) main: Option<TrackId>,
@@ -119,7 +120,7 @@ impl FacadeServices {
     ) -> Self {
         Self {
             board: host.board(),
-            host: Some(host),
+            host: Some(Box::new(host)),
             main: None,
             scheduler,
             recipes,
@@ -138,7 +139,7 @@ impl FacadeServices {
 
     /// The host of the modules, when it is at home.
     pub(crate) fn host_mut(&mut self) -> Option<&mut ModuleHost> {
-        self.host.as_mut()
+        self.host.as_deref_mut()
     }
 
     /// The stop began: no application of `task.*` is posted any more, and the one in flight is
@@ -360,7 +361,7 @@ impl ServiceSource for FacadeServices {
         bundle.load = self
             .host
             .take()
-            .map(|host| Box::new(host) as Box<dyn core::any::Any + Send>);
+            .map(|host| host as Box<dyn core::any::Any + Send>);
         bundle
     }
 
@@ -370,7 +371,7 @@ impl ServiceSource for FacadeServices {
             .take()
             .and_then(|load| load.downcast::<ModuleHost>().ok())
         {
-            self.host = Some(*host);
+            self.host = Some(host);
         }
         if let Some(carried) = self.carried.take() {
             self.graphs_back(carried, &mut bundle);
