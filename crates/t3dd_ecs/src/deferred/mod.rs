@@ -47,6 +47,8 @@ pub(crate) mod batch;
 mod extract;
 pub(crate) mod hooks;
 pub(crate) mod lanes;
+#[cfg(test)]
+mod lanes_tests;
 mod nodes;
 pub(crate) mod plan;
 mod reduce;
