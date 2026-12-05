@@ -236,12 +236,14 @@ impl<'a> HistorySteps<'a> {
     }
 
     /// The oldest step.
-    pub fn first(self) -> Option<&'a Step> {
+    #[cfg(test)]
+    pub(crate) fn first(self) -> Option<&'a Step> {
         self.steps.front()
     }
 
     /// The steps, oldest first.
-    pub fn iter(self) -> vec_deque::Iter<'a, Step> {
+    #[cfg(test)]
+    pub(crate) fn iter(self) -> vec_deque::Iter<'a, Step> {
         self.steps.iter()
     }
 
