@@ -7,7 +7,8 @@
 //! of that queue's event at that value, with a block made **once per queue, at the opening**,
 //! and taken again at each arming. The block runs on the dispatch queue of a listener the
 //! boundary makes (a thread of the system, not ours); it only raises a flag and wakes the watch
-//! thread, which sleeps on its own system wake with its fault delay.
+//! thread, which sleeps on its own system wake with its fault delay. Its bell ([`WatchBell`]),
+//! rung from any thread, ends that sleep at once: what cuts or wakes a wait from outside.
 //!
 //! **The life of the blocks and the listener (P81).** Each arming counts one notification in
 //! flight; the block takes it back as the last thing it does. The watcher that dies with none in
@@ -20,12 +21,10 @@
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::Thread;
 use std::time::Instant;
 
-use arc_swap::ArcSwapOption;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -113,13 +112,16 @@ struct NotifyBlock(RcBlock<NotifyFn>);
 // `Send + Sync + 'static`. Nothing of ours shares it by reference, so `Sync` is not asked.
 unsafe impl Send for NotifyBlock {}
 
-/// What the blocks and the watch thread share: one flag per queue, and the thread to wake.
+/// What the blocks, the bells and the watch thread share: one flag per queue, the mark of a bell,
+/// and the thread to wake.
 #[derive(Debug)]
 struct WakeShared {
     woken: Box<[AtomicBool]>,
-    /// Set once, by the watch thread; read by the blocks on the listener's thread, without a
-    /// lock.
-    sleeper: ArcSwapOption<Thread>,
+    /// Raised by a bell, taken once by the wait it ends.
+    rung: AtomicBool,
+    /// Set once, by the watch thread; read by the blocks on the listener's thread and by the
+    /// bells, one atomic read, without a lock nor an allocation.
+    sleeper: OnceLock<Thread>,
     /// The notifications armed whose block has not ended yet.
     in_flight: AtomicU64,
     /// Raised by the destruction of the device: nothing is armed any more (F3, step 1).
@@ -272,8 +274,29 @@ impl core::fmt::Debug for Watcher {
 pub enum WakeOutcome {
     /// A notification came: [`Watcher::take_woken`] says which queues.
     Woken,
+    /// The bell of the watcher was rung ([`WatchBell::ring`]), and no notification came.
+    Rung,
     /// The deadline of the wait came with no notification: never before it.
     TimedOut,
+}
+
+/// The bell of a watcher (F19; `docs/design/gpu.md` amendment 20 line 6): rung from any thread, it
+/// ends the wait of the watch thread at once, which says [`WakeOutcome::Rung`]; a ring before the
+/// wait is kept for that one wait. `Send` and `Sync`; a clone rings the same bell.
+#[derive(Clone, Debug)]
+pub struct WatchBell(Arc<WakeShared>);
+
+impl WatchBell {
+    /// Rings the bell: raises its mark (`Release`), then wakes the watch thread, if one is bound.
+    /// One atomic write and one atomic read, and a call to the system only if the thread sleeps.
+    /// No wait, no allocation, from any thread.
+    #[inline]
+    pub fn ring(&self) {
+        self.0.rung.store(true, Ordering::Release);
+        if let Some(sleeper) = self.0.sleeper.get() {
+            sleeper.unpark();
+        }
+    }
 }
 
 impl Watcher {
@@ -283,7 +306,8 @@ impl Watcher {
             woken: (0..events.events.len())
                 .map(|_| AtomicBool::new(false))
                 .collect(),
-            sleeper: ArcSwapOption::empty(),
+            rung: AtomicBool::new(false),
+            sleeper: OnceLock::new(),
             in_flight: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
             returned: Mutex::new(None),
@@ -297,7 +321,7 @@ impl Watcher {
                     if let Some(flag) = shared.woken.get(queue) {
                         flag.store(true, Ordering::Release);
                     }
-                    if let Some(sleeper) = &*shared.sleeper.load() {
+                    if let Some(sleeper) = shared.sleeper.get() {
                         sleeper.unpark();
                     }
                     // The last thing the block does. `Release`: the block's work happens before
@@ -329,26 +353,25 @@ impl Watcher {
         self.device
     }
 
+    /// The bell that ends its wait from another thread (F19). Off the image: it counts one holder
+    /// more of what the watcher shares.
+    pub fn bell(&self) -> WatchBell {
+        WatchBell(Arc::clone(&self.shared))
+    }
+
     /// Makes the calling thread the one the notifications wake: the watch thread, before its
     /// first wait. Refused if another thread is already the one.
     pub fn bind_to_this_thread(&self) -> Result<(), BridgeError> {
-        let this = std::thread::current().id();
-        if let Some(bound) = &*self.shared.sleeper.load() {
-            return if bound.id() == this {
-                Ok(())
-            } else {
-                Err(BridgeError::NotWatchThread)
-            };
+        let this = std::thread::current();
+        // The first binding, off the image; another thread that bound meanwhile wins, and this
+        // one is refused below. Once bound, one atomic read.
+        if self.shared.sleeper.get().is_none() {
+            // Refused only if another thread came first: the read below says which.
+            let _first = self.shared.sleeper.set(this.clone());
         }
-        // The first binding: one allocation, off the image. Another thread that bound meanwhile
-        // wins, and this one is refused.
-        let previous = self
-            .shared
-            .sleeper
-            .compare_and_swap(&None::<Arc<Thread>>, Some(Arc::new(std::thread::current())));
-        match &*previous {
-            Some(bound) if bound.id() != this => Err(BridgeError::NotWatchThread),
-            _ => Ok(()),
+        match self.shared.sleeper.get() {
+            Some(bound) if bound.id() == this.id() => Ok(()),
+            _ => Err(BridgeError::NotWatchThread),
         }
     }
 
@@ -385,18 +408,24 @@ impl Watcher {
         Ok(())
     }
 
-    /// Sleeps until a notification comes or `timeout` passes (F19 `wait_any`, P80: bounded). A
-    /// notification that came before the call wakes it at once. A wake with no notification (a
-    /// wake left by a notification already taken, or one the system makes without a cause) reads
-    /// the flags again and sleeps for what is left: [`WakeOutcome::TimedOut`] only at the
-    /// deadline, `timeout` after the call, computed once on the monotonic clock. The calling
-    /// thread must be the bound one.
+    /// Sleeps until a notification comes, the bell rings, or `timeout` passes (F19 `wait_any`,
+    /// P80: bounded). A notification or a ring that came before the call ends it at once. A
+    /// notification is said first ([`WakeOutcome::Woken`]), the mark of a ring then kept for the
+    /// next wait; a ring alone is said once ([`WakeOutcome::Rung`]), its mark taken (`swap`,
+    /// `AcqRel`) before each sleep and after each wake. A wake with neither (a wake left by a
+    /// notification already taken, or one the system makes without a cause) sleeps again for what
+    /// is left: [`WakeOutcome::TimedOut`] only at the deadline, `timeout` after the call, computed
+    /// once on the monotonic clock. The calling thread must be the bound one.
     pub fn wait(&self, timeout: Duration) -> Result<WakeOutcome, BridgeError> {
         self.bind_to_this_thread()?;
         let deadline = Instant::now().checked_add(timeout);
         loop {
             if self.any_woken() {
                 return Ok(WakeOutcome::Woken);
+            }
+            // `Acquire`: what the ringer did before it rang happens before this return.
+            if self.shared.rung.swap(false, Ordering::AcqRel) {
+                return Ok(WakeOutcome::Rung);
             }
             // A deadline past what the clock counts: no end, each sleep the whole `timeout`.
             let left = deadline.map_or(timeout, |deadline| {
@@ -493,3 +522,122 @@ impl Watcher {
 /// Checks, at compile time, that the closure of a block is `Send + Sync + 'static`, as Metal
 /// calling it on another thread asks (P176, P209).
 pub(crate) fn assert_send_sync_static<F: Send + Sync + 'static>(_: &F) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::{allocations, floor_adapter, options};
+    use crate::device::{OpenedDevice, open};
+    use crate::queue::ApiPath;
+    use crate::test_support::Must;
+    use std::sync::mpsc;
+
+    /// A device of the Metal 3 path, or `None`, said, on a machine without an adapter at the
+    /// floor.
+    fn opened() -> Option<OpenedDevice> {
+        let Some(adapter) = floor_adapter() else {
+            eprintln!("skipped: no adapter of this machine meets the floor");
+            return None;
+        };
+        Some(open(adapter.registry_id, &options(ApiPath::Metal3)).must())
+    }
+
+    /// `a_rung_wait_returns_at_once` (F19; `docs/design/gpu.md` amendment 20 line 6): the watch
+    /// thread waits with a deadline of 10 s, another thread rings the bell once the wait has
+    /// begun, a hundred times: each wait says `Rung`, the median from the ring to the return is
+    /// under 1 ms, none above 100 ms. The median and the worst are said, for the report. Fault
+    /// seen failing: the mark raised without `unpark`, the wait lasts its 10 s.
+    #[test]
+    fn a_rung_wait_returns_at_once() {
+        const ROUNDS: usize = 100;
+        const DEADLINE: Duration = Duration::from_secs(10);
+        /// How long the ringer lets the waiter fall asleep: never a condition of success.
+        const LET_SLEEP: Duration = Duration::from_millis(1);
+        let Some(opened) = opened() else {
+            return;
+        };
+        opened.watcher.bind_to_this_thread().must();
+        let bell = opened.watcher.bell();
+        let (ready, asked) = mpsc::channel::<()>();
+        let (rang, heard) = mpsc::channel::<Instant>();
+        let ringer = std::thread::spawn(move || {
+            for () in asked {
+                std::thread::sleep(LET_SLEEP);
+                let at = Instant::now();
+                bell.ring();
+                if rang.send(at).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut delays = Vec::with_capacity(ROUNDS);
+        for round in 0..ROUNDS {
+            ready.send(()).must();
+            let outcome = opened.watcher.wait(DEADLINE).must();
+            let returned = Instant::now();
+            let at = heard.recv().must();
+            let delay = returned.saturating_duration_since(at);
+            assert_eq!(outcome, WakeOutcome::Rung, "round {round}");
+            assert!(
+                delay < Duration::from_millis(100),
+                "round {round}: {delay:?}"
+            );
+            delays.push(delay);
+        }
+        drop(ready);
+        ringer.join().must();
+        delays.sort_unstable();
+        let (median, worst) = (delays[ROUNDS / 2], delays[ROUNDS - 1]);
+        eprintln!("a ring to the return of the wait: median {median:?}, worst {worst:?}");
+        assert!(median < Duration::from_millis(1), "median {median:?}");
+    }
+
+    /// `a_ring_before_the_wait_is_kept_once` (F19): a ring before any wait ends the next wait at
+    /// once (`Rung`), and that one alone: the wait after it times out at its deadline. Fault seen
+    /// failing: the mark read by `load`, the second wait says `Rung` too.
+    #[test]
+    fn a_ring_before_the_wait_is_kept_once() {
+        const DEADLINE: Duration = Duration::from_secs(10);
+        const SHORT: Duration = Duration::from_millis(20);
+        let Some(opened) = opened() else {
+            return;
+        };
+        opened.watcher.bind_to_this_thread().must();
+        opened.watcher.bell().ring();
+        let began = Instant::now();
+        assert_eq!(opened.watcher.wait(DEADLINE), Ok(WakeOutcome::Rung));
+        assert!(began.elapsed() < DEADLINE, "the ring was not kept");
+        assert_eq!(opened.watcher.wait(SHORT), Ok(WakeOutcome::TimedOut));
+    }
+
+    /// `a_ring_allocates_nothing` (F19, C-2): ringing the bell, its watch thread bound, allocates
+    /// nothing, from the watch thread or another. Run in the step `bridge-alloc` of
+    /// `tools/check.sh`, without debug assertions, as the test of the path of an image.
+    #[test]
+    #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
+    fn a_ring_allocates_nothing() {
+        if cfg!(debug_assertions) {
+            eprintln!(
+                "skipped: objc2 checks every message under debug assertions, which allocates"
+            );
+            return;
+        }
+        let Some(opened) = opened() else {
+            return;
+        };
+        opened.watcher.bind_to_this_thread().must();
+        let bell = opened.watcher.bell();
+        let (count, ()) = allocations(|| bell.ring());
+        assert_eq!(count, 0, "a ring on the watch thread allocates");
+        let other = bell.clone();
+        let (count, ()) = std::thread::spawn(move || allocations(|| other.ring()))
+            .join()
+            .must();
+        assert_eq!(count, 0, "a ring from another thread allocates");
+        assert_eq!(
+            opened.watcher.wait(Duration::ZERO),
+            Ok(WakeOutcome::Rung),
+            "the rings are kept"
+        );
+    }
+}

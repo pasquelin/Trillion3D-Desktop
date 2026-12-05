@@ -80,7 +80,7 @@ pub use encode::{
     NativeBatch, ReadSource, SpentBatch, TextureCopy, TextureToBuffer,
 };
 pub use epoch::{BatchKind, KeptObjects, KeptStale, KeptVerifyError, ServiceReport};
-pub use event::{WakeOutcome, Watcher};
+pub use event::{WakeOutcome, WatchBell, Watcher};
 pub use full_screen_head::{
     BarRead, BarState, BarValues, BarWindowSeen, ContentIn, FullScreenHead, GiveBackOrder,
     GiveBackPlan, GiveBackRead, HeadAnswer, HeadBack, HeadGivenBack, HeadPlan, HeadRead, HeadStep,
