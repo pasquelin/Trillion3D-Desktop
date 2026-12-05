@@ -449,6 +449,16 @@ impl ObjectBackend for MetalDevice {
                 {
                     self.upload.store(Some(Arc::clone(ring)));
                 }
+                // A buffer or a texture a pass of an image may name, not ready at its creation:
+                // the next service point makes it ready and says so. Counted after the boundary
+                // put it in the set the service point commits.
+                let awaits = matches!(native, Native::Buffer { .. } | Native::Texture { .. })
+                    && native
+                        .bridge_slot()
+                        .is_some_and(|slot| !self.bridge.is_ready(slot).unwrap_or(true));
+                if awaits {
+                    self.awaiting_ready.fetch_add(1, Ordering::SeqCst);
+                }
                 Ok(self.objects.fill(rank, native))
             }
             Err(error) => {
@@ -523,6 +533,9 @@ impl ObjectBackend for MetalDevice {
     fn service(&self) -> ServiceNote {
         // The service point held by another thread: nothing to do nor to say here.
         self.try_with_service_point(|service| {
+            // The resources made before this service point, which it makes ready; those made
+            // after the read wait for the next one.
+            let made_ready = self.awaiting_ready.swap(0, Ordering::SeqCst) > 0;
             // A second caller of the epochs returns at once: nothing to say here.
             let report = service.service(&self.bridge).ok();
             self.rings.release_pending(&self.bridge, service);
@@ -532,7 +545,7 @@ impl ObjectBackend for MetalDevice {
             ServiceNote {
                 growth_refused: self.image_cases.grow(&self.bridge, &self.queues),
                 epochs_held: report.and_then(epochs_held_of),
-                made_ready: false,
+                made_ready,
             }
         })
         .unwrap_or_default()

@@ -57,6 +57,10 @@ pub(crate) struct MetalDevice {
     pub(crate) service: ArrayQueue<bridge::ServicePoint>,
     /// The sleep of the threads that wait for the service point.
     pub(crate) service_sleep: ServiceSleep,
+    /// The buffers and textures of their own allocation made since the last service point, not
+    /// ready at their creation: the next service point makes them ready, and says it
+    /// (`ServiceNote::made_ready`).
+    pub(crate) awaiting_ready: AtomicU32,
     /// The watcher and the marks of its wait.
     pub(crate) watch: Watch,
     /// The device of the boundary; shared, weakly, with its surfaces: a surface never keeps it
@@ -192,6 +196,7 @@ pub(crate) fn open(
         objects: Arc::new(ObjectTable::new(tag, capacity, chunk_slots)),
         service,
         service_sleep: ServiceSleep::default(),
+        awaiting_ready: AtomicU32::new(0),
         watch: Watch::new(
             opened.watcher,
             natives,

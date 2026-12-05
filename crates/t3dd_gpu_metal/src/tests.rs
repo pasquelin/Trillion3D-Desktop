@@ -1895,3 +1895,51 @@ fn metal_memory_says_what_the_card_holds() {
         "held: {made} with the buffer, {given} after"
     );
 }
+
+/// `own_allocation_ready_is_noted_by_its_service_point` (`docs/design/gpu.md` amendment 27 line
+/// 2 (a)): a texture of its own allocation, read `AwaitingResidency`; the service point that
+/// makes it ready says so (`made_ready`) and leaves it `Ready`; the next one says nothing; a ring
+/// of reading back made alone says nothing either. Faults seen failing: the note never set; every
+/// addition setting it.
+#[test]
+fn own_allocation_ready_is_noted_by_its_service_point() {
+    /// Fixed (test): a side of a texture past the threshold of an allocation of its own.
+    const SIDE: u32 = 256;
+    let mut options = DeviceOptions::default();
+    // Every texture past the low bound takes an allocation of its own.
+    options.objects.heap.dedicated_min_bytes = Some(64 << 10);
+    options.objects.heap.dedicated_min_permille = 1;
+    let Some(device) = open(&options) else {
+        return;
+    };
+    let backend = metal(&device);
+    // What a service point before left behind.
+    let _ = backend.service();
+    let desc = TextureDesc {
+        width: SIDE,
+        height: SIDE,
+        ..texture_desc(TextureFormat::Rgba8Unorm, TextureUsage::COPY_DESTINATION)
+    };
+    let texture = device
+        .create_texture(&desc, None)
+        .unwrap_or_else(|error| panic!("a texture: {error:?}"));
+    assert_eq!(
+        device.texture_state(texture),
+        ResourceState::AwaitingResidency
+    );
+    assert!(
+        backend.service().made_ready,
+        "the service point made it ready"
+    );
+    assert_eq!(device.texture_state(texture), ResourceState::Ready);
+    assert!(!backend.service().made_ready, "nothing new");
+    let ring = backend
+        .create_readback_ring(READ_SLOTS, READ_SLOT_BYTES)
+        .unwrap_or_else(|error| panic!("a ring: {error:?}"));
+    assert!(
+        !backend.service().made_ready,
+        "a ring of reading back alone"
+    );
+    assert!(backend.release_readback_ring(ring).is_ok());
+    assert_eq!(device.destroy(DeviceObject::Texture(texture)), Ok(()));
+}

@@ -512,7 +512,11 @@ impl QueueTimelines {
     /// floor to the value the watcher awaits rings it. Metal 3 has no return: nothing is given.
     /// Once, at the opening.
     pub(crate) fn ring_with(&self, bell: &WatchBell) {
-        for timeline in self.queues.iter().filter(|timeline| !timeline.marks.is_empty()) {
+        for timeline in self
+            .queues
+            .iter()
+            .filter(|timeline| !timeline.marks.is_empty())
+        {
             let _ = timeline.marks.bell.set(bell.clone());
         }
     }

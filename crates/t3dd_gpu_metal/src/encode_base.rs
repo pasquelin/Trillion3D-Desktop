@@ -450,6 +450,9 @@ const RENDER_STAGES: u32 = StageMask::INDIRECT.0
     | StageMask::DEPTH.0;
 
 /// The stages of the boundary a mask of the layer names; compute and builds are of a later lot.
+/// Fixed (structure): every stage of the passes the boundary encodes, both sides of a head cut.
+const EVERY_STAGE: bridge::PassStages = bridge::PassStages::COPY.with(bridge::PassStages::RENDER);
+
 pub(crate) fn pass_stages(mask: StageMask) -> bridge::PassStages {
     let mut stages = bridge::PassStages::default();
     if mask.0 & StageMask::COPY.0 != 0 {
@@ -1034,6 +1037,24 @@ impl MetalDevice {
         }
     }
 
+    /// Writes the cut a tape begins with (`HeadCuts`, `docs/design/gpu.md` amendment 27 line 1):
+    /// every stage to every stage, whatever its first command, which the boundary writes by that
+    /// command, so that the passes after it are ordered too. A cut the boundary refuses is counted
+    /// as a command skipped.
+    fn head_cut(&self, open: &mut OpenBatch, report: &mut EncodeReport) {
+        let cut = bridge::Cut {
+            before: EVERY_STAGE,
+            after: EVERY_STAGE,
+        };
+        if let Err(error) = open.batch.cut(&self.bridge, &cut) {
+            let (reason, error) = skip(error);
+            if let Some(count) = report.skipped.get_mut(reason as usize) {
+                *count += 1;
+            }
+            report.first_skip.get_or_insert(error);
+        }
+    }
+
     /// The refusal of the layer for a refusal of the boundary on a pool of `queue`, or on a batch
     /// opened in one: under Metal 4, a pool past the places of its queue, and the queue itself,
     /// said by what this call knows.
@@ -1240,7 +1261,7 @@ impl SubmitBackend for MetalDevice {
         block: &[&CommandTape],
         handles: &HandleTable<'_>,
         part: u32,
-        _cuts: HeadCuts,
+        cuts: HeadCuts,
         out: &mut NativeBatch,
     ) -> EncodeReport {
         let mut report = EncodeReport::default();
@@ -1251,7 +1272,10 @@ impl SubmitBackend for MetalDevice {
                 return report;
             }
         };
-        for tape in block {
+        for (rank, tape) in (0_u32..).zip(block) {
+            if cuts.contains(rank) {
+                self.head_cut(&mut open, &mut report);
+            }
             self.encode_tape(tape, handles, &mut open, &mut report);
         }
         if let Some(held) = self.batches.cases.get(widen(case)) {

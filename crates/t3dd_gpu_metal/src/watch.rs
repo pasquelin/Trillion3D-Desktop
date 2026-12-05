@@ -41,6 +41,9 @@ pub(crate) struct Watch {
     /// The slice of a wait in the fallback by slices, in microseconds:
     /// `gpu.watch.metal_slice_us`, changed at a service point (`set_slice`).
     slice_us: AtomicU64,
+    /// The turns of the loops of the waits, for the tests.
+    #[cfg(test)]
+    pub(crate) turns: AtomicU64,
 }
 
 impl Watch {
@@ -64,6 +67,8 @@ impl Watch {
             woken: AtomicBool::new(false),
             mode,
             slice_us: AtomicU64::new(u64::from(slice_us)),
+            #[cfg(test)]
+            turns: AtomicU64::new(0),
         }
     }
 
@@ -127,7 +132,10 @@ impl Watch {
         outcome
     }
 
-    /// The body of `wait_any`, with the watcher held.
+    /// The body of `wait_any`, with the watcher held. A value the event of its queue reached
+    /// before Metal returned its commit (Metal 4) is neither armed again on the event nor awaited
+    /// by slices: the wait notes it as the value awaited at a return, reads the floor again, and
+    /// sleeps on its bell, which that return rings (`docs/design/gpu.md` amendment 27 line 6).
     fn wait_with(
         &self,
         device: &MetalDevice,
@@ -137,15 +145,36 @@ impl Watch {
     ) -> WaitOutcome {
         let total = Duration::from_nanos(timeout.0);
         let deadline = Instant::now().checked_add(total);
-        loop {
+        // One bit per queue whose value awaited at a return this wait wrote.
+        let mut awaiting = 0_u32;
+        let outcome = loop {
+            #[cfg(test)]
+            self.turns.fetch_add(1, Ordering::Relaxed);
             // The oldest queue not reached, the one the fallback by slices sleeps on.
             let mut oldest = None;
+            // Whether a value waits for the return of its commit alone.
+            let mut late = false;
+            let mut reached = false;
             for wait in armed {
                 let Ok(queue) = device.native_queue(wait.queue) else {
                     continue;
                 };
-                if device.bridge.completed(queue) >= wait.value {
-                    return WaitOutcome::Reached;
+                let (event, floor) = device.bridge.completed_parts(queue);
+                if event.min(floor) >= wait.value {
+                    reached = true;
+                    break;
+                }
+                if event >= wait.value {
+                    // The value awaited at the return, then the floor read again: the return
+                    // that raises it past the value rings the bell, or this read sees it.
+                    device.bridge.await_return(queue, wait.value);
+                    awaiting |= 1_u32.checked_shl(wait.queue.0).unwrap_or(0);
+                    if device.bridge.completed_parts(queue).1 >= wait.value {
+                        reached = true;
+                        break;
+                    }
+                    late = true;
+                    continue;
                 }
                 oldest.get_or_insert((queue, wait.value));
                 if self.mode == MetalWatchMode::Slices {
@@ -160,25 +189,42 @@ impl Watch {
                     lowest.store(wait.value, Ordering::Release);
                 }
             }
+            if reached {
+                break WaitOutcome::Reached;
+            }
             if let Some(mark) = self.mark() {
-                return mark;
+                break mark;
             }
             let left = deadline.map_or(total, |deadline| {
                 deadline.saturating_duration_since(Instant::now())
             });
             if left.is_zero() {
-                return WaitOutcome::TimedOut;
+                break WaitOutcome::TimedOut;
             }
             // The watch thread is the bound one: a refusal is the call of another thread, which
-            // the layer never makes; it is read as a wake, never as a deadline passed.
+            // the layer never makes; it is read as a wake, never as a deadline passed. A value
+            // late on its return sleeps on the bell, in either mode.
             let slept = match self.mode {
                 MetalWatchMode::Notify => self.sleep(device, watcher, left),
+                MetalWatchMode::Slices if late => watcher.wait(left).map(|_| ()),
                 MetalWatchMode::Slices => self.sleep_a_slice(watcher, oldest, left),
             };
             if slept.is_err() {
-                return WaitOutcome::Woken;
+                break WaitOutcome::Woken;
+            }
+        };
+        // Nothing awaited at a return any more: a ring left after it wakes the next sleep once.
+        for (rank, queue) in device.queues.iter().enumerate() {
+            if awaiting
+                & 1_u32
+                    .checked_shl(u32::try_from(rank).unwrap_or(u32::MAX))
+                    .unwrap_or(0)
+                != 0
+            {
+                device.bridge.await_return(*queue, NOTHING_ARMED);
             }
         }
+        outcome
     }
 
     /// Sleeps at most `left`, until a notification armed comes or the bell rings: the queues
