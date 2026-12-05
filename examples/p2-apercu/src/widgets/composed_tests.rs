@@ -696,7 +696,7 @@ fn a_search_opens_every_section_shows_what_it_finds_and_the_arrows_walk_it() {
 }
 
 /// A search or the arrows move the lines under a pointer that stays: drawn again, the thing it
-/// met is under it no more, and no bubble hangs from where it lay.
+/// met is under it no more, and no bubble hangs from where it lay; the line come under it is.
 #[test]
 fn a_line_moved_from_under_a_pointer_that_stays_is_under_it_no_more_once_drawn() {
     let (look, text) = (Look::chart(1.0), text(1.0));
@@ -741,7 +741,13 @@ fn a_line_moved_from_under_a_pointer_that_stays_is_under_it_no_more_once_drawn()
         play(&mut panel, Event::Key(Key::Down, NONE));
     }
     draw(&mut panel, &many);
-    assert_eq!(panel.hovered(), None, "scrolled from under the pointer");
+    let come = panel.hovered();
+    assert!(
+        come.is_some_and(|at| at != (0, 1)),
+        "scrolled from under the pointer, another line under it: {come:?}"
+    );
+    play(&mut panel, Event::Move(line(1), NONE));
+    assert_eq!(panel.hovered(), come, "the line the pointer meets there");
 }
 
 #[test]

@@ -4727,7 +4727,7 @@ mod tests {
         assert_eq!(walks, 0, "nothing laid again while nothing changes");
         // A panel short enough to scroll: scrolled a little under the pointer that stays, then
         // drawn, its bubble hangs from where the line lies now; scrolled out of view by the arrows,
-        // from nowhere.
+        // from nowhere: a bubble then hangs only from a line come under the pointer.
         let short = Rect::new(0, 0, 400, at.bottom() + at.h);
         let draw = |shelves: &mut Shelves| {
             let mut canvas = crate::canvas::Canvas::with_capacity(0);
@@ -4763,7 +4763,11 @@ mod tests {
             assert_ne!(lit, ShelfIntent::None, "a line lit further down");
         }
         draw(&mut shelves);
-        assert_eq!(shelves.greyed_under(&making), None, "out of view");
+        let come = shelves.greyed_under(&making);
+        assert!(
+            come.is_none_or(|(other, lies)| other != thing && lies.contains(middle)),
+            "out of view: {come:?}"
+        );
         editor.making = None;
         let idle = Palette::new(Language::French, &editor);
         assert_eq!(shelves.greyed_under(&idle), None);

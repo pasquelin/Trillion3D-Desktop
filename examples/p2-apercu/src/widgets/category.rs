@@ -202,8 +202,6 @@ struct Hover {
     /// Where it lies, as the pointer met it or the panel was last drawn: what its bubble hangs
     /// from.
     rect: Rect,
-    /// The point the pointer met it at, which stays until the pointer moves again.
-    point: (f32, f32),
 }
 
 /// The state of a panel of categories, kept by the caller.
@@ -217,6 +215,9 @@ pub(crate) struct Shelves {
     scroll: Scroller,
     /// The thing under the pointer, for its cursor and its bubble: not drawn.
     hover: Option<Hover>,
+    /// The point the pointer was last met at, which stays until it moves again: the lines moved
+    /// under it (an arrow, a search) are found under it once drawn. Not drawn.
+    pointer: Option<(f32, f32)>,
     /// Whether the pointer is over a head, for its cursor: not drawn.
     over_head: bool,
     /// The thing lit.
@@ -242,6 +243,7 @@ impl Shelves {
             heads: vec![SectionHead::new(true); categories],
             scroll: Scroller::default(),
             hover: None,
+            pointer: None,
             over_head: false,
             lit: None,
             folds: 0,
@@ -714,6 +716,7 @@ impl Shelves {
                 self.scroll.offset = 0;
                 self.lit = None;
                 self.hover = None;
+                self.pointer = None;
                 ShelfIntent::Shown(self.shown)
             }
             _ => ShelfIntent::None,
@@ -770,14 +773,16 @@ impl Shelves {
         if self.scroll.event(event, look, body, content) {
             // Scrolled under a pointer that stays: the line under it is another one.
             if let Event::Wheel(point, _) = event {
+                self.pointer = Some(point);
                 self.hover = self
                     .thing_under(look, (catalog, body), point)
-                    .map(|(at, rect)| Hover { at, rect, point });
+                    .map(|(at, rect)| Hover { at, rect });
             }
             return ShelfIntent::None;
         }
         if event == Event::FocusLost {
             self.hover = None;
+            self.pointer = None;
             self.over_head = false;
             self.play_heads(event, look, None);
         }
@@ -828,7 +833,8 @@ impl Shelves {
         let under = thing.map(|(at, _)| at);
         match event {
             Event::Move(point, _) => {
-                self.hover = thing.map(|(at, rect)| Hover { at, rect, point });
+                self.pointer = Some(point);
+                self.hover = thing.map(|(at, rect)| Hover { at, rect });
                 ShelfIntent::None
             }
             Event::Down(..) => match under {
@@ -956,11 +962,12 @@ impl Shelves {
         let heads = &self.heads;
         let rest = SectionHead::new(true);
         let mut first = true;
-        // Where the thing under the pointer lies as drawn: what its bubble hangs from until the
-        // panel is drawn again. Out of view, or moved from under the pointer that stays (an arrow,
-        // a search), the pointer is over it no more.
-        let hovered = self.hover;
+        // The thing under the pointer that stays, as drawn: the one whose line holds the point it
+        // was last met at, which an arrow or a search may have moved there; where it lies is what
+        // its bubble hangs from until the panel is drawn again. Out of view, nothing is.
+        let pointer = self.pointer.filter(|&point| body.contains(point));
         let mut hover = None;
+        let mut over_head = false;
         let before = paint::clip(canvas, body);
         let content = self.walk(look, (catalog, body, false), |place, row| {
             match place {
@@ -981,16 +988,15 @@ impl Shelves {
                         enable: None,
                     };
                     head.draw(canvas, text, look, row, &spec);
+                    // A head folds at a click only while no search holds it open.
+                    over_head |= !searching && pointer.is_some_and(|point| row.contains(point));
                 }
                 Place::Item(category, index) => {
                     let at = Some((category, index));
-                    if let Some(sought) = hovered
-                        && at == Some(sought.at)
-                        && row.contains(sought.point)
-                    {
+                    if pointer.is_some_and(|point| row.contains(point)) {
                         hover = Some(Hover {
+                            at: (category, index),
                             rect: row,
-                            ..sought
                         });
                     }
                     let spec = catalog.item(category, index);
@@ -1005,6 +1011,7 @@ impl Shelves {
             false
         });
         self.hover = hover;
+        self.over_head = over_head;
         canvas.restore(before);
         self.scroll.draw(canvas, look, body, content);
     }
