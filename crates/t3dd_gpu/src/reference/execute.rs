@@ -39,6 +39,8 @@
 
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::ops::Range;
+#[cfg(test)]
+use core::sync::atomic::AtomicU8;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -66,6 +68,8 @@ use crate::reference::surface::CasePresent;
 #[cfg(test)]
 use crate::reference::surface::{COPY_STEPS, CopyStep};
 use crate::retire::widen;
+#[cfg(test)]
+use crate::tape::cut::PassKinds;
 use crate::tape::format::{
     CHANNELS, CommandWords, CopyKind, EXTENT_AXES, HandleKind, HandleWord, LoadAction, Opcode,
     PLACE_FIELDS, ReadKind, WordSink, header, read_header,
@@ -716,6 +720,12 @@ pub(super) struct ReferenceExecution {
     /// The marks of a head cut `encode` received: running in order, the reference writes
     /// nothing for them, and counts them for the tests.
     head_cuts: AtomicU64,
+    /// For the tests: per native queue, the marks of a head cut `encode` received, and the sorts
+    /// they held back since the last taking.
+    #[cfg(test)]
+    head_cuts_by_queue: [AtomicU64; QueueRole::COUNT],
+    #[cfg(test)]
+    head_cut_afters: [AtomicU8; QueueRole::COUNT],
     /// The cases of the kept forms, `gpu.kept.max_tapes`.
     kept: Box<[Mutex<KeptCase>]>,
     /// The free cases of the kept forms.
@@ -861,6 +871,10 @@ impl ReferenceExecution {
             #[cfg(test)]
             last_copy: Mutex::new(None),
             head_cuts: AtomicU64::new(0),
+            #[cfg(test)]
+            head_cuts_by_queue: core::array::from_fn(|_| AtomicU64::new(0)),
+            #[cfg(test)]
+            head_cut_afters: core::array::from_fn(|_| AtomicU8::new(0)),
             kept: (0..kept_tapes)
                 .map(|_| {
                     Mutex::new(KeptCase {
@@ -1499,6 +1513,47 @@ impl ReferenceDevice {
     #[cfg(test)]
     pub(crate) fn head_cuts_received(&self) -> u64 {
         self.execution.head_cuts.load(Ordering::Relaxed)
+    }
+
+    /// For the tests: notes the marks `cuts` received on `queue`, and their sorts.
+    #[cfg(test)]
+    fn note_head_cuts(&self, queue: NativeQueue, cuts: HeadCuts) {
+        let rank = widen(queue.0);
+        let execution = &self.execution;
+        if let (Some(count), Some(afters)) = (
+            execution.head_cuts_by_queue.get(rank),
+            execution.head_cut_afters.get(rank),
+        ) {
+            count.fetch_add(
+                u64::try_from(cuts.ranks().len()).unwrap_or(u64::MAX),
+                Ordering::Relaxed,
+            );
+            for rank in cuts.ranks() {
+                let after = cuts.after_of(*rank).unwrap_or(PassKinds::NONE);
+                afters.fetch_or(after.bits(), Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// For the tests: the marks of a head cut `encode` received on `queue` since the opening.
+    #[cfg(test)]
+    pub(crate) fn head_cuts_on(&self, queue: NativeQueue) -> u64 {
+        self.execution
+            .head_cuts_by_queue
+            .get(widen(queue.0))
+            .map_or(0, |count| count.load(Ordering::Relaxed))
+    }
+
+    /// For the tests: the sorts the marks received on `queue` held back since the last taking,
+    /// taken.
+    #[cfg(test)]
+    pub(crate) fn take_head_cut_afters(&self, queue: NativeQueue) -> PassKinds {
+        self.execution
+            .head_cut_afters
+            .get(widen(queue.0))
+            .map_or(PassKinds::NONE, |afters| {
+                PassKinds::of_bits(afters.swap(0, Ordering::Relaxed))
+            })
     }
 
     /// For the tests: whether a thread sleeps in `wait_any` now.
@@ -2415,6 +2470,8 @@ impl SubmitBackend for ReferenceDevice {
                 u64::try_from(cuts.ranks().len()).unwrap_or(u64::MAX),
                 Ordering::Relaxed,
             );
+            #[cfg(test)]
+            self.note_head_cuts(out.queue(), cuts);
         }
         let mut report = EncodeReport::default();
         // A background batch opened on the main queue takes a reserve of its reservoir.

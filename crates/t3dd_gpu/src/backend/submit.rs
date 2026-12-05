@@ -14,6 +14,7 @@ use crate::backend::objects::{NativeQueue, NativeSlot, NativeWait};
 use crate::handle_table::HandleTable;
 use crate::model::error::{GpuError, codes};
 use crate::queue::QueueRole;
+use crate::tape::cut::PassKinds;
 use crate::tape::recorder::CommandTape;
 
 /// What a native batch is for: an image, or a submission outside an image. The layer sets it
@@ -407,18 +408,21 @@ pub enum SlotRead {
 }
 
 /// Fixed (structure): the most marks of a block, one per logical queue that waits for another
-/// folded on its native queue, plus one for a cut left at the end of the tape before it.
+/// folded on its native queue, plus one for a cut owed to its native queue before it.
 const HEAD_CUT_PLACES: usize = QueueRole::COUNT + 1;
 
 /// The ranks, in a block passed to `SubmitBackend::encode`, of the tapes that begin with a cut
-/// (§3.9): before the first command of each, the realization writes a cut that orders all that
-/// was encoded before it on its native queue, from every stage to every stage, then encodes the
-/// tape as usual. The layer poses them where a wait between two logical queues folded on one
-/// native queue was dropped, and where a tape ends with a cut no command follows. At most
-/// `QueueRole::COUNT` + 1 ranks: never full (an invariant of structure).
+/// (§3.9), each with the sorts its cut holds back: before the first command of each, the
+/// realization writes a cut that orders all that was encoded before it on its native queue, from
+/// every stage to the stages of the sorts of its `after` (`docs/design/gpu.md` amendment 29
+/// line 1), then encodes the tape as usual. The layer poses them where a wait between two logical
+/// queues folded on one native queue was dropped (every sort), and at the first tape of a batch
+/// when a cut is owed to its native queue (the sorts owed). Two marks of one rank are joined, their
+/// sorts together. At most `QueueRole::COUNT` + 1 ranks: never full (an invariant of structure).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HeadCuts {
     ranks: [u32; HEAD_CUT_PLACES],
+    afters: [PassKinds; HEAD_CUT_PLACES],
     len: u8,
 }
 
@@ -426,19 +430,29 @@ impl HeadCuts {
     /// No tape begins with a cut.
     pub const NONE: Self = Self {
         ranks: [0; HEAD_CUT_PLACES],
+        afters: [PassKinds::NONE; HEAD_CUT_PLACES],
         len: 0,
     };
 
-    /// The first tape of the block alone begins with a cut.
-    pub const AT_HEAD: Self = Self {
-        ranks: [0; HEAD_CUT_PLACES],
-        len: 1,
+    /// The first tape of the block alone begins with a cut, towards every sort.
+    pub const AT_HEAD: Self = {
+        let mut afters = [PassKinds::NONE; HEAD_CUT_PLACES];
+        afters[0] = PassKinds::ALL;
+        Self {
+            ranks: [0; HEAD_CUT_PLACES],
+            afters,
+            len: 1,
+        }
     };
 
-    /// Whether the tape of rank `rank` in the block begins with a cut.
+    /// The sorts the cut the tape of rank `rank` begins with holds back; `None` when it begins
+    /// with none.
     #[inline]
-    pub fn contains(&self, rank: u32) -> bool {
-        self.ranks().contains(&rank)
+    pub fn after_of(&self, rank: u32) -> Option<PassKinds> {
+        self.ranks()
+            .iter()
+            .position(|marked| *marked == rank)
+            .and_then(|place| self.afters.get(place).copied())
     }
 
     /// Whether no tape begins with a cut.
@@ -453,16 +467,26 @@ impl HeadCuts {
         self.ranks.get(..usize::from(self.len)).unwrap_or(&[])
     }
 
-    /// Marks the tape of rank `rank`; a rank marked already is kept once. `false` when the
-    /// places are full, which the structure never lets happen.
-    pub(crate) fn add(&mut self, rank: u32) -> bool {
-        if self.contains(rank) {
+    /// Marks the tape of rank `rank` towards the sorts `after`; a rank marked already joins
+    /// them to its own. A mark of no sort marks nothing. `false` when the places are full, which
+    /// the structure never lets happen.
+    pub(crate) fn add(&mut self, rank: u32, after: PassKinds) -> bool {
+        if after.is_empty() {
             return true;
         }
-        let Some(place) = self.ranks.get_mut(usize::from(self.len)) else {
+        if let Some(place) = self.ranks().iter().position(|marked| *marked == rank) {
+            if let Some(held) = self.afters.get_mut(place) {
+                *held = held.with(after);
+            }
+            return true;
+        }
+        let place = usize::from(self.len);
+        let (Some(slot), Some(held)) = (self.ranks.get_mut(place), self.afters.get_mut(place))
+        else {
             return false;
         };
-        *place = rank;
+        *slot = rank;
+        *held = after;
         self.len += 1;
         true
     }
@@ -482,9 +506,11 @@ pub trait SubmitBackend: Send + Sync {
     /// reserve of the image by it. An empty block opens the batch as another does: the present
     /// of a surface on `copy` opens its batch so. `cuts` names the tapes of `block`, by their
     /// rank in it, that begin with a cut: before the first command of each, a cut of every stage
-    /// to every stage on its native queue, the realization naming every stage on both sides
-    /// whatever the first command of the tape (the boundary writes it by that command); a mark
-    /// at rank 0 is taken by the first pass of the batch. A realization that runs in order has
+    /// to the stages of the sorts of its mark (`HeadCuts::after_of`) on its native queue, the
+    /// realization naming them whatever the first command of the tape (the boundary writes it by
+    /// the first command of a sort it holds back, a command of another sort passing before it);
+    /// a mark whose sorts have no stage the realization encodes is not written, and is no skip;
+    /// a mark at rank 0 is taken by the first pass of the batch. A realization that runs in order has
     /// nothing to write. No wait, no allocation.
     fn encode(
         &self,

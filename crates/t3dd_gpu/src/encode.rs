@@ -35,6 +35,7 @@ use crate::queue::{QueueMap, QueueRole};
 use crate::retire::widen;
 use crate::settings::memory::within;
 use crate::settings::tape::GpuTapeSettings;
+use crate::tape::cut::PassKinds;
 use crate::tape::kept::KeptTape;
 use crate::tape::recorder::CommandTape;
 
@@ -513,9 +514,9 @@ pub(crate) fn queue_at(rank: usize) -> NativeQueue {
 
 /// A block of an image (§3.10 points 2 and 3): its batch, the ranks in the image of its first
 /// and of its last tape, the logical queues of its tapes (one group, or several whole groups
-/// that follow each other), the tapes that begin with a cut, and what its encoding did. Written
-/// by the plan, then by the part that encodes it, read in the order of the blocks by the
-/// submission.
+/// that follow each other), the tapes that begin with a cut and the sorts each holds back, and
+/// what its encoding did. Written by the plan, then by the part that encodes it, read in the
+/// order of the blocks by the submission.
 #[derive(Debug)]
 pub(crate) struct ImageBlock {
     batch: NativeBatch,
@@ -528,12 +529,10 @@ pub(crate) struct ImageBlock {
     role_count: u8,
     /// Per logical queue, the ranks in the image of its first and of its last tape here.
     spans: [(u32, u32); QueueRole::COUNT],
-    /// The ranks in the image of the tapes that begin with a cut: the first tape of a logical
-    /// queue that waits for another folded on its native queue.
+    /// The ranks in the image of the tapes that begin with a cut, and its sorts: the first tape
+    /// of a logical queue that waits for another folded on its native queue (every sort); the
+    /// first tape that enters a batch while a cut is owed to its native queue (the sorts owed).
     marks: HeadCuts,
-    /// Whether its first tape begins with a cut: the last tape of the block before on its
-    /// native queue ends with a cut no command follows.
-    head: bool,
     report: EncodeReport,
 }
 
@@ -549,7 +548,6 @@ impl ImageBlock {
             role_count: 0,
             spans: [(0, 0); QueueRole::COUNT],
             marks: HeadCuts::NONE,
-            head: false,
             report: EncodeReport::default(),
         }
     }
@@ -562,7 +560,6 @@ impl ImageBlock {
         self.mask = 0;
         self.role_count = 0;
         self.marks = HeadCuts::NONE;
-        self.head = false;
     }
 
     /// Adds the tapes of `role` from `first` to `last`, ranks in the image.
@@ -573,13 +570,6 @@ impl ImageBlock {
         }
         self.first = self.first.min(first);
         self.last = self.last.max(last);
-    }
-
-    /// Its logical queues, in the order of their groups.
-    fn roles(&self) -> &[u8] {
-        self.roles
-            .get(..usize::from(self.role_count))
-            .unwrap_or(&[])
     }
 
     /// Takes its batch and its report, leaving an empty batch of the same queue and kind and
@@ -669,7 +659,72 @@ pub(crate) struct ImageWork {
     /// Whether the refusal of the image in progress was said by its plan already: the
     /// submission counts it without a second line.
     refusal_said: AtomicBool,
+    /// The cuts owed to each native queue of the device (§3.9, `docs/design/gpu.md` amendment
+    /// 29 line 1 (c)): in its twelve low bits, three per native queue, the sorts of the cuts no
+    /// command of their sort followed in the lists that took their place in it; in its
+    /// thirty-two high bits, the count of the lifts, wrapped, which every write that adds bits
+    /// outside the publication of an image raises (the lift of a background batch, the giving
+    /// back of a deposit refused). Written only by complete operations (`fetch_update`,
+    /// `AcqRel`), read in `Acquire`. Never at the plan: always when a list takes its place in
+    /// the order of its native queue (submitted or deposited), after it took it. Invariant:
+    /// the images are planned in the order of their sends, one list of tapes lent at a time
+    /// (`lend_image_tapes`), the plan of an image after the send of the one before.
+    owed_cuts: AtomicU64,
+    /// The word of the cuts owed the plan of the image in progress read, whole: its count of
+    /// lifts is compared by its publications.
+    owed_seen: AtomicU64,
+    /// Per native queue, the sorts owed the plan of the image in progress read (the word, or the
+    /// bits of the images deposited and not submitted), and those its lists leave owed: written
+    /// by the plan, read by the submission, which the graph orders after.
+    owed_read: [AtomicU8; QueueRole::COUNT],
+    owed_out: [AtomicU8; QueueRole::COUNT],
+    /// Per tape of the image in progress that enters its block, the sorts owed before it on its
+    /// native queue, folded before the choice of the forms: one byte per place of a list of
+    /// tapes, reserved at the opening, read again by the marks.
+    tape_owed: Box<[AtomicU8]>,
+    /// For the tests: called at the points of stop of the cuts owed.
+    #[cfg(test)]
+    pub(crate) owed_stop: AtomicRefCell<Option<OwedStopHook>>,
 }
+
+/// Fixed (structure): where the count of the lifts starts in the word of the cuts owed.
+const LIFTS_SHIFT: u32 = 32;
+/// Fixed (structure): the bits of the cuts owed in their word, three per native queue.
+const OWED_BITS: u64 = (1 << (PassKinds::BITS * QueueRole::COUNT as u32)) - 1;
+// The bits owed of every native queue hold under the count of the lifts.
+const _: () = assert!(PassKinds::BITS * QueueRole::COUNT as u32 <= LIFTS_SHIFT);
+
+/// Where the sorts owed to `queue` lie in the word of the cuts owed.
+fn owed_shift(queue: NativeQueue) -> u32 {
+    queue.0.saturating_mul(PassKinds::BITS).min(LIFTS_SHIFT)
+}
+
+/// The sorts owed to `queue` in the word `word`.
+fn owed_in_word(word: u64, queue: NativeQueue) -> PassKinds {
+    let bits = (word & OWED_BITS) >> owed_shift(queue);
+    PassKinds::of_bits(u8::try_from(bits & u64::from(PassKinds::ALL.bits())).unwrap_or(0))
+}
+
+/// For the tests: the points where a write or a reading of the cuts owed stops.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum OwedStop {
+    /// Between the place a list took and its publication: after the `Ok` of its submission, or
+    /// after its deposit entered its queue.
+    BeforePublication,
+    /// In a drain, a deposit of image refused: its bits given back, before its count goes down.
+    BeforeCountDown,
+    /// The same, after its count went down.
+    AfterCountDown,
+    /// In a background batch, after its count went up, before its lift.
+    BeforeLift,
+    /// In a reading, between the cases of the deposits and the word.
+    BeforeWord,
+}
+
+/// For the tests: what a point of stop of the cuts owed calls, with the device and the queue.
+#[cfg(test)]
+pub(crate) type OwedStopHook = fn(&GpuDevice, NativeQueue, OwedStop);
 
 impl core::fmt::Debug for ImageWork {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -700,9 +755,10 @@ impl ImageWork {
         let image_cases = options.image_cases()?.get();
         let places = widen(max_per_queue);
         let kept_places = widen(options.kept_tapes()?);
+        let tape_places = usize::try_from(per_image.saturating_mul(growth)).unwrap_or(usize::MAX);
         Ok(Self {
             tapes: AtomicRefCell::new(None),
-            tape_places: usize::try_from(per_image.saturating_mul(growth)).unwrap_or(usize::MAX),
+            tape_places,
             blocks: BlockOutput::with_capacity(
                 max_per_queue.saturating_add(natives),
                 ImageBlock::empty,
@@ -738,7 +794,183 @@ impl ImageWork {
             folded_wait_cycles: AtomicU64::new(0),
             cycle_said: AtomicBool::new(false),
             refusal_said: AtomicBool::new(false),
+            owed_cuts: AtomicU64::new(0),
+            owed_seen: AtomicU64::new(0),
+            owed_read: core::array::from_fn(|_| AtomicU8::new(0)),
+            owed_out: core::array::from_fn(|_| AtomicU8::new(0)),
+            tape_owed: (0..tape_places).map(|_| AtomicU8::new(0)).collect(),
+            #[cfg(test)]
+            owed_stop: AtomicRefCell::new(None),
         })
+    }
+
+    /// For the tests: calls the hook of the points of stop of the cuts owed, if one is set.
+    #[cfg(test)]
+    pub(crate) fn stop_owed(&self, device: &GpuDevice, queue: NativeQueue, stop: OwedStop) {
+        let hook = self.owed_stop.try_borrow().ok().and_then(|hook| *hook);
+        if let Some(hook) = hook {
+            hook(device, queue, stop);
+        }
+    }
+
+    /// The sorts owed to `queue` now, read in the order that loses no cut (`docs/design/gpu.md`
+    /// amendment 29 line 1 (c), order (3)): the bits of the images deposited on it and not
+    /// submitted first, then the word (`Acquire`). What a background batch reads at its
+    /// encoding; it never erases anything.
+    pub(crate) fn owed_now(&self, device: &GpuDevice, queue: NativeQueue) -> PassKinds {
+        let deposited = device.owed_in_deposits(queue);
+        #[cfg(test)]
+        self.stop_owed(device, queue, OwedStop::BeforeWord);
+        deposited.with(owed_in_word(self.owed_cuts.load(Ordering::Acquire), queue))
+    }
+
+    /// The sorts owed to each of the first `natives` native queues, as the plan of an image reads
+    /// them once, before the choice of the forms: the bits of the images deposited and not
+    /// submitted of every queue, then the word (`Acquire`), kept whole and per queue for the
+    /// publications of the image.
+    fn read_owed(&self, device: &GpuDevice, natives: usize) -> [PassKinds; QueueRole::COUNT] {
+        let mut owed = [PassKinds::NONE; QueueRole::COUNT];
+        for (rank, owed) in owed.iter_mut().enumerate().take(natives) {
+            *owed = device.owed_in_deposits(queue_at(rank));
+        }
+        #[cfg(test)]
+        self.stop_owed(device, queue_at(0), OwedStop::BeforeWord);
+        let seen = self.owed_cuts.load(Ordering::Acquire);
+        // Relaxed: read by the submission of this image, which the graph orders after.
+        self.owed_seen.store(seen, Ordering::Relaxed);
+        for (rank, (owed, read)) in owed.iter_mut().zip(&self.owed_read).enumerate() {
+            *owed = owed.with(owed_in_word(seen, queue_at(rank)));
+            read.store(owed.bits(), Ordering::Relaxed);
+        }
+        owed
+    }
+
+    /// The sorts owed to `queue` the plan of the image in progress read: what a deposit of its
+    /// list keeps in its case.
+    pub(crate) fn owed_read_of(&self, queue: NativeQueue) -> PassKinds {
+        self.owed_read
+            .get(widen(queue.0))
+            // Relaxed: written by the plan, which the graph orders before the submission.
+            .map_or(PassKinds::NONE, |read| {
+                PassKinds::of_bits(read.load(Ordering::Relaxed))
+            })
+    }
+
+    /// Publishes the cuts the list of `queue` of the image in progress leaves owed, once the list
+    /// took its place in its queue (submitted, or its deposit in the queue of deposits), by one
+    /// complete operation (`AcqRel`): when the count of the lifts is still the one the plan read,
+    /// the bits the plan read are erased and those the list leaves added; otherwise those are
+    /// added alone, nothing erased (a cut too many at worst, never one lost).
+    pub(crate) fn publish_owed(&self, queue: NativeQueue) {
+        let rank = widen(queue.0);
+        let (Some(read), Some(out)) = (self.owed_read.get(rank), self.owed_out.get(rank)) else {
+            return;
+        };
+        let shift = owed_shift(queue);
+        // Relaxed: written by the plan, which the graph orders before the submission.
+        let read = u64::from(read.load(Ordering::Relaxed)) << shift;
+        let out = u64::from(out.load(Ordering::Relaxed)) << shift;
+        let seen = self.owed_seen.load(Ordering::Relaxed) >> LIFTS_SHIFT;
+        self.owed_cuts
+            .update(Ordering::AcqRel, Ordering::Acquire, |word| {
+                let kept = if word >> LIFTS_SHIFT == seen {
+                    word & !read
+                } else {
+                    word
+                };
+                kept | out
+            });
+    }
+
+    /// Adds `owed` to the cuts owed to `queue` outside the publication of an image (the lift of a
+    /// background batch as it enters the queue of deposits, the giving back of a deposit of image
+    /// refused at its drain), by one complete operation (`AcqRel`) that raises the count of the
+    /// lifts, wrapped; nothing for no sort.
+    pub(crate) fn lift_owed(&self, queue: NativeQueue, owed: PassKinds) {
+        if owed.is_empty() {
+            return;
+        }
+        let bits = u64::from(owed.bits()) << owed_shift(queue);
+        self.owed_cuts
+            .update(Ordering::AcqRel, Ordering::Acquire, |word| {
+                let lifts = (word >> LIFTS_SHIFT).wrapping_add(1) << LIFTS_SHIFT;
+                lifts | (word & OWED_BITS) | bits
+            });
+    }
+
+    /// For the tests: the sorts owed to `queue` in the word, the deposits apart.
+    #[cfg(test)]
+    pub(crate) fn owed_in_the_word(&self, queue: NativeQueue) -> PassKinds {
+        owed_in_word(self.owed_cuts.load(Ordering::Acquire), queue)
+    }
+
+    /// The sorts owed before the tape of rank `rank` of the image in progress, as the fold before
+    /// the choice of the forms left them; every sort for a rank past the places, a cut too many
+    /// and never one lost.
+    fn tape_owed(&self, rank: usize) -> PassKinds {
+        self.tape_owed
+            .get(rank)
+            // Relaxed: written and read by the plan alone.
+            .map_or(PassKinds::ALL, |owed| {
+                PassKinds::of_bits(owed.load(Ordering::Relaxed))
+            })
+    }
+
+    /// The fold of the cuts owed of the image in progress (`docs/design/gpu.md` amendment 29
+    /// line 1 (b)), before the choice of the forms, without allocation: the tapes that enter
+    /// folded per logical queue into the sorts they serve and owe, the groups composed in the
+    /// order of each native queue from the sorts `owed` the plan read, then one byte per tape that
+    /// enters, the sorts owed before it; the sorts each native queue leaves owed kept for the
+    /// publications. A kept tape folds as its tape, chosen or not.
+    fn fold_owed(
+        &self,
+        tapes: &[ImageTape],
+        order: &ImageOrder,
+        owed: &[PassKinds; QueueRole::COUNT],
+        natives: usize,
+    ) {
+        let entering = |tape: &ImageTape| {
+            let command = tape.command();
+            (command.words() > 0 && enters(command))
+                .then(|| (command.header().queue.rank(), command.kinds()))
+        };
+        // Per logical queue, what its tapes that enter serve and owe, composed.
+        let mut folded = [(PassKinds::NONE, PassKinds::NONE); QueueRole::COUNT];
+        for (role, (serves, owes)) in tapes.iter().filter_map(entering) {
+            if let Some((all_serve, all_owe)) = folded.get_mut(role) {
+                *all_owe = all_owe.without(serves).with(owes);
+                *all_serve = all_serve.with(serves);
+            }
+        }
+        // Per logical queue, the sorts owed before its group, in the order of its native queue.
+        let mut running = [PassKinds::NONE; QueueRole::COUNT];
+        for (native, (owed, out)) in owed.iter().zip(&self.owed_out).enumerate() {
+            let mut debt = *owed;
+            if native < natives {
+                for role in order.groups_of(native) {
+                    let role = usize::from(*role);
+                    if let (Some(before), Some((serves, owes))) =
+                        (running.get_mut(role), folded.get(role))
+                    {
+                        *before = debt;
+                        debt = debt.without(*serves).with(*owes);
+                    }
+                }
+            }
+            // Relaxed: read by the submission of this image, which the graph orders after.
+            out.store(debt.bits(), Ordering::Relaxed);
+        }
+        for (tape, place) in tapes.iter().zip(self.tape_owed.iter()) {
+            let before = entering(tape).map_or(PassKinds::NONE, |(role, (serves, owes))| {
+                running.get_mut(role).map_or(PassKinds::NONE, |debt| {
+                    let before = *debt;
+                    *debt = before.without(serves).with(owes);
+                    before
+                })
+            });
+            // Relaxed: written and read by the plan alone.
+            place.store(before.bits(), Ordering::Relaxed);
+        }
     }
 
     /// The kept tapes encoded in an image instead of resubmitted since the opening.
@@ -1010,9 +1242,11 @@ impl ImageWork {
     }
 
     /// The plan of the encoding: throws what a round before left, orders the queues by the
-    /// waits of this image (a cycle refuses the image, never encoded), then shares the tapes in
-    /// blocks queue by queue, the tapes of a native queue in the order of its groups, marks the
-    /// tapes that begin with a cut, and starts the round. The most blocks of a queue.
+    /// waits of this image (a cycle refuses the image, never encoded), reads the cuts owed to
+    /// each native queue and folds them tape by tape, then shares the tapes in blocks queue by
+    /// queue, the tapes of a native queue in the order of its groups, marks the tapes that begin
+    /// with a cut, and starts the round. It writes no cut owed: the submission publishes them.
+    /// The most blocks of a queue.
     fn plan(&self, device: &GpuDevice, participants: u32) -> u32 {
         // Relaxed: the plan runs before the parts and the submission, ordered by the graph.
         self.refused.store(false, Ordering::Relaxed);
@@ -1067,6 +1301,9 @@ impl ImageWork {
             // Relaxed: read by the submission, which the graph orders after.
             kept.store(rank, Ordering::Relaxed);
         }
+        // The cuts owed, read once, then folded tape by tape before the forms are chosen.
+        let owed = self.read_owed(device, widen(natives));
+        self.fold_owed(&tapes.tapes, &order, &owed, widen(natives));
         // The parts the plan wants, noted before their bringing down to the reserves taken, so
         // that the next image takes as many; a part past the reserves taken never exists:
         // workers come since the reservation help elsewhere in this image.
@@ -1178,33 +1415,36 @@ impl ImageWork {
                 note.rank,
             )
         });
-        self.mark(&tapes.tapes, &order, &shared, (&starts, &counts), &block_of);
+        self.mark(
+            device,
+            &tapes.tapes,
+            &order,
+            &shared,
+            (&starts, &counts),
+            &block_of,
+        );
         if self.is_refused() { 0 } else { most }
     }
 
     /// Writes, into the cases of the blocks of the round, their logical queues in the order of
     /// their groups and their marks: the first tape of each logical queue `order` marks, in the
-    /// block that holds it; the head of a block whose block before on its native queue ends
-    /// with a tape that ends with a cut no command follows. A pass over the blocks.
+    /// block that holds it, towards every sort; the first tape that enters each batch (the first
+    /// of a block, or the first after a kept form resubmitted) towards the sorts owed before it,
+    /// read in the byte the fold left (`docs/design/gpu.md` amendment 29 line 1 (c)), nothing
+    /// folded again. A pass over the blocks and their tapes.
     fn mark(
         &self,
+        device: &GpuDevice,
         tapes: &[ImageTape],
         order: &ImageOrder,
         shared: &[Shared; QueueRole::COUNT],
         (starts, counts): (&[u32; QueueRole::COUNT], &[u32; QueueRole::COUNT]),
         block_of: &impl Fn(usize, u32) -> u32,
     ) {
-        let ends_with_cut = |rank: u32| {
-            tapes
-                .get(widen(rank))
-                .is_some_and(|tape| tape.command().ends_with_cut())
-        };
         for (native, (start, count)) in starts.iter().zip(counts).enumerate() {
             let groups = order.groups_of(native);
-            let mut head = false;
             for block in *start..start.saturating_add(*count) {
                 let written = self.blocks.write(block, |case| {
-                    case.head = head;
                     let mut held = 0_u8;
                     for role in groups
                         .iter()
@@ -1223,19 +1463,36 @@ impl ImageWork {
                             && block_of(role, local) == block
                         {
                             // At most a mark per logical queue: never full.
-                            let _ = case.marks.add(rank);
+                            let _ = case.marks.add(rank, PassKinds::ALL);
                         }
                     }
                     case.role_count = held;
-                    // The last tape of the block, in the order of its native queue.
-                    case.roles()
-                        .last()
-                        .and_then(|role| case.spans.get(usize::from(*role)))
-                        .is_some_and(|(_, last)| ends_with_cut(*last))
+                    // The first tape that enters each batch of the block, in its order.
+                    let (roles, spans) = (case.roles, case.spans);
+                    let mut opens = true;
+                    for role in roles.get(..usize::from(held)).unwrap_or(&[]) {
+                        let role = usize::from(*role);
+                        let (from, to) = spans.get(role).copied().unwrap_or((1, 0));
+                        let held = tapes.get(widen(from)..=widen(to)).unwrap_or(&[]);
+                        for (rank, tape) in (from..).zip(held) {
+                            let command = tape.command();
+                            if command.header().queue.rank() != role || command.words() == 0 {
+                                continue;
+                            }
+                            if tape.resubmitted(device) {
+                                opens = true;
+                            } else if enters(command) {
+                                if opens {
+                                    // A mark at the head of each batch: never full.
+                                    let _ = case.marks.add(rank, self.tape_owed(widen(rank)));
+                                }
+                                opens = false;
+                            }
+                        }
+                    }
                 });
-                match written {
-                    Ok(ends) => head = ends,
-                    Err(error) => self.refuse(error.code()),
+                if let Err(error) = written {
+                    self.refuse(error.code());
                 }
             }
         }
@@ -1246,8 +1503,8 @@ impl ImageWork {
     /// budget (`gpu.pools.max_per_queue` − W') when it closes the current block of its group
     /// that holds tapes (or, its groups packed, may close the block of the group before it),
     /// then verified, and noted in `notes`; the others are encoded in their block and counted.
-    /// The form of a tape that is to begin with a cut is not chosen at this image: a form takes
-    /// no new cut. The service of the module asked once when a request entered. The words of
+    /// The form of a tape that is to begin with a cut is not chosen at this image, by a folded
+    /// wait or by a cut owed before it, which the fold read: a form takes no new cut. The service of the module asked once when a request entered. The words of
     /// the tapes to encode per logical queue, a form chosen counting for none.
     fn choose_forms(
         &self,
@@ -1287,9 +1544,11 @@ impl ImageWork {
                 let first_of_packed = packed.get(widen(queue.0)).copied().unwrap_or(false)
                     && !*started
                     && order.place_of(widen(queue.0), role) > 0;
-                // A tape to mark: the form is not chosen, its part told so.
+                // A tape to mark, by a folded wait or by a cut owed before it: the form is not
+                // chosen, its part told so (a form takes no new cut).
                 let mut none = 0;
-                let (closes, budget) = if to_mark & bit(role) != 0 {
+                let owed = !self.tape_owed(rank).is_empty();
+                let (closes, budget) = if to_mark & bit(role) != 0 || owed {
                     (true, &mut none)
                 } else {
                     (*open || first_of_packed, &mut closures)
@@ -1334,7 +1593,7 @@ impl ImageWork {
 
     /// Encodes, for each part of `parts`, the block of that rank of each native queue: its
     /// tapes group by group, in the order of the image within a group, each that the plan
-    /// marked beginning with a cut.
+    /// marked beginning with a cut towards the sorts of its mark.
     fn encode_parts(&self, device: &GpuDevice, ctx: &TaskContext<'_>, parts: Range<u32>) {
         let Some(tapes) = self.lent() else {
             return;
@@ -1368,7 +1627,7 @@ impl ImageWork {
                     };
                     let (roles, spans, marks) = (case.roles, case.spans, case.marks);
                     // A mark waits for the next tape encoded: one of a tape not encoded moves on.
-                    let mut pending = case.head;
+                    let mut pending = PassKinds::NONE;
                     // The tapes of each group of the block, in the order of the image, in one
                     // call: those of the other queues and the empty ones are passed over without
                     // cutting the run, which only a kept form resubmitted cuts (never in the
@@ -1382,7 +1641,7 @@ impl ImageWork {
                             if tape.header().queue.rank() != role || tape.words() == 0 {
                                 continue;
                             }
-                            pending |= marks.contains(rank);
+                            pending = pending.with(marks.after_of(rank).unwrap_or_default());
                             if image_tape.resubmitted(device) {
                                 if !run.is_empty() {
                                     encode(&run, cuts, case);
@@ -1394,11 +1653,10 @@ impl ImageWork {
                                 // build, the tape is skipped and said.
                                 skip_faulty(&mut case.report, tape, LEASE_IN_IMAGE);
                             } else if tape.take_encoding() {
-                                if pending {
-                                    // At most a mark per group and one at the head: never full.
-                                    let _ = cuts.add(u32::try_from(run.len()).unwrap_or(u32::MAX));
-                                    pending = false;
-                                }
+                                // At most a mark per group and one at the head: never full.
+                                let _ =
+                                    cuts.add(u32::try_from(run.len()).unwrap_or(u32::MAX), pending);
+                                pending = PassKinds::NONE;
                                 run.push(tape);
                             } else {
                                 skip_faulty(&mut case.report, tape, ENCODED_AGAIN);
@@ -2231,7 +2489,7 @@ pub(crate) mod tests {
     }
 
     /// A tape of a pass of copies on the main queue, what `record` writes.
-    fn copy_pass(
+    pub(crate) fn copy_pass(
         device: &GpuDevice,
         record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
     ) -> CommandTape {
@@ -2250,7 +2508,7 @@ pub(crate) mod tests {
     }
 
     /// A tape that reads the word of `buffer` back into `ring`, and its ticket.
-    fn read_word(
+    pub(crate) fn read_word(
         device: &GpuDevice,
         ring: &ReadbackRing,
         buffer: BufferId,
@@ -2268,7 +2526,7 @@ pub(crate) mod tests {
     }
 
     /// Lends `tapes` to `device` for its next image.
-    fn lend(device: &GpuDevice, tapes: Vec<CommandTape>) {
+    pub(crate) fn lend(device: &GpuDevice, tapes: Vec<CommandTape>) {
         let mut lent = device.new_image_tapes();
         for tape in tapes {
             assert!(lent.push(ImageTape::Recorded(tape)).is_ok());
@@ -2277,7 +2535,7 @@ pub(crate) mod tests {
     }
 
     /// Takes the tapes of the last image back, recorded ones in their order.
-    fn taken_back(device: &GpuDevice) -> Vec<CommandTape> {
+    pub(crate) fn taken_back(device: &GpuDevice) -> Vec<CommandTape> {
         let mut tapes = device
             .take_back_image_tapes()
             .unwrap_or_else(|| panic!("the tapes given back"));
@@ -2360,7 +2618,7 @@ pub(crate) mod tests {
     }
 
     /// A tape of the main queue that fills the word of `buffer` with `value`.
-    fn fill_word(device: &GpuDevice, buffer: BufferId, value: u32) -> CommandTape {
+    pub(crate) fn fill_word(device: &GpuDevice, buffer: BufferId, value: u32) -> CommandTape {
         copy_pass(device, |pass| {
             let whole = BufferRange {
                 buffer: BufferRef::Buffer(buffer),
@@ -2392,7 +2650,7 @@ pub(crate) mod tests {
     }
 
     /// Lends `tapes` to `device`, in their order.
-    fn lend_all(device: &GpuDevice, tapes: Vec<ImageTape>) {
+    pub(crate) fn lend_all(device: &GpuDevice, tapes: Vec<ImageTape>) {
         let mut lent = device.new_image_tapes();
         for tape in tapes {
             assert!(lent.push(tape).is_ok());
@@ -2457,7 +2715,7 @@ pub(crate) mod tests {
     }
 
     /// Takes the tapes of the last image back: its kept tape.
-    fn kept_back(device: &GpuDevice) -> KeptTape {
+    pub(crate) fn kept_back(device: &GpuDevice) -> KeptTape {
         device
             .take_back_image_tapes()
             .and_then(|mut tapes| {
@@ -2911,7 +3169,7 @@ pub(crate) mod tests {
     }
 
     /// A tape on `role`, pass `pass`, recorded by `record`.
-    fn tape_on(
+    pub(crate) fn tape_on(
         device: &GpuDevice,
         role: QueueRole,
         pass: u32,
@@ -2933,7 +3191,7 @@ pub(crate) mod tests {
     }
 
     /// The word of `buffer`, whole.
-    fn word_of(buffer: BufferId) -> BufferRange {
+    pub(crate) fn word_of(buffer: BufferId) -> BufferRange {
         BufferRange {
             buffer: BufferRef::Buffer(buffer),
             offset: 0,
@@ -2942,14 +3200,24 @@ pub(crate) mod tests {
     }
 
     /// A tape on `role` that fills the word of `buffer` with `value`.
-    fn fill_on(device: &GpuDevice, role: QueueRole, buffer: BufferId, value: u32) -> ImageTape {
+    pub(crate) fn fill_on(
+        device: &GpuDevice,
+        role: QueueRole,
+        buffer: BufferId,
+        value: u32,
+    ) -> ImageTape {
         ImageTape::Recorded(tape_on(device, role, value, |pass| {
             pass.fill_buffer(word_of(buffer), value);
         }))
     }
 
     /// A tape on `role` that copies the word of `from` into `to`.
-    fn copy_on(device: &GpuDevice, role: QueueRole, from: BufferId, to: BufferId) -> ImageTape {
+    pub(crate) fn copy_on(
+        device: &GpuDevice,
+        role: QueueRole,
+        from: BufferId,
+        to: BufferId,
+    ) -> ImageTape {
         ImageTape::Recorded(tape_on(device, role, 1, |pass| {
             pass.copy_buffer(&crate::tape::format::BufferCopy {
                 from: word_of(from),
@@ -2960,7 +3228,7 @@ pub(crate) mod tests {
     }
 
     /// Options whose every logical queue is folded on the main one.
-    fn every_queue_folded() -> DeviceOptions {
+    pub(crate) fn every_queue_folded() -> DeviceOptions {
         use crate::model::path::{PathForce, Technique};
         let mut options = DeviceOptions::default();
         for technique in [
@@ -2983,7 +3251,7 @@ pub(crate) mod tests {
     }
 
     /// Runs one image of `tapes` on `device`, the waits of this image `waits` posed.
-    fn run_waiting(
+    pub(crate) fn run_waiting(
         device: &Arc<GpuDevice>,
         images: &mut Images,
         tapes: Vec<ImageTape>,
@@ -3002,16 +3270,21 @@ pub(crate) mod tests {
         assert!(device.take_back_image_tapes().is_some());
     }
 
-    /// The marks of the blocks of the last round: their image ranks, and whether the block
-    /// begins with a cut.
-    fn marks_of(device: &GpuDevice) -> Vec<(Vec<u32>, bool)> {
+    /// The marks of the blocks of the last round: their image ranks, each with its sorts.
+    pub(crate) fn marks_of(device: &GpuDevice) -> Vec<Vec<(u32, PassKinds)>> {
         device
             .image
             .blocks
             .read_in_order()
             .filter_map(|case| {
-                case.value()
-                    .map(|block| (block.marks.ranks().to_vec(), block.head))
+                case.value().map(|block| {
+                    block
+                        .marks
+                        .ranks()
+                        .iter()
+                        .map(|rank| (*rank, block.marks.after_of(*rank).unwrap_or_default()))
+                        .collect()
+                })
             })
             .collect()
     }
@@ -3357,7 +3630,7 @@ pub(crate) mod tests {
             run_waiting(&device, &mut images, tapes, if waits { &wait } else { &[] });
             let marks: Vec<u32> = marks_of(&device)
                 .into_iter()
-                .flat_map(|(ranks, _)| ranks)
+                .flat_map(|marks| marks.into_iter().map(|(rank, _)| rank))
                 .collect();
             if marked {
                 assert_eq!(marks, [1], "the first tape of the compute queue");
@@ -3517,7 +3790,11 @@ pub(crate) mod tests {
                 after_access: crate::tape::cut::AccessMask::COPY_READ,
             }]);
         });
-        assert!(ends_with_cut.ends_with_cut());
+        assert_eq!(
+            ends_with_cut.kinds().1,
+            PassKinds::COPY,
+            "it owes the copies"
+        );
         let tapes = vec![
             ImageTape::Recorded(ends_with_cut),
             copy_on(&device, QueueRole::Main, one, two),
@@ -3526,8 +3803,8 @@ pub(crate) mod tests {
         assert_eq!(blocks_of(&device), [(0, 0), (1, 1)], "two blocks");
         assert_eq!(
             marks_of(&device),
-            [(vec![], false), (vec![], true)],
-            "the head of the next block begins with a cut"
+            [vec![], vec![(1, PassKinds::COPY)]],
+            "the head of the next block begins with a cut towards the copies"
         );
         assert_eq!(words(&device, two), [1]);
     }
@@ -3537,7 +3814,10 @@ pub(crate) mod tests {
         // Every logical queue and a trailing cut: never full.
         let mut cuts = HeadCuts::NONE;
         for rank in 0..=u32::try_from(QueueRole::COUNT).unwrap_or(u32::MAX) {
-            assert!(cuts.add(rank), "the mark {rank} has its place");
+            assert!(
+                cuts.add(rank, PassKinds::ALL),
+                "the mark {rank} has its place"
+            );
         }
         assert_eq!(cuts.ranks().len(), QueueRole::COUNT + 1);
         // On a device that folds every queue, four queues that wait for each other in a chain:
@@ -3561,3 +3841,6 @@ pub(crate) mod tests {
         assert_eq!(reference(&device).head_cuts_received(), before + 3);
     }
 }
+
+#[cfg(test)]
+mod owed_tests;

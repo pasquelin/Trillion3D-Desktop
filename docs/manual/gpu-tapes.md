@@ -34,14 +34,32 @@ On a native queue that holds several logical queues, the tapes of each logical q
 order, and the groups of logical queues follow the waits of this image; without a wait between
 two of them, the order of their first tapes in the image. The native queues are submitted in the
 order of the waits of this image too. The first tape of a logical queue that waits for another
-folded with it begins with a cut that orders everything before it; a tape that ends with a cut no
-command follows has that cut carried to the next block of its queue. This costs nothing when no
+folded with it begins with a cut that orders everything before it. This costs nothing when no
 queue waits.
 
 A tape that writes a case of reading back is encoded once: pushed again after it was encoded, it
 is skipped and said (`gpu.usage_mismatch`, "a tape that reads back, encoded again"), and the
 order of the tapes of its queue stays that of the waits. A list of an image takes its tapes by
 value, and one tape enters it once.
+
+## A cut owed
+
+A cut that no command of its sort follows holds until the next command of that sort on the same
+queue, in the next image or in a background batch. The sorts are the render passes, the compute
+passes and the copies: a cut towards the stages of one sort is owed to that sort alone; a cut
+towards the reading of indirect arguments is owed to the render and the compute passes. A
+reading back, a copy and a fill serve the copies, whatever the pass they are recorded in; a
+command that touches nothing (a copy, a reading or a fill of no byte or of no texel, a render
+pass that clears nothing, a direct draw or dispatch of no element) and a range of timing serve
+nothing, so the cut stays owed. The engine carries the cut owed from a block to the next, across
+images and to background batches, and the batch that follows on the queue begins with it; a cut
+too many is never wrong. A kept tape that a cut is owed to before it is encoded at that image
+instead of resubmitted, counted by `encode.kept_reencoded` of `gpu.status`.
+
+A background batch and an image, one of which takes its place in its queue between the start of the
+call of the other and the other taking its place (an image takes its place when its submission
+returns), are ordered by their caller alone: the cut one owes the other may then be missing; order
+them by a wait, or call the one after the other has returned.
 
 ## A cycle is refused
 

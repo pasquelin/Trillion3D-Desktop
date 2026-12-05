@@ -33,7 +33,9 @@ use crate::readback::{ReadSource, ReadTicket, ReadbackRing};
 use crate::retire::widen;
 use crate::settings::tape::WORD_BYTES;
 use crate::tape::chunk_pool::ChunkPool;
-use crate::tape::cut::{AccessMask, StageMask, object_of, object_word, raw_of};
+use crate::tape::cut::{
+    AccessMask, PassKinds, StageMask, command_kinds, object_of, object_word, raw_of,
+};
 use crate::tape::format::{
     ATTACHMENT_WORDS, AccelBuild, BufferCopy, BufferRange, BufferRef, CommandWords, DrawArgs,
     EXTENT_AXES, GROUP_AXES, HandleWord, INDIRECT_WORDS, IndirectBatch, MAX_COMMAND_WORDS, Opcode,
@@ -297,8 +299,10 @@ pub struct PassRecorder<'d> {
     kind: PassKind,
     writes_readback: bool,
     names_upload_ring: bool,
-    /// Whether its last command is a cut, which no command of the tape follows (§3.9).
-    ends_with_cut: bool,
+    /// The sorts its commands serve, and the sorts of the cuts no command of their sort follows
+    /// yet (§3.9, `docs/design/gpu.md` amendment 29 line 1 (a)).
+    serves: PassKinds,
+    owes: PassKinds,
 }
 
 /// The words of a command being written into a chunk.
@@ -371,7 +375,8 @@ impl<'d> PassRecorder<'d> {
             kind,
             writes_readback: false,
             names_upload_ring: false,
-            ends_with_cut: false,
+            serves: PassKinds::NONE,
+            owes: PassKinds::NONE,
         };
         recorder.write_accesses(header.accesses)?;
         Ok(recorder)
@@ -454,11 +459,19 @@ impl<'d> PassRecorder<'d> {
         };
         sink.word(header(opcode, words));
         write(&mut sink);
+        // The sorts of the command, read in its words, from the table of the layer: a cut is
+        // served by the first command of each sort of its `after`.
+        let written = writing
+            .words
+            .get(widen(writing.at) + 1..widen(sink.at))
+            .unwrap_or(&[]);
+        let (serves, owes) = command_kinds(opcode, CommandWords::new(written));
+        self.owes = self.owes.without(serves).with(owes);
+        self.serves = self.serves.with(serves);
         writing.at = sink.at;
         self.names_upload_ring |= sink.names_upload_ring;
         self.words += u64::from(1 + words);
         self.commands += 1;
-        self.ends_with_cut = opcode == Opcode::Cuts;
     }
 
     /// The tape that starts at `first` is refused for the reservoir empty: refused as
@@ -938,7 +951,8 @@ impl<'d> PassRecorder<'d> {
                 kind: self.kind,
                 writes_readback: self.writes_readback,
                 names_upload_ring: self.names_upload_ring,
-                ends_with_cut: self.ends_with_cut,
+                serves: self.serves,
+                owes: self.owes,
             },
             owns_chunks: true,
             encoded: AtomicBool::new(false),
@@ -1053,9 +1067,13 @@ pub(crate) struct TapeShape {
     pub(crate) writes_readback: bool,
     /// Whether it names the buffer of the upload ring.
     pub(crate) names_upload_ring: bool,
-    /// Whether it ends with a cut no command follows: noted at `finish`, so that the plan of an
-    /// image marks the head of the next block of its native queue (§3.9).
-    pub(crate) ends_with_cut: bool,
+    /// The sorts its commands serve, noted at `finish` (§3.9, `docs/design/gpu.md` amendment 29
+    /// line 1 (a)): the cuts owed to its native queue before it that it pays.
+    pub(crate) serves: PassKinds,
+    /// The sorts of the `after` of its cuts that no command of the same sort follows in it: what
+    /// it owes to the work after it on its native queue, in its image, the next one or a
+    /// background batch.
+    pub(crate) owes: PassKinds,
 }
 
 /// A finished tape: its chunks, its words and its pass. Thrown away, it gives its chunks back,
@@ -1120,9 +1138,10 @@ impl CommandTape {
         self.shape.writes_readback && self.encoded.load(Ordering::Acquire)
     }
 
-    /// Whether it ends with a cut no command of it follows.
-    pub(crate) fn ends_with_cut(&self) -> bool {
-        self.shape.ends_with_cut
+    /// The sorts its commands serve, and those of its cuts no command of their sort follows.
+    #[inline]
+    pub(crate) fn kinds(&self) -> (PassKinds, PassKinds) {
+        (self.shape.serves, self.shape.owes)
     }
 
     /// Gives back the right `take_encoding` took, the encoding refused with nothing encoded:

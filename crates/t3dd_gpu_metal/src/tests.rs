@@ -2124,6 +2124,98 @@ fn export_after_a_fresh_ring_is_read_whole() {
     assert!(waited > 0, "a fresh ring waits for its service point");
 }
 
+/// The bytes of the buffer `a_cut_owed_orders_the_next_image` fills: large, so that a fill the
+/// cut does not order is still running when the reading of the next image starts.
+const OWED_FILL_BYTES: u64 = 16 << 20;
+/// The images each path of `a_cut_owed_orders_the_next_image` plays.
+const OWED_ROUNDS: u8 = 32;
+
+/// `a_cut_owed_orders_the_next_image` (`docs/design/gpu.md` amendment 29 line 1 (g)), on the
+/// card, Metal 4 and Metal 3: image N fills a large buffer, then cuts towards the copies at the
+/// end of its tape; image N + 1 reads the last word of the buffer back. The word read is right,
+/// thirty-two rounds, and the cuts a tape begins with the realization wrote rise by one at each
+/// image N + 1, none at an image N. Fault seen failing: the cut owed ignored, the count does not
+/// rise, whatever the word says (a race does not show at each run).
+#[test]
+fn a_cut_owed_orders_the_next_image() {
+    for api in [t3dd_gpu::MetalApi::Metal4, t3dd_gpu::MetalApi::Metal3] {
+        let options = DeviceOptions {
+            metal_api: api,
+            ..DeviceOptions::default()
+        };
+        let Some(device) = open(&options) else {
+            continue;
+        };
+        let device = Arc::new(device);
+        let desc = buffer_desc(
+            OWED_FILL_BYTES,
+            MemoryKind::Device,
+            BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION),
+        );
+        let filled = device
+            .create_buffer(&desc, None)
+            .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
+        let ring = device
+            .create_readback_ring(READ_SLOTS, READ_SLOT_BYTES)
+            .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
+        serve_until(&device, "the objects become resident", || {
+            device.buffer_state(filled) == ResourceState::Ready && ring.is_ready(&device)
+        });
+        let mut images = Images::new(&device);
+        let head_cuts = || {
+            metal(&device)
+                .batches()
+                .head_cuts
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let run = |images: &mut Images, tape: CommandTape| {
+            assert_eq!(device.claim_image_cases(0), Ok(()));
+            let mut lent = device.new_image_tapes();
+            assert!(lent.push(t3dd_gpu::ImageTape::Recorded(tape)).is_ok());
+            assert!(device.lend_image_tapes(lent).is_ok());
+            let before = head_cuts();
+            images.run();
+            assert!(device.take_back_image_tapes().is_some());
+            head_cuts() - before
+        };
+        for round in 1..=OWED_ROUNDS {
+            // A word of four alike bytes: a fill of Metal writes it.
+            let word = u32::from_ne_bytes([round; 4]);
+            let fill = copy_pass(&device, QueueRole::Main, |pass| {
+                pass.fill_buffer(
+                    BufferRange {
+                        buffer: BufferRef::Buffer(filled),
+                        offset: 0,
+                        bytes: OWED_FILL_BYTES,
+                    },
+                    word,
+                );
+                pass.cuts(&[AFTER_COPY]);
+            });
+            assert_eq!(run(&mut images, fill), 0, "{api:?}: image N owes, unmarked");
+            let mut ticket = None;
+            let read = copy_pass(&device, QueueRole::Main, |pass| {
+                let last = BufferRange {
+                    buffer: BufferRef::Buffer(filled),
+                    offset: OWED_FILL_BYTES - 4,
+                    bytes: 4,
+                };
+                ticket = pass.read_back(&ring, ReadSource::Buffer(last)).ok();
+            });
+            assert_eq!(
+                run(&mut images, read),
+                1,
+                "{api:?}: image N + 1 begins with the cut owed"
+            );
+            let ticket = ticket.unwrap_or_else(|| panic!("a ticket"));
+            let (outcome, bytes) = read_ticket(&device, &ring, ticket);
+            assert_eq!(outcome, ReadOutcome::Ready, "{api:?}");
+            assert_eq!(bytes, word.to_ne_bytes(), "{api:?}: round {round}");
+            let _ = device.serve_objects();
+        }
+    }
+}
+
 /// The side of the textures of `folded_queue_wait_orders_the_tape_that_waits`: large, so that a
 /// write the cut does not order is still running when the tape that waits starts.
 const FOLDED_SIDE: u32 = 2048;

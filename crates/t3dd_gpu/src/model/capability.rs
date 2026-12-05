@@ -72,7 +72,11 @@ pub(crate) const fn least_common_multiple(a: u64, b: u64) -> u64 {
         x = y;
         y = rest;
     }
-    if x == 0 { 0 } else { a / x * b }
+    // `x` is 0 only when both are: their multiple is then 0 too.
+    match a.checked_div(x) {
+        Some(part) => part * b,
+        None => 0,
+    }
 }
 
 /// The memory of an adapter, read at the listing.

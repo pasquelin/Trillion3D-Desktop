@@ -16,8 +16,8 @@ use crossbeam_queue::ArrayQueue;
 use t3dd_gpu::{
     BatchKind, BatchList, BufferUsage, CHANNELS, CommandTape, CopyKind, EXTENT_AXES, EncodeReport,
     GpuError, HandleTable, HandleWord, HeadCuts, KeptBatch, KeptStale, LoadAction, MemoryKind,
-    NativeBatch, NativeQueue, NativeWait, Opcode, PLACE_FIELDS, ReadKind, ReadRingId, Resolved,
-    SkipReason, SlotRead, StageMask, SubmitBackend, SyncCut, Technique, TextureFormat,
+    NativeBatch, NativeQueue, NativeWait, Opcode, PLACE_FIELDS, PassKinds, ReadKind, ReadRingId,
+    Resolved, SkipReason, SlotRead, StageMask, SubmitBackend, SyncCut, Technique, TextureFormat,
     TextureUsage, WaitOutcome, read_cuts,
 };
 use t3dd_metal_bridge as bridge;
@@ -86,6 +86,9 @@ pub(crate) struct Batches {
     cases: Box<[BatchCase]>,
     free: ArrayQueue<u32>,
     scratch: Box<[ArrayQueue<Scratch>]>,
+    /// The cuts a tape begins with the realization wrote, for the tests.
+    #[cfg(test)]
+    pub(crate) head_cuts: core::sync::atomic::AtomicU64,
 }
 
 impl Batches {
@@ -122,6 +125,8 @@ impl Batches {
                     cell
                 })
                 .collect(),
+            #[cfg(test)]
+            head_cuts: core::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -503,6 +508,19 @@ const RENDER_STAGES: u32 = StageMask::INDIRECT.0
 
 /// Fixed (structure): every stage of the passes the boundary encodes, both sides of a head cut.
 const EVERY_STAGE: bridge::PassStages = bridge::PassStages::COPY.with(bridge::PassStages::RENDER);
+
+/// The stages of the boundary the passes of the sorts `kinds` of the layer run; compute and
+/// builds are of a later lot.
+fn kinds_stages(kinds: PassKinds) -> bridge::PassStages {
+    let mut stages = bridge::PassStages::default();
+    if kinds.contains(PassKinds::COPY) {
+        stages = stages.with(bridge::PassStages::COPY);
+    }
+    if kinds.contains(PassKinds::RENDER) {
+        stages = stages.with(bridge::PassStages::RENDER);
+    }
+    stages
+}
 
 /// The stages of the boundary a mask of the layer names; compute and builds are of a later lot.
 pub(crate) fn pass_stages(mask: StageMask) -> bridge::PassStages {
@@ -1069,17 +1087,29 @@ impl MetalDevice {
         }
     }
 
-    /// Writes the cut a tape begins with (`HeadCuts`, `docs/design/gpu.md` amendment 27 line 1):
-    /// every stage to every stage, whatever its first command, which the boundary writes by that
-    /// command, so that the passes after it are ordered too. A cut the boundary refuses is counted
-    /// as a command skipped.
-    fn head_cut(&self, open: &mut OpenBatch, report: &mut EncodeReport) {
+    /// Writes the cut a tape begins with (`HeadCuts`, `docs/design/gpu.md` amendment 27 line 1,
+    /// amendment 29 line 1): from every stage to the stages of the sorts `after`, whatever its
+    /// first command; the boundary writes it by the first command of a sort it holds back, a
+    /// command of another sort passing before it. A mark whose sorts have no stage this
+    /// realization encodes (compute, before the lot that opens it) is not written, and is no skip.
+    /// A cut the boundary refuses is counted as a command skipped.
+    fn head_cut(&self, open: &mut OpenBatch, report: &mut EncodeReport, after: PassKinds) {
+        let after = kinds_stages(after);
+        if after == bridge::PassStages::default() {
+            return;
+        }
         let cut = bridge::Cut {
             before: EVERY_STAGE,
-            after: EVERY_STAGE,
+            after,
         };
-        if let Err(error) = open.batch.cut(self.bridge(), &cut) {
-            count_skip(report, skip(error));
+        match open.batch.cut(self.bridge(), &cut) {
+            Ok(()) => {
+                #[cfg(test)]
+                self.batches()
+                    .head_cuts
+                    .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            }
+            Err(error) => count_skip(report, skip(error)),
         }
     }
 
@@ -1308,8 +1338,8 @@ impl SubmitBackend for MetalDevice {
             }
         };
         for (rank, tape) in (0_u32..).zip(block) {
-            if cuts.contains(rank) {
-                self.head_cut(&mut open, &mut report);
+            if let Some(after) = cuts.after_of(rank) {
+                self.head_cut(&mut open, &mut report, after);
             }
             self.encode_tape(tape, handles, &mut open, &mut report);
         }

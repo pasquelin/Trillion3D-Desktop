@@ -156,7 +156,9 @@ pub use settings::watch::{
 pub use submit::{BackgroundState, BackgroundSubmit, BackgroundTicket, SubmitTask};
 pub use surface::{DisplayLinkControl, GpuSurface, MainThreadToken, PresentTicket, SurfaceImage};
 pub use system::{AdapterChange, AdapterChoice, GpuSystem};
-pub use tape::cut::{AccessMask, Layout, StageMask, SubresourceRange, SyncCut, read_cuts};
+pub use tape::cut::{
+    AccessMask, Layout, PassKinds, StageMask, SubresourceRange, SyncCut, read_cuts,
+};
 pub use tape::format::{
     AccelBuild, BufferCopy, BufferRange, BufferRef, BufferTexels, CHANNELS, ColorAttachment,
     CommandWords, CopyKind, DepthAttachment, DrawArgs, EXTENT_AXES, GROUP_AXES, HandleKind,

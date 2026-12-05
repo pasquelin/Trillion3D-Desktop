@@ -702,7 +702,11 @@ pub(super) fn texture_copy_offset_step(stage: &mut Stage<'_>) -> Result<CaseOutc
     let (batch, report) = stage.encode(QueueRole::Main, &[&copies, &reads])?;
     let value = stage.submit(QueueRole::Main, batch, &[])?;
     stage.reach(QueueRole::Main, value)?;
-    let faults = u32::from(!from_divides) * 2 + u32::from(!to_divides) + u32::from(!rows_divide);
+    // The faults expected: the copy from the texture at one texel, the one from the texture of
+    // depth, the copy to a texture at one texel, the rows a row of texels apart.
+    let faults = [!from_divides, !from_divides, !to_divides, !rows_divide]
+        .into_iter()
+        .fold(0, |faults, refused| faults + u32::from(refused));
     holds(
         faults_alone(&report, faults),
         "the copies off the steps of the device are refused by their fault, before any path blocked",
