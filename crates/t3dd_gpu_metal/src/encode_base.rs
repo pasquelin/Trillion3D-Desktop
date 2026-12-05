@@ -14,8 +14,8 @@ use std::sync::Arc;
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
 use t3dd_gpu::{
-    BatchKind, BatchList, BufferUsage, CommandTape, CopyKind, EXTENT_AXES, EncodeReport, GpuError,
-    HandleTable, HandleWord, KeptBatch, KeptStale, LoadAction, MemoryKind, NativeBatch,
+    BatchKind, BatchList, BufferUsage, CHANNELS, CommandTape, CopyKind, EXTENT_AXES, EncodeReport,
+    GpuError, HandleTable, HandleWord, KeptBatch, KeptStale, LoadAction, MemoryKind, NativeBatch,
     NativeQueue, NativeWait, Opcode, PLACE_FIELDS, ReadKind, ReadRingId, Resolved, SkipReason,
     SlotRead, StageMask, SubmitBackend, SyncCut, Technique, TextureFormat, TextureUsage,
     WaitOutcome, read_cuts,
@@ -404,7 +404,7 @@ const fn origin(place: [u32; PLACE_FIELDS]) -> [u32; EXTENT_AXES] {
 /// Why a command is skipped.
 type Skip = (SkipReason, GpuError);
 
-/// Fixed (platform): a fill of Metal starts and ends on a word of four bytes (macOS; `docs/
+/// Fixed (standard): a fill of Metal starts and ends on a word of four bytes (macOS; `docs/
 /// design/gpu.md` amendment 10 line 206), as the reference asks of every fill.
 const FILL_ALIGN: u64 = 4;
 
@@ -524,7 +524,8 @@ impl MetalDevice {
         handles: &HandleTable<'_>,
         mut words: t3dd_gpu::CommandWords<'_>,
         colours: u32,
-        clears: &mut [Option<(bridge::NativeSlot, [f32; 4])>; bridge::APPLE_COLOR_TARGETS_PER_PASS],
+        clears: &mut [Option<(bridge::NativeSlot, [f32; CHANNELS])>;
+                 bridge::APPLE_COLOR_TARGETS_PER_PASS],
     ) -> Result<(), Skip> {
         let count = widen(colours);
         if count > bridge::APPLE_COLOR_TARGETS_PER_PASS {
