@@ -69,6 +69,16 @@ pub struct ReserveCount {
 /// Fixed (format): the name of the thread that watches a device, `t3dd-gpu-watch-<n>`.
 const WATCH_THREAD: &str = "t3dd-gpu-watch";
 
+/// Fixed (structure): the yields a wait of a service point gives an end that empties the box
+/// before it sleeps: an emptying takes a few wakes, done within a few slices of the scheduler
+/// unless the thread of the end is put aside, and then yielding without end only burns a core.
+const SETTLE_YIELDS: u32 = 16;
+
+/// Fixed (structure): one sleep of a wait of a service point while an end put aside empties
+/// the box, bounded by the deadline of the wait: short beside a wake of the scheduler, so that
+/// the wait sees the emptying done soon after, long enough not to burn a core.
+const SETTLE_SLEEP: Duration = Duration::from_micros(100);
+
 /// The delay a setting of milliseconds held in `millis` says now.
 fn delay_of(millis: &AtomicU32) -> NanoDuration {
     // Relaxed: a value of a setting, read once per wait.
@@ -149,16 +159,30 @@ impl ToolWaits {
     /// The emptyings of the box of the service waits done, read when none is in progress: it
     /// lets an end that empties the box now finish first, a loop of a few wakes. Read before a
     /// thread goes into the box, then again after it, it differs once an end took it out.
-    fn emptyings_settled(&self) -> u64 {
+    /// `None` at `until`, the emptying not done: the wait ends at its deadline as at any other.
+    /// A few yields first, then sleeps of `SETTLE_SLEEP` at most, so that an end put aside by
+    /// the scheduler between its two counts never keeps a wait turning past its deadline. A
+    /// sleep may take a wake an end left to the thread: the wait reads the counts again after
+    /// this read, before it sleeps, so that no wake is lost.
+    fn emptyings_settled(&self, until: Instant) -> Option<u64> {
+        let mut yields = 0;
         loop {
             // SeqCst, the done read before the begun: equal, no emptying begun after the one this
             // count ends, so a thread put into the box after this read is taken out only by an
             // emptying that raises the count again, after it took the thread.
             let done = self.emptyings_done.load(Ordering::SeqCst);
             if self.emptyings_begun.load(Ordering::SeqCst) == done {
-                return done;
+                return Some(done);
             }
-            thread::yield_now();
+            let left = until
+                .checked_duration_since(Instant::now())
+                .filter(|left| !left.is_zero())?;
+            if yields < SETTLE_YIELDS {
+                yields += 1;
+                thread::yield_now();
+            } else {
+                thread::park_timeout(left.min(SETTLE_SLEEP));
+            }
         }
     }
 
@@ -1016,8 +1040,11 @@ impl GpuDevice {
         let tools = &shared.tools;
         let start = tools.service_points.load(Ordering::SeqCst);
         self.objects.ask_service();
-        // The emptyings done before the thread last went into the box.
-        let mut put = tools.emptyings_settled();
+        // The emptyings done before the thread last went into the box. At the deadline before
+        // that, no place taken.
+        let Some(mut put) = tools.emptyings_settled(until) else {
+            return Ok(false);
+        };
         if tools.services.push(thread::current()).is_err() {
             // Relaxed: a count read by the tests and the commands.
             tools.services_refused.fetch_add(1, Ordering::Relaxed);
@@ -1034,7 +1061,10 @@ impl GpuDevice {
             if tools.service_points.load(Ordering::SeqCst) != start {
                 return Ok(true);
             }
-            let emptied = tools.emptyings_settled();
+            // At the deadline during an emptying, as at any deadline: no place taken again.
+            let Some(emptied) = tools.emptyings_settled(until) else {
+                return Ok(false);
+            };
             // The deadline before a place is taken again: a wait that ends leaves no second one.
             let Some(left) = until
                 .checked_duration_since(Instant::now())
@@ -1050,8 +1080,12 @@ impl GpuDevice {
             }
             // Out of the box: taken out by the end whose count it read at the call, or refused a
             // place before, never counted as a refusal. A rare emptying that ended as the thread
-            // went in without taking it leaves it twice in the box: the next end wakes it once
-            // more, which rereads the count of a wait gone and costs nothing else.
+            // went in without taking it leaves it twice in the box: a second place, held until
+            // the next end, which may refuse another wait while the box is nearly full, and a
+            // second wake, which rereads the count of a wait gone. One such double per wait at
+            // most, never cumulated: the service points of a device run one at a time, so only
+            // the end counted at the call can empty the box without a count the wait sees; any
+            // later emptying follows a new end, and the wait returns.
             put = emptied;
             in_box = tools.services.push(thread::current()).is_ok();
             // SeqCst: the thread in the box before the count is read again, as above.
@@ -1672,6 +1706,24 @@ pub(crate) mod tests {
         true
     }
 
+    /// A stop of a test raised, lowered when it falls: a test whose assertion fails never leaves
+    /// a thread it holds turning to the end of the run of the tests.
+    struct Holding<'a>(&'a AtomicBool);
+
+    impl<'a> Holding<'a> {
+        /// Raises `stop` until the holding falls.
+        fn raise(stop: &'a AtomicBool) -> Self {
+            stop.store(true, Ordering::SeqCst);
+            Self(stop)
+        }
+    }
+
+    impl Drop for Holding<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+
     /// The waits for a value admitted now.
     fn admitted(device: &GpuDevice) -> u32 {
         device.watch.shared.tools.admitted.load(Ordering::SeqCst)
@@ -2065,7 +2117,7 @@ pub(crate) mod tests {
     fn a_tool_woken_by_the_end_it_counted_waits_for_the_next() -> Outcome {
         let device = Arc::new(device(&DeviceOptions::default()));
         let tools = &device.watch.shared.tools;
-        tools.hold_before_wakes.store(true, Ordering::SeqCst);
+        let holding = Holding::raise(&tools.hold_before_wakes);
         let first = {
             let device = Arc::clone(&device);
             thread::spawn(move || device.end_service_point())
@@ -2085,7 +2137,7 @@ pub(crate) mod tests {
             until(|| !tools.services.is_empty()),
             "the wait is in the box"
         );
-        tools.hold_before_wakes.store(false, Ordering::SeqCst);
+        drop(holding);
         // The end emptied the box: a thread in it now went back after its wake.
         first.join().map_err(|_| "the end panicked")?;
         assert!(
@@ -2123,7 +2175,7 @@ pub(crate) mod tests {
     fn an_end_takes_out_only_the_threads_it_found() -> Outcome {
         let device = Arc::new(device(&DeviceOptions::default()));
         let tools = &device.watch.shared.tools;
-        tools.hold_in_wakes.store(true, Ordering::SeqCst);
+        let holding = Holding::raise(&tools.hold_in_wakes);
         let end = {
             let device = Arc::clone(&device);
             thread::spawn(move || device.end_service_point())
@@ -2135,13 +2187,49 @@ pub(crate) mod tests {
         for _ in 0..2 {
             assert!(tools.services.push(thread::current()).is_ok());
         }
-        tools.hold_in_wakes.store(false, Ordering::SeqCst);
+        drop(holding);
         end.join().map_err(|_| "the end panicked")?;
         assert_eq!(
             tools.services.len(),
             2,
             "the threads put in wait for the next end"
         );
+        Ok(())
+    }
+
+    /// A wait of a service point that finds an end emptying the box, held there past the
+    /// deadline of the wait, returns `false` at its deadline without a place in the box. Fault
+    /// seen failing: the wait turns until the emptying is done, past its deadline.
+    #[test]
+    fn a_tool_wait_ends_at_its_deadline_during_an_emptying() -> Outcome {
+        let device = Arc::new(device(&DeviceOptions::default()));
+        let tools = &device.watch.shared.tools;
+        let holding = Holding::raise(&tools.hold_in_wakes);
+        let end = {
+            let device = Arc::clone(&device);
+            thread::spawn(move || device.end_service_point())
+        };
+        assert!(
+            until(|| tools.held_in_wakes.load(Ordering::SeqCst)),
+            "the end stops as it empties the box"
+        );
+        let tool = {
+            let device = Arc::clone(&device);
+            thread::spawn(move || {
+                let start = Instant::now();
+                (device.wait_service_point(nanos(SHORT)), start.elapsed())
+            })
+        };
+        assert!(
+            until(|| tool.is_finished()),
+            "the wait ends with the emptying held"
+        );
+        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        assert_eq!(result, Ok(false));
+        assert!(took >= SHORT, "{took:?} before its deadline");
+        assert!(tools.services.is_empty(), "no place taken at the deadline");
+        drop(holding);
+        end.join().map_err(|_| "the end panicked")?;
         Ok(())
     }
 
