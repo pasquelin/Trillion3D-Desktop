@@ -159,9 +159,15 @@ pub struct GpuEpochSettings {
     pub snapshots: u32,
 }
 
+/// Fixed (structure): the rule of `gpu.epoch.snapshots` takes the double of the images in flight
+/// plus one, which leaves an image that spans a service point without blocking.
+const SNAPSHOTS_PER_EPOCH_SPAN: u64 = 2;
+
 /// `gpu.epoch.snapshots` for `images` in flight: 2 × (`images` + 1), within its bounds.
 fn snapshots_of(images: u32) -> u32 {
-    let snapshots = u64::from(images).saturating_add(1).saturating_mul(2);
+    let snapshots = u64::from(images)
+        .saturating_add(1)
+        .saturating_mul(SNAPSHOTS_PER_EPOCH_SPAN);
     u32::try_from(snapshots)
         .unwrap_or(SNAPSHOTS_HIGHEST)
         .clamp(SNAPSHOTS_LOWEST, SNAPSHOTS_HIGHEST)
