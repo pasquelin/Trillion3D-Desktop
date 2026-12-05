@@ -5513,6 +5513,26 @@ impl Running {
         self.for_each_pane(|pane, _| pane.follow_screen(main))
     }
 
+    /// Follows the screen of the window `id`, moved or of a density changed: its link asks the
+    /// rate of the screen it is on now, at once, not at the next figure of the readout
+    /// ([`Self::follow_screens`] stays the net). On the main thread. Cost: the period of the
+    /// screen of the window read of the system; a walk of the windows; one message to its link if
+    /// the rate changed.
+    fn follow_screen_of(&mut self, id: WindowId) -> Result<(), String> {
+        let main = main_marker()?;
+        if id == self.window.id() {
+            self.period_ms = screen_period_ms(&self.window);
+            return self.presenter.follow_screen(self.period_ms, main);
+        }
+        self.for_each_pane(|pane, _| {
+            if pane.id() == id {
+                pane.follow_screen(main)
+            } else {
+                Ok(())
+            }
+        })
+    }
+
     /// The band kept free at the top of the window in pixels: the band of the menu bar in the
     /// full screen of the system (none out of it).
     fn top_band(&self) -> u32 {
@@ -6055,8 +6075,9 @@ impl App {
         let Some(extent) = extent_of(window_size) else {
             return Ok(());
         };
-        // The surface lent for a size asked before comes back first, as for every window.
-        running.presenter.follow(&mut running.gpu, main_marker()?)?;
+        // The size asked first, then the surface lent followed, as for every window: a surface lent
+        // for a size asked before is made at once at the newest, never at one already passed (an
+        // output image made for nothing at each step of a window resized by hand).
         if extent != running.presenter.extent() {
             let screen = presenter::screen_pixels(&running.window);
             running
@@ -6064,6 +6085,7 @@ impl App {
                 .resize(&mut running.gpu, (extent, screen))?;
             running.layer_stale = true;
         }
+        running.presenter.follow(&mut running.gpu, main_marker()?)?;
         let now = Instant::now();
         running.place(extent.width, extent.height);
         let scale = running.scale();
@@ -9379,6 +9401,16 @@ impl ApplicationHandler<Wake> for App {
                 running.focused = None;
                 running.focus_lost = true;
             }
+        }
+        // A window moved, or its density changed: its link follows the screen it is on now.
+        if matches!(
+            event,
+            WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }
+        ) && let Some(running) = self.running.as_mut()
+            && let Err(message) = running.follow_screen_of(id)
+        {
+            self.fail(event_loop, message);
+            return;
         }
         // A press, the wheel or a key, in any window: the bubble of help goes until the pointer
         // leaves its control. Its own window takes no input: it is only drawn.

@@ -284,7 +284,6 @@ impl Pane {
     /// Readies its canvas at the size of the window (its surface follows a change of size); the
     /// caller draws into it, then calls [`Self::present`]. Off the image when the size changed.
     pub(crate) fn begin(&mut self, gpu: &mut Gpu, main: MainThreadMarker) -> Result<(), String> {
-        self.presenter.follow(gpu, main)?;
         let size = self.window.inner_size();
         let extent = LayerExtent {
             width: size.width.max(1),
@@ -294,6 +293,8 @@ impl Pane {
             let screen = crate::presenter::screen_pixels(&self.window);
             self.presenter.resize(gpu, (extent, screen))?;
         }
+        // After the size asked: a surface lent is made at once at the newest.
+        self.presenter.follow(gpu, main)?;
         let extent = self.presenter.extent();
         self.canvas.resize(extent.width, extent.height);
         Ok(())

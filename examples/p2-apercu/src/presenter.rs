@@ -20,6 +20,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 
+use objc2_quartz_core::CACurrentMediaTime;
 use raw_window_handle::HasWindowHandle;
 use t3dd_metal_bridge::{
     AdapterInfo, ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, BufferDesc,
@@ -59,6 +60,13 @@ const LAYER_FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
 /// is the engine's presentation's, chosen while it runs, presentation.md §3.12), and its images,
 /// composed on the processor, do not hold in one period at the size of a large screen.
 const LINK_LATENCY_FRAMES: u8 = 2;
+
+/// Fixed (time): how long before the time the system expects the image of an update to show it
+/// stops taking an image handed over: the two copies of an image of a large screen on the GPU and
+/// the hand of the presentation to the system, so that an image presented into it never shows
+/// late. Past it, the image waits for the next update. Fixed, not a setting, for the reason of
+/// [`LINK_LATENCY_FRAMES`].
+const DISPLAY_MARGIN: Duration = Duration::from_millis(4);
 
 /// Fixed (count): the updates of the screen in a row with nothing to present after which the
 /// display link of a window pauses (its delegate, on the main thread, wakes the loop at each
@@ -590,6 +598,7 @@ impl Presenter {
     /// output image made and one service point. No allocation but the output image.
     pub(crate) fn follow(&mut self, gpu: &mut Gpu, main: MainThreadMarker) -> Result<(), String> {
         let extent = self.extent;
+        let retirer = &self.retirer;
         let mut made = None;
         self.handoff.follow(|lent| {
             if lent.surface.extent() != extent {
@@ -598,9 +607,16 @@ impl Presenter {
                     .map_err(|error| refused("the size of the layer", error))?;
                 lent.surface.recreate();
                 let taken = lent.surface.extent();
-                lent.output = Some(new_output(&gpu.device, taken)?);
-                // Resident before the surface goes back: the thread copies into it at once.
-                gpu.service()?;
+                let output = new_output(&gpu.device, taken)?;
+                // Resident before the surface goes back: the thread copies into it at once. Refused,
+                // the output image, never given to the surface, is let go before the failure.
+                if let Err(error) = gpu.service() {
+                    return Err(match retirer.retire(output) {
+                        Ok(()) => error,
+                        Err(also) => format!("{error}; {also}"),
+                    });
+                }
+                lent.output = Some(output);
                 made = Some(taken);
             }
             Ok(())
@@ -764,10 +780,17 @@ impl Screen for WindowScreen {
     type Image = Region;
     type Lent = LentSurface;
 
-    fn updated(&mut self) -> bool {
-        self.surface
-            .as_mut()
-            .is_some_and(|surface| surface.link_update().is_some())
+    /// The time the system expects the image of the update to show, brought from the clock of
+    /// Core Animation to the thread's, less [`DISPLAY_MARGIN`].
+    ///
+    /// Cost: the update read; one read of each clock. No allocation.
+    fn updated(&mut self) -> Option<Instant> {
+        let update = self.surface.as_mut()?.link_update()?;
+        let now = Instant::now();
+        let left = Duration::try_from_secs_f64(update.target_display - CACurrentMediaTime())
+            .unwrap_or(Duration::ZERO)
+            .saturating_sub(DISPLAY_MARGIN);
+        Some(now.checked_add(left).unwrap_or(now))
     }
 
     fn extent(&self) -> Option<LayerExtent> {
@@ -841,15 +864,17 @@ impl Screen for WindowScreen {
         })
     }
 
-    /// The output image the main thread made for a new size replaces the one before, let go.
-    fn take_back(&mut self, lent: LentSurface) -> Result<(), String> {
+    /// The output image the main thread made for a new size replaces the one before, let go; the
+    /// surface made at that size let go the image of its last update.
+    fn take_back(&mut self, lent: LentSurface) -> Result<bool, String> {
         self.surface = Some(lent.surface);
         match lent.output {
             Some(output) => {
                 let before = core::mem::replace(&mut self.output, output);
-                self.retirer.retire(before)
+                self.retirer.retire(before)?;
+                Ok(true)
             }
-            None => Ok(()),
+            None => Ok(false),
         }
     }
 }

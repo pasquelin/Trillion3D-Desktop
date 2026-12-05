@@ -9,7 +9,8 @@
 //! given back and the end); at each wake it reads, in this order, the surface given back, a lend
 //! asked, the newest update of the link, the images handed over (the newest replaces one that
 //! waits, given back unpresented), then presents the newest image into the image of the update,
-//! and parks again. A window made small, covered or put away holds nothing: its link slows or
+//! kept until its time is past (an image handed over between two updates shows at the time of the
+//! last, never waits a period for the next), and parks again. A window made small, covered or put away holds nothing: its link slows or
 //! stops, the thread parks, the main thread goes on.
 //!
 //! The surface is lent to the main thread for what only it may do (the size of its layer): asked
@@ -46,8 +47,9 @@ pub(crate) trait Screen: Send + 'static {
     /// What it lends the main thread, and takes back changed.
     type Lent: Send + 'static;
 
-    /// Whether the screen gave an update since the last reading: an image waits to be taken.
-    fn updated(&mut self) -> bool;
+    /// The update the screen gave since the last reading, if one came: an image waits to be
+    /// taken, until the time given, after which an image presented into it would show late.
+    fn updated(&mut self) -> Option<Instant>;
 
     /// The size of its images; none while it is lent.
     fn extent(&self) -> Option<LayerExtent>;
@@ -59,8 +61,9 @@ pub(crate) trait Screen: Send + 'static {
     /// Lends what the main thread changes; none when it is lent already.
     fn lend(&mut self) -> Option<Self::Lent>;
 
-    /// Takes back what it lent, as the main thread changed it.
-    fn take_back(&mut self, lent: Self::Lent) -> Result<(), String>;
+    /// Takes back what it lent, as the main thread changed it; true when the image of the last
+    /// update was let go with it (the surface made at a new size).
+    fn take_back(&mut self, lent: Self::Lent) -> Result<bool, String>;
 }
 
 /// What became of an image the thread presented.
@@ -393,8 +396,8 @@ fn present_on_its_thread<S: Screen>(ends: ThreadEnds<S>) -> Option<S> {
 struct Turns<I> {
     /// The newest image handed over, not presented yet.
     pending: Option<Frame<I>>,
-    /// Whether an update of the screen holds an image.
-    image: bool,
+    /// Until when the image of the last update of the screen can be presented, if one is held.
+    image: Option<Instant>,
     /// Whether the surface is lent.
     lent: bool,
     /// When the last image was presented.
@@ -407,7 +410,7 @@ impl<I: Send + 'static> Turns<I> {
     fn new() -> Self {
         Self {
             pending: None,
-            image: false,
+            image: None,
             lent: false,
             last: None,
         }
@@ -425,7 +428,11 @@ impl<I: Send + 'static> Turns<I> {
         ends: &ThreadEnds<S>,
     ) -> Result<(), String> {
         while let Ok(lent) = ends.back.try_recv() {
-            screen.take_back(lent)?;
+            if screen.take_back(lent)? {
+                // The surface made at a new size let the image of the update go: an image waits for
+                // the next update, never asks one it no longer holds.
+                self.image = None;
+            }
             self.lent = false;
         }
         if ends.shared.lend.swap(false, Ordering::AcqRel)
@@ -438,29 +445,31 @@ impl<I: Send + 'static> Turns<I> {
             (ends.wake)();
         }
         let updated = screen.updated();
-        self.image |= updated;
+        if updated.is_some() {
+            self.image = updated;
+        }
         while let Ok(frame) = ends.frames.try_recv() {
             if let Some(before) = self.pending.replace(frame) {
                 ends.shared.replaced.fetch_add(1, Ordering::Relaxed);
                 give_back(before.image, ends);
             }
         }
-        if updated && self.pending.is_none() {
+        if updated.is_some() && self.pending.is_none() {
+            // Nothing to present into the image of this update yet: it is kept for an image
+            // handed over before its time, presented at once, without waiting for the next update.
             ends.shared.idle_updates.fetch_add(1, Ordering::SeqCst);
-            // Nothing to present into the image of this update: it is not kept for an image
-            // handed over later, which waits for the next update, never presented into an image
-            // whose time is past.
-            self.image = false;
         }
         self.present(screen, ends)?;
-        if updated && ends.shared.wake_main.swap(false, Ordering::SeqCst) {
+        if updated.is_some() && ends.shared.wake_main.swap(false, Ordering::SeqCst) {
             (ends.wake)();
         }
         Ok(())
     }
 
-    /// The image waiting presented into the image of the update, if both are there and of one
-    /// size; one of a size the surface no longer has, none asked of it, let go.
+    /// The image waiting presented into the image of the update, if both are there, of one size,
+    /// and the time of the update not past; one of a size the surface no longer has, none asked of
+    /// it, let go with the image of the update. An image of an update whose time is past is let go:
+    /// the image waiting waits for the next update, never shown late.
     fn present<S: Screen<Image = I>>(
         &mut self,
         screen: &mut S,
@@ -477,18 +486,23 @@ impl<I: Send + 'static> Turns<I> {
             // A size asked of the surface: the image waits for it; else it is let go.
             if !self.lent && !shared.lend.load(Ordering::Acquire) {
                 shared.unfit.fetch_add(1, Ordering::Relaxed);
+                self.image = None;
                 if let Some(frame) = self.pending.take() {
                     give_back(frame.image, ends);
                 }
             }
             return Ok(());
         }
-        if !self.image {
+        let Some(until) = self.image else {
+            return Ok(());
+        };
+        if Instant::now() >= until {
+            self.image = None;
             return Ok(());
         }
         match screen.show(&mut frame.image)? {
             Shown::Presented { acquired_in } => {
-                self.image = false;
+                self.image = None;
                 let now = Instant::now();
                 let from = self
                     .last
@@ -513,7 +527,7 @@ impl<I: Send + 'static> Turns<I> {
             }
             Shown::Later => {}
             Shown::NoImage { acquired_in } => {
-                self.image = false;
+                self.image = None;
                 shared
                     .longest_acquire_ns
                     .fetch_max(nanos(acquired_in), Ordering::Relaxed);
@@ -558,14 +572,18 @@ mod tests {
     /// their way is made once, so that telling one allocates nothing.
     const SHOWN_PLACES: usize = 64;
 
-    /// A screen of a test: its updates raised by the test, as the display link would; what it
-    /// presented sent back to the test with the thread that took the image of the screen.
+    /// A screen of a test: its updates raised by the test, as the display link would, each image
+    /// of an update to show `display_in` after it and held until it is presented or the surface is
+    /// made at a new size; what it presented sent back to the test with the thread that took the
+    /// image of the screen.
     struct TestScreen {
         updates: Arc<AtomicUsize>,
         seen: usize,
         extent: LayerExtent,
         lent: bool,
         slow: bool,
+        display_in: Duration,
+        held: bool,
         shown: SyncSender<(u8, ThreadId)>,
     }
 
@@ -573,11 +591,12 @@ mod tests {
         type Image = u8;
         type Lent = LayerExtent;
 
-        fn updated(&mut self) -> bool {
+        fn updated(&mut self) -> Option<Instant> {
             let updates = self.updates.load(Ordering::Acquire);
             let came = updates > self.seen;
             self.seen = updates;
-            came
+            self.held |= came;
+            came.then(|| Instant::now() + self.display_in)
         }
 
         fn extent(&self) -> Option<LayerExtent> {
@@ -586,6 +605,11 @@ mod tests {
 
         fn show(&mut self, image: &mut u8) -> Result<Shown, String> {
             let began = Instant::now();
+            if !std::mem::take(&mut self.held) {
+                return Ok(Shown::NoImage {
+                    acquired_in: began.elapsed(),
+                });
+            }
             if self.slow {
                 std::thread::sleep(SLOW_IMAGE);
             }
@@ -601,10 +625,12 @@ mod tests {
             })
         }
 
-        fn take_back(&mut self, lent: LayerExtent) -> Result<(), String> {
+        fn take_back(&mut self, lent: LayerExtent) -> Result<bool, String> {
+            let made = lent != self.extent;
             self.lent = false;
             self.extent = lent;
-            Ok(())
+            self.held &= !made;
+            Ok(made)
         }
     }
 
@@ -646,6 +672,8 @@ mod tests {
                 extent,
                 lent: false,
                 slow,
+                display_in: PATIENCE,
+                held: false,
                 shown,
             };
             assert_eq!(handoff.start(screen), Ok(()), "started");
@@ -848,12 +876,15 @@ mod tests {
     }
 
     /// The main thread's ends of the ways of a thread of presentation turned by the test itself,
-    /// on its own thread, and what the screen presented.
+    /// on its own thread, and what the screen presented. Every end is held for as long as the
+    /// test: a way whose end is gone would fail the turn that sends into it.
     struct Ways {
         start: SyncSender<TestScreen>,
         frames: SyncSender<Frame<u8>>,
         free: Receiver<u8>,
+        home: Receiver<LayerExtent>,
         back: SyncSender<LayerExtent>,
+        _failure: Receiver<String>,
         seen: Receiver<(u8, ThreadId)>,
         updates: Arc<AtomicUsize>,
     }
@@ -869,9 +900,9 @@ mod tests {
         let (start, start_end) = sync_channel(1);
         let (frames, frames_end) = sync_channel(IMAGES);
         let (free_end, free) = sync_channel(IMAGES);
-        let (home_end, _home) = sync_channel(LENT_PLACES);
+        let (home_end, home) = sync_channel(LENT_PLACES);
         let (back, back_end) = sync_channel(LENT_PLACES);
-        let (failure_end, _failure) = sync_channel(FAILURE_PLACES);
+        let (failure_end, failure) = sync_channel(FAILURE_PLACES);
         let (shown, seen) = sync_channel(SHOWN_PLACES);
         let updates = Arc::new(AtomicUsize::new(0));
         let screen = TestScreen {
@@ -880,6 +911,8 @@ mod tests {
             extent,
             lent,
             slow: false,
+            display_in: PATIENCE,
+            held: false,
             shown,
         };
         assert!(start.try_send(screen).is_ok(), "the screen sent");
@@ -900,7 +933,9 @@ mod tests {
             start,
             frames,
             free,
+            home,
             back,
+            _failure: failure,
             seen,
             updates,
         };
@@ -908,11 +943,11 @@ mod tests {
     }
 
     impl Ways {
-        /// An image handed over, as `post` sends it.
-        fn hand(&self, image: u8) {
+        /// An image of `extent` handed over, as `post` sends it.
+        fn hand(&self, image: u8, extent: LayerExtent) {
             let frame = Frame {
                 image,
-                extent: SMALL,
+                extent,
                 handed: Instant::now(),
             };
             assert!(self.frames.try_send(frame).is_ok(), "handed over");
@@ -924,28 +959,99 @@ mod tests {
         }
     }
 
-    /// The fault: the image of an update with nothing to present was kept, and an image handed
-    /// over later was presented into it, between two updates, its time past. Now it waits for the
-    /// next update.
-    #[test]
-    fn an_image_handed_over_after_an_update_with_nothing_waits_for_the_next_update() {
-        let woken = Arc::new(AtomicUsize::new(0));
-        let (ends, ways) = ways(SMALL, false, &woken);
-        let Ok(mut screen) = ends.start.try_recv() else {
+    /// A thread turned by the test, its ways, and its screen, taken from its way.
+    fn turned(woken: &Arc<AtomicUsize>) -> (ThreadEnds<TestScreen>, Ways, TestScreen, Turns<u8>) {
+        let (ends, ways) = ways(SMALL, false, woken);
+        let Ok(screen) = ends.start.try_recv() else {
             panic!("no screen");
         };
-        let mut turns = Turns::new();
+        (ends, ways, screen, Turns::new())
+    }
+
+    /// The fault: the image of an update with nothing to present was let go at once, and an image
+    /// handed over a moment later waited a whole period for the next update. Now it is presented
+    /// into the image of the update, whose time is not past.
+    #[test]
+    fn an_image_handed_over_after_an_update_with_nothing_is_presented_without_waiting() {
+        let woken = Arc::new(AtomicUsize::new(0));
+        let (ends, ways, mut screen, mut turns) = turned(&woken);
         ways.update();
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
-        ways.hand(7);
+        std::thread::sleep(Duration::from_millis(2));
+        ways.hand(7, SMALL);
+        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
+        assert_eq!(
+            ways.seen.try_recv().map(|(image, _)| image),
+            Ok(7),
+            "it waited for the next update"
+        );
+    }
+
+    /// The image of an update whose time is past is let go: an image handed over after it waits
+    /// for the next update, never presented into an image that would show late.
+    #[test]
+    fn an_image_handed_over_after_the_time_of_an_update_waits_for_the_next_update() {
+        let woken = Arc::new(AtomicUsize::new(0));
+        let (ends, ways, mut screen, mut turns) = turned(&woken);
+        screen.display_in = Duration::ZERO;
+        ways.update();
+        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
+        ways.hand(7, SMALL);
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
         assert!(
             ways.seen.try_recv().is_err(),
             "presented into the image of an update past"
         );
+        screen.display_in = PATIENCE;
         ways.update();
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
         assert_eq!(ways.seen.try_recv().map(|(image, _)| image), Ok(7));
+    }
+
+    /// The fault: an image of a size the surface no longer has, let go, left the image of the
+    /// update kept, and the next image was presented into it. The image of the update goes with
+    /// the image let go: the next waits for the next update.
+    #[test]
+    fn an_image_let_go_for_its_size_lets_the_image_of_the_update_go() {
+        let woken = Arc::new(AtomicUsize::new(0));
+        let (ends, ways, mut screen, mut turns) = turned(&woken);
+        ways.update();
+        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
+        ways.hand(5, LARGE);
+        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
+        assert_eq!(ends.shared.unfit.load(Ordering::Relaxed), 1, "let go");
+        assert_eq!(ways.free.try_recv(), Ok(5), "given back");
+        ways.hand(6, SMALL);
+        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
+        assert!(
+            ways.seen.try_recv().is_err(),
+            "presented into the image of the update of the image let go"
+        );
+        ways.update();
+        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
+        assert_eq!(ways.seen.try_recv().map(|(image, _)| image), Ok(6));
+    }
+
+    /// The fault: a surface lent for a new size came back without the image of the update, let
+    /// go with its images of the size before, and the thread asked it all the same: an update that
+    /// gave no image, counted. The image waits for the next update.
+    #[test]
+    fn a_surface_made_at_a_new_size_asks_no_image_it_let_go() {
+        let woken = Arc::new(AtomicUsize::new(0));
+        let (ends, ways, mut screen, mut turns) = turned(&woken);
+        ways.update();
+        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
+        ends.shared.lend.store(true, Ordering::Release);
+        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
+        assert_eq!(ways.home.try_recv(), Ok(SMALL), "lent");
+        assert!(ways.back.try_send(LARGE).is_ok(), "given back");
+        ways.hand(8, LARGE);
+        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
+        assert!(ways.seen.try_recv().is_err(), "no image to present into");
+        ways.update();
+        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
+        assert_eq!(ways.seen.try_recv().map(|(image, _)| image), Ok(8));
+        assert_eq!(ends.shared.no_image.load(Ordering::Relaxed), 0);
     }
 
     /// The fault: a surface given back after the last turn of the thread stayed in its way, its
@@ -976,8 +1082,8 @@ mod tests {
         };
         let mut turns = Turns::new();
         let cycle = |turns: &mut Turns<u8>, screen: &mut TestScreen| {
-            ways.hand(1);
-            ways.hand(2);
+            ways.hand(1, SMALL);
+            ways.hand(2, SMALL);
             ways.update();
             ends.shared.wake_main.store(true, Ordering::SeqCst);
             let turned = turns.turn(screen, &ends);
