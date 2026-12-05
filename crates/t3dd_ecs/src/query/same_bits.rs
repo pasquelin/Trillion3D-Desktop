@@ -357,13 +357,6 @@ mod tests {
             object: StableId::from_bits(3),
             ..link
         }));
-        let named = ColorSpace::Named(NameKey::new("studio")?);
-        assert!(named.same_bits(&ColorSpace::Named(NameKey::new("studio")?)));
-        assert!(!named.same_bits(&ColorSpace::Named(NameKey::new("stage")?)));
-        assert!(!named.same_bits(&ColorSpace::Srgb));
-        assert!(ColorSpace::Srgb.same_bits(&ColorSpace::Srgb));
-        assert!(!ColorSpace::Srgb.same_bits(&ColorSpace::LinearSrgb));
-        assert!(!PhotometricUnit::Luminance.same_bits(&PhotometricUnit::Exposure));
         Ok(())
     }
 
@@ -382,17 +375,18 @@ mod tests {
             ColorSpace::CieXyzD65,
             ColorSpace::Named(NameKey::new("studio")?),
         ];
-        for (i, left) in spaces.iter().enumerate() {
-            for (j, right) in spaces.iter().enumerate() {
-                assert_eq!(left.same_bits(right), i == j, "{left:?} and {right:?}");
-            }
-        }
-        for (i, left) in PhotometricUnit::ALL.iter().enumerate() {
-            for (j, right) in PhotometricUnit::ALL.iter().enumerate() {
-                assert_eq!(left.same_bits(right), i == j, "{left:?} and {right:?}");
-            }
-        }
+        same_only_to_itself(&spaces);
+        same_only_to_itself(&PhotometricUnit::ALL);
         Ok(())
+    }
+
+    /// Each value of `values` is the same as itself and differs from every other.
+    fn same_only_to_itself<T: SameBits + core::fmt::Debug>(values: &[T]) {
+        for (i, left) in values.iter().enumerate() {
+            for (j, right) in values.iter().enumerate() {
+                assert_eq!(left.same_bits(right), i == j, "{left:?} and {right:?}");
+            }
+        }
     }
 
     #[test]
