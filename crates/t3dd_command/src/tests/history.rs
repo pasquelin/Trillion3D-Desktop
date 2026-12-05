@@ -504,6 +504,47 @@ fn the_cursor_of_the_list_skips_no_step_when_the_oldest_leaves() -> Outcome {
 }
 
 #[test]
+fn a_restored_step_and_a_step_done_after_the_clear_are_both_found() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let id = document(0);
+    let record = |track: &mut Track, seq: u32| {
+        track.history.record(
+            &scope(seq, StepGroup::Call),
+            id,
+            Box::new(SetValue {
+                before: 0,
+                after: 1,
+            }),
+        )
+    };
+    record(&mut track, 1)?;
+    record(&mut track, 2)?;
+    track.history.clear(id)?;
+    record(&mut track, 3)?;
+    // The reserve goes back under the step done since: the numbers stay in their order.
+    track.history.restore(id)?;
+    let mut source = interface();
+    for wanted in [1, 3] {
+        let args = format!(r#"{{"document":"0v1","step":{wanted}}}"#);
+        let one = call_on_track(
+            &registry,
+            &mut track,
+            &mut source,
+            CallRequest::json("history.get", &args),
+        )?;
+        let one = one
+            .result_as::<crate::commands::HistoryPage>()
+            .ok_or("a step")?;
+        assert_eq!(
+            one.steps.iter().map(|step| step.step).collect::<Vec<_>>(),
+            [wanted]
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn group_undo_refused_under_a_newer_step() -> Outcome {
     let mut store = HistoryStore::new(bounds());
     let mut documents = OpenDocuments::default();
