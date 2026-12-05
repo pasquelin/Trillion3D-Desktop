@@ -10154,9 +10154,9 @@ impl GivenUp {
 /// made refuses it from now: the position dragged in its field, the colour chosen in its picker, a
 /// handle of the view dragged; a text typed after the world was called, in the same image (what
 /// was typed before is validated at that call, [`Running::leave_typed_edits`]): the name in the
-/// details or over a row of the tree, the position or the colour. Each is left as it was before, no step of undo; what it showed of the world
-/// on the way is to be put back by what it gives ([`GivenUp::put_back`]). The one writing of that
-/// moment.
+/// details or over a row of the tree, the position or the colour ([`WORLD_FIELDS`]). Each is left
+/// as it was before, no step of undo; what it showed of the world on the way is to be put back by
+/// what it gives ([`GivenUp::put_back`]). The one writing of that moment.
 fn give_up_edits(inputs: &mut Inputs, under_way: UnderWay<'_>) -> GivenUp {
     inputs.actor_name.give_up();
     inputs.rename.give_up();
