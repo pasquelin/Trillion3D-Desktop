@@ -421,15 +421,15 @@ fn walk_references(
 ) {
     let desc = value.type_desc();
     let item = desc.item();
-    let mut items_followed = followed;
-    if let Some(item) = item
-        && !followed
-    {
-        match judged.verdict(item.type_desc()) {
-            Verdict::No => return,
-            verdict => items_followed = verdict != Verdict::Long,
+    let items_followed = match item {
+        Some(item) if !followed => {
+            let Some(items_followed) = judged.verdict(item.type_desc()).walk() else {
+                return;
+            };
+            items_followed
         }
-    }
+        _ => followed,
+    };
     #[cfg(test)]
     VISITED.set(VISITED.get().saturating_add(1));
     let items = item.is_some();
@@ -449,21 +449,19 @@ fn walk_references(
     let mut index = 0;
     while let Some(field) = value.field_mut(index) {
         if !replaced_handle(field, map) {
-            let verdict = if items {
-                None
+            let walk = if items {
+                Some(items_followed)
             } else {
-                Some(
-                    judged.verdict(
+                judged
+                    .verdict(
                         named
                             .get(index)
                             .map_or_else(|| field.type_desc(), FieldDesc::type_desc),
-                    ),
-                )
+                    )
+                    .walk()
             };
-            match verdict {
-                None => walk_references(field, map, judged, items_followed),
-                Some(Verdict::No) => {}
-                Some(verdict) => walk_references(field, map, judged, verdict != Verdict::Long),
+            if let Some(followed) = walk {
+                walk_references(field, map, judged, followed);
             }
         }
         index += 1;
@@ -530,6 +528,18 @@ enum Verdict {
     /// Its own chain of containers is longer than a judgment follows: a value of it may hold
     /// one, and its items are judged on their own.
     Long,
+}
+
+impl Verdict {
+    /// What a walk does with a part of this verdict: `None` for « no », not walked; otherwise
+    /// whether the judgment followed its whole chain of containers (`followed` of
+    /// `walk_references`).
+    fn walk(self) -> Option<bool> {
+        match self {
+            Self::No => None,
+            verdict => Some(verdict != Self::Long),
+        }
+    }
 }
 
 /// The room of `Judged`: as many verdicts as the composites a judgment may enter.
