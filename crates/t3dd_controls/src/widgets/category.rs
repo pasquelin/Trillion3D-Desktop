@@ -357,10 +357,7 @@ impl Shelves {
     /// The thing under the pointer that cannot be added now, of `catalog`, and where it lies:
     /// what its bubble, which says why, hangs from. Kept with the thing as the pointer met it or
     /// the panel was last drawn, never laid again to be read.
-    pub fn greyed_under<C: Catalog + ?Sized>(
-        &self,
-        catalog: &C,
-    ) -> Option<((usize, usize), Rect)> {
+    pub fn greyed_under<C: Catalog + ?Sized>(&self, catalog: &C) -> Option<((usize, usize), Rect)> {
         self.hover
             .filter(|hover| !catalog.playable(hover.at.0, hover.at.1))
             .map(|hover| (hover.at, hover.rect))

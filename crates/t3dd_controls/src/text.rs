@@ -496,15 +496,7 @@ impl Text {
 
     /// Draws `icon` in `color`, its square of `size` pixels at `x`, `y`: rasterized the first
     /// time at that side, then only mixed. No allocation.
-    pub fn icon(
-        &self,
-        canvas: &mut Canvas,
-        icon: Icon,
-        x: i64,
-        y: i64,
-        size: i64,
-        color: Pixel,
-    ) {
+    pub fn icon(&self, canvas: &mut Canvas, icon: Icon, x: i64, y: i64, size: i64, color: Pixel) {
         self.icons
             .borrow_mut()
             .draw(canvas, icon, (x, y), size, color);
@@ -758,13 +750,7 @@ impl Text {
 
     /// `text` in `style`, cut between clusters of characters at `cut` with an ellipsis if it is
     /// wider than `room` pixels. When even the ellipsis is wider, nothing stays.
-    pub fn fit_cut<'t>(
-        &self,
-        style: Style,
-        text: &'t str,
-        room: i64,
-        cut: Cut,
-    ) -> Fitted<'t> {
+    pub fn fit_cut<'t>(&self, style: Style, text: &'t str, room: i64, cut: Cut) -> Fitted<'t> {
         let room = room as f32;
         let whole = self.lay(style, [text, ""], 0.0, None);
         if whole <= room {

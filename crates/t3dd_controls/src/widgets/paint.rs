@@ -104,12 +104,7 @@ pub fn rounded(
 /// Draws the edge of `rect` in `ink`, `edge` pixels thick inside it, its corners rounded by
 /// `radius`, dashed along its length: from the start of its top side, round the corners, `dash`
 /// pixels drawn, then `dash` left. Smoothed as [`rounded`]; only the ring of the edge is visited.
-pub fn dashed(
-    canvas: &mut Canvas,
-    rect: Rect,
-    radius: i64,
-    (ink, edge, dash): (Pixel, i64, i64),
-) {
+pub fn dashed(canvas: &mut Canvas, rect: Rect, radius: i64, (ink, edge, dash): (Pixel, i64, i64)) {
     if rect.w <= 0 || rect.h <= 0 {
         return;
     }

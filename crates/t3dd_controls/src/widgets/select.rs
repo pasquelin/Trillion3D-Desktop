@@ -177,14 +177,7 @@ impl Select {
     }
 
     /// Draws the field of the select at `rect`, showing `label`.
-    pub fn draw(
-        &self,
-        canvas: &mut Canvas,
-        text: &Text,
-        look: &Look,
-        rect: Rect,
-        label: &str,
-    ) {
+    pub fn draw(&self, canvas: &mut Canvas, text: &Text, look: &Look, rect: Rect, label: &str) {
         self.draw_in(canvas, (text, look), rect, (label, look.text));
     }
 

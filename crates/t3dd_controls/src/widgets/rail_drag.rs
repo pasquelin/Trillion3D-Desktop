@@ -41,12 +41,7 @@ impl RailDrag {
     /// Draws the ghost of the icon `icon` carried, in the place `rect` it was carried from: its
     /// glyph alone, faded as a ghost (the button of a rail, no ground), holding its place while
     /// it is carried away.
-    pub fn draw_ghost(
-        canvas: &mut Canvas,
-        (text, look): (&Text, &Look),
-        icon: Icon,
-        rect: Rect,
-    ) {
+    pub fn draw_ghost(canvas: &mut Canvas, (text, look): (&Text, &Look), icon: Icon, rect: Rect) {
         let (side, _) = ToolButton::sizes(look, ToolHost::Rail);
         let corner = (rect.x + (rect.w - side) / 2, rect.y + (rect.h - side) / 2);
         let ink = crate::canvas::mix(look.chassis, look.muted, look.rail_ghost_share);

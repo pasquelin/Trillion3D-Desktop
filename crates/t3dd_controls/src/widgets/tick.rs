@@ -129,13 +129,7 @@ impl Checkbox {
     /// edge the edge of a field at the small radius, and when ticked the mark in the color of text
     /// at its middle, of the side of a mark of the look ([`Look::tick_mark`]); greyed when
     /// it cannot be played. Nothing changes under the pointer, and no ring shows the focus.
-    pub fn draw(
-        &self,
-        canvas: &mut Canvas,
-        (text, look): (&Text, &Look),
-        rect: Rect,
-        on: bool,
-    ) {
+    pub fn draw(&self, canvas: &mut Canvas, (text, look): (&Text, &Look), rect: Rect, on: bool) {
         let disabled = self.disabled;
         paint::rounded(
             canvas,

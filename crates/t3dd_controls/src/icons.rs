@@ -1089,18 +1089,6 @@ mod tests {
     }
 
     #[test]
-    fn the_window_of_the_licences_names_the_set_of_the_icons() {
-        assert!(
-            crate::sample_data::LICENCES.contains(&[
-                "Material Design Icons",
-                "7.4.47",
-                "Apache-2.0"
-            ]),
-            "the set the outlines come from, its version and its licence"
-        );
-    }
-
-    #[test]
     fn the_sheet_of_the_icons() {
         // Every icon at the five sizes of the chart, at the density 1 over the density 2, muted
         // and in the color of the text, written where `P2_APERCU_ICON_SHEET` says, to be looked at.

@@ -49,11 +49,7 @@ impl PanelHead {
 
     /// Where the buttons of the head at `rect` with `count` tools lie: each tool, then the button
     /// that closes.
-    pub fn buttons(
-        look: &Look,
-        rect: Rect,
-        count: usize,
-    ) -> (impl Iterator<Item = Rect>, Rect) {
+    pub fn buttons(look: &Look, rect: Rect, count: usize) -> (impl Iterator<Item = Rect>, Rect) {
         let (tools, _, close) = Self::places(look, rect, count);
         (tools, close)
     }
@@ -73,12 +69,7 @@ impl PanelHead {
 
     /// Draws the head at `rect` of what is no panel and closes not (the centre with no document
     /// open): its title alone, as a panel's.
-    pub fn draw_title(
-        canvas: &mut Canvas,
-        (text, look): (&Text, &Look),
-        rect: Rect,
-        title: &str,
-    ) {
+    pub fn draw_title(canvas: &mut Canvas, (text, look): (&Text, &Look), rect: Rect, title: &str) {
         let (start, end) = look.panel_head_inset;
         let top = text.centred(Style::Title, rect.y, rect.h);
         text.draw_within(

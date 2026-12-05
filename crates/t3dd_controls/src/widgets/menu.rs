@@ -913,11 +913,7 @@ impl Menu {
     /// Takes `event` of the window that opened the list of `lines` (the list lies in a surface of
     /// its own): the keys go to the list; a press or the wheel there, or the loss of the focus,
     /// close it.
-    pub fn event_opener<L: Lines + ?Sized>(
-        &mut self,
-        event: Event<'_>,
-        lines: &L,
-    ) -> Intent {
+    pub fn event_opener<L: Lines + ?Sized>(&mut self, event: Event<'_>, lines: &L) -> Intent {
         match event {
             Event::Key(key, _) => self.key(key, lines),
             Event::Down(..) | Event::Secondary(..) | Event::Wheel(..) | Event::FocusLost => {

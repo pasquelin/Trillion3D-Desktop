@@ -174,12 +174,7 @@ impl WindowHead {
     }
 
     /// Takes `event` for a head `width` wide: the button of the window it draws that is pressed.
-    pub fn event(
-        &mut self,
-        event: Event<'_>,
-        look: &Look,
-        width: i64,
-    ) -> Option<WindowButton> {
+    pub fn event(&mut self, event: Event<'_>, look: &Look, width: i64) -> Option<WindowButton> {
         if !event.is_pointer() {
             return None;
         }
@@ -198,13 +193,7 @@ impl WindowHead {
     /// window other than the main one, `title` centred on the width and on the line of the buttons,
     /// cut with an ellipsis clear of the buttons at either end, the rule under the bar, and the
     /// buttons of the window where the system draws none.
-    pub fn draw(
-        &self,
-        canvas: &mut Canvas,
-        (text, look): (&Text, &Look),
-        width: i64,
-        title: &str,
-    ) {
+    pub fn draw(&self, canvas: &mut Canvas, (text, look): (&Text, &Look), width: i64, title: &str) {
         let height = self.height(look);
         canvas.fill(0, 0, width, height, look.chassis);
         if !self.main && height > 0 {

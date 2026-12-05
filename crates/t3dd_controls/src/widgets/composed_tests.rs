@@ -389,11 +389,7 @@ fn the_list_at_the_end_of_the_bar_keeps_one_category_by_a_surface_of_its_own() {
         0,
         "nothing in the ink of a choice"
     );
-    assert_eq!(
-        crate::labels::Label::PlaceCategory.text(crate::labels::Language::French),
-        all,
-        "the web editor's word"
-    );
+    assert_eq!("Catégorie", all, "the web editor's word");
     assert_eq!(
         panel.event_listed(
             Event::Down(at_list, NONE),
@@ -1608,24 +1604,47 @@ fn prompt_line(look: &Look, text: &Text) -> PropertyLine {
     PropertyLine::stacked(Rect::new(0, 0, 400, name), (look.gap, area))
 }
 
+/// The fields of the form of a generation, as the editor's model of example declares them (its
+/// words in French): the prompt, a box of four lines that holds 512 bytes, then the size of the
+/// image, the steps and the seed.
+fn generation_fields() -> [FormField<'static>; 5] {
+    let side = FormKind::Number(NumberSpec::new(64.0, 0).within(256.0, 2048.0));
+    let field = |name, kind, required, default| FormField {
+        name,
+        kind,
+        required,
+        default,
+        unbuilt: false,
+        tool: None,
+    };
+    [
+        field("Invite", FormKind::Text(512, 4), true, FormValue::Text("")),
+        field("Largeur (px)", side, false, FormValue::Number(1024.0)),
+        field("Hauteur (px)", side, false, FormValue::Number(1024.0)),
+        field(
+            "Étapes",
+            FormKind::Number(NumberSpec::new(1.0, 0).within(1.0, 50.0)),
+            false,
+            FormValue::Number(28.0),
+        ),
+        field(
+            "Graine",
+            FormKind::Number(NumberSpec::new(1.0, 0).within(0.0, 4_294_967_295.0)),
+            false,
+            FormValue::Number(0.0),
+        ),
+    ]
+}
+
 /// The prompt of the generation, as the web editor's (`LongText`, a stacked `PropertyRow` over a
 /// `TextArea` of four rows): its name above its box, muted; its box the width of the line, four
 /// lines high, with no button that puts back its default; Enter breaks a line and sends nothing;
 /// the arrows up and down move from line to line; a click on a line puts the caret on it.
 #[test]
 fn the_prompt_stands_under_its_name_on_four_lines_and_enter_breaks_a_line() {
-    use crate::labels::Language;
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = (Rect::new(0, 0, 400, 600), 0);
-    let fields =
-        crate::sample_data::GENERATION_FIELDS.map(|(name, kind, required, default)| FormField {
-            name: name.text(Language::French),
-            kind,
-            required,
-            default,
-            unbuilt: false,
-            tool: None,
-        });
+    let fields = generation_fields();
     let line = prompt_line(&look, &text);
     let prompt = line.control;
     assert_eq!((prompt.x, prompt.w), (0, 400), "the width of the line");
@@ -1765,19 +1784,10 @@ fn danger_within(canvas: &Canvas, look: &Look, rect: Rect) -> bool {
 /// lines under it moved down by the room of the alert; typed in, the alert goes at once.
 #[test]
 fn the_prompt_of_the_generation_says_it_is_refused_under_it_only_once_a_sending_was_tried() {
-    use crate::labels::Language;
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = (Rect::new(0, 0, 400, 600), 0);
     // The panel's fields, played as they will be once the engine generates.
-    let fields =
-        crate::sample_data::GENERATION_FIELDS.map(|(name, kind, required, default)| FormField {
-            name: name.text(Language::French),
-            kind,
-            required,
-            default,
-            unbuilt: false,
-            tool: None,
-        });
+    let fields = generation_fields();
     let prompt_line = prompt_line(&look, &text);
     let prompt = prompt_line.control;
     // The lines under it lie lower by what its name and its box take past a control.

@@ -562,13 +562,7 @@ impl Scroller {
     /// Takes `event` for the view at `view` showing `content` pixels: whether the bar took it (the
     /// wheel scrolled it, its thumb moved or is held, a press went down on it, or the release of
     /// that press), when what lies under it must not.
-    pub fn event(
-        &mut self,
-        event: Event<'_>,
-        look: &Look,
-        view: Rect,
-        content: i64,
-    ) -> bool {
+    pub fn event(&mut self, event: Event<'_>, look: &Look, view: Rect, content: i64) -> bool {
         self.offset = bounded(self.offset, content, view.h);
         // The fraction kept, unless the offset was moved from outside (revealed, set back).
         let exact = if self.exact.round() as i64 == self.offset {

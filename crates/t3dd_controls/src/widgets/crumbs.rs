@@ -106,14 +106,7 @@ impl Crumbs {
     }
 
     /// Draws the trail at `rect` of `items`.
-    pub fn draw(
-        &self,
-        canvas: &mut Canvas,
-        text: &Text,
-        look: &Look,
-        rect: Rect,
-        items: &[&str],
-    ) {
+    pub fn draw(&self, canvas: &mut Canvas, text: &Text, look: &Look, rect: Rect, items: &[&str]) {
         let style = CRUMB_STYLE;
         let top = text.centred(style, rect.y, rect.h);
         let first = Self::first(text, look, rect, items);

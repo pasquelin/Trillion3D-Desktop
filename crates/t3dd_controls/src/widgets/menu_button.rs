@@ -428,14 +428,7 @@ impl MenuButton {
     }
 
     /// Draws the button at `rect` with `label`: its ground, its word at its start, its chevron.
-    pub fn draw(
-        &self,
-        canvas: &mut Canvas,
-        text: &Text,
-        look: &Look,
-        rect: Rect,
-        label: &str,
-    ) {
+    pub fn draw(&self, canvas: &mut Canvas, text: &Text, look: &Look, rect: Rect, label: &str) {
         Button::draw(
             canvas,
             text,

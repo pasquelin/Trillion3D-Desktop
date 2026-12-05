@@ -202,13 +202,7 @@ pub struct Tagged<'a> {
 impl Tagged<'_> {
     /// Draws it from `x` in the band `y`, `height` high, within `room` pixels (its words cut with
     /// an ellipsis past it); where its words end.
-    pub fn write(
-        &self,
-        canvas: &mut Canvas,
-        text: &Text,
-        band: (i64, i64, i64),
-        room: i64,
-    ) -> i64 {
+    pub fn write(&self, canvas: &mut Canvas, text: &Text, band: (i64, i64, i64), room: i64) -> i64 {
         let (x, y, height) = band;
         let (side, gap) = self.sizes;
         let (icon, tint) = self.glyph;
@@ -232,12 +226,7 @@ impl Tagged<'_> {
     }
 
     /// Draws it ending at `right` in the band `y`, `height` high; where its glyph starts.
-    pub fn write_right(
-        &self,
-        canvas: &mut Canvas,
-        text: &Text,
-        band: (i64, i64, i64),
-    ) -> i64 {
+    pub fn write_right(&self, canvas: &mut Canvas, text: &Text, band: (i64, i64, i64)) -> i64 {
         let (right, y, height) = band;
         let (words, style, color) = self.words;
         let start = Words::write_right(canvas, text, (right, y, height), (style, color), words);

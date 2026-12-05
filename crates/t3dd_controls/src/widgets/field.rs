@@ -257,13 +257,7 @@ impl TextField {
     }
 
     /// Takes `event` for the field at `rect`; gives what the user meant.
-    pub fn event(
-        &mut self,
-        event: Event<'_>,
-        rect: Rect,
-        look: &Look,
-        text: &Text,
-    ) -> Intent {
+    pub fn event(&mut self, event: Event<'_>, rect: Rect, look: &Look, text: &Text) -> Intent {
         let inner = self.inner(rect, look);
         self.event_in(event, (rect, inner), look, text)
     }

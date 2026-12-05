@@ -103,11 +103,7 @@ impl Button {
     }
 
     /// The width of a button showing `label`, `glyph` before it if any.
-    pub fn width_with(
-        text: &Text,
-        look: &Look,
-        (label, glyph): (&str, Option<Icon>),
-    ) -> i64 {
+    pub fn width_with(text: &Text, look: &Look, (label, glyph): (&str, Option<Icon>)) -> i64 {
         let glyph = glyph.map_or(0, |_| look.glyph_row + look.label_glyph_gap);
         text.width(look.button_style, label) + glyph + 2 * look.button_padding
     }
