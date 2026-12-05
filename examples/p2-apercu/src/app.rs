@@ -4216,7 +4216,6 @@ impl Running {
         let editor = &mut self.session.editor;
         let forgotten = editor.history.carry_over(renamed);
         editor.chosen = editor.chosen.and_then(renamed);
-        self.naming = self.naming.and_then(renamed);
         if forgotten > 0 {
             eprintln!("p2-apercu: {forgotten} edits of boxes no longer there forgotten");
         }
