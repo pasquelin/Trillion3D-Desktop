@@ -60,11 +60,10 @@ impl<D: Declared> FrozenTable<D> {
         for (rank, &(decl, module)) in entries.iter().enumerate() {
             let at = u16::try_from(rank).map_err(|_| EcsError::Full)?;
             let name = decl.desc().stable_name;
-            let first = by_type
-                .get(&decl.value_type())
-                .or_else(|| by_name.get(name))
-                .copied();
-            if let Some(first) = first {
+            // Inserted at once: a refusal ends the table, the rank left in it does not matter.
+            let same_type = by_type.insert(decl.value_type(), at);
+            let same_name = by_name.insert(name, at);
+            if let Some(first) = same_type.or(same_name) {
                 return Err(EcsError::DuplicateType {
                     name,
                     first: entries
@@ -73,8 +72,6 @@ impl<D: Declared> FrozenTable<D> {
                     second: module,
                 });
             }
-            by_type.insert(decl.value_type(), at);
-            by_name.insert(name, at);
         }
         Ok(Self { entries, by_type })
     }
