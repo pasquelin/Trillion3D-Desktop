@@ -5,7 +5,7 @@
 
 use bench_runner::{
     Context, CpuLevel, Gap, Stop, at_level, command_line, machine_cpu,
-    noise_rule_text_with_the_clock, output_of, setting_text, text_in,
+    noise_rule_text_with_the_clock, output_of, quantile, setting_text, text_in,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -717,17 +717,6 @@ pub fn summary(values: &mut [f64]) -> Value {
     })
 }
 
-/// The `q` quantile of sorted values, interpolated between the two nearest ranks.
-fn quantile(sorted: &[f64], q: f64) -> f64 {
-    if sorted.is_empty() {
-        return f64::NAN;
-    }
-    let at = q.clamp(0.0, 1.0) * (sorted.len() - 1) as f64;
-    // Whole numbers already, between 0 and the last rank: the conversions drop nothing.
-    let (low, high) = (at.floor() as usize, at.ceil() as usize);
-    sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
-}
-
 /// The rule of noise of DEC-103 as a result writes it (`noise_rule`), in the common words of
 /// `bench_runner`: the clock's case only where a verdict reads the step of the clock.
 pub fn noise_rule() -> String {
@@ -901,12 +890,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quantiles_are_interpolated() {
-        assert_eq!(quantile(&[5.0], 0.99), 5.0);
-        let even = [1.0, 2.0, 3.0, 4.0];
-        assert_eq!(quantile(&even, 0.5), 2.5);
-        let hundred: Vec<f64> = (0..101).map(f64::from).collect();
-        assert_eq!(quantile(&hundred, 0.99), 99.0);
+    fn a_summary_sorts_its_values_and_is_the_count_alone_when_empty() {
         let mut values = vec![3.0, 1.0, 2.0];
         let s = summary(&mut values);
         assert_eq!(s["p50"], json!(2.0));

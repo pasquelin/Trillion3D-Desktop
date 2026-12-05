@@ -29,7 +29,9 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
 
 - **Les petites pièces d'un banc et de son programme mesuré** (`src/lib.rs`), une écriture
   chacune, au lieu d'une copie par banc : `quantile(triées, q)`, le quantile `q` de valeurs
-  triées, interpolé entre les deux rangs voisins, 0 quand il n'y en a aucune ;
+  triées, interpolé entre les deux rangs voisins ; d'une série vide, aucun : pas un nombre
+  (`NaN`), que le JSON d'un résultat écrit `null`, à côté du compte de la série (un 0 se lirait
+  comme une mesure) ;
   `ParamsReader(&json)`, la lecture des réglages qu'une commande donne à son programme mesuré
   (`--params`), `whole` (un nombre entier) et `texts` (une liste de textes), un champ absent ou
   mal formé étant une erreur, jamais un défaut du programme ; `build_description()`, ce pour quoi
@@ -40,9 +42,15 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `machine_facts()`, la machine telle que l'enveloppe d'un résultat l'écrit (`machine` : modèle,
   puce, cœurs, mémoire, système), la seule lecture de ces faits, pour l'enveloppe et pour un banc
   qui compare un résultat à cette machine.
-  Servent : `ordonnanceur` (sa commande et son programme `timed/`). Les copies d'autres bancs
-  (`quantile` de plusieurs, `Reader` et `compiled()` de leurs programmes mesurés) restent les
-  leurs jusqu'à un lot de ménage.
+  Servent : `ordonnanceur` (sa commande et son programme `timed/`) ; `quantile`, la seule
+  écriture du dépôt pour les bancs qui en dépendent : `prep-commandes-common`, `prep-ecs`,
+  `prep-frame-attente` (`timed/`), `prep-maths`, `prep-memoire`, `prep-ordonnanceur` (sa
+  commande et sa sonde), `prep-pistes`, `prep-reglages-formats`, `prep-reglages-lecture`
+  (`timed/`), `prep-scene-formats`, `prep-temps-rationnel` (`timed/`). Le ménage du 2026-12-05
+  a retiré leurs copies, qui rendaient pour une série vide les unes 0, les autres `NaN`, les
+  dernières une panique ; les résultats versés avant gardent ce qu'elles y écrivaient (0 pour
+  `earliness_ns` de `prep-frame-attente` quand aucun appel ne revient en avance). Les copies de
+  `Reader` et `compiled()` des programmes mesurés restent les leurs jusqu'à un lot de ménage.
 
 - **Le générateur pseudo-aléatoire** (`SplitMix64`, `src/split_mix.rs`) : SplitMix64, la même
   suite pour une graine sur toute machine, écrit une fois. `new(état)` part de l'état donné (la

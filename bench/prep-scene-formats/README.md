@@ -361,8 +361,8 @@ ses budgets (`result.results.reading_aid`), et chaque comparaison avec son verdi
   chaque tour.
 - **Cadre de mesure : diffère de la demande.** La demande nomme `criterion` 0.8.2 ou `divan`
   0.1.21 (contraintes communes). Le banc a son propre chronométrage : `calibrate` et `measure`
-  dans `work/src/timing.rs`, les statistiques par `stats` et `quantile` dans
-  `src/summary.rs`, comme `prep-maths`.
+  dans `work/src/timing.rs`, les statistiques par `stats` dans `src/summary.rs`, comme
+  `prep-maths`, et le quantile commun des bancs (`bench_runner::quantile`).
 
   *Pourquoi.* Le protocole demande ce qu'aucun des deux n'offre :
   - les cas d'une même partie **alternés échantillon par échantillon**, dans un ordre mélangé
@@ -382,8 +382,8 @@ ses budgets (`result.results.reading_aid`), et chaque comparaison avec son verdi
   un échauffement par cas et par taille ; un nombre de passes calibré pour qu'un échantillon
   dure au moins `T3DD_PREP_SCENE_FORMATS_SAMPLE_MS` ; la médiane, les quartiles et l'écart
   interquartile de tous les échantillons, au moins 10 pour une mesure, jamais le meilleur ;
-  les échantillons bruts publiés ; le calcul des quantiles testé
-  (`quantiles_of_one_an_even_count_and_twenty_one`).
+  les échantillons bruts publiés ; le calcul des quantiles testé dans `bench/shared`
+  (`quantiles_are_interpolated_between_ranks`, `an_empty_series_has_no_quantile`).
 
   *Ce qu'il ne donne pas :* l'analyse de `criterion` (intervalles de confiance par
   rééchantillonnage, repérage des valeurs aberrantes). La règle de bruit de la demande en

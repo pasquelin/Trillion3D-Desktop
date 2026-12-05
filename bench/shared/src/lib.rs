@@ -2510,10 +2510,12 @@ fn declared<'a>(source: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// The `q` quantile of `sorted` values (`q` in [0, 1]), interpolated between the two nearest
-/// ranks; 0 when there is none.
+/// ranks. Not a number when there is none: an empty series has no quantile, and a figure of 0
+/// would read as one; a result writes it `null` (`serde_json` writes no number for it), beside
+/// the count of the series.
 pub fn quantile(sorted: &[f64], q: f64) -> f64 {
     if sorted.is_empty() {
-        return 0.0;
+        return f64::NAN;
     }
     let at = q * (sorted.len() - 1) as f64;
     // Whole numbers already, between 0 and the last rank (`q` is in [0, 1]): the conversions
@@ -2615,7 +2617,18 @@ mod tests {
         assert!((quantile(&sorted, 0.99) - 4.96).abs() < 1e-9);
         assert_eq!(quantile(&[1.0, 2.0], 0.5), 1.5);
         assert_eq!(quantile(&[7.0], 0.99), 7.0);
-        assert_eq!(quantile(&[], 0.5), 0.0);
+        let thousand: Vec<f64> = (0..1000).map(f64::from).collect();
+        assert!((quantile(&thousand, 0.999) - 998.001).abs() < 1e-9);
+    }
+
+    /// An empty series has no quantile: not a number, which a result writes `null`, never a
+    /// figure of 0.
+    #[test]
+    fn an_empty_series_has_no_quantile() {
+        for q in [0.0, 0.25, 0.5, 0.99, 1.0] {
+            assert!(quantile(&[], q).is_nan(), "{q}");
+        }
+        assert_eq!(json!({ "p50": quantile(&[], 0.5) }), json!({ "p50": null }));
     }
 
     #[test]

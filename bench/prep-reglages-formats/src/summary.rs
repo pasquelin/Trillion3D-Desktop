@@ -2,7 +2,7 @@
 //! a build put together, their statistics, the comparisons, and the figures each rule of
 //! decision of the demand reads.
 
-use bench_runner::{noise_gap, noise_threshold};
+use bench_runner::{noise_gap, noise_threshold, quantile};
 use serde_json::{Value, json};
 
 /// The candidate every comparison is made against: the one the design keeps.
@@ -82,14 +82,6 @@ pub fn first_run(result: &mut Value) {
         case["passes_per_sample"] = json!([passes]);
         case["samples_per_run"] = json!([count]);
     }
-}
-
-/// The `q` quantile of sorted values, interpolated between the two nearest ranks.
-pub fn quantile(sorted: &[f64], q: f64) -> f64 {
-    let at = q * (sorted.len().saturating_sub(1)) as f64;
-    // Whole numbers already, between 0 and the last rank (`q` is in [0, 1]).
-    let (low, high) = (at.floor() as usize, at.ceil() as usize);
-    sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
 }
 
 /// Median, p95, quartiles and interquartile range of `samples`; null when there are none.
@@ -419,17 +411,6 @@ mod tests {
             "id": id, "part": part, "load": "flat-1000", "candidate": candidate, "values": 10,
             "passes_per_sample": 2, "samples_ns_per_pass": samples,
         })
-    }
-
-    #[test]
-    fn quantiles_of_one_an_even_count_and_thirty() {
-        assert_eq!(quantile(&[5.0], 0.95), 5.0);
-        let even = [1.0, 2.0, 3.0, 4.0];
-        assert_eq!(quantile(&even, 0.5), 2.5);
-        assert_eq!(quantile(&even, 0.25), 1.75);
-        let thirty: Vec<f64> = (0..30).map(f64::from).collect();
-        assert_eq!(quantile(&thirty, 0.5), 14.5);
-        assert!((quantile(&thirty, 0.95) - 27.55).abs() < 1e-9);
     }
 
     #[test]

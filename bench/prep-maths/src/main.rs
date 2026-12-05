@@ -42,7 +42,7 @@
 
 use bench_runner::{
     Bench, Context, Stop, command_line, git, noise_gap, noise_rule_text, noise_threshold,
-    output_of, setting_text, text_in, whole_setting,
+    output_of, quantile, setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -824,15 +824,6 @@ fn summarise(result: &mut Value) {
     }
 }
 
-/// The `q` quantile of sorted values, interpolated between the two nearest ranks.
-fn quantile(sorted: &[f64], q: f64) -> f64 {
-    let at = q * (sorted.len().saturating_sub(1)) as f64;
-    // Whole numbers already, between 0 and the last rank (`q` is in [0, 1]): the conversions
-    // drop nothing.
-    let (low, high) = (at.floor() as usize, at.ceil() as usize);
-    sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
-}
-
 /// One timed case of one variant.
 struct Timed<'a> {
     variant: &'static str,
@@ -1168,20 +1159,6 @@ mod tests {
             .iter()
             .find(|v| v.name == name)
             .unwrap_or(&VARIANTS[0])
-    }
-
-    #[test]
-    fn quantiles_of_one_an_even_count_and_twenty_one() {
-        assert_eq!(quantile(&[5.0], 0.5), 5.0);
-        assert_eq!(quantile(&[5.0], 0.25), 5.0);
-        let even = [1.0, 2.0, 3.0, 4.0];
-        assert_eq!(quantile(&even, 0.5), 2.5);
-        assert_eq!(quantile(&even, 0.25), 1.75);
-        assert_eq!(quantile(&even, 0.75), 3.25);
-        let twenty_one: Vec<f64> = (0..21).map(f64::from).collect();
-        assert_eq!(quantile(&twenty_one, 0.5), 10.0);
-        assert_eq!(quantile(&twenty_one, 0.25), 5.0);
-        assert_eq!(quantile(&twenty_one, 0.75), 15.0);
     }
 
     #[test]

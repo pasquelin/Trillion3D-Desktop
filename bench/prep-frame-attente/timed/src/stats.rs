@@ -1,21 +1,9 @@
-//! Statistics over the samples of a series: quantiles interpolated between the two nearest
-//! ranks (the method of the other benches of P1), and the mean. The noise rule of DEC-103 and the
-//! step of the clock it reads are bench/shared's (`noise_gap`, `clock_step_ns`).
+//! Statistics over the samples of a series: quantiles and the mean. The quantiles (none for an
+//! empty series, written `null`), the noise rule of DEC-103 and the step of the clock it reads
+//! are bench/shared's (`quantile`, `noise_gap`, `clock_step_ns`).
 
+use bench_runner::quantile;
 use serde_json::{Value, json};
-
-/// The `q` quantile of sorted values, interpolated between the two nearest ranks; 0 when
-/// there is none.
-pub fn quantile(sorted: &[f64], q: f64) -> f64 {
-    if sorted.is_empty() {
-        return 0.0;
-    }
-    let at = q * (sorted.len() - 1) as f64;
-    // Whole numbers already, between 0 and the last rank (`q` is in [0, 1]): the conversions
-    // drop nothing.
-    let (low, high) = (at.floor() as usize, at.ceil() as usize);
-    sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
-}
 
 /// The median and the interquartile range of sorted values, the two numbers the noise rule
 /// reads.
@@ -80,17 +68,6 @@ pub fn lowest_mean(sorted: &[u64], kept_percent: usize) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn quantiles_of_one_an_even_count_and_a_thousand() {
-        assert_eq!(quantile(&[5.0], 0.999), 5.0);
-        let even = [1.0, 2.0, 3.0, 4.0];
-        assert_eq!(quantile(&even, 0.5), 2.5);
-        assert_eq!(quantile(&even, 0.25), 1.75);
-        let thousand: Vec<f64> = (0..1000).map(f64::from).collect();
-        assert!((quantile(&thousand, 0.999) - 998.001).abs() < 1e-9);
-        assert_eq!(quantile(&[], 0.5), 0.0);
-    }
 
     #[test]
     fn a_summary_sorts_and_reads_its_samples() {

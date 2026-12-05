@@ -88,7 +88,7 @@ fn build(folder: &Path, features: &str, release: bool, log: &Path) -> Result<f64
 fn statistics(values: &[f64]) -> Value {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
-    let q = |p: f64| crate::rules::quantile(&sorted, p);
+    let q = |p: f64| bench_runner::quantile(&sorted, p);
     json!({
         "count": sorted.len(),
         "samples": values,

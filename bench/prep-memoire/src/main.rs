@@ -29,7 +29,7 @@
 
 use bench_runner::{
     Bench, Context, Gap, SplitMix64, Stop, command_line, hide_personal, noise_gap,
-    noise_rule_text_with_the_clock, noise_threshold, output_of, setting_text, text_in,
+    noise_rule_text_with_the_clock, noise_threshold, output_of, quantile, setting_text, text_in,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -2151,14 +2151,6 @@ fn bucket_value(lower: u64, upper: u64) -> f64 {
     } else {
         (lower + upper) as f64 / 2.0
     }
-}
-
-/// The `q` quantile of sorted values, interpolated between the two nearest ranks.
-fn quantile(sorted: &[f64], q: f64) -> f64 {
-    let at = q * (sorted.len().saturating_sub(1)) as f64;
-    // Whole numbers already, between 0 and the last rank (`q` is in [0, 1]).
-    let (low, high) = (at.floor() as usize, at.ceil() as usize);
-    sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
 }
 
 /// One comparison the demand reads: which builds, part and candidates, which metrics, and

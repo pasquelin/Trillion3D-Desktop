@@ -1,8 +1,8 @@
 //! Statistics over the samples of a series, and the pseudo-random numbers of the bench. The
-//! quantiles are interpolated between the two nearest ranks (the method of the other benches of
-//! P1); the noise rule of DEC-103 and the step of the clock it reads are bench/shared's.
+//! quantiles (none for an empty series, written `null`), the noise rule of DEC-103 and the step
+//! of the clock it reads are bench/shared's.
 
-use bench_runner::SplitMix64;
+use bench_runner::{SplitMix64, quantile};
 use serde_json::{Value, json};
 use std::time::Instant;
 
@@ -10,19 +10,6 @@ use std::time::Instant;
 /// a timed pass (T1, T3).
 pub fn nanos(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
-}
-
-/// The `q` quantile of sorted values, interpolated between the two nearest ranks; 0 when there
-/// is none.
-pub fn quantile(sorted: &[f64], q: f64) -> f64 {
-    if sorted.is_empty() {
-        return 0.0;
-    }
-    let at = q * (sorted.len() - 1) as f64;
-    // Whole numbers already, between 0 and the last rank (`q` is in [0, 1]): the conversions
-    // drop nothing.
-    let (low, high) = (at.floor() as usize, at.ceil() as usize);
-    sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
 }
 
 /// The summary of the samples of a series, in the order they were taken: the samples, their
@@ -71,12 +58,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quantiles_are_interpolated_between_ranks() {
-        let sorted = [1.0, 2.0, 3.0, 4.0, 5.0];
-        assert_eq!(quantile(&sorted, 0.5), 3.0);
-        assert_eq!(quantile(&sorted, 0.25), 2.0);
-        assert_eq!(quantile(&[1.0, 2.0], 0.5), 1.5);
-        assert_eq!(quantile(&[], 0.5), 0.0);
+    fn a_series_keeps_its_samples_in_the_order_taken() {
         let s = series(&[5.0, 1.0, 3.0, 2.0, 4.0]);
         assert_eq!(s["median"], json!(3.0));
         assert_eq!(s["iqr"], json!(2.0));
