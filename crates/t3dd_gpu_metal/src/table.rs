@@ -47,7 +47,8 @@ pub(crate) enum Native {
     },
     /// A placement heap and its one placer (not `Sync`), behind a lock of its own: placements
     /// and the release of the heap are creations and service points, off the image, and two
-    /// placements into one heap wait for each other instead of being refused.
+    /// placements into one heap wait for each other instead of being refused; the release takes
+    /// it by `try_lock` alone, never waiting (`docs/design/gpu.md` amendment 21 line 7).
     Heap {
         /// The placer, `None` once the heap is given back.
         creator: Mutex<Option<bridge::HeapCreator>>,

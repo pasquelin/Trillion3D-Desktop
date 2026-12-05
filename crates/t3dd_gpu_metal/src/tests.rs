@@ -718,6 +718,8 @@ fn the_service_point_comes_back_after_a_panic_that_held_it() {
     assert_eq!(metal.service.len(), 1, "the service point is back");
 }
 
+/// Fault posed: the lock of the placer replaced by a take that refuses while the placer is held;
+/// one of the two placements is refused, and the test falls.
 #[test]
 fn two_placements_into_one_heap_both_land() {
     const PER_THREAD: u64 = 100;
@@ -752,6 +754,47 @@ fn two_placements_into_one_heap_both_land() {
         threads.map(|thread| thread.join().unwrap_or(usize::MAX))
     });
     assert_eq!(placed, [0, 0], "placements refused, by thread");
+}
+
+/// Fault posed: the release of the heap that takes the lock of its placer by `lock` instead of
+/// `try_lock`; the release waits for the placement, past its deadline, and the test falls.
+#[test]
+fn a_heap_retire_never_waits_for_a_placement() {
+    let device = open(&DeviceOptions::default());
+    let metal = metal(&device);
+    let heap = metal
+        .create(&CreateRequest::Heap(&heap_desc(BUFFER_BYTES * 256)))
+        .unwrap_or_else(|error| panic!("a heap: {error:?}"));
+    assert_eq!(metal.retire(heap), Ok(()));
+    let Found::Live(held) = metal.objects.find(heap) else {
+        panic!("the heap is live");
+    };
+    let Some(Native::Heap { creator }) = held.as_deref() else {
+        panic!("the object is a heap");
+    };
+    // A placement in progress, held in the lock of the placer by this thread.
+    let placing = creator
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (said, heard) = std::sync::mpsc::channel();
+    let released = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let _ = said.send(metal.release(heap));
+        });
+        let released = heard.recv_timeout(PATIENCE);
+        // The placement ends: a release that waited for it ends too.
+        drop(placing);
+        released
+    });
+    assert_eq!(released, Ok(Err(NotYet)), "the release comes again at once");
+    drop(held);
+    // The placement ended, the heap is given back at a service point.
+    let deadline = Instant::now() + PATIENCE;
+    while metal.release(heap) != Ok(Released::Gone) {
+        assert!(Instant::now() < deadline, "the heap is given back");
+        metal.service();
+        std::thread::yield_now();
+    }
 }
 
 #[test]
