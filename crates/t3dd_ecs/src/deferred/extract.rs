@@ -695,16 +695,18 @@ impl World {
         // The types of link that close the selection, each with whether it closes it only for
         // `Move` (a link that destroys its source, not followed): those followed, then in
         // `Move` those that destroy their source. Of them, only those whose store holds
-        // something, judged once: an empty one holds no source of any entity. An empty
-        // selection has nothing to close: no store is borrowed, no key judged.
-        if chosen.is_empty() {
-            return Ok((chosen, 0));
-        }
+        // something, judged once: an empty one holds no source of any entity. Each key followed
+        // is a link, whatever the selection (`NotRelation` otherwise), read in the table of the
+        // stores of links; an empty selection has nothing to close: no store is borrowed.
         let mut closing: Vec<(ComponentKey, bool)> = Vec::new();
         for &relation in selection.follow {
-            if cells.pairs(relation)?.shared()?.len() != 0 {
+            let pairs = cells.pairs(relation)?;
+            if !chosen.is_empty() && pairs.shared()?.len() != 0 {
                 closing.push((relation, false));
             }
+        }
+        if chosen.is_empty() {
+            return Ok((chosen, 0));
         }
         if mode == ExtractMode::Move {
             for &relation in cells.relations_by_name.iter() {
@@ -1914,11 +1916,11 @@ mod tests {
         Ok(())
     }
 
-    /// An empty selection is closed by nothing: a key followed that is not a link, or a store
-    /// of links held elsewhere, is never judged, and the answer is empty, as before any store
-    /// was looked at.
+    /// An empty selection is closed by nothing: a store of links held elsewhere is never
+    /// borrowed, and the answer is empty; a key followed that is not a link is refused all the
+    /// same, as it is for a selection that holds entities.
     #[test]
-    fn an_empty_selection_judges_no_key_followed() -> Result<(), EcsError> {
+    fn an_empty_selection_borrows_no_store_of_links() -> Result<(), EcsError> {
         let mut world = world_of(&[&PASS_TYPES, &IDLE_TYPES, &CLING_TYPES])?;
         let weight = world
             .cells
@@ -1930,10 +1932,16 @@ mod tests {
             .types
             .key_of_decl(Tie::DECL)
             .ok_or(EcsError::UnknownType)?;
+        let one = made(&mut world, 1, |_| 0b1)?;
         for mode in [ExtractMode::Copy, ExtractMode::Move] {
             let not_a_link = [weight];
-            let selection = ExtractSelection::entities(&[], &not_a_link);
-            assert_eq!(world.selection(&selection, mode)?, (Vec::new(), 0));
+            for entities in [&[][..], &one[..]] {
+                let selection = ExtractSelection::entities(entities, &not_a_link);
+                assert_eq!(
+                    world.selection(&selection, mode).err(),
+                    Some(EcsError::NotRelation)
+                );
+            }
         }
         let cells = std::sync::Arc::clone(&world.cells);
         let held = cells.pairs(tie)?.exclusive()?;
