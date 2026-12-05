@@ -289,6 +289,110 @@ fn bounds_trim_the_oldest_steps() -> Outcome {
 }
 
 #[test]
+fn a_step_past_the_bound_moves_no_step() -> Outcome {
+    let bounds = HistoryBounds {
+        max_steps: 8,
+        max_bytes: 1 << 20,
+    };
+    let kept = usize::try_from(bounds.max_steps)? - 1;
+    let mut store = HistoryStore::new(bounds);
+    let id = document(0);
+    let entry = || -> Box<dyn UndoEntry> {
+        Box::new(SetValue {
+            before: 0,
+            after: 1,
+        })
+    };
+    // Past the bound twice over: the store has the room it keeps.
+    for seq in 0..2 * bounds.max_steps {
+        store.record(&scope(seq, StepGroup::Call), id, entry())?;
+    }
+    for seq in 2 * bounds.max_steps..6 * bounds.max_steps {
+        let next = entry();
+        let before = store.step_places(id);
+        let mut recorded = None;
+        let counted = allocation_counter::measure(|| {
+            recorded = Some(store.record(&scope(seq, StepGroup::Call), id, next));
+        })
+        .count_total;
+        assert_eq!(recorded.ok_or("recorded")??.removed_steps, 1);
+        assert_eq!(counted, 0, "a step past the bound allocates nothing");
+        // The oldest left by the front; every step that stays is where it was.
+        let after = store.step_places(id);
+        assert_eq!(after.len(), kept + 1);
+        assert_eq!(after[..kept], before[1..]);
+    }
+    Ok(())
+}
+
+#[test]
+fn undo_and_redo_after_the_oldest_steps_left() -> Outcome {
+    let mut store = HistoryStore::new(HistoryBounds {
+        max_steps: 4,
+        max_bytes: 1 << 20,
+    });
+    let mut documents = OpenDocuments::default();
+    let id = document(0);
+    open(&mut documents, id);
+    // Ten steps under a bound of four: the steps 7 to 10 stay, the first six left by the
+    // front.
+    for (seq, to) in (1..=10).enumerate() {
+        let before = set(&mut documents, id, to);
+        store.record(
+            &scope(u32::try_from(seq)?, StepGroup::Call),
+            id,
+            Box::new(SetValue { before, after: to }),
+        )?;
+    }
+    store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+    assert_eq!(value(&mut documents, id), Some(9));
+    store.undo(
+        id,
+        UndoRequest::Cascade(StepNumber(8)),
+        &mut documents,
+        TickIndex(0),
+    )?;
+    assert_eq!(value(&mut documents, id), Some(7));
+    store.redo(id, &mut documents, TickIndex(0))?;
+    assert_eq!(value(&mut documents, id), Some(8));
+    // A new edit drops what could be redone, and takes the next number.
+    let before = set(&mut documents, id, 20);
+    store.record(
+        &scope(11, StepGroup::Call),
+        id,
+        Box::new(SetValue { before, after: 20 }),
+    )?;
+    store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0))?;
+    assert_eq!(value(&mut documents, id), Some(8));
+    store.redo(id, &mut documents, TickIndex(0))?;
+    assert_eq!(value(&mut documents, id), Some(20));
+    // A step that left cannot be named.
+    let gone = store.undo(
+        id,
+        UndoRequest::Cascade(StepNumber(6)),
+        &mut documents,
+        TickIndex(0),
+    );
+    assert_eq!(
+        gone.err().map(|error| error.code()),
+        Some(codes::UNKNOWN_STEP)
+    );
+    store.undo(
+        id,
+        UndoRequest::Cascade(StepNumber(7)),
+        &mut documents,
+        TickIndex(0),
+    )?;
+    assert_eq!(value(&mut documents, id), Some(6));
+    let listed = store.steps(id).map(|(steps, applied)| {
+        let numbers: Vec<u64> = steps.iter().map(|step| step.number.0).collect();
+        (numbers, applied)
+    });
+    assert_eq!(listed, Some((vec![7, 8, 11], 0)));
+    Ok(())
+}
+
+#[test]
 fn group_undo_refused_under_a_newer_step() -> Outcome {
     let mut store = HistoryStore::new(bounds());
     let mut documents = OpenDocuments::default();
