@@ -514,7 +514,12 @@ fn open_on_system(
             api: options.api,
             epochs,
             table,
-            timelines: QueueTimelines::new(options.queues.get(), array_places),
+            timelines: {
+                let timelines = QueueTimelines::new(options.queues.get(), array_places);
+                // A return that raises the floor to the value the watcher awaits rings it.
+                timelines.ring_with(&watcher.bell());
+                timelines
+            },
             queues,
             events,
             readback,
@@ -711,10 +716,35 @@ impl BridgeDevice {
         self.timelines.count()
     }
 
-    /// The value the GPU reached on `queue` (F19 `completed`): one message to its event.
+    /// The value the GPU reached on `queue` (F19 `completed`), with Metal done with it: under
+    /// Metal 4, the lower of its event and the floor of the returns of its commits, so that a
+    /// value reached says its reserves free (P38; `docs/design/gpu.md` amendment 27 line 6);
+    /// under Metal 3, its event. One message to its event and one atomic read.
     #[inline]
     pub fn completed(&self, queue: NativeQueue) -> u64 {
-        self.events.completed(queue)
+        let (event, floor) = self.completed_parts(queue);
+        event.min(floor)
+    }
+
+    /// The two parts of [`Self::completed`] on `queue`: the value of its event, and the floor of
+    /// the returns of its commits (`u64::MAX` under Metal 3, which has none): what a watcher reads
+    /// to tell a value the GPU reached from one Metal is done with.
+    #[inline]
+    pub fn completed_parts(&self, queue: NativeQueue) -> (u64, u64) {
+        (
+            self.events.completed(queue),
+            self.timelines.floor(queue).unwrap_or(u64::MAX),
+        )
+    }
+
+    /// Notes `value` as the value the watcher awaits at the return of a commit on `queue`, one
+    /// its event reached and the floor of the returns not yet; `u64::MAX` once it saw it
+    /// reached. The return that raises the floor to it rings the bell of the watcher. Written by
+    /// the watcher alone, which reads the floor again after it (`SeqCst`), before it sleeps. One
+    /// atomic write.
+    #[inline]
+    pub fn await_return(&self, queue: NativeQueue, value: u64) {
+        self.timelines.await_return(queue, value);
     }
 
     /// The value the last submission on `queue` signals once done.
@@ -5303,6 +5333,75 @@ pub(crate) mod tests {
         drop(service);
     }
 
+    /// `metal4_completion_waits_for_the_commit_feedback` (P38; `docs/design/gpu.md` amendment 27
+    /// line 6): under Metal 4, the return of a commit held by the test, the event reaches the value
+    /// and `completed` stays under it, the parts awaited by the watcher; the return let go, it
+    /// rejoins the value and rings the bell of the watcher, asleep on it. Then a return of a
+    /// commit that is not the last of its submission (a present between two) raises nothing.
+    /// Faults seen failing: the floor ignored, `completed` reaches the value with the event; every
+    /// return raising the floor, the floor passes the value of a commit not the last.
+    #[test]
+    fn metal4_completion_waits_for_the_commit_feedback() {
+        use core::sync::atomic::Ordering::SeqCst;
+        let Some(opened) = metal4() else {
+            return;
+        };
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let mut pool = device.take_background_pool(queue).must();
+        let marks = device.timelines().marks(queue).must();
+        let place = pool.place_index().must();
+        marks[place].delay.armed.store(true, SeqCst);
+        let batch = device.open_batch(&mut pool, BatchKind::Background).must();
+        let sent = send(device, batch, &[]);
+        let value = sent.value;
+        let start = std::time::Instant::now();
+        while device.completed_parts(queue).0 < value {
+            assert!(
+                start.elapsed() < FAULT_DELAY,
+                "the GPU never reached {value}"
+            );
+            std::thread::yield_now();
+        }
+        assert!(
+            device.completed(queue) < value,
+            "not done while its return is held"
+        );
+        // The watcher awaits it, reads the floor again, then sleeps on its bell.
+        opened.watcher.bind_to_this_thread().must();
+        device.await_return(queue, value);
+        assert!(device.completed_parts(queue).1 < value);
+        let letting_go = {
+            let marks = Arc::clone(&marks);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                marks[place].delay.let_go.store(true, SeqCst);
+            })
+        };
+        assert_eq!(
+            opened.watcher.wait(FAULT_DELAY),
+            Ok(crate::WakeOutcome::Rung),
+            "the return rings the watcher"
+        );
+        letting_go.join().must();
+        device.await_return(queue, u64::MAX);
+        assert!(device.completed(queue) >= value, "done at its return");
+        pool.recycle(sent.spent).must();
+        // A commit before a present, not the last of its submission: its return raises nothing.
+        let floor = device.completed_parts(queue).1;
+        let other = (0..marks.len()).find(|index| *index != place).must();
+        marks[other].arm(value + 10, false);
+        crate::queue::feedback_block_work(&marks, other);
+        assert_eq!(device.completed_parts(queue).1, floor, "the floor kept");
+        marks[other].arm(value + 10, true);
+        crate::queue::feedback_block_work(&marks, other);
+        assert_eq!(
+            device.completed_parts(queue).1,
+            value + 10,
+            "the last raises it"
+        );
+    }
+
     /// `close_past_its_deadline_keeps_what_awaits_feedback` (F3, P4, §3.10): under Metal 4, a
     /// device destroyed while the GPU holds a commit past the test's short deadline keeps what
     /// awaits the feedback of that commit: the parts of a pool that outlives the device, let go
@@ -5403,9 +5502,11 @@ pub(crate) mod tests {
         for (pool, done) in pools.iter_mut().zip(spent) {
             pool.recycle(done).must();
         }
-        // The value reached on the queue's event, as by the GPU; the GPU still held.
+        // The value reached on the queue's event, as by the GPU; the GPU still held: the queue is
+        // not done for the layer before the feedback (`docs/design/gpu.md` amendment 27 line 6).
         device.events().event(queue).must().setSignaledValue(value);
-        assert!(device.completed(queue) >= value);
+        assert!(device.completed_parts(queue).0 >= value);
+        assert!(device.completed(queue) < value);
         for pool in &mut pools {
             assert!(!pool.is_free(), "free before the feedback of its commit");
             assert_eq!(

@@ -35,14 +35,14 @@
 //! (Apple declares it `Sendable`).
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crossbeam_queue::ArrayQueue;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTL4CommandQueue, MTLCommandQueue, MTLDevice, MTLFence, MTLResidencySet};
 
-use crate::{BridgeError, keep_forever};
+use crate::{BridgeError, WatchBell, keep_forever};
 
 /// The path of the API a device was opened on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,6 +210,9 @@ pub(crate) struct FeedbackMark {
     /// The armed value, copied by the block of the commit feedback once Metal is done with the
     /// commit: it only grows.
     returned: AtomicU64,
+    /// Whether the commit armed is the last of its submission, whose feedback raises the floor
+    /// of the returns of the queue: written with the armed value, before it.
+    raises: AtomicBool,
     /// What the tests hold the block with (`metal4_reopen_while_feedback_is_held`).
     #[cfg(test)]
     pub(crate) hold: FeedbackHold,
@@ -235,6 +238,7 @@ impl FeedbackMark {
             taken: AtomicBool::new(false),
             armed: AtomicU64::new(NOTHING_SUBMITTED),
             returned: AtomicU64::new(NOTHING_SUBMITTED),
+            raises: AtomicBool::new(false),
             #[cfg(test)]
             hold: FeedbackHold::default(),
             #[cfg(test)]
@@ -252,20 +256,26 @@ impl FeedbackMark {
         self.sets.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Arms the mark with the value of the commit about to be made with the options of its parts.
-    /// `Release`: pairs with the `Acquire` of the block, which copies it.
+    /// Arms the mark with the value of the commit about to be made with the options of its parts,
+    /// `last` when it is the last commit of its submission, whose feedback raises the floor of the
+    /// returns of its queue. `Release` on the value, after the flag: pairs with the `Acquire` of
+    /// the block, which copies it, then reads the flag.
     #[inline]
-    pub(crate) fn arm(&self, value: u64) {
+    pub(crate) fn arm(&self, value: u64, last: bool) {
+        self.raises.store(last, Ordering::Relaxed);
         self.armed.store(value, Ordering::Release);
     }
 
     /// The work of the block of the commit feedback: Metal is done with the commit, the armed value
     /// is returned. `Acquire` on the armed value, `Release` on the returned one: what Metal did
-    /// before calling the block happens before the reopening that reads it with `Acquire`.
+    /// before calling the block happens before the reopening that reads it with `Acquire`. The
+    /// value returned, and whether its commit was the last of its submission.
     #[inline]
-    pub(crate) fn feedback_came(&self) {
-        self.returned
-            .store(self.armed.load(Ordering::Acquire), Ordering::Release);
+    pub(crate) fn feedback_came(&self) -> (u64, bool) {
+        let value = self.armed.load(Ordering::Acquire);
+        let raises = self.raises.load(Ordering::Relaxed);
+        self.returned.store(value, Ordering::Release);
+        (value, raises)
     }
 
     /// Whether Metal is done with the commits of `value` and before made with this mark's options:
@@ -357,15 +367,82 @@ pub(crate) fn feedback_block_work(marks: &FeedbackMarks, index: usize) {
         // Counted before the mark is returned: a test that saw the mark returned sees the call.
         #[cfg(test)]
         mark.calls.fetch_add(1, Ordering::SeqCst);
-        mark.feedback_came();
+        let (value, raises) = mark.feedback_came();
+        if raises {
+            marks.raise_floor(value);
+        }
         #[cfg(test)]
         mark.hold.hold_here();
     }
 }
 
+/// Fixed (structure): no value awaited at the return of a commit.
+const NOTHING_AWAITED: u64 = u64::MAX;
+
+/// The table of the marks of one queue, its floor of the returns, and the value its watcher
+/// awaits at a return: shared by the queue's timeline, the places of its pools and the blocks of
+/// their parts.
+#[derive(Debug)]
+pub(crate) struct MarkTable {
+    marks: Box<[FeedbackMark]>,
+    /// The floor of the returns: the highest value whose submission Metal is done with, raised by
+    /// the feedback of the last commit of each submission (`fetch_max`, `SeqCst`), and by it
+    /// alone. Under Metal 4, the queue reaches a value for the layer only once this floor does
+    /// (`docs/design/gpu.md` amendment 27 line 6).
+    floor: AtomicU64,
+    /// The value the watcher of the realization awaits at a return: the lowest its event reached
+    /// and its floor not yet; `NOTHING_AWAITED` when nothing waits. Written by that watcher alone,
+    /// read by the blocks, both `SeqCst`.
+    awaited: AtomicU64,
+    /// The bell of the watcher, which a return rings when it raises the floor to the value
+    /// awaited: set once the watcher is made.
+    bell: OnceLock<WatchBell>,
+}
+
+impl core::ops::Deref for MarkTable {
+    type Target = [FeedbackMark];
+
+    fn deref(&self) -> &[FeedbackMark] {
+        &self.marks
+    }
+}
+
+impl MarkTable {
+    /// A table of `places` marks, its floor at nothing submitted, nothing awaited.
+    fn new(places: usize) -> Self {
+        Self {
+            marks: (0..places).map(|_| FeedbackMark::new()).collect(),
+            floor: AtomicU64::new(NOTHING_SUBMITTED),
+            awaited: AtomicU64::new(NOTHING_AWAITED),
+            bell: OnceLock::new(),
+        }
+    }
+
+    /// Raises the floor to `value`, then reads the value awaited: rings the bell of the watcher
+    /// when it lies above the floor before and at most the floor now. The watcher writes the
+    /// value, then reads the floor; this raises the floor, then reads the value; all `SeqCst`: one
+    /// of the two sees the other, and no wake is lost. One `fetch_max` and one read.
+    fn raise_floor(&self, value: u64) {
+        let before = self.floor.fetch_max(value, Ordering::SeqCst);
+        let awaited = self.awaited.load(Ordering::SeqCst);
+        if before < awaited
+            && awaited <= value.max(before)
+            && let Some(bell) = self.bell.get()
+        {
+            bell.ring();
+        }
+    }
+
+    /// The floor of the returns: `None` without marks (Metal 3, which has no feedback).
+    #[inline]
+    fn floor(&self) -> Option<u64> {
+        (!self.marks.is_empty()).then(|| self.floor.load(Ordering::SeqCst))
+    }
+}
+
 /// The table of the marks of one queue, shared by the queue's timeline, the places of its pools
 /// and the blocks of their parts.
-pub(crate) type FeedbackMarks = Arc<[FeedbackMark]>;
+pub(crate) type FeedbackMarks = Arc<MarkTable>;
 
 /// The place of a command pool among the places of its queue (Metal 4): an index in the table of
 /// the queue's marks. The pool and each set of its parts hold it (an `Arc`, counted once per pool
@@ -422,13 +499,39 @@ impl QueueTimelines {
                 QueueTimeline {
                     submitted: AtomicU64::new(NOTHING_SUBMITTED),
                     token,
-                    marks: (0..max_pools).map(|_| FeedbackMark::new()).collect(),
+                    marks: Arc::new(MarkTable::new(max_pools)),
                     #[cfg(test)]
                     commits: AtomicU64::new(0),
                 }
             })
             .collect();
         Self { queues }
+    }
+
+    /// Gives `bell` to the table of the marks of each queue of Metal 4: a return that raises the
+    /// floor to the value the watcher awaits rings it. Metal 3 has no return: nothing is given.
+    /// Once, at the opening.
+    pub(crate) fn ring_with(&self, bell: &WatchBell) {
+        for timeline in self.queues.iter().filter(|timeline| !timeline.marks.is_empty()) {
+            let _ = timeline.marks.bell.set(bell.clone());
+        }
+    }
+
+    /// The floor of the returns of `queue`: `None` under Metal 3, or past the device's queues.
+    #[inline]
+    pub(crate) fn floor(&self, queue: NativeQueue) -> Option<u64> {
+        self.queues
+            .get(queue.0)
+            .and_then(|timeline| timeline.marks.floor())
+    }
+
+    /// Notes `value` as the value the watcher awaits at a return on `queue`
+    /// (`NOTHING_AWAITED`: none). `SeqCst`, then the watcher reads the floor again.
+    #[inline]
+    pub(crate) fn await_return(&self, queue: NativeQueue, value: u64) {
+        if let Some(timeline) = self.queues.get(queue.0) {
+            timeline.marks.awaited.store(value, Ordering::SeqCst);
+        }
     }
 
     /// The number of native queues.

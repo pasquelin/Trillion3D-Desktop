@@ -2625,12 +2625,14 @@ fn commit_metal4(
         match batch.parts.presented() {
             Some((drawable, at)) => {
                 if let Some(run) = first.take() {
-                    commit_run(queue, token, run, signal);
+                    commit_run(queue, token, run, (signal, false));
                 }
                 queue.waitForDrawable(drawable);
                 token.array().push(address);
                 feedback.noted.set(feedback.index);
-                commit_run(queue, token, feedback, signal);
+                // The last commit of the submission when no batch follows it.
+                let last = core::ptr::eq(batch, batches.last().unwrap_or(batch));
+                commit_run(queue, token, feedback, (signal, last));
                 queue.signalDrawable(drawable);
                 match at {
                     Some(time) => drawable.presentAtTime(time),
@@ -2645,7 +2647,7 @@ fn commit_metal4(
         }
     }
     if let Some(run) = first {
-        commit_run(queue, token, run, signal);
+        commit_run(queue, token, run, (signal, true));
     }
     if let Some(batch) = batches.first() {
         queue.signalEvent_value(batch.parts.event(), signal);
@@ -2655,17 +2657,19 @@ fn commit_metal4(
 /// Commits the run of command buffers of Metal 4 the array of `token` holds, by one call with the
 /// options of `first`, the commit feedback of its first batch, and empties the array. Just before
 /// the call, with nothing between that may fail or give the thread back: the mark of `first` is
-/// armed with `signal` (one atomic store), then its block is set on its options (one message):
+/// armed with `signal`, saying whether this commit is the `last` of its submission, whose
+/// feedback alone raises the floor of the returns of the queue (two atomic stores), then its
+/// block is set on its options (one message):
 /// Metal empties the blocks of an options object when it commits it, so each commit that takes
 /// them sets the block again, once. Every refusal of the submission came before.
 fn commit_run(
     queue: &ProtocolObject<dyn MTL4CommandQueue>,
     token: &mut SubmitToken<'_>,
     first: &CommitFeedback,
-    signal: u64,
+    (signal, last): (u64, bool),
 ) {
     if let Some(mark) = first.mark() {
-        mark.arm(signal);
+        mark.arm(signal, last);
         #[cfg(test)]
         mark.count_set();
     }
