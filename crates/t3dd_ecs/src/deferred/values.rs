@@ -148,14 +148,19 @@ impl<T: Reflected> ValueQueue for Values<T> {
         self.spare = None;
     }
 
+    /// The rows, and the spare slot while it holds a copy.
     fn held(&self) -> u64 {
-        u64::try_from(self.rows.capacity().saturating_mul(size_of::<Option<T>>()))
-            .unwrap_or(u64::MAX)
+        let slots = self
+            .rows
+            .capacity()
+            .saturating_add(usize::from(self.spare.is_some()));
+        u64::try_from(slots.saturating_mul(size_of::<Option<T>>())).unwrap_or(u64::MAX)
     }
 
     fn trim(&mut self) -> u64 {
         let held = self.held();
         self.rows = Vec::new();
+        self.spare = None;
         held
     }
 }
@@ -938,6 +943,23 @@ mod tests {
         .count_total;
         taken.push(copied?);
         Ok(allocations)
+    }
+
+    /// A copy left in the spare slot is counted held, and given back by `trim` with the rows.
+    #[test]
+    fn trim_gives_back_the_spare_slot_and_held_counts_it() -> Result<(), EcsError> {
+        let slot = u64::try_from(size_of::<Option<Trail>>()).unwrap_or(u64::MAX);
+        let mut queue = value_queue_cloned_for::<Trail>();
+        let rank = values_of::<Trail>(&mut *queue)?.push(Trail { points: vec![1, 2] })?;
+        let rows =
+            u64::try_from(values_of::<Trail>(&mut *queue)?.rows.capacity()).unwrap_or(u64::MAX);
+        assert_eq!(queue.held(), rows * slot);
+        queue.copy_to_spare(rank)?;
+        assert_eq!(queue.held(), (rows + 1) * slot);
+        assert_eq!(queue.trim(), (rows + 1) * slot);
+        assert!(values_of::<Trail>(&mut *queue)?.spare.is_none());
+        assert_eq!(queue.held(), 0);
+        Ok(())
     }
 
     /// A copy costs the slot nothing: a value that owns nothing copies without an allocation,
