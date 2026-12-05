@@ -561,16 +561,17 @@ struct Kept {
 }
 
 /// The verdicts a walk of one value already has, by the address of their description, on the
-/// stack, without an allocation (`JUDGED_ROOM` × `size_of::<Kept>()` bytes): each description is judged once for the value, and a part already
-/// looked at by a judgment higher up is not looked at again. Kept: the verdict of each
-/// description the walk asks for, and « yes » for each composite a judgment entered on its way
-/// to a reference (exact); never the « no » of a composite inside a judgment, which may rest on
-/// a loop still open; a « yes » met inside, then asked for, is one asked for. Past its room, a « yes » met inside gives way first, the oldest of them;
-/// one met inside never takes the place of a verdict the walk asked for; a verdict asked for
-/// takes the place of the oldest one asked for only when none met inside is left. So the
-/// verdicts the fields of the items of a list ask for stay from one item to the next, as long
-/// as they fit the room, whatever the « yes » their judgments meet inside (a judgment more,
-/// never a wrong answer, when they do not fit).
+/// stack, without an allocation (`JUDGED_ROOM` × `size_of::<Kept>()` bytes): each description
+/// is judged once for the value, and a part already looked at by a judgment higher up is not
+/// looked at again. Kept: the verdict of each description the walk asks for, and « yes » for
+/// each composite a judgment entered on its way to a reference (exact); never the « no » of a
+/// composite inside a judgment, which may rest on a loop still open; a « yes » met inside, then
+/// asked for, is one asked for. Past its room, a « yes » met inside gives way first, the oldest
+/// of them; one met inside never takes the place of a verdict the walk asked for; a verdict
+/// asked for takes the place of the oldest one asked for only when none met inside is left. So
+/// the verdicts the fields of the items of a list ask for stay from one item to the next, as
+/// long as they fit the room, whatever the « yes » their judgments meet inside (a judgment
+/// more, never a wrong answer, when they do not fit).
 struct Judged {
     /// The verdicts kept, the first `len` ones.
     verdicts: [Kept; JUDGED_ROOM],
