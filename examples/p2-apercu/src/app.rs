@@ -1335,7 +1335,6 @@ impl Running {
         let Some(entity) = entity else {
             return;
         };
-        let rgb = rgb_of;
         match intent {
             ColorIntent::Changed(colour) => {
                 if self.colour_before.is_none() {
@@ -1346,20 +1345,20 @@ impl Running {
                         )
                     });
                 }
-                self.call_step(Action::ColourShown(entity, rgb(colour)), Source::Mouse);
+                self.call_step(Action::ColourShown(entity, rgb_of(colour)), Source::Mouse);
             }
             ColorIntent::Committed(colour) => {
                 // The colour before shown again first, a step of the gesture: the step of undo
                 // goes from it, and the line of the log is the colour's.
                 let typed = self.colour_before.take().map(|(_, before)| before);
-                if let Some(before) = opened_with.map(rgb).or(typed) {
+                if let Some(before) = opened_with.map(rgb_of).or(typed) {
                     self.call_step(Action::ColourShown(entity, before), Source::Mouse);
                 }
-                self.call(Action::Colour(entity, rgb(colour)), Source::Mouse);
+                self.call(Action::Colour(entity, rgb_of(colour)), Source::Mouse);
             }
             ColorIntent::Cancelled(colour) => {
                 self.colour_before = None;
-                self.call(Action::ColourShown(entity, rgb(colour)), Source::Mouse);
+                self.call(Action::ColourShown(entity, rgb_of(colour)), Source::Mouse);
             }
             ColorIntent::Closed | ColorIntent::Dismissed => self.colour_before = None,
             ColorIntent::None | ColorIntent::Opened => {}
@@ -4043,12 +4042,15 @@ impl Running {
                 Box::new(command::SettingNameArgs { name }),
             ),
         };
-        let refused = self.host.call(command, args);
-        self.log.sent(
-            (command, Source::Button, false),
-            refused.as_deref(),
-            self.language,
-        );
+        self.send(command, args, Source::Button);
+    }
+
+    /// Sends the command `name` with `args`, called by `source` and no step of a gesture: refused
+    /// at once, its line of the log is written now, else at its answer ([`command::Log::sent`]).
+    fn send(&mut self, name: &str, args: Box<dyn t3dd_reflect::Reflect>, source: Source) {
+        let refused = self.host.call(name, args);
+        self.log
+            .sent((name, source, false), refused.as_deref(), self.language);
     }
 
     /// What the panels and the frame show of the session, to know whether a command changed it:
@@ -4453,13 +4455,7 @@ impl Running {
             entity: command::entity_args(entity),
             name,
         };
-        let command = "preview.entity_name.set";
-        let refused = self.host.call(command, Box::new(args));
-        self.log.sent(
-            (command, Source::Key, false),
-            refused.as_deref(),
-            self.language,
-        );
+        self.send("preview.entity_name.set", Box::new(args), Source::Key);
     }
 
     /// Whether a name typed over at `field` keeps `event` from the tree: its keys and its text,
@@ -5144,13 +5140,7 @@ impl Running {
             panel: u32::from(index),
             words,
         };
-        let command = "preview.filter.set";
-        let refused = self.host.call(command, Box::new(args));
-        self.log.sent(
-            (command, Source::Key, false),
-            refused.as_deref(),
-            self.language,
-        );
+        self.send("preview.filter.set", Box::new(args), Source::Key);
         self.woken = true;
     }
 
