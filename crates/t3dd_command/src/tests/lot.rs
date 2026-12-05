@@ -2223,7 +2223,7 @@ fn write_resumed_emitted() -> Outcome {
 #[test]
 fn history_max_bytes_bounds_each_history() -> Outcome {
     let mut small = settings();
-    small.history_max_bytes = 32;
+    small.history_max_bytes = 2 * super::history::set_value_step_bytes();
     let registry = registry_past_bounds(&small, host(true), |_| Ok(()))?;
     let mut track = Track::open(&registry, MAIN)?;
     open_doc(&mut track, 0)?;
@@ -2236,7 +2236,7 @@ fn history_max_bytes_bounds_each_history() -> Outcome {
             CallRequest::json("demo.set_value", &drag(value, "end")),
         )?;
     }
-    // Steps of 16 bytes under a bound of 32: the two newest stay.
+    // A bound of two steps, each counted whole (header, box, entry): the two newest stay.
     assert_eq!(
         track.history.steps(doc()).map(|(steps, _)| steps.len()),
         Some(2)

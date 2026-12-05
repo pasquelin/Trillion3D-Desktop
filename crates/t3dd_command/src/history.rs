@@ -67,7 +67,8 @@ pub struct EditExpectations {
 pub trait UndoEntry: Send + Sync {
     /// The name of the outermost command.
     fn label(&self) -> &'static str;
-    /// Its bytes, counted against the bounds of the history.
+    /// Its bytes, counted against the bounds of the history; the history adds the header
+    /// of the step and the place of the entry's box.
     fn bytes(&self) -> usize;
     /// What it touched, for the selective undo of P8.
     fn keys(&self) -> &[ChangeKey];
@@ -275,8 +276,14 @@ impl DocumentHistory {
         self.saved == Saved::At(self.last_applied())
     }
 
+    /// What a step holds: its header, the place of the entry's box, and what the entry
+    /// counts. A small step is mostly its header; counting the entry alone would let a
+    /// history of small steps grow far past its bound.
     fn step_bytes(step: &Step) -> u64 {
-        u64::try_from(step.entry.bytes()).unwrap_or(u64::MAX)
+        let held = size_of::<Step>()
+            .saturating_add(size_of_val::<dyn UndoEntry>(step.entry.as_ref()))
+            .saturating_add(step.entry.bytes());
+        u64::try_from(held).unwrap_or(u64::MAX)
     }
 
     fn bytes_of(steps: &[Step]) -> u64 {
