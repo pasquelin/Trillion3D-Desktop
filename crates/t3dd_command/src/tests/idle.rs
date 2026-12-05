@@ -547,9 +547,10 @@ fn a_walk_looks_up_a_track_not_born_once_a_run() -> Outcome {
     });
     assert_eq!(held(&runner), 1);
     assert_eq!(looked, 1, "lookups of the track not born");
-    // Born, it wakes them at their step.
+    // Born, it wakes them at their step, none before.
     let mut track = Track::open(&registry, late)?;
     track.step(&registry);
+    assert_eq!(held(&runner), 1, "woken before their step");
     track.step(&registry);
     assert_eq!(held(&runner), 1 + LATER);
     Ok(())
