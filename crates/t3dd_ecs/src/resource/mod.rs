@@ -727,8 +727,8 @@ impl World {
 
     /// Declares the resources the node of rank `node` of the graph 0 writes, for the step's
     /// write summary: when a graph is bound, out of a step. A second declaration of a rank
-    /// replaces the first. The API of low level of the graph 0; `prepare_systems` (lot L6a)
-    /// is the ordinary way, for any graph.
+    /// replaces the first. The API of low level of the graph 0; `prepare_systems` is the
+    /// ordinary way, for any graph.
     pub fn declare_node_resource_writes(
         &mut self,
         node: NodeRank,
