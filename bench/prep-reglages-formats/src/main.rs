@@ -46,8 +46,8 @@
 mod summary;
 
 use bench_runner::{
-    Bench, Context, Resolved, RunFolder, Stop, bench_folder, command_line, given_folder,
-    noise_rule_text, output_of, setting_text, text_in, whole_setting,
+    Bench, Context, Resolved, RunFolder, SplitMix64, Stop, bench_folder, command_line,
+    given_folder, noise_rule_text, output_of, setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -432,19 +432,6 @@ fn remove_left_runs(own: &Path) -> Result<Vec<String>, Stop> {
     Ok(removed)
 }
 
-/// SplitMix64, for the order of the sets of F5.
-struct Order(u64);
-
-impl Order {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((z ^ (z >> 31)) % n as u64) as usize
-    }
-}
-
 /// The crates a build compiled, from Cargo's progress lines.
 fn compiled(log: &str) -> Vec<String> {
     log.lines()
@@ -639,15 +626,14 @@ impl PrepReglagesFormats {
         let mut crates: Vec<usize> = vec![0; BUILD_SETS.len()];
         let mut order: Vec<usize> = (0..BUILD_SETS.len()).collect();
         let f5 = self.run_folder()?.join("f5");
-        let mut draw = Order(p.seed ^ 0xf5);
+        // The order of the sets of F5, on the generator every bench shares.
+        let mut draw = SplitMix64::new(p.seed ^ 0xf5);
         let mut mark = 0u64;
         let rounds = p.build_warmup + p.build_samples;
         let mut conditions_after_rounds = Vec::new();
         for round in 0..rounds {
             eprintln!("prep-reglages-formats: F5, round {} of {rounds}", round + 1);
-            for k in (1..order.len()).rev() {
-                order.swap(k, draw.below(k + 1));
-            }
+            draw.shuffle(&mut order);
             for &k in &order {
                 let (set, features, file) = BUILD_SETS[k];
                 let target = f5.join(set);

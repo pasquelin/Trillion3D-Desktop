@@ -4,12 +4,13 @@
 //! drawn again at every round; then an untimed check says that the three forms evaluate the same
 //! curves.
 
-use crate::curves::{Forms, IN, Kind, OUT, Rate, Rng, Shape, TickForm};
+use crate::curves::{Forms, IN, Kind, OUT, Rate, Shape, TickForm};
 use crate::eval::{
     self, Common, Reading, Seconds, bezier_parameter, bezier_residual, seconds_place, ticks_place,
 };
 use crate::params::Params;
 use crate::timing::{self, Call, Timed};
+use bench_runner::SplitMix64;
 use serde_json::{Value, json};
 use std::hint::black_box;
 
@@ -43,7 +44,7 @@ struct Play {
     /// a reading.
     seed: u64,
     draws: String,
-    rng: Rng,
+    rng: SplitMix64,
     /// The image the last pass evaluated.
     last: i64,
     cursors: Vec<u32>,
@@ -56,7 +57,7 @@ impl Play {
             reading,
             frames,
             next: 0,
-            rng: Rng::new(seed, &draws),
+            rng: SplitMix64::labelled(seed, &draws),
             seed,
             draws,
             last: 0,
@@ -70,7 +71,7 @@ impl Play {
     /// the same from one launch to the next. The random reading draws its jumps from it; the
     /// sequential one, the image it starts at.
     fn sample(&mut self, k: usize) {
-        self.rng = Rng::new(self.seed, &format!("{} {k}", self.draws));
+        self.rng = SplitMix64::labelled(self.seed, &format!("{} {k}", self.draws));
         if self.reading == Reading::Sequential {
             // `frames` is at least one and below an i64: the draw is too.
             self.next = self.rng.below(self.frames as u64) as i64;
@@ -200,7 +201,7 @@ fn agreement(
     seed: u64,
 ) -> Value {
     let (shape, k) = (&data.shape, data.shape.keys);
-    let mut rng = Rng::new(seed, "agreement");
+    let mut rng = SplitMix64::labelled(seed, "agreement");
     let (mut f32s, mut f64s) = (Agreement::default(), Agreement::default());
     let mut residual = 0.0f32;
     let mut cursor = 0;
