@@ -422,9 +422,10 @@ pub(crate) fn read_tight(
         }
     };
     // A copy ended already gives its bytes, the deadline passed or not.
-    if !device.reached(point)
-        && let Err(error) = left_before(until, point, device.completed(point.role))
-            .and_then(|left| device.wait_until(point, left))
+    let reached = device.completed(point.role);
+    if reached < point.value
+        && let Err(error) =
+            left_before(until, point, reached).and_then(|left| device.wait_until(point, left))
     {
         give_up(&held, ticket);
         return Err(gpu_refusal(&error));

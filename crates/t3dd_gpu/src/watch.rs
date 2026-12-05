@@ -953,14 +953,8 @@ impl GpuDevice {
                     reached,
                 });
             };
-            // Without a watcher that serves it, no one wakes the wait: it looks again at least
-            // every `gpu.watch.hang_ms`.
-            let slice = if self.watch.served() {
-                left
-            } else {
-                left.min(Duration::from_nanos(shared.hang().0))
-            };
-            thread::park_timeout(slice);
+            // Without a watcher that serves it, no one wakes the wait.
+            thread::park_timeout(shared.sleep_slice(left, self.watch.served()));
         }
     }
 
@@ -1010,13 +1004,8 @@ impl GpuDevice {
             else {
                 return Ok(false);
             };
-            // Out of the box, no end wakes the wait: it looks again at least every hang.
-            let slice = if in_box {
-                left
-            } else {
-                left.min(Duration::from_nanos(shared.hang().0))
-            };
-            thread::park_timeout(slice);
+            // Out of the box, no end wakes the wait.
+            thread::park_timeout(shared.sleep_slice(left, in_box));
             if tools.service_points.load(Ordering::SeqCst) == start {
                 // Woken by the end whose count it read at the call, by a wake without cause, or
                 // out of the box at a slice: back into the box, never counted as a refusal. A
@@ -1109,6 +1098,16 @@ impl WatchShared {
     /// a wait of a tool no watcher serves.
     fn hang(&self) -> NanoDuration {
         delay_of(&self.hang_ms)
+    }
+
+    /// One sleep of a wait of a tool with `left` before its deadline: all of it when something
+    /// wakes it, else at most `gpu.watch.hang_ms`, so that it looks again.
+    fn sleep_slice(&self, left: Duration, woken: bool) -> Duration {
+        if woken {
+            left
+        } else {
+            left.min(Duration::from_nanos(self.hang().0))
+        }
     }
 
     /// The deadline of a wait of `timeout` from now, on the monotonic clock of the standard
