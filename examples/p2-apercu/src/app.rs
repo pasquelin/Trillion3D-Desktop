@@ -8242,15 +8242,16 @@ impl App {
                     }
                 };
                 let mods = widgets::Mods::default();
-                let press = [
+                // A click: the press (a move, then down), then its release.
+                let click = [
                     widgets::Event::Move(point, mods),
                     widgets::Event::Down(point, mods),
+                    widgets::Event::Up(point, mods),
                 ];
-                let release = [widgets::Event::Up(point, mods)];
-                let events: &[widgets::Event<'_>] = match gesture {
-                    Gesture::PressInSurface(_) => &press,
-                    Gesture::ReleaseInSurface(_) => &release,
-                    _ => &[press[0], press[1], release[0]],
+                let events = match gesture {
+                    Gesture::PressInSurface(_) => &click[..2],
+                    Gesture::ReleaseInSurface(_) => &click[2..],
+                    _ => &click[..],
                 };
                 for event in events {
                     running.give_surface(widgets::Level::List, *event);
