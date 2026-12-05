@@ -844,13 +844,17 @@ impl t3dd_journal::JournalSink for RefusalRecords {
             .map(|value| match value {
                 t3dd_base::ArgValue::Text { text, truncated } => (text.to_owned(), truncated),
                 t3dd_base::ArgValue::Unsigned(number) => (number.to_string(), false),
+                t3dd_base::ArgValue::Name(raw) => (
+                    t3dd_collections::NameId::from_raw(raw)
+                        .map_or("", t3dd_collections::NameId::text)
+                        .to_owned(),
+                    false,
+                ),
                 other => (format!("{other:?}"), false),
             })
             .collect();
         let holds = |text: &str| values.iter().any(|(value, _)| value == text);
-        let named = values
-            .iter()
-            .any(|(value, _)| !value.is_empty() && self.name.starts_with(value.as_str()));
+        let named = values.iter().any(|(value, _)| *value == self.name);
         if holds(self.reason) {
             self.verdicts.push((view.dropped(), values));
         } else if named && values.len() == 3 {
@@ -867,8 +871,8 @@ fn a_long_adapter_name_never_cuts_a_verdict() -> Outcome {
         return Err("the adapter of the test is under the floor".into());
     };
     assert_eq!(missing.len() + reason.len(), 40, "a verdict of forty bytes");
-    // The longest name Vulkan writes (256 bytes with its closing zero), of characters of two
-    // bytes but the last, so that a cut falls inside one.
+    // The longest name Vulkan writes (256 bytes with its closing zero), past what a text of a
+    // record of the journal holds (95 bytes), of characters of two bytes but the last.
     let name = format!("{}x", "\u{e9}".repeat(127));
     assert_eq!(name.len(), 255);
     let mut card = adapter(0x3c, AdapterKind::Discrete, LONG_NAME_VERDICT);
@@ -897,19 +901,12 @@ fn a_long_adapter_name_never_cuts_a_verdict() -> Outcome {
             vec![whole("vulkan"), whole("0"), whole(missing), whole(reason)]
         )]
     );
-    // The name, in a record of its own after the realization and the rank, cut by the journal
-    // at a character boundary and marked cut.
-    let [(dropped, values)] = records.names.as_slice() else {
-        return Err(format!("one record of the name: {:?}", records.names).into());
-    };
-    assert!(!dropped);
-    assert_eq!(values[..2], [whole("vulkan"), whole("0")]);
-    let (kept, cut) = &values[2];
-    assert!(cut, "the name is marked cut");
-    assert!(name.starts_with(kept.as_str()) && kept.len() < name.len());
-    assert!(name.is_char_boundary(kept.len()));
-    // What its record holds after `vulkan` and the rank, 79 bytes, less the half character.
-    assert_eq!(kept.len(), 78, "the name takes what its record holds");
+    // The name, in a record of its own after the realization and the rank, whole: the
+    // interned name takes one place, its text written by the reader.
+    assert_eq!(
+        records.names,
+        [(false, vec![whole("vulkan"), whole("0"), whole(&name)])]
+    );
     Ok(())
 }
 

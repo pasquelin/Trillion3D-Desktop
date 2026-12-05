@@ -14,6 +14,7 @@ use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{
     EngineError, ErrorMessage, HasErrorCode, HostProfile, MessageTemplate, MonotonicClock, NameKey,
 };
+use t3dd_collections::NameId;
 use t3dd_ecs::World;
 use t3dd_journal::{JournalLevel, journal};
 use t3dd_module::{
@@ -321,7 +322,7 @@ fn say_unchosen(realization: BackendChoice, system: &GpuSystem, allow_software: 
             }
             FloorVerdict::Meets => continue,
         };
-        say_refused_adapter(realization, rank, adapter.name.text(), why);
+        say_refused_adapter(realization, rank, adapter.name, why);
     }
 }
 
@@ -341,11 +342,11 @@ pub enum RefusedWhy<'a> {
 
 /// Says in the journal of the module, channel `gpu`, that `realization` did not take its
 /// adapter at `rank` (as `gpu.adapter.choice` writes it), named `name`, and why: two records,
-/// the verdict first, whole, without the name; then the name, last in its own record, after
-/// the realization and the rank that tie it to its verdict. A name longer than what its record
-/// holds is cut by the journal at a character boundary and marked cut; a verdict never is.
+/// the verdict first, whole, without the name; then the name, in its own record, after the
+/// realization and the rank that tie it to its verdict. The name is interned: it takes one
+/// place of its record and the reader writes it whole, however long; a verdict is never cut.
 /// The one place that orders them. No allocation; off the frame, as a preparation blocks.
-pub fn say_refused_adapter(realization: &str, rank: usize, name: &str, why: RefusedWhy<'_>) {
+pub fn say_refused_adapter(realization: &str, rank: usize, name: NameId, why: RefusedWhy<'_>) {
     match why {
         RefusedWhy::Below { missing, reason } => journal!(
             warn,
