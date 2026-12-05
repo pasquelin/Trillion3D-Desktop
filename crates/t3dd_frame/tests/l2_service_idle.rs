@@ -835,7 +835,11 @@ fn a_new_demand_after_an_idle_lot_is_not_delayed() {
         let mut bench = paused();
         let mut lent = Lent::default();
         lot_with_an_entry(&mut bench, &mut lent, 5);
-        lots_of_nothing(&mut bench, &mut lent, 1);
+        // The first lot after gives back the buffers of the version, something done; the
+        // second does nothing: the series of idle lots is open.
+        let idle = bench.idle_lots();
+        lots_of_nothing(&mut bench, &mut lent, 2);
+        assert_eq!(bench.idle_lots(), idle + 1);
         let lots = bench.lots(LotKind::Service);
         // A demand at the same instant: its lot leaves at the next cycle.
         lent.asks.store(1, Ordering::Release);
