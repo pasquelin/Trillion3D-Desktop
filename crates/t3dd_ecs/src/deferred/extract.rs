@@ -13,6 +13,7 @@
 
 use core::ops::Range;
 
+use atomic_refcell::AtomicRef;
 use t3dd_collections::{BitSet, FastSet};
 use t3dd_reflect::Reflect;
 
@@ -21,7 +22,9 @@ use crate::deferred::lanes::local_handle;
 use crate::deferred::values::replace_references;
 use crate::deferred::writer::QueryFilter;
 use crate::entity::EntityHandle;
+use crate::entity::keyed::KeyedColumn;
 use crate::entity::observer::AppliedFrom;
+use crate::entity::pairs::PairColumn;
 use crate::entity::table::{EntityTable, Location};
 use crate::entity::world::{World, WorldCells};
 use crate::registry::archetype::{Archetype, ArchetypeGraph};
@@ -125,10 +128,7 @@ fn ask(
             Err(_) => Arrival::Absent,
         };
     }
-    match *slot {
-        Arrival::There(there) => Some(there),
-        Arrival::Absent | Arrival::Unasked => None,
-    }
+    there(arrival, key)
 }
 
 /// The key in the world of arrival of the type `key` of this world, by the table `arrival`
@@ -342,11 +342,17 @@ impl World {
             markers: Vec::new(),
         };
         let mut keys_there: Vec<ComponentKey> = Vec::new();
-        for rank in 0..sections.len() {
-            let archetype = sections.archetype.get(rank).copied();
-            let described: &Archetype = graph.get(archetype.ok_or(EcsError::NoSuchRow)?)?;
-            let keyed = sections.keyed.get(rank).cloned().unwrap_or_default();
-            let keyed = sections.keyed_keys.get(keyed).unwrap_or_default();
+        for ((&archetype, keyed), &count) in sections
+            .archetype
+            .iter()
+            .zip(&sections.keyed)
+            .zip(&sections.counts)
+        {
+            let described: &Archetype = graph.get(archetype)?;
+            let keyed = sections
+                .keyed_keys
+                .get(keyed.clone())
+                .ok_or(EcsError::NoSuchRow)?;
             let start = types.pairs.len();
             let markers_start = types.markers.len();
             keys_there.clear();
@@ -377,7 +383,7 @@ impl World {
             let section = out.section(&keys_there)?;
             // A section without a column (an entity without a component, or whose types the
             // world of arrival lacks) says its rows.
-            out.rows(section, sections.counts.get(rank).copied().unwrap_or(0))?;
+            out.rows(section, count)?;
             types.ids.push(section);
             types.pairs_of.push(start..types.pairs.len());
             types.markers_of.push(markers_start..types.markers.len());
@@ -608,7 +614,7 @@ fn matching(
     // The types of the filter, split once: those of the archetypes, and the others.
     let mut with_dense = Vec::new();
     let mut without_dense = Vec::new();
-    let mut outside: Vec<(ComponentKey, bool)> = Vec::new();
+    let mut outside: Vec<(Outside<'_>, bool)> = Vec::new();
     for decl in filter.with {
         // A type of another build: no entity has it.
         let Some(key) = cells.types.key_of_decl(decl) else {
@@ -617,7 +623,7 @@ fn matching(
         if cells.types.decl(key)?.in_archetype() {
             with_dense.push(key);
         } else {
-            outside.push((key, true));
+            outside.push((Outside::of(cells, key)?, true));
         }
     }
     for decl in filter.without {
@@ -625,7 +631,7 @@ fn matching(
             if cells.types.decl(key)?.in_archetype() {
                 without_dense.push(key);
             } else {
-                outside.push((key, false));
+                outside.push((Outside::of(cells, key)?, false));
             }
         }
     }
@@ -642,13 +648,12 @@ fn matching(
             if walked.is_err() {
                 return;
             }
-            walked = layouts.chunk_entities(id, block).and_then(|rows| {
+            walked = layouts.chunk_entities(id, block).map(|rows| {
                 for &entity in rows {
-                    if outside_matches(cells, &outside, entity)? {
+                    if outside_matches(&outside, entity) {
                         bits.insert(usize::try_from(entity.raw().index()).unwrap_or(usize::MAX));
                     }
                 }
-                Ok(())
             });
         })?;
         walked?;
@@ -662,26 +667,41 @@ fn matching(
     Ok(())
 }
 
-/// Whether `entity` has every keyed type and link of `outside` marked `true`, and none marked
-/// `false`.
-fn outside_matches(
-    cells: &WorldCells,
-    outside: &[(ComponentKey, bool)],
-    entity: EntityHandle,
-) -> Result<bool, EcsError> {
-    for &(key, wanted) in outside {
-        #[cfg(test)]
-        counts::add(&counts::ENTITIES_JUDGED);
-        let has = if cells.types.decl(key)?.relation.is_some() {
-            cells.pairs(key)?.shared()?.has_targets(entity)
+/// A type of a filter kept out of the archetypes, its store borrowed once for the walk.
+enum Outside<'a> {
+    /// A link: its store of pairs.
+    Link(AtomicRef<'a, Box<dyn PairColumn>>),
+    /// A keyed type: its store.
+    Keyed(AtomicRef<'a, Box<dyn KeyedColumn>>),
+}
+
+impl<'a> Outside<'a> {
+    /// The store of `key`, a type kept out of the archetypes, borrowed.
+    fn of(cells: &'a WorldCells, key: ComponentKey) -> Result<Self, EcsError> {
+        Ok(if cells.types.decl(key)?.relation.is_some() {
+            Self::Link(cells.pairs(key)?.shared()?)
         } else {
-            cells.keyed(key)?.shared()?.value(entity).is_some()
-        };
-        if has != wanted {
-            return Ok(false);
+            Self::Keyed(cells.keyed(key)?.shared()?)
+        })
+    }
+
+    /// Whether `entity` has the type.
+    fn has(&self, entity: EntityHandle) -> bool {
+        match self {
+            Self::Link(pairs) => pairs.has_targets(entity),
+            Self::Keyed(store) => store.value(entity).is_some(),
         }
     }
-    Ok(true)
+}
+
+/// Whether `entity` has every keyed type and link of `outside` marked `true`, and none marked
+/// `false`.
+fn outside_matches(outside: &[(Outside<'_>, bool)], entity: EntityHandle) -> bool {
+    outside.iter().all(|(store, wanted)| {
+        #[cfg(test)]
+        counts::add(&counts::ENTITIES_JUDGED);
+        store.has(entity) == *wanted
+    })
 }
 
 /// A key that orders handles: the index, then the generation.

@@ -253,9 +253,8 @@ struct PlanNode {
     /// whose types took new keys since is refused.
     stamp: u64,
     /// The share it takes at the binding, as the nodes of store and of trim (the node "entities
-    /// and log" takes none, binding to nothing): the world knows a graph is
-    /// bound to it, even one without any node of store nor system (docs/design/ecs.md
-    /// amendment 25 point 31 (d)).
+    /// and log" takes none, binding to nothing): the world knows a graph is bound to it, even
+    /// one without any node of store nor system (docs/design/ecs.md amendment 25 point 31 (d)).
     share: Option<StorageShare>,
 }
 
