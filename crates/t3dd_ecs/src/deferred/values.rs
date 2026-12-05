@@ -520,56 +520,100 @@ enum Verdict {
 /// The room of `Judged`: as many verdicts as the composites a judgment may enter.
 const JUDGED_ROOM: usize = REFERENCE_DEPTH as usize;
 
+/// A verdict kept by `Judged`.
+#[derive(Clone, Copy)]
+struct Kept {
+    /// The address of its description.
+    address: usize,
+    verdict: Verdict,
+    /// Whether the walk asked for it (a field, the items of a list), not only a judgment met
+    /// it inside a composite.
+    asked: bool,
+    /// When it was kept, to give way to a newer one.
+    at: u64,
+}
+
 /// The verdicts a walk of one value already has, by the address of their description, on the
-/// stack, without an allocation: each description is judged once for the value, and a part
-/// already looked at by a judgment higher up is not looked at again. Kept: the verdict of each
-/// description judged, and « yes » for each composite a judgment entered on its way to a
-/// reference (exact); never the « no » of a composite inside a judgment, which may rest on a
-/// loop still open. A ring: past its room, the oldest verdict gives way (a judgment more, never
-/// a wrong answer).
+/// stack, without an allocation (`JUDGED_ROOM` × 24 bytes: 384 at the default depth of 16, 768
+/// at the deepest of 32): each description is judged once for the value, and a part already
+/// looked at by a judgment higher up is not looked at again. Kept: the verdict of each
+/// description the walk asks for, and « yes » for each composite a judgment entered on its way
+/// to a reference (exact); never the « no » of a composite inside a judgment, which may rest on
+/// a loop still open. Past its room, a « yes » met inside gives way first, the oldest of them;
+/// one met inside never takes the place of a verdict the walk asked for; a verdict asked for
+/// takes the place of the oldest one asked for only when none met inside is left. So the
+/// verdicts the fields of the items of a list ask for stay from one item to the next, as long
+/// as they fit the room, whatever the « yes » their judgments meet inside (a judgment more,
+/// never a wrong answer, when they do not fit).
 struct Judged {
-    /// The address of a description and its verdict, in the order kept.
-    verdicts: [(usize, Verdict); JUDGED_ROOM],
-    /// The count of the verdicts kept, the first ones of `verdicts`.
+    /// The verdicts kept, the first `len` ones.
+    verdicts: [Kept; JUDGED_ROOM],
+    /// The count of the verdicts kept.
     len: usize,
-    /// The rank the next verdict takes.
-    next: usize,
+    /// The stamp of the next verdict kept.
+    clock: u64,
 }
 
 impl Judged {
     /// No verdict yet.
     const fn new() -> Self {
         Self {
-            verdicts: [(0, Verdict::Cut); JUDGED_ROOM],
+            verdicts: [Kept {
+                address: 0,
+                verdict: Verdict::Cut,
+                asked: false,
+                at: 0,
+            }; JUDGED_ROOM],
             len: 0,
-            next: 0,
+            clock: 0,
         }
     }
 
-    /// The rank of the verdict kept for the description at `address`.
-    fn rank(&self, address: usize) -> Option<usize> {
-        self.verdicts
-            .get(..self.len)
-            .unwrap_or_default()
-            .iter()
-            .position(|&(at, _)| at == address)
+    /// The verdicts kept.
+    fn kept(&self) -> &[Kept] {
+        self.verdicts.get(..self.len).unwrap_or_default()
     }
 
     /// The verdict kept for the description at `address`.
     fn known(&self, address: usize) -> Option<Verdict> {
-        let rank = self.rank(address)?;
-        self.verdicts.get(rank).map(|&(_, verdict)| verdict)
+        self.kept()
+            .iter()
+            .find(|kept| kept.address == address)
+            .map(|kept| kept.verdict)
     }
 
-    /// Keeps `verdict` for the description at `address`.
-    fn keep(&mut self, address: usize, verdict: Verdict) {
-        let rank = self.rank(address);
-        if let Some(slot) = self.verdicts.get_mut(rank.unwrap_or(self.next)) {
-            *slot = (address, verdict);
+    /// Keeps `verdict` for the description at `address`, asked for by the walk (`asked`) or met
+    /// inside a judgment.
+    fn keep(&mut self, address: usize, verdict: Verdict, asked: bool) {
+        let len = self.len;
+        let kept = self.verdicts.get_mut(..len).unwrap_or_default();
+        if let Some(same) = kept.iter_mut().find(|kept| kept.address == address) {
+            same.verdict = verdict;
+            same.asked |= asked;
+            return;
         }
-        if rank.is_none() {
-            self.next = (self.next + 1) % JUDGED_ROOM;
-            self.len = (self.len + 1).min(JUDGED_ROOM);
+        let rank = if len < JUDGED_ROOM {
+            self.len += 1;
+            Some(len)
+        } else {
+            // The oldest met inside, or, for a verdict asked for, the oldest of all.
+            let oldest = |inside_only: bool| {
+                kept.iter()
+                    .enumerate()
+                    .filter(|(_, kept)| !inside_only || !kept.asked)
+                    .min_by_key(|(_, kept)| kept.at)
+                    .map(|(rank, _)| rank)
+            };
+            oldest(true).or_else(|| if asked { oldest(false) } else { None })
+        };
+        if let Some(slot) = rank.and_then(|rank| self.verdicts.get_mut(rank)) {
+            *slot = Kept {
+                address,
+                verdict,
+                asked,
+                at: self.clock,
+            };
+            self.clock += 1;
         }
     }
 
@@ -587,7 +631,7 @@ impl Judged {
         JUDGED.set(JUDGED.get().saturating_add(1));
         let mut composites_left = REFERENCE_DEPTH;
         let verdict = judge(desc, None, &mut composites_left, self);
-        self.keep(address, verdict);
+        self.keep(address, verdict, true);
         verdict
     }
 }
@@ -659,7 +703,7 @@ fn judge(
         .unwrap_or(Verdict::No);
     // A reference reached under it: exact, whatever the way, kept for the rest of the walk.
     if verdict == Verdict::Yes {
-        judged.keep(address, Verdict::Yes);
+        judged.keep(address, Verdict::Yes, false);
     }
     verdict
 }
@@ -1253,6 +1297,78 @@ mod tests {
         assert!(one <= 3, "{one} judgments");
         if REFERENCE_DEPTH >= 2 {
             assert_eq!(judged(100), one);
+        }
+    }
+
+    /// Distinct structures, each holding a reference.
+    macro_rules! wraps {
+        ($($name:ident $tag:tt),*) => {
+            $(
+                #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+                #[reflect(name = $tag)]
+                struct $name {
+                    target: EntityHandle,
+                }
+            )*
+        };
+    }
+
+    wraps!(W1 "test.wrap_1", W2 "test.wrap_2", W3 "test.wrap_3", W4 "test.wrap_4", W5 "test.wrap_5", W6 "test.wrap_6", W7 "test.wrap_7", W8 "test.wrap_8", W9 "test.wrap_9");
+
+    /// A composite of nine lists of distinct structures, each holding a reference: its fields
+    /// ask for nine verdicts, whose judgments each meet one more « yes » inside.
+    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.wide")]
+    struct Wide {
+        w1: Vec<W1>,
+        w2: Vec<W2>,
+        w3: Vec<W3>,
+        w4: Vec<W4>,
+        w5: Vec<W5>,
+        w6: Vec<W6>,
+        w7: Vec<W7>,
+        w8: Vec<W8>,
+        w9: Vec<W9>,
+    }
+
+    /// A wide composite whose references all are `handle(index)`.
+    fn wide(index: u32) -> Wide {
+        let target = handle(index);
+        Wide {
+            w1: vec![W1 { target }],
+            w2: vec![W2 { target }],
+            w3: vec![W3 { target }],
+            w4: vec![W4 { target }],
+            w5: vec![W5 { target }],
+            w6: vec![W6 { target }],
+            w7: vec![W7 { target }],
+            w8: vec![W8 { target }],
+            w9: vec![W9 { target }],
+        }
+    }
+
+    /// The verdicts the fields of the items of a list ask for stay from one item to the next,
+    /// whatever the « yes » their judgments meet inside: the judgments of a list of wide
+    /// composites do not grow with its items, as soon as the room holds the verdicts asked for
+    /// (the items and the nine fields).
+    #[test]
+    fn the_verdicts_of_the_fields_stay_from_one_item_to_the_next() {
+        let judged = |count: u32| {
+            let mut items: Vec<Wide> = (0..count).map(wide).collect();
+            let before = JUDGED.get();
+            replace_references(&mut items, &|held| handle(held.raw().index() + 1));
+            assert!(
+                items
+                    .iter()
+                    .zip(1..)
+                    .all(|(item, index)| *item == wide(index))
+            );
+            JUDGED.get() - before
+        };
+        let one = judged(1);
+        let many = judged(100);
+        if JUDGED_ROOM >= 10 {
+            assert_eq!(many, one, "{many} judgments for 100 items, {one} for one");
         }
     }
 
