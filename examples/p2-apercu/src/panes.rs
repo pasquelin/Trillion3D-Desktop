@@ -87,8 +87,9 @@ pub(crate) enum Place<'w> {
 
 /// A window of the system and what draws into it.
 pub(crate) struct Pane {
-    pub(crate) window: Window,
+    /// Before its window: its thread of presentation, and its surface with it, end first.
     presenter: Presenter,
+    pub(crate) window: Window,
     /// What it shows, composed on the processor at the size of its surface.
     pub(crate) canvas: Canvas,
     /// What it shows changed: it is drawn again at the next image it is asked.
@@ -316,6 +317,13 @@ impl Pane {
     /// Follows its thread of presentation, never waiting ([`Presenter::follow`]).
     pub(crate) fn follow(&mut self, gpu: &mut Gpu, main: MainThreadMarker) -> Result<(), String> {
         self.presenter.follow(gpu, main)
+    }
+
+    /// Follows the screen its window is on: its link asked the rate of that screen when it
+    /// changed. On the main thread. Cost: the period of the screen read of the system.
+    pub(crate) fn follow_screen(&mut self, main: MainThreadMarker) -> Result<(), String> {
+        let period_ms = crate::presenter::screen_period_ms(&self.window);
+        self.presenter.follow_screen(period_ms, main)
     }
 }
 

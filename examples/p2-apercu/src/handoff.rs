@@ -108,6 +108,10 @@ struct Shared {
     unfit: AtomicU64,
     /// The updates of the screen that gave no image.
     no_image: AtomicU64,
+    /// The updates of the screen in a row that gave no image, since the last presentation.
+    no_image_run: AtomicU64,
+    /// The longest of those runs.
+    longest_no_image_run: AtomicU64,
     /// The longest acquisition of an image of the screen, in nanoseconds.
     longest_acquire_ns: AtomicU64,
     /// The longest time an image waited for the screen, in nanoseconds: from when it was handed
@@ -130,6 +134,8 @@ pub(crate) struct PresentTimes {
     pub(crate) unfit: u64,
     /// The updates of the screen that gave no image.
     pub(crate) no_image: u64,
+    /// The most updates of the screen in a row that gave no image.
+    pub(crate) longest_no_image_run: u64,
     /// The longest acquisition of an image of the screen.
     pub(crate) longest_acquire: Duration,
     /// The longest time an image waited for the screen.
@@ -244,6 +250,12 @@ impl<S: Screen> Handoff<S> {
         !self.waiting() && self.shared.idle_updates.load(Ordering::SeqCst) >= updates
     }
 
+    /// The window leaves its rest, its link started again: the updates with nothing to present are
+    /// counted again from none, so that the link is not paused again before an update came.
+    pub(crate) fn leave_rest(&self) {
+        self.shared.idle_updates.store(0, Ordering::SeqCst);
+    }
+
     /// Asks the thread to wake the loop when it gives an image back, or at the next update of the
     /// screen. The caller reads again what it waits for after this: no wake is lost.
     pub(crate) fn ask_wake(&self) {
@@ -266,12 +278,8 @@ impl<S: Screen> Handoff<S> {
         };
         // One place per image alive: never full.
         self.frames.try_send(frame).map_err(|error| match error {
-            TrySendError::Full(_) => {
-                "more images handed over than the hand-off holds".to_owned()
-            }
-            TrySendError::Disconnected(_) => {
-                "the thread of presentation ended".to_owned()
-            }
+            TrySendError::Full(_) => "more images handed over than the hand-off holds".to_owned(),
+            TrySendError::Disconnected(_) => "the thread of presentation ended".to_owned(),
         })?;
         self.posted += 1;
         self.unpark.unpark();
@@ -319,6 +327,7 @@ impl<S: Screen> Handoff<S> {
             replaced: read(&shared.replaced),
             unfit: read(&shared.unfit),
             no_image: read(&shared.no_image),
+            longest_no_image_run: read(&shared.longest_no_image_run),
             longest_acquire: Duration::from_nanos(read(&shared.longest_acquire_ns)),
             longest_wait: Duration::from_nanos(read(&shared.longest_wait_ns)),
             mean_wait: Duration::from_nanos(
@@ -376,6 +385,11 @@ fn present_on_its_thread<S: Screen>(ends: ThreadEnds<S>) -> Option<S> {
         // the end; a wake without any costs a turn.
         std::thread::park();
     }
+    // A surface given back after the last turn comes home here: its output image is not lost,
+    // and the surface ends with the screen, where its owner ends it, not with the ways.
+    while let Ok(lent) = ends.back.try_recv() {
+        let _ = screen.take_back(lent);
+    }
     Some(screen)
 }
 
@@ -427,6 +441,10 @@ impl<I: Send + 'static> Turns<I> {
         }
         if updated && self.pending.is_none() {
             ends.shared.idle_updates.fetch_add(1, Ordering::SeqCst);
+            // Nothing to present into the image of this update: it is not kept for an image
+            // handed over later, which waits for the next update, never presented into an image
+            // whose time is past.
+            self.image = false;
         }
         self.present(screen, ends)?;
         if updated && ends.shared.wake_main.swap(false, Ordering::SeqCst) {
@@ -480,6 +498,7 @@ impl<I: Send + 'static> Turns<I> {
                     .longest_acquire_ns
                     .fetch_max(nanos(acquired_in), Ordering::Relaxed);
                 shared.presented.fetch_add(1, Ordering::Relaxed);
+                shared.no_image_run.store(0, Ordering::Relaxed);
                 // Before the image is said taken: no rest is read between the two.
                 shared.idle_updates.store(0, Ordering::SeqCst);
                 if let Some(frame) = self.pending.take() {
@@ -493,6 +512,10 @@ impl<I: Send + 'static> Turns<I> {
                     .longest_acquire_ns
                     .fetch_max(nanos(acquired_in), Ordering::Relaxed);
                 shared.no_image.fetch_add(1, Ordering::Relaxed);
+                let run = shared.no_image_run.fetch_add(1, Ordering::Relaxed) + 1;
+                shared
+                    .longest_no_image_run
+                    .fetch_max(run, Ordering::Relaxed);
             }
         }
         Ok(())
@@ -513,7 +536,6 @@ fn give_back<S: Screen>(image: S::Image, ends: &ThreadEnds<S>) {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
-    use std::sync::mpsc::{Sender, channel};
     use std::thread::ThreadId;
 
     /// Fixed (time): how long a test waits for the thread, at most, on a machine under load.
@@ -526,6 +548,10 @@ mod tests {
     /// Fixed (count): the images alive at once in a test.
     const IMAGES: usize = 4;
 
+    /// Fixed (count): the presentations a test screen tells, at most, before the test reads them:
+    /// their way is made once, so that telling one allocates nothing.
+    const SHOWN_PLACES: usize = 64;
+
     /// A screen of a test: its updates raised by the test, as the display link would; what it
     /// presented sent back to the test with the thread that took the image of the screen.
     struct TestScreen {
@@ -534,7 +560,7 @@ mod tests {
         extent: LayerExtent,
         lent: bool,
         slow: bool,
-        shown: Sender<(u8, ThreadId)>,
+        shown: SyncSender<(u8, ThreadId)>,
     }
 
     impl Screen for TestScreen {
@@ -558,7 +584,7 @@ mod tests {
                 std::thread::sleep(SLOW_IMAGE);
             }
             let acquired_in = began.elapsed();
-            let _ = self.shown.send((*image, std::thread::current().id()));
+            let _ = self.shown.try_send((*image, std::thread::current().id()));
             Ok(Shown::Presented { acquired_in })
         }
 
@@ -600,7 +626,7 @@ mod tests {
         fn new(extent: LayerExtent, slow: bool) -> Self {
             let updates = Arc::new(AtomicUsize::new(0));
             let woken = Arc::new(AtomicUsize::new(0));
-            let (shown, seen) = channel();
+            let (shown, seen) = sync_channel(SHOWN_PLACES);
             let wakes = Arc::clone(&woken);
             let wake = Box::new(move || {
                 wakes.fetch_add(1, Ordering::SeqCst);
@@ -738,6 +764,11 @@ mod tests {
         assert_eq!(bench.handoff.post(4, LARGE), Ok(()));
         bench.update();
         assert!(until(|| bench.wakes() > 0), "woken for the lend");
+        // Read before the surface goes back: after, the thread may present at once.
+        assert!(
+            bench.seen.try_recv().is_err(),
+            "nothing presented while lent"
+        );
         let mut changed = false;
         assert!(until(|| {
             bench
@@ -750,10 +781,6 @@ mod tests {
                 .is_ok()
                 && changed
         }));
-        assert!(
-            bench.seen.try_recv().is_err(),
-            "nothing presented while lent"
-        );
         bench.update();
         assert_eq!(bench.presented().0, 4);
         assert_eq!(bench.handoff.times().unfit, 0);
@@ -794,5 +821,206 @@ mod tests {
             "given back"
         );
         assert!(!bench.handoff.waiting());
+    }
+
+    /// A window that leaves its rest, its link started again, counts its updates with nothing to
+    /// present again from none: its link is not paused again before an update came.
+    #[test]
+    fn a_window_that_leaves_its_rest_counts_its_updates_again() {
+        let bench = Bench::new(SMALL, false);
+        bench.update();
+        assert!(
+            until(|| bench.handoff.at_rest(1)),
+            "one update with nothing"
+        );
+        bench.update();
+        assert!(until(|| bench.handoff.at_rest(2)), "at rest");
+        bench.handoff.leave_rest();
+        assert!(!bench.handoff.at_rest(1), "counted again from none");
+        bench.update();
+        assert!(until(|| bench.handoff.at_rest(1)), "an update with nothing");
+    }
+
+    /// The main thread's ends of the ways of a thread of presentation turned by the test itself,
+    /// on its own thread, and what the screen presented.
+    struct Ways {
+        start: SyncSender<TestScreen>,
+        frames: SyncSender<Frame<u8>>,
+        free: Receiver<u8>,
+        back: SyncSender<LayerExtent>,
+        seen: Receiver<(u8, ThreadId)>,
+        updates: Arc<AtomicUsize>,
+    }
+
+    /// The ways of a thread of presentation that the test turns itself, its screen of `extent`
+    /// sent, lent if `lent`; the ends of the thread, and those of the main thread. The wake of the
+    /// loop counts in `woken`, allocating nothing.
+    fn ways(
+        extent: LayerExtent,
+        lent: bool,
+        woken: &Arc<AtomicUsize>,
+    ) -> (ThreadEnds<TestScreen>, Ways) {
+        let (start, start_end) = sync_channel(1);
+        let (frames, frames_end) = sync_channel(IMAGES);
+        let (free_end, free) = sync_channel(IMAGES);
+        let (home_end, _home) = sync_channel(LENT_PLACES);
+        let (back, back_end) = sync_channel(LENT_PLACES);
+        let (failure_end, _failure) = sync_channel(FAILURE_PLACES);
+        let (shown, seen) = sync_channel(SHOWN_PLACES);
+        let updates = Arc::new(AtomicUsize::new(0));
+        let screen = TestScreen {
+            updates: Arc::clone(&updates),
+            seen: 0,
+            extent,
+            lent,
+            slow: false,
+            shown,
+        };
+        assert!(start.try_send(screen).is_ok(), "the screen sent");
+        let wakes = Arc::clone(woken);
+        let ends = ThreadEnds {
+            start: start_end,
+            frames: frames_end,
+            free: free_end,
+            home: home_end,
+            back: back_end,
+            failure: failure_end,
+            shared: Arc::new(Shared::default()),
+            wake: Box::new(move || {
+                wakes.fetch_add(1, Ordering::SeqCst);
+            }),
+        };
+        let ways = Ways {
+            start,
+            frames,
+            free,
+            back,
+            seen,
+            updates,
+        };
+        (ends, ways)
+    }
+
+    impl Ways {
+        /// An image handed over, as `post` sends it.
+        fn hand(&self, image: u8) {
+            let frame = Frame {
+                image,
+                extent: SMALL,
+                handed: Instant::now(),
+            };
+            assert!(self.frames.try_send(frame).is_ok(), "handed over");
+        }
+
+        /// An update of the screen, as the display link gives it.
+        fn update(&self) {
+            self.updates.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    /// The thread's state at its start.
+    fn fresh_turns() -> Turns<u8> {
+        Turns {
+            pending: None,
+            image: false,
+            lent: false,
+            last: None,
+        }
+    }
+
+    /// The fault: the image of an update with nothing to present was kept, and an image handed
+    /// over later was presented into it, between two updates, its time past. Now it waits for the
+    /// next update.
+    #[test]
+    fn an_image_handed_over_after_an_update_with_nothing_waits_for_the_next_update() {
+        let woken = Arc::new(AtomicUsize::new(0));
+        let (ends, ways) = ways(SMALL, false, &woken);
+        let Ok(mut screen) = ends.start.try_recv() else {
+            panic!("no screen");
+        };
+        let mut turns = fresh_turns();
+        ways.update();
+        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
+        ways.hand(7);
+        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
+        assert!(
+            ways.seen.try_recv().is_err(),
+            "presented into the image of an update past"
+        );
+        ways.update();
+        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
+        assert_eq!(ways.seen.try_recv().map(|(image, _)| image), Ok(7));
+    }
+
+    /// The fault: a surface given back after the last turn of the thread stayed in its way, its
+    /// output image lost and the surface ended there. The thread takes it home before it ends.
+    #[test]
+    fn a_surface_given_back_after_the_last_turn_comes_home() {
+        let woken = Arc::new(AtomicUsize::new(0));
+        let (ends, ways) = ways(SMALL, true, &woken);
+        assert!(ways.back.try_send(LARGE).is_ok(), "given back");
+        ends.shared.stop.store(true, Ordering::Release);
+        let Some(screen) = present_on_its_thread(ends) else {
+            panic!("no screen back");
+        };
+        assert!(!screen.lent, "taken back");
+        assert_eq!(screen.extent, LARGE);
+        drop(ways.start);
+    }
+
+    /// An image handed over, the turns of the thread that take it, replace one waiting, present
+    /// the newest and give both back, waking the loop that asked it: no allocation, past the
+    /// first images.
+    #[test]
+    fn handing_over_and_a_turn_of_the_thread_allocate_nothing() {
+        let woken = Arc::new(AtomicUsize::new(0));
+        let (ends, ways) = ways(SMALL, false, &woken);
+        let Ok(mut screen) = ends.start.try_recv() else {
+            panic!("no screen");
+        };
+        let mut turns = fresh_turns();
+        let cycle = |turns: &mut Turns<u8>, screen: &mut TestScreen| {
+            ways.hand(1);
+            ways.hand(2);
+            ways.update();
+            ends.shared.wake_main.store(true, Ordering::SeqCst);
+            let turned = turns.turn(screen, &ends);
+            let back = (ways.free.try_recv(), ways.free.try_recv());
+            let shown = ways.seen.try_recv().map(|(image, _)| image);
+            (turned, back, shown)
+        };
+        // The first images: what is made once (the handle of the thread) is made.
+        assert_eq!(
+            cycle(&mut turns, &mut screen),
+            (Ok(()), (Ok(1), Ok(2)), Ok(2))
+        );
+        let before = woken.load(Ordering::SeqCst);
+        let mut outcome = None;
+        let counted = allocation_counter::measure(|| {
+            outcome = Some(cycle(&mut turns, &mut screen));
+        });
+        assert_eq!(outcome, Some((Ok(()), (Ok(1), Ok(2)), Ok(2))));
+        assert!(woken.load(Ordering::SeqCst) > before, "the loop woken");
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+    }
+
+    /// An image handed over to a thread of presentation: one send and one wake, no allocation.
+    #[test]
+    fn an_image_handed_over_allocates_nothing() {
+        let mut bench = Bench::new(SMALL, false);
+        // The first image: what is made once is made.
+        assert_eq!(bench.handoff.post(1, SMALL), Ok(()));
+        bench.update();
+        assert_eq!(bench.presented().0, 1);
+        assert!(
+            until(|| bench.handoff.given_back() == Some(1)),
+            "given back"
+        );
+        let mut posted = None;
+        let counted = allocation_counter::measure(|| {
+            posted = Some(bench.handoff.post(2, SMALL));
+        });
+        assert_eq!(posted, Some(Ok(())));
+        assert_eq!(counted.count_total, 0, "{counted:?}");
     }
 }

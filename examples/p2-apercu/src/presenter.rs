@@ -53,14 +53,19 @@ const REGIONS_ALIVE: usize = 2 * IMAGES_IN_FLIGHT;
 /// The format of the images of a layer: 8-bit BGRA in sRGB.
 const LAYER_FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
 
-/// Fixed (default): the images in flight the display link keeps, the deeper of the two a link
-/// admits, so that a late image is never shown late by more than one period.
+/// Fixed (count): the images in flight the display link keeps, the deeper of the two a link
+/// admits, so that a late image is never shown late by more than one period. Fixed, not a
+/// setting: the preview reads no setting of the presentation (the setting of the images in flight
+/// is the engine's presentation's, chosen while it runs, presentation.md §3.12), and its images,
+/// composed on the processor, do not hold in one period at the size of a large screen.
 const LINK_LATENCY_FRAMES: u8 = 2;
 
 /// Fixed (count): the updates of the screen in a row with nothing to present after which the
 /// display link of a window pauses (its delegate, on the main thread, wakes the loop at each
 /// update): two, so that an image asked within a period of the last never waits for the link to
-/// start again. At rest, nothing wakes.
+/// start again. At rest, nothing wakes. Fixed, not a setting: it is how the preview rests, not a
+/// behaviour of the engine a project chooses, and a value of one would pause the link between two
+/// images of a window that is live.
 const REST_UPDATES: u64 = 2;
 
 /// The name of the thread of presentation of a window.
@@ -97,6 +102,17 @@ pub(crate) fn screen_period_ms(window: &winit::window::Window) -> f32 {
         .map_or(ASSUMED_PERIOD_MS, |millihertz| {
             (MILLI * MILLI / f64::from(millihertz)) as f32
         })
+}
+
+/// The range of rates asked of the display link of a window on a screen of period `period_ms`:
+/// the rate of the screen, so that the window follows every update of it, never half of them.
+fn link_rate(period_ms: f32) -> FrameRateRange {
+    let rate_hz = (MILLI / f64::from(period_ms)) as f32;
+    FrameRateRange {
+        minimum_hz: rate_hz,
+        maximum_hz: rate_hz,
+        preferred_hz: Some(rate_hz),
+    }
 }
 
 /// The bytes of a pixel of the layer's format.
@@ -377,6 +393,9 @@ pub(crate) struct Presenter {
     handoff: Handoff<WindowScreen>,
     /// The size of the images the main thread composes: the one asked of the surface last.
     extent: LayerExtent,
+    /// The size the layer of the surface took last: the one asked, once the surface lent came
+    /// back.
+    taken: LayerExtent,
     /// The ring images are written into now.
     ring: Arc<SharedRing>,
     /// Its regions on this side, free.
@@ -387,6 +406,8 @@ pub(crate) struct Presenter {
     retirer: Retirer,
     /// The settings of its display link, on the main thread.
     link: DisplayLinkControl,
+    /// The range of rates asked of its link: that of the screen of the window.
+    rate: FrameRateRange,
     /// Whether its link is paused, the window at rest.
     paused: bool,
 }
@@ -424,12 +445,7 @@ impl Presenter {
             .map_err(|error| format!("the handle of a window: {error}"))?;
         let mut surface = create_surface(device, &handle, layer, extent, times, reserves, main)
             .map_err(|error| refused("the surface of the window", error))?;
-        let rate_hz = (MILLI / f64::from(screen_period_ms(window))) as f32;
-        let rate = FrameRateRange {
-            minimum_hz: rate_hz,
-            maximum_hz: rate_hz,
-            preferred_hz: Some(rate_hz),
-        };
+        let rate = link_rate(screen_period_ms(window));
         // The link lives with the surface; only paused at rest, and started again.
         let link = surface
             .display_link(
@@ -445,7 +461,8 @@ impl Presenter {
             .map_err(|error| refused("the display link of the window", error))?;
         let retirer = gpu.retirer();
         let ring = new_ring(device, largest_pixels.max(image_pixels(extent)), &retirer)?;
-        let output = new_output(device, extent)?;
+        let taken = surface.extent();
+        let output = new_output(device, taken)?;
         let pools = (0..IMAGES_IN_FLIGHT)
             .map(|_| {
                 device
@@ -466,12 +483,14 @@ impl Presenter {
         gpu.service()?;
         let mut presenter = Self {
             handoff,
-            extent,
+            extent: taken,
+            taken,
             free: Vec::with_capacity(IMAGES_IN_FLIGHT),
             ring,
             opened: None,
             retirer,
             link,
+            rate,
             paused: false,
         };
         presenter.fill_regions();
@@ -515,6 +534,32 @@ impl Presenter {
         self.extent
     }
 
+    /// The size the layer of its surface took last, in pixels: behind the one asked while the
+    /// surface is lent for it.
+    pub(crate) fn taken(&self) -> LayerExtent {
+        self.taken
+    }
+
+    /// Follows the screen of its window, of period `period_ms`: its link asked the rate of that
+    /// screen when it changed (a window moved to another screen, a screen whose rate changed), so
+    /// that it never runs at the rate of the screen it opened on. On the main thread.
+    ///
+    /// Cost: one comparison; when the rate changed, one message to the link.
+    pub(crate) fn follow_screen(
+        &mut self,
+        period_ms: f32,
+        main: MainThreadMarker,
+    ) -> Result<(), String> {
+        let Some(rate) = rate_change(self.rate, period_ms) else {
+            return Ok(());
+        };
+        self.link
+            .set_rate_range(rate, main)
+            .map_err(|error| refused("the rate of the display link", error))?;
+        self.rate = rate;
+        Ok(())
+    }
+
     /// Asks the images of the surface at `extent` pixels, after a change of the size or of the
     /// density of the window: the surface lent by its thread, its layer set by [`Self::follow`];
     /// the upload ring made again here if it is too small (grown up to the pixels of the
@@ -545,7 +590,6 @@ impl Presenter {
     /// output image made and one service point. No allocation but the output image.
     pub(crate) fn follow(&mut self, gpu: &mut Gpu, main: MainThreadMarker) -> Result<(), String> {
         let extent = self.extent;
-        let device = &*gpu.device;
         let mut made = None;
         self.handoff.follow(|lent| {
             if lent.surface.extent() != extent {
@@ -554,7 +598,9 @@ impl Presenter {
                     .map_err(|error| refused("the size of the layer", error))?;
                 lent.surface.recreate();
                 let taken = lent.surface.extent();
-                lent.output = Some(new_output(device, taken)?);
+                lent.output = Some(new_output(&gpu.device, taken)?);
+                // Resident before the surface goes back: the thread copies into it at once.
+                gpu.service()?;
                 made = Some(taken);
             }
             Ok(())
@@ -566,14 +612,12 @@ impl Presenter {
                 .map_err(|error| refused("the pause of the display link", error))?;
             self.paused = true;
         }
-        match made {
-            // The size the layer took: the next images are composed at it.
-            Some(taken) => {
-                self.extent = taken;
-                gpu.service()
-            }
-            None => Ok(()),
+        // The size the layer took: the next images are composed at it.
+        if let Some(taken) = made {
+            self.extent = taken;
+            self.taken = taken;
         }
+        Ok(())
     }
 
     /// Starts its link again if it is paused: an image is asked. On the main thread.
@@ -584,6 +628,7 @@ impl Presenter {
                 .set_paused(false, main)
                 .map_err(|error| refused("the start of the display link", error))?;
             self.paused = false;
+            self.handoff.leave_rest();
         }
         Ok(())
     }
@@ -825,6 +870,13 @@ fn encode(
     batch.present(device, surface, Some(copy.destination), image, None)
 }
 
+/// The range of rates a link that asked `kept` asks on a screen of period `period_ms`; none when
+/// it is the same.
+fn rate_change(kept: FrameRateRange, period_ms: f32) -> Option<FrameRateRange> {
+    let rate = link_rate(period_ms);
+    (rate != kept).then_some(rate)
+}
+
 /// The pixels of each region of the upload ring made for an image of `needed` pixels, when the
 /// regions of the ring held, of `held_bytes` bytes, are too small: twice as many as they hold, so
 /// that a window resized by hand makes a few rings, not one at each step, yet never more than the
@@ -887,6 +939,20 @@ fn new_output(device: &BridgeDevice, extent: LayerExtent) -> Result<NativeSlot, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The fault: the rate of the link was asked once, at the opening, so that a window opened on
+    /// a screen of 60 images a second and moved to one of 120 ran at half the rate of its screen.
+    /// The rate follows the screen.
+    #[test]
+    fn the_link_follows_the_rate_of_the_screen_of_its_window() {
+        let sixty = link_rate(1000.0 / 60.0);
+        let Some(asked) = rate_change(sixty, 1000.0 / 120.0) else {
+            panic!("the link kept the rate of the screen it opened on");
+        };
+        assert!((asked.minimum_hz - 120.0).abs() < 0.01, "{asked:?}");
+        assert!((asked.maximum_hz - 120.0).abs() < 0.01, "{asked:?}");
+        assert_eq!(rate_change(asked, 1000.0 / 120.0), None, "asked once");
+    }
 
     /// A window grown by hand, a few pixels at each step, from a small window to a large screen,
     /// makes a few upload rings (they grow by doubling), not one at each step; one that holds the

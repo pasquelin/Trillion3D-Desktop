@@ -5436,8 +5436,8 @@ impl Running {
 
     /// Writes the readout of the engine (once its window of time ended), the counts of the status
     /// bar, the readout of the camera and the values of the bar of the view, in their rooms, before
-    /// the image composed at `now`.
-    fn write_texts(&mut self, now: Instant) {
+    /// the image composed at `now`. Whether the period of the screen was read again.
+    fn write_texts(&mut self, now: Instant) -> bool {
         let language = self.language;
         let texts = &mut self.texts;
         // The bubble of the scene of the header: its file; written again only once the language
@@ -5450,10 +5450,10 @@ impl Running {
             );
         }
         let counted = (self.period_ms, self.session.editor.readout);
-        if self
+        let screen_read = self
             .readout
-            .follow(&mut texts.readout, now, counted, language)
-        {
+            .follow(&mut texts.readout, now, counted, language);
+        if screen_read {
             self.period_ms = screen_period_ms(&self.window);
         }
         texts.counts.clear();
@@ -5491,6 +5491,29 @@ impl Running {
             Label::Pitch.text(language),
             -pitch * DEGREES
         );
+        screen_read
+    }
+
+    /// Follows the screen of every window: the link of each asked the rate of its screen when it
+    /// changed, the main window's of period `period_ms`. On the main thread. Cost: the period of
+    /// the screen of each other window read of the system; one message to a link whose rate
+    /// changed.
+    fn follow_screens(&mut self) -> Result<(), String> {
+        let main = main_marker()?;
+        self.presenter.follow_screen(self.period_ms, main)?;
+        let panes = self
+            .settings_pane
+            .iter_mut()
+            .chain(self.windows.iter_mut().map(|window| &mut window.pane))
+            .chain(self.detached.iter_mut().map(|one| &mut one.pane))
+            .chain(self.picker.iter_mut().map(|picker| &mut picker.pane))
+            .chain(self.surface.pane_mut())
+            .chain(self.sub_surface.pane_mut())
+            .chain(self.tip_surface.pane_mut());
+        for pane in panes {
+            pane.follow_screen(main)?;
+        }
+        Ok(())
     }
 
     /// The band kept free at the top of the window in pixels: the band of the menu bar in the
@@ -6035,6 +6058,8 @@ impl App {
         let Some(extent) = extent_of(window_size) else {
             return Ok(());
         };
+        // The surface lent for a size asked before comes back first, as for every window.
+        running.presenter.follow(&mut running.gpu, main_marker()?)?;
         if extent != running.presenter.extent() {
             let screen = presenter::screen_pixels(&running.window);
             running
@@ -6083,7 +6108,9 @@ impl App {
         // The view is drawn again only when what it shows changed or the world moves: only such an
         // image has a rate; one for the interface alone lays the view kept and shows the memory.
         let draws_view = running.view_kept.draws(key, (scene, moving));
-        running.write_texts(now);
+        if running.write_texts(now) {
+            running.follow_screens()?;
+        }
         let repainted = running.layer_stale;
         if repainted {
             running.paint_layer()?;
@@ -6219,7 +6246,9 @@ impl App {
             match shown {
                 // Handed over, or composed while the window is covered: checked all the same.
                 Some(true) | None => {
-                    let surface = running.presenter.extent();
+                    // The size the layer took, behind the one asked while the surface is lent.
+                    let surface = running.presenter.taken();
+                    let no_image_run = running.presenter.times().longest_no_image_run;
                     let look = test
                         .watched()
                         .and_then(|action| look_in(&running.ui, &running.frame, action));
@@ -6241,6 +6270,7 @@ impl App {
                     test.composed(&Seen {
                         composed: PhysicalSize::new(running.frame.width(), running.frame.height()),
                         surface: PhysicalSize::new(surface.width, surface.height),
+                        no_image_run,
                         window: window_size,
                         showing: running.open(),
                         entities: running.session.swarm.entities(),
@@ -8764,6 +8794,19 @@ impl App {
              {copy:.2} ms, 3D view {view:.2} ms, bars and presentation {rest:.2} ms"
         );
         let mut running = running;
+        // Every window closed by its own end: its thread ends, its surface with it, and what it
+        // holds on the device is let go, before the device ends.
+        let panes = running
+            .settings_pane
+            .take()
+            .into_iter()
+            .chain(running.windows.drain(..).map(|window| window.pane))
+            .chain(running.detached.drain(..).map(|one| one.pane));
+        for pane in panes {
+            if let Err(message) = pane.close(&mut running.gpu) {
+                eprintln!("p2-apercu: {message}");
+            }
+        }
         if let Err(message) = running.tip_surface.close(&mut running.gpu) {
             eprintln!("p2-apercu: {message}");
         }
@@ -8778,7 +8821,14 @@ impl App {
         {
             eprintln!("p2-apercu: {message}");
         }
-        drop(running);
+        // The main window's last, then the device; the window itself after its surface.
+        let Running {
+            presenter, mut gpu, ..
+        } = running;
+        if let Err(message) = presenter.close(&mut gpu) {
+            eprintln!("p2-apercu: {message}");
+        }
+        drop(gpu);
     }
 }
 
