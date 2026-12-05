@@ -70,8 +70,7 @@ fn waiter_made_from_its_settings() {
         // A margin past its bounds, which only a host that builds the settings by hand can
         // give, is refused with them.
         let above = FrameWaitSettings::SPIN_MARGIN_US_RANGE.end() + 1;
-        let made =
-            wait_of(WaitMethod::ParkThenSpin, above).make_waiter(&helpers, &scheduler);
+        let made = wait_of(WaitMethod::ParkThenSpin, above).make_waiter(&helpers, &scheduler);
         match made {
             Ok(_) => panic!("a margin of {above} us is outside its bounds"),
             Err(error) => {

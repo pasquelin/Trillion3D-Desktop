@@ -1106,3 +1106,173 @@ fn ecs_rules_reach_every_world() {
         RULED_SERVES.load(Ordering::Relaxed)
     );
 }
+
+/// Fixed (test): how often the driver of a running engine reads its state.
+const DRIVER_LOOK: std::time::Duration = std::time::Duration::from_millis(2);
+
+/// Fixed (test): the longest the driver of a running engine waits for what it watches, past
+/// which it fails: a bound on a machine under load, never what the test measures.
+const DRIVER_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Fixed (test): how long the preparation of the slow module of the tests lasts: long enough
+/// for the conductor to sleep before it ends.
+const SLOW_PREPARATION: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Waits until `holds` says true of `registry`, at most `DRIVER_LIMIT`; `what` names it.
+fn wait_until(
+    registry: &Registry,
+    what: &str,
+    holds: impl Fn(&Registry) -> bool,
+) -> Result<(), String> {
+    let began = std::time::Instant::now();
+    while !holds(registry) {
+        if began.elapsed() > DRIVER_LIMIT {
+            return Err(format!("{what}: not within {DRIVER_LIMIT:?}"));
+        }
+        std::thread::sleep(DRIVER_LOOK);
+    }
+    Ok(())
+}
+
+/// Whether the main track of the engine of `registry` sleeps, as `frame.status` says it.
+fn main_track_asleep(registry: &Registry) -> bool {
+    answer(registry, "frame.status", "{}").is_some_and(|status| {
+        status["status"] == "done"
+            && status["result"]["tracks"]
+                .as_array()
+                .and_then(|tracks| tracks.first())
+                .is_some_and(|main| main["state"] == "asleep")
+    })
+}
+
+/// Calls `name` with `args` on `registry`, its main track asleep first: the call is taken.
+fn call_asleep(registry: &Registry, name: &str, args: &str) -> Result<(), String> {
+    wait_until(registry, "the main track falls asleep", main_track_asleep)?;
+    match registry.call(&mut person(), CallRequest::json(name, args)) {
+        CallTicket::Queued(_) => Ok(()),
+        CallTicket::Ready(envelope) => Err(format!(
+            "{name} answered at once: {}",
+            envelope_json(registry, &envelope)
+        )),
+    }
+}
+
+/// Switches the module `module` of the tests off then on again, its main track asleep before
+/// each switch: it is installed again, each switch woken by what the test names.
+fn switched_off_then_on(registry: &Registry, module: &str) -> Result<(), String> {
+    let (_, first) = generations(registry);
+    call_asleep(
+        registry,
+        "module.disable",
+        &format!(r#"{{"name":"{module}","cascade":false}}"#),
+    )?;
+    wait_until(registry, "the module is switched off", |registry| {
+        generations(registry).1 > first
+    })?;
+    let installed = INSTALLED.load(Ordering::Relaxed);
+    let (_, off) = generations(registry);
+    call_asleep(
+        registry,
+        "module.enable",
+        &format!(r#"{{"name":"{module}"}}"#),
+    )?;
+    wait_until(registry, "the switch on is decided", |registry| {
+        generations(registry).0 > off
+    })?;
+    wait_until(registry, "the module is installed again", |_| {
+        INSTALLED.load(Ordering::Relaxed) > installed
+    })
+    .map_err(|said| {
+        format!(
+            "{said}: {} {}",
+            answer(registry, "module.status", "{}").unwrap_or_default(),
+            answer(registry, "frame.status", "{}").unwrap_or_default()["result"]["conductor"]
+        )
+    })
+}
+
+/// Runs the engine `engine` while a driver switches the module `module` of the tests off then
+/// on, the main track asleep before each switch; the engine stopped by the driver, whatever it
+/// found.
+fn run_switched_off_then_on(
+    mut engine: t3dd_engine::Engine,
+    lent: Arc<Registry>,
+    module: &'static str,
+) -> Result<(), String> {
+    let driver = std::thread::spawn(move || {
+        // A driver that fails stops the engine all the same: the failure is said after the run.
+        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            switched_off_then_on(&lent, module)
+        }))
+        .unwrap_or_else(|_| Err(String::from("the driver failed")));
+        let _stop = lent.call(&mut person(), CallRequest::json("engine.stop", "{}"));
+        found
+    });
+    let run = engine
+        .run()
+        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
+    let found = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
+    let _report = engine.stop();
+    found
+}
+
+/// A module switched on while the main track sleeps wakes it: the request deposited by
+/// `module.enable` raises the word of work of the host and wakes the conductor, so that node S3
+/// decides the switch and installs the module without any other wake (`frame.md` amendment 13
+/// point 92 (f), `core.md` amendment 25 point 52).
+#[test]
+fn a_module_switched_on_wakes_a_sleeping_track() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (engine, lent, _) = watched(&project, &[]);
+    if let Err(said) = run_switched_off_then_on(engine, lent, "watcher") {
+        panic!("{said}");
+    }
+}
+
+/// A module of the tests whose preparation lasts `SLOW_PREPARATION`.
+struct Slow;
+
+impl ModuleDefinition for Slow {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        std::thread::sleep(SLOW_PREPARATION);
+        Watcher.prepare(context)
+    }
+}
+
+/// The module whose preparation is slow, as the generated list of a program names it.
+static SLOW: PresentModule = PresentModule {
+    name: ModuleName("slow"),
+    module: &Slow,
+    ..WATCHER
+};
+
+/// The modules of a program of the tests whose module prepares slowly.
+static SLOW_LIST: [&PresentModule; 1] = [&SLOW];
+
+/// The end of a preparation wakes a sleeping track: the outcome of the preparation of a module
+/// switched on, which ends while the conductor sleeps, wakes it through the board of the host, so
+/// that the module is installed without any other wake (`core.md` amendment 25 point 184).
+#[test]
+fn a_preparation_ending_wakes_a_sleeping_track() {
+    let _alone = alone();
+    let project = Project::new(None);
+    DECLARED.store(0, Ordering::Relaxed);
+    let engine = started(builder(&project, &[]).modules(&SLOW_LIST, &DIRECTORY, BuildMark("")));
+    let lent = LENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unwrap_or_else(|| panic!("the module was prepared"));
+    if let Err(said) = run_switched_off_then_on(engine, lent, "slow") {
+        panic!("{said}");
+    }
+}
