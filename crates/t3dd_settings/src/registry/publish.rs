@@ -244,6 +244,10 @@ pub struct PublishedCopies {
     /// that rank, without a search. A set the context does not receive has no copy.
     sets: Vec<Option<Box<dyn SettingSetValue>>>,
     changed: Vec<FieldBits>,
+    /// The rank of each set whose changed bits a buffer raised, once each, since the last
+    /// `clear_changed`: the next one clears these sets only, never a walk of every set. Room
+    /// for every set is reserved as the copies are placed: applying a buffer never grows it.
+    touched: Vec<usize>,
     /// The lines of the file of a context born that the check of their set refused, each with
     /// the path of its file.
     refused: Vec<(Box<str>, crate::source::FileError)>,
@@ -280,6 +284,8 @@ impl PublishedCopies {
             *changed = FieldBits::for_fields(copy.decl().settings.len());
             *slot = Some(copy);
         }
+        self.touched
+            .reserve(self.sets.len().saturating_sub(self.touched.len()));
     }
 
     /// The copies, one per set received.
@@ -315,9 +321,25 @@ impl PublishedCopies {
         self.changed.get(at)
     }
 
-    /// Clears the changed fields of every set: done at each step 1c, before the buffer.
+    /// Clears the changed fields of every set: done at each step 1c, before the buffer. Only
+    /// the sets a buffer changed since the last call are touched: nothing when nothing
+    /// changed, whatever the count of sets.
     pub fn clear_changed(&mut self) {
-        self.changed.iter_mut().for_each(FieldBits::clear);
+        let _ = self.clear_touched();
+    }
+
+    /// Clears the changed fields of the sets a buffer changed since the last call, and gives
+    /// how many sets it cleared.
+    fn clear_touched(&mut self) -> usize {
+        let mut cleared = 0;
+        for &at in &self.touched {
+            if let Some(changed) = self.changed.get_mut(at) {
+                changed.clear();
+                cleared += 1;
+            }
+        }
+        self.touched.clear();
+        cleared
     }
 }
 
@@ -337,8 +359,109 @@ impl SettingsPublisher for PublishedCopies {
             };
             // A kind that does not fit cannot come from the registry, which wrote the value
             // from this very set; the entry then stays in the buffer, unapplied.
+            let was_clear = changed.is_clear();
             let applied = delta.apply_set(run, &mut **copy, changed);
             debug_assert!(applied.is_ok(), "a published value fits its copy");
+            // A set marked for the first time since the last clearing: the room was reserved
+            // as its copy was placed, so the push never allocates.
+            if was_clear && !changed.is_clear() {
+                self.touched.push(at);
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::{HostKind, HostProfile};
+    use t3dd_reflect::Reflect;
+
+    use super::*;
+    use crate::Settings;
+    use crate::decl::DefaultContext;
+
+    /// A set of one field a buffer changes.
+    #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+    #[reflect(name = "copies.probe", version = 1, default)]
+    #[settings(domain = "copies", group = none)]
+    struct ProbeSettings {
+        /// A count.
+        #[reflect(range(0..=100), unit = "count(items)")]
+        #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = author)]
+        count: u32,
+    }
+
+    /// `count` copies of the probe set, one at each rank: they stand for as many sets.
+    fn copies(count: usize) -> PublishedCopies {
+        let context = DefaultContext {
+            host: HostKind::Game,
+            profile: HostProfile::Development,
+        };
+        let mut copies = PublishedCopies::default();
+        for rank in 0..count {
+            copies.push(rank, (ProbeSettings::DECL.new_default)(&context));
+        }
+        copies
+    }
+
+    /// A buffer that changes the field of the set at each of `ranks`.
+    fn delta(ranks: &[usize], value: u64) -> TrackDelta {
+        let mut delta = TrackDelta::with_capacity(ranks.len());
+        delta.reset(PublishTarget::Track(TrackId::from_raw(0)), 1);
+        for &rank in ranks {
+            delta.push(
+                rank,
+                ProbeSettings::DECL,
+                (FieldIndex(0), None),
+                SettingValue::Unsigned(value),
+            );
+        }
+        delta.finish();
+        delta
+    }
+
+    #[test]
+    fn a_clearing_touches_only_the_sets_a_buffer_changed() {
+        // Nothing changed: no set cleared, whatever their count; k sets changed: k cleared,
+        // each once even when two buffers change it, whatever the count of sets.
+        for count in [1, 8, 512] {
+            let mut copies = copies(count);
+            assert_eq!(copies.clear_touched(), 0, "{count} sets, nothing changed");
+            let ranks: Vec<usize> = [0, count / 2, count - 1]
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            for value in [2, 3] {
+                copies.apply_delta(&mut delta(&ranks, value));
+            }
+            for (rank, changed) in copies.changed.iter().enumerate() {
+                assert_eq!(changed.is_clear(), !ranks.contains(&rank), "rank {rank}");
+            }
+            assert_eq!(copies.clear_touched(), ranks.len(), "{count} sets");
+            assert!(copies.changed.iter().all(FieldBits::is_clear));
+            assert_eq!(copies.clear_touched(), 0, "{count} sets, cleared already");
+        }
+    }
+
+    #[test]
+    fn a_step_that_clears_and_applies_allocates_nothing() {
+        // Every set changed at each step, the most the list of the sets changed holds: neither
+        // the clearing nor the application allocates.
+        let count = 64;
+        let mut copies = copies(count);
+        let ranks: Vec<usize> = (0..count).collect();
+        let mut deltas: Vec<TrackDelta> = (2..6).map(|value| delta(&ranks, value)).collect();
+        let allocations = allocation_counter::measure(|| {
+            for delta in &mut deltas {
+                copies.clear_changed();
+                copies.apply_delta(delta);
+            }
+            copies.clear_changed();
+        })
+        .count_total;
+        assert_eq!(allocations, 0);
+        assert!(copies.changed.iter().all(FieldBits::is_clear));
     }
 }
