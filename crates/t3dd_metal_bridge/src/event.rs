@@ -598,11 +598,12 @@ mod tests {
 
     /// `a_rung_wait_returns_at_once` (F19; `docs/design/gpu.md` amendment 20 line 6): as
     /// `a_rung_wait_ends_at_the_ring`, a hundred times, none above 100 ms, and the median from the
-    /// ring to the return under 1 ms. A median of time, run in the step `bridge-alloc` of `tools/check.sh`, by its
-    /// few tests, not under the load of the whole suite. The median and the worst are said, for
-    /// the report. Fault seen failing: the mark raised without `unpark`, the wait lasts its 10 s.
+    /// ring to the return under 1 ms. A median of time, run in the step `bridge-alloc` of
+    /// `tools/check.sh`, by its few tests, not under the load of the whole suite. The median and
+    /// the worst are said, for the report. Fault seen failing: the mark raised without `unpark`,
+    /// the wait lasts its 10 s.
     #[test]
-    #[ignore = "run by the step bridge-alloc of tools/check.sh: a median of time, off the load of the suite"]
+    #[ignore = "run by the step bridge-alloc of tools/check.sh: a median of time, off load"]
     fn a_rung_wait_returns_at_once() {
         const ROUNDS: usize = 100;
         /// The longest a ring may take to end the wait, off the load of the suite.
