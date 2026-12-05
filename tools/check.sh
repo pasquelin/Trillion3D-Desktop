@@ -20,6 +20,11 @@
 #   - `frame-realtime` runs only when named, never in the CI: the tests of the conductor
 #     that bound a duration of real time, played on a machine at rest (frame.md amendment 9,
 #     point 34); a loaded machine would fail them for no fault of the code;
+#   - `gpu-metal` runs only when named, never in the CI: the conformance suite and the tests on
+#     the card of the realization of Metal, under the validation of Metal (`MTL_DEBUG_LAYER=1`,
+#     set by its command), which slows every call; on a machine without an adapter at the floor
+#     each test says "skipped", and off Apple's systems the crate is empty
+#     (docs/design/gpu.md amendment 21 line 8 (a));
 #   - `build-settings` runs only when named, in a job of its own in the CI: it builds the
 #     crates that read a numeric build setting twice more, with what their tests take, in a
 #     build directory of its own;
@@ -75,7 +80,7 @@ default_steps="fmt clippy clippy-all-features test test-all-features settings-no
 # capture tools of Tracy on the PATH. `frame-realtime` needs a machine at rest.
 # `build-settings` builds the crates that read a numeric build setting twice more, at either
 # bound.
-on_demand_steps="advisories build-time-tool bench web-target mobile-targets profiler-capture frame-realtime build-settings"
+on_demand_steps="advisories build-time-tool bench web-target mobile-targets profiler-capture frame-realtime gpu-metal build-settings"
 
 # The measures `build-time-tool` runs, one trial each, as the argument `mode` of
 # `dev.build_time.measure` names them. Their results are not measures.
@@ -344,6 +349,9 @@ step() {
             # (docs/design/gpu.md, amendment 2, line 23; amendment 22, line 2).
             description="the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and their medians of time, one test at a time, off the load of the whole suite"
             set -- cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 ;;
+        gpu-metal)
+            description="the conformance suite and the tests on the card of the realization of Metal, under the validation of Metal (MTL_DEBUG_LAYER=1); skipped by each test on a machine without an adapter at the floor"
+            set -- env MTL_DEBUG_LAYER=1 cargo test -p t3dd_gpu_metal ;;
         release)
             description="the release profile compiles"
             set -- cargo build --workspace --release ;;

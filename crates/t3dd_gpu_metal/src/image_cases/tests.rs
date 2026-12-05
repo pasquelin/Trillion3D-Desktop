@@ -23,8 +23,10 @@ use crate::table::widen;
 use crate::tests::{PATIENCE, buffer_desc, metal, open};
 
 /// The bytes of the buffer an image fills: enough that the card is still at it when the next
-/// image claims its cases (a fill of 64 MiB, a fraction of a millisecond on a recent card).
-const LONG_FILL_BYTES: u64 = 64 << 20;
+/// image claims its cases, and that the feedback of an image, which frees its reserve after its
+/// value is reached, comes within the time of the next one, the validation of Metal on (a fill
+/// of 256 MiB, about a millisecond on a recent card).
+const LONG_FILL_BYTES: u64 = 256 << 20;
 /// The bytes of the buffer an image writes its rank into, read back.
 const MARK_BYTES: u64 = 4;
 /// The images of the steady state, over every region of image.
