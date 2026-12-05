@@ -426,6 +426,25 @@ pub trait SubmitBackend: Send + Sync {
         out: &mut NativeBatch,
     ) -> EncodeReport;
 
+    /// Takes the reserves of the image that holds the region of image `region`, for the
+    /// `parts` first parts of its encoding, on every native queue, before anything of the image
+    /// is recorded and before any image of a surface is acquired (§3.10): each reserve kept
+    /// when it is free and borrowed by nobody, exchanged otherwise for a free one of the spare
+    /// reservoir, else of the background reservoir of its family. Keeps `region` and the count
+    /// of the parts taken, which `encode` of a batch of image reads: the parts taken, at least
+    /// 1 (a realization that takes none is read as the refusal of its spare reservoir), at most
+    /// `parts` and at most the cases made; the cases a growth of the workers asks are made at
+    /// the next service point. Called by `GpuDevice::claim_image_cases` alone. No wait, no
+    /// allocation.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.pool_exhausted` (`reservoir: "spare"`) when no free reserve is left to exchange: the
+    /// cases exchanged before stay so, their reserves free for the next image of `region`;
+    /// `gpu.usage_mismatch` for a case found empty (two images of one device at once);
+    /// `gpu.out_of_bounds` for a region outside the ring.
+    fn reserve_image_pools(&self, region: u32, parts: u32) -> Result<u32, GpuError>;
+
     /// Makes the native form of `tape`, kept, for `queue`, in a kept pool, at the service point
     /// of the module, outside the image: the only way to make a `KeptBatch`. A form is faithful
     /// to its tape or does not exist: no command of it is skipped.

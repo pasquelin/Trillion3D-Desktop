@@ -5,6 +5,7 @@
 //! of its descriptors): `ObjectOptions::sizes` is that one place, which the layer and every
 //! realization read alike.
 
+use core::num::NonZeroUsize;
 use core::ops::RangeInclusive;
 
 use t3dd_base::HasErrorCode;
@@ -347,6 +348,12 @@ pub(crate) const OBJECTS_HIGHEST: u32 = 16_777_216;
 /// Setting default (gpu.objects.*): the pipelines and the acceleration structures; a whole
 /// game counts a few thousands of each.
 pub const OBJECTS_PIPELINES_AND_ACCELS: u32 = 65_536;
+/// Setting bound (gpu.objects.table_chunk_slots): `reasoning:` the fewest objects of one kind,
+/// a chunk at least as large as the smallest table.
+pub(crate) const TABLE_CHUNK_SLOTS_LOWEST: u32 = 64;
+/// Setting bound (gpu.objects.table_chunk_slots): `reasoning:` a mebi of cases, past which one
+/// chunk holds every table the settings admit.
+pub(crate) const TABLE_CHUNK_SLOTS_HIGHEST: u32 = 1_048_576;
 
 /// The settings `gpu.objects.*`: how many objects of each kind a device holds.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
@@ -393,6 +400,17 @@ pub struct GpuHandleSettings {
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the tables of handles are reserved at the opening"))]
     pub max_heaps: Option<u32>,
+
+    /// The cases of one chunk of the memory of the table of the native objects of a boundary:
+    /// its capacity and its ranks are fixed at the opening, its memory made chunk by chunk, the
+    /// first at the opening, the next ones by the creation that needs one, off the image. A
+    /// value past the capacity makes one chunk for the whole table.
+    #[reflect(range(TABLE_CHUNK_SLOTS_LOWEST..=TABLE_CHUNK_SLOTS_HIGHEST), unit = "count(cases)")]
+    #[setting(default = 1_024, machine = none,
+              origin = "reasoning: a chunk of a thousand cases costs a few tens of kilobytes and one allocation per thousand creations, which make a thousand already; to_measure: the time of the opening of a device and of its closing",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the directory of the chunks is made at the opening"))]
+    pub table_chunk_slots: u32,
 }
 
 /// The key of `setting`, as its declaration names it.
@@ -527,6 +545,33 @@ pub struct ObjectSizes {
 }
 
 impl ObjectOptions {
+    /// The cases of one chunk of the table of the native objects of a boundary,
+    /// `gpu.objects.table_chunk_slots`, checked against its range: what a realization gives its
+    /// boundary at the opening.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the bounds of its declaration: only
+    /// a code that fills these options by hand, without the registry, can give one.
+    pub fn table_chunk_slots(&self) -> Result<NonZeroUsize, GpuError> {
+        let slots = within(
+            GpuHandleSettings::TABLE_CHUNK_SLOTS,
+            GpuHandleSettings::TABLE_CHUNK_SLOTS_RANGE,
+            self.objects.table_chunk_slots,
+        )?;
+        // A count of the declared bounds fits a `usize` and is never zero; a target where it
+        // does not is refused as out of range, never brought to another count in silence.
+        usize::try_from(slots)
+            .ok()
+            .and_then(NonZeroUsize::new)
+            .ok_or(GpuError::SettingOutOfRange {
+                key: setting_key(GpuHandleSettings::TABLE_CHUNK_SLOTS),
+                value: u64::from(slots),
+                lowest: u64::from(TABLE_CHUNK_SLOTS_LOWEST),
+                highest: u64::from(TABLE_CHUNK_SLOTS_HIGHEST),
+            })
+    }
+
     /// The sizes on `profile`: each setting left empty takes its rule on the budget listed,
     /// the limits and the size of one descriptor, brought inside the bounds of the setting; a
     /// value set is kept as it is. Last, a table the card bounds is brought down to the limit

@@ -82,6 +82,10 @@ impl DeviceBackend for WrappedDevice {
     fn as_any(&self) -> &dyn Any {
         self.0.as_any()
     }
+
+    fn set_watch_slice(&self, slice_us: u32) {
+        self.0.set_watch_slice(slice_us);
+    }
 }
 
 impl DeviceSurfaceBackend for WrappedDevice {
@@ -109,6 +113,10 @@ impl SubmitBackend for WrappedDevice {
         out: &mut NativeBatch,
     ) -> EncodeReport {
         self.0.encode(block, handles, part, out)
+    }
+
+    fn reserve_image_pools(&self, region: u32, parts: u32) -> Result<u32, GpuError> {
+        self.0.reserve_image_pools(region, parts)
     }
 
     fn encode_kept(
