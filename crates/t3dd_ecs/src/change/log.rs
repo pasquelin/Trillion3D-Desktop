@@ -856,7 +856,14 @@ mod tests {
         let big = usize::try_from(VERSIONS)? * PER_VERSION;
         // From the middle of the large segment: its last record, then a search by halves.
         taken_reads(&log);
-        let read = log.read_since(WorldVersion(1008), &mut |_, _| {});
+        let mut versions = Vec::new();
+        let read = log.read_since(WorldVersion(1008), &mut |version, _| {
+            versions.push(version.0);
+        });
+        let last = 10 + VERSIONS - 1;
+        let mut expected = vec![last; PER_VERSION];
+        expected.extend([2001; 3]);
+        assert_eq!(versions, expected);
         assert_eq!(read.records, 103);
         assert!(taken_reads(&log) <= 1 + halving_probes(big));
         // After every version: nothing given, the last record read and no more.
