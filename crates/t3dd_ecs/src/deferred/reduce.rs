@@ -59,7 +59,9 @@ impl<V: PairwiseSum> ReduceInOrder<V> {
     }
 
     /// Starts a round of `blocks` blocks, at the plan of the node that sums: grows once past
-    /// the capacity. A `begin` refused leaves no round open, never the round before.
+    /// the capacity. A `begin` refused leaves no round open, never the round before. Today no
+    /// refusal can happen: under `&mut` no case is borrowed and the cases grew just before. The
+    /// rule holds for the day the growth can be refused.
     pub fn begin(&mut self, blocks: u32) -> Result<(), EcsError> {
         if self.cases.capacity() < blocks {
             self.cases.grow(blocks, BlockNode::default);
@@ -149,8 +151,10 @@ impl<V: PairwiseSum> ReduceInOrder<V> {
             let couple = Some((node.archetype, node.group));
             if current != couple {
                 // The plan ranges its blocks by archetype (its rank of creation), then group
-                // (the order of its key): a couple that does not rise came back, or out of
-                // order, and its tree would be counted twice.
+                // (the order of its key), and only that order is admitted (docs/design/ecs.md
+                // §3.19). A couple that comes back cannot be known without a memory of the
+                // couples seen, so the check is the order itself: a couple that does not rise
+                // is refused.
                 if current > couple {
                     return Err(EcsError::NoSuchRow);
                 }
