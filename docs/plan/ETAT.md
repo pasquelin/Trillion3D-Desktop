@@ -740,6 +740,16 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   (`commandes.md` amendement 46 point 4). Recommandation : la garder (elle ne coûte rien et
   protège un appel futur) ; autre option : la retirer avec son essai. Aucun agent ne la retire
   seul (DEC-264).
+- **À relire et valider, 2026-12-05 : la section 16 de `docs/design/editeur.md`.** Cette section
+  n'est pas un contenu à rédiger : c'est le bloc « Validation » du design (« Statut : », « Date : »,
+  « Décision et remarques : »), que seul le mainteneur remplit (`AGENTS.md`, « Les portes »). Le
+  design entier (§1 à §15, amendement 1 compris) est écrit ; sa réponse « Je valide (Recommandé) »
+  du questionnaire du 2026-12-03 est consignée en tête du design, mais le contrôle `gate` ne lit que
+  la ligne `- Statut : VALIDÉ` du §16. Tant qu'il ne l'a pas écrite, le lot E1 (`t3dd_controls`) et
+  tout code de `t3dd_editor` restent arrêtés. À écrire par lui : `- Statut : VALIDÉ`, la date, et
+  s'il le veut une remarque (par exemple sur la question de l'amendement 1 au §13.4, les touches du
+  vol). Un architecte, sollicité le 2026-12-05 pour « rédiger le §16 », ne l'a pas fait : la règle
+  l'interdit à tout agent.
 - **Code de P1, le 2026-11-20 au soir** : `core-L2` (`ac28f96`, `t3dd_math`) et `core-L3`
   (`2273346`, `t3dd_alloc`) sont fusionnés et poussés. Chacun a passé trois tours de
   relecture complète, la conformité et `tools/check.sh`. Amendements faits sans question
