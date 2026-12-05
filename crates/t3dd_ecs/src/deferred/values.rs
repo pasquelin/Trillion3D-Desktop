@@ -387,9 +387,12 @@ impl ReferenceWalk {
 /// Replaces each reference to an entity of `value`, at any depth, by `map` of it: the pending
 /// entities of a value recorded take their handles. The caller has read that a value of its
 /// type may hold one (`may_hold_references`, judged for each type at the creation of the
-/// world): the type is not judged again. Inside it, a part whose description holds no
-/// reference is not walked: a list of numbers, or of composites of numbers, costs one look at
-/// its description, not one call per item; and each description is judged once for the value.
+/// world): the type is not judged again. But that walk may say « may hold one » from its depth
+/// alone where a judgment says « no » exactly (a list of numbers, in a build of depth 1): the
+/// items of a list or of an optional value are judged once, at its head, before any is walked.
+/// Inside it, a part whose description holds no reference is not walked: a list of numbers, or
+/// of composites of numbers, costs one look at its description, not one call per item; and
+/// each description is judged once for the value.
 pub(crate) fn replace_references(
     value: &mut dyn Reflect,
     map: &dyn Fn(EntityHandle) -> EntityHandle,
@@ -397,7 +400,13 @@ pub(crate) fn replace_references(
     if replaced_handle(value, map) {
         return;
     }
-    walk_references(value, map, &mut Judged::new());
+    let mut judged = Judged::new();
+    if let Some(item) = value.type_desc().item()
+        && judged.verdict(item.type_desc()) == Verdict::No
+    {
+        return;
+    }
+    walk_references(value, map, &mut judged);
 }
 
 /// Walks the parts of `value`, which is no reference and whose description was judged « may
@@ -1237,10 +1246,13 @@ mod tests {
             );
             JUDGED.get() - before
         };
-        // The colour and the wrap, kept as soon as the build gives the verdicts room for two.
-        assert_eq!(judged(1), 2);
+        // The items at the head, then the colour and the wrap (the wrap read back from the
+        // judgment of the items, once it reaches the reference); kept as soon as the build
+        // gives the verdicts room for them.
+        let one = judged(1);
+        assert!(one <= 3, "{one} judgments");
         if REFERENCE_DEPTH >= 2 {
-            assert_eq!(judged(100), 2);
+            assert_eq!(judged(100), one);
         }
     }
 
@@ -1376,6 +1388,25 @@ mod tests {
         replace_references(&mut references, &|held| handle(held.raw().index() + 1));
         let expected = lists!(vec![handle(2)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
         assert_eq!(references, expected);
+    }
+
+    /// A list of numbers, said « may hold one » by the walk of the creation of a world from its
+    /// depth alone in a build of depth 1, is not walked: its items are judged once, at its head,
+    /// whatever their count.
+    #[test]
+    fn a_list_said_to_hold_one_by_the_depth_alone_is_not_walked() {
+        const LONG: usize = 1_000;
+        // The walk of the creation of a world: the items of the list at depth 1, cut there.
+        assert_eq!(
+            holds_references(<Vec<u32> as Reflected>::TYPE_DESC),
+            REFERENCE_DEPTH < 2
+        );
+        let mut numbers = vec![7_u32; LONG];
+        let before = VISITED.get();
+        replace_references(&mut numbers, &|held| held);
+        let visited = VISITED.get() - before;
+        assert_eq!(visited, 0, "{visited} values entered");
+        assert_eq!(numbers, vec![7_u32; LONG]);
     }
 
     /// A value that owns memory.
