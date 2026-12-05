@@ -519,10 +519,6 @@ impl MetalDevice {
         mut words: t3dd_gpu::CommandWords<'_>,
         batch: &mut bridge::NativeBatch,
     ) -> Result<(), Skip> {
-        let slot = self
-            .bridge
-            .readback_slot_in(ring.native, widen(index))
-            .map_err(skip)?;
         let from = match ReadKind::of(words.word()).ok_or(OUTSIDE)? {
             ReadKind::Buffer => {
                 let (buffer, offset, bytes) = words.range().ok_or(OUTSIDE)?;
@@ -538,17 +534,13 @@ impl MetalDevice {
                 let declared = TextureFormat::ALL.get(widen(words.word())).copied();
                 let row_bytes = words.wide();
                 let named = self.texture(handles, texture)?;
-                if declared != Some(named.format) {
-                    return Err((
-                        SkipReason::Faulty,
-                        GpuError::InvalidDescription {
-                            reason: "a read of another format than its texture's",
-                        },
-                    ));
+                // Every fault before a path blocked, in the order of the reference: the region
+                // inside the texture, of its one level and its one layer; the use; the format;
+                // the rows on a texel, each as long as a row of the region; the last one tight,
+                // inside the slot.
+                if !region_inside(place, extent, named.extent) {
+                    return Err(OUTSIDE);
                 }
-                // Every fault before a path blocked: the use, the region inside the texture, of
-                // its one level and its one layer, the rows on a texel, each as long as a row of
-                // the region, the last one tight, inside the slot.
                 if !named.usage.contains(TextureUsage::COPY_SOURCE) {
                     return Err((
                         SkipReason::Faulty,
@@ -557,10 +549,17 @@ impl MetalDevice {
                         },
                     ));
                 }
+                if declared != Some(named.format) {
+                    return Err((
+                        SkipReason::Faulty,
+                        GpuError::InvalidDescription {
+                            reason: "a read of another format than its texture's",
+                        },
+                    ));
+                }
                 let texel = named.format.texel_bytes();
                 let row = u64::from(extent[0]) * texel;
-                if !region_inside(place, extent, named.extent)
-                    || row_bytes < row
+                if row_bytes < row
                     || !row_bytes.is_multiple_of(texel)
                     || rows_span(extent[1], row_bytes, row) > ring.slot_bytes
                 {
@@ -578,6 +577,11 @@ impl MetalDevice {
                 }
             }
         };
+        // The case last, as the reference takes it.
+        let slot = self
+            .bridge
+            .readback_slot_in(ring.native, widen(index))
+            .map_err(skip)?;
         batch.read_back(&self.bridge, from, slot).map_err(skip)
     }
 

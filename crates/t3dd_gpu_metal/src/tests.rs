@@ -598,6 +598,57 @@ fn a_copy_of_rows_into_a_depth_texture_is_a_blocked_path() {
     assert!(faulty(&not_read), "{not_read:?}");
 }
 
+/// A read of a texture with several faults says the first in the order of the reference: its
+/// region, its use `copy_source`, its format. Fault posed: the format checked first, and the test
+/// falls.
+#[test]
+fn a_read_of_a_texture_says_its_faults_in_the_order_of_the_reference() {
+    let mut card = Card::open();
+    let unreadable = card.texture(TextureFormat::Rgba8Unorm, TextureUsage::RENDER_TARGET);
+    let readable = card.texture(
+        TextureFormat::Rgba8Unorm,
+        TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+    );
+    card.settle();
+    // Each read declares a format of the same texel that is not its texture's.
+    let first_fault = |from: TextureId, extent: [u32; 2]| {
+        let mut ticket = None;
+        let report = card.encode_alone(|pass| {
+            ticket = pass
+                .read_back(
+                    &card.ring,
+                    ReadSource::Texture {
+                        from: corner(from),
+                        extent,
+                        format: TextureFormat::Bgra8Unorm,
+                    },
+                )
+                .ok();
+        });
+        // The slot was never written: given up, free for the next read.
+        let ticket = ticket.unwrap_or_else(|| panic!("a read of a texture is recorded"));
+        assert_eq!(card.ring.abandon(&card.device, ticket), Ok(()));
+        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{report:?}");
+        report.first_skip
+    };
+    let past = [EXTENT[0] + 1, EXTENT[1]];
+    let outside = first_fault(unreadable, past);
+    assert!(
+        matches!(outside, Some(GpuError::OutOfBounds { .. })),
+        "the region first: {outside:?}"
+    );
+    let unused = first_fault(unreadable, EXTENT);
+    assert!(
+        matches!(unused, Some(GpuError::UsageMismatch { .. })),
+        "the use before the format: {unused:?}"
+    );
+    let other = first_fault(readable, EXTENT);
+    assert!(
+        matches!(other, Some(GpuError::InvalidDescription { .. })),
+        "the format: {other:?}"
+    );
+}
+
 #[test]
 fn rings_let_go_keep_their_rank_until_their_buffer_is_given_back() {
     let device = open(&DeviceOptions::default());
