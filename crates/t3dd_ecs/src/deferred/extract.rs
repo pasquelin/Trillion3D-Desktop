@@ -974,7 +974,7 @@ impl<'a> TakeOutAll for MoveAll<'a> {
     }
 
     // Each type of the section was judged once for it: nothing of the world is read here.
-    fn left(&mut self, _: &WorldCells) -> Result<(), EcsError> {
+    fn left(&mut self) -> Result<(), EcsError> {
         let (section, rank) = self.current.ok_or(EcsError::NoSuchRow)?;
         let (_, entries, _) = self.types.of(rank)?;
         let made = localize_row(section, entries, self.out, self.local, self.dangling)?;

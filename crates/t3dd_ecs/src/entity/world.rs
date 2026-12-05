@@ -1326,7 +1326,7 @@ impl World {
                 entity,
                 Some(target),
             )?;
-            all.left(cells)?;
+            all.left()?;
         }
         Ok(())
     }
