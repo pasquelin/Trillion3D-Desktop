@@ -694,16 +694,22 @@ impl Way<'_> {
 /// The verdict on `desc`, met on `way`; each composite entered takes one of `composites_left`,
 /// and none left is a cut. A composite whose verdict `judged` keeps is not entered.
 ///
-/// The cost is bounded, without a table and without an allocation: at most `REFERENCE_DEPTH`
-/// composites entered (a composite met twice counted twice, one already on the way of the
-/// judgment not entered again: it adds nothing). Each of their fields is followed through at
-/// most `REFERENCE_DEPTH` containers, `REFERENCE_DEPTH` + 1 looks at a description (the last
-/// says whether the chain goes on), then checked against at most `REFERENCE_DEPTH` verdicts
-/// kept and `REFERENCE_DEPTH` composites on the way: `REFERENCE_DEPTH` × the fields of the
-/// widest composite × (3 × `REFERENCE_DEPTH` + 1) looks at most. Past the composites it may
-/// enter, or past `REFERENCE_DEPTH` containers in a row, the verdict is a cut (`Long` when the
-/// chain is that of `desc` itself): a walk more, never a wrong « no ». The recursion is as deep
-/// as the composites entered.
+/// The cost is bounded, without an allocation, the verdicts kept in the fixed room of `judged`:
+/// at most `REFERENCE_DEPTH` composites entered (a composite met twice counted twice, one
+/// already on the way of the judgment not entered again: it adds nothing), so at most 1 +
+/// `REFERENCE_DEPTH` × F descriptions judged, F the fields of the widest composite. Each is
+/// followed through at most `REFERENCE_DEPTH` containers, `REFERENCE_DEPTH` + 1 looks at a
+/// description (the last says whether the chain goes on); its end is looked at for a first
+/// field, past each variant without any, at most V + 1 looks, V the variants of the widest
+/// description; then checked against at most `JUDGED_ROOM` verdicts kept and
+/// `REFERENCE_DEPTH` composites on the way. Each composite entered reads its fields and
+/// variants once more to judge them (F + V), and keeps its « yes » in `judged`: a look at each
+/// verdict kept for its address, then, the room full, up to two more for the oldest one (3 ×
+/// `JUDGED_ROOM`). So at most (1 + `REFERENCE_DEPTH` × F) × (2 × `REFERENCE_DEPTH` +
+/// `JUDGED_ROOM` + V + 2) + `REFERENCE_DEPTH` × (F + V + 3 × `JUDGED_ROOM`) looks. Past the
+/// composites it may enter, or past `REFERENCE_DEPTH` containers in a row, the verdict is a
+/// cut (`Long` when the chain is that of `desc` itself): a walk more, never a wrong « no ».
+/// The recursion is as deep as the composites entered.
 fn judge(
     desc: &'static TypeDesc,
     way: Option<&Way<'_>>,
@@ -1651,6 +1657,61 @@ mod tests {
         replace_references(&mut references, &|held| handle(held.raw().index() + 1));
         let expected = lists!(vec![handle(2)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
         assert_eq!(references, expected);
+    }
+
+    /// `inner` under one list per token after it, as a type.
+    macro_rules! lists_of {
+        ($inner:ty;) => {
+            $inner
+        };
+        ($inner:ty; $head:tt $($tail:tt)*) => {
+            Vec<lists_of!($inner; $($tail)*)>
+        };
+    }
+
+    /// References in lists of composites, an optional value, an enumeration and a list behind
+    /// more containers than the deepest build follows.
+    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.tangled")]
+    struct Tangled {
+        outers: Vec<Outer>,
+        aims: Vec<Option<Aim>>,
+        maybe: Option<Wrap>,
+        aim: Aim,
+        deep: lists_of!(Vec<EntityHandle>; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32),
+    }
+
+    /// A tangled value whose references all are `handle(index)`, its lists of composites
+    /// holding `long` items.
+    fn tangled(index: u32, long: usize) -> Tangled {
+        let target = handle(index);
+        Tangled {
+            outers: vec![
+                Outer {
+                    colour: Colour::default(),
+                    wrap: Wrap { target },
+                };
+                long
+            ],
+            aims: vec![Some(Aim::At(target)), None, Some(Aim::Nowhere)],
+            maybe: Some(Wrap { target }),
+            aim: Aim::At(target),
+            deep: lists!(vec![target]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32),
+        }
+    }
+
+    /// The walk of the references of a value, run at each step for each value recorded, makes
+    /// no allocation: its verdicts are kept on the stack, whatever the shapes it meets.
+    #[test]
+    fn replacing_references_allocates_nothing() {
+        const LONG: usize = 100;
+        let mut value = tangled(1, LONG);
+        let allocations = allocation_counter::measure(|| {
+            replace_references(&mut value, &|held| handle(held.raw().index() + 1));
+        })
+        .count_total;
+        assert_eq!(value, tangled(2, LONG));
+        assert_eq!(allocations, 0);
     }
 
     /// A list of numbers, said « may hold one » by the walk of the creation of a world from its
