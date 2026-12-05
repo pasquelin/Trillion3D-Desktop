@@ -56,17 +56,25 @@ fn registry() -> SettingsRegistry {
 
 /// Writes `value` to the setting `name`, and gives the ranks of the sets the batch changed.
 fn write(registry: &mut SettingsRegistry, name: &str, value: u64) -> Vec<usize> {
+    write_all(registry, &[(name, value)])
+}
+
+/// Writes each value to its setting, in their order, in one batch, and gives the ranks of the
+/// sets the batch changed.
+fn write_all(registry: &mut SettingsRegistry, writes: &[(&str, u64)]) -> Vec<usize> {
     let mut batch = SettingsBatch::new();
     batch.now = Nanos(1);
-    batch.push(
-        1,
-        SettingsEntry::Write(WriteRequest {
-            target: SettingTarget::Name(Box::from(name)),
-            value: EntryValue::Value(SettingValue::Unsigned(value)),
-            source: Source::Session,
-            dry_run: false,
-        }),
-    );
+    for (invocation, &(name, value)) in (1..).zip(writes) {
+        batch.push(
+            invocation,
+            SettingsEntry::Write(WriteRequest {
+                target: SettingTarget::Name(Box::from(name)),
+                value: EntryValue::Value(SettingValue::Unsigned(value)),
+                source: Source::Session,
+                dry_run: false,
+            }),
+        );
+    }
     let mut out = VersionOut::new();
     let _ = registry.apply_batch(&mut batch, &mut out);
     out.changed_sets
@@ -123,4 +131,51 @@ fn the_next_pass_clears_what_a_pass_changed() {
     for rank in 0..registry.set_count() {
         assert!(registry.changed_set(rank).is_none(), "rank {rank}");
     }
+}
+
+/// The type names of the sets `changed_sets` gives, in its order.
+fn changed_names(registry: &SettingsRegistry) -> Vec<&'static str> {
+    registry
+        .changed_sets()
+        .map(|(decl, _, _)| decl.type_name)
+        .collect()
+}
+
+/// The type names of the sets each rank reads as changed, rank after rank.
+fn changed_by_rank(registry: &SettingsRegistry) -> Vec<&'static str> {
+    (0..registry.set_count())
+        .filter_map(|rank| registry.changed_set(rank))
+        .map(|(decl, _, _)| decl.type_name)
+        .collect()
+}
+
+#[test]
+fn the_changed_sets_read_in_the_order_of_their_ranks_whatever_the_order_of_the_writes() {
+    let mut registry = registry();
+    // The set of the higher rank written first: the batch marks it first.
+    let (Some(first), Some(second)) = (
+        write(&mut registry, "rank.count", 5).first().copied(),
+        write(&mut registry, "rank.depth", 5).first().copied(),
+    ) else {
+        panic!("each write changes its set");
+    };
+    let (low, high) = if first < second {
+        ("rank.count", "rank.depth")
+    } else {
+        ("rank.depth", "rank.count")
+    };
+    let ranks = write_all(&mut registry, &[(high, 8), (low, 8)]);
+    assert_eq!(ranks.len(), 2, "{ranks:?}");
+    let names = changed_names(&registry);
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert_eq!(names, changed_by_rank(&registry));
+    // A pass that changes one set: only it reads as changed, as the reading by rank gives.
+    let one = write(&mut registry, "rank.size", 3);
+    assert_eq!(one.len(), 1, "{one:?}");
+    assert_eq!(changed_names(&registry), [SecondSettings::DECL.type_name]);
+    assert_eq!(changed_names(&registry), changed_by_rank(&registry));
+    // A pass that changes nothing: nothing reads as changed.
+    assert!(write_all(&mut registry, &[]).is_empty());
+    assert!(changed_names(&registry).is_empty());
+    assert!(changed_by_rank(&registry).is_empty());
 }

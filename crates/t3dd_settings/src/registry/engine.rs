@@ -76,7 +76,8 @@ pub(crate) struct Pass {
     list_cap_lowered: bool,
     /// The rank of each set whose changed bits a pass raised, once each, since the opening of
     /// the pass that last cleared them: the next opening clears these sets only, never a walk of
-    /// every set. Room for every set is reserved at the freeze: a pass never grows it.
+    /// every set. Room for every set is reserved at the freeze: a pass never grows it. Put in
+    /// the order of the ranks at the closing: the sets the last batch changed read from it.
     marked_sets: Vec<usize>,
 }
 
@@ -310,6 +311,8 @@ impl SettingsRegistry {
                 event.version = number;
             }
         }
+        // The sets changed read in the order of their ranks, in place: no allocation.
+        self.pass.marked_sets.sort_unstable();
         self.pass.open = false;
         self.pass.number = None;
         self.pass.born.clear();
@@ -320,6 +323,12 @@ impl SettingsRegistry {
     /// marked: a pass then never grows it.
     pub(crate) fn reserve_marked_sets(&mut self) {
         self.pass.marked_sets.reserve_exact(self.sets.len());
+    }
+
+    /// The ranks of the sets whose changed bits are raised, each once: after the closing of a
+    /// pass, in the order of the ranks.
+    pub(super) fn marked_sets(&self) -> &[usize] {
+        &self.pass.marked_sets
     }
 
     /// Takes the sets of `from` and the list of those whose changed bits are raised: a copy
