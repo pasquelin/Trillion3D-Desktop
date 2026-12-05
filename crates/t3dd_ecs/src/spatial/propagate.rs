@@ -713,12 +713,17 @@ fn plan_trees_of_pass(run: &Run<'_>, step: &mut StepWork, pass: u32) -> Result<u
             } = step;
             depth_chunks.clear();
             for &archetype in nodes.iter() {
-                layouts.group_chunks(archetype.id, u128::from(depth), &mut |_, block, rows| {
-                    if rows > 0 {
-                        depth_chunks.push((archetype, block));
-                    }
-                    true
-                })?;
+                layouts.group_chunks(
+                    archetype.id,
+                    u128::from(depth),
+                    0,
+                    &mut |_, block, rows| {
+                        if rows > 0 {
+                            depth_chunks.push((archetype, block));
+                        }
+                        true
+                    },
+                )?;
             }
             Ok(u32::try_from(depth_chunks.len()).unwrap_or(u32::MAX))
         }
@@ -1425,6 +1430,7 @@ fn by_depths_from<'s>(
             trees.layouts.group_chunks(
                 archetype.id,
                 u128::from(depth),
+                0,
                 &mut |_, block, rows| {
                     if rows > 0 {
                         failure = depth_chunk(task, (archetype, block), depth, parents, ran);

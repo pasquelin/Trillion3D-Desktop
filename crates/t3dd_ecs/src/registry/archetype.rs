@@ -127,10 +127,22 @@ impl ArchetypeGraph {
 
     /// The archetypes and their numbers, in the order of creation.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (ArchetypeId, &Archetype)> {
+        self.iter_from(0)
+    }
+
+    /// The archetypes from the number `start` on, with their numbers, in the order of
+    /// creation: the ones before are not walked (nothing when `start` is past the last).
+    /// Archetypes are only ever pushed, never removed nor moved: a number seen once stays.
+    pub(crate) fn iter_from(
+        &self,
+        start: usize,
+    ) -> impl Iterator<Item = (ArchetypeId, &Archetype)> {
         self.archetypes
+            .get(start..)
+            .unwrap_or_default()
             .iter()
-            .enumerate()
-            .filter_map(|(at, archetype)| {
+            .zip(start..)
+            .filter_map(|(archetype, at)| {
                 u32::try_from(at)
                     .ok()
                     .map(|raw| (ArchetypeId(raw), archetype))
@@ -294,5 +306,74 @@ impl ArchetypeGraph {
             edges: FastMap::default(),
         });
         Ok(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_reflect::Reflect;
+
+    use super::*;
+    use crate::registry::decl::ComponentSet;
+    use crate::registry::frozen::TypeRegistry;
+    use crate::registry::rules::EcsFacts;
+
+    #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]
+    #[reflect(name = "graph.mark0")]
+    struct Mark0(u8);
+
+    #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]
+    #[reflect(name = "graph.mark1")]
+    struct Mark1(u8);
+
+    #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]
+    #[reflect(name = "graph.mark2")]
+    struct Mark2(u8);
+
+    static MARKS: ComponentSet = crate::component_set!(graph: Mark0, Mark1, Mark2);
+
+    #[test]
+    fn the_archetypes_from_a_number_are_those_after_it() -> Result<(), EcsError> {
+        let mut registry = TypeRegistry::new();
+        registry.declare(&MARKS);
+        let types = registry.freeze()?;
+        let rules = EcsRules::with_rules(EcsFacts {
+            l1d_bytes: Some(128 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 16 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 8 << 30,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        });
+        let keys: Vec<ComponentKey> = types.keys().collect();
+        let mut graph = ArchetypeGraph::new(&types, &rules)?;
+        // Each set of the three types: eight archetypes, the empty one first.
+        for set in 1_usize..8 {
+            let mut at = EMPTY_ARCHETYPE;
+            for (bit, &key) in keys.iter().enumerate() {
+                if set & (1 << bit) != 0 {
+                    at = graph
+                        .step(at, key, true, &types, &rules, &mut |_| Ok(()))?
+                        .0;
+                }
+            }
+        }
+        assert_eq!(graph.len(), 8);
+        // From every number, and past the last: the archetypes after it, with their own
+        // numbers; each the archetype its number finds, the same in memory.
+        for start in 0..graph.len() + 3 {
+            let from: Vec<(ArchetypeId, &Archetype)> = graph.iter_from(start).collect();
+            let by_number = (start..graph.len())
+                .map(|at| u32::try_from(at).map(ArchetypeId))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| EcsError::Full)?;
+            let numbers: Vec<ArchetypeId> = from.iter().map(|&(id, _)| id).collect();
+            assert_eq!(numbers, by_number, "from {start}");
+            for (id, archetype) in from {
+                assert!(core::ptr::eq(archetype, graph.get(id)?), "{id:?}");
+            }
+        }
+        Ok(())
     }
 }
