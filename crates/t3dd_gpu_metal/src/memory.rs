@@ -2,9 +2,10 @@
 //! heaps, buffers and textures, placed or of their own, views, the upload ring and its regions,
 //! their retirement and their release after the counters.
 
-use std::sync::{Arc, Mutex, PoisonError, TryLockError};
+use core::sync::atomic::{AtomicU32, Ordering};
+use core::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, PoisonError, TryLockError};
 
-use crossbeam_queue::ArrayQueue;
 use t3dd_gpu::{
     BufferDesc, BufferUsage, CreateRequest, Footprint, GpuError, MemoryKind, MemoryReading,
     NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, RegionOutcome,
@@ -22,20 +23,67 @@ const NO_RING: GpuError = GpuError::UsageMismatch {
 
 /// The service point taken from its queue of one place, if it was there, given back to it when
 /// this goes, a panic included: a thread that waits for it never waits for ever.
-struct ServicePointHeld<'d> {
-    /// Its queue of one place.
-    home: &'d ArrayQueue<bridge::ServicePoint>,
+pub(crate) struct ServicePointHeld<'d> {
+    /// Its device: its queue of one place, and the sleep of the threads that wait for it.
+    device: &'d MetalDevice,
     /// The service point, if it was taken.
     point: Option<bridge::ServicePoint>,
 }
 
 impl Drop for ServicePointHeld<'_> {
+    /// Back to its queue, then a wake of the threads that sleep for it, only if one does: one
+    /// atomic read when nobody waits, and never a lock (`docs/design/gpu.md` amendment 22 line 7).
     fn drop(&mut self) {
         if let Some(point) = self.point.take() {
             // Taken from this queue of one place: the push never fails.
-            let _ = self.home.push(point);
+            let _ = self.device.service.push(point);
+            if self.device.service_sleep.waiters.load(Ordering::Acquire) != 0 {
+                self.device.service_sleep.wake.notify_all();
+            }
         }
     }
+}
+
+/// The sleep of the threads that wait for the service point: a creation of a heap, off the
+/// image. Made at the opening.
+#[derive(Debug, Default)]
+pub(crate) struct ServiceSleep {
+    /// The threads that sleep or are about to.
+    waiters: AtomicU32,
+    /// The lock of the sleep, taken by the waiter alone, never by the giver nor by the service
+    /// point.
+    lock: Mutex<()>,
+    /// The wake of the waiters.
+    wake: Condvar,
+}
+
+/// A heap made and not made resident yet, given back at once by its device when this goes with
+/// it still here (a refusal of its residency, a panic included): its anchor and its count never
+/// lost (`docs/design/gpu.md` amendment 21 line 1).
+struct NewHeapHeld<'a> {
+    device: &'a bridge::BridgeDevice,
+    heap: Option<bridge::NewHeap>,
+}
+
+impl Drop for NewHeapHeld<'_> {
+    /// A refusal of the giving back, a heap of another device, never comes: the heap is of this
+    /// one; it would let the heap go, its anchor counted in the slots of the table.
+    fn drop(&mut self) {
+        if let Some(heap) = self.heap.take() {
+            let _ = self.device.give_back_new_heap(heap);
+        }
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Set by a test: the next creation of a heap on this thread panics between its making and
+    /// its residency.
+    pub(crate) static PANIC_BEFORE_RESIDENCY: core::cell::Cell<bool> =
+        const { core::cell::Cell::new(false) };
+    /// The turns of the waits for the service point on this thread.
+    pub(crate) static SERVICE_WAIT_TURNS: core::cell::Cell<u32> =
+        const { core::cell::Cell::new(0) };
 }
 
 /// The kind of memory of the boundary for one of the layer.
@@ -150,9 +198,9 @@ impl MetalDevice {
     }
 
     /// The service point, taken from its queue of one place, held for its use alone.
-    fn hold_service_point(&self) -> ServicePointHeld<'_> {
+    pub(crate) fn hold_service_point(&self) -> ServicePointHeld<'_> {
         ServicePointHeld {
-            home: &self.service,
+            device: self,
             point: self.service.pop(),
         }
     }
@@ -168,17 +216,35 @@ impl MetalDevice {
 
     /// Runs `with` on the service point, and gives it back after, a panic included: a creation
     /// of a heap waits, off the image, for the service in progress on another thread to give it
-    /// back, which every holder does.
+    /// back, which every holder does. The waiter counts itself, reads the point again, and, held,
+    /// sleeps on the wake of the device, at most a slice of `gpu.watch.metal_slice_us`: a wake lost
+    /// in the race between the read and the sleep costs at most a slice, off the image
+    /// (`docs/design/gpu.md` amendment 22 line 7).
     pub(crate) fn wait_with_service_point<R>(
         &self,
         with: impl FnOnce(&mut bridge::ServicePoint) -> R,
     ) -> R {
+        let sleep = &self.service_sleep;
         loop {
+            #[cfg(test)]
+            SERVICE_WAIT_TURNS.with(|turns| turns.set(turns.get().saturating_add(1)));
             let mut held = self.hold_service_point();
             if let Some(point) = held.point.as_mut() {
                 return with(point);
             }
-            std::thread::yield_now();
+            drop(held);
+            sleep.waiters.fetch_add(1, Ordering::AcqRel);
+            let mut held = self.hold_service_point();
+            if let Some(point) = held.point.as_mut() {
+                sleep.waiters.fetch_sub(1, Ordering::AcqRel);
+                return with(point);
+            }
+            drop(held);
+            let slice = Duration::from_micros(self.watch.slice_us());
+            let locked = sleep.lock.lock().unwrap_or_else(PoisonError::into_inner);
+            // Woken, timed out or poisoned alike: the loop reads the point again.
+            drop(sleep.wake.wait_timeout(locked, slice));
+            sleep.waiters.fetch_sub(1, Ordering::AcqRel);
         }
     }
 
@@ -241,9 +307,25 @@ impl MetalDevice {
                         kind: kind_of(desc.kind),
                     })
                     .map_err(refused)?;
-                let creator = self
-                    .wait_with_service_point(|service| service.make_resident(&self.bridge, made))
-                    .map_err(|(error, _)| refusal(error))?;
+                let mut held = NewHeapHeld {
+                    device: &self.bridge,
+                    heap: Some(made),
+                };
+                #[cfg(test)]
+                if PANIC_BEFORE_RESIDENCY.with(|posed| posed.replace(false)) {
+                    panic!("a panic posed between the making of a heap and its residency");
+                }
+                let creator = self.wait_with_service_point(|service| {
+                    let heap = held.heap.take().ok_or(bridge::BridgeError::NotLive)?;
+                    service
+                        .make_resident(&self.bridge, heap)
+                        .map_err(|(error, heap)| {
+                            // Back to the guard, which gives it back to its device.
+                            held.heap = Some(heap);
+                            error
+                        })
+                });
+                let creator = creator.map_err(refusal)?;
                 Ok(Native::Heap {
                     creator: Mutex::new(Some(creator)),
                 })

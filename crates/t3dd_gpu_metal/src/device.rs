@@ -15,6 +15,7 @@ use t3dd_metal_bridge as bridge;
 
 use crate::encode_base::{Batches, ReadRings};
 use crate::image_cases::ImageCases;
+use crate::memory::ServiceSleep;
 use crate::table::{ObjectTable, widen};
 use crate::watch::Watch;
 
@@ -50,6 +51,8 @@ pub(crate) struct MetalDevice {
     pub(crate) objects: ObjectTable,
     /// The service point, taken and given back by the one thread of the service point.
     pub(crate) service: ArrayQueue<bridge::ServicePoint>,
+    /// The sleep of the threads that wait for the service point.
+    pub(crate) service_sleep: ServiceSleep,
     /// The watcher and the marks of its wait.
     pub(crate) watch: Watch,
     /// The device of the boundary.
@@ -181,6 +184,7 @@ pub(crate) fn open(
         })?,
         objects: ObjectTable::new(tag, capacity),
         service,
+        service_sleep: ServiceSleep::default(),
         watch: Watch::new(
             opened.watcher,
             natives,

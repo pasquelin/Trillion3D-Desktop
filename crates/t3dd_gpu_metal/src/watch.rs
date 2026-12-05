@@ -72,6 +72,11 @@ impl Watch {
         self.slice_us.store(u64::from(slice_us), Ordering::Relaxed);
     }
 
+    /// The slice of a wait in the fallback by slices, in microseconds.
+    pub(crate) fn slice_us(&self) -> u64 {
+        self.slice_us.load(Ordering::Relaxed)
+    }
+
     /// Cuts the wait, for good: the wait in progress returns at once, and every one after.
     pub(crate) fn cut(&self) {
         self.cut.store(true, Ordering::Release);

@@ -800,26 +800,75 @@ fn heap_desc(bytes: u64) -> HeapDesc {
     }
 }
 
+/// `a_heap_creation_sleeps_while_the_service_point_is_held` (`docs/design/gpu.md` amendment 22
+/// line 7): a thread holds the service point for 200 ms, another makes a heap: the heap is made
+/// at most two slices after the point comes back, and the wait turns at most once per slice, and
+/// twice more. Fault posed: the wait that yields instead of sleeping, thousands of turns, the test
+/// fails.
 #[test]
-fn a_heap_made_while_the_service_point_is_held_waits_for_it() {
+fn a_heap_creation_sleeps_while_the_service_point_is_held() {
+    const HELD: Duration = Duration::from_millis(200);
     let Some(device) = open(&DeviceOptions::default()) else {
         return;
     };
     let metal = metal(&device);
     let desc = heap_desc(BUFFER_BYTES * 256);
-    let Some(held) = metal.service.pop() else {
-        panic!("the service point is free");
-    };
-    let made = std::thread::scope(|scope| {
-        let maker = scope.spawn(|| metal.create(&CreateRequest::Heap(&desc)));
-        std::thread::sleep(Duration::from_millis(20));
-        let _ = metal.service.push(held);
-        maker.join()
+    let slice = Duration::from_micros(metal.watch.slice_us());
+    let held = metal.hold_service_point();
+    let (made, given_back) = std::thread::scope(|scope| {
+        let maker = scope.spawn(|| {
+            crate::memory::SERVICE_WAIT_TURNS.with(|turns| turns.set(0));
+            let made = metal.create(&CreateRequest::Heap(&desc));
+            let turns = crate::memory::SERVICE_WAIT_TURNS.with(core::cell::Cell::get);
+            (made, Instant::now(), turns)
+        });
+        std::thread::sleep(HELD);
+        let given_back = Instant::now();
+        drop(held);
+        (maker.join(), given_back)
     });
+    let Ok((made, at, turns)) = made else {
+        panic!("the maker ends");
+    };
+    assert!(made.is_ok(), "the heap is made: {made:?}");
+    let late = at.checked_duration_since(given_back);
     assert!(
-        made.as_ref().is_ok_and(Result::is_ok),
-        "the heap is made once the service point comes back: {made:?}"
+        late.is_some_and(|late| late <= slice * 2),
+        "made within two slices of the point given back: {late:?}"
     );
+    let most = u32::try_from(HELD.as_micros() / slice.as_micros().max(1))
+        .unwrap_or(u32::MAX)
+        .saturating_add(2);
+    assert!(
+        turns <= most,
+        "the wait turns {turns} times, at most {most}"
+    );
+}
+
+/// `a_heap_dropped_before_its_residency_comes_back` (`docs/design/gpu.md` amendment 21 line 1):
+/// a panic between the making of a heap and its residency gives the heap back to its device at
+/// once, its count of heaps with it: every heap of `gpu.objects.max_heaps` is made after. Fault
+/// posed: the guard taken away, the heap counted for ever, the last creation refused by
+/// `gpu.table_full`, the test fails.
+#[test]
+fn a_heap_dropped_before_its_residency_comes_back() {
+    const HEAPS: u32 = 64;
+    let mut options = DeviceOptions::default();
+    options.objects.objects.max_heaps = Some(HEAPS);
+    let Some(device) = open(&options) else {
+        return;
+    };
+    let metal = metal(&device);
+    let desc = heap_desc(BUFFER_BYTES * 256);
+    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::memory::PANIC_BEFORE_RESIDENCY.with(|posed| posed.set(true));
+        metal.create(&CreateRequest::Heap(&desc))
+    }));
+    assert!(made.is_err(), "the panic posed came");
+    for made in 0..HEAPS {
+        let heap = metal.create(&CreateRequest::Heap(&desc));
+        assert!(heap.is_ok(), "the heap {made} is made: {heap:?}");
+    }
 }
 
 #[test]
