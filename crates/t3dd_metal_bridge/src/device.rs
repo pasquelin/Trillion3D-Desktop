@@ -4218,7 +4218,8 @@ pub(crate) mod tests {
 
     /// `the_path_of_an_image_never_allocates` (C-2): once a worker is primed and its pool's
     /// parts made, no function of the path of an image allocates: reserving the pools of the
-    /// image, opening a region of the upload ring and taking a slice of it, opening a batch,
+    /// image, opening a region of the upload ring, taking a slice of it and reading the bytes it
+    /// took, opening a batch,
     /// clearing, cutting, copying (the slice uploaded among them; a part of a texture, a texture
     /// into another and into a buffer), filling a buffer, reading back a buffer, a texture or a
     /// part of one with its rows spaced, submitting, a refused submission, recycling, throwing a batch away into its pool,
@@ -4348,6 +4349,9 @@ pub(crate) mod tests {
                 let (count, slice) = allocations(|| ring.upload_slice(0, 256));
                 counted(count, "upload_slice");
                 let mut slice = slice.must();
+                let (count, taken) = allocations(|| ring.taken(0));
+                counted(count, "taken");
+                assert_eq!(taken, Ok(256), "{api:?}");
                 for byte in slice.bytes() {
                     byte.write(u8::MAX);
                 }

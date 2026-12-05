@@ -105,7 +105,10 @@ pub use surface::{
 };
 pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
 pub use times::{HISTORY_PARTS, PresentedKind, PresentedTime, PresentedTimesMode};
-pub use upload::{RegionOutcome, UploadFull, UploadRing, UploadSlice, upload_slice_alignment};
+pub use upload::{
+    RegionOutcome, RetireOutcome, SliceRefused, UploadFull, UploadRing, UploadSlice,
+    upload_slice_alignment,
+};
 pub use window_buttons::{
     ButtonsPlacement, PlaceNumbers, RectPt, TitleBarPlace, TitleBarPlan, TitleBarRead,
     TitleBarStep, TitleBarWrite, place_system_buttons, restore_system_buttons,
