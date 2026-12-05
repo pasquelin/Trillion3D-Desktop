@@ -20,6 +20,7 @@
 //! dropped on another thread than the watcher's, it cuts through it, and lets it go after the
 //! end of the watcher.
 
+use core::iter;
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 use core::time::Duration;
@@ -1044,7 +1045,7 @@ impl GpuDevice {
             if in_box && emptied == put {
                 // In the box still: a wake without cause, one an end left to the thread before
                 // the call, or none at all, keeps its place. Only a thread in the box is woken.
-                thread::park_timeout(shared.sleep_slice(left, true));
+                thread::park_timeout(left);
                 continue;
             }
             // Out of the box: taken out by the end whose count it read at the call, or refused a
@@ -1102,10 +1103,7 @@ impl GpuDevice {
         let found = tools.services.len();
         #[cfg(test)]
         hold_while(&tools.hold_in_wakes, &tools.held_in_wakes);
-        for _ in 0..found {
-            let Some(thread) = tools.services.pop() else {
-                break;
-            };
+        for thread in iter::from_fn(|| tools.services.pop()).take(found) {
             thread.unpark();
         }
         tools.emptyings_done.fetch_add(1, Ordering::SeqCst);
