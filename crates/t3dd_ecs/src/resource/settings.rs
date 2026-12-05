@@ -40,25 +40,38 @@ pub(crate) struct SettingsCopies {
     changed: Vec<FieldBits>,
     versions: Vec<u64>,
     /// The rank of each copy by the identity of its set: a reader finds its copy without a
-    /// search; the table made as the copies were placed, taken with them.
+    /// search; made once, when the copies are installed.
     ranks: FastMap<usize, usize>,
     /// The rank of each set whose changed bits a version raised, once each, since the last
     /// clearing: the next one clears these sets only, never a walk of every set. Its room,
-    /// one place per set, is reserved as the copies are placed: a version never grows it.
+    /// one place per set, is reserved when the copies are installed: a version never grows it.
     touched: Vec<usize>,
 }
 
 impl SettingsCopies {
-    /// The copies of `copies`, at the version `version`: the parts made as they were placed,
-    /// taken as they are.
+    /// The copies of `copies`, at the version `version`, with what the world makes of them
+    /// once, at its birth: the changed fields of each copy, cleared; the rank of each copy by
+    /// the identity of its set; the list of the sets changed, empty, one place reserved for
+    /// each set.
     fn from_published(copies: PublishedCopies, version: u64) -> Self {
-        let (sets, changed, ranks, touched) = copies.into_parts();
+        let sets = copies.into_sets();
+        let changed = sets
+            .iter()
+            .map(|copy| {
+                FieldBits::for_fields(copy.as_ref().map_or(0, |copy| copy.decl().settings.len()))
+            })
+            .collect();
+        let ranks = sets
+            .iter()
+            .enumerate()
+            .filter_map(|(at, copy)| Some((copy.as_ref()?.decl().identity(), at)))
+            .collect();
         Self {
             versions: vec![version; sets.len()],
+            touched: Vec::with_capacity(sets.len()),
             sets,
             changed,
             ranks,
-            touched,
         }
     }
 
