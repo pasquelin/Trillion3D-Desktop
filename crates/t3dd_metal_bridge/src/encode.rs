@@ -87,6 +87,10 @@ const APPLE_BUFFER_FILL_ALIGNMENT: u64 = 4;
 /// line 4).
 pub const APPLE_COLOR_TARGETS_PER_PASS: usize = 8;
 
+/// Fixed (structure): the axes of a texel of a 2D texture, column then row: the length of an
+/// origin and of an extent of a copy.
+const TEXEL_AXES: usize = 2;
+
 /// Fixed (structure): the color attachment a clearing pass writes: the first.
 const CLEARED_ATTACHMENT: usize = 0;
 
@@ -1051,9 +1055,9 @@ pub struct BufferToTexture {
     /// The texture written.
     pub destination: NativeSlot,
     /// The first texel written, column then row: `[0, 0]` for the whole texture.
-    pub origin: [u32; 2],
+    pub origin: [u32; TEXEL_AXES],
     /// The texels written, columns then rows: the sides of the texture for the whole texture.
-    pub extent: [u32; 2],
+    pub extent: [u32; TEXEL_AXES],
 }
 
 /// A fill of a range of a buffer with one byte (F16h; P212 under Metal 4).
@@ -1075,13 +1079,13 @@ pub struct TextureCopy {
     /// The texture read.
     pub source: NativeSlot,
     /// Its first texel read, column then row.
-    pub source_origin: [u32; 2],
+    pub source_origin: [u32; TEXEL_AXES],
     /// The texture written: of the format of the source.
     pub destination: NativeSlot,
     /// Its first texel written, column then row.
-    pub destination_origin: [u32; 2],
+    pub destination_origin: [u32; TEXEL_AXES],
     /// The texels copied, columns then rows.
-    pub extent: [u32; 2],
+    pub extent: [u32; TEXEL_AXES],
 }
 
 /// A copy of a region of a 2D texture into rows of a buffer (F16h; P53, P56).
@@ -1090,9 +1094,9 @@ pub struct TextureToBuffer {
     /// The texture read.
     pub source: NativeSlot,
     /// Its first texel read, column then row.
-    pub origin: [u32; 2],
+    pub origin: [u32; TEXEL_AXES],
     /// The texels read, columns then rows.
-    pub extent: [u32; 2],
+    pub extent: [u32; TEXEL_AXES],
     /// The buffer written.
     pub destination: NativeSlot,
     /// Where the first row starts in it.
@@ -1118,9 +1122,9 @@ pub enum ReadSource {
         /// The texture.
         texture: NativeSlot,
         /// Its first texel read, column then row: `[0, 0]` for the whole texture.
-        origin: [u32; 2],
+        origin: [u32; TEXEL_AXES],
         /// The texels read, columns then rows: the sides of the texture for the whole texture.
-        extent: [u32; 2],
+        extent: [u32; TEXEL_AXES],
         /// The bytes from one row to the next in the slot.
         bytes_per_row: u64,
     },
@@ -1172,8 +1176,8 @@ impl TexelRegion {
     /// comparisons.
     fn of(
         texture: &TextureObject,
-        origin: [u32; 2],
-        extent: [u32; 2],
+        origin: [u32; TEXEL_AXES],
+        extent: [u32; TEXEL_AXES],
     ) -> Result<Self, BridgeError> {
         let inside = |from: u32, texels: u32, side: u32| {
             texels != 0 && from.checked_add(texels).is_some_and(|end| end <= side)
@@ -1969,7 +1973,7 @@ impl NativeBatch {
 
     /// Copies a region of a 2D texture into rows of a buffer (F16h; P53, P56): the region inside
     /// the texture, its extent not empty; the offset a multiple of
-    /// [`APPLE_TEXTURE_TO_BUFFER_ALIGNMENT`] and of a texel, the rows at least as long as the
+    /// `APPLE_TEXTURE_TO_BUFFER_ALIGNMENT` (16 bytes) and of a texel, the rows at least as long as the
     /// region's, a multiple of a texel, every row inside the buffer, the last one packed; the
     /// texture not a depth one; the buffer with the use of a copy destination, never one the
     /// processor writes for upload (invariant 2). The same native call as the reading of a texture
