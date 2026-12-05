@@ -2950,10 +2950,13 @@ pub fn not_sendable(decl: &'static CommandDecl) -> CommandError {
 }
 
 /// Marks the end of a source on `track`: node 1 frees its places in the windows of
-/// duplicates at the step it reads the mark.
+/// duplicates at the step it reads the mark; the mark of a source of a replay frees every
+/// source of that replay. Whether the mark is done with: deposited, or the track closed, whose
+/// queue nothing reads any more (a track opened again drops the marks its queue held). `false`
+/// when its queue is full: the owner of the source keeps the mark and deposits it again.
 pub fn source_ended(registry: &Registry, source: SourceId, track: TrackId) -> bool {
     let Some(inbound) = registry.track(track) else {
-        return false;
+        return true;
     };
     let mut mark = Box::new(Envelope::new(
         crate::ids::InvocationId { source, seq: 0 },
