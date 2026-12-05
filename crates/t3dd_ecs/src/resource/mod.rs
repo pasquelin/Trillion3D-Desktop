@@ -433,16 +433,24 @@ impl WorldCells {
         f(value);
         // Released before the seed is read again.
         drop(guard);
+        self.note_write(key, slot, version);
+        true
+    }
+
+    /// Marks a write of the resource of `key`, in `slot`, at `version`, made by the world
+    /// outside the nodes (a command, `insert_resource`, `remove_resource`): its version raised,
+    /// the write noted for `written_in`, the key of the generator following the seed. The
+    /// borrow of the value is released before: the seed is read again.
+    fn note_write(&self, key: ResourceKey, slot: &ResourceSlot, version: u64) {
         slot.version.fetch_max(version, Ordering::AcqRel);
         self.resources
             .written_out(self.types.resources(), key, version);
         self.follow_seed(key);
-        true
     }
 
     /// The key of the generator follows the resource `WorldSeed` after each write of `key`
     /// (amendment 23 point 8): the seed of the world zero when it has none.
-    pub(crate) fn follow_seed(&self, key: ResourceKey) {
+    fn follow_seed(&self, key: ResourceKey) {
         if !self.types.resources().is_seed(key) {
             return;
         }
@@ -604,11 +612,7 @@ impl World {
         let key = self.cells.types.resources().key_or_unknown::<T>()?;
         let slot = self.cells.resources.slot(key)?;
         *slot.value.try_borrow_mut().map_err(|_| EcsError::Busy)? = Some(Box::new(value));
-        slot.version.fetch_max(self.version, Ordering::AcqRel);
-        self.cells
-            .resources
-            .written_out(self.cells.types.resources(), key, self.version);
-        self.cells.follow_seed(key);
+        self.cells.note_write(key, slot, self.version);
         Ok(())
     }
 
@@ -621,11 +625,7 @@ impl World {
             .try_borrow_mut()
             .map_err(|_| EcsError::Busy)?
             .take();
-        slot.version.fetch_max(self.version, Ordering::AcqRel);
-        self.cells
-            .resources
-            .written_out(self.cells.types.resources(), key, self.version);
-        self.cells.follow_seed(key);
+        self.cells.note_write(key, slot, self.version);
         Ok(taken
             .and_then(|value| (value as Box<dyn Any>).downcast::<T>().ok())
             .map(|value| *value))

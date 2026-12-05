@@ -161,6 +161,15 @@ fn the_key_of_the_draws_follows_the_seed() -> Outcome {
     let fresh = world(4096)?;
     inserted.remove_resource::<WorldSeed>()?;
     assert_eq!(draw(&inserted), draw(&fresh));
+    // Written by a command, through the world the commands see: the key follows as well.
+    let mut commanded = world(4096)?;
+    let mut expected = world(4096)?;
+    expected.set_world_seed(WorldSeed([7, 8]))?;
+    assert_ne!(draw(&commanded), draw(&expected));
+    t3dd_command::with_resource_mut::<WorldSeed, _>(&mut commanded, |seed| {
+        *seed = WorldSeed([7, 8]);
+    })?;
+    assert_eq!(draw(&commanded), draw(&expected));
     // Never written in place, where the key could not follow it.
     assert_eq!(
         set.resource_mut::<WorldSeed>().err(),
