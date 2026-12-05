@@ -244,6 +244,9 @@ pub struct PublishedCopies {
     /// that rank, without a search. A set the context does not receive has no copy.
     sets: Vec<Option<Box<dyn SettingSetValue>>>,
     changed: Vec<FieldBits>,
+    /// Whether a buffer marked a field of `changed` since the last `clear_changed`: a clear
+    /// with nothing marked costs this one test, never a walk of the sets.
+    marked: bool,
     /// The lines of the file of a context born that the check of their set refused, each with
     /// the path of its file.
     refused: Vec<(Box<str>, crate::source::FileError)>,
@@ -270,7 +273,7 @@ impl PublishedCopies {
         }
     }
 
-    /// Places the copy of the set of rank `rank`.
+    /// Places the copy of the set of rank `rank`, none of its fields marked.
     pub(crate) fn push(&mut self, rank: usize, copy: Box<dyn SettingSetValue>) {
         while self.sets.len() <= rank {
             self.sets.push(None);
@@ -315,9 +318,14 @@ impl PublishedCopies {
         self.changed.get(at)
     }
 
-    /// Clears the changed fields of every set: done at each step 1c, before the buffer.
+    /// Clears the changed fields of every set: done by an owner that keeps these copies itself,
+    /// an output stage at the start of each image, before the buffers of its mailbox (a world
+    /// keeps its own copies, and their own marks). Does nothing when no buffer marked a field
+    /// since the last clear: one test of a flag.
     pub fn clear_changed(&mut self) {
-        self.changed.iter_mut().for_each(FieldBits::clear);
+        if core::mem::take(&mut self.marked) {
+            self.changed.iter_mut().for_each(FieldBits::clear);
+        }
     }
 }
 
@@ -335,6 +343,8 @@ impl SettingsPublisher for PublishedCopies {
             else {
                 continue;
             };
+            // Its fields are marked below: the next clear has marks to clear.
+            self.marked = true;
             // A kind that does not fit cannot come from the registry, which wrote the value
             // from this very set; the entry then stays in the buffer, unapplied.
             let applied = delta.apply_set(run, &mut **copy, changed);

@@ -18,7 +18,8 @@ use t3dd_tasks::{BindError, FrameTask, PlanInput, TaskContext, TaskFault, WorkPl
 /// The deadline of the reads of the boundary of a track: the instant the budget of its boundary
 /// ends, on the clock of the registry (`BoundaryReport::reads_deadline`), past which a read not
 /// begun waits for the next step. A resource of the world of a track whose table of commands is
-/// open (`STEP_RESOURCES`), written by node 1 only when reads wait for node 2, read by node 2.
+/// open (`STEP_RESOURCES`). Node 1 writes it once it ranged reads, or when reads a deadline
+/// before left still wait, in a lot with or without a step; node 2 alone reads it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct BoundaryDeadline {
     pub(super) at: Nanos,
