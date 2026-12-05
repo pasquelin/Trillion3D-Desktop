@@ -226,8 +226,8 @@ impl SlotChannels {
     }
 
     /// Empties every lane and gives back its capacity above `keep` values; returns the bytes
-    /// given back. Off the frame (node S5), on a slot at rest: the lanes stay, with the room
-    /// of their index, for the next lot.
+    /// given back. Off the frame, on a slot at rest: the lanes stay, with the room of their
+    /// index, for the next lot. The trim (node S5) is to call it; it does not yet.
     pub(crate) fn release_capacity(&mut self, keep: usize) -> usize {
         self.restart();
         self.lanes

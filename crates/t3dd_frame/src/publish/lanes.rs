@@ -329,7 +329,8 @@ impl SlotPublication {
 
     /// Empties the publication and gives back the capacity of each lane above `keep` records,
     /// and of each lane of a channel above `keep` values; returns the bytes given back. Off
-    /// the frame, on a slot at rest (node S5): its lanes stay.
+    /// the frame, on a slot at rest: its lanes stay. The trim (node S5) is to call it, through
+    /// the slot; it does not yet.
     pub(crate) fn release_capacity(&mut self, keep: usize) -> usize {
         let given = self.transforms.release_capacity(keep)
             + self.sets.release_capacity(keep)
