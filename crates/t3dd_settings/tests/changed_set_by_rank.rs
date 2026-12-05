@@ -152,7 +152,6 @@ fn changed_by_rank(registry: &SettingsRegistry) -> Vec<&'static str> {
 #[test]
 fn the_changed_sets_read_in_the_order_of_their_ranks_whatever_the_order_of_the_writes() {
     let mut registry = registry();
-    // The set of the higher rank written first: the batch marks it first.
     let (Some(first), Some(second)) = (
         write(&mut registry, "rank.count", 5).first().copied(),
         write(&mut registry, "rank.depth", 5).first().copied(),
@@ -164,6 +163,7 @@ fn the_changed_sets_read_in_the_order_of_their_ranks_whatever_the_order_of_the_w
     } else {
         ("rank.depth", "rank.count")
     };
+    // The set of the higher rank written first: the batch marks it first.
     let ranks = write_all(&mut registry, &[(high, 8), (low, 8)]);
     assert_eq!(ranks.len(), 2, "{ranks:?}");
     let names = changed_names(&registry);

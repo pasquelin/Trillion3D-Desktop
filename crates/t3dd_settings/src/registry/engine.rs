@@ -5388,7 +5388,7 @@ mod tests {
                 .sets
                 .iter()
                 .enumerate()
-                .all(|(rank, state)| { state.changed.is_clear() != written.contains(&rank) })
+                .all(|(rank, state)| state.changed.is_clear() != written.contains(&rank))
         );
         registry.open_pass(Nanos(2), false, &mut out);
         assert!(registry.pass.marked_sets.is_empty());
