@@ -28,7 +28,7 @@
 //!   `bench_runner` (`noise_gap`).
 
 use bench_runner::{
-    Bench, Context, Gap, Stop, command_line, hide_personal, noise_gap,
+    Bench, Context, Gap, SplitMix64, Stop, command_line, hide_personal, noise_gap,
     noise_rule_text_with_the_clock, noise_threshold, output_of, setting_text, text_in,
 };
 use serde_json::{Map, Value, json};
@@ -1294,25 +1294,14 @@ fn split(total: u64, parts: u64, index: u64) -> u64 {
     total / parts + u64::from(index < total % parts)
 }
 
-/// SplitMix64, for the order of the launches: the same order for a seed on every machine.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    /// Shuffles `items` (Fisher and Yates); the small bias of the modulo does not matter for an
-    /// order.
-    fn shuffle<T>(&mut self, items: &mut [T]) {
-        for k in (1..items.len()).rev() {
-            let j = (self.next() % (k as u64 + 1)) as usize;
-            items.swap(k, j);
-        }
+/// Shuffles `items` (Fisher and Yates) from `seed`, on the generator every bench shares: the
+/// same order of the launches for a seed on every machine.
+fn shuffle<T>(items: &mut [T], seed: u64) {
+    let mut rng = SplitMix64::new(seed);
+    for k in (1..items.len()).rev() {
+        // `k + 1` fits in a u64, and the draw is at most `k`: no loss either way.
+        let j = rng.below(k as u64 + 1) as usize;
+        items.swap(k, j);
     }
 }
 
@@ -1372,7 +1361,10 @@ fn plan_launches(p: &Params, run: u64) -> Vec<Launch> {
     } else {
         plan_first_measure(p, run)
     };
-    Rng(p.whole("seed") ^ run.wrapping_mul(0x2545_F491_4F6C_DD1D)).shuffle(&mut out);
+    shuffle(
+        &mut out,
+        p.whole("seed") ^ run.wrapping_mul(0x2545_F491_4F6C_DD1D),
+    );
     out
 }
 
@@ -4562,9 +4554,9 @@ mod tests {
     #[test]
     fn the_launch_order_is_drawn_from_the_seed_and_samples_split() {
         let mut order: Vec<u32> = (0..8).collect();
-        Rng(1).shuffle(&mut order);
+        shuffle(&mut order, 1);
         let mut again: Vec<u32> = (0..8).collect();
-        Rng(1).shuffle(&mut again);
+        shuffle(&mut again, 1);
         assert_eq!(order, again);
         let mut sorted = order.clone();
         sorted.sort_unstable();

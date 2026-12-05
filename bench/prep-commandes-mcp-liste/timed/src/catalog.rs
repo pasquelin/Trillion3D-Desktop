@@ -4,6 +4,7 @@
 //! witnesses; its pages serialized once for `bytes`, at each request for `serialize`, from the
 //! same types `rmcp` serializes.
 
+use bench_runner::SplitMix64;
 use rmcp::model::{CacheScope, ListToolsResult, Tool};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
@@ -15,25 +16,10 @@ pub const ECHO: &str = "bench.echo";
 /// (the demand).
 pub const PROTOCOL: &str = "2026-07-28";
 
-/// SplitMix64: a small generator, the same sequence from the same seed.
-struct Draw(u64);
-
-impl Draw {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    fn below(&mut self, n: u64) -> u64 {
-        self.next() % n.max(1)
-    }
-
-    fn pick<'a>(&mut self, words: &[&'a str]) -> &'a str {
-        words[self.below(words.len() as u64) as usize]
-    }
+/// One of `words` (never empty: the lists below), drawn on the generator every bench shares, the
+/// same sequence from the same seed.
+fn pick<'a>(draw: &mut SplitMix64, words: &[&'a str]) -> &'a str {
+    words[draw.below(words.len() as u64) as usize]
 }
 
 /// The domains a tool's name starts with (`<domain>.<verb>_<index>`).
@@ -71,7 +57,7 @@ const MODES_SPREAD: u64 = 4;
 const CODES_FEWEST: usize = 3;
 const CODES_SPREAD: u64 = 5;
 
-fn string_property(draw: &mut Draw, noun: &str) -> Value {
+fn string_property(draw: &mut SplitMix64, noun: &str) -> Value {
     json!({
         "type": "string",
         "description": format!("The {noun} the command acts on, by its stable name."),
@@ -81,11 +67,11 @@ fn string_property(draw: &mut Draw, noun: &str) -> Value {
     })
 }
 
-fn input_schema(draw: &mut Draw) -> Map<String, Value> {
+fn input_schema(draw: &mut SplitMix64) -> Map<String, Value> {
     let mut properties = Map::new();
     let mut required = Vec::new();
     for k in 0..1 + draw.below(2) {
-        let noun = draw.pick(&NOUNS);
+        let noun = pick(draw, &NOUNS);
         let key = format!("{noun}{k}");
         properties.insert(key.clone(), string_property(draw, noun));
         if k == 0 {
@@ -132,7 +118,7 @@ fn input_schema(draw: &mut Draw) -> Map<String, Value> {
     schema
 }
 
-fn output_schema(draw: &mut Draw) -> Map<String, Value> {
+fn output_schema(draw: &mut SplitMix64) -> Map<String, Value> {
     let codes = &CODES[..CODES_FEWEST + draw.below(CODES_SPREAD) as usize];
     let mut schema = Map::new();
     schema.insert("type".into(), json!("object"));
@@ -158,9 +144,9 @@ fn output_schema(draw: &mut Draw) -> Map<String, Value> {
 
 /// The tool `index` of the catalogue drawn from `seed`.
 fn tool(index: u64, seed: u64) -> Tool {
-    let mut draw = Draw(seed ^ index.wrapping_mul(0x2545_F491_4F6C_DD1D));
-    let domain = draw.pick(&DOMAINS);
-    let verb = draw.pick(&VERBS);
+    let mut draw = SplitMix64::new(seed ^ index.wrapping_mul(0x2545_F491_4F6C_DD1D));
+    let domain = pick(&mut draw, &DOMAINS);
+    let verb = pick(&mut draw, &VERBS);
     let name = format!("{domain}.{verb}_{index:04}");
     let description = format!(
         "{verb} in {domain}: acts on the objects the arguments name, at the next boundary of \

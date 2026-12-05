@@ -2,6 +2,7 @@
 //! quantiles are interpolated between the two nearest ranks (the method of the other benches of
 //! P1); the noise rule of DEC-103 and the step of the clock it reads are bench/shared's.
 
+use bench_runner::SplitMix64;
 use serde_json::{Value, json};
 use std::time::Instant;
 
@@ -42,46 +43,17 @@ pub fn series(samples: &[f64]) -> Value {
     })
 }
 
-/// SplitMix64: the pseudo-random numbers of the bench (orders of the rounds, frames drawn over a
-/// day), from a seed the result writes.
-pub struct Rng(u64);
-
-impl Rng {
-    /// A stream from `seed`, mixed with `stream` so that two uses of one seed differ.
-    pub fn new(seed: u64, stream: u64) -> Self {
-        let mut rng = Rng(seed ^ stream.wrapping_mul(0xD6E8_FEB8_6659_FD93));
-        rng.next();
-        rng
-    }
-
-    /// The next number.
-    pub fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    /// A number in `0..bound` (`bound` at least 1). The remainder leans to the low numbers by at
-    /// most `bound / 2⁶⁴`: under 10⁻¹² for a day of frames.
-    pub fn below(&mut self, bound: u64) -> u64 {
-        self.next() % bound
-    }
-
-    /// The order `0..count`, shuffled (Fisher-Yates).
-    pub fn order(&mut self, count: usize) -> Vec<usize> {
-        let mut order: Vec<usize> = (0..count).collect();
-        for i in (1..count).rev() {
-            // `i + 1` fits in a u64, and the remainder is at most `i`: no loss either way.
-            let j = self.below(i as u64 + 1) as usize;
-            order.swap(i, j);
-        }
-        order
-    }
+/// The pseudo-random numbers of the bench (orders of the rounds, frames drawn over a day), on
+/// the generator every bench shares: a stream from `seed`, the seed the result writes, mixed
+/// with `stream` so that two uses of one seed differ, its first number left out. A draw below a
+/// bound leans to the low numbers by at most `bound / 2⁶⁴`: under 10⁻¹² for a day of frames.
+pub fn stream(seed: u64, stream: u64) -> SplitMix64 {
+    let mut rng = SplitMix64::new(seed ^ stream.wrapping_mul(0xD6E8_FEB8_6659_FD93));
+    rng.next_u64();
+    rng
 }
 
-/// A short tag of a text, to mix a stream of [`Rng`] with: FNV-1a over its bytes.
+/// A short tag of a text, to mix a [`stream`] with: FNV-1a over its bytes.
 pub fn tag(text: &str) -> u64 {
     text.bytes().fold(0xCBF2_9CE4_8422_2325, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3)
@@ -107,12 +79,12 @@ mod tests {
 
     #[test]
     fn an_order_holds_every_index_once_and_follows_its_seed() {
-        let mut order = Rng::new(20_261_119, 1).order(9);
-        assert_eq!(order, Rng::new(20_261_119, 1).order(9));
-        assert_ne!(order, Rng::new(20_261_119, 2).order(9));
+        let mut order = stream(20_261_119, 1).order(9);
+        assert_eq!(order, stream(20_261_119, 1).order(9));
+        assert_ne!(order, stream(20_261_119, 2).order(9));
         order.sort_unstable();
         assert_eq!(order, (0..9).collect::<Vec<_>>());
-        assert!(Rng::new(1, 1).order(0).is_empty());
+        assert!(stream(1, 1).order(0).is_empty());
         assert_ne!(tag("start"), tag("day_end"));
     }
 }
