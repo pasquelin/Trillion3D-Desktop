@@ -110,58 +110,125 @@ pub struct DeferredWriter<'w> {
     unsorted: bool,
     /// The first pending entity of this block: a pending entity of another block is refused.
     pending_start: u32,
-    /// The last type of value recorded and its queue: records of the same type in a row search
-    /// neither its key nor its queue again.
+    /// The last types of value recorded and their queues: the records of a bundle of several
+    /// types, made again and again, search neither their keys nor their queues again.
     cache: ValueCache<'w>,
+}
+
+/// How many types of value a writer keeps at hand, keys and queues. A structure constant,
+/// not a behavior: it changes no result, only how often a key and a queue are searched again.
+/// Eight holds every type of a usual bundle of creation (a placement, a shape, a few values of
+/// its own), so that a creation made again and again searches each type once per block; the
+/// whole cache is scanned at each record, eight comparisons of type identities, less than one
+/// hashed search in the table of the types. A ninth type replaces the oldest entry, without
+/// error.
+const CACHED_TYPES: usize = 8;
+
+/// The slot after `slot` in a cache of `CACHED_TYPES` entries, in a ring.
+const fn next_slot(slot: usize) -> usize {
+    (slot + 1) % CACHED_TYPES
 }
 
 /// The queue of the values of one type in a lane, borrowed in exclusive mode.
 type HeldQueue<'w> = AtomicRefMut<'w, Option<Box<dyn ValueQueue>>>;
 
-/// The last type of value a writer recorded: its key, kept for the task, and its queue in the
-/// lane, held for the block (released when the block closes or another type comes).
-struct ValueCache<'w> {
-    last_type: Option<(TypeId, ComponentKey)>,
-    held: Option<(ComponentKey, HeldQueue<'w>)>,
+/// The keys of the last types of value a task recorded, kept from one block to the next.
+#[derive(Clone, Copy)]
+pub(super) struct KeyCache {
+    entries: [Option<(TypeId, ComponentKey)>; CACHED_TYPES],
+    /// The entry the next type takes.
+    next: usize,
+}
+
+impl KeyCache {
+    /// A cache that holds no key.
+    pub(super) const EMPTY: Self = Self {
+        entries: [None; CACHED_TYPES],
+        next: 0,
+    };
+}
+
+/// The last types of value a writer recorded: their keys, kept for the task, and their queues
+/// in the lane, held for the block (given back when the block closes, or when a newer type
+/// takes the entry).
+pub(super) struct ValueCache<'w> {
+    keys: KeyCache,
+    held: [Option<(ComponentKey, HeldQueue<'w>)>; CACHED_TYPES],
+    /// The entry of `held` the next queue takes.
+    next_held: usize,
 }
 
 impl<'w> ValueCache<'w> {
-    /// The key of the type `kind`, searched by `search` only when it is not the last type.
-    fn key(
+    /// A cache of the keys `keys`, that holds no queue yet.
+    pub(super) const fn new(keys: KeyCache) -> Self {
+        Self {
+            keys,
+            held: [const { None }; CACHED_TYPES],
+            next_held: 0,
+        }
+    }
+
+    /// The keys of the cache, for the next block of the task.
+    pub(super) const fn keys(&self) -> KeyCache {
+        self.keys
+    }
+
+    /// The key of the type `kind`, searched by `search` only when it is not in the cache.
+    pub(super) fn key(
         &mut self,
         kind: TypeId,
         search: impl FnOnce() -> Option<ComponentKey>,
     ) -> Option<ComponentKey> {
-        if let Some((last, key)) = self.last_type
-            && last == kind
+        if let Some((_, key)) = self
+            .keys
+            .entries
+            .iter()
+            .flatten()
+            .find(|(cached, _)| *cached == kind)
         {
-            return Some(key);
+            return Some(*key);
         }
         let key = search()?;
-        self.last_type = Some((kind, key));
+        let slot = self.keys.next;
+        if let Some(entry) = self.keys.entries.get_mut(slot) {
+            *entry = Some((kind, key));
+        }
+        self.keys.next = next_slot(slot);
         Some(key)
     }
 
     /// The queue of the values of `key` in `lane`, made at its first use; borrowed only when
-    /// it is not the one held.
-    fn queue(
+    /// it is not held already.
+    pub(super) fn queue(
         &mut self,
         lane: &'w Lane,
         types: &FrozenTypes,
         key: ComponentKey,
     ) -> Result<&mut dyn ValueQueue, EcsError> {
-        if !matches!(&self.held, Some((held, _)) if *held == key) {
-            // The queue held before is given back first.
-            self.held = None;
-            let cell = lane.values.get(key.index()).ok_or(EcsError::UnknownType)?;
-            let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-            if queue.is_none() {
-                *queue = Some((types.decl(key)?.ops().queue)());
+        let found = self
+            .held
+            .iter()
+            .position(|entry| matches!(entry, Some((held, _)) if *held == key));
+        let slot = match found {
+            Some(slot) => slot,
+            None => {
+                let slot = self.next_held;
+                self.next_held = next_slot(slot);
+                let entry = self.held.get_mut(slot).ok_or(EcsError::UnknownType)?;
+                // The queue held before in this entry is given back first.
+                *entry = None;
+                let cell = lane.values.get(key.index()).ok_or(EcsError::UnknownType)?;
+                let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+                if queue.is_none() {
+                    *queue = Some((types.decl(key)?.ops().queue)());
+                }
+                *entry = Some((key, queue));
+                slot
             }
-            self.held = Some((key, queue));
-        }
+        };
         self.held
-            .as_mut()
+            .get_mut(slot)
+            .and_then(Option::as_mut)
             .and_then(|(_, queue)| queue.as_deref_mut())
             .ok_or(EcsError::UnknownType)
     }
@@ -644,7 +711,7 @@ impl WorldCells {
             types: &self.types,
             sent: &writer.sent,
             sent_raised: false,
-            last_type: None,
+            keys: KeyCache::EMPTY,
             participant,
             round: current,
         };
@@ -663,8 +730,8 @@ struct TaskLane<'t> {
     sent: &'t AtomicBool,
     /// Whether a block of the task has seen `sent` raised.
     sent_raised: bool,
-    /// The last type of value a block of the task recorded, and its key.
-    last_type: Option<(TypeId, ComponentKey)>,
+    /// The keys of the last types of value the blocks of the task recorded.
+    keys: KeyCache,
     participant: u32,
     round: u32,
 }
@@ -721,16 +788,13 @@ impl TaskLane<'_> {
             seq: taken.seq,
             unsorted: false,
             pending_start: taken.pending,
-            cache: ValueCache {
-                last_type: self.last_type,
-                held: None,
-            },
+            cache: ValueCache::new(self.keys),
         };
         let ran = f(block, &mut deferred);
         let (unsorted, row, seq) = (deferred.unsorted, deferred.row, deferred.seq);
         self.sent_raised = deferred.sent_raised;
-        self.last_type = deferred.cache.last_type;
-        // The queue held is given back with the block.
+        self.keys = deferred.cache.keys();
+        // The queues held are given back with the block.
         drop(deferred);
         let end_at = log.records.len();
         let end = u32::try_from(end_at).map_err(|_| EcsError::Full)?;

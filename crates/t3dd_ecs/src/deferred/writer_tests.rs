@@ -5,6 +5,7 @@ use core::sync::atomic::Ordering;
 
 use crate::deferred::SystemId;
 use crate::deferred::lanes::{BlockSpan, Writer, WriterId};
+use crate::deferred::writer::{KeyCache, ValueCache};
 use crate::{
     Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, ReflectedValues,
     TypeRegistry, World,
@@ -248,8 +249,8 @@ fn queue_held<T: Component>(world: &World, writer: WriterId) -> Result<bool, Ecs
 }
 
 /// Values of two types recorded in turn, by single records, by a creation and in bulk, each
-/// go to the queue of its type: the queue kept from the last record is the right one, and is
-/// held from one record of its type to the next, given back with the block.
+/// go to the queue of its type: the queues kept from the last records are the right ones, and
+/// are all held from one record of their type to the next, given back with the block.
 #[test]
 fn records_of_types_in_turn_each_find_their_queue() -> Result<(), EcsError> {
     static ALL: crate::QueryFilter = crate::QueryFilter::new(&[Spot::DECL], &[]);
@@ -273,9 +274,9 @@ fn records_of_types_in_turn_each_find_their_queue() -> Result<(), EcsError> {
             deferred.insert_matching(&ALL, Weight(7));
             Ok(())
         })?;
-    assert_eq!(held, [true, false, true]);
+    assert_eq!(held, [true, true, true]);
     assert!(
-        !queue_held::<Weight>(&world, writer)?,
+        !queue_held::<Spot>(&world, writer)? && !queue_held::<Weight>(&world, writer)?,
         "given back with the block"
     );
     let report = world.write_queued_now()?;
@@ -283,4 +284,51 @@ fn records_of_types_in_turn_each_find_their_queue() -> Result<(), EcsError> {
     assert_eq!(read::<Spot>(&world, kept)?, Spot(3.0));
     assert_eq!(read::<Weight>(&world, kept)?, Weight(7));
     Ok(())
+}
+
+/// The records of a bundle of two types made again and again (A, B, A, B…) search each key
+/// once for the task and borrow each queue once per block: both queues stay held to the end
+/// of the block, both keys are kept for the next block.
+#[test]
+fn a_mixed_bundle_searches_each_type_once() -> Result<(), EcsError> {
+    let (world, writer) = writes_world()?;
+    let types = world.types();
+    let spot = types.key_of::<Spot>().ok_or(EcsError::UnknownType)?;
+    let weight = types.key_of::<Weight>().ok_or(EcsError::UnknownType)?;
+    let both = [
+        (core::any::TypeId::of::<Spot>(), spot),
+        (core::any::TypeId::of::<Weight>(), weight),
+    ];
+    with_writer(&world, writer, |writer| {
+        let lane = writer.lanes.first().ok_or(EcsError::Full)?;
+        let held = |key: crate::ComponentKey| {
+            lane.values
+                .get(key.index())
+                .is_some_and(|cell| cell.try_borrow().is_err())
+        };
+        let mut searches = 0_u32;
+        let mut keys = KeyCache::EMPTY;
+        for _block in 0..2 {
+            let mut cache = ValueCache::new(keys);
+            let mut borrows = 0_u32;
+            for _ in 0..4 {
+                for (kind, key) in both {
+                    let found = cache.key(kind, || {
+                        searches += 1;
+                        Some(key)
+                    });
+                    assert_eq!(found, Some(key));
+                    // A queue not held before this record is borrowed by it.
+                    borrows += u32::from(!held(key));
+                    cache.queue(lane, types, key)?;
+                }
+            }
+            assert_eq!(borrows, 2, "each queue borrowed once in the block");
+            assert!(held(spot) && held(weight), "held to the end of the block");
+            keys = cache.keys();
+        }
+        assert_eq!(searches, 2, "each key searched once for the task");
+        assert!(!held(spot) && !held(weight), "given back with the block");
+        Ok(())
+    })
 }
