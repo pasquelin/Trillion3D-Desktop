@@ -2,9 +2,10 @@
 //! for each point of application, the node of plan (exclusive: a barrier), one node per store
 //! of columns (parallel: each takes its own store), and the node "entities and log"
 //! (exclusive). And the nodes of the step `trim` of the service batch (S5), one per store.
-//! They are compiled without the world, for its identity, and bound like any node: a node of
-//! store takes its share of the storage at the binding. An exclusive node receives the world
-//! as the owned input of its run.
+//! They are compiled without the world, for its identity. The node of plan and the nodes of
+//! store and of trim are bound: each takes its share of the storage at the binding. The node
+//! "entities and log" binds to nothing. An exclusive node receives the world as the owned
+//! input of its run.
 //!
 //! Without a scheduler (a test, a tool), `World::write_queued_now` plays the same nodes, one
 //! after the other, on the calling thread: the result is the same as in the graph.
@@ -251,9 +252,9 @@ struct PlanNode {
     /// The number of the freeze of the types the graph was built for: a binding of a world
     /// whose types took new keys since is refused.
     stamp: u64,
-    /// The share it takes at the binding, as every node that binds: the world knows a graph is
-    /// bound to it, even one without any node of store nor system (docs/design/ecs.md
-    /// amendment 25 point 31 (d)).
+    /// The share it takes at the binding, as the nodes of store and of trim (the node "entities
+    /// and log" takes none, binding to nothing): the world knows a graph is bound to it, even
+    /// one without any node of store nor system (docs/design/ecs.md amendment 25 point 31 (d)).
     share: Option<StorageShare>,
 }
 

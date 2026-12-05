@@ -2,7 +2,8 @@
 //! library's table (SipHash 1-3, random keys), and `hashbrown` with `rustc-hash`'s hasher.
 
 use crate::Timing;
-use crate::harness::{Job, Params, Record, Rng, laid_out, split};
+use crate::harness::{Job, Params, Record, laid_out, split};
+use bench_runner::SplitMix64;
 use serde_json::json;
 use std::collections::HashSet;
 use std::hash::{BuildHasher, Hash};
@@ -55,8 +56,8 @@ struct Keys<K> {
 
 fn draw_keys<K: Hash + Eq + Copy>(
     n: usize,
-    rng: &mut Rng,
-    make: impl Fn(&mut Rng) -> K,
+    rng: &mut SplitMix64,
+    make: impl Fn(&mut SplitMix64) -> K,
 ) -> Keys<K> {
     let mut seen = HashSet::with_capacity(2 * n);
     let mut all = Vec::with_capacity(2 * n);
@@ -68,7 +69,7 @@ fn draw_keys<K: Hash + Eq + Copy>(
     }
     let absent = all.split_off(n);
     let mut hits = Vec::with_capacity(n);
-    laid_out(&all, &rng.permutation(n), &mut hits);
+    laid_out(&all, &rng.order(n), &mut hits);
     Keys {
         present: all,
         hits,
@@ -76,10 +77,10 @@ fn draw_keys<K: Hash + Eq + Copy>(
     }
 }
 
-fn key32(rng: &mut Rng) -> [u8; 32] {
+fn key32(rng: &mut SplitMix64) -> [u8; 32] {
     let mut key = [0u8; 32];
     for chunk in key.chunks_mut(8) {
-        chunk.copy_from_slice(&rng.next().to_le_bytes());
+        chunk.copy_from_slice(&rng.next_u64().to_le_bytes());
     }
     key
 }
@@ -89,9 +90,9 @@ pub fn cases<'a>(p: &Params, timing: &'a Timing) -> Result<Vec<(Record, Job<'a>)
     let seed = p.whole("seed")?;
     let mut out: Vec<(Record, Job<'a>)> = Vec::new();
     for &n in &p.sizes("f_counts")? {
-        let mut rng = Rng::new(seed, &format!("part F u64 {n}"));
-        let small = Rc::new(draw_keys(n, &mut rng, Rng::next));
-        let mut rng = Rng::new(seed, &format!("part F 32 bytes {n}"));
+        let mut rng = SplitMix64::labelled(seed, &format!("part F u64 {n}"));
+        let small = Rc::new(draw_keys(n, &mut rng, SplitMix64::next_u64));
+        let mut rng = SplitMix64::labelled(seed, &format!("part F 32 bytes {n}"));
         let wide = Rc::new(draw_keys(n, &mut rng, key32));
         for candidate in CANDIDATES {
             let params = json!({ "count": n, "key": "u64" });
@@ -191,8 +192,8 @@ mod tests {
 
     #[test]
     fn the_hits_are_the_present_keys_laid_out_in_a_shuffled_order() {
-        let mut rng = Rng::new(7, "test");
-        let keys = draw_keys(100, &mut rng, Rng::next);
+        let mut rng = SplitMix64::labelled(7, "test");
+        let keys = draw_keys(100, &mut rng, SplitMix64::next_u64);
         let sorted = |v: &[u64]| {
             let mut v = v.to_vec();
             v.sort_unstable();

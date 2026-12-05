@@ -93,6 +93,41 @@ fn only_changed_fields_flagged() {
 }
 
 #[test]
+fn every_buffer_applied_is_cleared_at_the_next_clear() {
+    // Clears with no buffer between them, then a buffer after each: each buffer's mark is there
+    // until the clear after it, and gone after it, however many clears found nothing to clear.
+    let mut registry = freeze(builder(HostProfile::Development));
+    let track = TrackId::from_raw(0);
+    let mut copies = registry.track_born(track, None, None);
+    let shadow = &crate::sets::SHADOW_SET;
+    let marked = |copies: &t3dd_settings::PublishedCopies| {
+        copies
+            .changed(shadow)
+            .map(|changed| changed.iter().collect::<Vec<_>>())
+    };
+    assert_eq!(marked(&copies), Some(Vec::new()));
+    for (round, softness) in [0.25, 0.5, 0.75].into_iter().enumerate() {
+        copies.clear_changed();
+        copies.clear_changed();
+        assert_eq!(marked(&copies), Some(Vec::new()), "round {round}");
+        let (_, version, _) = run(
+            &mut registry,
+            vec![set("shadow.softness", SettingValue::Float(softness))],
+            0,
+        );
+        let Some(mut delta) =
+            version.and_then(|mut version| version.take_delta(PublishTarget::Track(track)))
+        else {
+            panic!("the world has a buffer, round {round}");
+        };
+        copies.apply_delta(&mut delta);
+        assert_eq!(marked(&copies), Some(vec![FieldIndex(2)]), "round {round}");
+        copies.clear_changed();
+        assert_eq!(marked(&copies), Some(Vec::new()), "round {round}");
+    }
+}
+
+#[test]
 fn masked_write_warns_and_names_source() {
     let mut registry = freeze(builder(HostProfile::Development));
     assert!(write(&mut registry, "shadow.softness", SettingValue::Float(0.75)).is_ok());

@@ -36,6 +36,9 @@ http-body-util = "=0.1.5"
 bytes = "=1.12.1"
 tower-service = "=0.3.3"
 prep-commandes-probe = { path = "../../prep-commandes-common/probe" }
+# The pseudo-random generator every bench shares (`SplitMix64`), for the synthetic catalogue.
+# Already in the graph through `prep-commandes-probe`: it adds no crate and changes no option.
+bench-runner = { path = "../../shared" }
 
 # The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
 # the root do not apply to a project outside the workspace. The bench's command gives it

@@ -6,12 +6,6 @@ use crate::gate::{CallRequest, CallTicket};
 use crate::jobs::JobState;
 use crate::persist::StorageCalls;
 
-fn shared_runner(registry: &Registry) -> std::sync::Arc<RecordingRunner> {
-    let runner = std::sync::Arc::new(RecordingRunner::default());
-    registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
-    runner
-}
-
 fn start(registry: &Registry) -> Result<crate::ids::JobId, Box<dyn std::error::Error>> {
     let mut source = interface();
     let envelope = registry
@@ -25,7 +19,7 @@ fn start(registry: &Registry) -> Result<crate::ids::JobId, Box<dyn std::error::E
 #[test]
 fn background_job_never_takes_frame_time() -> Outcome {
     let registry = registry()?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     let mut track = Track::open(&registry, MAIN)?;
     let _job = start(&registry)?;
     let report = track.step(&registry);
@@ -44,7 +38,7 @@ fn background_job_never_takes_frame_time() -> Outcome {
 #[test]
 fn job_pause_resume_keeps_progress() -> Outcome {
     let registry = registry()?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     let topics = [
         registry.topic("job.paused").ok_or("job.paused")?,
         registry.topic("job.resumed").ok_or("job.resumed")?,
@@ -123,7 +117,7 @@ impl PauseEvents {
 #[test]
 fn a_late_wake_never_says_a_pause_twice() -> Outcome {
     let registry = registry()?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     let mut events = PauseEvents::of(&registry)?;
     let job = start(&registry)?;
     runner.run_once(&registry);
@@ -149,7 +143,7 @@ fn a_late_wake_never_says_a_pause_twice() -> Outcome {
 #[test]
 fn a_resume_while_a_late_wake_holds_the_task_is_said() -> Outcome {
     let registry = registry()?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     let mut events = PauseEvents::of(&registry)?;
     let job = start(&registry)?;
     runner.run_once(&registry);
@@ -173,7 +167,7 @@ fn a_cancel_while_a_pause_is_kept_ends_the_job() -> Outcome {
     let mut one = settings();
     one.job_max_running = 1;
     let registry = registry_with(&one, host(true), |_| Ok(()))?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     let finished = [registry.topic("job.finished").ok_or("job.finished")?];
     registry
         .subscribe(crate::ids::SourceId::live(1), &finished)
@@ -279,7 +273,7 @@ fn cancelled_job_tells_its_runner() -> Outcome {
 #[test]
 fn job_resumes_from_checkpoint() -> Outcome {
     let registry = registry()?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     let job = start(&registry)?;
     runner.run_once(&registry);
     runner.run_once(&registry);
@@ -337,7 +331,7 @@ fn job_resumes_from_checkpoint() -> Outcome {
 fn job_checkpoint_stale_refused() -> Outcome {
     let storage = crate::persist::MemoryStorage::new();
     let first = registry()?;
-    let runner = shared_runner(&first);
+    let runner = recording_runner(&first);
     let job = start(&first)?;
     runner.run_once(&first);
     first.cancel_job(job)?;
@@ -353,7 +347,7 @@ fn job_checkpoint_stale_refused() -> Outcome {
     builder.add_set(&crate::commands::CORE_SET)?;
     builder.add_set(&super::gate_extra::EXTRA)?;
     let other = builder.freeze()?;
-    let other_runner = shared_runner(&other);
+    let other_runner = recording_runner(&other);
     let mut source = interface();
     let pending = other
         .call(
@@ -376,7 +370,7 @@ fn job_checkpoint_stale_refused() -> Outcome {
 fn no_wait_when_caller_may_not_wait() -> Outcome {
     for (may_wait, waits) in [(false, 0), (true, 1)] {
         let registry = registry_with(&settings(), host(may_wait), |_| Ok(()))?;
-        let runner = shared_runner(&registry);
+        let runner = recording_runner(&registry);
         let job = start(&registry)?;
         let mut source = interface();
         let answer = registry
@@ -441,7 +435,7 @@ fn a_panicking_handler_tells_its_runner_once() -> Outcome {
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&FAULTY_SET)
     })?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     let told = || {
         runner
             .panics_told
@@ -477,7 +471,7 @@ fn job_wait_answers_pending_then_once() -> Outcome {
     let mut one = settings();
     one.max_waiting_calls = 1;
     let registry = registry_with(&one, host(true), |_| Ok(()))?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     let job = start(&registry)?;
     let mut source = interface();
     let wait = format!("{{\"id\":\"{job}\",\"wait_ms\":500}}");
@@ -551,7 +545,7 @@ fn own_checkpoints(
 #[test]
 fn checkpoint_named_by_its_job_and_erased_at_its_end() -> Outcome {
     let registry = registry()?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     let job = start(&registry)?;
     runner.run_once(&registry);
     // In the folder of its registry, then of its command; its birth first (the names sort
@@ -580,7 +574,7 @@ fn checkpoints_bounded_by_checkpoint_kept() -> Outcome {
     let mut one = settings();
     one.job_checkpoint_kept = 1;
     let registry = registry_with(&one, host(true), |_| Ok(()))?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     let checkpoints = |registry: &Registry| {
         own_checkpoints(registry).map(|found| {
             found
@@ -644,7 +638,7 @@ fn refused_spawn_gives_its_place_back() -> Outcome {
 #[test]
 fn pause_and_resume_racing_the_runner_lose_no_job() -> Outcome {
     let registry = registry()?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     let job = start(&registry)?;
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -674,7 +668,7 @@ fn ends_delivered_past_a_full_outbound_queue_are_never_lost() -> Outcome {
     let mut small = settings();
     small.outbound_capacity = 16;
     let registry = registry_with(&small, host(true), |_| Ok(()))?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     let jobs = (0..24)
         .map(|_| start(&registry))
         .collect::<Result<Vec<_>, _>>()?;
@@ -692,7 +686,7 @@ fn jobs_started_at_once_on_free_places_are_never_busy() -> Outcome {
     two.job_max_running = 2;
     two.job_finished_kept = 0;
     let registry = registry_with(&two, host(true), |_| Ok(()))?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     for round in 0..200 {
         // Two callers at once on two free places: a place being taken by one is never
         // the other's reason to answer `busy`.
@@ -716,7 +710,7 @@ fn report_of_a_place_taken_again_is_never_the_old_job() -> Outcome {
     one.job_max_running = 1;
     one.job_finished_kept = 0;
     let registry = registry_with(&one, host(true), |_| Ok(()))?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     let first = start(&registry)?;
     while runner.run_once(&registry) > 0 {}
     let _ = drain(&registry);
@@ -736,7 +730,7 @@ fn report_of_a_place_taken_again_is_never_the_old_job() -> Outcome {
 #[test]
 fn checkpoint_resume_answers_its_caller_once() -> Outcome {
     let registry = registry()?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     let job = start(&registry)?;
     runner.run_once(&registry);
     registry.cancel_job(job)?;
@@ -809,7 +803,7 @@ fn life(answers: Answers) -> Result<Life, Box<dyn std::error::Error>> {
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     storage.exclusive_locks(true);
     let registry = registry_in_memory(&storage, &settings())?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     storage.answer_later(answers == Answers::AtRelease);
     storage.apply_at_release(answers == Answers::AtRelease);
     Ok((storage, registry, runner))
@@ -1236,9 +1230,9 @@ fn life_folder_of_a_registry_alive_untouched_of_a_dead_one_adopted() -> Outcome 
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     storage.exclusive_locks(true);
     let first = registry_in_memory(&storage, &settings())?;
-    let first_runner = shared_runner(&first);
+    let first_runner = recording_runner(&first);
     let second = registry_in_memory(&storage, &settings())?;
-    let second_runner = shared_runner(&second);
+    let second_runner = recording_runner(&second);
     let path = left_checkpoint(&first, &first_runner, &storage)?;
     let resumable = |registry: &Registry| {
         registry
@@ -1339,7 +1333,7 @@ fn cancelled_job_waiting_on_its_storage_waits_for_its_answer() -> Outcome {
 #[test]
 fn reserved_place_is_hidden_until_its_start() -> Outcome {
     let registry = registry()?;
-    let _runner = shared_runner(&registry);
+    let _runner = recording_runner(&registry);
     let place = registry.reserve_job(MAIN)?;
     let id = place.id();
     // Neither listed nor known: a job that never started is not shown.
@@ -1478,7 +1472,7 @@ fn disk_two_first_checkpoints_in_one_command_folder_at_once_never_fail() -> Outc
     for _ in 0..100 {
         let (_folder, roots) = disk("first-two");
         let registry = on_disk(&roots, &[&DEMO_SET_OF])?;
-        let runner = shared_runner(&registry);
+        let runner = recording_runner(&registry);
         let jobs = [start(&registry)?, start(&registry)?];
         let tasks: Vec<JobTask> = runner
             .jobs
@@ -1510,9 +1504,9 @@ fn disk_a_living_owner_is_never_adopted() -> Outcome {
     for _ in 0..100 {
         let (_folder, roots) = disk("living");
         let owner = on_disk(&roots, &[&DEMO_SET_OF])?;
-        let owner_runner = shared_runner(&owner);
+        let owner_runner = recording_runner(&owner);
         let reader = on_disk(&roots, &[&DEMO_SET_OF])?;
-        let reader_runner = shared_runner(&reader);
+        let reader_runner = recording_runner(&reader);
         let job = start(&owner)?;
         let done = std::sync::atomic::AtomicBool::new(false);
         // The owner writes its first checkpoint while the other lists the folders.
@@ -1561,13 +1555,13 @@ fn disk_a_living_owner_is_never_adopted() -> Outcome {
 fn disk_a_dead_folder_adopted_resumed_given_back() -> Outcome {
     let (_folder, roots) = disk("dead");
     let owner = on_disk(&roots, &[&DEMO_SET_OF])?;
-    let owner_runner = shared_runner(&owner);
+    let owner_runner = recording_runner(&owner);
     let path = left_on_disk(&owner, &owner_runner, "demo.run")?;
     let owner_lock = format!("{}.lock", owner.checkpoint_token);
     drop(owner_runner);
     drop(owner);
     let heir = on_disk(&roots, &[&DEMO_SET_OF])?;
-    let heir_runner = shared_runner(&heir);
+    let heir_runner = recording_runner(&heir);
     // Listed without being adopted: its lock file stays, free.
     let listed = heir.checkpoints(&mut StorageCalls::immediate(heir.storage()))?;
     assert_eq!(listed.len(), 1);
@@ -1606,13 +1600,13 @@ fn a_panicking_resume_gives_its_point_its_place_and_its_folder_back() -> Outcome
     for at in [ResumePanic::AfterRead, ResumePanic::InArgs] {
         let (_folder, roots) = disk("resume-panics");
         let owner = on_disk(&roots, &[&DEMO_SET_OF])?;
-        let owner_runner = shared_runner(&owner);
+        let owner_runner = recording_runner(&owner);
         let path = left_on_disk(&owner, &owner_runner, "demo.run")?;
         let owner_lock = format!("{}.lock", owner.checkpoint_token);
         drop(owner_runner);
         drop(owner);
         let heir = on_disk_with(&roots, &[&DEMO_SET_OF], &two)?;
-        let runner = shared_runner(&heir);
+        let runner = recording_runner(&heir);
         let resume = format!("{{\"id\":\"{}\"}}", path.relative);
         let ask = || {
             heir.call(&mut interface(), CallRequest::json("job.resume", &resume))
@@ -1684,7 +1678,7 @@ fn disk_a_registry_without_a_command_never_takes_a_folder_for_empty() -> Outcome
     };
     let (_folder, roots) = disk("partial");
     let owner = on_disk(&roots, &[&DEMO_SET_OF, &RENDER_ONLY])?;
-    let owner_runner = shared_runner(&owner);
+    let owner_runner = recording_runner(&owner);
     let _demo = left_on_disk(&owner, &owner_runner, "demo.run")?;
     let export = left_on_disk(&owner, &owner_runner, "ck.export")?;
     let owner_lock = format!("{}.lock", owner.checkpoint_token);
@@ -1718,7 +1712,7 @@ fn disk_a_registry_without_a_command_never_takes_a_folder_for_empty() -> Outcome
     );
     // A registry that knows both resumes both: the folder empty, its lock file goes.
     let heir = on_disk(&roots, &[&DEMO_SET_OF, &RENDER_ONLY])?;
-    let heir_runner = shared_runner(&heir);
+    let heir_runner = recording_runner(&heir);
     for path in heir.checkpoints(&mut StorageCalls::immediate(heir.storage()))? {
         let _ = heir
             .call(
@@ -1814,7 +1808,7 @@ fn dead_folder(
     points: usize,
 ) -> Result<Vec<crate::persist::StoragePath>, Box<dyn std::error::Error>> {
     let owner = registry_in_memory(storage, &settings())?;
-    let owner_runner = shared_runner(&owner);
+    let owner_runner = recording_runner(&owner);
     let jobs = (0..points)
         .map(|_| start(&owner))
         .collect::<Result<Vec<_>, _>>()?;
@@ -1881,7 +1875,7 @@ fn adoption_and_mark_in_one_hold_resume_each_point_once() -> Outcome {
     let token = token_of(&paths[0]);
     let lock = lock_of(&token)?;
     let heir = registry_in_memory(&storage, &settings())?;
-    let runner = shared_runner(&heir);
+    let runner = recording_runner(&heir);
     storage.answer_later(true);
     storage.apply_at_release(true);
     // Between the adoption of the folder and the mark of its point, the claim says so and
@@ -1943,7 +1937,7 @@ fn disk_registries_ended_leave_nothing_and_a_death_at_freeze_is_harvested() -> O
     let (_folder, roots) = disk("ended");
     for _ in 0..5 {
         let registry = on_disk(&roots, &[&DEMO_SET_OF])?;
-        let runner = shared_runner(&registry);
+        let runner = recording_runner(&registry);
         // One of them writes and erases a point: its folders exist, then go.
         let _ = start(&registry)?;
         while runner.run_once(&registry) > 0 {}
@@ -2054,7 +2048,7 @@ fn an_adopted_folder_waiting_on_the_storage_stays_adopted_until_given_back() -> 
         let lock = lock_of(&token)?;
         let (heir, runner) = {
             let heir = registry_in_memory(&storage, &settings())?;
-            let runner = shared_runner(&heir);
+            let runner = recording_runner(&heir);
             (heir, runner)
         };
         storage.answer_later(answers == Answers::AtRelease);
@@ -2100,7 +2094,7 @@ fn a_folder_that_cannot_be_given_back_is_a_warning_never_the_error_of_the_call()
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     let paths = dead_folder(&storage, 1)?;
     let heir = registry_in_memory(&storage, &settings())?;
-    let runner = shared_runner(&heir);
+    let runner = recording_runner(&heir);
     storage.fail_removes_ending(Some(".lock"));
     let asked = ask_resume(&heir, &mut interface(), &paths[0])?;
     let resume = asked.job.ok_or("the call goes on as a job")?;
@@ -2125,7 +2119,7 @@ fn housekeeping_never_erases_a_point_a_resume_holds() -> Outcome {
     let mut one = settings();
     one.job_checkpoint_kept = 1;
     let registry = registry_in_memory(&storage, &one)?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     let path = left_checkpoint(&registry, &runner, &storage)?;
     // The resume holds the point, its reading waiting.
     storage.answer_later(true);
@@ -2190,12 +2184,12 @@ fn disk_an_owner_frozen_while_others_list_and_resume_is_never_adopted() -> Outco
     for _ in 0..50 {
         let (_folder, roots) = disk("frozen");
         let other = on_disk(&roots, &[&DEMO_SET_OF])?;
-        let other_runner = shared_runner(&other);
+        let other_runner = recording_runner(&other);
         let done = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|scope| -> Outcome {
             let owner_side = scope.spawn(|| -> Result<Registry, String> {
                 let owner = on_disk(&roots, &[&DEMO_SET_OF]).map_err(|error| error.to_string())?;
-                let owner_runner = shared_runner(&owner);
+                let owner_runner = recording_runner(&owner);
                 let job = start(&owner).map_err(|error| error.to_string())?;
                 owner_runner.run_once(&owner);
                 owner.cancel_job(job).map_err(|error| error.to_string())?;
@@ -2256,7 +2250,7 @@ fn a_housekeeping_run_again_reads_again_and_a_dead_point_stays() -> Outcome {
                 values.job_checkpoint_kept = 1;
             }
             let registry = registry_in_memory(&storage, &values)?;
-            let runner = shared_runner(&registry);
+            let runner = recording_runner(&registry);
             // A point of its own the housekeeping of the next chooses, its erasing waiting.
             let old = if old_point {
                 Some(left_checkpoint(&registry, &runner, &storage)?)
@@ -2320,7 +2314,7 @@ fn a_dead_folder_with_points_is_read_once_and_never_locked() -> Outcome {
         let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
         storage.exclusive_locks(true);
         let registry = registry_in_memory(&storage, &settings())?;
-        let runner = shared_runner(&registry);
+        let runner = recording_runner(&registry);
         // Dead after the freeze: the first housekeeping finds it.
         let dead = dead_folder(&storage, 2)?;
         let lock = lock_of(&token_of(&dead[0]))?;
@@ -2357,7 +2351,7 @@ fn a_dead_folder_with_points_is_read_once_and_never_locked() -> Outcome {
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     storage.exclusive_locks(true);
     let registry = registry_in_memory(&storage, &settings())?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     let _dead = dead_folder(&storage, 2)?;
     let before = storage.locks_tried();
     let costs = point_costs(&registry, &runner, &storage, 10)?;
@@ -2374,7 +2368,7 @@ fn a_living_neighbour_is_tried_once() -> Outcome {
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     storage.exclusive_locks(true);
     let registry = registry_in_memory(&storage, &settings())?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     // A neighbour that lives, with no point, frozen after: its lock is held.
     let _neighbour = registry_in_memory(&storage, &settings())?;
     let before = storage.locks_tried();
@@ -2548,7 +2542,7 @@ fn a_point_is_written_without_record_nor_reading_the_previous_one() -> Outcome {
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     let watching = Watching::over(&storage);
     let registry = watched_registry(&watching)?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     let costs = point_costs(&registry, &runner, &storage, 10)?;
     use std::sync::atomic::Ordering::Relaxed;
     assert_eq!(watching.point_reads.load(Relaxed), 0);
@@ -2602,7 +2596,7 @@ fn a_dead_folder_kept_for_another_file_is_tried_once() -> Outcome {
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     storage.exclusive_locks(true);
     let registry = registry_in_memory(&storage, &settings())?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     // Dead after the freeze, with no point and a file of another kind.
     let dead = "0123456789abcdef0123456789abcdef";
     storage
@@ -2656,7 +2650,7 @@ fn a_try_of_a_lock_that_fails_is_tried_again() -> Outcome {
     storage.exclusive_locks(true);
     let watching = Watching::over(&storage);
     let registry = watched_registry(&watching)?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     // Dead after the freeze, empty: only its lock file.
     let lock = lock_of("0123456789abcdef0123456789abcdef")?;
     storage.write(&lock, b"").map_err(crate::persist::io)?;
@@ -2675,7 +2669,7 @@ fn an_erasing_that_fails_is_tried_again() -> Outcome {
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     storage.exclusive_locks(true);
     let registry = registry_in_memory(&storage, &settings())?;
-    let runner = shared_runner(&registry);
+    let runner = recording_runner(&registry);
     // Dead after the freeze, with only the temporary of a write cut halfway.
     let dead = "0123456789abcdef0123456789abcdef";
     let lock = lock_of(dead)?;
@@ -2784,7 +2778,7 @@ fn a_resume_giving_its_folder_back_claims_nothing_again() -> Outcome {
     let dead = dead_folder(&storage, 1)?;
     let lock = lock_of(&token_of(&dead[0]))?;
     let heir = registry_in_memory(&storage, &settings())?;
-    let runner = shared_runner(&heir);
+    let runner = recording_runner(&heir);
     storage.answer_later(true);
     storage.apply_at_release(true);
     let _ = ask_resume(&heir, &mut interface(), &dead[0])?;
@@ -2912,7 +2906,7 @@ fn a_resume_cancelled_while_its_folder_giving_back_waits_gives_it_back() -> Outc
     let dead = dead_folder(&storage, 1)?;
     let lock = lock_of(&token_of(&dead[0]))?;
     let heir = registry_in_memory(&storage, &settings())?;
-    let runner = shared_runner(&heir);
+    let runner = recording_runner(&heir);
     storage.answer_later(true);
     storage.apply_at_release(true);
     let mut answers = Vec::new();
@@ -2933,7 +2927,7 @@ fn a_folder_given_back_stays_adopted_while_another_resume_holds_a_point_of_it() 
     let dead = dead_folder(&storage, 2)?;
     let lock = lock_of(&token_of(&dead[0]))?;
     let heir = registry_in_memory(&storage, &settings())?;
-    let runner = shared_runner(&heir);
+    let runner = recording_runner(&heir);
     storage.answer_later(true);
     storage.apply_at_release(true);
     let mut answers = Vec::new();

@@ -15,11 +15,13 @@ use t3dd_reflect::{Reflect, Reflected};
 
 use crate::entity::EntityHandle;
 use crate::entity::pages::{PageTable, entry_of_rank, rank_of_entry};
-use crate::registry::decl::{BundleValue, RelationTargets};
+use crate::registry::decl::{BundleValue, OnTargetDestroyed, RelationTargets};
 use crate::registry::detached::value_from_source;
 use crate::registry::error::EcsError;
 
-/// One pair, and its places in the two rings.
+/// One pair, and its places in the two rings. A pair kept with a dangling target is out of the
+/// ring of its target: its links of that ring are stale and never read (`in_target_ring`
+/// guards each walk of it).
 #[derive(Clone, Copy, Debug)]
 struct Pair {
     source: EntityHandle,
@@ -69,12 +71,20 @@ pub(crate) trait PairColumn: Any + Send + Sync {
     /// Unlinks every pair of the source `source`, calling `f` with the target of each, in the
     /// order of the links.
     fn unlink_source(&mut self, source: EntityHandle, f: &mut dyn FnMut(EntityHandle));
+    /// Takes every pair of the destroyed target `target` out of its ring under `rule`, calling
+    /// `f` with the source of each, in the order of the ring: unlinked (`Remove`,
+    /// `DestroySource`), each at the head of the ring, O(1); or kept, its target dangling
+    /// (`KeepDangling`), the ring walked once.
+    fn release_target(
+        &mut self,
+        target: EntityHandle,
+        rule: OnTargetDestroyed,
+        f: &mut dyn FnMut(EntityHandle),
+    );
     /// Whether `source` is the source of a pair: the head of its ring, one read.
     fn has_targets(&self, source: EntityHandle) -> bool;
     /// Whether `target` is the target of a pair: the head of its ring, one read.
     fn has_sources(&self, target: EntityHandle) -> bool;
-    /// Unlinks the pair of `source` to `target` and keeps it, its target dangling.
-    fn dangle(&mut self, source: EntityHandle, target: EntityHandle) -> bool;
     /// The count of pairs.
     fn len(&self) -> usize;
     /// Gives back the empty index pages and the spare room; returns the bytes given back.
@@ -423,23 +433,46 @@ impl<T: Reflected> PairColumn for PairStore<T> {
         }
     }
 
+    fn release_target(
+        &mut self,
+        target: EntityHandle,
+        rule: OnTargetDestroyed,
+        f: &mut dyn FnMut(EntityHandle),
+    ) {
+        match rule {
+            OnTargetDestroyed::Remove | OnTargetDestroyed::DestroySource => {
+                while let Some(head) = self.head(Ring::Target, target) {
+                    if let Some(pair) = self.pairs.get(head) {
+                        f(pair.source);
+                    }
+                    self.remove_pair(head);
+                }
+            }
+            OnTargetDestroyed::KeepDangling => {
+                // Every pair of the ring dangles: no pair is relinked, the head alone cleared.
+                let Some(head) = self.head(Ring::Target, target) else {
+                    return;
+                };
+                let mut at = head;
+                while let Some(pair) = self.pairs.get_mut(at) {
+                    f(pair.source);
+                    pair.target = EntityHandle::DANGLING;
+                    at = rank_of(pair.next_of_target);
+                    if at == head {
+                        break;
+                    }
+                }
+                self.set_head(Ring::Target, target, None);
+            }
+        }
+    }
+
     fn has_targets(&self, source: EntityHandle) -> bool {
         self.head(Ring::Source, source).is_some()
     }
 
     fn has_sources(&self, target: EntityHandle) -> bool {
         self.head(Ring::Target, target).is_some()
-    }
-
-    fn dangle(&mut self, source: EntityHandle, target: EntityHandle) -> bool {
-        let Some(rank) = self.find(source, target) else {
-            return false;
-        };
-        self.remove_from(Ring::Target, target, rank);
-        if let Some(pair) = self.pairs.get_mut(rank) {
-            pair.target = EntityHandle::DANGLING;
-        }
-        true
     }
 
     fn len(&self) -> usize {
@@ -468,5 +501,59 @@ impl<T: Reflected> PairColumn for PairStore<T> {
             .unwrap_or(u64::MAX)
             .saturating_add(self.sources.bytes())
             .saturating_add(self.targets.bytes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroU32;
+
+    use t3dd_base::RawHandle;
+
+    use super::*;
+
+    /// A link without a payload.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "pairs.mark")]
+    struct Mark;
+
+    /// The live entity of index `index`.
+    fn entity(index: u32) -> EntityHandle {
+        EntityHandle::from_raw(RawHandle::new(index, NonZeroU32::MIN))
+    }
+
+    /// Every pair of a target left dangling leaves its ring, whose head goes: once the sources
+    /// are gone too, no page of the store is left.
+    #[test]
+    fn a_target_left_dangling_keeps_no_page() -> Result<(), EcsError> {
+        let account =
+            t3dd_alloc::declare_account("test.ecs.pairs").map_err(|_| EcsError::NoMemoryAccount)?;
+        let mut store = pair_column_for::<Mark>(1024, account);
+        let (target, sources) = (entity(0), [entity(1), entity(2), entity(3)]);
+        for source in sources {
+            store.link(
+                source,
+                target,
+                BundleValue::Reflected(&Mark),
+                RelationTargets::Many,
+                None,
+            )?;
+        }
+        let mut released = Vec::new();
+        store.release_target(target, OnTargetDestroyed::KeepDangling, &mut |source| {
+            released.push(source);
+        });
+        assert_eq!(released, sources);
+        assert!(!store.has_sources(target));
+        for source in sources {
+            let mut kept = Vec::new();
+            store.targets_of(source, &mut |target, _| kept.push(target));
+            assert_eq!(kept, [EntityHandle::DANGLING]);
+            store.unlink_source(source, &mut |_| {});
+        }
+        assert_eq!(store.len(), 0);
+        store.trim();
+        assert_eq!(store.bytes(), 0);
+        Ok(())
     }
 }

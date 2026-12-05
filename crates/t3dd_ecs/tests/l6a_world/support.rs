@@ -312,6 +312,15 @@ pub fn stall() -> Result<(), EcsError> {
     fail_if(&STALL_FAILS)
 }
 
+/// Whether `stall_after_quiet` fails at its next run.
+pub static STALL_AFTER_QUIET_FAILS: AtomicBool = AtomicBool::new(false);
+
+/// `stall`, for a step whose first point of application had nothing to apply.
+#[system(module = "flock", always)]
+pub fn stall_after_quiet() -> Result<(), EcsError> {
+    fail_if(&STALL_AFTER_QUIET_FAILS)
+}
+
 /// Creates one entity with a health for each speed added since its last run, by deferred
 /// changes.
 #[system(module = "flock", always)]

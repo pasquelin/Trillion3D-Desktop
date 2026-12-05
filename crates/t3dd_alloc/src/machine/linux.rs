@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use super::common_reads::SystemMemory;
 pub(super) use super::common_reads::{read_page_bytes, read_total_bytes};
 use super::psi::{
-    GroupHierarchy, group_folders, legacy_memory_group_path, memory_stat_value, parse_stall_shares,
-    unified_group_path, working_free_bytes,
+    GroupHierarchy, allowed_under_group, group_folders, legacy_memory_group_path,
+    memory_stat_value, parse_stall_shares, unified_group_path, working_free_bytes,
 };
 use super::{FactOrigin, ProbeReading};
 use crate::pressure::{PressureReading, PressureSource, PressureThresholds};
@@ -119,32 +119,20 @@ impl PressureProbe {
             .filter(|limits| limits.total_memory > 0)
     }
 
-    /// The smaller of the physical memory and the limit already read, and how it is known.
+    /// The smaller of the physical memory and the limit already read, and how it is known
+    /// (`allowed_under_group`); the system is not read when the process is not found.
     fn allowed_from(
         &mut self,
         limits: Option<&sysinfo::CGroupLimits>,
         total_bytes: u64,
     ) -> (u64, FactOrigin) {
-        if self.pid.is_none() {
-            return (
-                total_bytes,
-                FactOrigin::Fallback {
-                    reason: "the process cannot be found",
-                },
-            );
-        }
-        if self.memory.system().is_none() {
-            return (
-                total_bytes,
-                FactOrigin::Fallback {
-                    reason: "the system cannot be read",
-                },
-            );
-        }
-        let limit = limits.map(|limits| limits.total_memory);
-        (
-            limit.map_or(total_bytes, |limit| limit.min(total_bytes)),
-            FactOrigin::Read,
+        let process_found = self.pid.is_some();
+        let system_read = process_found && self.memory.system().is_some();
+        allowed_under_group(
+            process_found,
+            system_read,
+            limits.map(|limits| limits.total_memory),
+            total_bytes,
         )
     }
 
@@ -152,8 +140,6 @@ impl PressureProbe {
     /// made at each call; the group's `memory.stat` is read only when the group has a
     /// limit and no pressure file answers. Allocates a little, on the service thread, at
     /// the pressure interval.
-    /// The origin of the allowed memory is the system's own: every caller reads
-    /// through `PressureProbe::read`, the one reading of a probe, which says it.
     pub(super) fn read_system(
         &mut self,
         thresholds: &PressureThresholds,

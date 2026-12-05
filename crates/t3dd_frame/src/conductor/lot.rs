@@ -22,7 +22,7 @@ use super::mail::{
 use super::output::{ImageRequest, OutputId};
 use super::port::LotKind;
 use super::service::ServiceBundle;
-use crate::clock::{CatchupLimits, LotPlan, RateAnchor, SimStep};
+use crate::clock::{CatchupLimits, LotPlan, RateAnchor, SimClock, SimStep};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceHook, SettingsFanout};
 use crate::step::{CLOCK_RELOADS, ClockWaits, TrackBoundary};
@@ -52,6 +52,9 @@ pub struct TrackLot {
     pub world: World,
     /// The steps of a lot of steps, decided by the track's clock; none in a service lot.
     pub plan: LotPlan,
+    /// The clock of the step node 1 opened, as it wrote it: written at each step it opens,
+    /// before any other node of that step runs, and what node 10 closes that step under.
+    pub(crate) step_clock: SimClock,
     /// The dated queue of the track, moved in for the lot and back after it.
     pub queue: DatedQueue,
     /// The slot the steps of the lot are published in; none in a service lot.
@@ -95,6 +98,7 @@ impl TrackLot {
             track,
             world,
             plan: LotPlan::none(TickIndex(0), anchor, step),
+            step_clock: SimClock::default(),
             queue: DatedQueue::new(),
             slot: None,
             mailbox: SettingsMailbox::new(mailbox_slots),
@@ -190,6 +194,10 @@ pub struct ServiceLoad {
     pub costs_due: bool,
     /// The state of the main track's settings service; only in the main track's service lot.
     pub main: Option<Box<MainServiceLoad>>,
+    /// What the nodes of the lot did, each adding its own count: set to zero at the launch,
+    /// read by the conductor on the return. Zero: the lot ran for nothing
+    /// (`ConductorStatus::service_lots_idle`).
+    pub progress: u32,
 }
 
 /// What the clock of a track changes at its service point: the bounds

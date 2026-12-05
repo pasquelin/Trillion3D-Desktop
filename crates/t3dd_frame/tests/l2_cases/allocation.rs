@@ -1,6 +1,8 @@
 //! C-2 for the conductor (`docs/design/frame.md` §6): its passages — a cycle with nothing to
 //! do, a lot launched and taken back, a slot published and read, an image, a pause and a
-//! resume, catching up and dropping time — allocate nothing on its thread in a steady state.
+//! resume, catching up and dropping time, many tracks and stages, an image a host asks for, a
+//! lot refused — allocate nothing on its thread in a steady state; a witness shows the counter
+//! sees an allocation.
 
 use core::cell::Cell;
 use core::sync::atomic::Ordering;
@@ -9,14 +11,16 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
-use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT};
+use t3dd_frame::commands::StatusBoard;
+use t3dd_frame::conductor::{ConductorDrive, FrameSettings, MAIN_OUTPUT};
 use t3dd_frame::ring::{FrameRing, FrameSlot, RingOrder};
 use t3dd_frame::track::TrackState;
 
+use super::lots::with_refused_track;
 use crate::l2_common::settings::key;
 use crate::l2_common::{
-    ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph,
-    images_made, locked, main_service, settle_but_held, within,
+    IMAGE_60, ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service,
+    image_graph, images_made, locked, main_service, service_lots, settle_but_held, within,
 };
 
 #[test]
@@ -82,6 +86,169 @@ fn conductor_passages_allocate_nothing() {
         assert!(first.steps_of(a).len() > 1_000);
         assert!(!second.steps_of(b).is_empty());
         assert_eq!(rig.conductor.port_lost(), 0);
+    });
+}
+
+/// The counter counts what this thread allocates: a box made in its window is seen, so that a
+/// window that counts nothing proves nothing was allocated.
+#[test]
+fn the_counter_sees_an_allocation() {
+    let witness = allocation_counter::measure(|| {
+        let boxed = std::hint::black_box(Box::new(STEP_120));
+        drop(boxed);
+    });
+    assert!(witness.count_total >= 1, "a box made is counted");
+}
+
+/// C-2 for a table of five tracks at five cadences and three stages, one track waiting on
+/// another's lot at each of its steps: the passes over the tracks and the stages, the counts
+/// kept beside them, and what wakes the loop (`wakes_awaited`) allocate nothing.
+#[test]
+fn many_tracks_and_stages_allocate_nothing() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let mut tracks = Vec::new();
+        for (name, hz) in [
+            ("l2.many_30", 30),
+            ("l2.many_60", 60),
+            ("l2.many_90", 90),
+            ("l2.many_120", 120),
+            ("l2.many_240", 240),
+        ] {
+            let probe = Arc::new(Probe::default());
+            let service = idle_service(&rig.scheduler);
+            let track = rig.add_track(name, Rate::whole(hz), false, &probe, service);
+            tracks.push((track, probe));
+        }
+        let (Some(&(waiting, _)), Some(&(waited, _))) = (tracks.first(), tracks.get(3)) else {
+            panic!("the tracks");
+        };
+        let _holding = rig.hold_at_home(waiting, waited);
+        let start = rig.conductor.time();
+        let mut stages = Vec::new();
+        for (name, hz) in [(MAIN_OUTPUT, 120), (key("wall"), 60), (key("side"), 30)] {
+            let images = Arc::new(ImageProbe::default());
+            let graph = rig.install(image_graph(&rig.scheduler, &images));
+            stages.push(rig.add_stage(name, TestStage::new(graph, hz, start)));
+        }
+        let mut now = start.0;
+        let mut play = |rig: &mut Rig, cycles: u64| {
+            for _ in 0..cycles {
+                now += STEP_120 / 3;
+                // One cycle, then what would wake the loop with the lots of that cycle in flight.
+                let _ = rig.cycle(Nanos(now));
+                std::hint::black_box(rig.conductor.wakes_awaited(Some(Nanos(now + STEP_120))));
+                rig.settle(Nanos(now));
+            }
+        };
+        play(&mut rig, 1_000);
+        let steps = |tracks: &[(TrackId, Arc<Probe>)]| -> Vec<usize> {
+            tracks
+                .iter()
+                .map(|(track, probe)| probe.count_of(*track))
+                .collect()
+        };
+        let made = |rig: &Rig| -> Vec<u64> {
+            stages
+                .iter()
+                .map(|&stage| images_made(rig, stage))
+                .collect()
+        };
+        let (steps_before, made_before) = (steps(&tracks), made(&rig));
+        let allocations = allocation_counter::measure(|| play(&mut rig, 5_000));
+        assert_eq!(
+            allocations.count_total, 0,
+            "the passes over many tracks and stages allocate nothing"
+        );
+        // Each track but the one held played, and each stage drew, in the window measured.
+        for (rank, (before, after)) in steps_before.iter().zip(steps(&tracks)).enumerate() {
+            assert!(rank == 0 || after > *before, "the track {rank} played");
+        }
+        for (before, after) in made_before.iter().zip(made(&rig)) {
+            assert!(after > *before, "the stage drew");
+        }
+    });
+}
+
+/// C-2 for a conductor a host drives (§3.17 point 9): an image asked for at each call, the
+/// deadline it computes only for a board and the board it writes, allocate nothing.
+#[test]
+fn host_driven_images_allocate_nothing() {
+    within(|| {
+        let mut rig = Rig::with(
+            &crate::l2_common::config(2, None),
+            &FrameSettings::default(),
+            ConductorDrive::Host,
+        );
+        // A board: each image computes its deadline and writes it there.
+        let (board, _reader) = StatusBoard::new();
+        rig.conductor.set_status_board(Some(Box::new(board)));
+        let probe = Arc::new(Probe::default());
+        let images = Arc::new(ImageProbe::default());
+        let service = idle_service(&rig.scheduler);
+        let track = rig.add_track("l2.alloc_host", Rate::whole(120), false, &probe, service);
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, Nanos(0)));
+        let mut image = 0_u64;
+        let mut play = |rig: &mut Rig, count: u64| {
+            for _ in 0..count {
+                // An image of 60 per second, at the host's time.
+                let host_time = Nanos(1_000_000_000 + image * IMAGE_60);
+                image += 1;
+                if let Err(error) =
+                    rig.conductor
+                        .run_one_image(&rig.scheduler, &mut rig.services, host_time, None)
+                {
+                    panic!("{error}");
+                }
+                let started = Instant::now();
+                while rig.conductor.lots_back() < rig.conductor.in_flight() {
+                    std::thread::yield_now();
+                    assert!(started.elapsed() < Duration::from_secs(10), "the lots back");
+                }
+            }
+        };
+        play(&mut rig, 200);
+        let (steps_before, images_before) = (probe.count_of(track), images.images_count());
+        let allocations = allocation_counter::measure(|| play(&mut rig, 2_000));
+        assert_eq!(
+            allocations.count_total, 0,
+            "the images a host asks for allocate nothing"
+        );
+        assert!(probe.count_of(track) > steps_before, "steps were played");
+        assert!(images.images_count() > images_before, "images were made");
+    });
+}
+
+/// C-2 for a lot refused by a full queue: the input that comes back home, the retry looked at
+/// at each cycle, and the deadline it gives allocate nothing.
+#[test]
+fn a_refused_lot_allocates_nothing() {
+    within(|| {
+        with_refused_track("l2.alloc_refused", |setup| {
+            let (rig, track) = (&mut setup.rig, setup.track);
+            let refused = |rig: &Rig| {
+                rig.conductor
+                    .track_lots(track)
+                    .map_or(0, |(_, refused)| refused[0])
+            };
+            let mut now = setup.start.0 + STEP_120;
+            let _ = rig.cycle(Nanos(now));
+            let before = refused(rig);
+            assert!(before >= 1, "the lot was refused");
+            let allocations = allocation_counter::measure(|| {
+                for _ in 0..200 {
+                    now += STEP_120 / 2;
+                    let _ = rig.cycle(Nanos(now));
+                }
+            });
+            assert_eq!(
+                allocations.count_total, 0,
+                "a lot refused and retried allocates nothing"
+            );
+            assert!(refused(rig) > before, "the lot was retried, and refused");
+            assert!(!rig.conductor.in_flight_of(track), "its input is home");
+        });
     });
 }
 
@@ -324,14 +491,9 @@ fn a_service_lot_back_after_an_adding_allocates_nothing() {
         // The lot of service held out.
         script.hold.store(true, Ordering::Release);
         rig.ask_service(main);
-        let lots = |rig: &Rig| {
-            rig.conductor
-                .track_lots(main)
-                .map_or(0, |(lots, _)| lots[1])
-        };
-        let before = lots(&rig);
+        let before = service_lots(&rig, main);
         let started = Instant::now();
-        while lots(&rig) == before || !rig.conductor.in_flight_of(main) {
+        while service_lots(&rig, main) == before || !rig.conductor.in_flight_of(main) {
             assert!(
                 started.elapsed() < Duration::from_secs(10),
                 "no lot of service"
@@ -350,6 +512,13 @@ fn a_service_lot_back_after_an_adding_allocates_nothing() {
             &Arc::new(ImageProbe::default()),
         ));
         rig.add_stage(key("wall"), TestStage::new(graph, 60, start));
+        // The lot asked does nothing, which the conductor says once in the journal: the ring of
+        // this thread in the journal is made before, as at the first write of any thread.
+        t3dd_journal::journal!(
+            info,
+            "frame",
+            "the journal of the conductor of the test opens"
+        );
         let allocations = allocation_counter::measure(|| {
             script.hold.store(false, Ordering::Release);
             rig.settle(Nanos(now));
@@ -400,14 +569,9 @@ fn a_service_lot_back_with_its_lists_allocates_nothing() {
         // The lot of service held out, with the three lists of returns.
         script.hold.store(true, Ordering::Release);
         rig.ask_service(main);
-        let lots = |rig: &Rig| {
-            rig.conductor
-                .track_lots(main)
-                .map_or(0, |(lots, _)| lots[1])
-        };
-        let before = lots(&rig);
+        let before = service_lots(&rig, main);
         let started = Instant::now();
-        while lots(&rig) == before || !rig.conductor.in_flight_of(main) {
+        while service_lots(&rig, main) == before || !rig.conductor.in_flight_of(main) {
             assert!(
                 started.elapsed() < Duration::from_secs(10),
                 "no lot of service"

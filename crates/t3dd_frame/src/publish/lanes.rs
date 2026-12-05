@@ -61,8 +61,9 @@ impl Lanes {
 
     /// The cold path of `exchange`: one more lane than ever before, made with the capacity of
     /// `case`, which it gets in the exchange: one allocation, and the case keeps its room, so
-    /// that the walk that fills it next never grows it again. The room past what is kept goes
-    /// back off the frame (`FrameSlot::release_capacity`).
+    /// that the walk that fills it next never grows it again. The room past what is kept is to
+    /// go back off the frame (`FrameSlot::release_capacity`): the trim (node S5) is to call it;
+    /// it does not yet.
     #[cold]
     #[inline(never)]
     fn grow(&mut self, case: &FrameBuffer<TransformRecord>) {
@@ -96,8 +97,9 @@ impl Lanes {
     }
 
     /// Empties every lane and gives back its capacity above `keep` records; returns the bytes
-    /// given back. Off the frame (node S5), on a slot at rest, whose records no stage reads
-    /// any more: the lanes stay, for the next lot.
+    /// given back. Off the frame, on a slot at rest, whose records no stage reads any more:
+    /// the lanes stay, for the next lot. The trim (node S5) is to call it, through the slot;
+    /// it does not yet.
     fn release_capacity(&mut self, keep: usize) -> usize {
         self.restart();
         let mut given = 0;
@@ -327,11 +329,50 @@ impl SlotPublication {
         }
     }
 
-    /// Empties the publication and gives back the capacity of each lane above `keep` records;
-    /// returns the bytes given back. Off the frame, on a slot at rest (node S5): its lanes stay.
+    /// Empties the publication and gives back the capacity of each lane above `keep` records,
+    /// and of each lane of a channel above `keep` values; returns the bytes given back. Off
+    /// the frame, on a slot at rest: its lanes stay. The trim (node S5) is to call it, through
+    /// the slot; it does not yet.
     pub(crate) fn release_capacity(&mut self, keep: usize) -> usize {
-        let given = self.transforms.release_capacity(keep) + self.sets.release_capacity(keep);
+        let given = self.transforms.release_capacity(keep)
+            + self.sets.release_capacity(keep)
+            + self.channels.release_capacity(keep);
         self.restart(false);
         given
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_alloc::declare_account;
+
+    use super::super::channel::ChannelDecls;
+    use super::*;
+
+    #[test]
+    fn a_channel_swollen_by_a_peak_gives_its_capacity_back() {
+        let Ok(account) = declare_account("test.frame.channel_release") else {
+            panic!("an account");
+        };
+        let Ok(bones) = ChannelDecls::new().declare::<u32>(account) else {
+            panic!("a channel");
+        };
+        let mut publication = SlotPublication::new(2);
+        let Some(lane) = publication.channels_mut().lane_mut(bones) else {
+            panic!("the lane of the channel");
+        };
+        for value in 0..4_096_u32 {
+            lane.push(value);
+        }
+        let peak = lane.capacity();
+        assert!(peak >= 4_096);
+        assert!(publication.release_capacity(16) > 0);
+        let Some(lane) = publication.channels_mut().lane_mut(bones) else {
+            panic!("the lane stays");
+        };
+        assert!(lane.is_empty());
+        assert!(lane.capacity() < peak, "the room of the peak goes back");
+        assert!(lane.capacity() >= 16, "what is kept stays");
+        assert_eq!(publication.release_capacity(16), 0);
     }
 }

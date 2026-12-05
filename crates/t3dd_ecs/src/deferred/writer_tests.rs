@@ -306,6 +306,7 @@ fn a_mixed_bundle_searches_each_type_once() -> Result<(), EcsError> {
     ];
     with_writer(&world, writer, |writer| {
         let lane = writer.lanes.first().ok_or(EcsError::Full)?;
+        let mut log = lane.log.try_borrow_mut().map_err(|_| EcsError::Busy)?;
         let held = |key: crate::ComponentKey| {
             lane.values
                 .get(key.index())
@@ -325,7 +326,7 @@ fn a_mixed_bundle_searches_each_type_once() -> Result<(), EcsError> {
                     assert_eq!(found, Some(key));
                     // A queue not held before this record is borrowed by it.
                     borrows += u32::from(!held(key));
-                    cache.queue(lane, types, key)?;
+                    cache.queue(lane, &mut log, types, key)?;
                 }
             }
             assert_eq!(borrows, 2, "each queue borrowed once in the block");
@@ -469,18 +470,19 @@ fn a_refused_borrow_takes_no_entry() -> Result<(), EcsError> {
     let refused = types.key_of::<Count8>().ok_or(EcsError::UnknownType)?;
     with_writer(&world, writer, |writer| {
         let lane = writer.lanes.first().ok_or(EcsError::Full)?;
+        let mut log = lane.log.try_borrow_mut().map_err(|_| EcsError::Busy)?;
         let cell_of =
             |key: crate::ComponentKey| lane.values.get(key.index()).ok_or(EcsError::UnknownType);
         let mut cache = ValueCache::new(KeyCache::EMPTY);
         {
             let _elsewhere = cell_of(refused)?.try_borrow().map_err(|_| EcsError::Busy)?;
             assert!(matches!(
-                cache.queue(lane, types, refused),
+                cache.queue(lane, &mut log, types, refused),
                 Err(EcsError::Busy)
             ));
         }
         for key in &keys {
-            cache.queue(lane, types, *key)?;
+            cache.queue(lane, &mut log, types, *key)?;
         }
         for key in &keys {
             assert!(

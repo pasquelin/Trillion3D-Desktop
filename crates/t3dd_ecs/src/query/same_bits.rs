@@ -7,12 +7,11 @@
 //! `#[derive(Component)]` implements it (unless `no_same_bits`), `#[derive(SameBits)]` for the
 //! types nested in a component; the types the reflection provides have it here.
 
-use core::mem;
 use core::num::NonZeroU32;
 
 use t3dd_base::{
-    AssetId, ColorSpace, NAME_KEY_MAX_BYTES, NameKey, NanoDuration, Nanos, PhotometricUnit, Rate,
-    RawHandle, StableId, TickIndex, Timecode, TimecodeFormat,
+    AssetId, ColorSpace, NameKey, NanoDuration, Nanos, PhotometricUnit, Rate, RawHandle, StableId,
+    TickIndex, Timecode, TimecodeFormat,
 };
 use t3dd_collections::NameId;
 use t3dd_math::{Mat3, Mat4, Quat, Vec3, Vec4, WorldPosition};
@@ -35,7 +34,8 @@ pub trait SameBits {
 }
 
 /// The types of one value whose equality is the equality of their bits: integers, booleans,
-/// characters and texts, compared by the language, never by a derived equality.
+/// characters and owned texts (`String`, `Box<str>`), compared by the language, never by a
+/// derived equality.
 macro_rules! same_bits_by_equality {
     ($($ty:ty),* $(,)?) => {
         $(
@@ -65,7 +65,6 @@ same_bits_by_equality!(
     i128,
     isize,
     NonZeroU32,
-    str,
     String,
     Box<str>,
 );
@@ -133,41 +132,47 @@ impl SameBits for NameKey {
     }
 }
 
-/// The labels of one case each, and the case that names a space: the same case, then the same
-/// bytes of the name, both compared.
+/// The labels of one case each: the same case. The case that names a space: the same name.
+/// One arm per case of `self`, without a wildcard: a case added, or one that would carry a
+/// value, does not compile until it has its own comparison. The named case compares the names
+/// only when both are named: the one branch here, kept because without it every comparison
+/// would copy the 31 bytes of a name.
 impl SameBits for ColorSpace {
     #[inline]
     fn same_bits(&self, other: &Self) -> bool {
-        // The name is a block of bytes, not fields: one comparison of its memory.
-        (mem::discriminant(self) == mem::discriminant(other))
-            & (name_bytes(self) == name_bytes(other))
+        use ColorSpace::{
+            Aces20651, AcesCg, CieXyzD65, DisplayP3, LinearDisplayP3, LinearSrgb, Named,
+            Rec2020Linear, Rec2100Hlg, Rec2100Pq, Srgb,
+        };
+        match self {
+            Srgb => matches!(other, Srgb),
+            LinearSrgb => matches!(other, LinearSrgb),
+            DisplayP3 => matches!(other, DisplayP3),
+            LinearDisplayP3 => matches!(other, LinearDisplayP3),
+            Rec2020Linear => matches!(other, Rec2020Linear),
+            Rec2100Pq => matches!(other, Rec2100Pq),
+            Rec2100Hlg => matches!(other, Rec2100Hlg),
+            AcesCg => matches!(other, AcesCg),
+            Aces20651 => matches!(other, Aces20651),
+            CieXyzD65 => matches!(other, CieXyzD65),
+            Named(left) => matches!(other, Named(right) if left.same_bits(right)),
+        }
     }
 }
 
-/// The bytes of the name a space carries, zeros for a space of one case. Every case written:
-/// a case that would carry a value does not compile until it is compared.
-#[inline]
-fn name_bytes(space: &ColorSpace) -> [u8; NAME_KEY_MAX_BYTES] {
-    match space {
-        ColorSpace::Srgb
-        | ColorSpace::LinearSrgb
-        | ColorSpace::DisplayP3
-        | ColorSpace::LinearDisplayP3
-        | ColorSpace::Rec2020Linear
-        | ColorSpace::Rec2100Pq
-        | ColorSpace::Rec2100Hlg
-        | ColorSpace::AcesCg
-        | ColorSpace::Aces20651
-        | ColorSpace::CieXyzD65 => [0; NAME_KEY_MAX_BYTES],
-        ColorSpace::Named(name) => name.padded_bytes(),
-    }
-}
-
-/// A label of one case: the same case.
+/// A label of one case: the same case. One arm per case of `self`, without a wildcard: a case
+/// added, or one that would carry a value, does not compile until it has its own comparison.
 impl SameBits for PhotometricUnit {
     #[inline]
     fn same_bits(&self, other: &Self) -> bool {
-        mem::discriminant(self) == mem::discriminant(other)
+        use PhotometricUnit::{Exposure, Illuminance, Luminance, LuminousFlux, LuminousIntensity};
+        match self {
+            LuminousFlux => matches!(other, LuminousFlux),
+            LuminousIntensity => matches!(other, LuminousIntensity),
+            Illuminance => matches!(other, Illuminance),
+            Luminance => matches!(other, Luminance),
+            Exposure => matches!(other, Exposure),
+        }
     }
 }
 
@@ -228,8 +233,8 @@ trait SliceSameBits<T> {
 
 impl<T: SameBits> SliceSameBits<T> for [T] {
     fn same_bits_slice(&self, other: &[T]) -> bool {
-        self.len() == other.len()
-            && self
+        (self.len() == other.len())
+            & self
                 .iter()
                 .zip(other)
                 .fold(true, |same, (left, right)| same & left.same_bits(right))
@@ -283,6 +288,8 @@ impl SameBits for WorldPosition {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::NAME_KEY_MAX_BYTES;
+
     use super::*;
 
     #[test]
@@ -346,14 +353,79 @@ mod tests {
             object: StableId::from_bits(3),
             ..link
         }));
-        let named = ColorSpace::Named(NameKey::new("studio")?);
-        assert!(named.same_bits(&ColorSpace::Named(NameKey::new("studio")?)));
-        assert!(!named.same_bits(&ColorSpace::Named(NameKey::new("stage")?)));
-        assert!(!named.same_bits(&ColorSpace::Srgb));
-        assert!(ColorSpace::Srgb.same_bits(&ColorSpace::Srgb));
-        assert!(!ColorSpace::Srgb.same_bits(&ColorSpace::LinearSrgb));
-        assert!(!PhotometricUnit::Luminance.same_bits(&PhotometricUnit::Exposure));
         Ok(())
+    }
+
+    #[test]
+    fn labels_are_the_same_only_for_the_same_case() -> Result<(), t3dd_base::BaseError> {
+        let spaces = [
+            ColorSpace::Srgb,
+            ColorSpace::LinearSrgb,
+            ColorSpace::DisplayP3,
+            ColorSpace::LinearDisplayP3,
+            ColorSpace::Rec2020Linear,
+            ColorSpace::Rec2100Pq,
+            ColorSpace::Rec2100Hlg,
+            ColorSpace::AcesCg,
+            ColorSpace::Aces20651,
+            ColorSpace::CieXyzD65,
+            ColorSpace::Named(NameKey::new("studio")?),
+        ];
+        same_only_to_itself(&spaces);
+        same_only_to_itself(&PhotometricUnit::ALL);
+        Ok(())
+    }
+
+    /// Each value of `values` is the same as itself and differs from every other.
+    fn same_only_to_itself<T: SameBits + core::fmt::Debug>(values: &[T]) {
+        for (i, left) in values.iter().enumerate() {
+            for (j, right) in values.iter().enumerate() {
+                assert_eq!(left.same_bits(right), i == j, "{left:?} and {right:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn values_of_one_part_compare_their_value() {
+        differs(true, false);
+        differs('a', 'b');
+        differs(u128::MAX, u128::MAX - 1);
+        differs(i128::MIN, i128::MIN + 1);
+        differs(String::from("studio"), String::from("stage"));
+        differs(String::from("studio"), String::from("studi"));
+        differs(Box::<str>::from("studio"), Box::<str>::from("stage"));
+        differs(Box::<str>::from("studio"), Box::<str>::from("studio_log"));
+    }
+
+    #[test]
+    fn sequences_compare_their_length_and_every_element() {
+        let boxed = Box::<[f32]>::from([1.0, -0.0]);
+        assert!(boxed.same_bits(&Box::from([1.0, -0.0])));
+        differs(boxed.clone(), Box::from([1.0, 0.0]));
+        differs(boxed, Box::from([1.0]));
+        let empty_boxed = Box::<[u8]>::from([]);
+        assert!(empty_boxed.same_bits(&Box::from([])));
+        assert!(!empty_boxed.same_bits(&Box::from([0])));
+        let empty: Vec<u8> = Vec::new();
+        assert!(empty.same_bits(&Vec::new()));
+        assert!(!empty.same_bits(&vec![0]));
+        assert!(!vec![0_u8].same_bits(&empty));
+        let none: [f32; 0] = [];
+        assert!(none.same_bits(&[]));
+        differs([1.0_f32, 2.0], [1.0, -2.0]);
+    }
+
+    #[test]
+    fn signalling_and_quiet_nans_differ() {
+        // The same payload, the quiet bit alone apart: two NaNs, not the same bits.
+        let signalling = f32::from_bits(0x7F80_0001);
+        let quiet = f32::from_bits(0x7FC0_0001);
+        assert!(signalling.is_nan() && quiet.is_nan());
+        differs(signalling, quiet);
+        let signalling = f64::from_bits(0x7FF0_0000_0000_0001);
+        let quiet = f64::from_bits(0x7FF8_0000_0000_0001);
+        assert!(signalling.is_nan() && quiet.is_nan());
+        differs(signalling, quiet);
     }
 
     /// `one` is the same as itself and differs from `other`.

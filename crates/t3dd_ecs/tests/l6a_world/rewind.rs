@@ -11,8 +11,9 @@ use t3dd_ecs::{EcsError, GraphSlot, GraphSystems, SystemDecl, codes};
 use crate::runner::{Machine, Runner};
 use crate::support::{
     ADVANCE, BLOOM, COLLAPSE, CRUMBLE, HEAR_MEASURED, HEAR_MEASURED_FAILS, HEAR_RETIRED,
-    HEAR_RETIRED_FAILS, HERALD, LISTEN, Outcome, SNAG, SNAG_FAILS, SPROUT, STALL, STALL_FAILS,
-    Wrapped, flock, healths, heard, lose_one_then_fail, readers, rules, wrapped,
+    HEAR_RETIRED_FAILS, HERALD, LISTEN, Outcome, SNAG, SNAG_FAILS, SPROUT, STALL,
+    STALL_AFTER_QUIET, STALL_AFTER_QUIET_FAILS, STALL_FAILS, Wrapped, flock, healths, heard,
+    lose_one_then_fail, readers, rules, wrapped,
 };
 
 #[test]
@@ -119,6 +120,26 @@ fn abandon_keeps_the_nodes_before_the_point_applied() -> Outcome {
     assert_eq!(healths(world)?, 2);
     assert_eq!(world.event_inbox::<Wrapped>(reader)?.for_each(|_| {}), 1);
     assert_eq!(world.status()?.events_lost, 0);
+    machine.release()?;
+    Ok(())
+}
+
+#[test]
+fn abandon_keeps_the_nodes_before_a_quiet_point() -> Outcome {
+    let mut runner = Runner::start(0)?;
+    let world = flock(0)?.into_world();
+    let key = wrapped(&world)?;
+    // `simulate`: an inbox, which records nothing; the point after it has nothing to apply.
+    // `react`: a system fails, before the point after it.
+    let mut machine = Machine::with_phases(&mut runner, world, &[&LISTEN], &[&STALL_AFTER_QUIET])?;
+    machine.world()?.add_event(key, &Wrapped { x: 1.0 })?;
+    STALL_AFTER_QUIET_FAILS.store(true, Ordering::Release);
+    machine.play_failing(1, codes::FULL)?;
+    machine.world()?.abandon_step();
+    // The inbox, before the quiet point, keeps its run: the next step does not read the
+    // event again.
+    machine.play(1)?;
+    assert_eq!(heard(machine.world()?)?, 1);
     machine.release()?;
     Ok(())
 }

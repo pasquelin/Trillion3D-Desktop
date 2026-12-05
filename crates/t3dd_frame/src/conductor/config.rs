@@ -223,7 +223,7 @@ pub(crate) const fn room_within_limit(room: u64, most: u64) -> bool {
 
 /// The template of a room at start above the most tracks.
 static INITIAL_ABOVE_LIMIT: MessageTemplate = MessageTemplate::checked(
-    "{initial} is {room}, above {limit}, {most}",
+    "{initial} is {room}, above {limit}, which is {most}",
     &["initial", "room", "limit", "most"],
     Some("give a room at start within the most tracks"),
     Some("setting.describe"),

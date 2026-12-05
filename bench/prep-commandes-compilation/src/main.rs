@@ -35,7 +35,7 @@
 //! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 
 use bench_runner::{
-    Bench, Context, Gap, IN_THE_NOISE, Stop, noise_rule_text, text_in, whole_setting,
+    Bench, Context, Gap, IN_THE_NOISE, SplitMix64, Stop, noise_rule_text, text_in, whole_setting,
 };
 use prep_commandes_common::{
     self as common, EmptyList, Level, PINNED_RELEASE, Scratch, list_setting,
@@ -588,25 +588,10 @@ fn same_packages_cold(
     Ok(())
 }
 
-/// SplitMix64: a small generator, the same sequence from the same seed.
-fn next_draw(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
-/// The positions `0..count` in an order drawn from `seed` (Fisher and Yates): no leaf always
-/// follows the same one.
+/// The positions `0..count` in an order drawn from `seed` (Fisher and Yates, on the generator
+/// every bench shares): no leaf always follows the same one.
 fn drawn_order(count: usize, seed: u64) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..count).collect();
-    let mut state = seed;
-    for last in (1..count).rev() {
-        let pick = (next_draw(&mut state) % (last as u64 + 1)) as usize;
-        order.swap(last, pick);
-    }
-    order
+    SplitMix64::new(seed).order(count)
 }
 
 /// The statistics of some seconds.

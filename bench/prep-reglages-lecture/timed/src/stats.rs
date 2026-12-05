@@ -1,7 +1,7 @@
 //! Statistics over the passes of a series: quantiles interpolated between the two nearest ranks
-//! (the method of the other benches of P1), and the mean; the pseudo-random numbers of the
-//! bench. The noise rule of DEC-103 and the step of the clock it reads are bench/shared's
-//! (`noise_gap`, `clock_step_ns`), read by the command.
+//! (the method of the other benches of P1), and the mean. The noise rule of DEC-103 and the step
+//! of the clock it reads are bench/shared's (`noise_gap`, `clock_step_ns`), read by the command;
+//! the pseudo-random numbers of the bench too (`SplitMix64`), read by the program.
 
 use serde_json::{Value, json};
 
@@ -42,40 +42,6 @@ pub fn summary(sorted: &[f64], per: f64) -> Value {
     })
 }
 
-/// SplitMix64: the pseudo-random numbers of the bench (the values of the columns, the order of
-/// the series in each round), from a seed.
-pub struct Rng(u64);
-
-impl Rng {
-    pub fn new(seed: u64) -> Self {
-        Rng(seed)
-    }
-
-    pub fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    /// A number in [0, 1).
-    pub fn unit(&mut self) -> f64 {
-        (self.next() >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    /// The order `0..count`, shuffled (Fisher-Yates).
-    pub fn order(&mut self, count: usize) -> Vec<usize> {
-        let mut order: Vec<usize> = (0..count).collect();
-        for i in (1..count).rev() {
-            // `i + 1` fits in a u64, and the remainder is at most `i`: no loss either way.
-            let j = (self.next() % (i as u64 + 1)) as usize;
-            order.swap(i, j);
-        }
-        order
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,15 +64,5 @@ mod tests {
         assert_eq!(s["iqr"], json!(1.5));
         assert_eq!(s["min"], json!(1.0));
         assert_eq!(s["max"], json!(4.0));
-    }
-
-    #[test]
-    fn an_order_holds_every_index_once_and_follows_its_seed() {
-        let mut order = Rng::new(7).order(9);
-        assert_eq!(order, Rng::new(7).order(9));
-        order.sort_unstable();
-        assert_eq!(order, (0..9).collect::<Vec<_>>());
-        let u = Rng::new(1).unit();
-        assert!((0.0..1.0).contains(&u));
     }
 }

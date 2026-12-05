@@ -12,7 +12,7 @@
 use crate::forms::Rate;
 use crate::params::Reader;
 use crate::span::LARGEST_NOMINAL;
-use crate::stats::{Rng, nanos, series, tag};
+use crate::stats::{nanos, series, stream, tag};
 use bench_runner::{clock_step_changes, clock_step_ns};
 use serde_json::{Value, json};
 use std::hint::black_box;
@@ -365,7 +365,7 @@ fn one(format: Format, r: &Settings) -> Result<Value, String> {
         ));
     }
     let per_day = format.per_day();
-    let mut draw = Rng::new(r.seed, tag(&format.text()));
+    let mut draw = stream(r.seed, tag(&format.text()));
     let drawn: Vec<u64> = (0..r.values).map(|_| draw.below(per_day)).collect();
     let mut in_a_row = Checked::default();
     for frame in 0..r.values {
@@ -395,7 +395,7 @@ fn one(format: Format, r: &Settings) -> Result<Value, String> {
         .map(|&f| reference_timecode_of_frame(f, format))
         .collect::<Result<_, _>>()
         .map_err(|why| format!("{}: a frame of the day has no code: {why:?}", format.text()))?;
-    let mut order = Rng::new(r.seed, tag(&format!("order {}", format.text())));
+    let mut order = stream(r.seed, tag(&format!("order {}", format.text())));
     // Frame to code, then code to frame.
     let mut taken: [Vec<f64>; 2] = Default::default();
     let warmup = Instant::now();
