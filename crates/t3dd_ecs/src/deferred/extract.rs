@@ -23,7 +23,7 @@ use crate::deferred::values::replace_references;
 use crate::deferred::writer::QueryFilter;
 use crate::entity::EntityHandle;
 use crate::entity::keyed::KeyedColumn;
-use crate::entity::observer::AppliedFrom;
+use crate::entity::observer::{AppliedFrom, StructureRecord};
 use crate::entity::pairs::PairColumn;
 use crate::entity::table::{EntityTable, Location};
 use crate::entity::world::{World, WorldCells};
@@ -346,16 +346,33 @@ impl World {
         // back whatever the outcome; emptied by whoever fills them next.
         let mut relations = core::mem::take(&mut self.live_relations);
         let mut keyed = core::mem::take(&mut self.live_keyed);
+        let mut records = core::mem::take(&mut self.records);
         relations.clear();
         keyed.clear();
-        let outcome = self.extract_listed(selection, mode, out, &mut relations, &mut keyed);
+        records.clear();
+        let outcome = self.extract_listed(
+            selection,
+            mode,
+            out,
+            &mut relations,
+            &mut keyed,
+            &mut records,
+        );
         self.live_relations = relations;
         self.live_keyed = keyed;
+        // One notice for the whole passage, the lists back in the world first: an observer may
+        // destroy, or give the types new keys, and finds them there.
+        if !records.is_empty() {
+            self.notify(&records, AppliedFrom::Immediate);
+        }
+        records.clear();
+        self.records = records;
         outcome
     }
 
     /// `World::extract`, with the lists of the types of link and of the keyed types whose
-    /// store holds something, empty, filled in `Move` only.
+    /// store holds something, empty, filled in `Move` only; the records of the passage written
+    /// in `records`, empty, for the notice that follows it, whatever its outcome.
     fn extract_listed(
         &mut self,
         selection: &ExtractSelection<'_>,
@@ -363,6 +380,7 @@ impl World {
         out: &mut CreationBatch,
         live_relations: &mut Vec<ComponentKey>,
         moved_keyed: &mut Vec<ComponentKey>,
+        records: &mut Vec<StructureRecord>,
     ) -> Result<ExtractReport, EcsError> {
         if out.section_count() != 0 {
             return Err(EcsError::WrongType);
@@ -568,8 +586,6 @@ impl World {
         // The values: copied through the reflection in `Copy`, moved in `Move`; their
         // references made local or dangling.
         let mut localized = false;
-        let mut records = core::mem::take(&mut self.records);
-        records.clear();
         let outcome = match mode {
             ExtractMode::Copy => {
                 let mut outcome = Ok(());
@@ -622,18 +638,12 @@ impl World {
                     &sections.distinct,
                     live_relations,
                     moved_keyed,
-                    &mut records,
+                    records,
                 );
                 localized = all.localized;
                 moved
             }
         };
-        // One notice for the whole passage.
-        if !records.is_empty() {
-            self.notify(&records, AppliedFrom::Immediate);
-        }
-        records.clear();
-        self.records = records;
         outcome?;
         if localized {
             out.local_references = true;
@@ -1091,6 +1101,7 @@ mod tests {
 
     use super::counts;
     use crate::deferred::batch::SectionId;
+    use crate::entity::observer::{AppliedFrom, StructureObserver, StructureRecord};
     use crate::entity::world::destroy_counts;
     use crate::registry::error::BorrowNow;
     use crate::{
@@ -1813,6 +1824,42 @@ mod tests {
         drop(cells);
         extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
         assert_eq!(room(&world), made_room);
+        Ok(())
+    }
+
+    /// An observer that gives the world new types at the first notice it receives.
+    struct Rekeys {
+        next: Option<FrozenTypes>,
+        done: std::sync::Arc<core::sync::atomic::AtomicBool>,
+    }
+
+    impl StructureObserver for Rekeys {
+        fn applied(&mut self, world: &mut World, _: &[StructureRecord], _: &AppliedFrom) {
+            if let Some(types) = self.next.take() {
+                self.done
+                    .store(world.rekey(&types).is_ok(), Ordering::Release);
+            }
+        }
+    }
+
+    /// The lists of the world are back in it before the observers hear of a passage: one that
+    /// gives the world new types leaves it the lists made for them, never the older ones.
+    #[test]
+    fn an_observer_that_rekeys_keeps_the_lists_made_for_the_new_types() -> Result<(), EcsError> {
+        let mut world = world_of(&[&PASS_TYPES, &IDLE_TYPES])?;
+        let entities = made(&mut world, 4, |_| 0b1)?;
+        let larger = types(&[&PASS_TYPES, &IDLE_TYPES, &CLING_TYPES])?;
+        let done = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
+        world.add_structure_observer(Box::new(Rekeys {
+            next: Some(larger),
+            done: std::sync::Arc::clone(&done),
+        }));
+        let arrival = types(&[&PASS_TYPES])?;
+        extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
+        assert!(done.load(Ordering::Acquire));
+        assert!(world.cells.types.key_of_decl(Grip::DECL).is_some());
+        assert!(world.live_relations.capacity() >= world.cells.relations_by_name.len());
+        assert!(world.live_keyed.capacity() >= world.cells.keyed_keys.len());
         Ok(())
     }
 
