@@ -1661,6 +1661,93 @@ fn metal_watch_wakes_on_first_queue() {
     );
 }
 
+/// `a_late_feedback_never_spins_the_watcher` (`docs/design/gpu.md` amendment 27 line 6, amendment
+/// 28 line 2), on Metal 4 (skipped under Metal 3, which has no return): a value submitted and
+/// reached by the event of its queue, the floor of the returns held under it on the side of the
+/// realization; during the hold, at most two turns of the wait, and the value awaited at a return
+/// is that of the wait; once the floor is let go and the bell rung, as the return does, `Reached`
+/// before half the deadline of the wait, `gpu.watch.hang_ms`. Faults seen failing: the value armed
+/// again on the event (thousands of turns); the call with the value awaited taken out of the wait
+/// (the value read during the hold stays none).
+#[test]
+fn a_late_feedback_never_spins_the_watcher() {
+    /// Fixed (test): how long the floor is held while the turns are counted.
+    const HOLD: Duration = Duration::from_millis(100);
+    /// Fixed (test): the turns of the wait allowed during the hold.
+    const MOST_TURNS: u64 = 2;
+    let options = DeviceOptions::default();
+    let Some(device) = open(&options) else {
+        return;
+    };
+    let metal = metal(&device);
+    if metal.bridge().api() == bridge::ApiPath::Metal3 {
+        eprintln!("skipped: Metal 3 has no return of its commits");
+        return;
+    }
+    let hang = Duration::from_millis(u64::from(
+        options
+            .watch
+            .hang_ms()
+            .unwrap_or_else(|error| panic!("gpu.watch.hang_ms: {error:?}")),
+    ));
+    assert!(HOLD < hang / 2, "the hold fits in the deadline");
+    let queue = device.queues().native(QueueRole::Main);
+    let value = match device.submit_background(QueueRole::Main, &[], &[], None) {
+        Ok(BackgroundSubmit::Submitted(point)) => point.value,
+        other => panic!("the main queue submits: {other:?}"),
+    };
+    let deadline = Instant::now() + PATIENCE;
+    while device.completed(QueueRole::Main) < value {
+        assert!(Instant::now() < deadline, "the card reaches its value");
+        std::thread::yield_now();
+    }
+    let watch = &metal.watch;
+    watch.hold_floor_under(value);
+    let armed = [NativeWait { queue, value }];
+    let never = never_reached(&device);
+    let started = Barrier::new(2);
+    let (during, awaited, ended, released) = std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            // The wake of the submission and a ring left before are taken first, on this thread,
+            // the one the watcher is bound to.
+            let drain = NanoDuration(1_000_000);
+            while metal.wait_any(&never, drain) != WaitOutcome::TimedOut {}
+            watch.turns.store(0, core::sync::atomic::Ordering::Relaxed);
+            started.wait();
+            let outcome = loop {
+                let outcome = metal.wait_any(
+                    &armed,
+                    NanoDuration(u64::try_from(hang.as_nanos()).unwrap_or(u64::MAX)),
+                );
+                if outcome != WaitOutcome::Woken {
+                    break outcome;
+                }
+            };
+            (outcome, Instant::now())
+        });
+        started.wait();
+        std::thread::sleep(HOLD);
+        let during = watch.turns.load(core::sync::atomic::Ordering::Relaxed);
+        let awaited = watch.awaited();
+        let released = Instant::now();
+        watch.let_the_floor_go();
+        (during, awaited, waiter.join(), released)
+    });
+    let Ok((outcome, at)) = ended else {
+        panic!("the watch thread ends");
+    };
+    assert!(
+        during <= MOST_TURNS,
+        "{during} turns of the wait while the return is late"
+    );
+    assert_eq!(awaited, Some(value), "the value awaited at the return");
+    let took = at.checked_duration_since(released);
+    assert!(
+        outcome == WaitOutcome::Reached && took.is_some_and(|took| took < hang / 2),
+        "the return ends the wait: {outcome:?} after {took:?}"
+    );
+}
+
 /// A round on the path of an image allocates nothing: a clear by a render pass, a copy between
 /// buffers, a copy of rows into a texture, a read back, each encoded (none skipped, the read
 /// comes back written), their submission, the value read, a wait reached; then the reading

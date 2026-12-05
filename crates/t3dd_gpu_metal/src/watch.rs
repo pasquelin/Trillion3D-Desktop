@@ -44,6 +44,14 @@ pub(crate) struct Watch {
     /// The turns of the loops of the waits, for the tests.
     #[cfg(test)]
     pub(crate) turns: AtomicU64,
+    /// For the tests: the floor of the returns read by the wait is brought under this value,
+    /// holding a return back (`u64::MAX`: nothing held; `docs/design/gpu.md` amendment 28 line 2).
+    #[cfg(test)]
+    floor_hold: AtomicU64,
+    /// For the tests: the last value the wait gave as awaited at a return (`NOTHING_ARMED` at
+    /// first).
+    #[cfg(test)]
+    awaited: AtomicU64,
 }
 
 impl Watch {
@@ -69,6 +77,10 @@ impl Watch {
             slice_us: AtomicU64::new(u64::from(slice_us)),
             #[cfg(test)]
             turns: AtomicU64::new(0),
+            #[cfg(test)]
+            floor_hold: AtomicU64::new(u64::MAX),
+            #[cfg(test)]
+            awaited: AtomicU64::new(NOTHING_ARMED),
         }
     }
 
@@ -159,7 +171,7 @@ impl Watch {
                 let Ok(queue) = device.native_queue(wait.queue) else {
                     continue;
                 };
-                let (event, floor) = device.bridge().completed_parts(queue);
+                let (event, floor) = self.completed_parts(device, queue);
                 if event.min(floor) >= wait.value {
                     reached = true;
                     break;
@@ -167,9 +179,9 @@ impl Watch {
                 if event >= wait.value {
                     // The value awaited at the return, then the floor read again: the return
                     // that raises it past the value rings the bell, or this read sees it.
-                    device.bridge().await_return(queue, wait.value);
+                    self.await_return(device, queue, wait.value);
                     awaiting |= 1_u32.checked_shl(wait.queue.0).unwrap_or(0);
-                    if device.bridge().completed_parts(queue).1 >= wait.value {
+                    if self.completed_parts(device, queue).1 >= wait.value {
                         reached = true;
                         break;
                     }
@@ -221,10 +233,29 @@ impl Watch {
                     .unwrap_or(0)
                 != 0
             {
-                device.bridge().await_return(*queue, NOTHING_ARMED);
+                self.await_return(device, *queue, NOTHING_ARMED);
             }
         }
         outcome
+    }
+
+    /// The event of `queue` and the floor of its returns, as the boundary gives them; in the
+    /// tests, the floor brought under the value held back.
+    #[inline]
+    fn completed_parts(&self, device: &MetalDevice, queue: bridge::NativeQueue) -> (u64, u64) {
+        let parts = device.bridge().completed_parts(queue);
+        #[cfg(test)]
+        let parts = (parts.0, parts.1.min(self.floor_hold.load(Ordering::SeqCst)));
+        parts
+    }
+
+    /// Gives `value` to the boundary as the value awaited at a return on `queue`
+    /// (`NOTHING_ARMED`: none); in the tests, kept as the last value given.
+    #[inline]
+    fn await_return(&self, device: &MetalDevice, queue: bridge::NativeQueue, value: u64) {
+        device.bridge().await_return(queue, value);
+        #[cfg(test)]
+        self.awaited.store(value, Ordering::SeqCst);
     }
 
     /// Sleeps at most `left`, until a notification armed comes or the bell rings: the queues
@@ -279,5 +310,22 @@ impl Watch {
             .get(widen(queue.0))
             .map(|lowest| lowest.load(Ordering::Acquire))
             .filter(|value| *value != NOTHING_ARMED)
+    }
+
+    /// Holds the floor of the returns the wait reads under `value`.
+    pub(crate) fn hold_floor_under(&self, value: u64) {
+        self.floor_hold
+            .store(value.saturating_sub(1), Ordering::SeqCst);
+    }
+
+    /// Lets the floor held go, then rings the bell of the watcher, as the return does.
+    pub(crate) fn let_the_floor_go(&self) {
+        self.floor_hold.store(u64::MAX, Ordering::SeqCst);
+        self.bell.ring();
+    }
+
+    /// The last value the wait gave as awaited at a return, if any.
+    pub(crate) fn awaited(&self) -> Option<u64> {
+        Some(self.awaited.load(Ordering::SeqCst)).filter(|value| *value != NOTHING_ARMED)
     }
 }
