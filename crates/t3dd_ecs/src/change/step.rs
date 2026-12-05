@@ -862,7 +862,7 @@ impl World {
     }
 
     /// Forgets the types declared by every node of the graph 0: a new graph is bound.
-    /// The deadlines of the systems of the graph 0 go with them, those of the old graph.
+    /// The deadlines its systems asked for, those of the old graph, are forgotten with them.
     /// `StepOpen` inside a step.
     pub fn clear_node_writes(&mut self) -> Result<(), EcsError> {
         if self.step.is_some() {
