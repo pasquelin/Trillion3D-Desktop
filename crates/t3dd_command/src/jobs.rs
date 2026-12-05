@@ -5,7 +5,7 @@
 //! (`resumable = in_process`), or resumes from a checkpoint after a relaunch
 //! (`resumable = checkpoint`). The last `job.finished_kept` ends are kept.
 
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, fence};
 use std::num::NonZeroU32;
 
 use t3dd_base::{NS_PER_MS, RawHandle, TickIndex, TrackId};
@@ -23,7 +23,7 @@ use crate::persist::{
     self, FileWrite, PersistOptions, StorageCalls, StorageLog, StoragePath, StorageRoot,
     StorageWake,
 };
-use crate::registry::Registry;
+use crate::registry::{NO_SLEEPER_DUE, Registry, SLEEPERS_LISTED_BITS};
 use crate::settings::{LiveSettings, PERMILLE_WHOLE};
 
 /// The state of a job, as `job.status` reads it.
@@ -97,6 +97,14 @@ struct JobSlot {
     /// the end of the boundary that takes the entry out; a job of a later generation is never
     /// read as listed.
     room_listed: AtomicU32,
+    /// The step its job sleeps until on the track `asleep_on` (`Registry::sleep_until`);
+    /// `NO_SLEEPER_DUE` when it sleeps until no step. One writer, the job of the place: its
+    /// sleep, the beginning of each of its steps, its end (`close_job`); the boundary only
+    /// reads it, then the generation (`Registry::wake_due_sleepers`). The taking of the
+    /// place does not touch it: the first step of the new job sets it back.
+    asleep_until: AtomicU64,
+    /// The number of the track its job sleeps on, written before `asleep_until`.
+    asleep_on: AtomicU16,
     parked: BoundedQueue<JobTask>,
     /// The rank of the code of its failure (`Registry::code_rank`), `u32::MAX` without:
     /// set once by whoever ends the job, a frame included, read without a lock.
@@ -160,6 +168,10 @@ pub(crate) struct JobTable {
     /// before the task is kept aside.
     #[cfg(test)]
     pub(crate) before_paused_kept: std::sync::OnceLock<StepHook>,
+    /// For the tests: called by a boundary that wakes a sleeper, between its read of the
+    /// state of the place and its read of the generation.
+    #[cfg(test)]
+    pub(crate) between_sleep_and_generation: std::sync::OnceLock<PlaceHook>,
     /// For the tests: the moment a resume of a checkpoint panics, once, as the word of a
     /// `ResumePanic`; zero, never.
     #[cfg(test)]
@@ -169,6 +181,11 @@ pub(crate) struct JobTable {
 /// A call a test places within a step of a job.
 #[cfg(test)]
 pub(crate) type StepHook = Box<dyn Fn(&Registry, JobId) + Send + Sync>;
+
+/// A call a test places within a boundary that wakes a sleeper: between its read of the
+/// state of the place (given by its number) and its read of the generation.
+#[cfg(test)]
+pub(crate) type PlaceHook = Box<dyn Fn(&Registry, u32) + Send + Sync>;
 
 /// For the tests: where a resume of a checkpoint panics.
 #[cfg(test)]
@@ -201,6 +218,8 @@ impl JobTable {
                     ended: AtomicU64::new(0),
                     storage_woken: AtomicBool::new(false),
                     room_listed: AtomicU32::new(0),
+                    asleep_until: AtomicU64::new(NO_SLEEPER_DUE),
+                    asleep_on: AtomicU16::new(0),
                     parked: BoundedQueue::new(core::num::NonZeroUsize::MIN),
                     error_rank: AtomicU32::new(u32::MAX),
                     outcome: std::sync::Mutex::new(None),
@@ -211,6 +230,8 @@ impl JobTable {
             running: AtomicU32::new(0),
             #[cfg(test)]
             before_paused_kept: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            between_sleep_and_generation: std::sync::OnceLock::new(),
             #[cfg(test)]
             resume_panics: AtomicU8::new(0),
         }
@@ -240,6 +261,11 @@ impl JobTable {
     pub(crate) fn take_wake(&self, id: JobId) -> bool {
         self.slot(id)
             .is_some_and(|slot| slot.storage_woken.swap(false, Ordering::AcqRel))
+    }
+
+    /// The place of number `place`, whatever its job.
+    fn slot_at(&self, place: u32) -> Option<&JobSlot> {
+        self.slots.get(usize::try_from(place).ok()?)
     }
 
     fn slot(&self, id: JobId) -> Option<&JobSlot> {
@@ -1432,6 +1458,12 @@ impl Registry {
         let Some(slot) = self.jobs.slot(task.control.id) else {
             return JobPoll::Done;
         };
+        // A step of the job begins: it sleeps until no step, whoever woke it. Relaxed: a
+        // boundary that still reads the old step wakes it once too often, no more, and a sleep
+        // of this step comes after on this thread, in the order of the same word.
+        if slot.asleep_until.load(Ordering::Relaxed) != NO_SLEEPER_DUE {
+            slot.asleep_until.store(NO_SLEEPER_DUE, Ordering::Relaxed);
+        }
         if task.control.ending {
             return self.post_job_end(slot, task);
         }
@@ -1560,6 +1592,9 @@ impl Registry {
     /// checkpoint, resumable.
     fn close_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) -> JobPoll {
         slot.forget_storage_wake();
+        // Its end: it sleeps until no step, so that no boundary wakes a later job of its place
+        // for this sleep.
+        slot.asleep_until.store(NO_SLEEPER_DUE, Ordering::Relaxed);
         let settled = task.control.closing.is_some_and(|(_, settled)| settled);
         task.control.closing = Some((state, settled));
         if !settled {
@@ -3012,142 +3047,127 @@ impl Registry {
         taken
     }
 
-    /// Puts `job` asleep until the step `tick` of `track`, woken at the boundary of that step,
-    /// or at a later one when the walk of another track holds its entry (see `wake_sleepers`);
-    /// `false` when the table of sleepers is full (the job is then taken again at once).
-    pub(crate) fn sleep_until(
-        &self,
-        job: JobId,
-        track: TrackId,
-        tick: t3dd_base::TickIndex,
-    ) -> bool {
-        if self.sleepers.push((job, track, tick.0)).is_err() {
-            return false;
-        }
-        // The step of its track lowered after the push (see `wake_sleepers`); the track looked
-        // up after it too (see `track_after_push`).
-        if let Some(inbound) = self.track_after_push(track) {
-            lower_sleepers_due(inbound, tick.0);
-        }
-        true
-    }
-
-    /// The place of `track`, looked up after a push of an entry of that track on the list of
-    /// the sleepers; `None` when the track is not born yet, and then its first boundary walks
-    /// the list with the entry in it.
+    /// Puts `job` asleep until the step `tick` of `track`: woken at the boundary of that step;
+    /// a sleep whose lowering of the step of the track (`TrackInbound::sleepers_due`) comes
+    /// after the read of that step by the boundary of `tick` is woken at the next. Never
+    /// refused, never a wake at once: a place of job has one arrival at most in the queue of
+    /// a track (`TrackInbound::sleepers_listed`), so that this queue never lacks room. Called
+    /// by the job of the place, off a frame.
     ///
-    /// Why a birth and a push never miss each other. The lookup reads the slot of the track
-    /// (an acquire read of its `OnceLock`); the birth writes that slot (a release write), then
-    /// passes a full barrier (`Registry::open_inbound`) before its first boundary reads the
-    /// length of the list. A lookup that finds no track passes a full barrier too, then looks
-    /// again. Say the second lookup misses the birth and the first boundary misses the push:
-    /// the read that misses the slot comes before its write in the order of that slot, the
-    /// barrier of the lookup before the read and the write before the barrier of the birth,
-    /// so the barrier of the lookup comes first in the one total order of the barriers; the
-    /// read of the length misses the push in the order of the list, the barrier of the birth
-    /// before that read and the push before the barrier of the lookup, so the barrier of the
-    /// birth comes first: both cannot hold. So the lookup finds the track and lowers its step
-    /// after the push, or its first boundary counts the entry. A track found has its slot for
-    /// good: the barrier is paid only for a track not born, never on the path of a boundary
-    /// of a track that is.
-    fn track_after_push(&self, track: TrackId) -> Option<&crate::registry::TrackInbound> {
-        #[cfg(test)]
-        crate::probe::count(crate::probe::Probe::SleepersTrackLookup);
+    /// Its state is written first, the track then the step; then the bit of its place in the
+    /// track, raised: when it was down, the place is deposited in the arrivals of the track;
+    /// then, deposited or not, the step of the track lowered. On a track not born yet, the
+    /// place of the track is looked for again under the lock of the births: found, the same;
+    /// otherwise nothing is deposited, and the sweep of the opening of the track
+    /// (`open_track`) finds the state of the place.
+    pub(crate) fn sleep_until(&self, job: JobId, track: TrackId, tick: TickIndex) {
+        let Some(slot) = self.jobs.slot(job) else {
+            return;
+        };
+        slot.asleep_on.store(track.to_raw(), Ordering::SeqCst);
+        slot.asleep_until.store(tick.0, Ordering::SeqCst);
+        let place = job.raw().index();
         let index = usize::from(track.to_raw());
-        self.tracks.get(index).or_else(|| {
-            fence(Ordering::SeqCst);
-            self.tracks.get(index)
-        })
+        if let Some(inbound) = self.tracks.get(index) {
+            arrive(inbound, place, tick.0);
+            return;
+        }
+        let births = self
+            .track_births
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(inbound) = self.tracks.get(index) {
+            arrive(inbound, place, tick.0);
+        }
+        drop(births);
     }
 
     /// Wakes the jobs asleep until `tick` of the track of `inbound` (`track`), or before:
-    /// what the boundary of a track does. Never allocates; the others go back to sleep.
+    /// what the boundary of a track does, with its heap of sleepers (`sleepers`). Never
+    /// allocates, never writes the state of a sleep.
     ///
-    /// Nothing due on the track (`TrackInbound::sleepers_due` past `tick`): one atomic read,
-    /// no entry touched. Otherwise the step is raised to none, then every entry is walked: one
-    /// of the track that is due wakes, every other is put back, and the step of its own track
-    /// is lowered again to the least step put back on it. Not once per entry: the entries of
-    /// this track lower its step once, after the walk, through `inbound`, never looked up;
-    /// a run of consecutive entries of another track looks it up once and lowers its step
-    /// once, both at the end of the run, after its last push (a lookup covers every push
-    /// before it, whether it finds the track or not).
+    /// (1) One read of the step of the arrivals of the track: past `tick`, none is taken.
+    /// Otherwise the step is raised to none by an exchange, then each arrival counted is
+    /// taken: the bit of its place lowered, then the state of the place read, and its entry
+    /// set in the heap at its step (or taken out of the heap when the place sleeps no more,
+    /// or sleeps on another track). (2) At every boundary, a look at the top of the heap:
+    /// while its step is reached, the entry goes out, and the state of the place is read: a
+    /// place asleep on this track until a step reached is woken, its generation read after
+    /// its state; asleep until a later step, its entry goes back to the heap at that step;
+    /// otherwise it is dropped.
     ///
-    /// Why none is lost. Every push of an entry (by `sleep_until`, or put back here) is
-    /// followed, on the same thread, by a lookup of its track (`track_after_push`; for this
-    /// track, its place is in hand), then, when the track is found, by a lowering of its step
-    /// to the step of the entry or below, a read-modify-write: the lookup and the lowering of
-    /// a run, or of this track, come after the walk has pushed every entry they cover; the
-    /// raise is a read-modify-write too (an exchange), so that the only plain write of the
-    /// step is its first value, due. A lookup that finds no track lowers nothing: then the
-    /// first boundary of the track, due at its birth, counts the entry (the proof is at
-    /// `track_after_push`), and what follows holds of that walk. Take an entry's last push and the
-    /// lowering after it. If the lowering comes after the raise in the order of the step, the step
-    /// stays due and a later boundary walks. If it comes before, the exchange reads it or a later
-    /// read-modify-write, so the push happens before the walk: the entry is in the list when the
-    /// walk counts it, and no one takes it after (a take would be followed by a later push, or by
-    /// its wake). The list is first in, first out and every push goes to its back, so the walk,
-    /// whose takes and the others' only take entries before it, reaches it within the count. The
-    /// walk of another track may hold an entry of this one across its step: it puts it back and
-    /// lowers this step again, so the entry waits for the next walk of its track. The wait is not
-    /// bounded to one step: two tracks whose walks each hold an entry of the other across its walk
-    /// lower each other's step and walk again, and may pass each other so for as many steps as
-    /// their walks meet (a test under load saw hundreds of steps); the entry is never dropped.
-    pub(crate) fn wake_sleepers(
+    /// Why none is lost. Each deposit is followed, on the same thread, by a lowering of the
+    /// step of the arrivals, a read-modify-write, and the raise here is an exchange: when the
+    /// exchange reads that lowering or a later write, the deposit happens before the count,
+    /// which reaches it, the queue being first in, first out. A job that sleeps again while
+    /// its arrival waits deposits nothing: it writes its step, then raises its bit; this
+    /// boundary lowers the bit, then reads the step, all sequentially consistent: one sees
+    /// the other, and the boundary reads the new step or the job deposits again; its own
+    /// lowering brings the boundary of the new step. The state of a sleeper nothing woke does
+    /// not move: only its job writes it, and that job plays no step and does not end; so its
+    /// place keeps its generation, and the boundary of its step reads the state, then the
+    /// generation, its own, and wakes it. A place whose job changed between the two reads
+    /// gets one wake too many at worst, never a wake lost: nothing here erases a sleep.
+    pub(crate) fn wake_due_sleepers(
         &self,
         inbound: &crate::registry::TrackInbound,
         track: TrackId,
-        tick: t3dd_base::TickIndex,
+        tick: TickIndex,
+        sleepers: &mut crate::boundary::SleepHeap,
     ) {
-        if inbound.sleepers_due.load(Ordering::SeqCst) > tick.0 {
-            return;
-        }
-        inbound.sleepers_due.swap(u64::MAX, Ordering::SeqCst);
-        // The least step put back on this track; the other track of the run being put back,
-        // and the least step put back on it.
-        let mut own_least = u64::MAX;
-        let mut run: Option<(TrackId, u64)> = None;
-        for _ in 0..self.sleepers.len() {
-            #[cfg(test)]
-            crate::probe::count(crate::probe::Probe::SleeperPop);
-            let Some((job, on, due)) = self.sleepers.pop() else {
-                break;
-            };
-            if on == track && due <= tick.0 {
-                self.wake_job(job);
-                continue;
-            }
-            if let Err(back) = self.sleepers.push((job, on, due)) {
-                self.wake_job(back.0);
-                continue;
-            }
-            if on == track {
-                own_least = own_least.min(due);
-                continue;
-            }
-            match &mut run {
-                Some((of, least)) if *of == on => *least = (*least).min(due),
-                _ => {
-                    if let Some((of, least)) = run.replace((on, due)) {
-                        self.lower_after_run(of, least);
-                    }
+        if inbound.sleepers_due.load(Ordering::SeqCst) <= tick.0 {
+            inbound.sleepers_due.swap(NO_SLEEPER_DUE, Ordering::SeqCst);
+            for _ in 0..inbound.sleepers_arrived.len() {
+                #[cfg(test)]
+                crate::probe::count(crate::probe::Probe::SleeperArrival);
+                let Some(place) = inbound.sleepers_arrived.pop() else {
+                    break;
+                };
+                let (word, bit) = listed_bit(place);
+                if let Some(listed) = inbound.sleepers_listed.get(word) {
+                    listed.fetch_and(!bit, Ordering::SeqCst);
+                }
+                match self.sleep_of(place, track) {
+                    Some(due) => sleepers.set(place, due),
+                    None => sleepers.remove(place),
                 }
             }
         }
-        if let Some((of, least)) = run {
-            self.lower_after_run(of, least);
-        }
-        if own_least != u64::MAX {
-            lower_sleepers_due(inbound, own_least);
+        while let Some((due, place)) = sleepers.top()
+            && due <= tick.0
+        {
+            #[cfg(test)]
+            crate::probe::count(crate::probe::Probe::SleeperPop);
+            sleepers.pop();
+            let Some(due) = self.sleep_of(place, track) else {
+                continue;
+            };
+            if due > tick.0 {
+                sleepers.set(place, due);
+                continue;
+            }
+            #[cfg(test)]
+            if let Some(hook) = self.jobs.between_sleep_and_generation.get() {
+                hook(self, place);
+            }
+            let generation = self
+                .jobs
+                .slot_at(place)
+                .map_or(0, |slot| slot.generation.load(Ordering::SeqCst));
+            if let Some(generation) = NonZeroU32::new(generation) {
+                self.wake_job(JobId::from_raw(RawHandle::new(place, generation)));
+            }
         }
     }
 
-    /// The end of a run of entries of `track` a walk put back: the track looked up once,
-    /// after the last push of the run, and its step lowered to `least`, the least step put
-    /// back on it; a track not born yet has nothing to lower.
-    fn lower_after_run(&self, track: TrackId, least: u64) {
-        if let Some(sleeping) = self.track_after_push(track) {
-            lower_sleepers_due(sleeping, least);
-        }
+    /// The step the job of the place `place` sleeps until on `track`, read sequentially
+    /// consistent, the step then the track; `None` when it sleeps until no step, or on
+    /// another track.
+    pub(crate) fn sleep_of(&self, place: u32, track: TrackId) -> Option<u64> {
+        let slot = self.jobs.slot_at(place)?;
+        let due = slot.asleep_until.load(Ordering::SeqCst);
+        (due != NO_SLEEPER_DUE && slot.asleep_on.load(Ordering::SeqCst) == track.to_raw())
+            .then_some(due)
     }
 
     /// The boundary of the track of `inbound` read its queue: the jobs whose end found that
@@ -3489,12 +3509,34 @@ impl Registry {
     }
 }
 
-/// Lowers the step of the sleepers of the track of `inbound` to `due`, after the push of an
-/// entry of that track asleep until `due` or later (see `Registry::wake_sleepers`).
-fn lower_sleepers_due(inbound: &crate::registry::TrackInbound, due: u64) {
-    #[cfg(test)]
-    crate::probe::count(crate::probe::Probe::SleepersLower);
+/// The arrival of the place `place` asleep until `due` on the track of `inbound`: its bit
+/// raised, and the place deposited when the bit was down; then the step of the arrivals of
+/// the track lowered to `due`.
+fn arrive(inbound: &crate::registry::TrackInbound, place: u32, due: u64) {
+    let (word, bit) = listed_bit(place);
+    let listed = inbound
+        .sleepers_listed
+        .get(word)
+        .is_none_or(|listed| listed.fetch_or(bit, Ordering::SeqCst) & bit != 0);
+    if !listed {
+        // One arrival at most per place: the queue, of a place per place of job, has room.
+        let deposited = inbound.sleepers_arrived.push(place);
+        debug_assert!(
+            deposited.is_ok(),
+            "the arrivals of a track hold every place"
+        );
+    }
     inbound.sleepers_due.fetch_min(due, Ordering::SeqCst);
+}
+
+/// The word of `TrackInbound::sleepers_listed` that holds the bit of the place `place`, and
+/// that bit.
+fn listed_bit(place: u32) -> (usize, u64) {
+    let place = usize::try_from(place).unwrap_or(usize::MAX);
+    (
+        place / SLEEPERS_LISTED_BITS,
+        1 << (place % SLEEPERS_LISTED_BITS),
+    )
 }
 
 /// Thousandths of a finished job: the whole of it.

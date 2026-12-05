@@ -780,9 +780,8 @@ pub(crate) fn script_run(
         } else if let Some(due) = state.run.next_due() {
             // Nothing to wait for but the step of the next line: the boundary of the main
             // track wakes it then, never a turn for nothing.
-            if registry.sleep_until(job, MAIN_TRACK, TickIndex(due)) {
-                ctx.sleep();
-            }
+            registry.sleep_until(job, MAIN_TRACK, TickIndex(due));
+            ctx.sleep();
         }
         return Ok(JobStep::Continue);
     }

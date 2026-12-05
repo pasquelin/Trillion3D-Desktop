@@ -23,22 +23,20 @@ pub(crate) enum Probe {
     RevisionWrite,
     /// A pop tried on the head of the global queue by node S2.
     GlobalFrontPop,
-    /// A pop tried on the list of the jobs asleep until a step, by a boundary.
+    /// An entry taken out of the heap of the sleepers of a track, by its boundary.
     SleeperPop,
     /// A lookup in the registry of the command of a declaration sent by a system.
     DeclLookup,
-    /// A lowering of the step of the sleepers of a track.
-    SleepersLower,
     /// A look at the inbound queue of a track (its count), by node 1.
     InboundLook,
     /// A look at the queue of the reads node 2 finished (its count), by node 1.
     FinishedLook,
-    /// A lookup of a track after a push on the list of the sleepers.
-    SleepersTrackLookup,
+    /// An arrival of a sleeper taken out of the queue of a track, by its boundary.
+    SleeperArrival,
 }
 
 /// The number of probes: one past the last.
-const PROBES: usize = Probe::SleepersTrackLookup as usize + 1;
+const PROBES: usize = Probe::SleeperArrival as usize + 1;
 
 thread_local! {
     static COUNTS: [Cell<u64>; PROBES] = const { [const { Cell::new(0) }; PROBES] };

@@ -313,6 +313,147 @@ pub struct TrackCommands {
     /// 2 only moves them on, so that a boundary that ranged none since looks no resource up
     /// for them.
     reads_out: bool,
+    /// The jobs asleep until a step of the track, by step: its own, touched by its boundary
+    /// alone (`Registry::wake_due_sleepers`), made again from the places of jobs at each
+    /// opening.
+    pub(crate) sleepers: SleepHeap,
+}
+
+/// The heap of the sleepers of a track: a binary heap of keys `(step, place of job)`, least
+/// first, and the position of each place in it, so that a place has one entry at most and
+/// its key changes in place. A place per place of job of each, reserved at the opening of the
+/// track, never grown: the heap cannot overflow, and its boundary allocates nothing.
+pub(crate) struct SleepHeap {
+    keys: Vec<(u64, u32)>,
+    /// The position of each place of job in `keys`; `NOT_IN_HEAP` for none.
+    positions: Box<[u32]>,
+}
+
+/// Fixed (structure): the position of a place of job that has no entry in a `SleepHeap`.
+const NOT_IN_HEAP: u32 = u32::MAX;
+
+impl SleepHeap {
+    /// An empty heap of `places` places, one per place of job.
+    pub(crate) fn new(places: NonZeroUsize) -> Self {
+        Self {
+            keys: Vec::with_capacity(places.get()),
+            positions: vec![NOT_IN_HEAP; places.get()].into_boxed_slice(),
+        }
+    }
+
+    /// For the tests: the number of entries.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    /// The least key, `(step, place)`.
+    pub(crate) fn top(&self) -> Option<(u64, u32)> {
+        self.keys.first().copied()
+    }
+
+    /// Takes the least key out.
+    pub(crate) fn pop(&mut self) {
+        if let Some(&(_, place)) = self.keys.first() {
+            self.remove(place);
+        }
+    }
+
+    /// The entry of `place` at `step`: set, or its key changed, up or down.
+    pub(crate) fn set(&mut self, place: u32, step: u64) {
+        let Some(&at) = self.positions.get(index_of(place)) else {
+            return;
+        };
+        if at == NOT_IN_HEAP {
+            let end = self.keys.len();
+            self.keys.push((step, place));
+            self.place_at(end);
+            self.sift_up(end);
+            return;
+        }
+        let at = index_of(at);
+        let Some(key) = self.keys.get_mut(at) else {
+            return;
+        };
+        let before = key.0;
+        key.0 = step;
+        if step < before {
+            self.sift_up(at);
+        } else {
+            self.sift_down(at);
+        }
+    }
+
+    /// Takes the entry of `place` out, when it has one.
+    pub(crate) fn remove(&mut self, place: u32) {
+        let Some(at) = self.positions.get_mut(index_of(place)) else {
+            return;
+        };
+        if *at == NOT_IN_HEAP {
+            return;
+        }
+        let at = index_of(core::mem::replace(at, NOT_IN_HEAP));
+        let Some(last) = self.keys.pop() else {
+            return;
+        };
+        if at < self.keys.len() {
+            self.keys[at] = last;
+            self.place_at(at);
+            self.sift_down(at);
+            self.sift_up(at);
+        }
+    }
+
+    /// Writes the position of the key at `at`.
+    fn place_at(&mut self, at: usize) {
+        if let Some(&(_, place)) = self.keys.get(at)
+            && let Some(position) = self.positions.get_mut(index_of(place))
+        {
+            *position = u32::try_from(at).unwrap_or(NOT_IN_HEAP);
+        }
+    }
+
+    /// Swaps the keys at `a` and `b`, and their positions.
+    fn swap(&mut self, a: usize, b: usize) {
+        self.keys.swap(a, b);
+        self.place_at(a);
+        self.place_at(b);
+    }
+
+    fn sift_up(&mut self, mut at: usize) {
+        while at > 0 {
+            let parent = (at - 1) / 2;
+            if self.keys[parent] <= self.keys[at] {
+                break;
+            }
+            self.swap(parent, at);
+            at = parent;
+        }
+    }
+
+    fn sift_down(&mut self, mut at: usize) {
+        loop {
+            let left = 2 * at + 1;
+            let right = left + 1;
+            let mut least = at;
+            if left < self.keys.len() && self.keys[left] < self.keys[least] {
+                least = left;
+            }
+            if right < self.keys.len() && self.keys[right] < self.keys[least] {
+                least = right;
+            }
+            if least == at {
+                break;
+            }
+            self.swap(least, at);
+            at = least;
+        }
+    }
+}
+
+/// The index of a place of job, or of a position.
+fn index_of(place: u32) -> usize {
+    usize::try_from(place).unwrap_or(usize::MAX)
 }
 
 impl TrackCommands {
@@ -579,6 +720,16 @@ impl Registry {
             usize::try_from(limits.pending_capacity).map_err(|_| crate::gate::internal())?;
         let per_step = usize::try_from(limits.max_per_tick.saturating_mul(limits.max_players))
             .map_err(|_| crate::gate::internal())?;
+        // Its heap of sleepers made from the places of jobs, after the place of the track is
+        // published (`open_inbound`), before its first boundary: a track opened again finds
+        // its sleepers, which the heap of its life before took away; a track born finds those
+        // asleep on it before its birth. One read of each place, off a frame.
+        let mut sleepers = SleepHeap::new(self.jobs.places());
+        for place in 0..u32::try_from(self.jobs.places().get()).unwrap_or(u32::MAX) {
+            if let Some(due) = self.sleep_of(place, track) {
+                sleepers.set(place, due);
+            }
+        }
         let ids = self.track_ids().ok_or_else(|| {
             built(
                 codes::UNAVAILABLE,
@@ -604,6 +755,7 @@ impl Registry {
             // The first boundary looks once: a world kept from a track opened before may
             // still hold its reads.
             reads_out: true,
+            sleepers,
         })
     }
 
@@ -706,7 +858,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             .retry_after_ms
             .store(budget.retry_after_ms(), Ordering::Relaxed);
     }
-    registry.wake_sleepers(inbound, track, tick);
+    registry.wake_due_sleepers(inbound, track, tick, &mut commands.sleepers);
     if !commands.gestures.open.is_empty() {
         let gesture_max_ns =
             u64::from(LiveSettings::get(&registry.live.gesture_max_duration_ms)) * NS_PER_MS;
@@ -1007,8 +1159,29 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
 fn boundary_clock(registry: &Registry) -> u64 {
     #[cfg(test)]
     crate::probe::count(crate::probe::Probe::BoundaryClock);
-    registry.clock.now().0
+    let now = registry.clock.now().0;
+    #[cfg(test)]
+    let now = now + test_clock_advance(registry);
+    now
 }
+
+/// For the tests: what a read of the clock by a boundary adds, then the advance raised by
+/// its step for the next read; nothing until a test sets the advance.
+#[cfg(test)]
+fn test_clock_advance(registry: &Registry) -> u64 {
+    let advance = registry.boundary_clock_advance.load(Ordering::Relaxed);
+    if advance > 0 {
+        registry
+            .boundary_clock_advance
+            .store(advance + BOUNDARY_CLOCK_TEST_STEP_NS, Ordering::Relaxed);
+    }
+    advance
+}
+
+/// For the tests: the step the advance of the clock of a boundary takes at each read
+/// (`Registry::boundary_clock_advance`), a second, far past the time a call of test takes.
+#[cfg(test)]
+pub(crate) const BOUNDARY_CLOCK_TEST_STEP_NS: u64 = 1_000_000_000;
 
 /// The instant the boundary began: read at its first use, then kept.
 fn began(registry: &Registry, start: &mut Option<u64>) -> u64 {

@@ -109,14 +109,17 @@ pub(crate) struct TrackSlots<T> {
     segments: [OnceLock<Box<[OnceLock<T>]>>; TRACK_SEGMENTS],
 }
 
+/// Fixed (structure): the bits of a word of `TrackInbound::sleepers_listed`.
+pub(crate) const SLEEPERS_LISTED_BITS: usize = u64::BITS as usize;
+
 /// Fixed (structure): the segments of the table of tracks, each twice the one before: one
 /// more than the bits of a `TrackId`, enough for every number of a track.
 const TRACK_SEGMENTS: usize = u16::BITS as usize + 1;
 
-/// Fixed (structure): the step of the sleepers of a track at its birth, the first: its first
-/// boundary walks the sleepers once, for those whose lookup of the track, after their push,
-/// found it not born (`Registry::track_after_push` says why the walk counts them).
-const FIRST_STEP_DUE: u64 = 0;
+/// Fixed (structure): no sleeper due, the step of the sleepers of a track at its birth and
+/// once its boundary raised it, and the state of a place of job that sleeps until no step
+/// (`JobSlot::asleep_until`).
+pub(crate) const NO_SLEEPER_DUE: u64 = u64::MAX;
 
 impl<T> TrackSlots<T> {
     fn new() -> Self {
@@ -184,13 +187,24 @@ pub(crate) struct TrackInbound {
     /// boundary alone (`wake_ends_waiting_room`), never by another track. A place per job of
     /// the table, reserved with the place of the track, never at a boundary.
     pub(crate) ends_waiting_room: BoundedQueue<crate::ids::JobId>,
-    /// No job asleep until a step of the track (`Registry::sleep_until`) is due before this
-    /// step: `u64::MAX` when none sleeps. Lowered by the job that sleeps and by a boundary
-    /// that puts an entry back, raised only by the boundary of the track as it walks the
-    /// sleepers (`Registry::wake_sleepers`), so that a boundary before it walks nothing.
-    /// Due at the birth of the track: a job may have slept until one of its steps without
-    /// finding it (`Registry::track_after_push`).
+    /// No arrival of `sleepers_arrived` is due before this step: `NO_SLEEPER_DUE` when none
+    /// waits. Lowered by the job that sleeps (`Registry::sleep_until`), after its deposit or
+    /// after it found its place listed; raised only by the boundary of the track, by an
+    /// exchange, before it takes the arrivals (`Registry::wake_due_sleepers`), so that a
+    /// boundary before it takes none.
     pub(crate) sleepers_due: AtomicU64,
+    /// The places of jobs that slept until a step of the track since its boundary last took
+    /// them: filled by the jobs that sleep, emptied by the boundary of the track alone, into
+    /// its heap of sleepers (`TrackCommands`). A place per place of job, reserved with the
+    /// place of the track, never at a boundary: a place has one arrival at most here, so that
+    /// it is never full.
+    pub(crate) sleepers_arrived: BoundedQueue<u32>,
+    /// A bit per place of job: up while `sleepers_arrived` holds an arrival of that place.
+    /// Raised by the job that sleeps (`fetch_or`), which deposits only when it raised it;
+    /// lowered only by the boundary of the track, as it takes the arrival out (`fetch_and`).
+    /// Neither the end of the job nor the taking of its place touches it: the arrival is the
+    /// place's, and the boundary that takes it reads the state of the place then.
+    pub(crate) sleepers_listed: Box<[AtomicU64]>,
     /// The reader of the record of the track, set at each opening; read by the commands
     /// of the session, never by a frame.
     pub(crate) record:
@@ -307,10 +321,11 @@ pub struct Registry {
     pub(crate) overflow: std::sync::Mutex<std::collections::VecDeque<Box<Envelope>>>,
     /// How many envelopes wait in `overflow`: the endpoint takes its lock only then.
     pub(crate) overflowed: AtomicUsize,
-    /// Jobs asleep until a step of a track (a script waiting for its next line): woken at the
-    /// boundary of that step, or at a later one when the walk of another track holds its
-    /// entry (see `Registry::wake_sleepers`).
-    pub(crate) sleepers: BoundedQueue<(crate::ids::JobId, TrackId, u64)>,
+    /// Taken by each opening of a track as it publishes its place (`open_inbound`), and by a
+    /// job that sleeps until a step of a track not born yet as it looks for that place again
+    /// (`Registry::sleep_until`): whichever takes it first, the other sees what it wrote. It
+    /// guards no data; never taken by a boundary nor on the path of a frame.
+    pub(crate) track_births: std::sync::Mutex<()>,
     /// The jobs the runner refused to take again, waiting for the service to end them:
     /// a place per job.
     pub(crate) refused: BoundedQueue<Box<crate::jobs::SpawnRefused>>,
@@ -344,6 +359,10 @@ pub struct Registry {
     pub(crate) player_add: Option<CommandId>,
     pub(crate) player_remove: Option<CommandId>,
     pub(crate) clock: MonotonicClock,
+    /// For the tests: what each read of the clock by a boundary adds to the clock
+    /// (`boundary_clock`), raised by a fixed step at each read once a test set it; 0, nothing.
+    #[cfg(test)]
+    pub(crate) boundary_clock_advance: AtomicU64,
     pub(crate) error_codes: Box<[t3dd_base::ErrorCode]>,
     /// The rank of each code in `error_codes`, made at the freeze: one lookup, at a
     /// boundary too.
@@ -777,7 +796,7 @@ impl RegistryBuilder {
             global_record: std::sync::Mutex::new(None),
             poses: BoundedQueue::new(slot_places),
             ends_from_workers: BoundedQueue::new(slot_places),
-            sleepers: BoundedQueue::new(running_places),
+            track_births: std::sync::Mutex::new(()),
             refused: BoundedQueue::new(running_places),
             overflow: std::sync::Mutex::new(std::collections::VecDeque::new()),
             overflowed: AtomicUsize::new(0),
@@ -802,6 +821,8 @@ impl RegistryBuilder {
             player_add,
             player_remove,
             clock: MonotonicClock::start(),
+            #[cfg(test)]
+            boundary_clock_advance: AtomicU64::new(0),
             code_ranks: error_codes
                 .iter()
                 .enumerate()
@@ -1391,6 +1412,14 @@ impl Registry {
         limits: &PlayLimits,
         places: NonZeroUsize,
     ) -> Option<&TrackInbound> {
+        // The place published under the lock of the births, then the lock let go, before the
+        // track is open: a job that slept until one of its steps before saw no place and left
+        // its state for the sweep of `open_track`; one that sleeps after sees the place.
+        let births = self
+            .track_births
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let words = self.jobs.places().get().div_ceil(SLEEPERS_LISTED_BITS);
         let inbound = self
             .tracks
             .get_or_init(usize::from(track.to_raw()), || TrackInbound {
@@ -1405,12 +1434,12 @@ impl Registry {
                 retry_after_ms: AtomicU64::new(self.new_track_retry_after_ms()),
                 wake_asked: AtomicBool::new(false),
                 ends_waiting_room: BoundedQueue::new(self.jobs.places()),
-                sleepers_due: AtomicU64::new(FIRST_STEP_DUE),
-            })?;
-        // The place published, a full barrier before any boundary of the track reads the list
-        // of the sleepers: a job that slept until one of its steps and did not find it is
-        // counted by its first walk (`Registry::track_after_push`). Paid at an opening only.
-        fence(Ordering::SeqCst);
+                sleepers_due: AtomicU64::new(NO_SLEEPER_DUE),
+                sleepers_arrived: BoundedQueue::new(self.jobs.places()),
+                sleepers_listed: (0..words).map(|_| AtomicU64::new(0)).collect(),
+            });
+        drop(births);
+        let inbound = inbound?;
         // A track opened again: a wake asked for its old queue, whose calls answer that it
         // closed, is no wake its new boundary owes.
         inbound.wake_asked.store(false, Ordering::Relaxed);
@@ -1752,27 +1781,22 @@ impl Registry {
     /// service is woken: once until node S2 runs; once for all the boundaries and nodes 2 that
     /// asked since the last take that woke for them (one flag for every track).
     ///
-    /// Why no wake is lost, with no barrier here. Who raises a mark: the end of a pass of
-    /// node S2 writes `room_wanted` (`wait_for_room`), the end of a boundary or of a node 2
-    /// raises `tracks_want_room` (`want_room_for_tracks`); each then passes a sequentially
-    /// consistent barrier, then looks whether the outbound queue is full (`is_full`, a look
-    /// in the one total order of `BoundedQueue`). Who reads it: the entry point here, after
-    /// its pop, a move of the head of the queue in that same total order, by a sequentially
-    /// consistent read of each mark. If that read misses the mark, it comes before the
-    /// raise, so before the barrier of the one that raised it; the pop comes before the read,
-    /// so before that barrier too, and the look that follows the barrier sees the head moved:
-    /// the queue not full, the one that raised the mark wakes for itself (node S2 through
-    /// `room_made`; for the tracks, the exchange of the mark lets one of the two wake). A
-    /// barrier here would order nothing more: the pop and the reads are already in the one
-    /// total order.
+    /// Why no wake is lost: a sequentially consistent barrier here, after the pop, against the
+    /// end of a pass of node S2 (`wait_for_room`) and the end of a boundary or of a node 2 of a
+    /// track (`want_room_for_tracks`), which write what they want, pass a barrier, then read
+    /// the room: one of the two sees the other. The proof asks nothing of the inner orders of
+    /// the queue.
     pub(crate) fn outbound_room_made(&self) {
+        // Against the end of a pass of node S2 and the end of a boundary of a track, which
+        // write what they want then read the room: one of the two sees the other.
+        fence(Ordering::SeqCst);
         // Answers a boundary of a track left waiting: the service is woken as it is (the
         // track that waits is not known here), this take waking it at most once; node S2
         // learns of the room all the same.
-        let for_tracks = self.tracks_want_room.load(Ordering::SeqCst)
+        let for_tracks = self.tracks_want_room.load(Ordering::Relaxed)
             && self.tracks_want_room.swap(false, Ordering::Relaxed);
-        let for_service =
-            self.room_wanted.load(Ordering::SeqCst) && !self.room_made.swap(true, Ordering::AcqRel);
+        let for_service = self.room_wanted.load(Ordering::Relaxed)
+            && !self.room_made.swap(true, Ordering::AcqRel);
         // Both at once: the mark of the global work is raised all the same, or node S2 would
         // never get the pass the room was made for; the conductor is woken once.
         let woke = for_service && self.wake_service();

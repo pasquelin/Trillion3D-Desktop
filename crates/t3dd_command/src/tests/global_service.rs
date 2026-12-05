@@ -2543,7 +2543,7 @@ fn a_script_asleep_costs_the_end_of_a_boundary_nothing() -> Outcome {
     let step = TickIndex(main.tick);
     let mut hook = DuringABoundary {
         during: || {
-            assert!(registry.sleep_until(job, MAIN, step));
+            registry.sleep_until(job, MAIN, step);
         },
         done: false,
     };
