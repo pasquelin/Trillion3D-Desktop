@@ -10,9 +10,8 @@
 //! is a free slot of generation 1, which the word holds less one. A free slot is taken from a
 //! stock of ranks without a lock (a rank given back first, else a fresh one, never taken
 //! before); a slot whose generation reached its end is never given back. The frame reads a
-//! handle by one acquire
-//! load of its word, one acquire load of its native slot and one relaxed of its device, one
-//! relaxed load of its word again, no fence, and never takes a lock.
+//! handle by one acquire load of its word, one acquire load of its native slot and one relaxed
+//! of its device, one relaxed load of its word again, no fence, and never takes a lock.
 //!
 //! **The order.** `destroy` takes a place, marks the handle retiring (a second destruction is
 //! refused), tells the realization, which notes its proof, and only then puts the request in
@@ -510,12 +509,12 @@ impl<I: Copy> ObjectSlots<I> {
     /// Why no fence is needed: the native slot of a next occupant is stored with release,
     /// after the release of this generation wrote the word past it and gave the slot back to
     /// the stock of ranks, whose push (a compare-exchange with release) happens before the pop
-    /// that takes it (a compare-exchange with acquire). An acquire load that reads that native slot synchronizes with its store,
-    /// so the release of this generation happens before it, and before the second load of the
-    /// word, which then reads the generation changed, by the coherence of one atomic: the
-    /// handle is refused. A read-modify-write of the word (the count of its dependants)
-    /// continues the release sequence of the store it changes. These three rules of the
-    /// language alone hold it, on any machine.
+    /// that takes it (a compare-exchange with acquire). An acquire load that reads that native
+    /// slot synchronizes with its store, so the release of this generation happens before it,
+    /// and before the second load of the word, which then reads the generation changed, by the
+    /// coherence of one atomic: the handle is refused. A read-modify-write of the word (the
+    /// count of its dependants) continues the release sequence of the store it changes. These
+    /// three rules of the language alone hold it, on any machine.
     #[inline]
     pub(crate) fn live(
         &self,
@@ -719,8 +718,8 @@ impl<I: Copy> ObjectSlots<I> {
     /// answer comes from it. For a slot held, the word is read again under the lock of the
     /// information, and the answer is made of that second read only: `release` takes the
     /// information out under that lock before it writes the free word, then gives the slot
-    /// back to the stock of ranks, from which only the next creation takes it; `publish` writes the
-    /// information of the next occupant under that lock before its live word. A word and an
+    /// back to the stock of ranks, from which only the next creation takes it; `publish` writes
+    /// the information of the next occupant under that lock before its live word. A word and an
     /// information read under the lock are therefore those of one occupant.
     fn reading<R>(&self, index: u32, read: impl FnOnce(&I) -> R) -> Option<(u64, NativeSlot, R)> {
         let slot = widen(index);
@@ -1118,7 +1117,7 @@ impl GpuDevice {
             Ordering::Relaxed,
         );
         let hold = hold?;
-        let delay_ms = if hold.open_batches > hold.open_background {
+        let delay_ms = if hold.by_an_image() {
             objects.stall_ms()
         } else {
             // Relaxed: a value of a setting, read alone.

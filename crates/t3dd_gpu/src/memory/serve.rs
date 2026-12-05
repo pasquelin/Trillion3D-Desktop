@@ -189,7 +189,7 @@ fn stalled_words(hold: EpochHold) -> EventWords {
     words[1] = hold.open_batches;
     words[2] = hold.open_background;
     words[3] = hold.held.0 / NS_PER_MS;
-    words[4] = if hold.open_batches > hold.open_background {
+    words[4] = if hold.by_an_image() {
         STALLED_IMAGE_BATCH
     } else {
         STALLED_BACKGROUND_BATCH

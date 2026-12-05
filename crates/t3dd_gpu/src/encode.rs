@@ -124,6 +124,15 @@ const fn wait_place(on: QueueRole, of: QueueRole) -> Option<usize> {
     Some(on * (QueueRole::COUNT - 1) + of - (of > on) as usize)
 }
 
+/// The bit of the wait of `on` on `of` among the waits of this image: none when they are one
+/// queue.
+fn pair_bit(on: QueueRole, of: QueueRole) -> u16 {
+    wait_place(on, of)
+        .and_then(|place| u32::try_from(place).ok())
+        .and_then(|place| 1_u16.checked_shl(place))
+        .unwrap_or(0)
+}
+
 impl ImageTapes {
     /// Adds `tape` at the end, in the order of submission, without allocation.
     ///
@@ -183,21 +192,12 @@ impl ImageTapes {
     /// way and counted apart (`encode.folded_wait_cycles`): the one refusal that depends on the
     /// machine. A wait by value (`wait`) never takes part in a cycle.
     pub fn wait_this_image(&mut self, on: QueueRole, of: QueueRole) {
-        if let Some(place) = wait_place(on, of) {
-            self.waits.this_image |= 1_u16
-                .checked_shl(u32::try_from(place).unwrap_or(u32::MAX))
-                .unwrap_or(0);
-        }
+        self.waits.this_image |= pair_bit(on, of);
     }
 
     /// Whether `on` waits for the submission of `of` in this image.
     pub(crate) fn waits_this_image(&self, on: QueueRole, of: QueueRole) -> bool {
-        wait_place(on, of).is_some_and(|place| {
-            u32::try_from(place)
-                .ok()
-                .and_then(|place| 1_u16.checked_shl(place))
-                .is_some_and(|bit| self.waits.this_image & bit != 0)
-        })
+        self.waits.this_image & pair_bit(on, of) != 0
     }
 
     /// Whether `on` waits for a value of `of` already submitted.
@@ -387,15 +387,16 @@ impl ImageOrder {
                 .get(rank)
                 .map_or(usize::MAX, |role| widen(queues.native(*role).0))
         };
-        // The place of the first tape of a logical queue among those of the others.
-        let first = |rank: usize| {
-            (0..present.count_ones())
-                .find(|place| {
-                    usize::from((tapes.waits.arrival >> (place * ARRIVAL_BITS)) & ARRIVAL_MASK)
-                        == rank
-                })
-                .unwrap_or(u32::MAX)
-        };
+        // Per logical queue, the place of its first tape among those of the others: read once,
+        // the sorts below compare them many times.
+        let mut firsts = [u32::MAX; QueueRole::COUNT];
+        for place in 0..present.count_ones() {
+            let rank = usize::from((tapes.waits.arrival >> (place * ARRIVAL_BITS)) & ARRIVAL_MASK);
+            if let Some(first) = firsts.get_mut(rank) {
+                *first = place;
+            }
+        }
+        let first = |rank: usize| firsts.get(rank).copied().unwrap_or(u32::MAX);
         // Per logical queue present, those present whose submission of this image it waits for.
         let mut after = [0_u8; QueueRole::COUNT];
         for (on, after) in QueueRole::ALL.iter().zip(after.iter_mut()) {

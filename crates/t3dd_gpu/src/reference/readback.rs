@@ -186,9 +186,10 @@ impl ReferenceReadback {
         self.place(rank)?.ring.clone()
     }
 
-    /// Whether `id` names a live ring.
+    /// Whether `id` names a live ring: its place read, the ring not taken.
     pub(super) fn is_live(&self, id: ReadRingId) -> bool {
-        self.ring_of(id).is_ok()
+        self.place(id.rank())
+            .is_some_and(|place| place.generation == id.generation() && place.ring.is_some())
     }
 
     /// The live ring `id`, or `gpu.stale_handle`.

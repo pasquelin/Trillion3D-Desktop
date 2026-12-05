@@ -173,6 +173,14 @@ pub struct EpochHold {
     pub open_background: u64,
 }
 
+impl EpochHold {
+    /// Whether a batch of an image is among those that hold it: its delay is then the one of an
+    /// image, else the one of the background.
+    pub const fn by_an_image(&self) -> bool {
+        self.open_batches > self.open_background
+    }
+}
+
 /// A growth of the reserves of image refused at a service point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GrowthRefusal {
