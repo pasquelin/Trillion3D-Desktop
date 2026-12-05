@@ -1748,6 +1748,94 @@ fn a_late_feedback_never_spins_the_watcher() {
     );
 }
 
+/// `background_wait_on_its_own_queue_begins_with_a_cut` (`docs/design/gpu.md` amendment 27 line
+/// 1 (g), amendment 28 line 3), on Metal 4 and on Metal 3 forced: a background submission on a
+/// logical queue folded on the main queue (the main queue itself when none is), its first command
+/// a copy, waiting for a value of the main queue; its first pass begins with a cut, which the
+/// boundary lets the wait go for: the waits kept on their own queue stay at zero. Fault seen
+/// failing: `HeadCuts::NONE` passed on the background path, the count rises to 1.
+#[test]
+fn background_wait_on_its_own_queue_begins_with_a_cut() {
+    for api in [t3dd_gpu::MetalApi::Metal4, t3dd_gpu::MetalApi::Metal3] {
+        let options = DeviceOptions {
+            metal_api: api,
+            ..DeviceOptions::default()
+        };
+        let Some(device) = open(&options) else {
+            return;
+        };
+        let queues = device.queues();
+        let main = queues.native(QueueRole::Main);
+        let role = [QueueRole::Compute, QueueRole::Background, QueueRole::Copy]
+            .into_iter()
+            .find(|role| queues.native(*role) == main)
+            .unwrap_or(QueueRole::Main);
+        let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+        let made = [(); 2].map(|()| {
+            device
+                .create_buffer(&buffer_desc(BUFFER_BYTES, MemoryKind::Device, both), None)
+                .unwrap_or_else(|error| panic!("a buffer: {error:?}"))
+        });
+        let deadline = Instant::now() + PATIENCE;
+        while made
+            .iter()
+            .any(|buffer| device.buffer_state(*buffer) != ResourceState::Ready)
+        {
+            assert!(Instant::now() < deadline, "the buffers become resident");
+            let _ = device.serve_objects();
+        }
+        let value = match device.submit_background(QueueRole::Main, &[], &[], None) {
+            Ok(BackgroundSubmit::Submitted(point)) => point.value,
+            other => panic!("the main queue submits: {other:?}"),
+        };
+        let mut pass = device
+            .begin_copy(&PassHeader {
+                queue: role,
+                ..header(2)
+            })
+            .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+        pass.copy_buffer(&t3dd_gpu::BufferCopy {
+            from: BufferRange {
+                buffer: BufferRef::Buffer(made[0]),
+                offset: 0,
+                bytes: BUFFER_BYTES,
+            },
+            to: made[1],
+            to_offset: 0,
+        });
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
+        let waits = [t3dd_gpu::TimelinePoint {
+            role: QueueRole::Main,
+            value,
+        }];
+        let submitted = loop {
+            match device.submit_background(role, &[&tape], &waits, None) {
+                Err(GpuError::PoolExhausted { .. }) if Instant::now() < deadline => {
+                    let _ = device.serve_objects();
+                }
+                submitted => break submitted,
+            }
+        };
+        let Ok(BackgroundSubmit::Submitted(point)) = submitted else {
+            panic!("{api:?}: the copy is submitted: {submitted:?}");
+        };
+        while device.completed(role) < point.value {
+            assert!(Instant::now() < deadline, "the card reaches its value");
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            metal(&device).bridge().own_queue_waits_kept(),
+            0,
+            "{api:?}: the wait of {role:?} on its own queue let go for the cut at its head"
+        );
+        for buffer in made {
+            assert_eq!(device.destroy(DeviceObject::Buffer(buffer)), Ok(()));
+        }
+    }
+}
+
 /// A round on the path of an image allocates nothing: a clear by a render pass, a copy between
 /// buffers, a copy of rows into a texture, a read back, each encoded (none skipped, the read
 /// comes back written), their submission, the value read, a wait reached; then the reading
