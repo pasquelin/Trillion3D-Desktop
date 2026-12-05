@@ -1,6 +1,6 @@
 //! The bars of tools over the view of the scene (`docs/references/trillion3d-interface.md`
 //! §4.11, §7.2): the column of tools at its top left and the bar beside it, each the component of
-//! a bar of tools ([`widgets::Toolbar`]); here only what they hold. The column: the tools that add
+//! a bar of tools (`widgets::Toolbar`); here only what they hold. The column: the tools that add
 //! (their kinds a list of modes), choose and move (the one armed in the accent), and those the
 //! engine has not yet, greyed; while an entity is chosen, the tools that act on it too (delete and
 //! frame play their commands), which leave it while nothing is; in a view too low for it, it wraps

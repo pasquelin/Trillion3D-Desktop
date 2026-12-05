@@ -53,7 +53,7 @@ pub(crate) enum ShelfIntent {
     /// Nothing to do, but what is seen changed (a fold, a scroll, the caret, the light let go):
     /// draw it again.
     Changed,
-    /// The search changed: read it with [`Shelves::query`].
+    /// The search changed: read it with `Shelves::query`.
     Searched,
     /// The thing at the category and the index is lit.
     Lit(usize, usize),

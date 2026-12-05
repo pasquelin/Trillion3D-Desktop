@@ -900,7 +900,7 @@ fn mode_glyph(place: u8, chosen: usize) -> Option<Icon> {
 }
 
 /// The place of the list of a panel named `name` (`--open`): details.background,
-/// quality.<rank>, quality.scope, quality.mode, generation.family, generation.operation,
+/// `quality.<rank>`, quality.scope, quality.mode, generation.family, generation.operation,
 /// game.view or scene.view.
 pub(crate) fn list_named(name: &str) -> Option<u8> {
     Some(match name {

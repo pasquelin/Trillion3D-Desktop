@@ -8,6 +8,9 @@ publish.workspace = true
 
 [package.metadata.t3dd]
 chantier = "P2"
+# The build script declares to macOS the languages the editor speaks: presentation.md, amendment 17,
+# point 17.4 (in its section 15).
+build-script = "docs/design/presentation.md#15."
 design = "docs/design/gpu.md"
 
 # The window library the design chose, and the handle of the window the bridge borrows.

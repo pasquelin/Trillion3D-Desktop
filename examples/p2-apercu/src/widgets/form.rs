@@ -37,7 +37,7 @@ pub(crate) enum FormKind {
     Text(usize, u8),
     /// A colour: its swatch, which opens its picker, and its value in hexadecimal.
     Colour,
-    /// A span between two numbers of `spec` read as a sentence, « from [256] m to [512] m »: in
+    /// A span between two numbers of `spec` read as a sentence, « from \[256\] m to \[512\] m »: in
     /// each half of the control its word (« from », « to »), its number, its unit (the third word).
     Span(NumberSpec, [&'static str; 3]),
 }
