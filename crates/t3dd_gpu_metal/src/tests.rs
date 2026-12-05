@@ -1213,17 +1213,16 @@ fn metal_watch_wakes_on_first_queue() {
 /// With debug assertions on, `objc2` checks the signature of every message it sends, and that
 /// check allocates for a message that takes a structure (a size, an origin, a colour): what is
 /// counted then is `objc2`'s, the submission's one included. As the test of the boundary, it runs
-/// without them, under the profile `bridge-alloc`:
-/// `cargo test --profile bridge-alloc -p t3dd_gpu_metal -- --ignored`, the step `gpu-metal-alloc`
-/// of the second time (`docs/design/gpu.md` amendment 21 lines 8 (a) and 9); under debug
-/// assertions, it says it is skipped.
+/// without them, in the step `bridge-alloc` of `tools/check.sh`, under the profile of that name
+/// (`docs/design/gpu.md` amendment 21 lines 8 (a) and 9); run with debug assertions on, it falls
+/// rather than count nothing.
 #[test]
-#[ignore = "run under the profile bridge-alloc, without debug assertions"]
+#[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
 fn a_background_round_allocates_nothing() {
-    if cfg!(debug_assertions) {
-        eprintln!("skipped: objc2 checks every message under debug assertions, which allocates");
-        return;
-    }
+    assert!(
+        !cfg!(debug_assertions),
+        "objc2 checks every message under debug assertions, which allocates: run under the profile bridge-alloc"
+    );
     let mut card = Card::open();
     let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
     let (first, second) = (card.buffer(both), card.buffer(both));

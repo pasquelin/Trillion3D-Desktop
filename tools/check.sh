@@ -343,7 +343,7 @@ step() {
             # "skipped" on a machine without a GPU at the floor (docs/design/gpu.md, amendment 2,
             # line 23).
             description="the boundary crates allocate nothing on the path of an image, without debug assertions"
-            set -- cargo test --profile bridge-alloc -p t3dd_metal_bridge -- --ignored ;;
+            set -- cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored ;;
         release)
             description="the release profile compiles"
             set -- cargo build --workspace --release ;;
