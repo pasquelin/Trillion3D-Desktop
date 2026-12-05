@@ -202,7 +202,9 @@ fn say_refused(refused: CopyRefused) {
     );
 }
 
-/// Writes every field of `copy` into `into`, made from `copy` the first time.
+/// Writes every field of `copy` into `into`, made from `copy` the first time. A setting per
+/// key, which reads and writes by rank do not reach, is written whole, every key: in place,
+/// without allocation once its keys are sized by the first copy.
 fn copy_into(
     copy: &dyn SettingSetValue,
     into: &mut Option<Box<dyn SettingSetValue>>,
@@ -212,14 +214,55 @@ fn copy_into(
         return Ok(());
     };
     let decl = copy.decl();
-    for field in 0..decl.settings.len() {
+    for (field, setting) in decl.settings.iter().enumerate() {
         let refused = CopyRefused {
             set: decl.domain,
             field,
         };
+        if setting.keys.is_some() {
+            let (Some(from), Some(to)) = (copy.field(field), into.field_mut(field)) else {
+                return Err(refused);
+            };
+            to.set_from(from).map_err(|_| refused)?;
+            continue;
+        }
         let index = u16::try_from(field).map_err(|_| refused)?;
         into.write(FieldIndex(index), &copy.read(FieldIndex(index)))
             .map_err(|_| refused)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_settings::{KeyedSetting, SettingValue};
+
+    use super::*;
+    use crate::settings::FrameFamilyBudgets;
+
+    #[test]
+    fn each_copy_carries_the_values_per_key() {
+        let field = FrameFamilyBudgets::BUDGET_PERMILLE.field;
+        let mut set = FrameFamilyBudgets {
+            budget_permille: KeyedSetting::new(100),
+        };
+        for key in 0..3 {
+            assert_eq!(
+                set.write_keyed(field, key, &SettingValue::Unsigned(100)),
+                Ok(())
+            );
+        }
+        let mut into = None;
+        assert_eq!(copy_into(&set, &mut into), Ok(()));
+        assert_eq!(
+            set.write_keyed(field, 1, &SettingValue::Unsigned(250)),
+            Ok(())
+        );
+        assert_eq!(copy_into(&set, &mut into), Ok(()));
+        let Some(into) = into else {
+            panic!("the copy is made");
+        };
+        assert_eq!(into.read_keyed(field, 1), SettingValue::Unsigned(250));
+        assert_eq!(into.read_keyed(field, 2), SettingValue::Unsigned(100));
+    }
 }
