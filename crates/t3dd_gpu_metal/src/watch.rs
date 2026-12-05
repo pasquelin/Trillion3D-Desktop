@@ -80,10 +80,7 @@ impl Watch {
             woken: AtomicBool::new(false),
             mode,
             slice_us: AtomicU64::new(u64::from(slice_us)),
-            close_wait_us: u64::try_from(
-                Duration::from_millis(u64::from(close_wait_ms)).as_micros(),
-            )
-            .unwrap_or(u64::MAX),
+            close_wait_us: u64::from(close_wait_ms) * 1_000,
             #[cfg(test)]
             turns: AtomicU64::new(0),
             #[cfg(test)]

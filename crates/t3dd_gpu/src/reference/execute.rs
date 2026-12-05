@@ -291,10 +291,14 @@ impl ReserveBook {
         {
             self.in_flight.pop_front();
         }
-        let free = u64::from(self.capacity).saturating_sub(self.held());
-        let out = self.owed.min(u32::try_from(free).unwrap_or(u32::MAX));
+        let out = self.owed.min(self.free());
         self.capacity -= out;
         self.owed -= out;
+    }
+
+    /// The reserves free now: the places less those held.
+    fn free(&self) -> u32 {
+        u32::try_from(u64::from(self.capacity).saturating_sub(self.held())).unwrap_or(u32::MAX)
     }
 
     /// Takes a reserve, the book settled first, the main queue at `completed`.
@@ -2837,9 +2841,8 @@ impl SubmitBackend for ReferenceDevice {
             return ReserveCount { free: 0, places: 0 };
         }
         let book = self.execution.book();
-        let free = u64::from(book.capacity).saturating_sub(book.held());
         ReserveCount {
-            free: u32::try_from(free).unwrap_or(u32::MAX),
+            free: book.free(),
             places: book.capacity,
         }
     }

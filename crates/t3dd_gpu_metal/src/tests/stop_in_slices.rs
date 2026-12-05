@@ -12,6 +12,8 @@ use std::time::Instant;
 use t3dd_gpu::{DeviceOptions, MetalWatchMode, NativeWait, QueueRole, SubmitBackend, WaitOutcome};
 use t3dd_metal_bridge as bridge;
 
+use crate::device::MetalDevice;
+
 use super::{metal, never_reached, open, posed_from_another_thread};
 
 /// Fixed (test): the slice of the wait of the watcher while the stop is posed, the highest of
@@ -41,6 +43,29 @@ const MOST_TURNS: u64 = 150;
 /// the machine included.
 const STOP_WITHIN: Duration = Duration::from_millis(31);
 
+/// The options of a device whose watcher waits by slices of `slice_us`, its closing waiting
+/// `close_wait_ms`.
+fn in_slices(slice_us: u32, close_wait_ms: u32) -> DeviceOptions {
+    let mut options = DeviceOptions::default();
+    options.watch.watch.metal_mode = MetalWatchMode::Slices;
+    options.watch.watch.metal_slice_us = slice_us;
+    options.watch.device.close_wait_ms = close_wait_ms;
+    options
+}
+
+/// The watcher of `realization` awaits `armed` from another thread; the stop is posed `into` the
+/// wait, and ends it: the instant of the stop.
+fn stop_into_the_wait(realization: &MetalDevice, armed: &[NativeWait], into: Duration) -> Instant {
+    let stopped = OnceLock::new();
+    let (outcome, _) = posed_from_another_thread(realization, armed, &|| {
+        std::thread::sleep(into);
+        let _ = stopped.set(Instant::now());
+        realization.cut_wait();
+    });
+    assert_eq!(outcome, WaitOutcome::Cut, "the stop ends the wait");
+    *stopped.get().unwrap_or_else(|| panic!("the stop is posed"))
+}
+
 /// `a_stop_in_slices_ends_within_close_wait` (amendment 10 line 221, amendment 30 line 6 (e)), on
 /// the card: a device opened by the layer, its watcher in slices of 100 ms, the closing waiting
 /// 150 ms; a batch of its main queue held on the card by the brake of the boundary and submitted,
@@ -54,10 +79,7 @@ const STOP_WITHIN: Duration = Duration::from_millis(31);
 #[test]
 #[ignore = "run by the step bridge-alloc of tools/check.sh: a bound of time, one test at a time, off load"]
 fn a_stop_in_slices_ends_within_close_wait() {
-    let mut options = DeviceOptions::default();
-    options.watch.watch.metal_mode = MetalWatchMode::Slices;
-    options.watch.watch.metal_slice_us = LONG_SLICE_US;
-    options.watch.device.close_wait_ms = CLOSE_WAIT_MS;
+    let options = in_slices(LONG_SLICE_US, CLOSE_WAIT_MS);
     let step = Duration::from_micros(u64::from(options.watch.device.metal_close_step_us));
     let Some(device) = open(&options) else {
         return;
@@ -84,15 +106,11 @@ fn a_stop_in_slices_ends_within_close_wait() {
         .unwrap_or_else(|error| panic!("the batch held submitted: {error:?}"));
     // Its parts go back to their pool, and the pool, let go, keeps them in flight.
     drop((spent, pool));
-    let armed = [NativeWait { queue: main, value }];
-    let stopped = OnceLock::new();
-    let (outcome, _) = posed_from_another_thread(realization, &armed, &|| {
-        std::thread::sleep(INTO_THE_SLICE);
-        let _ = stopped.set(Instant::now());
-        realization.cut_wait();
-    });
-    assert_eq!(outcome, WaitOutcome::Cut, "the stop ends the wait");
-    let stopped = *stopped.get().unwrap_or_else(|| panic!("the stop is posed"));
+    let stopped = stop_into_the_wait(
+        realization,
+        &[NativeWait { queue: main, value }],
+        INTO_THE_SLICE,
+    );
     let kept = bridge::kept_at_close();
     drop(device);
     let closed = stopped.elapsed();
@@ -114,10 +132,7 @@ fn a_stop_in_slices_ends_within_close_wait() {
 #[test]
 #[ignore = "run by the step bridge-alloc of tools/check.sh: a bound of time, one test at a time, off load"]
 fn a_slice_never_spins() {
-    let mut options = DeviceOptions::default();
-    options.watch.watch.metal_mode = MetalWatchMode::Slices;
-    options.watch.watch.metal_slice_us = SHORT_SLICE_US;
-    options.watch.device.close_wait_ms = SHORT_CLOSE_WAIT_MS;
+    let options = in_slices(SHORT_SLICE_US, SHORT_CLOSE_WAIT_MS);
     let Some(device) = open(&options) else {
         return;
     };
@@ -155,24 +170,13 @@ fn a_slice_never_spins() {
 #[test]
 #[ignore = "run by the step bridge-alloc of tools/check.sh: a bound of time, one test at a time, off load"]
 fn a_slice_never_outlasts_close_wait() {
-    let mut options = DeviceOptions::default();
-    options.watch.watch.metal_mode = MetalWatchMode::Slices;
-    options.watch.watch.metal_slice_us = LONG_SLICE_US;
-    options.watch.device.close_wait_ms = SHORT_CLOSE_WAIT_MS;
+    let options = in_slices(LONG_SLICE_US, SHORT_CLOSE_WAIT_MS);
     let step = Duration::from_micros(u64::from(options.watch.device.metal_close_step_us));
     let Some(device) = open(&options) else {
         return;
     };
     let realization = metal(&device);
-    let armed = never_reached(&device);
-    let stopped = OnceLock::new();
-    let (outcome, _) = posed_from_another_thread(realization, &armed, &|| {
-        std::thread::sleep(EARLY_IN_THE_SLICE);
-        let _ = stopped.set(Instant::now());
-        realization.cut_wait();
-    });
-    assert_eq!(outcome, WaitOutcome::Cut, "the stop ends the wait");
-    let stopped = *stopped.get().unwrap_or_else(|| panic!("the stop is posed"));
+    let stopped = stop_into_the_wait(realization, &never_reached(&device), EARLY_IN_THE_SLICE);
     drop(device);
     let closed = stopped.elapsed();
     let most = Duration::from_millis(u64::from(SHORT_CLOSE_WAIT_MS)) + step + SLACK;
