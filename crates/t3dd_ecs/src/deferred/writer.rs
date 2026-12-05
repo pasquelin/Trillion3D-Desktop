@@ -678,8 +678,10 @@ impl WorldCells {
     /// Calls `f` with the deferred writer of `writer` for each block of `blocks` in turn, in
     /// the lane of `participant`: what one task of a node writes in. The table of the writers,
     /// the cases of the writer and the lane are borrowed once for all the blocks, never once
-    /// per block. Stops at the first block refused or whose `f` fails, after closing its case:
-    /// a refusal of the case first, then the failure of `f`.
+    /// per block. Stops at the first block refused or whose `f` fails. A block refused (out of
+    /// the plan of the round, or taken by another participant) is left as it was and `f` is not
+    /// called for it. The block whose `f` fails has its case closed with what it wrote, and
+    /// the failure of `f` is returned, unless that closing fails: its error is returned then.
     pub(crate) fn write_deferred_blocks(
         &self,
         writer: WriterId,
@@ -702,9 +704,10 @@ impl WorldCells {
             .get(usize::try_from(participant).map_err(|_| EcsError::Full)?)
             .ok_or(EcsError::Full)?;
         let mut log = lane.log.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-        // The round moves only at `begin_writes`, which the cases borrowed here refuse.
-        let current = writer.round.load(Ordering::Acquire);
         let cases = writer.cases.try_borrow().map_err(|_| EcsError::Busy)?;
+        // The round moves only at `begin_writes`, which the cases borrowed above refuse: it is
+        // read after them, so it holds for every block of the task.
+        let current = writer.round.load(Ordering::Acquire);
         let mut task = TaskLane {
             lane,
             cases: &cases,
