@@ -2058,6 +2058,25 @@ fn ends_of_global_jobs_wake_once_without_a_main_track() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn a_track_never_opened_wakes_as_is() -> Outcome {
+    let registry = registry()?;
+    let wakes = count_service_wakes(&registry);
+    // A track whose place was never opened has no mark that a boundary would lower: each wake
+    // through it goes as it is.
+    let never_opened = TrackId::from_raw(7);
+    assert!(
+        registry
+            .tracks
+            .get(usize::from(never_opened.to_raw()))
+            .is_none()
+    );
+    registry.wake_service_on(never_opened);
+    registry.wake_service_on(never_opened);
+    assert_eq!(wakes_of(&wakes), 2);
+    Ok(())
+}
+
 /// Fills the outbound queue with envelopes that only take a place.
 fn fill_the_outbound_queue(registry: &Registry) {
     while registry.outbound.push(filler()).is_ok() {}
