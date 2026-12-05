@@ -292,8 +292,8 @@ impl<T> Slot<T> {
 
 /// How a rank finds its chunk and its place in it, without a division on the path of an image:
 /// `rank / slots` is `⌊rank × ⌈2^64 / slots⌉ / 2^64⌋` for every rank of 32 bits, [`NO_RANK`]
-/// included, and every count of slots from 1 to 2^32 inclusive (Lemire, Kaser and Kurz, « Faster remainder
-/// by direct computation », 2019, theorem 1, with F = 64 and N = 32:
+/// included, and every count of slots from 1 to 2^32 inclusive (Lemire, Kaser and Kurz, « Faster
+/// remainder by direct computation », 2019, theorem 1, with F = 64 and N = 32:
 /// `⌈2^64 / slots⌉ × slots − 2^64 < slots ≤ 2^32`); the place in the chunk is the rank less the
 /// first rank of its chunk. A table's chunks hold at most its capacity, below [`NO_RANK`].
 #[derive(Debug, Clone, Copy)]

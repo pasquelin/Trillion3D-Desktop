@@ -1993,8 +1993,8 @@ impl NativeBatch {
 
     /// Copies a region of a 2D texture into rows of a buffer (F16h; P53, P56): the region inside
     /// the texture, its extent not empty; the offset a multiple of
-    /// `APPLE_TEXTURE_TO_BUFFER_ALIGNMENT` (16 bytes) and of a texel, the rows at least as long as the
-    /// region's, a multiple of a texel, every row inside the buffer, the last one packed; the
+    /// `APPLE_TEXTURE_TO_BUFFER_ALIGNMENT` (16 bytes) and of a texel, the rows at least as long as
+    /// the region's, a multiple of a texel, every row inside the buffer, the last one packed; the
     /// texture not a depth one; the buffer with the use of a copy destination, never one the
     /// processor writes for upload (invariant 2). The same native call as the reading of a texture
     /// into a readback slot. A texture and a buffer placed in one heap may share its memory, which
@@ -2499,8 +2499,8 @@ impl BridgeDevice {
     /// a queue has as many places as its array. Then: the waits (Metal 4: the queue's; Metal 3: a
     /// command buffer of them, committed first and kept by the first batch); each batch ended;
     /// Metal 4: the batches committed by one call per run, a batch that presents cutting the runs
-    /// (the batches before it; the wait for its drawable, its own call, the signal of the drawable and
-    /// its presentation; the batches after it), each call with the options of the parts of its
+    /// (the batches before it; the wait for its drawable, its own call, the signal of the drawable
+    /// and its presentation; the batches after it), each call with the options of the parts of its
     /// run's first batch, whose mark is armed and whose block is set just before it, each batch of
     /// the run noting that mark (§3.10), then the queue signals the value the boundary gives;
     /// Metal 3: each batch committed, the last signaling that value. The value is recorded;

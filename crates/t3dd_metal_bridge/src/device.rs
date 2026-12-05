@@ -4141,8 +4141,8 @@ pub(crate) mod tests {
     /// A clock the test drives, for the wait of the destruction: each sleep moves its time by
     /// the duration asked, and nothing else does; it counts the reads of its time, one per read of
     /// a count not zero, and its sleeps, and fails when either passes `most_reads`, so that a wait
-    /// that sleeps without reading it fails rather than runs on; at the sleep `lower_at`, it ends the
-    /// notification in flight, as a block would.
+    /// that sleeps without reading it fails rather than runs on; at the sleep `lower_at`, it ends
+    /// the notification in flight, as a block would.
     struct DrivenClock<'a> {
         now: Instant,
         reads: u64,
@@ -4335,9 +4335,9 @@ pub(crate) mod tests {
     /// took, opening a batch, clearing, cutting, copying (the slice uploaded among them; a part of
     /// a texture, a texture into another and into a buffer), filling a buffer, reading back a
     /// buffer, a texture or a part of one with its rows spaced, submitting, a refused submission,
-    /// recycling, throwing a batch away into its pool, reading the value reached, trying and dropping a borrow, letting a spent batch go and
-    /// opening the batch that takes its parts from the box. On each path of the machine; each
-    /// function counted alone.
+    /// recycling, throwing a batch away into its pool, reading the value reached, trying and
+    /// dropping a borrow, letting a spent batch go and opening the batch that takes its parts from
+    /// the box. On each path of the machine; each function counted alone.
     ///
     /// With debug assertions on, `objc2` checks the signature of every message it sends, and
     /// that check allocates (it reads the method's encoding into boxes, `src/verify.rs` of
