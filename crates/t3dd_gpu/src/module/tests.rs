@@ -4012,7 +4012,11 @@ mod objects_served {
             }
         }
         let registry = builder.freeze()?;
-        for name in ["gpu.memory.pressure_changed", "gpu.memory.trimmed"] {
+        for name in [
+            "gpu.memory.pressure_changed",
+            "gpu.memory.trimmed",
+            "gpu.epoch_stalled",
+        ] {
             let payload = registry
                 .topic_decls()
                 .find(|(decl, _)| decl.name == name)

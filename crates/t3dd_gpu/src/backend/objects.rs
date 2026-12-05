@@ -3,6 +3,8 @@
 //! when); the realization keeps the proof (a native object the GPU may still see is never
 //! released). Every method is one indirect call of the one trait object of the device.
 
+use t3dd_base::NanoDuration;
+
 use crate::binding::{SamplerDesc, ViewDesc};
 use crate::memory::kinds::{BufferDesc, HeapDesc, TextureDesc};
 use crate::memory::upload_bytes::UploadBytes;
@@ -138,12 +140,32 @@ pub struct Footprint {
     pub align: u64,
 }
 
-/// What a service point did that the layer says: one word and one refusal, returned by value.
+/// What a service point did that the layer says: one refusal and one hold of the epochs,
+/// returned by value.
 #[must_use]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ServiceNote {
     /// The growth of the reserves of image tried at this service point and refused.
     pub growth_refused: Option<GrowthRefusal>,
+    /// The epochs have not advanced at this service point, held at `epoch` for `held` by the
+    /// batches open; `None` when they advanced, when nothing was read at this service point, and
+    /// for a realization that keeps no epochs. `None` never says a hold ended.
+    pub epochs_held: Option<EpochHold>,
+}
+
+/// The epochs of a realization held back by batches open (`docs/design/gpu.md` §3.12 point 3,
+/// amendment 26 line 2): since `held`, measured by the realization from the instant it saw them
+/// stop, they have not advanced past `epoch`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct EpochHold {
+    /// The epoch held.
+    pub epoch: u64,
+    /// How long it has been held.
+    pub held: NanoDuration,
+    /// The batches open that hold it.
+    pub open_batches: u64,
+    /// Those of them that are background batches.
+    pub open_background: u64,
 }
 
 /// A growth of the reserves of image refused at a service point.
@@ -238,6 +260,10 @@ pub trait ObjectBackend: Send + Sync {
     /// A growth of the reserves of image refused is returned once per number of parts wanted,
     /// and tried again only when more parts are wanted or a native object was destroyed since;
     /// never at each service point.
+    ///
+    /// `epochs_held`: the epochs have not advanced at this service point, held at `epoch` for
+    /// `held` by the batches open; `None` when they advanced, when nothing was read at this
+    /// service point, and for a realization that keeps no epochs.
     fn service(&self) -> ServiceNote;
 
     /// Whether `slot` is resident, so that a batch may name it: one load of its word of state.

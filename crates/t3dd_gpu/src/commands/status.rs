@@ -114,6 +114,8 @@ pub(crate) struct GpuStatus {
     pub(crate) os_version: String,
     /// The retirement of the objects of the device, read on it at the call.
     pub(crate) retire: RetireStatus,
+    /// The epochs of the device as its last service point read them, read on it at the call.
+    pub(crate) epochs: EpochsStatus,
     /// The encoding of the images of the device, read on it at the call.
     pub(crate) encode: EncodeStatus,
     /// The kept forms of the device, read on it at the call.
@@ -216,6 +218,23 @@ pub(crate) struct RetireStatus {
     /// The cases of names exhausted since the opening, their generation at its end: they serve no
     /// more; 0 without a device.
     pub(crate) exhausted_slots: u32,
+}
+
+/// The epochs of the device, as `gpu.status` says them (`docs/design/gpu.md` amendment 26 line
+/// 2).
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.epochs_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct EpochsStatus {
+    /// Since when the epochs do not advance, in milliseconds, at the last service point that read
+    /// them; 0 when they advance, when that service point read nothing, and without a device.
+    pub(crate) held_ms: u64,
+    /// The batches open that hold them then.
+    pub(crate) open_batches: u64,
+    /// Those of them that are background batches.
+    pub(crate) open_background: u64,
+    /// The epochs said by `gpu.epoch_stalled` since the opening.
+    pub(crate) stalls: u64,
 }
 
 /// One adapter, as `gpu.adapter.list` says it.
@@ -464,6 +483,7 @@ impl GpuState {
                 }),
                 os_version: os_version_text(opened.os_version),
                 retire: RetireStatus::default(),
+                epochs: EpochsStatus::default(),
                 encode: EncodeStatus::default(),
                 kept: KeptStatus::default(),
             },
@@ -503,6 +523,13 @@ impl GpuState {
                 let mut status = self.status.clone();
                 status.retire.waiting_on_views = device.waiting_on_views();
                 status.retire.exhausted_slots = device.exhausted_slots();
+                let [held_ms, open_batches, open_background, stalls] = device.epoch_reading();
+                status.epochs = EpochsStatus {
+                    held_ms,
+                    open_batches,
+                    open_background,
+                    stalls,
+                };
                 status.encode = encode_status_of(&device);
                 status.kept = kept_status_of(&device);
                 status

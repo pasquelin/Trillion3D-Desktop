@@ -1239,7 +1239,9 @@ mod set {
     /// pressure 0 normal, 1 warning, 2 critical, `bytes` the memory in use as the system says
     /// it when `used_read` is 1, else what the engine took itself; for `gpu.memory.trimmed`,
     /// `{given_back_bytes, refused_blocks, by_command, 0, 0, 0}`, `by_command` 0 for the trim of
-    /// a critical pressure and 1 for the trims of `gpu.memory.trim`.
+    /// a critical pressure and 1 for the trims of `gpu.memory.trim`; for `gpu.epoch_stalled`,
+    /// `{epoch, open_batches, open_background, held_ms, kind, 0}`, `kind` 0 for a delay of the
+    /// batches of an image and 1 for a delay of background batches.
     #[t3dd_command::command_result]
     #[reflect(name = "gpu.event_words", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
@@ -1270,6 +1272,18 @@ mod set {
     /// nothing.
     #[event_topic(name = "gpu.memory.trimmed")]
     pub(crate) type Trimmed = GpuEventWords;
+
+    /// An epoch of the device was held past its delay.
+    ///
+    /// A token kept out of its batch holds the releases back, and nothing is given back early.
+    /// Said once per epoch, at the first service point that reads it held past
+    /// `gpu.epoch.stall_ms` while a batch of an image is open, or past
+    /// `gpu.epoch.background_stall_ms` while only background batches are: the epoch, the batches
+    /// that hold it, how long, and the sort of the delay. A service point follows at most
+    /// `gpu.epoch.stall_ms` after another while images pass, with or without a destruction
+    /// waiting; `gpu.status` says the same under `epochs`.
+    #[event_topic(name = "gpu.epoch_stalled")]
+    pub(crate) type EpochStalled = GpuEventWords;
 
     /// Give back now the empty blocks of the device's own heaps; answers what was given back.
     ///
@@ -1343,4 +1357,4 @@ mod set {
     }
 }
 
-pub(crate) use set::{PRESSURE_CHANGED, SET, TRIMMED};
+pub(crate) use set::{EPOCH_STALLED, PRESSURE_CHANGED, SET, TRIMMED};

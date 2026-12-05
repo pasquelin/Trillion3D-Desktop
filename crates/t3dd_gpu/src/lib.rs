@@ -80,7 +80,7 @@ mod tape {
 mod test_support;
 mod watch;
 
-pub use backend::objects::{GrowthRefusal, ServiceNote};
+pub use backend::objects::{EpochHold, GrowthRefusal, ServiceNote};
 pub use backend::{
     BackendOptions, BatchKind, BatchList, ChainImage, CopiedOutput, CreateRequest, DeviceBackend,
     DeviceOptions, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc, DisplayLinkSink,

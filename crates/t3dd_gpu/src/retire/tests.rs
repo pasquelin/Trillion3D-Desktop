@@ -4602,3 +4602,63 @@ fn an_exhausted_slot_is_never_taken_again() {
         );
     }
 }
+
+/// A hold of the epoch `epoch` for `held_ms`, by `open` batches of which `background` are
+/// background ones.
+fn epoch_hold(epoch: u64, held_ms: u64, open: u64, background: u64) -> crate::EpochHold {
+    crate::EpochHold {
+        epoch,
+        held: NanoDuration(held_ms * t3dd_base::NS_PER_MS),
+        open_batches: open,
+        open_background: background,
+    }
+}
+
+/// `an_epoch_held_past_its_delay_is_said_once` (`docs/design/gpu.md` amendment 26 line 2): the
+/// reference set to say the epoch 7 held by one batch of an image, `gpu.epoch.stall_ms` at 10.
+/// Held 5 ms: nothing said, a deadline of service set. Held 12 ms: said once, of the delay of an
+/// image, `epochs.stalls` at 1; three service points more, a note without a hold, the epoch 7
+/// again: nothing more. The epoch 8 held past it: said, `epochs.stalls` at 2. Only background
+/// batches open: the delay `gpu.epoch.background_stall_ms`. Faults seen failing: the note thrown
+/// away, nothing said; the epoch said set back on an empty note, the epoch 7 said twice.
+#[test]
+fn an_epoch_held_past_its_delay_is_said_once() {
+    let mut options = DeviceOptions::default();
+    options.watch.epoch.stall_ms = 10;
+    let device = device(&options);
+    let hold = |held: Option<crate::EpochHold>| {
+        reference(&device).hold_epochs(held);
+        device.serve_objects().epoch_stalled
+    };
+    let stalls = || device.epoch_reading()[3];
+    assert_eq!(hold(Some(epoch_hold(7, 5, 1, 0))), None);
+    assert!(device.watch.service_due_set(), "a deadline of service set");
+    assert_eq!(stalls(), 0);
+    let said = hold(Some(epoch_hold(7, 12, 1, 0)));
+    assert_eq!(said.map(|said| said.epoch), Some(7));
+    assert_eq!(stalls(), 1);
+    assert_eq!(device.epoch_reading()[1], 1, "epochs.open_batches");
+    for _ in 0..3 {
+        assert_eq!(hold(Some(epoch_hold(7, 12, 1, 0))), None);
+    }
+    assert_eq!(hold(None), None);
+    assert_eq!(
+        device.epoch_reading()[0],
+        0,
+        "epochs.held_ms with no hold read"
+    );
+    assert_eq!(hold(Some(epoch_hold(7, 12, 1, 0))), None);
+    assert_eq!(stalls(), 1);
+    assert_eq!(
+        hold(Some(epoch_hold(8, 12, 1, 0))).map(|said| said.epoch),
+        Some(8)
+    );
+    assert_eq!(stalls(), 2);
+    // Only background batches: a minute by default.
+    assert_eq!(hold(Some(epoch_hold(9, 12, 1, 1))), None);
+    assert_eq!(
+        hold(Some(epoch_hold(9, 60_001, 1, 1))).map(|said| said.epoch),
+        Some(9)
+    );
+    assert_eq!(stalls(), 3);
+}

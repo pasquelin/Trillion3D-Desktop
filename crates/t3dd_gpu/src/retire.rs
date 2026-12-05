@@ -41,16 +41,18 @@
 
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::time::Duration;
 use std::sync::{Mutex, PoisonError, TryLockError};
+use std::time::Instant;
 
 use t3dd_alloc::MemoryAccount;
 use t3dd_alloc::{ZeroedRefused, zeroed_atomics_u64};
-use t3dd_base::RawHandle;
+use t3dd_base::{NS_PER_MS, RawHandle};
 use t3dd_collections::{BoundedQueue, NameId, RankStock};
 use t3dd_journal::journal;
 use t3dd_module::ServiceRequester;
 
-use crate::backend::objects::{NativeSlot, NotYet, Released};
+use crate::backend::objects::{EpochHold, NativeSlot, NotYet, Released};
 use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::binding::{SamplerDesc, ViewResource};
 use crate::device::GpuDevice;
@@ -822,6 +824,9 @@ pub struct ServiceReport {
     /// The empty blocks given back under a critical pressure, and those whose destruction was
     /// refused. No event says it yet: it is read here.
     pub trim: TrimReport,
+    /// The epoch held past its delay that this service point says, once per epoch: the service
+    /// of the module emits `gpu.epoch_stalled` for it.
+    pub epoch_stalled: Option<EpochHold>,
 }
 
 /// The part of a device that holds its objects, made once at the opening.
@@ -863,6 +868,21 @@ pub(crate) struct DeviceObjects {
     /// The request at the head that waits; its lock is held for a whole service point, one at
     /// a time.
     held: Mutex<Option<Retired>>,
+    /// `gpu.epoch.stall_ms`, which takes effect at once.
+    stall_ms: AtomicU32,
+    /// `gpu.epoch.background_stall_ms`, which takes effect at once.
+    background_stall_ms: AtomicU32,
+    /// The last epoch said held, plus one; 0 for none. Never set back: the epochs only rise.
+    epoch_said: AtomicU64,
+    /// The epochs said by `gpu.epoch_stalled` since the opening: `epochs.stalls`.
+    epoch_stalls: AtomicU64,
+    /// How long the epochs had been held at the last service point that read them, in
+    /// nanoseconds, 0 when they advanced: `epochs.held_ms`.
+    epochs_held_ns: AtomicU64,
+    /// The batches open that held them then: `epochs.open_batches`.
+    epochs_open: AtomicU64,
+    /// Those of them that are background batches: `epochs.open_background`.
+    epochs_open_background: AtomicU64,
     /// What asks the service of the module whose device this is: none for a device opened
     /// outside a module, whose owner serves it itself; its watcher holds a copy.
     pub(crate) requester: Option<ServiceRequester>,
@@ -910,6 +930,13 @@ impl DeviceObjects {
             waiting_on_views: AtomicU32::new(0),
             last_waiting: AtomicU32::new(0),
             held: Mutex::new(None),
+            stall_ms: AtomicU32::new(options.watch.stall_ms()?),
+            background_stall_ms: AtomicU32::new(options.watch.background_stall_ms()?),
+            epoch_said: AtomicU64::new(0),
+            epoch_stalls: AtomicU64::new(0),
+            epochs_held_ns: AtomicU64::new(0),
+            epochs_open: AtomicU64::new(0),
+            epochs_open_background: AtomicU64::new(0),
             requester: None,
             sizes,
         })
@@ -929,6 +956,12 @@ impl DeviceObjects {
         if let Some(requester) = &self.requester {
             requester.request();
         }
+    }
+
+    /// `gpu.epoch.stall_ms` as it holds now.
+    pub(crate) fn stall_ms(&self) -> u32 {
+        // Relaxed: a value of a setting, read alone.
+        self.stall_ms.load(Ordering::Relaxed)
     }
 
     /// From this size on, a resource has an allocation of its own.
@@ -1031,6 +1064,79 @@ impl GpuDevice {
         ]
         .into_iter()
         .fold(0, u32::saturating_add)
+    }
+
+    /// Takes `gpu.epoch.stall_ms` and `gpu.epoch.background_stall_ms`, which take effect at once:
+    /// the next service point compares the epochs held to them, and the watcher brings its
+    /// deadline of service within the first from its next turn. Values from the registry, within
+    /// their ranges.
+    pub(crate) fn set_epoch_delays(&self, stall_ms: u32, background_stall_ms: u32) {
+        let objects = &self.objects;
+        // Relaxed: values of settings, each read alone.
+        objects.stall_ms.store(stall_ms, Ordering::Relaxed);
+        objects
+            .background_stall_ms
+            .store(background_stall_ms, Ordering::Relaxed);
+        self.watch.set_stall_ms(stall_ms);
+    }
+
+    /// The epochs as the last service point that read them found them, for `gpu.status`: how long
+    /// they had been held, in milliseconds (0 when they advanced or nothing was read), the
+    /// batches open that held them, those of the background, and the epochs said by
+    /// `gpu.epoch_stalled` since the opening. Four atomic loads.
+    pub fn epoch_reading(&self) -> [u64; 4] {
+        let objects = &self.objects;
+        // Relaxed: counts shown, never a proof.
+        [
+            objects.epochs_held_ns.load(Ordering::Relaxed) / NS_PER_MS,
+            objects.epochs_open.load(Ordering::Relaxed),
+            objects.epochs_open_background.load(Ordering::Relaxed),
+            objects.epoch_stalls.load(Ordering::Relaxed),
+        ]
+    }
+
+    /// Weighs the hold of the epochs a service point read (`docs/design/gpu.md` amendment 26
+    /// line 2 (d)): its delay is `gpu.epoch.stall_ms` while a batch of an image is open, else
+    /// `gpu.epoch.background_stall_ms`; held past it, an epoch never said is said once, and given
+    /// back; held within it, the watcher asks the service at the instant it passes. A note without
+    /// a hold changes nothing but the reading. No allocation, no lock.
+    fn weigh_epoch_hold(&self, hold: Option<EpochHold>) -> Option<EpochHold> {
+        let objects = &self.objects;
+        // Relaxed: counts shown, never a proof.
+        objects
+            .epochs_held_ns
+            .store(hold.map_or(0, |hold| hold.held.0), Ordering::Relaxed);
+        objects
+            .epochs_open
+            .store(hold.map_or(0, |hold| hold.open_batches), Ordering::Relaxed);
+        objects.epochs_open_background.store(
+            hold.map_or(0, |hold| hold.open_background),
+            Ordering::Relaxed,
+        );
+        let hold = hold?;
+        let delay_ms = if hold.open_batches > hold.open_background {
+            objects.stall_ms()
+        } else {
+            // Relaxed: a value of a setting, read alone.
+            objects.background_stall_ms.load(Ordering::Relaxed)
+        };
+        let delay = u64::from(delay_ms).saturating_mul(NS_PER_MS);
+        if hold.held.0 > delay {
+            let said = hold.epoch.saturating_add(1);
+            // Relaxed: one service point at a time reads and writes it, under the lock of the
+            // head; `fetch_max` keeps it from ever going back.
+            if objects.epoch_said.fetch_max(said, Ordering::Relaxed) < said {
+                objects.epoch_stalls.fetch_add(1, Ordering::Relaxed);
+                return Some(hold);
+            }
+            return None;
+        }
+        let left = Duration::from_nanos(delay - hold.held.0);
+        let now = Instant::now();
+        if let Some(at) = now.checked_add(left) {
+            self.watch.ask_service_at(at, self.backend_ref());
+        }
+        None
     }
 
     /// Its upload ring.
@@ -1179,11 +1285,13 @@ impl GpuDevice {
             }
         };
         let backend = self.backend_ref();
-        if let Some(refusal) = backend.service().growth_refused {
+        let note = backend.service();
+        if let Some(refusal) = note.growth_refused {
             self.image.say_growth_refused(refusal);
         }
         let mut report = ServiceReport {
             budget: objects.budget.read(backend.memory()),
+            epoch_stalled: self.weigh_epoch_hold(note.epochs_held),
             ..ServiceReport::default()
         };
         // Under a critical pressure, a trim only once a block became empty since the last

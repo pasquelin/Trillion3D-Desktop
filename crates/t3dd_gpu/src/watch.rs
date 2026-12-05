@@ -137,6 +137,14 @@ struct WatchShared {
     tools: ToolWaits,
     /// `gpu.watch.hang_ms`: how long one wait of the watcher lasts at most.
     hang_ms: AtomicU32,
+    /// `gpu.epoch.stall_ms`, as the layer keeps it: how far the watcher brings the deadline of
+    /// service while images pass.
+    stall_ms: AtomicU32,
+    /// The deadline of service, in nanoseconds of the monotonic clock since `origin`, `u64::MAX`
+    /// for none: passed, the watcher asks the service of the module once. Brought nearer only,
+    /// by `fetch_min`: by the layer at the deadline of an epoch held, and by the watcher itself
+    /// while the card reaches values submitted (`docs/design/gpu.md` amendment 26 line 2 (e)).
+    service_due: AtomicU64,
     /// The watcher sleeps without a deadline: an arm wakes it.
     idle: AtomicBool,
     /// The device drops: the watcher ends at its next return.
@@ -177,6 +185,9 @@ struct WatchShared {
     /// For the tests: the waits the watcher made.
     #[cfg(test)]
     waits: AtomicU64,
+    /// For the tests: the services the watcher asked at a deadline of service.
+    #[cfg(test)]
+    service_asks: AtomicU64,
 }
 
 impl WatchShared {
@@ -401,6 +412,10 @@ impl DeviceWatch {
                     grown_at_end: AtomicU32::new(0),
                 },
                 hang_ms: AtomicU32::new(hang_ms),
+                stall_ms: AtomicU32::new(u32::MAX),
+                service_due: AtomicU64::new(u64::MAX),
+                #[cfg(test)]
+                service_asks: AtomicU64::new(0),
                 idle: AtomicBool::new(false),
                 stop: AtomicBool::new(false),
                 ended: AtomicBool::new(false),
@@ -427,6 +442,37 @@ impl DeviceWatch {
             backend: OnceLock::new(),
             read_max_bytes: AtomicU64::new(read_max_bytes),
         }
+    }
+
+    /// Takes `gpu.epoch.stall_ms`, as the layer keeps it: how far the watcher brings the deadline
+    /// of service while images pass, from its next turn.
+    pub(crate) fn set_stall_ms(&self, stall_ms: u32) {
+        // Relaxed: a value of a setting, read alone by the watcher.
+        self.shared.stall_ms.store(stall_ms, Ordering::Relaxed);
+    }
+
+    /// Brings the deadline of service to `at` when it is nearer than the one set (`fetch_min`),
+    /// and wakes the watcher when it sleeps past it: the service of the module is asked once at
+    /// `at`. From any thread, off the frame; no allocation, no lock.
+    pub(crate) fn ask_service_at(&self, at: Instant, backend: &dyn DeviceBackend) {
+        let shared = &self.shared;
+        let due = shared.since_origin(at);
+        // SeqCst: as an arm, read by the watcher after it publishes its own deadline.
+        if shared.service_due.fetch_min(due, Ordering::SeqCst) > due {
+            shared.wake_if_sooner(backend, NativeQueue(0), u64::MAX, Some(at));
+        }
+    }
+
+    /// For the tests: the services the watcher asked at a deadline of service.
+    #[cfg(test)]
+    pub(crate) fn service_asks(&self) -> u64 {
+        self.shared.service_asks.load(Ordering::SeqCst)
+    }
+
+    /// For the tests: whether a deadline of service is set.
+    #[cfg(test)]
+    pub(crate) fn service_due_set(&self) -> bool {
+        self.shared.service_due.load(Ordering::SeqCst) != u64::MAX
     }
 
     /// Takes a change of `gpu.read.max_bytes`: the next read of a command reads it.
@@ -577,6 +623,8 @@ impl GpuDevice {
             stack_bytes: None,
             occupancy: CoreOccupancy::Sleeping,
         };
+        // The delay the watcher brings the deadline of service to while images pass.
+        self.watch.set_stall_ms(self.objects.stall_ms());
         let shared = Arc::clone(&self.watch.shared);
         let backend = Arc::clone(&self.backend);
         let requester = self.objects.requester.clone();
@@ -1007,12 +1055,18 @@ fn watch(
     // Per native queue, the value the card reached as the watcher last looked: read once per
     // turn.
     let mut completed: Vec<u64> = vec![0; shared.submitted.len()];
+    // The same, as the watcher looked the turn before: a value reached since says an image
+    // passed.
+    let mut before: Vec<u64> = vec![0; shared.submitted.len()];
     // The deadline of a hang: set at the first wait for a value, set again once a value is
     // reached or once it passed; never moved later by a wake nor by the nearer deadline of a
     // tool, and brought back at each turn within `gpu.watch.hang_ms` as it reads then.
     let mut hang_at: Option<Instant> = None;
     while !shared.stop.load(Ordering::SeqCst) {
         read_card(backend, &mut completed);
+        let reached = completed.iter().zip(&before).any(|(now, was)| now > was);
+        before.copy_from_slice(&completed);
+        let due = serve_due(shared, reached, requester);
         refill(&shared.wakes, &mut wakes);
         wakes.retain(|arm| {
             let reached = reached_of(&completed, arm.wait.queue) >= arm.wait.value;
@@ -1033,7 +1087,13 @@ fn watch(
             if !anything_armed(shared, &completed) {
                 #[cfg(test)]
                 shared.idle_parks.fetch_add(1, Ordering::SeqCst);
-                thread::park();
+                // Asleep until an arm, or until the deadline of service when one is set.
+                match due {
+                    Some(due) => {
+                        thread::park_timeout(due.saturating_duration_since(Instant::now()))
+                    }
+                    None => thread::park(),
+                }
             }
             shared.idle.store(false, Ordering::SeqCst);
             continue;
@@ -1058,6 +1118,8 @@ fn watch(
         // At most until the nearest deadline of a wait of a tool: its place is given back at
         // its deadline, never later.
         let until = nearest.map_or(deadline, |nearest| nearest.min(deadline));
+        // And at most until the deadline of service.
+        let until = due.map_or(until, |due| due.min(until));
         shared.publish(&armed, until);
         // A handle or a tool pushed before the publication, which the watcher has room to take,
         // or a value armed on a queue it does not await: its pusher may have read what was
@@ -1090,6 +1152,55 @@ fn watch(
     // woken by the one that pushed it.
     shared.end_service();
     let_go_of_waits(shared, &mut wakes, &mut tools);
+}
+
+/// The deadline of service at this turn of the watcher (`docs/design/gpu.md` amendment 26 line 2
+/// (e)): passed, it is cleared from the value read (a deadline set meanwhile is kept) and the
+/// service of the module is asked, once; then `reached`, a value submitted reached since the turn
+/// before, brings it to `stall_ms` from now when it lies further or is not set, so that the last
+/// image is always followed by one service point. The deadline left, as an instant. One atomic
+/// load per turn, and a write at most once per `stall_ms` while images pass.
+fn serve_due(
+    shared: &WatchShared,
+    reached: bool,
+    requester: Option<&ServiceRequester>,
+) -> Option<Instant> {
+    let now = Instant::now();
+    let now_ns = shared.since_origin(now);
+    // SeqCst: as the arms, against the layer that sets it then reads what the watcher published.
+    let mut due = shared.service_due.load(Ordering::SeqCst);
+    if due != u64::MAX && due <= now_ns {
+        let cleared =
+            shared
+                .service_due
+                .compare_exchange(due, u64::MAX, Ordering::SeqCst, Ordering::SeqCst);
+        match cleared {
+            Ok(_) => {
+                #[cfg(test)]
+                shared.service_asks.fetch_add(1, Ordering::SeqCst);
+                if let Some(requester) = requester {
+                    requester.request();
+                }
+                due = u64::MAX;
+            }
+            // Set nearer meanwhile: kept, served at the next turn, at once.
+            Err(now_set) => due = now_set,
+        }
+    }
+    if reached {
+        // Relaxed: a value of a setting, read alone.
+        let stall = u64::from(shared.stall_ms.load(Ordering::Relaxed)).saturating_mul(NS_PER_MS);
+        let next = now_ns.saturating_add(stall);
+        if due > next {
+            due = shared
+                .service_due
+                .fetch_min(next, Ordering::SeqCst)
+                .min(next);
+        }
+    }
+    (due != u64::MAX)
+        .then(|| shared.origin.checked_add(Duration::from_nanos(due)))
+        .flatten()
 }
 
 /// Wakes every handle armed and every tool that waits, those the watcher took and those still
@@ -1252,6 +1363,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::backend::DeviceOptions;
+    use crate::backend::objects::EpochHold;
     use crate::model::error::codes;
     use crate::queue::QueueRole;
     use crate::retire::tests::{device, device_counting_completed, reference};
@@ -2137,5 +2249,104 @@ pub(crate) mod tests {
     /// A device without a watcher whose boxes of the waits hold one thread.
     fn device_of_one_waiter() -> GpuDevice {
         device(&options(1, GpuWatchSettings::HANG_MS_DEFAULT))
+    }
+
+    /// Fixed (test): the delay of an epoch of an image in the tests of the deadline of service.
+    const STALL_MS: u32 = 50;
+    /// Fixed (test): the delay of the test of the images, short so that its window holds ten.
+    const IMAGE_STALL_MS: u32 = 20;
+    /// Fixed (test): how long the images pass, and how long the rest after them lasts.
+    const WINDOW: Duration = Duration::from_millis(200);
+    /// Fixed (test): the time between two images.
+    const IMAGE_STEP: Duration = Duration::from_millis(2);
+    /// Fixed (test): a turn of the watcher on a loaded machine, the margin of a deadline.
+    const TURN: Duration = Duration::from_millis(25);
+
+    /// Options whose delay of an epoch of an image is `stall_ms`.
+    fn stall_options(stall_ms: u32) -> DeviceOptions {
+        let mut options = DeviceOptions::default();
+        options.watch.epoch.stall_ms = stall_ms;
+        options
+    }
+
+    /// `a_held_epoch_wakes_the_service_at_its_deadline` (`docs/design/gpu.md` amendment 26 line 2):
+    /// a device of the reference with its watcher, an epoch held for 5 ms under a delay of 50 ms,
+    /// no other service point asked: the watcher asks one between 45 and 50 ms later, plus a turn
+    /// of its own, and that service point says the epoch. Fault seen failing: the deadline never
+    /// counted by the watcher, no service point follows.
+    #[test]
+    fn a_held_epoch_wakes_the_service_at_its_deadline() -> Outcome {
+        let scheduler = scheduler()?;
+        let device = watched(&stall_options(STALL_MS), &scheduler)?;
+        let asks = device.watch.service_asks();
+        let began = Instant::now();
+        reference(&device).hold_epochs(Some(EpochHold {
+            epoch: 7,
+            held: nanos(Duration::from_millis(5)),
+            open_batches: 1,
+            open_background: 0,
+        }));
+        assert_eq!(device.serve_objects().epoch_stalled, None);
+        assert!(
+            until(|| device.watch.service_asks() > asks),
+            "no service point followed"
+        );
+        let after = began.elapsed();
+        let earliest = Duration::from_millis(u64::from(STALL_MS) - 5);
+        let latest = Duration::from_millis(u64::from(STALL_MS)) + TURN;
+        assert!(
+            (earliest..=latest).contains(&after),
+            "the service point came {after:?} after the hold"
+        );
+        assert_eq!(
+            device.serve_objects().epoch_stalled.map(|hold| hold.epoch),
+            Some(7)
+        );
+        drop(device);
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// `images_bring_a_service_point_every_stall_delay` (`docs/design/gpu.md` amendment 26 line 2
+    /// (e)): the reference and its watcher, `gpu.epoch.stall_ms` at 20, a deadline of a minute set
+    /// first: images submitted and reached for 200 ms, without a destruction, bring 8 to 11
+    /// service points; the last image is followed by one, within 20 ms; then none at rest. Faults
+    /// seen failing: the watcher sets nothing, no service point; it sets a deadline only when none
+    /// is set, one service point.
+    #[test]
+    fn images_bring_a_service_point_every_stall_delay() -> Outcome {
+        let scheduler = scheduler()?;
+        let device = watched(&stall_options(IMAGE_STALL_MS), &scheduler)?;
+        device.watch.ask_service_at(
+            Instant::now() + Duration::from_secs(60),
+            device.backend_ref(),
+        );
+        let asks = device.watch.service_asks();
+        let began = Instant::now();
+        while began.elapsed() < WINDOW {
+            let point = submitted(&device);
+            reach(&device, point);
+            thread::sleep(IMAGE_STEP);
+        }
+        let during = device.watch.service_asks() - asks;
+        thread::sleep(WINDOW);
+        let after = device.watch.service_asks() - asks - during;
+        thread::sleep(WINDOW);
+        let at_rest = device.watch.service_asks() - asks - during - after;
+        assert!(
+            (8..=11).contains(&during),
+            "{during} service points while images passed"
+        );
+        // The service point that follows the last image comes within `stall_ms` of it: before
+        // the count of the window, when a deadline set by an image before passed just after it,
+        // or after.
+        assert!(
+            after <= 1 && (9..=12).contains(&(during + after)),
+            "{during} service points while images passed, {after} after"
+        );
+        assert_eq!(at_rest, 0, "none at rest");
+        drop(device);
+        scheduler.stop();
+        Ok(())
     }
 }
