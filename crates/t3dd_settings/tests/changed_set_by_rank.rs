@@ -101,3 +101,26 @@ fn a_changed_set_is_read_by_its_rank() {
         }
     }
 }
+
+#[test]
+fn the_next_pass_clears_what_a_pass_changed() {
+    let mut registry = registry();
+    let second = write(&mut registry, "rank.depth", 9);
+    assert_eq!(second.len(), 1, "{second:?}");
+    // A pass that changes the other set: the set changed before reads nothing any more.
+    let first = write(&mut registry, "rank.count", 7);
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_ne!(first, second);
+    assert!(registry.changed_set(second[0]).is_none());
+    assert!(registry.changed_set(first[0]).is_some());
+    // A pass that changes nothing: no set reads as changed, no bit stays raised.
+    let mut batch = SettingsBatch::new();
+    batch.now = Nanos(2);
+    let mut out = VersionOut::new();
+    assert!(registry.apply_batch(&mut batch, &mut out).is_none());
+    assert!(out.changed_sets.is_empty());
+    assert_eq!(registry.changed_sets().count(), 0);
+    for rank in 0..registry.set_count() {
+        assert!(registry.changed_set(rank).is_none(), "rank {rank}");
+    }
+}

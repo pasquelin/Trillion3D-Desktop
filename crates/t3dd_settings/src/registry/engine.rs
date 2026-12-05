@@ -74,6 +74,10 @@ pub(crate) struct Pass {
     /// Whether a swap of the file of the project lowered the cap of every list in the pass: a
     /// shape compiled before at the former cap is judged again as it comes in.
     list_cap_lowered: bool,
+    /// The rank of each set whose changed bits a pass raised, once each, since the opening of
+    /// the pass that last cleared them: the next opening clears these sets only, never a walk of
+    /// every set. Room for every set is reserved at the freeze: a pass never grows it.
+    marked_sets: Vec<usize>,
 }
 
 /// A value that began to wait for the reload of its target, that changed while it waits, or
@@ -181,17 +185,20 @@ impl SettingsRegistry {
     }
 
     /// Opens the pass of a service batch, at `now`, `subscribed` when `setting.changed` has a
-    /// subscriber: the answers of the former pass go to be freed, the changed bits of the sets
-    /// are cleared, the facts whose wait is over apply, and so do the values imposed or
+    /// subscriber: the answers of the former pass go to be freed, the changed bits it raised are
+    /// cleared, the facts whose wait is over apply, and so do the values imposed or
     /// released since. Nothing when a pass is open already.
     pub fn open_pass(&mut self, now: Nanos, subscribed: bool, out: &mut VersionOut) {
         if self.pass.open {
             return;
         }
         out.clear();
-        for state in &mut self.sets {
-            state.changed.clear();
+        for &set in &self.pass.marked_sets {
+            if let Some(state) = self.sets.get_mut(set) {
+                state.changed.clear();
+            }
         }
+        self.pass.marked_sets.clear();
         self.pass.open = true;
         self.pass.now = now;
         self.pass.subscribed = subscribed;
@@ -307,6 +314,20 @@ impl SettingsRegistry {
         self.pass.number = None;
         self.pass.born.clear();
         version
+    }
+
+    /// Reserves, once every set is declared, room for each in the list of the sets a pass
+    /// marked: a pass then never grows it.
+    pub(crate) fn reserve_marked_sets(&mut self) {
+        let room = self.sets.len().saturating_sub(self.pass.marked_sets.len());
+        self.pass.marked_sets.reserve_exact(room);
+    }
+
+    /// Takes the sets of `from` and the list of those whose changed bits are raised: a copy
+    /// of the registry clears what it copied, and nothing else.
+    pub(crate) fn copy_sets_from(&mut self, from: &SettingsRegistry) {
+        self.sets.clone_from(&from.sets);
+        self.pass.marked_sets.clone_from(&from.pass.marked_sets);
     }
 
     /// Moves into `into` the user profiles whose own source the registry posed itself since
@@ -3866,6 +3887,7 @@ impl SettingsRegistry {
                 if let Some(state) = self.sets.get_mut(set) {
                     if state.changed.is_clear() {
                         out.changed_sets.push(set);
+                        self.pass.marked_sets.push(set);
                     }
                     state.changed.mark(field);
                 }
@@ -5278,6 +5300,37 @@ mod tests {
         #[setting(default = SettingList::new(), machine = none, origin = "reasoning: a test",
                   scope = user, sources = "user", writer = player)]
         pins: SettingList<u32>,
+    }
+
+    #[test]
+    fn the_list_of_the_sets_a_pass_marks_never_grows() {
+        // Room for every set from the freeze: a pass that marks each set allocates nothing for
+        // the list, and the next one clears it.
+        let mut start = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        for decl in [WalkSettings::DECL, PinSettings::DECL] {
+            if let Err(error) = start.add_set(ModuleName("mark"), decl) {
+                panic!("the set is declared: {error}");
+            }
+        }
+        let Ok((mut registry, _)) = start.freeze() else {
+            panic!("the registry freezes");
+        };
+        assert!(registry.pass.marked_sets.capacity() >= registry.sets.len());
+        let room = registry.pass.marked_sets.capacity();
+        let mut out = VersionOut::new();
+        registry.open_pass(Nanos(1), false, &mut out);
+        for set in 0..registry.sets.len() {
+            if let Some(state) = registry.sets.get_mut(set) {
+                state.changed.mark(FieldIndex(0));
+            }
+            registry.pass.marked_sets.push(set);
+        }
+        assert_eq!(registry.pass.marked_sets.capacity(), room);
+        let _ = registry.close_pass(&mut out);
+        registry.open_pass(Nanos(2), false, &mut out);
+        assert!(registry.pass.marked_sets.is_empty());
+        assert!(registry.sets.iter().all(|state| state.changed.is_clear()));
+        let _ = registry.close_pass(&mut out);
     }
 
     #[test]
