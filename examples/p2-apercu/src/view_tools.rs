@@ -165,10 +165,9 @@ impl Slot {
     }
 
     /// Why its tool waits, greyed, as `held` holds, if it does: it edits the world while one is
-    /// being made, which its command refuses ([`Action::waits_while`]).
+    /// being made, which its command refuses ([`Action::waits_for`]).
     fn waits(self, held: Held) -> Option<Label> {
-        let why = held.refused?;
-        self.rule()?.waits_while(true).then_some(why)
+        self.rule()?.waits_for(held.refused)
     }
 }
 
@@ -888,12 +887,9 @@ impl ViewTools {
             Bar::Column => column(chosen).get(index).and_then(|slot| slot.waits(held)),
             Bar::Row => None,
         };
-        match why {
-            Some(why) => ToolTip {
-                explains: Some(why),
-                ..said
-            },
-            None => said,
+        ToolTip {
+            explains: why.or(said.explains),
+            ..said
         }
     }
 
@@ -1045,7 +1041,7 @@ impl ViewTools {
         // it): one rule for the three.
         let by_rule = |action: Action, rule: Action| {
             if rule.key_heard(held.in_front, held.chosen.is_some())
-                && !rule.waits_while(held.refused.is_some())
+                && rule.waits_for(held.refused).is_none()
             {
                 ToolAsk::Play(action)
             } else {
@@ -1055,15 +1051,17 @@ impl ViewTools {
         match (bar, intent) {
             // The tool that adds opens its list at a press: its line of the box plays.
             (Bar::Column, ToolIntent::Pressed(index)) => {
-                match column(held.chosen.is_some()).get(index).copied() {
-                    Some(Slot::AddShape) | None => ToolAsk::None,
-                    Some(slot) => match (slot.rule(), held.chosen) {
-                        (Some(Action::FrameChosen), Some(entity)) => {
-                            by_rule(Action::Frame(entity), Action::FrameChosen)
-                        }
-                        (Some(Action::FrameChosen), None) | (None, _) => ToolAsk::None,
-                        (Some(rule), _) => by_rule(rule, rule),
-                    },
+                let rule = column(held.chosen.is_some())
+                    .get(index)
+                    .and_then(|slot| slot.rule());
+                match (rule, held.chosen) {
+                    (Some(Action::CreateBox) | None, _) | (Some(Action::FrameChosen), None) => {
+                        ToolAsk::None
+                    }
+                    (Some(Action::FrameChosen), Some(entity)) => {
+                        by_rule(Action::Frame(entity), Action::FrameChosen)
+                    }
+                    (Some(rule), _) => by_rule(rule, rule),
                 }
             }
             (Bar::Column, ToolIntent::Chosen(ADD_SHAPE, 0)) => {

@@ -2468,10 +2468,9 @@ impl Palette {
 
     /// Why the thing at `category`, `index` cannot be placed now, if it is the one the engine
     /// places and it waits, by the rule its key and its row of a menu play by
-    /// ([`Action::waits_while`]).
+    /// ([`Action::waits_for`]).
     pub(crate) fn waits(&self, category: usize, index: usize) -> Option<Label> {
-        let why = self.refused?;
-        placed(category, index)?.waits_while(true).then_some(why)
+        placed(category, index)?.waits_for(self.refused)
     }
 }
 

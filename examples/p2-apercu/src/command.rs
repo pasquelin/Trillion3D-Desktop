@@ -3142,13 +3142,14 @@ impl Action {
     /// Whether it waits, its command refusing it for now: what edits the world while one is
     /// being made ([`crate::session::Editor::edits_refused`]).
     pub(crate) fn waits(self, editor: &crate::session::Editor) -> bool {
-        self.waits_while(editor.edits_refused().is_some())
+        self.waits_for(editor.edits_refused()).is_some()
     }
 
-    /// [`Self::waits`], what edits the world `refused` for now or not: for what holds that much of
-    /// the editor (the bars of tools over the view).
-    pub(crate) fn waits_while(self, refused: bool) -> bool {
-        refused && self.edits_the_world()
+    /// [`Self::waits`], `refused` saying why what edits the world is refused for now, if it is:
+    /// why it waits, if it does. For what holds that much of the editor (the bars of tools over
+    /// the view, the palette).
+    pub(crate) fn waits_for(self, refused: Option<Label>) -> Option<Label> {
+        refused.filter(|_| self.edits_the_world())
     }
 
     /// Whether its command edits the world, and so is refused while a world is being made: the
