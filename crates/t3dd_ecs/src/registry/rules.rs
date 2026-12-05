@@ -883,6 +883,7 @@ mod tests {
         assert_eq!(EcsChunkSettings::UNREAD_L1D_BYTES_DEFAULT, 32 * KIB);
         assert_eq!(EcsLogSettings::RETAINED_TICKS_RANGE, 2..=65_536);
         assert_eq!(EcsDeferredSettings::default().reference_depth, 16);
+        assert_eq!(EcsDeferredSettings::default().judged_room, 16);
         assert_eq!(EcsDeferredSettings::default().cached_types, 8);
         // The bounds the world held its values within.
         let bounds = |range: &RangeInclusive<u32>| (*range.start(), *range.end());
