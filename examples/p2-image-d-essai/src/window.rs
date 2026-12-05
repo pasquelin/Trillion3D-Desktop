@@ -26,14 +26,15 @@ use raw_window_handle::{
 };
 use t3dd_base::{FrameIndex, NanoDuration};
 use t3dd_gpu::{
-    AccessMask, DisplayLinkDesc, DisplayLinkSink, FinalPath, FinalStep, FrameRateRange, GpuDevice,
-    GpuSurface, Layout, MainThreadToken, OutputLastWrite, StageMask, SurfaceColorSpace,
-    SurfaceDesc, SurfaceTarget, SurfaceWindow, TextureFormat, TextureId,
+    AccessMask, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink, FinalPath, FinalStep,
+    FrameRateRange, GpuDevice, GpuSurface, Layout, MainThreadToken, OutputLastWrite, StageMask,
+    SurfaceColorSpace, SurfaceDesc, SurfaceTarget, SurfaceWindow, TextureFormat, TextureId,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::monitor::MonitorHandle;
 use winit::window::{Window, WindowId};
 
 use crate::{Options, Outcome, Session, WindowRun};
@@ -46,7 +47,7 @@ const LAYER_FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
 /// admits, so that a late image is never shown late by more than one period.
 const LINK_LATENCY_FRAMES: u8 = 2;
 
-/// Fixed (default): the rate asked of the link when the screen gives none, in hertz.
+/// Fixed (default): the rate asked of the link when the screen of the window gives none, in hertz.
 const ASSUMED_RATE_HZ: f32 = 60.0;
 
 /// Fixed (format): the millihertz of a hertz.
@@ -101,7 +102,7 @@ pub(crate) struct PhaseTimes {
 pub(crate) struct WindowReport {
     /// The size of the images, in pixels.
     pub(crate) extent: [u32; 2],
-    /// The rate the link was asked, in hertz.
+    /// The rate the link was asked last, in hertz: the one of the screen of the window.
     pub(crate) rate_hz: f32,
     /// The times of each phase.
     pub(crate) phases: [PhaseTimes; PHASES.len()],
@@ -111,6 +112,8 @@ pub(crate) struct WindowReport {
     pub(crate) presented_times: usize,
     /// The first refusal of a presentation, if any.
     pub(crate) first_refusal: Option<String>,
+    /// Whether the device was closed once the host stopped.
+    pub(crate) closed_after_stop: bool,
 }
 
 impl WindowReport {
@@ -118,12 +121,13 @@ impl WindowReport {
     pub(crate) fn lines(&self) -> String {
         let mut text = format!(
             "window of {}x{} pixels, display link at {} Hz, {} times of presentation, {} \
-             acquisitions past the bound of the layer",
+             acquisitions past the bound of the layer; the device closed after the stop: {}",
             self.extent[0],
             self.extent[1],
             self.rate_hz,
             self.presented_times,
-            self.expired_acquisitions
+            self.expired_acquisitions,
+            self.closed_after_stop
         );
         for (name, phase) in PHASES.iter().zip(&self.phases) {
             let mean = phase.gaps_us.checked_div(phase.gaps).unwrap_or(0);
@@ -159,6 +163,10 @@ struct Shown<'o> {
     run: WindowRun,
     session: Option<Session>,
     window: Option<Arc<Window>>,
+    /// The control of the display link, set on the main thread, and the proof of it.
+    link: Option<(DisplayLinkControl, MainThreadToken)>,
+    /// The screen the window was on when the rate of the link was set.
+    screen: Option<MonitorHandle>,
     output: Option<TextureId>,
     presenter: Option<JoinHandle<()>>,
     back: Option<Receiver<Returned>>,
@@ -179,6 +187,8 @@ pub(crate) fn show(options: &Options, run: WindowRun, backup: PathBuf) -> Outcom
         run,
         session: None,
         window: None,
+        link: None,
+        screen: None,
         output: None,
         presenter: None,
         back: None,
@@ -215,10 +225,8 @@ impl Shown<'_> {
         );
         let size = window.inner_size();
         self.extent = [size.width, size.height];
-        self.rate_hz = window
-            .current_monitor()
-            .and_then(|monitor| monitor.refresh_rate_millihertz())
-            .map_or(ASSUMED_RATE_HZ, |millihertz| millihertz as f32 / MILLIHERTZ);
+        self.screen = window.current_monitor();
+        self.rate_hz = rate_of(self.screen.as_ref());
         let output = session.draw(self.extent, LAYER_FORMAT, self.options.wait())?;
         self.output = Some(output);
         let device = session.device()?;
@@ -244,16 +252,11 @@ impl Shown<'_> {
             .name("p2-presentation".into())
             .spawn(move || present_by_the_link(&lent, &give_back, &weak, output, &shared))?;
         let main = MainThreadToken::new(&device).ok_or("the window is made on the main thread")?;
-        let rate = FrameRateRange {
-            minimum_hz: self.rate_hz,
-            maximum_hz: self.rate_hz,
-            preferred_hz: Some(self.rate_hz),
-        };
-        // The link lives with the surface; its settings are not changed here.
-        let _link = surface.display_link(
+        // The link lives with the surface; its rate follows the screen of the window.
+        let link = surface.display_link(
             &DisplayLinkDesc {
                 latency_frames: LINK_LATENCY_FRAMES,
-                rate,
+                rate: range_of(self.rate_hz),
             },
             DisplayLinkSink {
                 wake: presenter.thread().clone(),
@@ -268,7 +271,25 @@ impl Shown<'_> {
         self.back = Some(back);
         self.session = Some(session);
         self.window = Some(window);
+        self.link = Some((link, main));
         self.began = Some(Instant::now());
+        Ok(())
+    }
+
+    /// The window moved to another screen: the link is set to its rate, preferred, on the main
+    /// thread. Nothing when the screen is the same, or the link already ended.
+    fn follow_the_screen(&mut self) -> Outcome {
+        let (Some(window), Some((link, main))) = (&self.window, &self.link) else {
+            return Ok(());
+        };
+        let screen = window.current_monitor();
+        if screen == self.screen {
+            return Ok(());
+        }
+        let rate_hz = rate_of(screen.as_ref());
+        link.set_rate_range(range_of(rate_hz), *main)?;
+        self.screen = screen;
+        self.rate_hz = rate_hz;
         Ok(())
     }
 
@@ -289,13 +310,18 @@ impl Shown<'_> {
         let counters = surface.counters();
         let presented_times = surface.presented_times().len();
         // On the main thread: its layer leaves the view, its link ends.
+        self.link = None;
         drop(surface);
         let mut session = self.session.take().ok_or("no session")?;
-        if let Some(output) = self.output.take() {
-            session.destroy(output)?;
-        }
-        session.stop();
+        // The session stops whatever the giving back of the test pattern gave, then its refusal
+        // is said.
+        let destroyed = self
+            .output
+            .take()
+            .map_or(Ok(()), |output| session.destroy(output));
+        let closed_after_stop = session.stop();
         self.window = None;
+        destroyed?;
         Ok(WindowReport {
             extent: self.extent,
             rate_hz: self.rate_hz,
@@ -303,6 +329,7 @@ impl Shown<'_> {
             expired_acquisitions: counters.expired_acquisitions,
             presented_times,
             first_refusal,
+            closed_after_stop,
         })
     }
 
@@ -328,9 +355,22 @@ impl ApplicationHandler for Shown<'_> {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        if event == WindowEvent::CloseRequested && self.began.is_some() {
-            self.report = Some(self.close());
-            event_loop.exit();
+        if self.began.is_none() || self.report.is_some() {
+            return;
+        }
+        match event {
+            WindowEvent::CloseRequested => {
+                self.report = Some(self.close());
+                event_loop.exit();
+            }
+            // A move or a change of scale may put the window on another screen.
+            WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                if let Err(error) = self.follow_the_screen() {
+                    self.report = Some(Err(error));
+                    event_loop.exit();
+                }
+            }
+            _ => {}
         }
     }
 
@@ -434,6 +474,22 @@ fn present_by_the_link(
         std::thread::park();
     }
     let _ = give_back.send((surface, phases, first_refusal));
+}
+
+/// The rate of `screen`, in hertz; [`ASSUMED_RATE_HZ`] when it gives none.
+fn rate_of(screen: Option<&MonitorHandle>) -> f32 {
+    screen
+        .and_then(MonitorHandle::refresh_rate_millihertz)
+        .map_or(ASSUMED_RATE_HZ, |millihertz| millihertz as f32 / MILLIHERTZ)
+}
+
+/// The rates asked of the link for a screen of `rate_hz`: that rate, preferred.
+const fn range_of(rate_hz: f32) -> FrameRateRange {
+    FrameRateRange {
+        minimum_hz: rate_hz,
+        maximum_hz: rate_hz,
+        preferred_hz: Some(rate_hz),
+    }
 }
 
 /// A duration in whole microseconds.

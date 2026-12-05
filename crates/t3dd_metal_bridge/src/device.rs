@@ -3956,9 +3956,11 @@ pub(crate) mod tests {
     /// the wait by a batch that copies its buffers. The stop noted, then 100 ms, the destruction
     /// ends within 50 ms and a step of the close (and a slack of the machine), the objects kept
     /// and counted; a second note 100 ms after the first does not push the deadline; without a
-    /// note, the destruction lasts at least 150 ms. Fault seen failing: the deadline counted from the start of the destruction,
-    /// which then lasts 150 ms.
+    /// note, the destruction lasts at least 150 ms. Fault seen failing: the deadline counted from
+    /// the start of the destruction, which then lasts 150 ms. Its slack is under the 50 ms a fault
+    /// adds: played alone, one test at a time, off the load of the whole suite.
     #[test]
+    #[ignore = "run by the step bridge-alloc of tools/check.sh: a bound of time, one test at a time, off load"]
     fn close_counts_its_wait_from_the_stop_noted() {
         /// Fixed (test): the wait of the destruction.
         const CLOSE_WAIT: Duration = Duration::from_millis(150);

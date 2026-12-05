@@ -18,7 +18,7 @@
 //! ```text
 //! cargo run -p p2-image-d-essai -- [--project <dir>] [--file <path>] [--size <w>x<h>]
 //!                                  [--wait-ms <ms>] [--backend reference|metal]
-//!                                  [--window <ms> [--minimize-at-ms <ms>]]
+//!                                  [--window <ms> [--minimize-at-ms <ms>] [--minimized-ms <ms>]]
 //! ```
 //!
 //! The answer of `gpu.texture.export` is written on the standard output; what the example says
@@ -201,7 +201,7 @@ const DEFAULT_MINIMIZED_MS: u64 = 1_000;
 
 /// Fixed (format): what `--help` says.
 const USAGE: &str = "p2-image-d-essai: writes the test pattern of the engine to a PNG file, \
-without a window, on the reference backend.\n\
+without a window, on the reference backend or on Metal; or, under Metal, shows it in a window.\n\
 options:\n  --project <dir>   the folder of the project (default: p2-image-d-essai-capture-<your \
 name on the system> in the temporary folder of the system, p2-image-d-essai-capture without a \
 name it can use; each launch writes over it)\n  \
@@ -217,7 +217,7 @@ name it can use; each launch writes over it)\n  \
 writing it; the size is the window's, --size its size in pixels\n  \
 --minimize-at-ms <ms>    with --window, makes the window small at that time, then shows it \
 again\n  \
---minimized-ms <ms>      how long it stays small (default: 1000)";
+--minimized-ms <ms>      with --window, how long it stays small (default: 1000)";
 
 /// The folder of the project when `--project` is not given: the one of the person who launches
 /// the example, as the system names them.
@@ -269,7 +269,7 @@ impl Options {
         };
         let mut shown_ms = None;
         let mut minimize_at_ms = None;
-        let mut minimized_ms = DEFAULT_MINIMIZED_MS;
+        let mut minimized_ms = None;
         let mut arguments = arguments.into_iter();
         while let Some(option) = arguments.next() {
             if option == "--help" {
@@ -297,7 +297,7 @@ impl Options {
                 }
                 "--window" => shown_ms = Some(number_of(&option, &value)?),
                 "--minimize-at-ms" => minimize_at_ms = Some(number_of(&option, &value)?),
-                "--minimized-ms" => minimized_ms = number_of(&option, &value)?,
+                "--minimized-ms" => minimized_ms = Some(number_of(&option, &value)?),
                 _ => return Err(format!("unknown option {option}")),
             }
         }
@@ -306,12 +306,15 @@ impl Options {
                 options.window = Some(WindowRun {
                     shown_ms,
                     minimize_at_ms,
-                    minimized_ms,
+                    minimized_ms: minimized_ms.unwrap_or(DEFAULT_MINIMIZED_MS),
                 });
             }
             Some(_) => return Err("--window takes --backend metal: a window shows Metal's".into()),
             None if minimize_at_ms.is_some() => {
                 return Err("--minimize-at-ms takes --window".into());
+            }
+            None if minimized_ms.is_some() => {
+                return Err("--minimized-ms takes --window".into());
             }
             None => {}
         }
