@@ -887,6 +887,7 @@ fn mark_dirty(
         let depth_column = meta_column_if(depth_moved, &depths, id)?;
         let placed_column = meta_column_if(placed_moved, placement, id)?;
         let linked_column = meta_column_if(linked_moved, &parents, id)?;
+        let links_column = links.column::<HierarchyLinks>(id)?;
         let mut stop = false;
         let mut failure = Ok(());
         layouts.chunks_from(id, 0, &mut |block, rows| {
@@ -906,7 +907,7 @@ fn mark_dirty(
                 if !changed(depth_marks) && !changed(placed_marks) && !changed(linked_marks) {
                     return Ok(false);
                 }
-                let row_links = links.chunk::<HierarchyLinks>(id, block)?;
+                let row_links = links_column.chunk(block)?;
                 for (row, held) in row_links.rows().iter().enumerate() {
                     if !inputs_moved(depth_marks, placed_marks, linked_marks, row, compare) {
                         continue;

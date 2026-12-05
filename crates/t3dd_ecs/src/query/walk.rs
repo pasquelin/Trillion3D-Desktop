@@ -1019,8 +1019,8 @@ mod tests {
     }
 
     /// A walk finds the column of each type of the query once per archetype, never once per
-    /// chunk: the stores are resolved to their types, and their columns looked up, as many
-    /// times as there are types, whatever the count of chunks.
+    /// chunk: the columns are looked up as many times as there are types, whatever the count
+    /// of chunks.
     #[test]
     fn a_walk_resolves_its_columns_once_per_archetype() -> Result<(), EcsError> {
         let mut world = walk_world()?;

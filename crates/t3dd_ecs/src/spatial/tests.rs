@@ -467,6 +467,38 @@ fn measured_step(
     Ok((allocations, blocks))
 }
 
+/// The plan looks up each column of an archetype once, never once per chunk: in a forest four
+/// times larger, every row moved, the chunks of entities alone compared and the dirty nodes
+/// marked look up as many columns, though the chunks are more.
+#[test]
+fn the_plan_looks_up_its_columns_once_per_archetype() -> Result<(), EcsError> {
+    let mut seen = Vec::new();
+    for nodes in [880, 4 * 880] {
+        let mut world = world()?;
+        world.set_propagation_costs(DIRTY_TREES)?;
+        let made = shared::forest(&mut world, 5, 20, nodes)?;
+        let share = share_of(&world)?;
+        let mut passes = [PropagationState::for_world(&world)?];
+        // The first run compares nothing: the second compares every column.
+        play(&mut world, &share, &mut passes, &[], 0, true)?;
+        let step = open_moved_step(&mut world, &made, 1)?;
+        let before = crate::storage::resolutions();
+        let planned = plan_and_run(&mut passes[0], &share, step.start, None);
+        let looked_up = crate::storage::resolutions() - before;
+        world.abandon_step();
+        seen.push((planned?, looked_up));
+    }
+    let [(small_blocks, small), (large_blocks, large)] = seen[..] else {
+        return Err(EcsError::NoComponent);
+    };
+    assert!(large_blocks > small_blocks, "{seen:?}");
+    assert_eq!(
+        large, small,
+        "chunks of entities alone, then lookups: {seen:?}"
+    );
+    Ok(())
+}
+
 /// A world that grows between two steps: entities alone made by hundreds, some of them in an
 /// archetype the plan never saw, and trees, each a depth deeper than the last; then all
 /// moved, in series and by depths in turn. The keeper made the room of the lists of the plan
