@@ -107,6 +107,7 @@ pub(crate) fn open(
     let images = sizes.images_in_flight;
     let slice_us = options.watch.metal_slice_us()?;
     let snapshots = options.watch.snapshots()?;
+    let chunk_slots = options.objects.table_chunk_slots()?;
     let open_options = bridge::OpenOptions {
         api,
         queues: queue_count,
@@ -115,7 +116,7 @@ pub(crate) fn open(
         max_pipelines: widen(sizes.max_pipelines),
         max_accels: widen(sizes.max_accels),
         max_heaps: widen(sizes.max_heaps),
-        table_chunk_slots: options.objects.table_chunk_slots()?,
+        table_chunk_slots: chunk_slots,
         close_wait: Duration::from_millis(u64::from(options.watch.close_wait_ms()?)),
         close_step: Duration::from_micros(u64::from(options.watch.metal_close_step_us()?)),
         snapshots: NonZeroUsize::new(widen(snapshots)).unwrap_or(NonZeroUsize::MIN),
@@ -182,7 +183,7 @@ pub(crate) fn open(
         upload_regions: NonZeroUsize::new(widen(regions)).ok_or(GpuError::InvalidDescription {
             reason: "an upload ring without a region",
         })?,
-        objects: ObjectTable::new(tag, capacity),
+        objects: ObjectTable::new(tag, capacity, chunk_slots),
         service,
         service_sleep: ServiceSleep::default(),
         watch: Watch::new(
