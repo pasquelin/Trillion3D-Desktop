@@ -28,7 +28,7 @@
 mod backend;
 mod binding;
 mod commands;
-#[cfg(feature = "conformance")]
+#[cfg(any(test, feature = "conformance"))]
 pub mod conformance;
 mod device;
 mod encode;

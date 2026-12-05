@@ -27,7 +27,7 @@ pub(super) fn own_allocation(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseF
         pass.fill_buffer(start, WRITTEN);
         Ok(())
     })?;
-    let (batch, report) = stage.encode(QueueRole::Main, &[&fill])?;
+    let (batch, report) = stage.encode_unserved(QueueRole::Main, &[&fill])?;
     let value = stage.submit(QueueRole::Main, batch, &[])?;
     stage.reach(QueueRole::Main, value)?;
     if report.skipped[SkipReason::NotResidentYet as usize] == 1 && report.commands == 0 {

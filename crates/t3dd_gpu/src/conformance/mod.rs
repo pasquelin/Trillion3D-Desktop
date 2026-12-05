@@ -16,8 +16,14 @@
 //! (`Fixed (format)`): its tapes are the same on every realization, so that their footprints
 //! compare; none is a value of behaviour of the engine.
 //!
+//! Before its first encoding that follows a creation, a case plays a service point outside the
+//! module (`service_point`), then holds every object it made ready: an object a realization
+//! makes resident at the service point that follows its creation is named as a game names it.
+//! One case alone encodes before, by its own way: the residency of an allocation of its own.
+//!
 //! Off the frame: a case allocates, makes and destroys its objects. The suite is compiled only
-//! under the option `conformance`, which the tests of the realizations alone turn on.
+//! under the option `conformance`, which the tests of the realizations alone turn on, and for
+//! the tests of this crate.
 
 mod copies;
 mod cuts;
@@ -25,9 +31,13 @@ mod indirect;
 mod readback;
 mod residency;
 mod retire;
+mod service;
 mod surface;
 mod timelines;
 
+pub use service::service_point;
+
+use core::cell::Cell;
 use core::time::Duration;
 use std::time::Instant;
 
@@ -42,7 +52,8 @@ use crate::backend::submit::{BatchKind, BatchList, EncodeReport, NativeBatch, Sk
 use crate::conformance::cuts::AFTER_COPY;
 use crate::device::GpuDevice;
 use crate::memory::kinds::{
-    BufferDesc, BufferUsage, DeviceObject, MemoryKind, TextureDesc, TextureFormat, TextureUsage,
+    BufferDesc, BufferUsage, DeviceObject, MemoryKind, ResourceState, TextureDesc, TextureFormat,
+    TextureUsage,
 };
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, TextureId};
@@ -341,6 +352,8 @@ struct Stage<'d> {
     deadline: Instant,
     ring: ReadbackRing,
     made: Vec<DeviceObject>,
+    /// Whether an object was made since the last service point the stage played.
+    unserved: Cell<bool>,
     account: MemoryAccount,
     name: NameId,
 }
@@ -360,6 +373,7 @@ impl<'d> Stage<'d> {
             deadline: Instant::now() + patience,
             ring,
             made: Vec::new(),
+            unserved: Cell::new(false),
             account,
             name,
         })
@@ -389,6 +403,7 @@ impl<'d> Stage<'d> {
             .create_buffer(&desc, None)
             .map_err(|error| CaseFailure::refused("a buffer is made", error))?;
         self.made.push(DeviceObject::Buffer(buffer));
+        self.unserved.set(true);
         Ok(buffer)
     }
 
@@ -425,6 +440,7 @@ impl<'d> Stage<'d> {
             .create_texture(&desc, None)
             .map_err(|error| CaseFailure::refused("a texture is made", error))?;
         self.made.push(DeviceObject::Texture(texture));
+        self.unserved.set(true);
         Ok(texture)
     }
 
@@ -521,8 +537,37 @@ impl<'d> Stage<'d> {
     }
 
     /// Encodes `tapes`, in their order, into one native batch outside any image, for `role`:
-    /// the batch and the report of the encoding.
+    /// the batch and the report of the encoding. An object made since the last service point
+    /// the stage played: a service point first, then every object made ready, as a game names
+    /// them.
     fn encode(
+        &self,
+        role: QueueRole,
+        tapes: &[&CommandTape],
+    ) -> Result<(NativeBatch, EncodeReport), CaseFailure> {
+        if self.unserved.get() {
+            service_point(self.device).map_err(|error| {
+                CaseFailure::refused("a service point outside the module is played", error)
+            })?;
+            self.unserved.set(false);
+            let ready = |object: &DeviceObject| match *object {
+                DeviceObject::Buffer(buffer) => self.device.buffer_state(buffer),
+                DeviceObject::Texture(texture) => self.device.texture_state(texture),
+                _ => ResourceState::Ready,
+            };
+            holds(
+                self.made
+                    .iter()
+                    .all(|object| ready(object) == ResourceState::Ready),
+                "made resident by the service point that follows its creation",
+            )?;
+        }
+        self.encode_unserved(role, tapes)
+    }
+
+    /// Encodes `tapes` as `encode` does, without the service point that follows a creation:
+    /// the way of the case of the residency alone.
+    fn encode_unserved(
         &self,
         role: QueueRole,
         tapes: &[&CommandTape],

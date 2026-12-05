@@ -4021,6 +4021,20 @@ mod objects_served {
     }
 
     #[test]
+    fn a_service_point_is_refused_on_a_module_device() -> Outcome {
+        let running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        // Its service points are the module's: one played outside it is refused.
+        assert!(matches!(
+            crate::conformance::service_point(&device),
+            Err(GpuError::UsageMismatch { .. })
+        ));
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
     fn a_short_reservation_asks_the_service() -> Outcome {
         let mut running = ServingHost::start(&P_OPENS)?;
         let device = Arc::clone(&running.device);

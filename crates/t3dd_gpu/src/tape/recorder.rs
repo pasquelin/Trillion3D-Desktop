@@ -1999,13 +1999,14 @@ mod tests {
         };
         // The ranges aligned on a power of two that divides the copy step.
         let align = 1 << step.trailing_zeros();
-        // A span smaller than the room, then one of ten steps.
+        // A span smaller than the room, half a step its range rounds up to a step, then one of
+        // ten steps.
         let small = taken(ranges.take_range(step / 2, align));
         let large = taken(ranges.take_range(10 * step, align));
-        let marked = step / 2 + 10 * step;
+        let marked = step + 10 * step;
         assert_eq!(ranges.pending_bytes(), marked);
         assert!(device.begin_upload_region(0).is_ok());
-        // The region keeps three steps; the small span leaves two and a half.
+        // The region keeps three steps; the small span leaves two.
         assert!(
             device
                 .take_upload_chunk(0, region - 3 * step, &mut |_| {})
@@ -2025,7 +2026,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("a tape: {error}"));
         assert_eq!(
             copies_of(&tape),
-            [(small.offset(), step / 2), (large.offset(), 2 * step)],
+            [(small.offset(), step), (large.offset(), 2 * step)],
             "each copy at the offset of its span"
         );
         // An empty reservoir of chunks: `gpu.tape_full`, the span whole, the tape not refused.

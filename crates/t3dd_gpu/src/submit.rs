@@ -253,6 +253,10 @@ pub(crate) struct BackgroundWork {
     queues: Box<[QueueDeposits]>,
     /// The images skipped since the opening because a case of image was still taken.
     skipped_images: AtomicU64,
+    /// Whether a service point played outside the module runs (`conformance::service_point`):
+    /// taken by a compare-exchange, never waited for.
+    #[cfg(any(test, feature = "conformance"))]
+    pub(crate) outside_point: AtomicBool,
     /// For the tests: called by a drainer between its refusal and the giving back of its flag.
     #[cfg(test)]
     pub(crate) after_refusal: AtomicRefCell<Option<StopHook>>,
@@ -325,6 +329,8 @@ impl BackgroundWork {
                 })
                 .collect(),
             skipped_images: AtomicU64::new(0),
+            #[cfg(any(test, feature = "conformance"))]
+            outside_point: AtomicBool::new(false),
             #[cfg(test)]
             after_refusal: AtomicRefCell::new(None),
             #[cfg(test)]
@@ -2175,15 +2181,12 @@ pub(crate) mod tests {
         assert_eq!(refused_images(&device), 0);
     }
 
-    /// One service point of `device`, in the order of that of the module: the deposits drained,
-    /// the objects served, the upload ring served (its background regions opened), the
-    /// deposits reread, its end.
+    /// One service point of `device`, outside the module (`conformance::service_point`), on a
+    /// device no module serves.
     pub(crate) fn service_point(device: &GpuDevice) {
-        device.drain_every_queue();
-        let _ = device.serve_objects();
-        let _ = device.serve_upload_ring(false);
-        device.reread_every_queue();
-        device.end_service_point();
+        if let Err(error) = crate::conformance::service_point(device) {
+            panic!("a service point outside the module: {error}");
+        }
     }
 
     /// The background submission of `tapes` on the main queue, without waits nor lease.

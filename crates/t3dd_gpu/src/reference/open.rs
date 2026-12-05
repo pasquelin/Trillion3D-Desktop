@@ -59,6 +59,27 @@ impl DeviceBackend for ReferenceDevice {
     }
 }
 
+#[cfg(test)]
+impl ReferenceDevice {
+    /// For the tests: the reference backend over one simulated adapter of Vulkan's column
+    /// whose copy step, `GpuLimits::upload_align_bytes`, is `step`: the step of its upload
+    /// ring, of the rows of its readings and of its buffers of ranges, which a test sets as it
+    /// sets `hold_token`.
+    pub(crate) fn backend_at_step(step: u32) -> super::ReferenceBackend {
+        use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict};
+        let mut profile = super::simulated_profile(ApiFamily::Vulkan, super::ALL_LINKS);
+        profile.limits.upload_align_bytes = step;
+        let adapter = super::simulated_adapter(
+            AdapterId(1),
+            AdapterKind::Discrete,
+            FloorVerdict::Meets,
+            profile,
+        )
+        .unwrap_or_else(|error| panic!("the name of an adapter is interned: {error:?}"));
+        super::ReferenceBackend::new(vec![adapter])
+    }
+}
+
 /// Opens a device on `adapter`, one of `adapters`, as `capabilities` chose it.
 pub(super) fn open(
     adapters: &[GpuAdapterInfo],
