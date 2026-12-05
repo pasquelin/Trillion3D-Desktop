@@ -278,7 +278,11 @@ mod tests {
     #[test]
     fn a_list_of_rounds_lays_each_of_its_lines_once_to_find_the_one_under_the_pointer() {
         let (look, text) = (
-            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            Look::chart(
+                &crate::settings::LookValues::default(),
+                &crate::widgets::SystemLook::default(),
+                1.0,
+            ),
             test_kit::text(1.0),
         );
         // The font of dots counts no layout: without the font of the system, nothing to see.

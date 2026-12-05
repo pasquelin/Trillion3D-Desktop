@@ -3,7 +3,8 @@
 //! controls (`controls.look.*`, [`LookValues`]) and their text (`controls.text.*`,
 //! [`TextValues`]). A host inscribes [`SETTING_SETS`] in its registry, reads the values, and makes
 //! the look and the text of the controls from them ([`crate::widgets::Look::chart`],
-//! [`crate::text::Text::load`]).
+//! [`crate::text::Text::load`]); a value changed is applied to the text made
+//! ([`crate::text::Text::apply`]), with no restart.
 
 use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingList, SettingSetDecl, SettingValue, Settings};
@@ -1205,8 +1206,9 @@ pub struct LookValues {
 
 /// The values of the text of the controls, the settings `controls.text.*` read: the size of each
 /// style of the chart, the scale of the text, its spacing and weight, the bounds of its caches,
-/// the families asked first for the ideographs. [`crate::text::Text`] is made with them; their
-/// defaults are those the editor drew with.
+/// the families asked first for the ideographs and the monospaces. [`crate::text::Text`] is made
+/// with them and takes them again when they change ([`crate::text::Text::apply`]); their defaults
+/// are those the editor drew with.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(
     name = "controls.text_values",
@@ -1330,7 +1332,7 @@ pub struct TextValues {
     pub scale: f32,
 
     /// The step the scale of the text moves by.
-    #[reflect(range(0.01..=0.5), unit = "ratio", editor(title = "Step of the scale of the text", category = "appearance"))]
+    #[reflect(range(text::TEXT_SCALE_STEP_LEAST..=text::TEXT_SCALE_STEP_MOST), unit = "ratio", editor(title = "Step of the scale of the text", category = "appearance"))]
     #[setting(default = text::TEXT_SCALE_STEP, machine = none, origin = "trillion3d: the chart of the web editor, kept to the value (docs/references/trillion3d-interface.md §2.6)",
               scope = user, sources = "user, session", writer = player)]
     pub scale_step: f32,
@@ -1433,23 +1435,40 @@ pub struct TextValues {
     #[reflect(editor(title = "Monospace family", category = "appearance"))]
     #[setting(default = String::new(), machine = none,
               origin = "reasoning: the monospace of the interface of the system, as the editor drew with it",
-              scope = user, sources = "user, session", writer = player,
-              takes_effect = reload(host, reason = "the fonts are read when the text is made"))]
+              scope = user, sources = "user, session", writer = player)]
     pub mono_family: String,
+
+    /// The monospace families tried, in this order, where the fonts of the system name none for
+    /// the monospace of their interface; one a system lacks is passed. Names of families, never
+    /// paths.
+    #[reflect(editor(title = "Monospace families tried", category = "appearance"))]
+    #[setting(default = SettingList::of(&text::MONO_FALLBACKS.map(String::from)), machine = none,
+              origin = "reasoning: the monospace families of the interfaces of the four systems, the system's own first",
+              scope = user, sources = "user, session", writer = player)]
+    pub mono_fallbacks: SettingList<String>,
 }
 
 impl TextValues {
     /// The families asked first for the ideographs, in their order.
     pub fn han_families(&self) -> Vec<&str> {
-        self.han_fallbacks
-            .values()
-            .iter()
-            .filter_map(|value| match value {
-                SettingValue::Text(text) => Some(&**text),
-                _ => None,
-            })
-            .collect()
+        names(&self.han_fallbacks)
     }
+
+    /// The monospace families tried where the system names none, in their order.
+    pub fn mono_families(&self) -> Vec<&str> {
+        names(&self.mono_fallbacks)
+    }
+}
+
+/// The names of `list`, in its order.
+fn names(list: &SettingList<String>) -> Vec<&str> {
+    list.values()
+        .iter()
+        .filter_map(|value| match value {
+            SettingValue::Text(text) => Some(&**text),
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]

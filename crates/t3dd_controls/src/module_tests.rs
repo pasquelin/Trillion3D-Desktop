@@ -18,8 +18,8 @@ fn controls_taken_and_unused_cost_nothing() {
     let counted = allocation_counter::measure(|| {
         let sets = SETTING_SETS.len();
         let values = LookValues::default();
-        let look = Look::chart(&values, 1.0);
-        let dense = Look::chart(&values, 2.0);
+        let look = Look::chart(&values, &crate::widgets::SystemLook::default(), 1.0);
+        let dense = Look::chart(&values, &crate::widgets::SystemLook::default(), 2.0);
         assert!(sets > 0 && dense.control > look.control);
     });
     assert_eq!(counted.count_total, 0, "{counted:?}");

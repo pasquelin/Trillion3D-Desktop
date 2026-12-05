@@ -13,7 +13,8 @@ static DIRECTORY: &[KnownModule] = &[];
 
 #[test]
 fn the_sets_of_the_controls_freeze_on_every_host() {
-    for host in [HostKind::Game, HostKind::Tool] {
+    // The hosts the module declares (Cargo.toml: game, editor), and a tool.
+    for host in [HostKind::Game, HostKind::Editor, HostKind::Tool] {
         for profile in HostProfile::ALL {
             let mut builder = SettingsBuilder::new(DIRECTORY, host, profile);
             for set in SETTING_SETS {
@@ -30,7 +31,11 @@ fn the_sets_of_the_controls_freeze_on_every_host() {
 
 #[test]
 fn the_defaults_are_the_chart() {
-    let look = Look::chart(&LookValues::default(), 1.0);
+    let look = Look::chart(
+        &LookValues::default(),
+        &crate::widgets::SystemLook::default(),
+        1.0,
+    );
     assert_eq!(look.panel, rgb(0x19, 0x1a, 0x1c));
     assert_eq!(look.accent, rgb(0x34, 0x6e, 0xf2));
     assert_eq!(look.control, 28);
@@ -38,6 +43,7 @@ fn the_defaults_are_the_chart() {
     assert_eq!(look.floating.shadow.0, [0, 0, 0, 140]);
     let text = TextValues::default();
     assert_eq!((text.size_body, text.scale), (13.0, 1.0));
+    assert_eq!(text.mono_families(), crate::text::MONO_FALLBACKS);
     assert_eq!(
         text.han_families(),
         [
@@ -56,6 +62,6 @@ fn a_value_changed_changes_the_look() {
         control: 32.0,
         ..LookValues::default()
     };
-    let look = Look::chart(&values, 2.0);
+    let look = Look::chart(&values, &crate::widgets::SystemLook::default(), 2.0);
     assert_eq!((look.accent, look.control), (rgb(0x12, 0x34, 0x56), 64));
 }

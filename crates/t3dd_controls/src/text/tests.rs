@@ -377,6 +377,74 @@ fn the_scale_of_the_text_keeps_its_bounds_and_its_step() {
 }
 
 #[test]
+fn a_scale_step_of_nothing_does_not_lose_the_scale() {
+    let mut text = Text::load(
+        Some(Path::new("/no/such/font.ttf")),
+        &TextValues {
+            scale_step: 0.0,
+            ..TextValues::default()
+        },
+    );
+    text.set_text_scale(1.12);
+    assert!(text.text_scale().is_finite(), "{}", text.text_scale());
+    assert!(
+        (text.text_scale() - 1.12).abs() < 1e-4,
+        "{}",
+        text.text_scale()
+    );
+}
+
+/// Changed values applied to `text`: a size changed shows in the measure of its style alone, the
+/// scale of the values is taken, and the same values again change nothing.
+fn changed_values_apply(mut text: Text) {
+    let row = text.width(Style::Row, "Entity");
+    let row_line = text.line_height(Style::Row);
+    let label = text.width(Style::Label, "Entity");
+    let larger = TextValues {
+        size_row: SIZE_ROW * 2.0,
+        ..TextValues::default()
+    };
+    assert!(text.apply(&larger));
+    assert!(
+        text.width(Style::Row, "Entity") > row,
+        "the size of the row is applied"
+    );
+    assert!(text.line_height(Style::Row) > row_line);
+    assert_eq!(
+        text.width(Style::Label, "Entity"),
+        label,
+        "the other styles keep theirs"
+    );
+    assert!(!text.apply(&larger), "the same values change nothing");
+    let scaled = TextValues {
+        scale: 1.2,
+        ..larger
+    };
+    assert!(text.apply(&scaled));
+    assert!(
+        (text.text_scale() - 1.2).abs() < 1e-4,
+        "{}",
+        text.text_scale()
+    );
+    assert!(text.apply(&TextValues::default()));
+    assert_eq!(
+        text.width(Style::Row, "Entity"),
+        row,
+        "back to the defaults"
+    );
+}
+
+#[test]
+fn changed_values_apply_to_the_text_without_reading_it_again() {
+    let mut dots = Text::load(Some(Path::new("/no/such/font.ttf")), &TextValues::default());
+    dots.prepare(2.0);
+    changed_values_apply(dots);
+    if let Some(text) = system_text(2.0) {
+        changed_values_apply(text);
+    }
+}
+
+#[test]
 fn a_line_centres_in_its_box() {
     let Some(text) = system_text(2.0) else {
         return;

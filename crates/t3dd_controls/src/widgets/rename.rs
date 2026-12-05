@@ -85,7 +85,11 @@ mod tests {
     /// A name opened at `rect`, `typed` over it, then `last` given: what it meant.
     fn typed_then(name: &str, typed: &str, last: Event<'_>) -> Option<String> {
         let (look, text) = (
-            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            Look::chart(
+                &crate::settings::LookValues::default(),
+                &crate::widgets::SystemLook::default(),
+                1.0,
+            ),
             text(1.0),
         );
         let rect = Rect::new(0, 0, 200, look.control);

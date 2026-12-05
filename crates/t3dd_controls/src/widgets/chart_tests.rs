@@ -70,7 +70,11 @@ fn a_menu_chooses_by_keys_skips_what_cannot_play_and_opens_its_submenu() {
 
 #[test]
 fn a_long_list_moves_by_a_page_and_to_its_ends() {
-    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
+    let look = Look::chart(
+        &crate::settings::LookValues::default(),
+        &crate::widgets::SystemLook::default(),
+        1.0,
+    );
     let options: Vec<String> = (0..100).map(|at| format!("Option {at}")).collect();
     let options: Vec<&str> = options.iter().map(String::as_str).collect();
     let lines = menu::Choices {
@@ -124,7 +128,11 @@ fn a_long_list_moves_by_a_page_and_to_its_ends() {
 #[test]
 fn a_menu_chooses_by_a_click_and_a_line_that_cannot_play_does_nothing() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let mut menu = Menu::default();
@@ -156,7 +164,11 @@ fn a_menu_chooses_by_a_click_and_a_line_that_cannot_play_does_nothing() {
 
 #[test]
 fn a_line_of_property_keeps_its_columns_and_its_reset_plays_only_when_the_value_differs() {
-    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
+    let look = Look::chart(
+        &crate::settings::LookValues::default(),
+        &crate::widgets::SystemLook::default(),
+        1.0,
+    );
     let line = PropertyLine::at(&look, Rect::new(0, 0, 300, look.control));
     assert_eq!(line.label.w, 90, "30 % of the line");
     let wide = PropertyLine::at(&look, Rect::new(0, 0, 1000, look.control));
@@ -199,7 +211,11 @@ fn a_line_of_property_keeps_its_columns_and_its_reset_plays_only_when_the_value_
 #[test]
 fn a_vector_changes_one_value_and_with_its_padlock_keeps_the_proportions() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let spec = NumberSpec::new(0.01, 2);
@@ -243,7 +259,11 @@ fn a_vector_changes_one_value_and_with_its_padlock_keeps_the_proportions() {
 #[test]
 fn a_locked_vector_keeps_its_proportions_step_by_step_through_zero_and_after_escape() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let spec = NumberSpec::new(0.01, 2);
@@ -276,7 +296,11 @@ fn a_locked_vector_keeps_its_proportions_step_by_step_through_zero_and_after_esc
 #[test]
 fn tab_out_of_an_emptied_axis_of_a_locked_vector_puts_back_every_axis_then_types_the_next() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let spec = NumberSpec::new(0.01, 2);
@@ -304,7 +328,11 @@ fn tab_out_of_an_emptied_axis_of_a_locked_vector_puts_back_every_axis_then_types
 #[test]
 fn tab_validates_an_axis_and_types_the_next_and_a_press_on_the_padlock_validates_first() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let spec = NumberSpec::new(0.01, 2);
@@ -352,7 +380,11 @@ fn tab_validates_an_axis_and_types_the_next_and_a_press_on_the_padlock_validates
 #[test]
 fn tab_held_with_command_or_option_leaves_the_axis_typed_in() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let spec = NumberSpec::new(0.01, 2);
@@ -376,7 +408,11 @@ fn tab_held_with_command_or_option_leaves_the_axis_typed_in() {
 #[test]
 fn a_vector_in_a_line_links_its_proportions_and_puts_back_its_defaults_from_its_end() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let spec = NumberSpec::new(0.01, 2);
@@ -431,7 +467,11 @@ fn a_vector_in_a_line_links_its_proportions_and_puts_back_its_defaults_from_its_
 #[test]
 fn a_color_typed_then_undone_or_validated_unreadable_comes_back_to_the_color_of_before() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let rect = Rect::new(10, 10, 220, look.control);
@@ -462,7 +502,11 @@ fn a_color_typed_then_undone_or_validated_unreadable_comes_back_to_the_color_of_
 #[test]
 fn a_drag_in_the_picker_cut_by_the_loss_of_the_focus_ends_and_the_picker_keeps_its_color() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let rect = Rect::new(20, 20, 200, look.control);
@@ -501,7 +545,11 @@ fn a_drag_in_the_picker_cut_by_the_loss_of_the_focus_ends_and_the_picker_keeps_i
 #[test]
 fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let rect = Rect::new(10, 10, 220, look.control);
@@ -640,7 +688,11 @@ const PICKER_WORDS: (&str, &str) = ("Valider", "Annuler");
 #[test]
 fn a_channel_typed_in_the_picker_changes_the_color() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let rect = Rect::new(10, 10, 220, look.control);
@@ -677,7 +729,11 @@ fn a_channel_typed_in_the_picker_changes_the_color() {
 
 /// Draws the controls of the chart in their states at `scale` on `canvas` from `x`.
 fn chart_sheet(canvas: &mut Canvas, x: i64, scale: f64) {
-    let look = Look::chart(&crate::settings::LookValues::default(), scale);
+    let look = Look::chart(
+        &crate::settings::LookValues::default(),
+        &crate::widgets::SystemLook::default(),
+        scale,
+    );
     let text = text(scale);
     let at = |points: f64| crate::theme::px(points, scale);
     let width = at(440.0);
@@ -765,7 +821,11 @@ const TABS: [Tab<'static>; 3] = [
 #[test]
 fn the_cross_of_a_tab_shows_without_the_pointer_and_its_mark_not_saved_follows_its_name() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let tall = super::test_kit::TAB_BAND;
@@ -804,7 +864,11 @@ fn the_cross_of_a_tab_shows_without_the_pointer_and_its_mark_not_saved_follows_i
 #[test]
 fn tabs_that_do_not_fit_stay_in_their_band_the_chosen_shown_the_rest_in_the_menu_of_the_overflow() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     // Room for about one tab and the button of the overflow.
@@ -872,7 +936,11 @@ fn tabs_that_do_not_fit_stay_in_their_band_the_chosen_shown_the_rest_in_the_menu
 #[test]
 fn the_menu_of_the_overflow_of_the_tabs_opens_as_the_pointer_comes_over_its_button() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let band = Rect::new(0, 0, 150, super::test_kit::TAB_BAND);
@@ -900,7 +968,11 @@ fn the_menu_of_the_overflow_of_the_tabs_opens_as_the_pointer_comes_over_its_butt
 #[test]
 fn the_pointer_is_the_hand_over_a_tab_and_the_open_hand_over_the_empty_band() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let band = Rect::new(0, 0, 900, look.title_bar);
@@ -919,7 +991,11 @@ fn the_pointer_is_the_hand_over_a_tab_and_the_open_hand_over_the_empty_band() {
 #[test]
 fn a_tab_is_chosen_closed_on_its_button_and_asks_its_menu() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let band = Rect::new(0, 0, 600, look.title_bar);
@@ -970,7 +1046,11 @@ fn a_tab_is_chosen_closed_on_its_button_and_asks_its_menu() {
 #[test]
 fn a_list_of_a_window_shows_its_choice_soft_and_the_glyph_of_each_kind_in_its_color() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let rect = Rect::new(0, 0, look.nav.0, 200);
@@ -1017,7 +1097,11 @@ fn a_list_of_a_window_shows_its_choice_soft_and_the_glyph_of_each_kind_in_its_co
 #[test]
 fn a_list_of_a_window_shows_the_count_of_each_line_at_its_end_its_name_cut_before_it() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let rect = Rect::new(0, 0, look.nav.0, 200);
@@ -1073,7 +1157,11 @@ fn a_list_of_a_window_shows_the_count_of_each_line_at_its_end_its_name_cut_befor
 
 #[test]
 fn a_category_is_chosen_by_click_and_by_arrows() {
-    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
+    let look = Look::chart(
+        &crate::settings::LookValues::default(),
+        &crate::widgets::SystemLook::default(),
+        1.0,
+    );
     let rect = Rect::new(0, 0, look.nav.0, 400);
     let items: [(Option<Icon>, &str); 3] = [
         (Some(Icon::Settings), "Apparence"),
@@ -1109,7 +1197,11 @@ fn a_category_is_chosen_by_click_and_by_arrows() {
 /// place it gives chooses that line, the list scrolled or not.
 #[test]
 fn a_category_lies_where_the_list_says_scrolled_or_not() {
-    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
+    let look = Look::chart(
+        &crate::settings::LookValues::default(),
+        &crate::widgets::SystemLook::default(),
+        1.0,
+    );
     // Room for three lines of eight: the list scrolls.
     let rect = Rect::new(0, 0, look.nav.0, 2 * look.nav.1 + 3 * look.control);
     let items: [(Option<Icon>, &str); 8] = [(None, "Une"); 8];
@@ -1132,7 +1224,11 @@ fn a_category_lies_where_the_list_says_scrolled_or_not() {
 #[test]
 fn a_line_of_setting_holds_its_name_its_control_and_its_reset_in_order() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let plain = SettingLine::height(&text, &look, false);
@@ -1150,7 +1246,11 @@ fn a_line_of_setting_holds_its_name_its_control_and_its_reset_in_order() {
 #[test]
 fn a_line_of_alert_under_a_setting_says_it_in_danger_and_its_button_ends_under_the_control() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let explained = SettingLine::height(&text, &look, true);
@@ -1230,7 +1330,11 @@ const COLUMNS: [Column<'static>; 3] = [
 
 #[test]
 fn a_table_sorts_by_its_heads_chooses_opens_and_lets_go_of_columns_when_narrow() {
-    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
+    let look = Look::chart(
+        &crate::settings::LookValues::default(),
+        &crate::widgets::SystemLook::default(),
+        1.0,
+    );
     let mut table = Table::default();
     table.head.back_to_data = true;
     let wide = Rect::new(0, 0, 400, 200);
@@ -1326,7 +1430,11 @@ impl Cells for TenFiles {
 /// rows, in the room kept at their end, as every list that scrolls.
 #[test]
 fn a_table_scrolls_by_the_wheel_between_its_first_row_and_its_last_and_shows_its_bar() {
-    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
+    let look = Look::chart(
+        &crate::settings::LookValues::default(),
+        &crate::widgets::SystemLook::default(),
+        1.0,
+    );
     // A view of the head and four rows, of ten rows.
     let rect = Rect::new(0, 0, 400, 5 * look.control);
     let last = 10 * look.control - 4 * look.control;
@@ -1379,7 +1487,11 @@ fn a_table_scrolls_by_the_wheel_between_its_first_row_and_its_last_and_shows_its
 
 #[test]
 fn a_table_that_shrank_never_gives_a_row_past_its_end_and_brings_the_choice_into_view() {
-    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
+    let look = Look::chart(
+        &crate::settings::LookValues::default(),
+        &crate::widgets::SystemLook::default(),
+        1.0,
+    );
     let mut table = Table::default();
     // A view of the head and one row: the third row chosen by a key lies below it.
     let short = Rect::new(0, 0, 400, 2 * look.control);
@@ -1423,7 +1535,11 @@ fn a_table_that_shrank_never_gives_a_row_past_its_end_and_brings_the_choice_into
 
 #[test]
 fn a_sash_shows_nothing_held_or_dragged_and_the_accent_only_with_the_focus_of_the_keys() {
-    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
+    let look = Look::chart(
+        &crate::settings::LookValues::default(),
+        &crate::widgets::SystemLook::default(),
+        1.0,
+    );
     let spec = SashSpec {
         axis: SashAxis::Columns,
         span: (0, 1000),
@@ -1460,7 +1576,11 @@ fn a_sash_shows_nothing_held_or_dragged_and_the_accent_only_with_the_focus_of_th
 
 #[test]
 fn a_sash_moves_within_the_least_sizes_and_steps_by_the_keys_when_focused() {
-    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
+    let look = Look::chart(
+        &crate::settings::LookValues::default(),
+        &crate::widgets::SystemLook::default(),
+        1.0,
+    );
     let spec = SashSpec {
         axis: SashAxis::Columns,
         span: (0, 1000),
@@ -1532,7 +1652,11 @@ const ROW: TreeSpec<'static> = TreeSpec {
 #[test]
 fn a_narrow_tree_row_leaves_out_its_suffix_rather_than_draw_it_over_its_glyph() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let spec = TreeSpec {
@@ -1560,7 +1684,11 @@ fn a_narrow_tree_row_leaves_out_its_suffix_rather_than_draw_it_over_its_glyph() 
 #[test]
 fn a_tree_row_with_a_button_at_its_end_presses_it_without_choosing_the_row() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let rect = Rect::new(0, 0, 300, look.control);
@@ -1627,7 +1755,11 @@ fn a_tree_row_with_a_button_at_its_end_presses_it_without_choosing_the_row() {
 fn a_row_of_a_tree_keeps_the_space_of_a_line_of_a_list_not_of_a_tab() {
     let look = Look {
         tab_padding: 0,
-        ..Look::chart(&crate::settings::LookValues::default(), 1.0)
+        ..Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        )
     };
     let rect = Rect::new(0, 0, 300, look.control);
     let parts = TreeRow::parts(&look, rect, (&ROW, None));
@@ -1641,7 +1773,11 @@ fn a_row_of_a_tree_keeps_the_space_of_a_line_of_a_list_not_of_a_tab() {
 #[test]
 fn a_tree_row_keeps_the_spaces_of_the_web_editor() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let rect = Rect::new(0, 0, 300, look.control);
@@ -1687,7 +1823,11 @@ fn a_tree_row_keeps_the_spaces_of_the_web_editor() {
 
 #[test]
 fn a_tree_row_folds_shows_chooses_and_opens() {
-    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
+    let look = Look::chart(
+        &crate::settings::LookValues::default(),
+        &crate::widgets::SystemLook::default(),
+        1.0,
+    );
     let rect = Rect::new(0, 0, 300, look.control);
     let mut row = TreeRow::default();
     let chevron = (
@@ -1733,7 +1873,11 @@ fn a_tree_row_folds_shows_chooses_and_opens() {
 #[test]
 fn a_tree_row_is_renamed_in_place_by_the_one_field_of_text() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let rect = Rect::new(0, 0, 300, look.control);
@@ -1766,7 +1910,11 @@ const ASSETS: [&str; 4] = ["sol.png", "ciel.hdr", "Ciel du soir.hdr", "arbre.glb
 #[test]
 fn a_field_of_a_file_opens_its_list_searches_chooses_and_plays_its_buttons() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let rect = Rect::new(10, 10, 300, look.control);
@@ -1815,7 +1963,11 @@ fn a_field_of_a_file_opens_its_list_searches_chooses_and_plays_its_buttons() {
 #[test]
 fn the_page_keys_walk_the_open_list_of_a_field_of_a_file_not_its_search() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let rect = Rect::new(10, 10, 300, look.control);
@@ -1836,7 +1988,11 @@ fn the_page_keys_walk_the_open_list_of_a_field_of_a_file_not_its_search() {
 #[test]
 fn a_file_gone_with_a_long_name_still_says_it_is_gone() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let rect = Rect::new(0, 0, 300, look.control);
@@ -1868,7 +2024,11 @@ fn a_file_gone_with_a_long_name_still_says_it_is_gone() {
 #[test]
 fn a_field_of_a_file_closed_is_the_closed_box_of_a_list_as_a_select_is() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let rect = Rect::new(0, 0, 300, look.control);
@@ -1892,7 +2052,11 @@ fn a_field_of_a_file_closed_is_the_closed_box_of_a_list_as_a_select_is() {
 #[test]
 fn a_field_of_a_file_says_its_list_closed_when_made_unplayable_and_asks_its_menu() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let rect = Rect::new(10, 10, 300, look.control);
@@ -1925,7 +2089,11 @@ fn a_field_of_a_file_says_its_list_closed_when_made_unplayable_and_asks_its_menu
 #[test]
 fn an_empty_panel_wraps_its_sentence_within_its_width() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let sentence = "Aucun objet dans la scène : glissez un fichier ici ou choisissez Ajouter.";
@@ -2052,7 +2220,11 @@ impl PanelState {
 #[test]
 fn the_components_of_the_windows_draw_again_without_allocating() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 2.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            2.0,
+        ),
         text(2.0),
     );
     let mut canvas = canvas(2100, 860);
@@ -2074,7 +2246,11 @@ fn the_sheet_of_the_components_of_the_windows() {
         crate::canvas::rgb_word(crate::theme::CHASSIS),
     );
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 2.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            2.0,
+        ),
         text(2.0),
     );
     let mut state = PanelState::new();
@@ -2093,7 +2269,11 @@ fn the_sheet_of_the_components_of_the_windows() {
 #[test]
 fn a_chip_plays_through_the_one_button() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let chip = Rect::new(0, 0, Chip::width(&text, &look, "Images"), look.control);
@@ -2106,7 +2286,11 @@ fn a_chip_plays_through_the_one_button() {
 #[test]
 fn a_trail_opens_each_of_its_folders_the_last_included_and_gives_way_at_its_start() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let items = ["Projet", "Contenu", "Matières", "Bois"];
@@ -2225,7 +2409,11 @@ fn item_center(look: &Look, at: (i64, i64), index: i64, rule_before: Option<i64>
 #[test]
 fn a_bar_of_tools_gives_the_button_pressed_and_never_one_that_cannot_play() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let mut bar = Toolbar::new(TOOLS.len(), ToolHost::Bar, Lay::Column);
@@ -2262,7 +2450,11 @@ fn a_bar_of_tools_gives_the_button_pressed_and_never_one_that_cannot_play() {
 #[test]
 fn a_bar_of_tools_wears_its_frame_and_its_tool_on_in_the_accent() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let bar = Toolbar::new(TOOLS.len(), ToolHost::Bar, Lay::Row);
@@ -2306,7 +2498,11 @@ fn a_bar_of_tools_wears_its_frame_and_its_tool_on_in_the_accent() {
 #[test]
 fn a_list_of_a_bar_shows_its_value_and_opens_its_lines_in_a_surface_of_its_own() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let items = bar_with_lists(false);
@@ -2374,7 +2570,11 @@ fn a_list_of_a_bar_shows_its_value_and_opens_its_lines_in_a_surface_of_its_own()
     // Its value in the muted ink at rest, in the color of text under the pointer, between its
     // glyph and its chevron: seen at a density of 2, where its strokes cover whole pixels.
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 2.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            2.0,
+        ),
         super::test_kit::text(2.0),
     );
     let (room, gap) = look.bar_list;
@@ -2419,7 +2619,11 @@ fn a_list_of_a_bar_shows_its_value_and_opens_its_lines_in_a_surface_of_its_own()
 fn a_tool_with_modes_opens_them_at_its_right_in_a_column_at_a_click_or_at_a_right_click_once_armed()
 {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let at = (0, 0);
@@ -2485,7 +2689,11 @@ fn column_of_modes() -> [ToolItem<'static>; 3] {
 fn the_pointer_coming_over_a_tool_with_modes_opens_them_at_once_with_no_bubble_and_a_greyed_one_opens_nothing()
  {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let items = column_of_modes();
@@ -2524,7 +2732,11 @@ fn the_pointer_coming_over_a_tool_with_modes_opens_them_at_once_with_no_bubble_a
 fn a_menu_the_pointer_opened_stays_on_the_way_to_it_and_closes_a_moment_after_the_pointer_left_all()
 {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let items = column_of_modes();
@@ -2593,7 +2805,11 @@ fn a_menu_the_pointer_opened_stays_on_the_way_to_it_and_closes_a_moment_after_th
 #[test]
 fn a_second_tool_the_pointer_comes_over_closes_the_menu_of_the_first_at_once() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let items = column_of_modes();
@@ -2622,7 +2838,11 @@ fn a_second_tool_the_pointer_comes_over_closes_the_menu_of_the_first_at_once() {
 #[test]
 fn a_menu_the_pointer_opened_takes_no_key_until_a_click_asks_it_and_an_armed_tool_still_acts() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let at = (0, 0);
@@ -2670,7 +2890,11 @@ fn a_menu_the_pointer_opened_takes_no_key_until_a_click_asks_it_and_an_armed_too
 #[test]
 fn the_tool_under_the_pointer_is_named_for_its_tooltip_even_greyed() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let mut bar = Toolbar::new(TOOLS.len(), ToolHost::Bar, Lay::Column);
@@ -2756,7 +2980,11 @@ impl SmallState {
 #[test]
 fn the_small_components_draw_again_without_allocating() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 2.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            2.0,
+        ),
         text(2.0),
     );
     let mut canvas = canvas(1000, 900);
@@ -2773,7 +3001,11 @@ fn the_small_components_draw_again_without_allocating() {
 #[test]
 fn the_sheet_of_the_small_components() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 2.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            2.0,
+        ),
         text(2.0),
     );
     let mut canvas = canvas(1000, 900);
@@ -2792,7 +3024,11 @@ fn the_sheet_of_the_small_components() {
 #[test]
 fn a_button_with_a_menu_opens_it_and_chooses_a_line() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let rect = Rect::new(
@@ -2859,7 +3095,11 @@ const TILES: [TileSpec<'static>; 5] = [
 #[test]
 fn the_cards_of_templates_lie_6_apart_and_show_their_kind_their_choice_and_the_pointer() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let lay = (TileLay::Cards(96), TILES.len());
@@ -2907,7 +3147,11 @@ fn the_cards_of_templates_lie_6_apart_and_show_their_kind_their_choice_and_the_p
 #[test]
 fn no_tile_stays_lit_once_the_pointer_or_the_window_is_gone() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let side = look.tile.1;
@@ -2926,7 +3170,11 @@ fn no_tile_stays_lit_once_the_pointer_or_the_window_is_gone() {
 #[test]
 fn a_grid_of_tiles_chooses_opens_and_moves_by_rows() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let side = look.tile.1;
@@ -2968,7 +3216,11 @@ fn a_grid_of_tiles_chooses_opens_and_moves_by_rows() {
 #[test]
 fn the_keys_of_a_grid_pass_to_the_next_row_at_its_ends_and_jump_to_its_ends_and_by_pages() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let side = look.tile.1;
@@ -3022,7 +3274,11 @@ fn the_keys_of_a_grid_pass_to_the_next_row_at_its_ends_and_jump_to_its_ends_and_
 #[test]
 fn the_keys_of_tiles_start_from_the_first_stay_in_the_source_and_bring_the_choice_into_view() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
         text(1.0),
     );
     let side = look.tile.1;
@@ -3106,7 +3362,11 @@ impl SecondState {
 #[test]
 fn the_second_group_draws_again_without_allocating() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 2.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            2.0,
+        ),
         text(2.0),
     );
     let mut canvas = canvas(1400, 1000);
@@ -3120,7 +3380,11 @@ fn the_second_group_draws_again_without_allocating() {
 #[test]
 fn the_sheet_of_the_second_group() {
     let (look, text) = (
-        Look::chart(&crate::settings::LookValues::default(), 2.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            2.0,
+        ),
         text(2.0),
     );
     let mut canvas = canvas(1400, 1000);

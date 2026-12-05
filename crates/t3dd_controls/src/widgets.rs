@@ -14,7 +14,8 @@
 //!    own pixels (`event_surface`) and has it drawn from (0, 0) (`draw_surface`); the window that
 //!    opened it gives its own events to `event_field` (`event_button`, `event_bar`, `event_form`).
 //!    Nothing is ever drawn floating in the window that opens it.
-//! 4. Take the look from `Look::chart(scale)` (the colors and measures of the chart at a density).
+//! 4. Take the look from `Look::chart(values, system, scale)` (the colors and measures of the chart
+//!    at a density, with what the host read of the system).
 //! 5. Keys and text go to the control that has the focus; the pointer goes to all.
 //!
 //! ```text
@@ -806,13 +807,10 @@ pub struct Look {
     pub title_bar: i64,
     /// The room the title of a window other than the main one keeps clear at each end of its bar.
     pub window_title_room: i64,
-    /// The height of the bar of title the system draws over a window other than the main one,
-    /// read from the system when the editor opens: none until then, and where it draws none.
+    /// The height of the bar of title the system draws over a window other than the main one, in
+    /// pixels: [`SystemLook::title_bar`] at the density of the look.
     pub window_bar: i64,
-    /// Whether the system puts the buttons of a window in its head (macOS: at its start, with its
-    /// own bar of title over every window but the main one), as the host reads it from the system;
-    /// where it does not, the head draws its own, at its end. The controls name no system: the
-    /// host says it (docs/design/editeur.md §3.2, « Sur toutes les plateformes »).
+    /// Whether the system puts the buttons of a window in its head: [`SystemLook::buttons`].
     pub system_buttons: bool,
     /// The width of the list of categories of a window, the space inside it, and the space a line
     /// of a list of wide lines keeps before its words (the pages of the settings).
@@ -901,10 +899,27 @@ pub struct Look {
     pub axis_mark: AxisMarkLook,
 }
 
+/// What the host reads of the system for the look of the controls, given to [`Look::chart`] each
+/// time it makes the look: kept by the host, never lost when the look is made again (a density, a
+/// value changed). The controls name no system: the host says it (docs/design/editeur.md §3.2,
+/// « Sur toutes les plateformes »). Its default is a system that draws neither: the head draws its
+/// own buttons, at its end.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SystemLook {
+    /// Whether the system puts the buttons of a window in its head (macOS: at its start, with its
+    /// own bar of title over every window but the main one); where it does not, the head draws its
+    /// own, at its end.
+    pub buttons: bool,
+    /// The height of the bar of title the system draws over a window other than the main one, in
+    /// points, read from the system when the host opens: none until then, and where it draws none.
+    pub title_bar: f64,
+}
+
 impl Look {
     /// The look of `values` (the settings `controls.look.*`; their defaults are the chart:
-    /// comfortable density, dark theme) at `scale` pixels to the point.
-    pub fn chart(values: &LookValues, scale: f64) -> Self {
+    /// comfortable density, dark theme) with what the host read of the system, `system`, at
+    /// `scale` pixels to the point.
+    pub fn chart(values: &LookValues, system: &SystemLook, scale: f64) -> Self {
         let v = values;
         let px = |points: f64| theme::px(points, scale);
         let color = rgb_word;
@@ -1046,8 +1061,8 @@ impl Look {
             sash_step: px(v.sash_step),
             title_bar: px(v.title_bar),
             window_title_room: px(v.window_title_room),
-            window_bar: 0,
-            system_buttons: false,
+            window_bar: px(system.title_bar),
+            system_buttons: system.buttons,
             nav: (px(v.nav_width), px(v.nav_padding), px(v.nav_line_inset)),
             nav_rule: color(v.elevated),
             setting_padding: px(v.setting_padding),

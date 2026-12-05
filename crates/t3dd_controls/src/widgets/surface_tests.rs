@@ -36,7 +36,11 @@ fn line_middle(look: &Look, index: i64) -> (f32, f32) {
 fn a_select_opens_its_list_in_a_surface_of_its_own_and_draws_nothing_in_its_window() {
     let (text, look) = (
         text(1.0),
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
     );
     let field = Rect::new(20, 360, 160, look.control);
     let options = (&OPTIONS[..], 0);
@@ -82,7 +86,11 @@ fn a_select_opens_its_list_in_a_surface_of_its_own_and_draws_nothing_in_its_wind
 
 #[test]
 fn a_list_closes_at_escape_and_at_a_press_or_the_wheel_in_the_window_that_opened_it() {
-    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
+    let look = Look::chart(
+        &crate::settings::LookValues::default(),
+        &crate::widgets::SystemLook::default(),
+        1.0,
+    );
     let field = Rect::new(20, 20, 160, look.control);
     let options = (&OPTIONS[..], 0);
     let mut select = Select::default();
@@ -174,7 +182,11 @@ fn a_list_opens_at_the_press_a_press_on_its_button_closes_it_for_good_and_the_ar
 fn the_release_of_the_press_that_opens_a_list_never_chooses() {
     let (text, look) = (
         text(1.0),
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
     );
     let field = Rect::new(10, 0, 200, look.control);
     let options = (&OPTIONS[..], 1);
@@ -202,7 +214,11 @@ fn the_release_of_the_press_that_opens_a_list_never_chooses() {
 fn a_long_list_is_held_to_its_room_scrolls_by_the_wheel_and_follows_the_keys() {
     let (text, look) = (
         text(1.0),
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
     );
     let names: Vec<String> = (0..40).map(|index| format!("Option {index}")).collect();
     let options: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -245,7 +261,11 @@ fn a_long_list_is_held_to_its_room_scrolls_by_the_wheel_and_follows_the_keys() {
 fn a_list_the_keys_scrolled_stays_where_it_is_under_the_pointer() {
     let (text, look) = (
         text(1.0),
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
     );
     let names: Vec<String> = (0..40).map(|index| format!("Option {index}")).collect();
     let options: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -285,7 +305,11 @@ const ENTRIES: [MenuEntry<'static>; 3] = [
 fn the_mark_of_a_submenu_at_rest_is_small_and_grey_as_a_shortcut() {
     let (text, look) = (
         text(2.0),
-        Look::chart(&crate::settings::LookValues::default(), 2.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            2.0,
+        ),
     );
     let button = Rect::new(20, 20, 80, look.control);
     let mut menu = MenuButton::default();
@@ -344,7 +368,11 @@ fn the_mark_of_a_submenu_at_rest_is_small_and_grey_as_a_shortcut() {
 fn a_menu_opens_its_submenu_in_a_surface_at_the_right_of_its_line() {
     let (text, look) = (
         text(1.0),
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
     );
     let button = Rect::new(20, 20, 80, look.control);
     let mut menu = MenuButton::default();
@@ -409,7 +437,11 @@ fn a_menu_opens_its_submenu_in_a_surface_at_the_right_of_its_line() {
 fn a_sweep_over_a_list_opens_no_submenu_on_its_way_and_a_press_opens_one_at_once() {
     let (text, look) = (
         text(1.0),
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
     );
     let button = Rect::new(20, 20, 80, look.control);
     let mut menu = MenuButton::default();
@@ -476,7 +508,11 @@ fn tab_in_a_submenu_closes_the_menu() {
 fn a_list_opened_again_allocates_nothing() {
     let (text, look) = (
         text(1.0),
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
     );
     let field = Rect::new(20, 20, 160, look.control);
     let options = (&OPTIONS[..], 0);
@@ -506,7 +542,11 @@ fn a_list_opened_again_allocates_nothing() {
 fn a_color_opens_its_picker_in_a_window_of_its_own_that_says_when_it_is_to_be_drawn_again() {
     let (text, look) = (
         text(1.0),
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
     );
     let rect = Rect::new(20, 20, 200, look.control);
     let mut field = ColorField::new(crate::canvas::rgb(40, 80, 160), None);
@@ -585,7 +625,11 @@ fn a_color_opens_its_picker_in_a_window_of_its_own_that_says_when_it_is_to_be_dr
 fn a_picker_opened_again_allocates_nothing() {
     let (text, look) = (
         text(1.0),
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
     );
     let rect = Rect::new(20, 20, 200, look.control);
     let swatch = Rect::middle(Rect::new(rect.x, rect.y, look.swatch.0, rect.h));
@@ -609,7 +653,11 @@ fn a_picker_opened_again_allocates_nothing() {
 fn a_bar_with_no_room_puts_no_tool_on_its_neighbour_and_draws_its_sizes_as_they_are_now() {
     let (text, look) = (
         text(1.0),
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
     );
     let orders = ["Nom", "Date", "Taille"];
     let words = BarWords {
@@ -664,7 +712,11 @@ fn a_bar_with_no_room_puts_no_tool_on_its_neighbour_and_draws_its_sizes_as_they_
 fn the_menus_of_a_bar_open_in_a_surface_of_their_own() {
     let (text, look) = (
         text(1.0),
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
     );
     let (side, least) = (look.control, look.header_search.1);
     let lay = (Rect::new(0, 0, least + side, look.control), BarLay::Header);
@@ -725,36 +777,43 @@ fn the_menus_of_a_bar_open_in_a_surface_of_their_own() {
 
 #[test]
 fn the_head_of_a_window_says_what_lies_under_a_point() {
-    let mut look = Look::chart(&crate::settings::LookValues::default(), 1.0);
-    look.window_bar = look.title_bar;
-    let head = WindowHead::WINDOW;
-    let size = (800, 600);
-    let part = |point: (f32, f32)| head.part_at(&look, (size, true), point);
-    assert_eq!(part((400.0, 300.0)), WindowPart::Content);
-    let title = ((size.0 / 2) as f32, (head.height(&look) / 2) as f32);
-    assert_eq!(part(title), WindowPart::Drag);
-    let side = (2.0, 300.0);
-    let close = ((size.0 - look.gap / 2 - look.control / 2) as f32, title.1);
-    if look.system_buttons {
-        assert_eq!(part(side), WindowPart::Content, "the system resizes it");
-    } else {
-        assert_eq!(part(side), WindowPart::Edge(Grip::West));
-        assert_eq!(part(close), WindowPart::Button(WindowButton::Close));
-    }
-    let not_resized = head.part_at(&look, (size, false), side);
-    assert_eq!(not_resized, WindowPart::Content);
-    // The band that resizes is the look's.
-    let wide = Look {
-        window_grip: 3 * look.gap,
-        ..look
-    };
-    let inside = ((2 * look.gap) as f32, 300.0);
-    let at = head.part_at(&wide, (size, true), inside);
-    if look.system_buttons {
-        assert_eq!(at, WindowPart::Content, "the system resizes it");
-    } else {
-        assert_eq!(at, WindowPart::Edge(Grip::West));
-        assert_eq!(part(inside), WindowPart::Content);
+    let values = crate::settings::LookValues::default();
+    // The system draws its buttons and resizes the window, or not: the host says which.
+    for buttons in [false, true] {
+        let system = crate::widgets::SystemLook {
+            buttons,
+            title_bar: values.title_bar,
+        };
+        let look = Look::chart(&values, &system, 1.0);
+        let head = WindowHead::WINDOW;
+        let size = (800, 600);
+        let part = |point: (f32, f32)| head.part_at(&look, (size, true), point);
+        assert_eq!(part((400.0, 300.0)), WindowPart::Content);
+        let title = ((size.0 / 2) as f32, (head.height(&look) / 2) as f32);
+        assert_eq!(part(title), WindowPart::Drag);
+        let side = (2.0, 300.0);
+        let close = ((size.0 - look.gap / 2 - look.control / 2) as f32, title.1);
+        if buttons {
+            assert_eq!(part(side), WindowPart::Content, "the system resizes it");
+        } else {
+            assert_eq!(part(side), WindowPart::Edge(Grip::West));
+            assert_eq!(part(close), WindowPart::Button(WindowButton::Close));
+        }
+        let not_resized = head.part_at(&look, (size, false), side);
+        assert_eq!(not_resized, WindowPart::Content);
+        // The band that resizes is the look's.
+        let wide = Look {
+            window_grip: 3 * look.gap,
+            ..look
+        };
+        let inside = ((2 * look.gap) as f32, 300.0);
+        let at = head.part_at(&wide, (size, true), inside);
+        if buttons {
+            assert_eq!(at, WindowPart::Content, "the system resizes it");
+        } else {
+            assert_eq!(at, WindowPart::Edge(Grip::West));
+            assert_eq!(part(inside), WindowPart::Content);
+        }
     }
 }
 
@@ -778,7 +837,11 @@ const FILES: [&str; 4] = ["ciel.hdr", "sol.png", "sable.png", "eau.png"];
 fn a_field_of_a_file_folds_its_tools_into_one_box_that_opens_them_in_a_menu() {
     let (text, look) = (
         text(1.0),
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
     );
     let rect = Rect::new(20, 20, 260, look.control);
     let mut asset = AssetField::new();
@@ -821,7 +884,11 @@ fn a_field_of_a_file_folds_its_tools_into_one_box_that_opens_them_in_a_menu() {
 fn a_field_of_a_file_opens_its_search_and_list_in_a_surface_of_its_own() {
     let (text, look) = (
         text(1.0),
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
     );
     let rect = Rect::new(20, 20, 260, look.control);
     let mut closed = canvas(400, 400);
@@ -907,7 +974,11 @@ fn a_field_of_a_file_opens_its_search_and_list_in_a_surface_of_its_own() {
 fn a_field_of_a_file_ends_its_list_with_a_line_that_asks_the_box_of_files_of_the_system() {
     let (text, look) = (
         text(1.0),
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
     );
     let rect = Rect::new(20, 20, 260, look.control);
     let mut asset = AssetField::new();
@@ -966,7 +1037,11 @@ fn a_field_of_a_file_ends_its_list_with_a_line_that_asks_the_box_of_files_of_the
 fn a_list_of_files_opened_again_allocates_nothing() {
     let (text, look) = (
         text(1.0),
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
     );
     let rect = Rect::new(20, 20, 260, look.control);
     let field = Rect::middle(Rect::new(rect.x, rect.y, 100, rect.h));
@@ -1023,7 +1098,11 @@ impl Models for Three {
 #[test]
 fn the_list_of_models_shows_the_bar_of_text_over_its_search_the_hand_over_a_model_and_not_allowed_over_one_refused()
  {
-    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
+    let look = Look::chart(
+        &crate::settings::LookValues::default(),
+        &crate::widgets::SystemLook::default(),
+        1.0,
+    );
     let choice = ModelChoice::new(64);
     let pad = look.menu_padding;
     let size = (240, look.control + look.gap + 2 * pad + 3 * look.tile_row);
@@ -1042,7 +1121,11 @@ fn the_list_of_models_shows_the_bar_of_text_over_its_search_the_hand_over_a_mode
 fn the_list_of_models_opens_in_a_surface_of_its_own() {
     let (text, look) = (
         text(1.0),
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
     );
     let rect = Rect::new(20, 20, 200, look.control);
     let mut choice = ModelChoice::new(64);
@@ -1124,7 +1207,11 @@ fn the_list_of_models_opens_in_a_surface_of_its_own() {
 fn a_list_of_models_opened_again_allocates_nothing() {
     let (text, look) = (
         text(1.0),
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
     );
     let rect = Rect::new(20, 20, 200, look.control);
     let mut own = canvas(400, 400);
@@ -1163,7 +1250,11 @@ const GENERATIONS: [StatusLine<'static>; 2] = [("Rocher", Some(0.4)), ("Ciel du 
 
 #[test]
 fn the_bar_of_a_flyout_scrolled_shows_a_moment_then_hides_on_the_clock_of_the_host() {
-    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
+    let look = Look::chart(
+        &crate::settings::LookValues::default(),
+        &crate::widgets::SystemLook::default(),
+        1.0,
+    );
     let face = Rect::new(300, 380, 80, 20);
     let mut flyout = StatusFlyout::default();
     flyout.event_face(down_at(face), face);
@@ -1184,7 +1275,11 @@ fn the_bar_of_a_flyout_scrolled_shows_a_moment_then_hides_on_the_clock_of_the_ho
 fn a_face_of_the_status_bar_opens_its_flyout_above_it_in_a_surface_of_its_own() {
     let (text, look) = (
         text(1.0),
-        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        ),
     );
     // The face of a task: its bar the width of the status bar, its words muted.
     let words = "1 génération";
@@ -1294,7 +1389,11 @@ fn down_at(rect: Rect) -> Event<'static> {
 #[test]
 fn a_menu_that_follows_the_pointer_opens_over_its_button_and_closes_a_moment_after_it_left() {
     // The chooser of the project, as every button whose menu the pointer opens.
-    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
+    let look = Look::chart(
+        &crate::settings::LookValues::default(),
+        &crate::widgets::SystemLook::default(),
+        1.0,
+    );
     let rect = Rect::new(20, 20, 120, look.control);
     let grace = look.menu_grace;
     let mut menu = MenuButton::default();
@@ -1351,7 +1450,11 @@ fn a_menu_that_follows_the_pointer_opens_over_its_button_and_closes_a_moment_aft
 
 #[test]
 fn of_two_menus_open_the_one_opened_last_stays_and_one_the_keys_walk_keeps_the_screen() {
-    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
+    let look = Look::chart(
+        &crate::settings::LookValues::default(),
+        &crate::widgets::SystemLook::default(),
+        1.0,
+    );
     let (first, second) = (
         Rect::new(20, 20, 80, look.control),
         Rect::new(200, 20, 80, look.control),

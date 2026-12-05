@@ -105,7 +105,11 @@ mod tests {
     #[test]
     fn the_veil_over_the_zone_of_arrival_takes_the_corners_of_a_panel_its_dashes_round_them() {
         for scale in [1.0, 2.0] {
-            let look = Look::chart(&crate::settings::LookValues::default(), scale);
+            let look = Look::chart(
+                &crate::settings::LookValues::default(),
+                &crate::widgets::SystemLook::default(),
+                scale,
+            );
             let rect = Rect::new(4, 4, 120, 90);
             let (mut veiled, mut card) = (canvas(128, 98), canvas(128, 98));
             let ground = veiled.pixel(0, 0);
@@ -145,7 +149,11 @@ mod tests {
     #[test]
     fn the_ghost_of_an_icon_carried_is_its_glyph_faded_where_it_stood() {
         let (look, text) = (
-            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            Look::chart(
+                &crate::settings::LookValues::default(),
+                &crate::widgets::SystemLook::default(),
+                1.0,
+            ),
             text(1.0),
         );
         let rect = Rect::new(0, 0, look.rail_button.0, look.rail_button.0);

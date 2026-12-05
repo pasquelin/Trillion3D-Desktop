@@ -355,11 +355,11 @@ fn size_of(values: &TextValues, style: Style) -> f32 {
     }
 }
 
-/// Fixed (standard): the monospace families of the interface the systems carry, tried in this
-/// order where the fonts of the system name none for the generic monospace of the interface (as
-/// on macOS): the system's own, then the older ones. Names of families, never paths: a system
-/// lacking one passes it.
-const UI_MONOSPACES: &[&str] = &[
+/// Setting default (controls.text.mono_fallbacks): the monospace families of the interface the
+/// systems carry, tried in this order where the fonts of the system name none for the generic
+/// monospace of the interface (as on macOS): the system's own, then the older ones. Names of
+/// families, never paths: a system lacking one passes it.
+pub const MONO_FALLBACKS: [&str; 6] = [
     ".SF NS Mono",
     "Menlo",
     "Cascadia Mono",
@@ -377,6 +377,10 @@ pub const TEXT_SCALE_MIN: f32 = 0.85;
 pub const TEXT_SCALE_MAX: f32 = 1.4;
 /// Setting default (controls.text.scale_step): the scale of the text moves by this step.
 pub const TEXT_SCALE_STEP: f32 = 0.05;
+/// Setting bound (controls.text.scale_step): the smallest step the scale of the text moves by.
+pub const TEXT_SCALE_STEP_LEAST: f32 = 0.01;
+/// Setting bound (controls.text.scale_step): the largest step the scale of the text moves by.
+pub const TEXT_SCALE_STEP_MOST: f32 = 0.5;
 
 /// Setting default (controls.text.cache_glyphs): the glyphs each of the two generations of the
 /// cache holds (each font, size and quarter of a pixel apart).
@@ -602,7 +606,7 @@ impl Text {
             }
         };
         prefer_fallbacks(&mut fonts, &values.han_families());
-        let mono = monospace(&mut fonts, &values.mono_family);
+        let mono = monospace(&mut fonts, values);
         Ok(Self {
             smooth: Some(RefCell::new(Smooth::new(fonts, sans, mono, values))),
             ..Self::dots(values)
@@ -791,18 +795,72 @@ impl Text {
     /// Sets the scale of the text, brought within its bounds and to its step; the lines and the
     /// glyphs are made again when it changes, and it says so. Off the images.
     pub fn set_text_scale(&mut self, text_scale: f32) -> bool {
-        let text_scale = if text_scale.is_finite() {
-            let step = self.values.scale_step;
-            ((text_scale.clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX) / step).round() * step)
-                .clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX)
-        } else {
-            self.values.scale
-        };
+        let text_scale = self.snapped(text_scale);
         if text_scale == self.text_scale {
             return false;
         }
         self.text_scale = text_scale;
         self.reset();
+        true
+    }
+
+    /// `text_scale` brought within its bounds and to the step of the values; the scale of the
+    /// values when it is not a number.
+    fn snapped(&self, text_scale: f32) -> f32 {
+        if !text_scale.is_finite() {
+            return self.values.scale;
+        }
+        let step = self.values.scale_step.max(TEXT_SCALE_STEP_LEAST);
+        ((text_scale.clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX) / step).round() * step)
+            .clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX)
+    }
+
+    /// Takes the values `values` (the settings `controls.text.*` changed): the sizes and the
+    /// spacing of the styles, the families asked first, the bounds of the caches, the positions
+    /// within a pixel and the weight of a light text are made again, the fonts kept (not read
+    /// again); the scale of the text follows the values when theirs changed. The lines and the
+    /// glyphs are made again if the text was made ready for a density. Says whether anything
+    /// changed: what was laid with the text is laid again. Off the images.
+    pub fn apply(&mut self, values: &TextValues) -> bool {
+        if *values == self.values {
+            return false;
+        }
+        if let Some(smooth) = self.smooth.take() {
+            let Smooth {
+                mut fonts,
+                sans,
+                mono,
+                ..
+            } = smooth.into_inner();
+            if values.han_fallbacks != self.values.han_fallbacks {
+                prefer_fallbacks(&mut fonts, &values.han_families());
+            }
+            let mono = if values.mono_family == self.values.mono_family
+                && values.mono_fallbacks == self.values.mono_fallbacks
+            {
+                mono
+            } else {
+                monospace(&mut fonts, values)
+            };
+            self.smooth = Some(RefCell::new(Smooth::new(fonts, sans, mono, values)));
+        }
+        if (values.cache_icons, values.cache_icon_bytes)
+            != (self.values.cache_icons, self.values.cache_icon_bytes)
+        {
+            *self.icons.get_mut() = IconCache::new(
+                values.cache_icons as usize,
+                values.cache_icon_bytes as usize,
+            );
+        }
+        let scale_changed = values.scale != self.values.scale;
+        self.styles = styles_of(values);
+        self.values = values.clone();
+        if scale_changed {
+            self.text_scale = self.snapped(values.scale);
+        }
+        if self.scale > 0.0 {
+            self.reset();
+        }
         true
     }
 
@@ -1183,7 +1241,13 @@ impl Smooth {
             mono,
             layouts: Layouts::new(values.cache_layouts as usize),
             glyphs: Glyphs::new(
-                ((glyphs, coverage), (glyphs * growth, coverage * growth)),
+                (
+                    (glyphs, coverage),
+                    (
+                        glyphs.saturating_mul(growth),
+                        coverage.saturating_mul(growth),
+                    ),
+                ),
                 values.cache_hinters as usize,
                 (
                     values.subpixel_steps as usize,
@@ -1457,18 +1521,20 @@ fn system_family(fonts: &mut FontContext, generic: GenericFamily) -> Option<Stri
     fonts.collection.family_name(first).map(str::to_owned)
 }
 
-/// The monospace family the text takes: `named` when the system has it; else the generic
-/// monospace of the interface of the system; else the first of [`UI_MONOSPACES`] the system has.
-/// None when the system has none of them.
-fn monospace(fonts: &mut FontContext, named: &str) -> Option<String> {
+/// The monospace family the text takes: [`TextValues::mono_family`] when the system has it; else
+/// the generic monospace of the interface of the system; else the first of
+/// [`TextValues::mono_fallbacks`] the system has. None when the system has none of them.
+fn monospace(fonts: &mut FontContext, values: &TextValues) -> Option<String> {
+    let named = values.mono_family.as_str();
     if !named.is_empty() && fonts.collection.family_id(named).is_some() {
         return Some(named.to_owned());
     }
     system_family(fonts, GenericFamily::UiMonospace).or_else(|| {
-        UI_MONOSPACES
-            .iter()
+        values
+            .mono_families()
+            .into_iter()
             .find(|family| fonts.collection.family_id(family).is_some())
-            .map(|family| (*family).to_owned())
+            .map(str::to_owned)
     })
 }
 

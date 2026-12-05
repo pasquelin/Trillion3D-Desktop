@@ -1055,7 +1055,11 @@ mod tests {
     #[test]
     fn a_picker_drawn_again_makes_no_color_of_its_square_nor_of_its_band() {
         let (look, text) = (
-            Look::chart(&crate::settings::LookValues::default(), 2.0),
+            Look::chart(
+                &crate::settings::LookValues::default(),
+                &crate::widgets::SystemLook::default(),
+                2.0,
+            ),
             test_kit::text(2.0),
         );
         let mut field = ColorField::new(rgb(0x34, 0x6e, 0xf2), None);
@@ -1100,7 +1104,11 @@ mod tests {
     #[test]
     fn a_press_that_ends_a_typing_still_plays_where_it_lands() {
         let (look, text) = (
-            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            Look::chart(
+                &crate::settings::LookValues::default(),
+                &crate::widgets::SystemLook::default(),
+                1.0,
+            ),
             test_kit::text(1.0),
         );
         let rect = Rect::new(0, 0, 220, look.control);
@@ -1149,7 +1157,11 @@ mod tests {
     #[test]
     fn a_click_in_a_channel_while_another_is_typed_keeps_the_one_and_types_the_other() {
         let (look, text) = (
-            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            Look::chart(
+                &crate::settings::LookValues::default(),
+                &crate::widgets::SystemLook::default(),
+                1.0,
+            ),
             test_kit::text(1.0),
         );
         let rect = Rect::new(0, 0, 220, look.control);
@@ -1180,7 +1192,11 @@ mod tests {
     #[test]
     fn a_channel_typed_keeps_the_keys_over_a_loss_of_the_focus_and_is_typed_over_whole_after() {
         let (look, text) = (
-            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            Look::chart(
+                &crate::settings::LookValues::default(),
+                &crate::widgets::SystemLook::default(),
+                1.0,
+            ),
             test_kit::text(1.0),
         );
         let rect = Rect::new(0, 0, 220, look.control);
@@ -1212,7 +1228,11 @@ mod tests {
     #[test]
     fn the_channels_of_an_open_picker_follow_the_value_typed_in_hexadecimal() {
         let (look, text) = (
-            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            Look::chart(
+                &crate::settings::LookValues::default(),
+                &crate::widgets::SystemLook::default(),
+                1.0,
+            ),
             test_kit::text(1.0),
         );
         let rect = Rect::new(0, 0, 220, look.control);
@@ -1238,7 +1258,11 @@ mod tests {
     #[test]
     fn a_value_validated_or_put_back_while_the_picker_is_open_is_one_step_with_it() {
         let (look, text) = (
-            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            Look::chart(
+                &crate::settings::LookValues::default(),
+                &crate::widgets::SystemLook::default(),
+                1.0,
+            ),
             test_kit::text(1.0),
         );
         let rect = Rect::new(0, 0, 220, look.control);
@@ -1275,7 +1299,11 @@ mod tests {
     #[test]
     fn a_picker_or_a_value_typed_given_up_puts_back_the_color_of_before() {
         let (look, text) = (
-            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            Look::chart(
+                &crate::settings::LookValues::default(),
+                &crate::widgets::SystemLook::default(),
+                1.0,
+            ),
             test_kit::text(1.0),
         );
         let rect = Rect::new(0, 0, 220, look.control);
@@ -1320,7 +1348,11 @@ mod tests {
     #[test]
     fn a_picker_given_up_gives_up_the_channels_typed_in_it() {
         let (look, text) = (
-            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            Look::chart(
+                &crate::settings::LookValues::default(),
+                &crate::widgets::SystemLook::default(),
+                1.0,
+            ),
             test_kit::text(1.0),
         );
         let rect = Rect::new(0, 0, 220, look.control);
@@ -1358,7 +1390,11 @@ mod tests {
     #[test]
     fn a_text_typed_in_a_picker_is_left_validated_and_kept_at_its_closing() {
         let (look, text) = (
-            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            Look::chart(
+                &crate::settings::LookValues::default(),
+                &crate::widgets::SystemLook::default(),
+                1.0,
+            ),
             test_kit::text(1.0),
         );
         let rect = Rect::new(0, 0, 220, look.control);
@@ -1407,7 +1443,11 @@ mod tests {
 
     #[test]
     fn the_pointer_says_what_each_part_of_the_field_does() {
-        let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
+        let look = Look::chart(
+            &crate::settings::LookValues::default(),
+            &crate::widgets::SystemLook::default(),
+            1.0,
+        );
         let rect = Rect::new(0, 0, 220, look.control);
         let mut field = ColorField::new(rgb(10, 20, 30), Some(rgb(10, 20, 30)));
         let (swatch, hex_rect, reset) = field.parts(&look, rect);
@@ -1431,11 +1471,19 @@ mod tests {
     #[test]
     fn the_color_of_a_swatch_has_the_inner_radius_of_the_chart() {
         assert_eq!(
-            fill_radius(&Look::chart(&crate::settings::LookValues::default(), 1.0)),
+            fill_radius(&Look::chart(
+                &crate::settings::LookValues::default(),
+                &crate::widgets::SystemLook::default(),
+                1.0
+            )),
             2
         );
         assert_eq!(
-            fill_radius(&Look::chart(&crate::settings::LookValues::default(), 2.0)),
+            fill_radius(&Look::chart(
+                &crate::settings::LookValues::default(),
+                &crate::widgets::SystemLook::default(),
+                2.0
+            )),
             4
         );
     }
