@@ -665,13 +665,26 @@ fn new_neutral_buffer(
 }
 
 /// A heap made, not yet resident: the service point makes it resident and gives its
-/// [`HeapCreator`].
+/// [`HeapCreator`]. A heap whose residency is refused goes back whole, its anchor and its count
+/// with it, by [`crate::BridgeDevice::give_back_new_heap`]: let go otherwise, they are lost.
 #[derive(Debug)]
+#[must_use = "a new heap is made resident, or given back by `give_back_new_heap`"]
 pub struct NewHeap {
     pub(crate) heap: OwnedHeap,
     pub(crate) anchor: NativeSlot,
     pub(crate) desc: HeapDesc,
+    /// The bytes Metal made, read once at its making.
+    pub(crate) made_bytes: u64,
     pub(crate) home: SyncSender<ReturnedHeap>,
+}
+
+impl NewHeap {
+    /// The bytes Metal made for the heap (`allocatedSize`, read once at its making): at least the
+    /// bytes asked, Metal rounding the size of a heap (`docs/design/gpu.md` amendment 21 line 8
+    /// (d)).
+    pub fn bytes(&self) -> u64 {
+        self.made_bytes
+    }
 }
 
 /// A heap its placer let go, on its way back to the service point (P182).
@@ -693,6 +706,8 @@ pub struct HeapCreator {
     pub(crate) heap: OwnedHeap,
     pub(crate) anchor: NativeSlot,
     pub(crate) desc: HeapDesc,
+    /// The bytes Metal made, read once at its making.
+    pub(crate) made_bytes: u64,
     /// The way back to the service point; `None` once the heap is given back by
     /// `release_heap`, which sends nothing.
     pub(crate) home: Option<SyncSender<ReturnedHeap>>,
@@ -761,9 +776,10 @@ impl HeapCreator {
         objc2::rc::Weak::new(heap)
     }
 
-    /// The size of the heap, in bytes.
+    /// The bytes Metal made for the heap, as [`NewHeap::bytes`] says them: at least the bytes
+    /// asked, which bound its placements.
     pub fn bytes(&self) -> u64 {
-        self.desc.bytes
+        self.made_bytes
     }
 
     /// The kind of memory of the heap.

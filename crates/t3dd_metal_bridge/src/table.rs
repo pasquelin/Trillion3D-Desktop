@@ -719,6 +719,39 @@ impl<T> NativeTable<T> {
         Ok(ReleaseStep::Freed)
     }
 
+    /// Gives back the slot of an object no batch ever named and nothing names (`docs/design/gpu.md`
+    /// amendment 21 line 1): the anchor of a heap made and never made resident, which never had
+    /// its placer. Live, of this device and of its generation, never retired, with no dependant:
+    /// its generation moves and it goes back on the stack, as an accepted release does, without
+    /// an epoch, since no batch can have named it. A reader that loaded its object before keeps
+    /// its own count, and reads a generation moved (`gpu.stale_handle`). Refused, nothing changed:
+    /// another device (`gpu.wrong_device`), stale (`gpu.stale_handle`), not live
+    /// (`gpu.use_after_destroy`), retiring or being released (`gpu.already_retiring`), named by
+    /// another object (`gpu.usage_mismatch`). For [`crate::BridgeDevice::give_back_new_heap`]
+    /// alone; off the image.
+    pub(crate) fn give_never_named(&self, slot: NativeSlot) -> Result<(), BridgeError> {
+        let target = self.slot_of(slot)?;
+        let live = target.state.load(Ordering::SeqCst);
+        check_live(live, slot.generation)?;
+        // The slot held for the release, as `release` holds it: a retirement meanwhile fails its
+        // own compare-and-swap.
+        let releasing = word(slot.generation, Status::Releasing, two_steps(live));
+        if target
+            .state
+            .compare_exchange(live, releasing, Ordering::SeqCst, Ordering::Relaxed)
+            .is_err()
+        {
+            return Err(BridgeError::AlreadyRetiring);
+        }
+        if target.dependants.load(Ordering::SeqCst) != 0 {
+            target.state.store(live, Ordering::SeqCst);
+            return Err(BridgeError::UsageMismatch);
+        }
+        drop(self.objects[slot.rank()].swap(None));
+        self.free_slot(slot);
+        Ok(())
+    }
+
     /// Notes that the first step of the release of `slot` is made, and the point after which its
     /// object may go. Refused unless the slot waits for it.
     pub(crate) fn first_step_done(&self, slot: NativeSlot, point: u64) -> Result<(), BridgeError> {

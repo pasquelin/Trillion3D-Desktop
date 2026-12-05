@@ -33,8 +33,10 @@ use std::time::Instant;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
+use objc2_foundation::NSPageSize;
 use objc2_metal::{
-    MTLArgumentBuffersTier, MTLCopyAllDevices, MTLDevice, MTLGPUFamily, MTLResidencySet,
+    MTLAllocation, MTLArgumentBuffersTier, MTLCopyAllDevices, MTLDevice, MTLGPUFamily,
+    MTLResidencySet,
 };
 
 use crate::BridgeError;
@@ -526,6 +528,8 @@ fn open_on_system(
             service_home: Arc::clone(&service_home),
             pools,
             own_waits_kept: AtomicU64::new(0),
+            // A function of the binding, safe: the page of the system, read once.
+            heap_round: u64::try_from(NSPageSize()).unwrap_or(u64::MAX),
         },
         service: ServicePoint::new(id, residency, heaps_back, options.max_heaps, service_home),
         watcher,
@@ -583,6 +587,8 @@ pub struct BridgeDevice {
     /// Waits towards a batch's own queue kept as an event wait, the batch not begun with a cut
     /// (§3.9).
     own_waits_kept: AtomicU64,
+    /// The multiple Metal rounds the size of a heap up to: the page of the system.
+    heap_round: u64,
 }
 
 /// A kind of object counted against its limit.
@@ -885,13 +891,42 @@ impl BridgeDevice {
             let reservation = self.table.reserve(None)?;
             let heap = memory::new_heap(&self.native, desc)?;
             let anchor = reservation.publish(Arc::new(NativeObject::HeapAnchor), false, false);
+            // A message of the binding, safe: the bytes Metal made, at least those asked.
+            let made_bytes = u64::try_from(heap.allocation().allocatedSize()).unwrap_or(u64::MAX);
             Ok(NewHeap {
                 heap,
                 anchor,
                 desc: *desc,
+                made_bytes,
                 home: self.heap_home.clone(),
             })
         })
+    }
+
+    /// Gives back a heap made and never made resident (F5; `docs/design/gpu.md` amendment 21 line
+    /// 1), at once: no batch ever named it (nothing is placed in it without its [`HeapCreator`],
+    /// which it never had) and the residency set never held it, so no epoch nor service point is
+    /// awaited. Its anchor leaves the table in one step (its slot free for a creation to come), its
+    /// count goes back, and the heap is let go. Refused, nothing changed, the heap given back with
+    /// the refusal: a heap of another device (`gpu.wrong_device`). Off the image; no allocation.
+    pub fn give_back_new_heap(&self, heap: NewHeap) -> Result<(), (BridgeError, NewHeap)> {
+        if heap.anchor.device() != self.id.tag() {
+            return Err((BridgeError::WrongDevice, heap));
+        }
+        if let Err(error) = self.table.give_never_named(heap.anchor) {
+            return Err((error, heap));
+        }
+        self.counts.give(ObjectKind::Heap);
+        drop(heap);
+        Ok(())
+    }
+
+    /// The multiple Metal rounds the size of a heap up to, read once at the opening: the page of
+    /// the system (`NSPageSize`; page `MTLHeapDescriptor.size`, "Metal may round a heap's size to
+    /// a page boundary", read on 2026-12-05). A heap made says its own bytes
+    /// ([`NewHeap::bytes`]).
+    pub fn heap_round_bytes(&self) -> u64 {
+        self.heap_round
     }
 
     /// Places a buffer at `offset` of the heap of `creator` (F6; P9, P10, P11): the heap is held
@@ -3208,7 +3243,16 @@ pub(crate) mod tests {
         settle(&mut opened);
         assert_eq!(opened.service.returning_heaps(), 0);
         assert_gone(&watched, ApiPath::Metal3);
-        opened.device.create_heap(&TEST_HEAP).must();
+        let third = opened.device.create_heap(&TEST_HEAP).must();
+        given_back(&opened.device, third);
+    }
+
+    /// Gives back a heap made and never made resident, the test failing on a refusal.
+    fn given_back(device: &BridgeDevice, heap: NewHeap) {
+        device
+            .give_back_new_heap(heap)
+            .map_err(|(refusal, _)| refusal)
+            .must();
     }
 
     /// `refused_heap_comes_back_unchanged` (P172): a heap refused by the service point of another
@@ -3240,7 +3284,76 @@ pub(crate) mod tests {
         drop(a.service.make_resident(&a.device, heap).must());
         settle(&mut a);
         assert_eq!(a.service.returning_heaps(), 0);
-        a.device.create_heap(&TEST_HEAP).must();
+        let second = a.device.create_heap(&TEST_HEAP).must();
+        given_back(&a.device, second);
+    }
+
+    /// `a_refused_new_heap_is_given_back_whole` (F5; `docs/design/gpu.md` amendment 21 line 1): a
+    /// heap made on A, refused by the service point of B, is refused by B's `give_back_new_heap`
+    /// too and comes back; A takes it back: its count of heaps goes back to zero, its anchor's
+    /// slot is stale and is the next one taken, a generation further, and A makes as many heaps
+    /// as its limit again. Fault seen failing: the heap let go without its anchor, the count stays
+    /// at one, and the last creation is refused (`gpu.table_full`).
+    #[test]
+    fn a_refused_new_heap_is_given_back_whole() {
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        let a = open(adapter.registry_id, &options(ApiPath::Metal3)).must();
+        let mut b = open(adapter.registry_id, &options(ApiPath::Metal3)).must();
+        let heap = a.device.create_heap(&TEST_HEAP).must();
+        let anchor = heap.anchor;
+        let Err((refused, heap)) = b.service.make_resident(&b.device, heap) else {
+            panic!("a heap of another device is refused");
+        };
+        assert_eq!(refused, BridgeError::WrongDevice);
+        let Err((refused, heap)) = b.device.give_back_new_heap(heap) else {
+            panic!("a heap of another device is not taken back");
+        };
+        assert_eq!(refused, BridgeError::WrongDevice);
+        given_back(&a.device, heap);
+        let heaps = &a.device.object_counts().alive[ObjectKind::Heap as usize];
+        assert_eq!(heaps.load(Ordering::Relaxed), 0, "its count went back");
+        assert_eq!(a.device.is_ready(anchor), Err(BridgeError::StaleHandle));
+        let made: Vec<NewHeap> = (0..options(ApiPath::Metal3).max_heaps)
+            .map(|_| a.device.create_heap(&TEST_HEAP).must())
+            .collect();
+        assert!(
+            made.iter().any(|heap| heap.anchor.rank() == anchor.rank()
+                && heap.anchor.packed() >> 32 == (anchor.packed() >> 32) + 1),
+            "its anchor's slot is taken again, a generation further"
+        );
+        for heap in made {
+            given_back(&a.device, heap);
+        }
+    }
+
+    /// `a_new_heap_says_the_bytes_metal_made` (F5; `docs/design/gpu.md` amendment 21 line 8 (d)):
+    /// heaps of one byte, of a page less one, of a page and one, of 64 MiB and one: each says the
+    /// bytes it asked rounded up to `heap_round_bytes`, the page of the system, which is the rule
+    /// Metal keeps on this machine. On each path.
+    #[test]
+    fn a_new_heap_says_the_bytes_metal_made() {
+        for (_, api) in paths() {
+            let opened = open_on(api);
+            let device = &opened.device;
+            let page = device.heap_round_bytes();
+            assert!(page.is_power_of_two(), "{api:?}: a page of {page} bytes");
+            for asked in [1, page - 1, page + 1, (64 << 20) + 1] {
+                let heap = device
+                    .create_heap(&HeapDesc {
+                        bytes: asked,
+                        kind: MemoryKind::Device,
+                    })
+                    .must();
+                assert_eq!(
+                    heap.bytes(),
+                    asked.next_multiple_of(page),
+                    "{api:?}: a heap of {asked} bytes asked"
+                );
+                given_back(device, heap);
+            }
+        }
     }
 
     /// `only_resources_and_texture_views_hold_a_native_object` (P4): what a destruction while the
