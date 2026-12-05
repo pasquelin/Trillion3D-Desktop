@@ -391,7 +391,7 @@ fn an_axis_held_while_it_is_typed_gives_back_its_value_of_before() {
         .with_defaults([0.0; 3])
         .with_holds();
     let spec = NumberSpec::new(0.01, 2);
-    let mut play =
+    let play =
         |vector: &mut VectorField, event| vector.event_line(event, &line, &spec, (&look, &text));
     vector.start_typing(false, &spec, &look);
     assert_eq!(
