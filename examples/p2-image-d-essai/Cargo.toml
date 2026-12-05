@@ -43,6 +43,8 @@ t3dd_topology = { path = "../../crates/t3dd_topology" }
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = { workspace = true }
 raw-window-handle = { workspace = true }
+# The latencies a display link of Metal admits, read from the boundary, never copied.
+t3dd_metal_bridge = { path = "../../crates/t3dd_metal_bridge" }
 
 # For the tests only: the reader of the file written.
 [dev-dependencies]

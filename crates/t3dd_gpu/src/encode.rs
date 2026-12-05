@@ -3782,7 +3782,7 @@ pub(crate) mod tests {
         device.image.min_block_words.store(1, Ordering::Relaxed);
         let mut images = Images::new(&device, 2);
         let (one, two) = (buffer(&device, 1), buffer(&device, 1));
-        let ends_with_cut = tape_on(&device, QueueRole::Main, 1, |pass| {
+        let owes_a_cut = tape_on(&device, QueueRole::Main, 1, |pass| {
             pass.fill_buffer(word_of(one), 1);
             pass.cuts(&[crate::tape::cut::SyncCut::Stages {
                 before: crate::tape::cut::StageMask::COPY,
@@ -3791,13 +3791,9 @@ pub(crate) mod tests {
                 after_access: crate::tape::cut::AccessMask::COPY_READ,
             }]);
         });
-        assert_eq!(
-            ends_with_cut.kinds().1,
-            PassKinds::COPY,
-            "it owes the copies"
-        );
+        assert_eq!(owes_a_cut.kinds().1, PassKinds::COPY, "it owes the copies");
         let tapes = vec![
-            ImageTape::Recorded(ends_with_cut),
+            ImageTape::Recorded(owes_a_cut),
             copy_on(&device, QueueRole::Main, one, two),
         ];
         run_waiting(&device, &mut images, tapes, &[]);

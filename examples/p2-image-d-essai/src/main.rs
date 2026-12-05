@@ -18,7 +18,8 @@
 //! ```text
 //! cargo run -p p2-image-d-essai -- [--project <dir>] [--file <path>] [--size <w>x<h>]
 //!                                  [--wait-ms <ms>] [--backend reference|metal]
-//!                                  [--window <ms> [--minimize-at-ms <ms>] [--minimized-ms <ms>]]
+//!                                  [--window <ms> [--minimize-at-ms <ms>] [--minimized-ms <ms>]
+//!                                                 [--fallback-rate-hz <hz>]]
 //! ```
 //!
 //! The answer of `gpu.texture.export` is written on the standard output; what the example says
@@ -194,10 +195,16 @@ struct WindowRun {
     minimize_at_ms: Option<u64>,
     /// How long it stays small.
     minimized_ms: u64,
+    /// The rate asked of the display link when the screen of the window gives none, in hertz.
+    fallback_rate_hz: u32,
 }
 
 /// Fixed (default): how long a window made small stays small, in milliseconds.
 const DEFAULT_MINIMIZED_MS: u64 = 1_000;
+
+/// Fixed (default): the rate asked of the display link when the screen of the window gives none,
+/// in hertz: the rate of most screens.
+const DEFAULT_FALLBACK_RATE_HZ: u32 = 60;
 
 /// Fixed (format): what `--help` says.
 const USAGE: &str = "p2-image-d-essai: writes the test pattern of the engine to a PNG file, \
@@ -217,7 +224,9 @@ name it can use; each launch writes over it)\n  \
 writing it; the size is the window's, --size its size in pixels\n  \
 --minimize-at-ms <ms>    with --window, makes the window small at that time, then shows it \
 again\n  \
---minimized-ms <ms>      with --minimize-at-ms, how long it stays small (default: 1000)";
+--minimized-ms <ms>      with --minimize-at-ms, how long it stays small (default: 1000)\n  \
+--fallback-rate-hz <hz>  with --window, the rate asked of the display link when the screen \
+gives none, at least 1 (default: 60)";
 
 /// The folder of the project when `--project` is not given: the one of the person who launches
 /// the example, as the system names them.
@@ -270,6 +279,7 @@ impl Options {
         let mut shown_ms = None;
         let mut minimize_at_ms = None;
         let mut minimized_ms = None;
+        let mut fallback_rate_hz = None;
         let mut arguments = arguments.into_iter();
         while let Some(option) = arguments.next() {
             if option == "--help" {
@@ -298,6 +308,7 @@ impl Options {
                 "--window" => shown_ms = Some(number_of(&option, &value)?),
                 "--minimize-at-ms" => minimize_at_ms = Some(number_of(&option, &value)?),
                 "--minimized-ms" => minimized_ms = Some(number_of(&option, &value)?),
+                "--fallback-rate-hz" => fallback_rate_hz = Some(number_of(&option, &value)?),
                 _ => return Err(format!("unknown option {option}")),
             }
         }
@@ -307,6 +318,7 @@ impl Options {
                     shown_ms,
                     minimize_at_ms,
                     minimized_ms: minimized_ms.unwrap_or(DEFAULT_MINIMIZED_MS),
+                    fallback_rate_hz: fallback_rate_hz.unwrap_or(DEFAULT_FALLBACK_RATE_HZ),
                 });
             }
             Some(_) => return Err("--window takes --backend metal: a window shows Metal's".into()),
@@ -316,7 +328,13 @@ impl Options {
             None if minimized_ms.is_some() => {
                 return Err("--minimized-ms takes --window".into());
             }
+            None if fallback_rate_hz.is_some() => {
+                return Err("--fallback-rate-hz takes --window".into());
+            }
             None => {}
+        }
+        if fallback_rate_hz == Some(0) {
+            return Err("--fallback-rate-hz takes at least 1: a link asks a rate".into());
         }
         if minimized_ms.is_some() && minimize_at_ms.is_none() {
             return Err("--minimized-ms takes --minimize-at-ms".into());

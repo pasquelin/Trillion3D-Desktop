@@ -43,12 +43,13 @@ use crate::{Options, Outcome, Session, WindowRun};
 /// of Metal takes, and so of the test pattern copied into them.
 const LAYER_FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
 
-/// Fixed (default): the images in flight the display link keeps, the deeper of the two a link
-/// admits, so that a late image is never shown late by more than one period.
-const LINK_LATENCY_FRAMES: u8 = 2;
-
-/// Fixed (default): the rate asked of the link when the screen of the window gives none, in hertz.
-const ASSUMED_RATE_HZ: f32 = 60.0;
+/// Fixed (standard): the images in flight the display link keeps, the deepest a link of Metal
+/// admits, read from the boundary, so that a late image is never shown late by more than one
+/// period.
+const LINK_LATENCY_FRAMES: u8 = {
+    let [.., deepest] = t3dd_metal_bridge::APPLE_LINK_LATENCY_FRAMES;
+    deepest
+};
 
 /// Fixed (format): the millihertz of a hertz.
 const MILLIHERTZ: f32 = 1_000.0;
@@ -198,7 +199,7 @@ pub(crate) fn show(options: &Options, run: WindowRun, backup: PathBuf) -> Outcom
         }),
         began: None,
         extent: options.size,
-        rate_hz: ASSUMED_RATE_HZ,
+        rate_hz: run.fallback_rate_hz as f32,
         report: None,
     };
     event_loop.run_app(&mut shown)?;
@@ -226,7 +227,7 @@ impl Shown<'_> {
         let size = window.inner_size();
         self.extent = [size.width, size.height];
         self.screen = window.current_monitor();
-        self.rate_hz = rate_of(self.screen.as_ref());
+        self.rate_hz = rate_of(self.screen.as_ref(), self.run.fallback_rate_hz);
         let output = session.draw(self.extent, LAYER_FORMAT, self.options.wait())?;
         self.output = Some(output);
         let device = session.device()?;
@@ -286,7 +287,7 @@ impl Shown<'_> {
         if screen == self.screen {
             return Ok(());
         }
-        let rate_hz = rate_of(screen.as_ref());
+        let rate_hz = rate_of(screen.as_ref(), self.run.fallback_rate_hz);
         link.set_rate_range(range_of(rate_hz), *main)?;
         self.screen = screen;
         self.rate_hz = rate_hz;
@@ -479,11 +480,13 @@ fn present_by_the_link(
     let _ = give_back.send((surface, phases, first_refusal));
 }
 
-/// The rate of `screen`, in hertz; [`ASSUMED_RATE_HZ`] when it gives none.
-fn rate_of(screen: Option<&MonitorHandle>) -> f32 {
+/// The rate of `screen`, in hertz; `fallback_hz` (`--fallback-rate-hz`) when it gives none.
+fn rate_of(screen: Option<&MonitorHandle>, fallback_hz: u32) -> f32 {
     screen
         .and_then(MonitorHandle::refresh_rate_millihertz)
-        .map_or(ASSUMED_RATE_HZ, |millihertz| millihertz as f32 / MILLIHERTZ)
+        .map_or(fallback_hz as f32, |millihertz| {
+            millihertz as f32 / MILLIHERTZ
+        })
 }
 
 /// The rates asked of the link for a screen of `rate_hz`: that rate, preferred.

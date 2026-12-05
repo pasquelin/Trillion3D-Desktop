@@ -72,7 +72,7 @@ impl PassKinds {
     /// The sorts of this set that are not in `other`.
     #[must_use]
     #[inline]
-    pub const fn without(self, other: Self) -> Self {
+    pub(crate) const fn without(self, other: Self) -> Self {
         Self(self.0 & !other.0)
     }
 

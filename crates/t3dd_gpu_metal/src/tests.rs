@@ -548,7 +548,18 @@ fn readback_slots_start_on_the_texture_copy_step() {
     let limits = card.device.capabilities().profile().limits;
     // The rows of a reading under Metal: on the copy step alone, its rows on the texel.
     assert_eq!(limits.copy_row_pitch_align_bytes, 1);
-    let row = texel.next_multiple_of(card.device.read_row_step());
+    // The step of the rows of a reading, as the recording computes it from the public limits:
+    // the least common multiple of the step of the slices of the upload ring and of the step of
+    // the rows of a copy of texels, each one at least.
+    let (upload, rows) = (
+        u64::from(limits.upload_align_bytes.max(1)),
+        u64::from(limits.copy_row_pitch_align_bytes.max(1)),
+    );
+    let (mut divisor, mut rest) = (upload, rows);
+    while rest != 0 {
+        (divisor, rest) = (rest, divisor % rest);
+    }
+    let row = texel.next_multiple_of(upload / divisor * rows);
     let ring = card
         .device
         .create_readback_ring(SLOTS as u32, row + texel)

@@ -210,7 +210,38 @@ fn a_window_is_asked_under_metal() {
             shown_ms: 3000,
             minimize_at_ms: Some(1000),
             minimized_ms: DEFAULT_MINIMIZED_MS,
+            fallback_rate_hz: DEFAULT_FALLBACK_RATE_HZ,
         }))
+    );
+    assert_eq!(
+        parsed(&[
+            "--backend",
+            "metal",
+            "--window",
+            "3000",
+            "--fallback-rate-hz",
+            "120"
+        ])
+        .map(|options| options
+            .and_then(|options| options.window)
+            .map(|run| run.fallback_rate_hz)),
+        Ok(Some(120))
+    );
+    assert!(
+        parsed(&["--fallback-rate-hz", "120"]).is_err(),
+        "a fallback rate without a window"
+    );
+    assert!(
+        parsed(&[
+            "--backend",
+            "metal",
+            "--window",
+            "3000",
+            "--fallback-rate-hz",
+            "0"
+        ])
+        .is_err(),
+        "a rate of zero"
     );
     assert!(
         parsed(&["--window", "3000"]).is_err(),

@@ -718,8 +718,9 @@ pub(super) struct ReferenceExecution {
     /// For the tests: the steps the last present submitted noted in the case of its batch.
     #[cfg(test)]
     last_copy: Mutex<Option<[CopyStep; COPY_STEPS]>>,
-    /// The marks of a head cut `encode` received: running in order, the reference writes
-    /// nothing for them, and counts them for the tests.
+    /// For the tests: the marks of a head cut `encode` received; running in order, the
+    /// reference writes nothing for them.
+    #[cfg(test)]
     head_cuts: AtomicU64,
     /// For the tests: per native queue, the marks of a head cut `encode` received, and the sorts
     /// they held back since the last taking.
@@ -871,6 +872,7 @@ impl ReferenceExecution {
             fills_by_bytes: AtomicBool::new(false),
             #[cfg(test)]
             last_copy: Mutex::new(None),
+            #[cfg(test)]
             head_cuts: AtomicU64::new(0),
             #[cfg(test)]
             head_cuts_by_queue: core::array::from_fn(|_| AtomicU64::new(0)),
@@ -1484,6 +1486,13 @@ impl ReferenceDevice {
         self.execution.book().capacity
     }
 
+    /// For the tests: the reserves of the background reservoir of the main queue held now, by a
+    /// batch opened or by a submission whose value is not known reached at the last settling.
+    #[cfg(test)]
+    pub(crate) fn background_reserves_held(&self) -> u64 {
+        self.execution.book().held()
+    }
+
     /// For the tests: the next submission on `queue` whose token is free is refused by
     /// `gpu.native_refused`, its batches discarded, as a realization refuses a submission.
     #[cfg(test)]
@@ -1519,8 +1528,15 @@ impl ReferenceDevice {
     /// For the tests: notes the marks `cuts` received on `queue`, and their sorts.
     #[cfg(test)]
     fn note_head_cuts(&self, queue: NativeQueue, cuts: HeadCuts) {
+        if cuts.is_empty() {
+            return;
+        }
         let place = widen(queue.0);
         let execution = &self.execution;
+        execution.head_cuts.fetch_add(
+            u64::try_from(cuts.ranks().len()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
         if let (Some(count), Some(afters)) = (
             execution.head_cuts_by_queue.get(place),
             execution.head_cut_afters.get(place),
@@ -1535,6 +1551,11 @@ impl ReferenceDevice {
             }
         }
     }
+
+    /// Outside the tests, the marks of a head cut are not counted: nothing is done.
+    #[cfg(not(test))]
+    #[inline]
+    const fn note_head_cuts(&self, _queue: NativeQueue, _cuts: HeadCuts) {}
 
     /// For the tests: the marks of a head cut `encode` received on `queue` since the opening.
     #[cfg(test)]
@@ -2464,15 +2485,8 @@ impl SubmitBackend for ReferenceDevice {
         cuts: HeadCuts,
         out: &mut NativeBatch,
     ) -> EncodeReport {
-        // Running in order, it has no cut to write: it counts the marks, for the tests.
-        if !cuts.is_empty() {
-            self.execution.head_cuts.fetch_add(
-                u64::try_from(cuts.ranks().len()).unwrap_or(u64::MAX),
-                Ordering::Relaxed,
-            );
-            #[cfg(test)]
-            self.note_head_cuts(out.queue(), cuts);
-        }
+        // Running in order, it has no cut to write: the tests count the marks.
+        self.note_head_cuts(out.queue(), cuts);
         let mut report = EncodeReport::default();
         // A background batch opened on the main queue takes a reserve of its reservoir.
         let reserve = out.is_empty() && takes_reserve(out);

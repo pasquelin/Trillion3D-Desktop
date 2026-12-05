@@ -2526,10 +2526,14 @@ pub(crate) mod tests {
     }
 
     /// `presents_alone_give_their_reserves_back` (`docs/design/gpu.md` amendment 27 line 3):
-    /// presents without an image nor a service asked by the caller, the card held; each arms the
-    /// service on its own value, never asked before the card reached it, then asked once it did,
-    /// so that the service point gives the background reserve of the present back: one service
-    /// point at most per present. Fault seen failing: the arming taken off, no service is armed.
+    /// presents without an image nor a service asked by the caller, the background reservoir of
+    /// the family at 1 (`gpu.pools.background` and `gpu.pools.max_growth_factor` at 1), the card
+    /// held; each present arms the service on its own value, never asked before the card reached
+    /// it, then asked once it did, and the test plays the service point it asks, as the module
+    /// does: every reserve is back once the card is at the last value, and the count of the
+    /// service points of the watcher (`service_points`) rose by one at most per present. Fault
+    /// seen failing: the arming taken off (`arm_service_at` not called by the present), no service
+    /// is armed nor asked, the reserve of the last present is never given back.
     #[test]
     fn presents_alone_give_their_reserves_back() -> Outcome {
         use crate::surface::tests::{acquired, output, presented, surface};
@@ -2537,7 +2541,10 @@ pub(crate) mod tests {
         /// Fixed (test): the presents of the test.
         const PRESENTS: u64 = 8;
         let scheduler = scheduler()?;
-        let device = watched(&options(1, HANG_MS_HIGHEST), &scheduler)?;
+        let mut options = options(1, HANG_MS_HIGHEST);
+        options.tapes.pools.background = 1;
+        options.tapes.pools.max_growth_factor = 1;
+        let device = watched(&options, &scheduler)?;
         let target = output(&device, 7);
         let mut presenting = surface(&device);
         let main = device.queues().native(QueueRole::Main);
@@ -2547,6 +2554,15 @@ pub(crate) mod tests {
             .service
             .get(widen(main.0))
             .ok_or("the main queue")?;
+        let service_points = || {
+            device
+                .watch
+                .shared
+                .tools
+                .service_points
+                .load(Ordering::SeqCst)
+        };
+        let before = service_points();
         reference(&device).hold_queue(main, true);
         for frame in 0..PRESENTS {
             let image = acquired(&mut presenting, &device);
@@ -2558,12 +2574,33 @@ pub(crate) mod tests {
                 value,
                 "the service armed on the present {frame}, not asked before the card"
             );
+            assert!(
+                reference(&device).background_reserves_held() > 0,
+                "the reserve of the present {frame} waits for its value"
+            );
             reference(&device).simulate_progress(main, value);
             assert!(
                 until(|| service.load(Ordering::SeqCst) == 0),
                 "the service asked once the card reached the present {frame}"
             );
+            // The service point the watcher asked, played as the module plays it.
+            crate::submit::tests::service_point(&device);
+            assert_eq!(
+                service.load(Ordering::SeqCst),
+                0,
+                "no second service armed for the present {frame}"
+            );
         }
+        assert_eq!(
+            reference(&device).background_reserves_held(),
+            0,
+            "every reserve back once the card is at the last value"
+        );
+        let points = service_points() - before;
+        assert!(
+            points <= PRESENTS,
+            "{points} service points for {PRESENTS} presents"
+        );
         reference(&device).hold_queue(main, false);
         drop(presenting);
         drop(device);

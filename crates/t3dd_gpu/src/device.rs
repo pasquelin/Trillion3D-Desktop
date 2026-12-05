@@ -170,7 +170,7 @@ impl GpuDevice {
     /// computes and the caller does not choose: the least common multiple of the step of the
     /// slices of its upload ring and of the step of the rows of a copy of texels
     /// (`GpuLimits::copy_row_pitch_align_bytes`), each one at least.
-    pub fn read_row_step(&self) -> u64 {
+    pub(crate) fn read_row_step(&self) -> u64 {
         let limits = &self.capabilities.profile().limits;
         least_common_multiple(
             widen_limit(limits.upload_align_bytes),

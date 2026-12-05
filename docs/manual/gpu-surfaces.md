@@ -38,7 +38,9 @@ does, the two commands that read it, and what a capture writes.
 To see it: `cargo run -p p2-image-d-essai -- --backend metal --window 5000` shows the test pattern
 in a window for five seconds and says, at the end, how many images were presented, the gaps
 between them and the longest wait of an acquisition; `--minimize-at-ms <ms>` makes the window
-small at that time and shows it again a second later (`--minimized-ms`).
+small at that time and shows it again a second later (`--minimized-ms`); the link follows the
+rate of the screen of the window, or `--fallback-rate-hz` (60 by default) when the screen gives
+none. Every option of the example is in [Reading the graphics card back](gpu-readback.md).
 
 ## The life of a surface
 
