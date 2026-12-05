@@ -41,7 +41,9 @@ use crate::memory::kinds::{
 use crate::memory::range_buffer::{PENDING_ALIGN, PENDING_BYTES, RangeBuffer, RangeId, SPAN_BYTES};
 use crate::memory::suballoc::SubAllocator;
 use crate::memory::upload_bytes::UploadBytes;
-use crate::model::capability::{CapabilityProfile, GpuCapabilities};
+use crate::model::capability::{
+    CapabilityProfile, GpuCapabilities, least_common_multiple, widen_limit,
+};
 use crate::model::error::{GpuError, codes};
 use crate::model::handles::{AdapterId, BindIndex, BufferId, HeapId};
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo};
@@ -94,16 +96,49 @@ pub(crate) fn device_at_step(step: u32, options: &DeviceOptions) -> GpuDevice {
     device_on(Box::new(reference_backend_on(profile)), options)
 }
 
+/// Fixed (test): the steps of the copies between a buffer and a texture of Direct3D 12 without
+/// unrestricted pitches, the offset from a texture, the offset to a texture, the rows: rows at
+/// 256 bytes, past the step of the slices of the upload ring of a simulated adapter.
+pub(crate) const STRICT_TEXEL_STEPS: [u32; 3] = [512, 512, 256];
+/// Fixed (test): the steps of the copies between a buffer and a texture of WebGPU, the rows
+/// alone on 256 bytes, past the step of the slices of the upload ring of a simulated adapter.
+pub(crate) const STEPPED_ROWS_TEXEL_STEPS: [u32; 3] = [1, 1, 256];
+
 /// A device of the reference backend on a simulated adapter of Vulkan's column whose steps of
 /// the copies between a buffer and a texture are `steps`: the offset of a copy from a texture,
 /// that of a copy to a texture, and the rows (`docs/design/gpu.md` amendment 29 line 2).
 pub(crate) fn device_with_texel_steps(steps: [u32; 3], options: &DeviceOptions) -> GpuDevice {
+    device_on(
+        Box::new(reference_backend_on(texel_steps_profile(steps))),
+        options,
+    )
+}
+
+/// A device as `device_with_texel_steps`, whose slices of the upload ring step on a multiple of
+/// the step of a copy to a texture, as every realization's do (`docs/design/gpu.md`
+/// amendment 29 line 2 (b)): a slice is the source of a copy to a texture.
+pub(crate) fn device_with_uploads_on_texel_steps(
+    steps: [u32; 3],
+    options: &DeviceOptions,
+) -> GpuDevice {
+    let mut profile = texel_steps_profile(steps);
+    let upload = least_common_multiple(
+        widen_limit(profile.limits.upload_align_bytes),
+        widen_limit(profile.limits.buffer_to_texture_align_bytes),
+    );
+    profile.limits.upload_align_bytes = u32::try_from(upload).unwrap_or(u32::MAX);
+    device_on(Box::new(reference_backend_on(profile)), options)
+}
+
+/// The profile of a simulated adapter of Vulkan's column whose steps of the copies between a
+/// buffer and a texture are `steps`.
+fn texel_steps_profile(steps: [u32; 3]) -> CapabilityProfile {
     let mut profile = simulated_profile(ApiFamily::Vulkan, ALL_LINKS);
     let [from_texture, to_texture, rows] = steps;
     profile.limits.texture_to_buffer_align_bytes = from_texture;
     profile.limits.buffer_to_texture_align_bytes = to_texture;
     profile.limits.copy_row_pitch_align_bytes = rows;
-    device_on(Box::new(reference_backend_on(profile)), options)
+    profile
 }
 
 /// A device of the reference backend on a simulated adapter of Vulkan's column.

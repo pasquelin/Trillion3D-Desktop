@@ -154,8 +154,8 @@ pub(super) fn texture_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFai
     );
     let [width, height] = TEXTURE_EXTENT;
     let row = u64::from(width) * format.texel_bytes();
-    // The rows uploaded, each on the alignment of the slices the profile asks.
-    let pitch = row.next_multiple_of(stage.device.upload_align());
+    // The rows uploaded, each on the step of the rows of a reading the profile asks.
+    let pitch = read_rows_step(stage, row);
     let texels = pattern(row * u64::from(height));
     let mut sent = vec![0; usize::try_from(pitch * u64::from(height)).unwrap_or(0)];
     for (place, each) in sent
@@ -320,7 +320,7 @@ pub(super) fn narrow_texture_read_whole(stage: &mut Stage<'_>) -> Result<CaseOut
     let texture = stage.texture(NARROW_EXTENT, format, usage)?;
     let [width, height] = NARROW_EXTENT;
     let row = u64::from(width) * format.texel_bytes();
-    let pitch = row.next_multiple_of(stage.device.upload_align());
+    let pitch = read_rows_step(stage, row);
     let texels = pattern(row * u64::from(height));
     let sent = spaced(&texels, row, pitch, u64::from(height))?;
     let source = ReadSource::Texture {
@@ -372,7 +372,7 @@ pub(super) fn packed_last_row(stage: &mut Stage<'_>) -> Result<CaseOutcome, Case
     let [width, height] = TEXTURE_EXTENT;
     let row = u64::from(width) * format.texel_bytes();
     // A step past the row: the last row ends before a whole step.
-    let pitch = (row + format.texel_bytes()).next_multiple_of(stage.device.upload_align());
+    let pitch = read_rows_step(stage, row + format.texel_bytes());
     let rows = u64::from(height);
     let packed = (rows - 1) * pitch + row;
     let texels = pattern(row * rows);
@@ -453,15 +453,18 @@ pub(super) fn empty_texel_copies(stage: &mut Stage<'_>) -> Result<CaseOutcome, C
         stage.texture(TEXTURE_EXTENT, format, usage)?,
         stage.texture(TEXTURE_EXTENT, format, usage)?,
     );
-    let rows = stage.copy_buffer(BUFFER_BYTES)?;
     let [width, height] = TEXTURE_EXTENT;
     let row = u64::from(width) * format.texel_bytes();
-    let pitch = row.next_multiple_of(stage.device.upload_align());
+    let pitch = read_rows_step(stage, row);
+    // The buffer of the empty copies holds the rows at their step: an empty copy passes the
+    // checks of bounds of its extent.
+    let rows_bytes = pitch * u64::from(height);
+    let rows = stage.copy_buffer(rows_bytes)?;
     let texels = pattern(row * u64::from(height));
     let sent = spaced(&texels, row, pitch, u64::from(height))?;
     let row_bytes = u32::try_from(pitch).unwrap_or(u32::MAX);
     let empty_rows = BufferTexels {
-        range: whole(rows, BUFFER_BYTES),
+        range: whole(rows, rows_bytes),
         row_bytes,
     };
     let source = ReadSource::Texture {
@@ -540,6 +543,13 @@ fn texel_rows_step(stage: &Stage<'_>, row: u64, texel: u64) -> u64 {
             .copy_row_pitch_align_bytes,
     );
     row.next_multiple_of(least_common_multiple(texel, rows))
+}
+
+/// The step of rows of `row` bytes on the step of the rows of a reading of `stage`
+/// (`GpuLimits::read_row_step`): the step of the slices of its upload ring and that of the rows
+/// of a copy of texels, as the reading of a texture lays its rows.
+fn read_rows_step(stage: &Stage<'_>, row: u64) -> u64 {
+    row.next_multiple_of(stage.device.capabilities().profile().limits.read_row_step())
 }
 
 /// Whether the commands skipped by `report` are `faults` faults of bounds and nothing else.

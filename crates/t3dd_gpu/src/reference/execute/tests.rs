@@ -2132,8 +2132,6 @@ fn a_switch_to_the_ring_in_use_is_refused() {
 /// Fixed (test): the steps of the copies between a buffer and a texture under Metal, the offset
 /// from a texture, the offset to a texture, the rows (`docs/design/gpu.md` amendment 29 line 2).
 const METAL_TEXEL_STEPS: [u32; 3] = [16, 1, 1];
-/// Fixed (test): those of Direct3D 12 without unrestricted pitches.
-const STRICT_TEXEL_STEPS: [u32; 3] = [512, 512, 256];
 /// Fixed (test): the bytes of the buffer of rows of these copies, past every step.
 const STEPPED_ROWS_BYTES: u64 = 2048;
 
@@ -2158,7 +2156,7 @@ fn texel_copy_fault(device: &GpuDevice, copy: TextureCopy) -> Option<&'static st
 /// texture encoded at the steps of Metal.
 #[test]
 fn the_reference_refuses_what_its_profile_refuses() {
-    use crate::retire::tests::device_with_texel_steps;
+    use crate::retire::tests::{STRICT_TEXEL_STEPS, device_with_texel_steps};
 
     const FROM: &str = "an offset of rows off the step of a copy from a texture";
     const TO: &str = "an offset of rows off the step of a copy to a texture";
@@ -2224,7 +2222,7 @@ fn the_reference_refuses_what_its_profile_refuses() {
 /// the cases at 4, the second case starts at 4 at the steps of Metal.
 #[test]
 fn readback_slots_start_on_the_texture_copy_step() {
-    use crate::retire::tests::device_with_texel_steps;
+    use crate::retire::tests::{STRICT_TEXEL_STEPS, device_with_texel_steps};
 
     /// Fixed (test): the cases of the ring, and their bytes, under every step.
     const SLOTS: u32 = 3;
@@ -2252,7 +2250,7 @@ fn readback_slots_start_on_the_texture_copy_step() {
 /// failing: the step of the rows on the copy step alone, rows of 16 bytes.
 #[test]
 fn a_read_back_row_follows_the_row_pitch() {
-    use crate::retire::tests::device_with_texel_steps;
+    use crate::retire::tests::{STRICT_TEXEL_STEPS, device_with_texel_steps};
 
     /// Fixed (test): the rows of a reading at the steps of Direct3D 12.
     const PITCH: u64 = 256;

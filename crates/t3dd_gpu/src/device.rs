@@ -159,8 +159,9 @@ impl GpuDevice {
         &self.capabilities
     }
 
-    /// The step a slice of its upload ring and a row of a read back are aligned on,
-    /// `GpuLimits::upload_align_bytes` of its profile, one at least: the one reading of it.
+    /// The step a slice of its upload ring is aligned on, `GpuLimits::upload_align_bytes` of its
+    /// profile, one at least: the one reading of it. The rows of a read back of a texture step
+    /// on `GpuLimits::read_row_step`, not on this alone.
     pub(crate) fn upload_align(&self) -> u64 {
         u64::from(self.capabilities.profile().limits.upload_align_bytes).max(1)
     }

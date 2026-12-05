@@ -978,6 +978,37 @@ mod tests {
         assert!(!skipped(ConformanceCase::BufferCopy).agrees());
     }
 
+    /// `the_copies_of_texels_play_under_stepped_rows` (`docs/design/gpu.md` amendment 29 line 2
+    /// (b) and (c)): under a profile whose rows of a copy of texels step at 256 bytes, past the
+    /// slices of its upload ring, then under that of Direct3D 12 without unrestricted pitches,
+    /// its slices on the step of a copy to a texture, every case of copies of texels is played.
+    /// Fault seen failing: the rows of a case laid on `upload_align` alone, the copy of its rows
+    /// is refused off the pitch of a copy.
+    #[test]
+    fn the_copies_of_texels_play_under_stepped_rows() {
+        use crate::retire::tests::{
+            STEPPED_ROWS_TEXEL_STEPS, STRICT_TEXEL_STEPS, device_with_uploads_on_texel_steps,
+        };
+
+        for steps in [STEPPED_ROWS_TEXEL_STEPS, STRICT_TEXEL_STEPS] {
+            let device = device_with_uploads_on_texel_steps(steps, &DeviceOptions::default());
+            for case in [
+                ConformanceCase::TextureCopy,
+                ConformanceCase::NarrowTextureReadWhole,
+                ConformanceCase::PackedLastRow,
+                ConformanceCase::EmptyTexelCopies,
+                ConformanceCase::TextureCopyOffsetStep,
+            ] {
+                let outcome = play(&device, case, PATIENCE);
+                assert!(
+                    matches!(outcome, CaseOutcome::Played { .. }),
+                    "{steps:?}, {}: {outcome:?}",
+                    case.name()
+                );
+            }
+        }
+    }
+
     #[test]
     fn rows_are_taken_tight() {
         assert_eq!(tight_rows(&[1, 2, 0, 0, 3, 4, 0, 0], 4, 2), [1, 2, 3, 4]);

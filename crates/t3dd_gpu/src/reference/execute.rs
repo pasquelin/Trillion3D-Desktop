@@ -1519,11 +1519,11 @@ impl ReferenceDevice {
     /// For the tests: notes the marks `cuts` received on `queue`, and their sorts.
     #[cfg(test)]
     fn note_head_cuts(&self, queue: NativeQueue, cuts: HeadCuts) {
-        let rank = widen(queue.0);
+        let place = widen(queue.0);
         let execution = &self.execution;
         if let (Some(count), Some(afters)) = (
-            execution.head_cuts_by_queue.get(rank),
-            execution.head_cut_afters.get(rank),
+            execution.head_cuts_by_queue.get(place),
+            execution.head_cut_afters.get(place),
         ) {
             count.fetch_add(
                 u64::try_from(cuts.ranks().len()).unwrap_or(u64::MAX),

@@ -96,8 +96,8 @@ fn a_texture_export_writes_its_rows_tight() {
     // copy, so that a case holds them apart.
     let pattern: Vec<u8> = (1..=24).collect();
     let texture = texture_holding(&device, [3, 2], TextureUsage::COPY_SOURCE, &pattern);
-    let align = device.upload_align();
-    assert!(align > 12, "the rows of the case are apart: {align}");
+    let step = read_row_step(&device);
+    assert!(step > 12, "the rows of the case are apart: {step}");
     let (file, extent) = texture_png(&device, texture, (0, 0), later())
         .unwrap_or_else(|error| panic!("an export: {error:?}"));
     assert_eq!(extent, [3, 2]);
@@ -116,6 +116,44 @@ fn a_texture_export_writes_its_rows_tight() {
     read.truncate(frame.buffer_size());
     assert_eq!(read[..12], pattern[..12], "the first row");
     assert_eq!(read[12..], pattern[12..], "the second row, right after it");
+}
+
+/// `a_texture_read_sizes_its_case_on_the_step_of_the_rows` (`docs/design/gpu.md` amendment 29
+/// line 2 (c)): under a profile whose rows step past the slices of the upload ring, the case of
+/// the ring of a read holds the rows at the step the recording aligns them on, and the read of a
+/// texture passes. Fault seen failing: the case sized on `upload_align` alone, the recording
+/// refuses `a read back past the bytes of a case`.
+#[test]
+fn a_texture_read_sizes_its_case_on_the_step_of_the_rows() {
+    use crate::retire::tests::{STRICT_TEXEL_STEPS, device_with_texel_steps};
+
+    let device = device_with_texel_steps(STRICT_TEXEL_STEPS, &DeviceOptions::default());
+    assert_ne!(
+        device.capabilities().profile().limits.read_row_step(),
+        device.upload_align(),
+        "the rows step past the slices of the ring"
+    );
+    let texture = device
+        .create_texture(
+            &TextureDesc {
+                width: 3,
+                height: 2,
+                usage: TextureUsage::COPY_SOURCE,
+                ..texture_desc(1)
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let what = read_of(
+        &device,
+        DeviceObject::Texture(texture),
+        ReadPart::Whole { mip: 0, layer: 0 },
+        u64::MAX,
+    )
+    .unwrap_or_else(|error| panic!("what to read: {error}"));
+    let read =
+        read_tight(&device, what, later()).unwrap_or_else(|error| panic!("a read: {error:?}"));
+    assert_eq!(read.len(), 3 * 2 * 4, "its rows read tight");
 }
 
 #[test]

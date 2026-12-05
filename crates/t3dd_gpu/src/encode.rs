@@ -1473,8 +1473,8 @@ impl ImageWork {
                     for role in roles.get(..usize::from(held)).unwrap_or(&[]) {
                         let role = usize::from(*role);
                         let (from, to) = spans.get(role).copied().unwrap_or((1, 0));
-                        let held = tapes.get(widen(from)..=widen(to)).unwrap_or(&[]);
-                        for (rank, tape) in (from..).zip(held) {
+                        let spanned = tapes.get(widen(from)..=widen(to)).unwrap_or(&[]);
+                        for (rank, tape) in (from..).zip(spanned) {
                             let command = tape.command();
                             if command.header().queue.rank() != role || command.words() == 0 {
                                 continue;

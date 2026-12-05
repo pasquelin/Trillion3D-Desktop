@@ -2284,7 +2284,7 @@ mod tests {
             )
             .unwrap_or_else(|error| panic!("a texture: {error}"));
         let row = u64::from(width) * format.texel_bytes();
-        let step = row.next_multiple_of(device.upload_align());
+        let step = row.next_multiple_of(device.capabilities().profile().limits.read_row_step());
         assert!(step > row, "a step past the row of texels");
         let source = ReadSource::Texture {
             from: TextureRegion::corner(texture),
