@@ -253,6 +253,7 @@ fn birth_refusals_go_back_with_the_bundle() {
         assert!(births.iter().all(|birth| birth.refused.is_some()));
         // The graphs come back with it, and the place is free again.
         assert!(births.iter().all(|birth| birth.graphs.step.is_some()));
+        assert!(births.iter().all(|birth| birth.graphs.service.is_some()));
         assert_eq!(rig.conductor.tracks().len(), 1);
         assert_eq!(rig.conductor.status().births_refused, 1);
         let (track, _) = add_track(&mut rig, "l3b.after_refusal", &[], true);
@@ -261,21 +262,30 @@ fn birth_refusals_go_back_with_the_bundle() {
 }
 
 #[test]
-fn a_birth_without_its_graphs_is_refused_by_its_code() {
+fn a_birth_without_its_graphs_is_refused_by_its_code_and_keeps_the_one_it_brings() {
     within(|| {
         let (mut rig, mut facade, registry) = main_rig();
         let start = rig.conductor.time();
-        let mut lacking = birth(&rig, &registry, None);
-        lacking.graphs.service = None;
-        facade.births.push(lacking);
+        // One birth without its graph of service, one without its graph of steps.
+        let mut no_service = birth(&rig, &registry, None);
+        no_service.graphs.service = None;
+        facade.births.push(no_service);
+        let mut no_step = birth(&rig, &registry, None);
+        no_step.graphs.step = None;
+        facade.births.push(no_step);
         rig.settle_with(&mut facade, start);
-        let refused: Vec<_> = facade
+        let births: Vec<&TrackBirth> = facade
             .back
             .iter()
             .flat_map(|bundle| &bundle.births)
-            .filter_map(|birth| birth.refused.as_ref().map(|error| error.code))
             .collect();
-        assert_eq!(refused, [codes::BIRTH_WITHOUT_GRAPHS]);
+        assert_eq!(births.len(), 2);
+        assert!(births.iter().all(|birth| {
+            birth.refused.as_ref().map(|error| error.code) == Some(codes::BIRTH_WITHOUT_GRAPHS)
+        }));
+        // The one graph each brought is still there, for the facade to see.
+        assert!(births[0].graphs.step.is_some() && births[0].graphs.service.is_none());
+        assert!(births[1].graphs.step.is_none() && births[1].graphs.service.is_some());
         assert_eq!(rig.conductor.tracks().len(), 1);
     });
 }
