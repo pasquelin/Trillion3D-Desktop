@@ -106,11 +106,6 @@ impl SettingsMailbox {
     pub fn is_full(&self) -> bool {
         self.slots.len() >= self.capacity
     }
-
-    /// Its places.
-    pub fn capacity(&self) -> usize {
-        self.capacity
-    }
 }
 
 /// The buffers a track or a stage applied, on their way back to the settings service: a list
@@ -179,11 +174,6 @@ impl SettingsReturns {
     pub fn over_half(&self) -> bool {
         self.applied.len() * RETURNS_PER_MAILBOX_SLOT > self.capacity
     }
-
-    /// Its places.
-    pub fn capacity(&self) -> usize {
-        self.capacity
-    }
 }
 
 /// A buffer of a version on its way: its target, and the first step its track had not
@@ -236,11 +226,6 @@ impl SettingsRoute {
         self.entries.drain(..)
     }
 
-    /// The buffers waiting.
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
     /// The buffers it holds without growing: one per track and stage, reserved off the steady
     /// state.
     pub fn capacity(&self) -> usize {
@@ -290,19 +275,172 @@ impl SettingsRoute {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use t3dd_base::TrackId;
+    use t3dd_settings::{SettingValue, SettingsBatch, VersionOut};
 
-    /// A mailbox and a list of returns hold the places asked, never more: the value arrives
-    /// checked, and is no longer raised to one (amendment 11 point 41).
-    #[test]
-    fn mailbox_and_returns_hold_the_places_asked() {
-        assert_eq!(SettingsMailbox::new(0).capacity(), 0);
-        assert!(SettingsMailbox::new(0).is_full());
-        assert_eq!(SettingsReturns::new(0).capacity(), 0);
-        assert_eq!(SettingsMailbox::new(8).capacity(), 8);
-        assert_eq!(
-            SettingsReturns::new(8 * RETURNS_PER_MAILBOX_SLOT).capacity(),
-            8 * RETURNS_PER_MAILBOX_SLOT
+    use super::*;
+    use crate::settings::FrameFamilySettings;
+    use crate::step::FRAME_MODULE;
+    use crate::step::tests::{Outcome, commands, facts};
+
+    /// `count` buffers, one per track of one version: what the containers move.
+    fn deltas(count: u16) -> Outcome<Vec<TrackDelta>> {
+        let mut registry = facts::registry_of(&[(FRAME_MODULE.0, FrameFamilySettings::DECL)]);
+        for raw in 0..count {
+            let _ = registry.track_born(TrackId::from_raw(raw), None, None);
+        }
+        let mut batch = SettingsBatch::new();
+        batch.push(
+            1,
+            commands::project_write(
+                registry.decl_index(),
+                "frame.family.quota_weight",
+                SettingValue::Float(0.25),
+                1,
+            ),
         );
+        let mut version = registry
+            .apply_batch(&mut batch, &mut VersionOut::new())
+            .ok_or("a version")?;
+        let deltas: Vec<TrackDelta> = version.drain().collect();
+        if deltas.len() != usize::from(count) {
+            return Err(format!("{} buffers for {count} tracks", deltas.len()).into());
+        }
+        Ok(deltas)
+    }
+
+    /// A route of `count` entries, the step of each its rank, for a track of that number.
+    fn route(count: u16) -> Outcome<SettingsRoute> {
+        let mut route = SettingsRoute::new(usize::from(count));
+        for (raw, delta) in (0..count).zip(deltas(count)?) {
+            let target = PublishTarget::Track(TrackId::from_raw(raw));
+            if route
+                .push(target, delta, TickIndex(u64::from(raw)))
+                .is_some()
+            {
+                return Err("the route has room for each".into());
+            }
+        }
+        Ok(route)
+    }
+
+    /// The steps of the entries of `route`, sorted: the order of what stays does not matter.
+    fn steps(route: &mut SettingsRoute) -> Vec<u64> {
+        let mut steps: Vec<u64> = route.drain().map(|entry| entry.at.0).collect();
+        steps.sort_unstable();
+        steps
+    }
+
+    /// Each entry is offered once; those not delivered stay, and only they; the route keeps
+    /// its room.
+    #[test]
+    fn delivery_offers_each_entry_once_and_keeps_those_not_delivered() -> Outcome {
+        let mut route = route(5)?;
+        let room = route.capacity();
+        let mut offered = Vec::new();
+        route.deliver(|entry| {
+            offered.push(entry.at.0);
+            entry.at.0.is_multiple_of(2).then_some(entry)
+        });
+        offered.sort_unstable();
+        assert_eq!(offered, [0, 1, 2, 3, 4], "each entry offered once");
+        assert_eq!(route.capacity(), room, "no room gained or lost");
+        assert_eq!(steps(&mut route), [0, 2, 4], "the entries not delivered");
+        // Everything taken, nothing kept: the route is empty.
+        let mut route = self::route(3)?;
+        route.deliver(|_| None);
+        assert!(route.is_empty());
+        // Everything kept: the same entries.
+        let mut route = self::route(3)?;
+        route.deliver(Some);
+        assert_eq!(steps(&mut route), [0, 1, 2]);
+        Ok(())
+    }
+
+    /// A list of returns is more than half full from one buffer past half its places, for an
+    /// even count of places and an odd one; its free places are those left.
+    #[test]
+    fn returns_hold_back_past_half_and_count_their_free_places() -> Outcome {
+        for (places, first_over) in [(4, 3), (5, 3)] {
+            let mut returns = SettingsReturns::new(places);
+            for (held, delta) in (1..).zip(deltas(u16::try_from(places)? + 1)?) {
+                let placed = returns.push(delta).is_ok();
+                assert_eq!(placed, held <= places, "{held} in {places}");
+                assert_eq!(returns.free(), places - held.min(places));
+                assert_eq!(
+                    returns.over_half(),
+                    held >= first_over,
+                    "{held} in {places}"
+                );
+            }
+            let _ = returns.pop();
+            assert_eq!(returns.free(), 1);
+        }
+        // A list of no place refuses every buffer, a mailbox of no place is full.
+        let mut none = SettingsReturns::new(0);
+        assert!(
+            deltas(1)?
+                .into_iter()
+                .all(|delta| none.push(delta).is_err())
+        );
+        assert!(SettingsMailbox::new(0).is_full());
+        Ok(())
+    }
+
+    /// Three values held in a list reserved for them.
+    fn three_held() -> Vec<u32> {
+        let mut values = Vec::with_capacity(3);
+        values.extend([1, 2, 3]);
+        values
+    }
+
+    /// The reservation of « at least n in all » asks only what lacks, and never shrinks: it
+    /// gives at least the room asked, less than a list reserved for n more than it holds.
+    #[test]
+    fn a_reservation_counts_what_is_held() {
+        let mut values = three_held();
+        reserve_total(&mut values, 10);
+        let room = values.capacity();
+        assert!(room >= 10, "{room}");
+        // The same list, given room for 10 past what it holds.
+        let mut witness = three_held();
+        witness.reserve_exact(10);
+        assert!(
+            room < witness.capacity(),
+            "{room} not under {}",
+            witness.capacity()
+        );
+        // Room enough: nothing asked, nothing moves.
+        reserve_total(&mut values, 4);
+        assert_eq!(values.capacity(), room);
+        assert_eq!(values, [1, 2, 3]);
+    }
+
+    /// A list takes the room of an empty and larger spare, what it holds moved in without an
+    /// allocation, and its own room waits in the spare; otherwise nothing moves.
+    #[test]
+    fn a_list_takes_the_room_of_a_larger_empty_spare() {
+        let mut values: Vec<u32> = Vec::with_capacity(2);
+        values.extend([1, 2]);
+        let mut spare: Vec<u32> = Vec::with_capacity(8);
+        let (small, large) = (values.capacity(), spare.capacity());
+        assert!(large > small, "a larger spare");
+        let counted = allocation_counter::measure(|| exchange_room(&mut values, &mut spare));
+        assert_eq!(counted.count_total, 0);
+        assert_eq!(values, [1, 2]);
+        assert_eq!(values.capacity(), large);
+        assert!(spare.is_empty());
+        assert_eq!(spare.capacity(), small, "the smaller waits in the spare");
+        // A spare not larger, or not empty, is left alone.
+        exchange_room(&mut values, &mut spare);
+        assert_eq!((values.capacity(), spare.capacity()), (large, small));
+        let mut full: Vec<u32> = Vec::with_capacity(2 * large);
+        full.push(9);
+        let roomy = full.capacity();
+        assert!(roomy > large, "a larger spare");
+        exchange_room(&mut values, &mut full);
+        assert_eq!(values, [1, 2]);
+        assert_eq!((values.capacity(), full.capacity()), (large, roomy));
+        assert_eq!(full, [9]);
     }
 }

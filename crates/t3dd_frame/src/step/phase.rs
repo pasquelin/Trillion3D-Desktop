@@ -38,7 +38,7 @@ impl PhaseName {
     }
 
     /// The phase of the name `name`, if the template has one.
-    pub fn of_name(name: &str) -> Option<Self> {
+    fn of_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|phase| phase.name() == name)
     }
 

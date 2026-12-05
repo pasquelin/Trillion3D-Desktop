@@ -29,7 +29,7 @@ use crate::change::log::{LOG_ACCOUNT, StructureLog};
 use crate::change::step::{NodeWrites, RunVersions};
 use crate::change::{VersionRange, WorldVersion};
 use crate::deferred::AuthorityCheck;
-use crate::deferred::batch::BatchCounters;
+use crate::deferred::batch::{BatchCounters, batch_budget_of};
 use crate::deferred::hooks::Hooks;
 use crate::deferred::lanes::{DeferredCells, RekeyedDeferred};
 use crate::deferred::plan::{ApplyRoom, ApplyState, MovedEntities};
@@ -154,6 +154,10 @@ pub(crate) struct WorldCells {
     /// The same, with the authority and the switch of the predicted entities, which a world in
     /// `remote` reads in its plan too.
     pub(crate) replayed_remote: BitSet,
+    /// The keys of `Authority` and of `Predicted` in this build: what the plan of a world in
+    /// `remote` reads, found once.
+    pub(crate) authority_key: Option<ComponentKey>,
+    pub(crate) predicted_key: Option<ComponentKey>,
     /// The key of the companion of each type, by key (docs/design/ecs.md amendment 27 point
     /// 15): `None` for a type without one, read only for a type whose declaration has one.
     pub(crate) companions: Box<[Option<ComponentKey>]>,
@@ -289,6 +293,10 @@ pub struct World {
     /// The steps the structure log keeps: the window of the rules applied, the value written
     /// or the rule `auto` on the backlog of the track (`EcsRules::log_window`).
     pub(crate) log_window: u32,
+    /// The budget of the clock of a creation batch, in nanoseconds
+    /// (`ecs.apply.batch_budget_fraction` of the nominal step of the rules applied): computed
+    /// each time the world takes rules (`World::new`, `take_rules`), read by each batch.
+    pub(crate) batch_budget: u64,
     observers: Vec<Registered>,
     /// The versions of the step open, if one is: shares are refused inside one.
     pub(crate) step: Option<VersionRange>,
@@ -313,8 +321,6 @@ pub struct World {
     /// an observer that destroys works on its own list. One destroyed is no longer live, so
     /// that a second mention of it is skipped.
     cascade: Vec<EntityHandle>,
-    /// The sources of a target being destroyed, for the cleaning of its links.
-    sources: Vec<EntityHandle>,
     /// The records of a destruction or of a batch, taken out of the world while the observers
     /// read them.
     pub(crate) records: Vec<StructureRecord>,
@@ -541,6 +547,8 @@ impl World {
             keyed_keys: tables.keyed_keys,
             replayed_remote: tables.replayed_remote,
             replayed: tables.replayed,
+            authority_key: tables.authority_key,
+            predicted_key: tables.predicted_key,
             companions: tables.companions,
             outside_by_name: tables.outside_by_name,
             identity_order: AtomicRefCell::new(Vec::new()),
@@ -572,6 +580,7 @@ impl World {
             rules,
             given: rules,
             log_window: rules.log_window(),
+            batch_budget: batch_budget_of(&rules),
             observers: Vec::new(),
             step: None,
             version: 0,
@@ -585,7 +594,6 @@ impl World {
             wanting: Vec::with_capacity(types.len()),
             inserting: Vec::with_capacity(types.len()),
             cascade: Vec::new(),
-            sources: Vec::new(),
             records: Vec::new(),
             doomed: BitSet::with_capacity(0),
             apply: ApplyState::default(),
@@ -1178,7 +1186,6 @@ impl World {
     ) -> Result<(), EcsError> {
         let Self {
             cells,
-            sources,
             doomed,
             version,
             apply,
@@ -1219,7 +1226,6 @@ impl World {
             change.hold(archetypes.get(location.archetype)?.columns())?;
         }
         let mut lists = Leaving {
-            sources,
             records,
             moved: &mut apply.moved,
         };
@@ -1241,7 +1247,6 @@ impl World {
     ) -> Result<(), EcsError> {
         let Self {
             cells,
-            sources,
             version,
             apply,
             ..
@@ -1250,7 +1255,6 @@ impl World {
         let mut change = cells.stores.begin_change(*version)?;
         let archetypes = cells.archetypes()?;
         let mut lists = Leaving {
-            sources,
             records,
             moved: &mut apply.moved,
         };
@@ -1561,14 +1565,10 @@ impl World {
     /// creation, sized once by the count of types, stays: a creation never allocates it.
     fn trim_buffers(&mut self) -> Result<u64, EcsError> {
         let handle = size_of::<EntityHandle>();
-        let mut given_back = capacity_bytes(self.cascade.capacity(), handle)
-            .saturating_add(capacity_bytes(self.sources.capacity(), handle))
-            .saturating_add(capacity_bytes(
-                self.records.capacity(),
-                size_of::<StructureRecord>(),
-            ));
+        let mut given_back = capacity_bytes(self.cascade.capacity(), handle).saturating_add(
+            capacity_bytes(self.records.capacity(), size_of::<StructureRecord>()),
+        );
         self.cascade = Vec::new();
-        self.sources = Vec::new();
         self.records = Vec::new();
         let mut order = self.cells.identity_order.exclusive()?;
         given_back = given_back.saturating_add(capacity_bytes(
@@ -1713,11 +1713,12 @@ impl World {
         Ok(())
     }
 
-    /// The rules `rules` become the world's: the window of its log, and the two values a
-    /// share reads in parallel, written here, at the boundary.
+    /// The rules `rules` become the world's: the window of its log, the budget of a creation
+    /// batch, and the two values a share reads in parallel, written here, at the boundary.
     fn take_rules(&mut self, rules: EcsRules) {
         self.rules = rules;
         self.log_window = rules.log_window();
+        self.batch_budget = batch_budget_of(&rules);
         self.cells
             .spare_per_column
             .store(rules.chunk_spare_per_column, Ordering::Relaxed);
@@ -1798,10 +1799,8 @@ impl World {
     }
 }
 
-/// The lists a destruction writes: the sources of a target (kept between two), the records,
-/// and the entities that changed place.
+/// The lists a destruction writes: the records, and the entities that changed place.
 struct Leaving<'a> {
-    sources: &'a mut Vec<EntityHandle>,
     records: &'a mut Vec<StructureRecord>,
     moved: &'a mut MovedEntities,
 }
@@ -1819,7 +1818,6 @@ fn destroy_one(
     mut target: Option<&mut dyn RowTarget>,
 ) -> Result<(), EcsError> {
     let Leaving {
-        sources,
         records,
         moved: moved_list,
     } = lists;
@@ -1856,9 +1854,6 @@ fn destroy_one(
         if !cell.shared()?.has_sources(entity) {
             continue;
         }
-        let mut pairs = cell.exclusive()?;
-        sources.clear();
-        pairs.sources_of(entity, &mut |source, _| sources.push(source));
         let rule = cells
             .types
             .decl(relation)?
@@ -1866,22 +1861,16 @@ fn destroy_one(
             .map_or(OnTargetDestroyed::Remove, |relation| {
                 relation.on_target_destroyed
             });
-        for &source in sources.iter() {
-            match rule {
-                OnTargetDestroyed::Remove | OnTargetDestroyed::DestroySource => {
-                    pairs.unlink(source, entity);
-                }
-                OnTargetDestroyed::KeepDangling => {
-                    pairs.dangle(source, entity);
-                }
-            }
-            records.extend(link_records(
-                source,
-                entity,
-                relation,
-                StructureKind::Unrelate,
-            ));
-        }
+        // Each pair taken out of the ring of the target, in its order.
+        cell.exclusive()?
+            .release_target(entity, rule, &mut |source| {
+                records.extend(link_records(
+                    source,
+                    entity,
+                    relation,
+                    StructureKind::Unrelate,
+                ));
+            });
         change.touch(&[relation]);
     }
     // The keyed stores: an empty one is skipped, the others read in shared mode first.
@@ -2995,12 +2984,13 @@ fn unstage_all(cells: &WorldCells, change: &mut Change<'_>, staged: &[ComponentK
 
 /// The types a world in `remote` replays at once (`WorldCells::replayed_remote`): those of
 /// `replayed`, the authority and the switch of the predicted entities.
-fn replayed_remote(replayed: &BitSet, types: &FrozenTypes) -> BitSet {
+fn replayed_remote(
+    replayed: &BitSet,
+    authority: Option<ComponentKey>,
+    predicted: Option<ComponentKey>,
+) -> BitSet {
     let mut remote = replayed.clone();
-    for key in [types.key_of::<Authority>(), types.key_of::<Predicted>()]
-        .into_iter()
-        .flatten()
-    {
+    for key in authority.into_iter().chain(predicted) {
         remote.insert(key.index());
     }
     remote
@@ -3015,6 +3005,8 @@ struct TypeTables {
     keyed_keys: Box<[ComponentKey]>,
     replayed: BitSet,
     replayed_remote: BitSet,
+    authority_key: Option<ComponentKey>,
+    predicted_key: Option<ComponentKey>,
     companions: Box<[Option<ComponentKey>]>,
     outside_by_name: Box<[ComponentKey]>,
 }
@@ -3062,12 +3054,16 @@ impl TypeTables {
         relations.sort_unstable_by_key(|key| types.name_of(*key));
         let mut outside: Vec<ComponentKey> = keyed_keys.iter().chain(&relations).copied().collect();
         outside.sort_unstable_by_key(|key| types.name_of(*key));
+        let authority_key = types.key_of::<Authority>();
+        let predicted_key = types.key_of::<Predicted>();
         Ok(Self {
             stable_key,
             relations_by_name: relations.into_boxed_slice(),
             keyed_keys: keyed_keys.into_boxed_slice(),
-            replayed_remote: replayed_remote(&replayed, types),
+            replayed_remote: replayed_remote(&replayed, authority_key, predicted_key),
             replayed,
+            authority_key,
+            predicted_key,
             companions: companions.into_boxed_slice(),
             outside_by_name: outside.into_boxed_slice(),
         })
@@ -3080,6 +3076,8 @@ impl TypeTables {
         cells.keyed_keys = self.keyed_keys;
         cells.replayed = self.replayed;
         cells.replayed_remote = self.replayed_remote;
+        cells.authority_key = self.authority_key;
+        cells.predicted_key = self.predicted_key;
         cells.companions = self.companions;
         cells.outside_by_name = self.outside_by_name;
     }
@@ -3934,6 +3932,29 @@ mod tests {
         Ok(())
     }
 
+    /// The budget of a creation batch follows the step and the fraction the world takes: a new
+    /// rate moves it, and new rules of another share move it too.
+    #[test]
+    fn the_budget_of_a_batch_follows_the_step_taken() -> Result<(), EcsError> {
+        let mut world = move_world()?;
+        let rules = *world.rules();
+        let fraction = rules.apply_batch_budget_fraction;
+        let step = rules.facts.step_nanos;
+        let budget_at = crate::registry::rules::fraction_of;
+        assert_eq!(world.batch_budget, budget_at(step, fraction));
+        // Another rate: the budget follows it.
+        let half = step / 2;
+        world.apply_step_facts(t3dd_base::NanoDuration(half), rules.facts.max_backlog_ticks)?;
+        assert_eq!(world.batch_budget, budget_at(half, fraction));
+        assert_ne!(world.batch_budget, budget_at(step, fraction));
+        // Another share of the step, through the rules: the budget follows it.
+        let mut wider = *world.rules();
+        wider.apply_batch_budget_fraction = 0.5;
+        world.apply_rules(&wider)?;
+        assert_eq!(world.batch_budget, budget_at(half, 0.5));
+        Ok(())
+    }
+
     /// A node bound before the types took new keys, and kept, is forgotten by the world: a
     /// step abandoned after tells it nothing (what it gives back is of the old keys), and it
     /// cannot be bound again (`ecs.types_changed`).
@@ -3957,13 +3978,21 @@ mod tests {
     }
 
     /// An application begun waits for its end before new keys: refused `DeferredPending`
-    /// while its plan waits for its node "entities and log", whatever the lanes hold.
+    /// while its plan waits for its node "entities and log", whatever the lanes hold. The
+    /// record planned leaves nothing in the lanes nor in the stores: the destruction of an
+    /// entity already gone (a point with nothing recorded has no plan, and begins nothing).
     #[test]
     fn a_rekey_waits_for_an_application_begun() -> Result<(), EcsError> {
         let mut world = move_world()?;
         let mut registry = TypeRegistry::new();
         registry.declare(&MOVE_TYPES);
         let types = registry.freeze()?;
+        world.set_lanes(1)?;
+        let writer = world.add_writer(crate::deferred::SystemId(t3dd_tasks::NodeRank(1)))?;
+        let gone = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(1.0))]))?;
+        world.destroy_now(gone)?;
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| deferred.destroy(gone))?;
         world.plan_application()?;
         assert!(!world.cells.deferred.pending());
         assert_eq!(

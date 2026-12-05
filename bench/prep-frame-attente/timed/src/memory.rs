@@ -14,9 +14,9 @@
 //! release of its first pass to the end of the last range of its last pass.
 
 use crate::params::Reader;
-use crate::stats::{self, Rng};
+use crate::stats;
 use crate::{Line, NS_PER_SECOND, nanos};
-use bench_runner::Gap;
+use bench_runner::{Gap, SplitMix64};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -68,7 +68,7 @@ const RECORD_BYTES: u64 = 64;
 impl States {
     /// `n` states drawn from `rng`: positions within ±`POSITION_HALF_RANGE_M`, unit rotations,
     /// scales in `SCALE_RANGE`.
-    fn drawn(n: usize, rng: &mut Rng) -> Self {
+    fn drawn(n: usize, rng: &mut SplitMix64) -> Self {
         let mut s = States {
             position: std::array::from_fn(|_| Vec::with_capacity(n)),
             rotation: std::array::from_fn(|_| Vec::with_capacity(n)),
@@ -352,7 +352,7 @@ struct Data {
 }
 
 impl Data {
-    fn new(n: usize, rng: &mut Rng) -> Self {
+    fn new(n: usize, rng: &mut SplitMix64) -> Self {
         let previous = States::drawn(n, rng);
         let last = States::drawn(n, rng);
         // The index is a whole number below `n`, which a u32 holds for every size the command
@@ -453,7 +453,7 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
                 .into(),
         );
     }
-    let mut rng = Rng::new(r.whole("seed")?);
+    let mut rng = SplitMix64::new(r.whole("seed")?);
     // The step of the clock that times the passes, read here: the noise rule needs it.
     let tick = bench_runner::clock_step_ns(r.whole("tick_changes")?);
     let mut out = Vec::new();
@@ -728,7 +728,7 @@ mod tests {
             compared: 3,
             least_batch: TEST_LEAST_BATCH,
         };
-        let mut data = Data::new(1001, &mut Rng::new(5));
+        let mut data = Data::new(1001, &mut SplitMix64::new(5));
         assert!(data.run("D1", 1, &plan).is_ok());
         assert!(data.run("D2", 1, &plan).is_ok());
         let (out, records) = (data.out.clone(), data.records.clone());

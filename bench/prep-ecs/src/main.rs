@@ -82,7 +82,8 @@ mod derive;
 mod stats;
 
 use bench_runner::{
-    Bench, Context, Stop, command_line, output_of, setting_text, text, text_in, whole_setting,
+    Bench, Context, SplitMix64, Stop, command_line, output_of, setting_text, text, text_in,
+    whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -561,19 +562,13 @@ fn built_as_asked(variant: &Variant, cpu: &str, compiled: &Value) -> bool {
         && compiled["debug_assertions"] == json!(false)
 }
 
-/// `list` in an order drawn from `seed` (Fisher-Yates on SplitMix64, as the loads draw).
+/// `list` in an order drawn from `seed` (Fisher-Yates on the generator every bench shares, as
+/// the loads draw).
 fn shuffled<T>(mut list: Vec<T>, seed: u64) -> Vec<T> {
-    let mut state = seed;
-    let mut next = || {
-        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    };
+    let mut rng = SplitMix64::new(seed);
     for k in (1..list.len()).rev() {
         // The rank below `k + 1` by multiplication: no division.
-        let j = ((u128::from(next()) * (k as u128 + 1)) >> 64) as usize;
+        let j = ((u128::from(rng.next_u64()) * (k as u128 + 1)) >> 64) as usize;
         list.swap(k, j);
     }
     list

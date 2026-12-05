@@ -1874,7 +1874,7 @@ impl Registry {
             self.leave_adopted(token.as_deref(), spawned.giving_back.as_deref());
             self.free_reserved(Some(spawned));
         }
-        self.close_script_job(task.control.id);
+        self.close_script_job(task.control.id, task.control.state.as_deref_mut());
         self.job_event(
             true,
             task.control.id,
@@ -2995,10 +2995,12 @@ impl Registry {
     }
 
     /// Collects the operations of storage that ended and takes their jobs again: what the
-    /// host calls when the backend wakes it (and the service lot at each pass). Never
-    /// blocks. The number of jobs taken again.
+    /// host calls when the backend wakes it (and the service lot at each pass). Deposits again
+    /// the marks of the end of replays a full queue refused. Never blocks. The number of jobs
+    /// taken again.
     pub fn service_storage(&self) -> usize {
         self.service_refused();
+        self.deposit_owed_marks();
         let mut taken = 0;
         self.storage().woken(&mut |wake| {
             if let Some(id) = job_of(wake)

@@ -8,8 +8,17 @@
 //! the same reason). The node "entities and log" then writes the structure log and calls the
 //! observers.
 //!
-//! Without a hook plugged the plan reads one boolean (the mode of authority) and two options
-//! (the check of the records, the sinks) per application; a lane writes nothing shared.
+//! A point where nothing waits reads one mark (`DeferredCells::waiting`), counts itself (which
+//! closes the rounds left empty) and hands on the moves an immediate change left: no cell of
+//! the stores is borrowed, no writer walked, nothing allocated. A point where something waits
+//! begins a change of the stores, borrows the layouts, the table of the entities and the index
+//! of the identities, and passes the writers in the order of the systems (all of them, unless
+//! it stops on its way), one read of its state each, walking the blocks only of those whose
+//! round is written; it closes the rounds left empty by counting itself, as a quiet point
+//! does, without walking them. Its end borrows the log of each lane of the writers applied
+//! and empties the queues those lanes filled, none other. The hooks add to it, unplugged, one
+//! boolean (the mode of authority) and two options (the check of the records, the sinks) per
+//! application; a lane writes nothing shared.
 
 use core::any::Any;
 use core::sync::atomic::Ordering;
@@ -36,7 +45,7 @@ use crate::entity::world::{
     step_companions,
 };
 use crate::identity::stable_index::StableIndex;
-use crate::identity::{Authority, Predicted, StableIdentity};
+use crate::identity::{Authority, StableIdentity};
 use crate::registry::archetype::{ArchetypeGraph, EMPTY_ARCHETYPE};
 use crate::registry::decl::{BundleValue, ComponentDecl, OnTargetDestroyed, Storage};
 use crate::registry::error::EcsError;
@@ -155,6 +164,28 @@ pub(crate) struct ApplyCounters {
     pub(crate) identities_refused: u64,
 }
 
+/// The queues of companions the plan filled in the lane of a block, and the count of those it
+/// made there.
+#[derive(Default)]
+struct CompanionsFilled {
+    /// The types whose queue took its first value from the plan.
+    keys: Vec<ComponentKey>,
+    /// The queues the plan made in the lane.
+    made: usize,
+}
+
+impl CompanionsFilled {
+    /// Names them in the log of the lane, `filled_values`, and gives the list a place for
+    /// each queue made: they are emptied with the others; then empty, ready for the next
+    /// block.
+    fn name_in_lane(&mut self, log: &mut LaneLog) {
+        if self.made > 0 {
+            log.made_value_queues(core::mem::take(&mut self.made));
+        }
+        log.filled_values.append(&mut self.keys);
+    }
+}
+
 /// What the world keeps of its applications between two, with its room.
 #[derive(Default)]
 pub(crate) struct ApplyState {
@@ -173,11 +204,26 @@ pub(crate) struct ApplyState {
     list: Vec<EntityHandle>,
     /// The archetypes of the list, with the end of their entities in it.
     spans: Vec<(ArchetypeId, usize, bool)>,
+    /// The types of the filter of an operation in bulk, resolved once.
+    terms: Vec<FilterTerm>,
     cascade: Vec<EntityHandle>,
     /// The entities of a cascade of another machine, left as they are in `remote`.
     spared: Vec<EntityHandle>,
-    sources: Vec<EntityHandle>,
     doomed: BitSet,
+    /// The types of links that hold a pair, in the order of their stable names, with the rule
+    /// of each: found once per application, so that a destruction walks no type nothing links
+    /// (docs/design/ecs.md §3.18).
+    occupied_links: Vec<(ComponentKey, OnTargetDestroyed)>,
+    /// The keyed types that hold a value, found with them.
+    occupied_keyed: Vec<ComponentKey>,
+    /// The searches of the stores a destruction walks (`find_occupied_stores` past its first
+    /// read), counted for the tests only.
+    #[cfg(test)]
+    store_finds: u64,
+    /// The turns of the destructions over the stores of links and of keyed values, counted
+    /// for the tests only.
+    #[cfg(test)]
+    store_turns: u64,
     /// The columns of the archetypes of a move, copied out of the graph.
     from_columns: Vec<ComponentKey>,
     to_columns: Vec<ComponentKey>,
@@ -187,6 +233,10 @@ pub(crate) struct ApplyState {
     /// The companions a creation adds (amendment 27 point 15), with the declaration of the
     /// type that asks.
     companions: Vec<(&'static ComponentDecl, ComponentKey)>,
+    /// The queues of companions the plan filled in the lane of the block being planned, and
+    /// those it made there: named in the lane at the end of the block, for the application to
+    /// empty them.
+    filled: CompanionsFilled,
     /// The writers the plan applied: their queues are emptied by the node "entities and log".
     pub(crate) applied: Vec<u32>,
     /// Whether a plan waits for its node "entities and log".
@@ -271,13 +321,16 @@ impl ApplyState {
             bytes(&self.moved.entities),
             bytes(&self.list),
             bytes(&self.spans),
+            bytes(&self.terms),
             bytes(&self.cascade),
             bytes(&self.spared),
-            bytes(&self.sources),
+            bytes(&self.occupied_links),
+            bytes(&self.occupied_keyed),
             bytes(&self.from_columns),
             bytes(&self.to_columns),
             bytes(&self.asking),
             bytes(&self.companions),
+            bytes(&self.filled.keys),
             bytes(&self.applied),
             // One bit per entry of each set of bits.
             self.doomed.capacity() / BYTE_BITS,
@@ -304,14 +357,17 @@ impl ApplyState {
         self.moved.entities = Vec::new();
         self.list = Vec::new();
         self.spans = Vec::new();
+        self.terms = Vec::new();
         self.cascade = Vec::new();
         self.spared = Vec::new();
-        self.sources = Vec::new();
+        self.occupied_links = Vec::new();
+        self.occupied_keyed = Vec::new();
         self.doomed = BitSet::default();
         self.from_columns = Vec::new();
         self.to_columns = Vec::new();
         self.asking = Vec::new();
         self.companions = Vec::new();
+        self.filled.keys = Vec::new();
         self.applied = Vec::new();
         held
     }
@@ -334,23 +390,34 @@ struct Staged {
 
 /// Queues, in the lane of `cx`, the starting value of the companion `companion` of the type
 /// `asking` declares, for its store to push: the queue made at its first use in the lane, its
-/// room kept from one application to the next. Returns where the value is.
+/// room kept from one application to the next; its first value since it was emptied, and the
+/// queue when it is made, noted in `filled`. Returns where the value is.
 fn queue_companion(
     cx: &LaneCx<'_>,
     cells: &WorldCells,
     asking: &ComponentDecl,
     companion: ComponentKey,
+    filled: &mut CompanionsFilled,
 ) -> Result<ValueAt, EcsError> {
     let value = asking.ops().companion_value.ok_or(EcsError::WrongType)?;
-    let made = cells.types.decl(companion)?.ops().queue;
+    let make = cells.types.decl(companion)?.ops().queue;
     let cell = cx
         .lane
         .values
         .get(companion.index())
         .ok_or(EcsError::UnknownType)?;
     let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-    let queue = queue.get_or_insert_with(made);
+    let queue = match &mut *queue {
+        Some(queue) => queue,
+        empty => {
+            filled.made = filled.made.saturating_add(1);
+            empty.insert(make())
+        }
+    };
     let index = value(&mut |given| queue.push_source(given))?;
+    if index == 0 {
+        filled.keys.push(companion);
+    }
     Ok(ValueAt {
         writer: cx.writer,
         lane: cx.lane_rank,
@@ -491,13 +558,54 @@ struct Planner<'a> {
     first_not_reached: Option<SystemId>,
     /// The archetype a destruction in bulk empties at once: its rows are not taken one by one.
     clearing: Option<ArchetypeId>,
+    /// Whether the stores of links and of keyed values that hold something are found for this
+    /// application (`find_occupied_stores`): false at its start, and again when the plan fills an
+    /// empty one. Never kept from one application to the next, which immediate changes, a
+    /// change of keys or a trim may come between.
+    stores_found: bool,
 }
 
 impl World {
     /// The node of plan: plans every record waiting in the lanes of the writers whose round
     /// is written, in the order of the key, and leaves the steps of each store. `Busy` when a
     /// cell is borrowed elsewhere (a defect of ordering, never a race).
+    ///
+    /// A point where nothing waits has no plan (docs/design/ecs.md §5): one read of
+    /// `DeferredCells::waiting`, and the point ends. It closes the rounds begun and left
+    /// empty by counting itself among the points passed, marks where the step is, and gives
+    /// the observers the moves an earlier change left them; it borrows no cell, walks no
+    /// writer, and its node "entities and log" ends at its first read.
     pub(crate) fn plan_application(&mut self) -> Result<(), EcsError> {
+        if self.apply.planned {
+            return Err(EcsError::Busy);
+        }
+        let deferred = &self.cells.deferred;
+        // The mark, read before it is written: a point with nothing waiting writes nothing
+        // shared. No task writes it meanwhile (the node is exclusive): taken down below by a
+        // store, not an exchange.
+        if !deferred.waiting.load(Ordering::Acquire) {
+            deferred.pass_point();
+            if self.step.is_some() {
+                // Nothing of the nodes before it waits: an abandon keeps them.
+                self.apply.point_in_step = Some(self.version);
+            }
+            self.notify_moves();
+            return Ok(());
+        }
+        // Taken down at once: a block that leaves a record after it raises it again, for the
+        // next point.
+        deferred.waiting.store(false, Ordering::Release);
+        let planned = self.plan_waiting();
+        if planned.is_err() {
+            // The writers the plan did not reach, or the whole of it stopped before any: what
+            // they recorded waits for the next point.
+            self.cells.deferred.waiting.store(true, Ordering::Release);
+        }
+        planned
+    }
+
+    /// `plan_application`, past the read that says something waits.
+    fn plan_waiting(&mut self) -> Result<(), EcsError> {
         let node = self.step.map_or(0, |step| {
             u32::try_from(self.version.saturating_sub(step.start.0)).unwrap_or(u32::MAX)
         });
@@ -511,9 +619,6 @@ impl World {
             ..
         } = self;
         let cells: &WorldCells = cells;
-        if apply.planned {
-            return Err(EcsError::Busy);
-        }
         apply.touched.clear();
         let types = cells.types.len();
         if apply.ops.len() < types {
@@ -522,6 +627,12 @@ impl World {
         if apply.touched_set.capacity() < types {
             apply.touched_set = BitSet::with_capacity(types);
         }
+        // A place per type: the queues of companions a block fills name each type once. A
+        // list with that room already is left as it is.
+        apply
+            .filled
+            .keys
+            .reserve_exact(types.saturating_sub(apply.filled.keys.len()));
         apply.report = ApplyReport::default();
         let table = cells
             .deferred
@@ -531,8 +642,8 @@ impl World {
         let remote = matches!(rules.authority_check, AuthorityCheck::Remote);
         let inline = Inline {
             stable: cells.stable_key,
-            authority: remote.then(|| cells.types.key_of::<Authority>()).flatten(),
-            predicted: remote.then(|| cells.types.key_of::<Predicted>()).flatten(),
+            authority: remote.then_some(cells.authority_key).flatten(),
+            predicted: remote.then_some(cells.predicted_key).flatten(),
             replayed: if remote {
                 &cells.replayed_remote
             } else {
@@ -554,6 +665,7 @@ impl World {
             check,
             first_not_reached: None,
             clearing: None,
+            stores_found: false,
         };
         let planned = planner.plan_writers(&table);
         let first_not_reached = planner.first_not_reached;
@@ -622,9 +734,11 @@ impl World {
                 };
                 let sent = writer.sent.load(Ordering::Acquire);
                 for lane in &writer.lanes {
-                    lane.clear_values();
-                    if !sent && let Ok(mut log) = lane.log.try_borrow_mut() {
-                        log.clear();
+                    if let Ok(mut log) = lane.log.try_borrow_mut() {
+                        lane.clear_filled(&mut log);
+                        if !sent {
+                            log.clear();
+                        }
                     }
                 }
                 if !sent {
@@ -634,9 +748,13 @@ impl World {
         }
         self.apply.applied.clear();
         self.apply.planned = false;
-        // The references the nodes of store left (a field the value had not): refused.
-        let skipped = self.cells.deferred.refs_skipped.swap(0, Ordering::AcqRel);
-        self.apply.count_refused(skipped);
+        // The references the nodes of store left (a field the value had not): refused. Read
+        // before it is exchanged: an application rarely leaves one.
+        let skipped = &self.cells.deferred.refs_skipped;
+        if skipped.load(Ordering::Acquire) > 0 {
+            let skipped = skipped.swap(0, Ordering::AcqRel);
+            self.apply.count_refused(skipped);
+        }
         let mut records = core::mem::take(&mut self.apply.records);
         self.apply.report.records = u32::try_from(records.len()).unwrap_or(u32::MAX);
         if !records.is_empty() {
@@ -780,7 +898,8 @@ impl ReplaySource for NodeSource<'_> {
 
 impl Planner<'_> {
     /// Plans every writer whose round is written, in the order of the systems, its blocks in
-    /// order.
+    /// order. A round left `OPEN` holds nothing (a record or a refusal writes it): it is not
+    /// walked, and the point closes it by counting itself once every writer is reached.
     fn plan_writers(&mut self, table: &WriterTable) -> Result<(), EcsError> {
         for (at, &id) in table.order.iter().enumerate() {
             let Some(writer) = table.writers.get(usize::try_from(id).unwrap_or(usize::MAX)) else {
@@ -790,7 +909,14 @@ impl Planner<'_> {
                 continue;
             }
             let current = writer.round.load(Ordering::Acquire);
-            let cases = writer.cases.try_borrow().map_err(|_| EcsError::Busy)?;
+            let Ok(cases) = writer.cases.try_borrow() else {
+                // This writer is not reached: it waits, written, for the next application, and
+                // in a step abandoned its system and those after it are taken back (amendment
+                // 24 point 20).
+                self.first_not_reached = Some(writer.system);
+                close_open_before(table, at);
+                return Err(EcsError::Busy);
+            };
             let mut outcome = Ok(());
             for case in cases.read_in_order() {
                 if !case.written {
@@ -827,7 +953,9 @@ impl Planner<'_> {
             }
             // Every record of the round counted, with those refused when they were written.
             for lane in &writer.lanes {
-                if let Ok(log) = lane.log.try_borrow() {
+                if let Ok(log) = lane.log.try_borrow()
+                    && log.refused > 0
+                {
                     self.refused_n(log.refused);
                 }
             }
@@ -838,17 +966,22 @@ impl Planner<'_> {
             if outcome.is_err() {
                 // The writers left are not reached: they wait for the next application, never
                 // refused; in a step abandoned, their systems are taken back and play them
-                // again (amendment 24 point 20).
+                // again (amendment 24 point 20). Those whose round is open count, read at the
+                // points passed before this one, which is not counted.
+                let points = self.cells.deferred.points();
                 self.first_not_reached = table
                     .order
                     .iter()
                     .skip(at.saturating_add(1))
                     .filter_map(|&next| table.writers.get(usize::try_from(next).ok()?))
-                    .find(|next| next.state.load(Ordering::Acquire) == round::WRITTEN)
+                    .find(|next| next.in_round(points))
                     .map(|next| next.system);
+                close_open_before(table, at);
                 return outcome;
             }
         }
+        // Every writer reached: the rounds left open close.
+        self.cells.deferred.pass_point();
         Ok(())
     }
 
@@ -966,11 +1099,18 @@ impl Planner<'_> {
         if self.cells.deferred.any_references {
             self.resolve_values(&cx, records)?;
         }
+        let mut outcome = Ok(());
         for record in records.iter() {
-            self.plan_record(&cx, record.op)?;
+            outcome = self.plan_record(&cx, record.op);
+            if outcome.is_err() {
+                break;
+            }
             *planned += 1;
         }
-        Ok(())
+        // The queues of companions the plan filled first, emptied with the others, even when
+        // the block stopped on its way: their values are in the lane.
+        self.st.filled.name_in_lane(&mut log);
+        outcome
     }
 
     /// Replaces, once for the block, the pending entities held by the values its records name,
@@ -1563,7 +1703,7 @@ impl Planner<'_> {
                 break;
             };
             if cells.stores.has_store(companion) {
-                let value = queue_companion(cx, cells, asking, companion)?;
+                let value = queue_companion(cx, cells, asking, companion, &mut self.st.filled)?;
                 self.op(
                     cx,
                     companion,
@@ -1611,13 +1751,18 @@ impl Planner<'_> {
         copy: bool,
     ) -> Result<bool, EcsError> {
         let cells = self.cells;
-        let replaced = lane_slot(cx, key, index, copy, |slot| {
-            cells
+        let (replaced, values) = lane_slot(cx, key, index, copy, |slot| {
+            let mut store = cells
                 .keyed(key)?
                 .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?
-                .insert(entity, BundleValue::Moved(slot))
+                .map_err(|_| EcsError::Busy)?;
+            Ok((store.insert(entity, BundleValue::Moved(slot))?, store.len()))
         })?;
+        // A value added to a store empty until now, and missing from the stores found: they
+        // are found again.
+        if self.stores_found && !replaced && values == 1 {
+            self.stores_found = self.st.occupied_keyed.contains(&key);
+        }
         self.change.touch(&[key]);
         Ok(!replaced)
     }
@@ -1801,7 +1946,8 @@ impl Planner<'_> {
                 true,
             )?;
             if cells.stores.has_store(companion) {
-                companion_value = Some((companion, queue_companion(cx, cells, decl, companion)?));
+                let value = queue_companion(cx, cells, decl, companion, &mut self.st.filled)?;
+                companion_value = Some((companion, value));
             }
         }
         let group = if self.graph.get(to)?.group_key() == Some(key) {
@@ -2109,19 +2255,29 @@ impl Planner<'_> {
             return Ok(());
         };
         let cells = self.cells;
-        let linked = lane_slot(cx, key, index, false, |slot| {
-            cells
+        let (linked, pairs) = lane_slot(cx, key, index, false, |slot| {
+            let mut store = cells
                 .pairs(key)?
                 .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?
-                .link(
-                    source,
-                    target,
-                    BundleValue::Moved(slot),
-                    link.targets,
-                    decl.ops().order_of,
-                )
+                .map_err(|_| EcsError::Busy)?;
+            let linked = store.link(
+                source,
+                target,
+                BundleValue::Moved(slot),
+                link.targets,
+                decl.ops().order_of,
+            )?;
+            Ok((linked, store.len()))
         })?;
+        // A pair added to a store empty until now, and missing from the stores found: they are
+        // found again.
+        if self.stores_found && linked == Linked::New && pairs == 1 {
+            self.stores_found = self
+                .st
+                .occupied_links
+                .iter()
+                .any(|&(listed, _)| listed == key);
+        }
         self.change.touch(&[key]);
         if let Linked::ReplacedTarget(old) = linked {
             self.st.records.extend(
@@ -2177,12 +2333,74 @@ impl Planner<'_> {
 
     /// Destroys `entity` and the cascade it causes: first the cascade found (the sources of
     /// the links that destroy their source, each entity once), then each destroyed in that
-    /// order.
+    /// order; the stores of links and of keyed values it can change found before, once per
+    /// application.
     fn destroy(&mut self, cx: &LaneCx<'_>, entity: EntityHandle) -> Result<(), EcsError> {
-        // Gone already (an earlier cascade, a bulk list taken before): nothing to find.
+        // Gone already (an earlier cascade): nothing to find.
         if self.live(entity).is_none() {
             return Ok(());
         }
+        self.find_occupied_stores()?;
+        self.destroy_found(cx, entity)
+    }
+
+    /// Finds the stores a destruction can change, once per application: the types of links
+    /// that hold a pair, in the order of their stable names, with their rule, and the keyed
+    /// types that hold a value. Every store of links and of keyed values is taken once, in
+    /// exclusive mode, before anything changes: one borrowed elsewhere refuses the first
+    /// destruction before it begins. The plan, exclusive for the whole application, holds no
+    /// other borrow of them, so none refuses a later destruction or a cascade half-way
+    /// (docs/design/ecs.md §3.18). Only the plan fills a store meanwhile, by `relate` and
+    /// `keyed_insert`, which call for the stores to be found again (all of them checked again)
+    /// when one was empty and is missing from the lists; a store emptied meanwhile stays in
+    /// the lists, a walk for nothing, and filled again needs no new search.
+    fn find_occupied_stores(&mut self) -> Result<(), EcsError> {
+        if self.stores_found {
+            return Ok(());
+        }
+        #[cfg(test)]
+        {
+            self.st.store_finds += 1;
+        }
+        let cells = self.cells;
+        let ApplyState {
+            occupied_links,
+            occupied_keyed,
+            ..
+        } = &mut *self.st;
+        occupied_links.clear();
+        occupied_keyed.clear();
+        for &relation in cells.relations_by_name.iter() {
+            let pairs = cells
+                .pairs(relation)?
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?;
+            if pairs.len() != 0 {
+                let rule = cells
+                    .types
+                    .decl(relation)?
+                    .relation
+                    .map_or(OnTargetDestroyed::Remove, |relation| {
+                        relation.on_target_destroyed
+                    });
+                occupied_links.push((relation, rule));
+            }
+        }
+        for &key in cells.keyed_keys.iter() {
+            let values = cells
+                .keyed(key)?
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?;
+            if values.len() != 0 {
+                occupied_keyed.push(key);
+            }
+        }
+        self.stores_found = true;
+        Ok(())
+    }
+
+    /// `destroy` of the live `entity`, the stores it can change found.
+    fn destroy_found(&mut self, cx: &LaneCx<'_>, entity: EntityHandle) -> Result<(), EcsError> {
         let end = usize::try_from(self.entities.end()).unwrap_or(usize::MAX);
         if self.st.doomed.capacity() < end {
             self.st.doomed = BitSet::with_capacity(end.next_power_of_two());
@@ -2226,16 +2444,22 @@ impl Planner<'_> {
                 }
                 continue;
             }
-            for &relation in cells.relations_by_name.iter() {
-                let rule = cells.types.decl(relation)?.relation;
-                if rule.map(|rule| rule.on_target_destroyed)
-                    != Some(OnTargetDestroyed::DestroySource)
+            let ApplyState {
+                cascade,
+                doomed,
+                occupied_links,
+                #[cfg(test)]
+                store_turns,
+                ..
+            } = &mut *self.st;
+            for &(relation, rule) in occupied_links.iter() {
+                #[cfg(test)]
                 {
+                    *store_turns += 1;
+                }
+                if rule != OnTargetDestroyed::DestroySource {
                     continue;
                 }
-                let ApplyState {
-                    cascade, doomed, ..
-                } = &mut *self.st;
                 cells
                     .pairs(relation)?
                     .try_borrow()
@@ -2259,67 +2483,59 @@ impl Planner<'_> {
             return Ok(());
         };
         self.record(entity, None, StructureKind::Destroy);
-        for &relation in cells.relations_by_name.iter() {
-            let cell = cells.pairs(relation)?;
-            if !cell
-                .try_borrow()
-                .map_err(|_| EcsError::Busy)?
-                .has_targets(entity)
+        let node = self.node;
+        // Only the stores that hold a pair or a value (`find_occupied_stores`).
+        let ApplyState {
+            records,
+            occupied_links,
+            occupied_keyed,
+            #[cfg(test)]
+            store_turns,
+            ..
+        } = &mut *self.st;
+        // First every pair the entity is the source of, type by type in the order of the names.
+        for &(relation, _) in occupied_links.iter() {
+            #[cfg(test)]
             {
+                *store_turns += 1;
+            }
+            let mut pairs = cells
+                .pairs(relation)?
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?;
+            if !pairs.has_targets(entity) {
                 continue;
             }
-            let ApplyState { records, .. } = &mut *self.st;
-            let node = self.node;
-            cell.try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?
-                .unlink_source(entity, &mut |target| {
-                    records.extend(
-                        link_records(entity, target, relation, StructureKind::Unrelate)
-                            .map(|record| record.at_node(node)),
-                    );
-                });
+            pairs.unlink_source(entity, &mut |target| {
+                push_unlinked(records, node, entity, target, relation);
+            });
             self.change.touch(&[relation]);
         }
-        for &relation in cells.relations_by_name.iter() {
-            let cell = cells.pairs(relation)?;
-            if !cell
-                .try_borrow()
-                .map_err(|_| EcsError::Busy)?
-                .has_sources(entity)
+        // Then, type by type in the same order, the pairs that target it, in the order of the
+        // ring of the target: the rule of the type applies (a source to destroy is in the
+        // cascade already).
+        for &(relation, rule) in occupied_links.iter() {
+            #[cfg(test)]
             {
+                *store_turns += 1;
+            }
+            let mut pairs = cells
+                .pairs(relation)?
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?;
+            if !pairs.has_sources(entity) {
                 continue;
             }
-            let rule = cells
-                .types
-                .decl(relation)?
-                .relation
-                .map_or(OnTargetDestroyed::Remove, |relation| {
-                    relation.on_target_destroyed
-                });
-            let ApplyState {
-                records, sources, ..
-            } = &mut *self.st;
-            let node = self.node;
-            let mut pairs = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-            sources.clear();
-            pairs.sources_of(entity, &mut |source, _| sources.push(source));
-            for &source in sources.iter() {
-                match rule {
-                    OnTargetDestroyed::Remove | OnTargetDestroyed::DestroySource => {
-                        pairs.unlink(source, entity);
-                    }
-                    OnTargetDestroyed::KeepDangling => {
-                        pairs.dangle(source, entity);
-                    }
-                }
-                records.extend(
-                    link_records(source, entity, relation, StructureKind::Unrelate)
-                        .map(|record| record.at_node(node)),
-                );
-            }
+            pairs.release_target(entity, rule, &mut |source| {
+                push_unlinked(records, node, source, entity, relation);
+            });
             self.change.touch(&[relation]);
         }
-        for &key in cells.keyed_keys.iter() {
+        for &key in occupied_keyed.iter() {
+            #[cfg(test)]
+            {
+                *store_turns += 1;
+            }
             let removed = cells
                 .keyed(key)?
                 .try_borrow_mut()
@@ -2334,22 +2550,18 @@ impl Planner<'_> {
         }
         let archetype = location.archetype;
         if self.clearing != Some(archetype) {
-            self.copy_columns(archetype, false)?;
             let last = self.change.last_of(archetype, location.row)?;
-            for at in 0..self.st.from_columns.len() {
-                let key = self.st.from_columns[at];
-                self.op(
-                    cx,
-                    key,
-                    StoreOp::Take {
-                        from: archetype,
-                        hole: location.row,
-                        last,
-                        to: None,
-                        entity,
-                    },
-                )?;
-            }
+            self.op_per_column(
+                cx,
+                archetype,
+                StoreOp::Take {
+                    from: archetype,
+                    hole: location.row,
+                    last,
+                    to: None,
+                    entity,
+                },
+            )?;
             let moved = self.change.free_row(archetype, location.row, last)?;
             self.moved_one();
             if let Some(moved) = moved {
@@ -2370,6 +2582,22 @@ impl Planner<'_> {
             IndexFate::Hold => self.entities.hold(entity)?,
         }
         self.st.report.destroyed = self.st.report.destroyed.saturating_add(1);
+        Ok(())
+    }
+
+    /// Adds the step `step` to the store of each column of `archetype`, in the order of its
+    /// columns: the columns read in the graph one by one, never copied out of it.
+    fn op_per_column(
+        &mut self,
+        cx: &LaneCx<'_>,
+        archetype: ArchetypeId,
+        step: StoreOp,
+    ) -> Result<(), EcsError> {
+        let mut at = 0;
+        while let Some(&key) = self.graph.get(archetype)?.columns().get(at) {
+            self.op(cx, key, step)?;
+            at += 1;
+        }
         Ok(())
     }
 
@@ -2403,53 +2631,49 @@ impl Planner<'_> {
     /// every row matches by its types alone is marked whole.
     fn matching(&mut self, filter: &'static QueryFilter) -> Result<(), EcsError> {
         let cells = self.cells;
-        self.st.list.clear();
-        self.st.spans.clear();
-        let mut archetype_only = true;
-        for decl in filter.with {
-            match cells.types.key_of_decl(decl) {
-                Some(key) if cells.types.decl(key)?.in_archetype() => {}
-                Some(_) => archetype_only = false,
-                // A type of another build: no entity has it.
-                None => return Ok(()),
+        let ApplyState {
+            list, spans, terms, ..
+        } = &mut *self.st;
+        list.clear();
+        spans.clear();
+        terms.clear();
+        // The filter resolved once: the key of each of its types, and where its values are.
+        for (decls, with) in [(filter.with, true), (filter.without, false)] {
+            for decl in decls {
+                let Some(key) = cells.types.key_of_decl(decl) else {
+                    // A type of another build: no entity has it.
+                    if with {
+                        return Ok(());
+                    }
+                    continue;
+                };
+                let decl = cells.types.decl(key)?;
+                let place = if decl.in_archetype() {
+                    TermPlace::Archetype
+                } else if decl.relation.is_some() {
+                    TermPlace::Links
+                } else {
+                    TermPlace::Keyed
+                };
+                terms.push(FilterTerm { key, with, place });
             }
         }
-        for decl in filter.without {
-            if let Some(key) = cells.types.key_of_decl(decl)
-                && !cells.types.decl(key)?.in_archetype()
-            {
-                archetype_only = false;
-            }
-        }
-        let ApplyState { list, spans, .. } = &mut *self.st;
+        let archetype_only = terms.iter().all(|term| term.place == TermPlace::Archetype);
         for (id, archetype) in self.graph.iter() {
-            let matches_types = filter.with.iter().all(|decl| {
-                cells.types.key_of_decl(decl).is_some_and(|key| {
-                    !cells.types.decl(key).is_ok_and(|decl| decl.in_archetype())
-                        || archetype.has(key)
+            // An archetype without a row is passed first, its types unread.
+            if self.change.rows_of(id)? == 0
+                || !terms.iter().all(|term| {
+                    term.place != TermPlace::Archetype || archetype.has(term.key) == term.with
                 })
-            }) && filter.without.iter().all(|decl| {
-                cells.types.key_of_decl(decl).is_none_or(|key| {
-                    !cells.types.decl(key).is_ok_and(|decl| decl.in_archetype())
-                        || !archetype.has(key)
-                })
-            });
-            if !matches_types || self.change.rows_of(id)? == 0 {
+            {
                 continue;
             }
-            let mut result = Ok(());
-            self.change.rows_in_order(id, &mut |entity, _| {
-                if archetype_only {
-                    list.push(entity);
-                    return;
-                }
-                match entity_matches(cells, filter, entity) {
-                    Ok(true) => list.push(entity),
-                    Ok(false) => {}
-                    Err(error) => result = Err(error),
-                }
-            })?;
-            result?;
+            let start = list.len();
+            self.change
+                .rows_in_order(id, &mut |entity, _| list.push(entity))?;
+            if !archetype_only {
+                keep_outside_matches(cells, terms, list, start)?;
+            }
             spans.push((id, list.len(), archetype_only));
         }
         Ok(())
@@ -2464,8 +2688,13 @@ impl Planner<'_> {
         filter: &'static QueryFilter,
     ) -> Result<(), EcsError> {
         self.matching(filter)?;
+        if self.st.list.is_empty() {
+            return Ok(());
+        }
         let fast =
             !self.hooks.any_sink && matches!(self.rules.authority_check, AuthorityCheck::Off);
+        // The stores of links and of keyed values found, if not yet, for the whole list.
+        self.find_occupied_stores()?;
         let list = core::mem::take(&mut self.st.list);
         let spans = core::mem::take(&mut self.st.spans);
         let mut start = 0;
@@ -2476,11 +2705,15 @@ impl Planner<'_> {
                 self.clearing = Some(archetype);
             }
             for &entity in list.get(start..end).unwrap_or(&[]) {
-                let step = self.foreign_entity(entity).and_then(|foreign| {
+                // Gone already (an earlier cascade), or of another machine in `remote`.
+                let Some(location) = self.live(entity) else {
+                    continue;
+                };
+                let step = self.foreign(location).and_then(|foreign| {
                     if foreign {
                         Ok(())
                     } else {
-                        self.destroy(cx, entity)
+                        self.destroy_found(cx, entity)
                     }
                 });
                 if let Err(error) = step {
@@ -2507,11 +2740,7 @@ impl Planner<'_> {
 
     /// Empties `archetype` at once: its layout and every column, without a move.
     fn clear_archetype(&mut self, cx: &LaneCx<'_>, archetype: ArchetypeId) -> Result<(), EcsError> {
-        self.copy_columns(archetype, false)?;
-        for at in 0..self.st.from_columns.len() {
-            let key = self.st.from_columns[at];
-            self.op(cx, key, StoreOp::Clear { archetype })?;
-        }
+        self.op_per_column(cx, archetype, StoreOp::Clear { archetype })?;
         self.change.clear_layout(archetype)?;
         self.st.report.cleared_archetypes = self.st.report.cleared_archetypes.saturating_add(1);
         Ok(())
@@ -2616,18 +2845,14 @@ impl Planner<'_> {
             return Ok(false);
         }
         self.change.swap_layouts(archetype, to)?;
-        self.copy_columns(archetype, false)?;
-        for at in 0..self.st.from_columns.len() {
-            let column = self.st.from_columns[at];
-            self.op(
-                cx,
-                column,
-                StoreOp::Swap {
-                    a: archetype,
-                    b: to,
-                },
-            )?;
-        }
+        self.op_per_column(
+            cx,
+            archetype,
+            StoreOp::Swap {
+                a: archetype,
+                b: to,
+            },
+        )?;
         let entities_table = &mut self.entities;
         let moved_list = &mut self.st.moved;
         let mut result = Ok(());
@@ -2678,51 +2903,88 @@ impl Planner<'_> {
     }
 }
 
-/// Whether `entity` matches the parts of `filter` that are not of its archetype: keyed types,
-/// and links it is the source of.
-fn entity_matches(
-    cells: &WorldCells,
-    filter: &QueryFilter,
-    entity: EntityHandle,
-) -> Result<bool, EcsError> {
-    for decl in filter.with {
-        let Some(key) = cells.types.key_of_decl(decl) else {
-            return Ok(false);
-        };
-        if !cells.types.decl(key)?.in_archetype() && !outside_has(cells, key, entity)? {
-            return Ok(false);
-        }
-    }
-    for decl in filter.without {
-        if let Some(key) = cells.types.key_of_decl(decl)
-            && !cells.types.decl(key)?.in_archetype()
-            && outside_has(cells, key, entity)?
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+/// Writes into `records` the two records of the pair of `source` to `target` of the link
+/// `relation` unlinked, at the node `node`.
+fn push_unlinked(
+    records: &mut Vec<StructureRecord>,
+    node: u32,
+    source: EntityHandle,
+    target: EntityHandle,
+    relation: ComponentKey,
+) {
+    records.extend(
+        link_records(source, target, relation, StructureKind::Unrelate)
+            .map(|record| record.at_node(node)),
+    );
 }
 
-/// Whether `entity` has the keyed type `key`, or is the source of a link of the type `key`.
-fn outside_has(
-    cells: &WorldCells,
+/// Where the values of a type of a filter are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TermPlace {
+    /// In the archetypes: one test of a bit per archetype.
+    Archetype,
+    /// A link: the entity is the source of a pair.
+    Links,
+    /// A keyed store.
+    Keyed,
+}
+
+/// One type of a filter, resolved once per operation in bulk: its key, whether the entities
+/// must have it (`with`) or lack it, and where its values are.
+#[derive(Clone, Copy)]
+struct FilterTerm {
     key: ComponentKey,
-    entity: EntityHandle,
-) -> Result<bool, EcsError> {
-    if cells.types.decl(key)?.relation.is_some() {
-        return Ok(cells
-            .pairs(key)?
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?
-            .has_targets(entity));
+    with: bool,
+    place: TermPlace,
+}
+
+/// Keeps, of the entities `list[start..]`, in their order, those that match the terms of
+/// `terms` outside the archetypes (keyed types, links the entity is the source of): each
+/// store borrowed once for the whole list, never once per entity.
+fn keep_outside_matches(
+    cells: &WorldCells,
+    terms: &[FilterTerm],
+    list: &mut Vec<EntityHandle>,
+    start: usize,
+) -> Result<(), EcsError> {
+    for term in terms {
+        if list.len() == start {
+            break;
+        }
+        match term.place {
+            TermPlace::Archetype => {}
+            TermPlace::Links => {
+                let pairs = cells
+                    .pairs(term.key)?
+                    .try_borrow()
+                    .map_err(|_| EcsError::Busy)?;
+                retain_from(list, start, |entity| pairs.has_targets(entity) == term.with);
+            }
+            TermPlace::Keyed => {
+                let values = cells
+                    .keyed(term.key)?
+                    .try_borrow()
+                    .map_err(|_| EcsError::Busy)?;
+                retain_from(list, start, |entity| {
+                    values.value(entity).is_some() == term.with
+                });
+            }
+        }
     }
-    Ok(cells
-        .keyed(key)?
-        .try_borrow()
-        .map_err(|_| EcsError::Busy)?
-        .value(entity)
-        .is_some())
+    Ok(())
+}
+
+/// Keeps, of the entities `list[start..]`, in their order, those `keeps` says, in place.
+fn retain_from(list: &mut Vec<EntityHandle>, start: usize, keeps: impl Fn(EntityHandle) -> bool) {
+    let mut kept = start;
+    for at in start..list.len() {
+        let entity = list[at];
+        if keeps(entity) {
+            list[kept] = entity;
+            kept += 1;
+        }
+    }
+    list.truncate(kept);
 }
 
 /// The value at `index` of the queue of `key` in the lane of `cx` (a copy of it when `copy`),
@@ -2749,6 +3011,23 @@ fn lane_slot<R>(
     f(slot)
 }
 
+/// The rounds left `OPEN` of the writers before the one at `at` in the order, closed: a plan
+/// stopped at `at` passed them, the writers after it are not reached and stay as they are,
+/// the point not being counted. Only when a plan stops.
+#[cold]
+fn close_open_before(table: &WriterTable, at: usize) {
+    let passed = table
+        .order
+        .iter()
+        .take(at)
+        .filter_map(|&id| table.writers.get(usize::try_from(id).ok()?));
+    for writer in passed {
+        if writer.state.load(Ordering::Acquire) == round::OPEN {
+            writer.state.store(round::IDLE, Ordering::Release);
+        }
+    }
+}
+
 /// The items `start..start + count` of a lane.
 fn item_range(items: &[Item], start: u32, count: u32) -> Result<&[Item], EcsError> {
     let start = usize::try_from(start).map_err(|_| EcsError::Full)?;
@@ -2762,8 +3041,716 @@ fn index_of(entity: EntityHandle) -> usize {
 }
 
 #[cfg(test)]
+mod store_walk_tests {
+    use t3dd_tasks::NodeRank;
+
+    use crate::deferred::{DeferredWriter, SystemId};
+    use crate::entity::EntityHandle;
+    use crate::registry::ComponentKey;
+    use crate::{
+        Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, OnTargetDestroyed,
+        ReflectedValues, RelationDecl, RelationTargets, Storage, TypeRegistry, World,
+    };
+
+    /// A place: what every entity of the tests holds.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "walk.spot")]
+    struct Spot(f32);
+
+    impl Component for Spot {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Spot>();
+    }
+
+    /// Declares a link `$name` of the rule `$rule`.
+    macro_rules! link {
+        ($name:ident, $stable:literal, $rule:expr) => {
+            #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+            #[reflect(name = $stable)]
+            struct $name;
+
+            impl Component for $name {
+                const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<$name>()
+                    .with_relation(RelationDecl {
+                        targets: RelationTargets::Many,
+                        on_target_destroyed: $rule,
+                        ordered: false,
+                    });
+            }
+        };
+    }
+
+    link!(Ties, "walk.ties", OnTargetDestroyed::Remove);
+    link!(Binds, "walk.binds", OnTargetDestroyed::DestroySource);
+    link!(Grips, "walk.grips", OnTargetDestroyed::KeepDangling);
+
+    /// Declares a keyed type `$name`.
+    macro_rules! keyed {
+        ($name:ident, $stable:literal) => {
+            #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+            #[reflect(name = $stable)]
+            struct $name(u32);
+
+            impl Component for $name {
+                const DECL: &'static ComponentDecl =
+                    &ComponentDecl::of_cloneable::<$name>().with_storage(Storage::Keyed);
+            }
+        };
+    }
+
+    keyed!(Note, "walk.note");
+    keyed!(Badge, "walk.badge");
+
+    /// One type of link, the one the tests fill.
+    static FEW: ComponentSet = ComponentSet {
+        module: "walk",
+        components: &[Spot::DECL, Ties::DECL],
+    };
+
+    /// The same, with two more types of links and two keyed types, all left empty.
+    static MANY: ComponentSet = ComponentSet {
+        module: "walk",
+        components: &[
+            Spot::DECL,
+            Ties::DECL,
+            Binds::DECL,
+            Grips::DECL,
+            Note::DECL,
+            Badge::DECL,
+        ],
+    };
+
+    /// The targets a source ties, each then destroyed by a record of its own.
+    const TARGETS: usize = 8;
+
+    /// A world of the types of `set`, on a machine of a cache of 128 KiB, with the key of
+    /// `Ties`.
+    fn world_of(set: &'static ComponentSet) -> Result<(World, ComponentKey), EcsError> {
+        let mut registry = TypeRegistry::new();
+        registry.declare(set);
+        let facts = EcsFacts {
+            l1d_bytes: Some(128 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 16 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 8 << 30,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        };
+        let world = World::new(&registry.freeze()?, &EcsRules::with_rules(facts))?;
+        let ties = world
+            .types()
+            .key_of_decl(Ties::DECL)
+            .ok_or(EcsError::UnknownType)?;
+        Ok((world, ties))
+    }
+
+    /// The searches of the stores of one application that destroys an entity, makes `write`
+    /// on the only entity with a keyed value `Note` (whose key it is given) and its only pair,
+    /// then destroys another one.
+    fn finds_around(
+        write: &mut dyn FnMut(&mut DeferredWriter<'_>, EntityHandle, EntityHandle, ComponentKey),
+    ) -> Result<u64, EcsError> {
+        let (mut world, ties) = world_of(&MANY)?;
+        let holder = world.create_now(&mut ReflectedValues(&[
+            (Spot::DECL, &Spot(0.0)),
+            (Note::DECL, &Note(1)),
+        ]))?;
+        let mut made = [EntityHandle::DANGLING; 3];
+        for entity in &mut made {
+            *entity = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(1.0))]))?;
+        }
+        let [target, first, second] = made;
+        world.relate_now(ties, holder, target, &Ties)?;
+        let note = world
+            .types()
+            .key_of_decl(Note::DECL)
+            .ok_or(EcsError::UnknownType)?;
+        let writer = world.add_writer(SystemId(NodeRank(1)))?;
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            deferred.destroy(first);
+            write(deferred, holder, target, note);
+            deferred.destroy(second);
+        })?;
+        let finds = world.apply.store_finds;
+        let report = world.write_queued_now()?;
+        assert_eq!(report.destroyed, 2);
+        Ok(world.apply.store_finds - finds)
+    }
+
+    /// A write that replaces the only value of a keyed store, or the only pair of a store of
+    /// links, between two destructions, fills no empty store: the stores are searched once.
+    #[test]
+    fn a_replacement_between_two_destructions_searches_the_stores_once() -> Result<(), EcsError> {
+        let replace_value = finds_around(&mut |deferred, holder, _, _| {
+            deferred.insert(holder, Note(2));
+        })?;
+        assert_eq!(replace_value, 1);
+        let replace_pair = finds_around(&mut |deferred, holder, target, _| {
+            deferred.relate(holder, target, Ties);
+        })?;
+        assert_eq!(replace_pair, 1);
+        Ok(())
+    }
+
+    /// A store found holding something, emptied then filled again between two destructions,
+    /// is in the stores found already: they are searched once.
+    #[test]
+    fn a_store_found_emptied_and_filled_again_searches_the_stores_once() -> Result<(), EcsError> {
+        let value_again = finds_around(&mut |deferred, holder, _, note| {
+            deferred.remove(holder, note);
+            deferred.insert(holder, Note(2));
+        })?;
+        assert_eq!(value_again, 1);
+        let pair_again = finds_around(&mut |deferred, holder, target, _| {
+            deferred.unrelate::<Ties>(holder, target);
+            deferred.relate(holder, target, Ties);
+        })?;
+        assert_eq!(pair_again, 1);
+        Ok(())
+    }
+
+    /// The searches of the stores and the turns over them of one application that destroys,
+    /// one by one, the `TARGETS` targets a source ties, in a world of the types of `set`.
+    fn walks_of(set: &'static ComponentSet) -> Result<(u64, u64), EcsError> {
+        let (mut world, ties) = world_of(set)?;
+        let source = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(0.0))]))?;
+        let mut targets = [EntityHandle::DANGLING; TARGETS];
+        for target in &mut targets {
+            *target = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(1.0))]))?;
+            world.relate_now(ties, source, *target, &Ties)?;
+        }
+        let writer = world.add_writer(SystemId(NodeRank(1)))?;
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            for &target in &targets {
+                deferred.destroy(target);
+            }
+        })?;
+        let (finds, turns) = (world.apply.store_finds, world.apply.store_turns);
+        let report = world.write_queued_now()?;
+        assert_eq!(report.destroyed, u32::try_from(TARGETS).unwrap_or(u32::MAX));
+        Ok((
+            world.apply.store_finds - finds,
+            world.apply.store_turns - turns,
+        ))
+    }
+
+    /// N destructions of one application search the stores once, and walk only the one
+    /// that holds something: as many turns whatever the count of types declared
+    /// (docs/design/ecs.md §3.18).
+    #[test]
+    fn destructions_walk_only_the_stores_that_hold_something() -> Result<(), EcsError> {
+        let few = walks_of(&FEW)?;
+        let many = walks_of(&MANY)?;
+        assert_eq!(few.0, 1);
+        assert_eq!(many, few);
+        // Per target: the cascade looks at the one link, and the two walks of its pairs.
+        assert_eq!(few.1, u64::try_from(3 * TARGETS).unwrap_or(u64::MAX));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use crate::deferred::lanes::WriterId;
+    use crate::{Component, ComponentSet, EcsFacts, ReflectedValues, TypeRegistry};
+
+    /// A position, which brings its companion `Mark`.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "plan.spot")]
+    struct Spot(f32);
+
+    impl Component for Spot {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Spot>().with_companion::<Mark>();
+    }
+
+    /// The companion of `Spot`: its starting value queued by the plan.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "plan.mark")]
+    struct Mark(u32);
+
+    impl Component for Mark {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Mark>();
+    }
+
+    static PLAN_TYPES: ComponentSet = ComponentSet {
+        module: "plan",
+        components: &[Spot::DECL, Mark::DECL],
+    };
+
+    /// A world of the module `plan`, one lane, and `writers` writers in the order of their
+    /// systems.
+    fn plan_world(writers: u32) -> Result<(World, Vec<WriterId>), EcsError> {
+        let mut registry = TypeRegistry::new();
+        registry.declare(&PLAN_TYPES);
+        let facts = EcsFacts {
+            l1d_bytes: Some(128 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 16 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 8 << 30,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        };
+        let mut world = World::new(&registry.freeze()?, &EcsRules::with_rules(facts))?;
+        world.set_lanes(1)?;
+        let writers = (1..=writers)
+            .map(|rank| world.add_writer(SystemId(t3dd_tasks::NodeRank(rank))))
+            .collect::<Result<_, _>>()?;
+        Ok((world, writers))
+    }
+
+    /// A round of `writer` that records one creation.
+    fn create_one(world: &mut World, writer: WriterId) -> Result<(), EcsError> {
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            deferred.create(&mut ReflectedValues(&[(Spot::DECL, &Spot(1.0))]));
+        })
+    }
+
+    /// Begins a round of `writer` and writes its block with nothing: left open.
+    fn left_open(world: &mut World, writer: WriterId) -> Result<(), EcsError> {
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |_| {})
+    }
+
+    /// A point of application with the table of the writers held elsewhere, that must have
+    /// nothing waiting: it borrows not even that table, and begins no application.
+    fn quiet_point_with_the_table_held(world: &mut World) -> Result<(), EcsError> {
+        let cells = Arc::clone(&world.cells);
+        let _held = cells
+            .deferred
+            .writers
+            .try_borrow_mut()
+            .map_err(|_| EcsError::Busy)?;
+        world.plan_application()?;
+        assert!(!world.apply.planned);
+        Ok(())
+    }
+
+    /// A point of application whose plan stops in the first lane of `writer`, its log read
+    /// elsewhere.
+    fn plan_stopped_in(world: &mut World, writer: WriterId) -> Result<(), EcsError> {
+        let cells = Arc::clone(&world.cells);
+        let table = cells
+            .deferred
+            .writers
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)?;
+        let _read = table
+            .live(writer)?
+            .lanes
+            .first()
+            .ok_or(EcsError::NoSuchRow)?
+            .log
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)?;
+        assert_eq!(world.plan_application().err(), Some(EcsError::Busy));
+        Ok(())
+    }
+
+    /// A point of application whose plan stops before `writer`, its cases written elsewhere.
+    fn plan_stopped_before(world: &mut World, writer: WriterId) -> Result<(), EcsError> {
+        let cells = Arc::clone(&world.cells);
+        let table = cells
+            .deferred
+            .writers
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)?;
+        let _written = table
+            .live(writer)?
+            .cases
+            .try_borrow_mut()
+            .map_err(|_| EcsError::Busy)?;
+        assert_eq!(world.plan_application().err(), Some(EcsError::Busy));
+        Ok(())
+    }
+
+    /// A step of base `start`, entered at its node 6, and four writers: left open, written,
+    /// left open, written.
+    fn four_rounds_in_a_step(start: u64) -> Result<(World, Vec<WriterId>), EcsError> {
+        let (mut world, writers) = plan_world(4)?;
+        world.open_step_untimed(crate::change::VersionRange {
+            start: crate::change::WorldVersion(start),
+            end: crate::change::WorldVersion(start + 8),
+        })?;
+        world.enter_node(crate::change::WorldVersion(start + 6))?;
+        left_open(&mut world, writers[0])?;
+        create_one(&mut world, writers[1])?;
+        left_open(&mut world, writers[2])?;
+        create_one(&mut world, writers[3])?;
+        Ok((world, writers))
+    }
+
+    /// A point with nothing waiting has no plan: it borrows not even the table of the
+    /// writers, held here elsewhere, without a round as with a round begun and left empty,
+    /// and begins no application. A record makes the plan borrow it, and stop on it held:
+    /// the record waits for the next point.
+    #[test]
+    fn a_point_with_nothing_waiting_has_no_plan() -> Result<(), EcsError> {
+        let (mut world, writers) = plan_world(1)?;
+        let writer = writers[0];
+        let cells = Arc::clone(&world.cells);
+        quiet_point_with_the_table_held(&mut world)?;
+        left_open(&mut world, writer)?;
+        quiet_point_with_the_table_held(&mut world)?;
+        create_one(&mut world, writer)?;
+        {
+            let _held = cells
+                .deferred
+                .writers
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?;
+            assert_eq!(world.plan_application().err(), Some(EcsError::Busy));
+        }
+        assert_eq!(world.write_queued_now()?.created, 1);
+        Ok(())
+    }
+
+    /// Whether the queue of `key` in the lane `lane` of `writer` holds a slot (a value, or the
+    /// place of one a replay took), and whether the lane names queues to empty.
+    fn lane_holds(
+        cells: &WorldCells,
+        writer: WriterId,
+        lane: usize,
+        key: ComponentKey,
+    ) -> Result<(bool, bool), EcsError> {
+        let table = cells
+            .deferred
+            .writers
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)?;
+        let lane = table
+            .live(writer)?
+            .lanes
+            .get(lane)
+            .ok_or(EcsError::NoSuchRow)?;
+        let mut queue = lane
+            .values
+            .get(key.index())
+            .ok_or(EcsError::UnknownType)?
+            .try_borrow_mut()
+            .map_err(|_| EcsError::Busy)?;
+        let log = lane.log.try_borrow().map_err(|_| EcsError::Busy)?;
+        Ok((
+            queue
+                .as_deref_mut()
+                .is_some_and(|queue| queue.slot_mut(0).is_some()),
+            !log.filled_values.is_empty() || !log.filled_events.is_empty(),
+        ))
+    }
+
+    /// An application empties the queues a lane filled, that of the companion the plan
+    /// filled included, and no other: a value in a queue of a lane that wrote nothing stays
+    /// (put there by hand, as no writer can: a lane that wrote nothing is not touched).
+    /// Nothing stays named from one application to the next.
+    #[test]
+    fn an_application_empties_only_the_queues_filled() -> Result<(), EcsError> {
+        let (mut world, writers) = plan_world(1)?;
+        world.set_lanes(2)?;
+        let writer = writers[0];
+        let cells = Arc::clone(&world.cells);
+        let spot = cells.types.key_of::<Spot>().ok_or(EcsError::UnknownType)?;
+        let mark = cells.types.key_of::<Mark>().ok_or(EcsError::UnknownType)?;
+        {
+            let table = cells
+                .deferred
+                .writers
+                .try_borrow()
+                .map_err(|_| EcsError::Busy)?;
+            let lane = table
+                .live(writer)?
+                .lanes
+                .get(1)
+                .ok_or(EcsError::NoSuchRow)?;
+            let mut queue = lane
+                .values
+                .get(spot.index())
+                .ok_or(EcsError::UnknownType)?
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?;
+            let queue = queue.get_or_insert_with(crate::deferred::values::value_queue_for::<Spot>);
+            (&mut **queue as &mut dyn Any)
+                .downcast_mut::<crate::deferred::values::Values<Spot>>()
+                .ok_or(EcsError::WrongType)?
+                .push(Spot(9.0))?;
+        }
+        for _ in 0..2 {
+            create_one(&mut world, writer)?;
+            assert_eq!(lane_holds(&cells, writer, 0, spot)?, (true, true));
+            // The plan queues the companion: the queue of `Mark` is full until the end.
+            world.plan_application()?;
+            assert_eq!(lane_holds(&cells, writer, 0, mark)?, (true, true));
+            assert_eq!(world.end_application(false)?.created, 1);
+            assert_eq!(lane_holds(&cells, writer, 0, spot)?, (false, false));
+            assert_eq!(lane_holds(&cells, writer, 0, mark)?, (false, false));
+            assert_eq!(lane_holds(&cells, writer, 1, spot)?, (true, false));
+        }
+        Ok(())
+    }
+
+    /// A plan stopped on its way leaves the writers it did not reach waiting: the next point
+    /// applies them.
+    #[test]
+    fn a_plan_stopped_leaves_the_writers_left_waiting() -> Result<(), EcsError> {
+        let (mut world, writers) = plan_world(2)?;
+        for &writer in &writers {
+            create_one(&mut world, writer)?;
+        }
+        plan_stopped_in(&mut world, writers[0])?;
+        // The record of the first writer refused, that of the second applied next.
+        assert_eq!(world.end_application(false)?.refused, 1);
+        assert_eq!(world.write_queued_now()?.created, 1);
+        assert_eq!(world.status()?.entities, 1);
+        Ok(())
+    }
+
+    /// A point with something waiting applies the writers whose round is written, and closes
+    /// the round another left open without walking it: that writer begins again at once.
+    #[test]
+    fn a_full_point_closes_the_rounds_left_open() -> Result<(), EcsError> {
+        let (mut world, writers) = plan_world(2)?;
+        left_open(&mut world, writers[0])?;
+        create_one(&mut world, writers[1])?;
+        assert_eq!(world.begin_writes(writers[0], 1), Err(EcsError::Busy));
+        assert_eq!(world.write_queued_now()?.created, 1);
+        world.begin_writes(writers[0], 1)?;
+        Ok(())
+    }
+
+    /// A plan stopped on its way, in a step: the round left open before the writer it stopped
+    /// in is closed, as the plan passed it; the one after is not reached and stays open, and
+    /// the systems taken back if the step is abandoned start from its own (amendment 24
+    /// point 20), not from the next written.
+    #[test]
+    fn a_plan_stopped_resumes_from_the_first_round_open_it_did_not_reach() -> Result<(), EcsError> {
+        let start = 10;
+        let (mut world, writers) = four_rounds_in_a_step(start)?;
+        plan_stopped_in(&mut world, writers[1])?;
+        // The third writer's system, of rank 3: the first not reached.
+        assert_eq!(world.apply.point_in_step, Some(start + 3));
+        world.begin_writes(writers[0], 1)?;
+        assert_eq!(world.begin_writes(writers[2], 1), Err(EcsError::Busy));
+        Ok(())
+    }
+
+    /// A plan stopped before a writer whose cases it cannot read: that writer is not reached,
+    /// its records wait, and the systems taken back if the step is abandoned start from its
+    /// own (amendment 24 point 20); the round left open before it is closed, the one after it
+    /// stays open.
+    #[test]
+    fn a_plan_stopped_before_a_writer_resumes_from_it() -> Result<(), EcsError> {
+        let start = 10;
+        let (mut world, writers) = four_rounds_in_a_step(start)?;
+        plan_stopped_before(&mut world, writers[1])?;
+        // The second writer's system, of rank 2.
+        assert_eq!(world.apply.point_in_step, Some(start + 2));
+        world.begin_writes(writers[0], 1)?;
+        for &waiting in &writers[1..] {
+            assert_eq!(world.begin_writes(waiting, 1), Err(EcsError::Busy));
+        }
+        Ok(())
+    }
+
+    /// The room of the lists of the queues filled in the first lane of `writer`: of values,
+    /// and of events.
+    fn room(world: &World, writer: WriterId) -> Result<(usize, usize), EcsError> {
+        let table = world
+            .cells
+            .deferred
+            .writers
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)?;
+        let lane = table
+            .live(writer)?
+            .lanes
+            .first()
+            .ok_or(EcsError::NoSuchRow)?;
+        let log = lane.log.try_borrow().map_err(|_| EcsError::Busy)?;
+        Ok((log.filled_values.capacity(), log.filled_events.capacity()))
+    }
+
+    /// The lists of the queues filled have room for the queues made in the lane, not per type
+    /// of the world. No room before any queue is made. After a round, room for some (the
+    /// first room a list is given already passes two); the same at the next round, which
+    /// makes none. After a trim, which shrinks the room to the count of the queues made, a
+    /// place still for the queue of `Spot` made by the system and for that of `Mark` made by
+    /// the plan: this last line is what sees a queue made and not counted. What a trim gives
+    /// back is tried by `the_room_of_the_queues_filled_follows_the_queues_kept`.
+    #[test]
+    fn the_lists_of_the_queues_filled_hold_a_place_per_queue_made() -> Result<(), EcsError> {
+        let (mut world, writers) = plan_world(1)?;
+        let writer = writers[0];
+        assert_eq!(room(&world, writer)?, (0, 0));
+        create_one(&mut world, writer)?;
+        assert_eq!(world.write_queued_now()?.created, 1);
+        let made = room(&world, writer)?;
+        assert!(made.0 >= 2 && made.1 == 0, "{made:?}");
+        create_one(&mut world, writer)?;
+        assert_eq!(world.write_queued_now()?.created, 1);
+        assert_eq!(room(&world, writer)?, made);
+        world.cells.deferred.trim();
+        let trimmed = room(&world, writer)?;
+        assert!(trimmed.0 >= 2, "{trimmed:?}");
+        Ok(())
+    }
+
+    /// A type of component of the tests, of the name `$name`, holding a number.
+    macro_rules! test_component {
+        ($ty:ident, $name:literal) => {
+            #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+            #[reflect(name = $name)]
+            struct $ty(u32);
+
+            impl Component for $ty {
+                const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<$ty>();
+            }
+        };
+    }
+
+    /// A type of event of the tests, of the name `$name`, holding a number.
+    macro_rules! test_event {
+        ($ty:ident, $name:literal) => {
+            #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+            #[reflect(name = $name)]
+            struct $ty(u32);
+
+            impl crate::Event for $ty {
+                const DECL: &'static crate::EventDecl = &crate::EventDecl::of::<$ty>();
+            }
+        };
+    }
+
+    // Five types and two events of the module `early`, as many of the module `late`: queues
+    // a rekey forgets, and queues made after it.
+    test_component!(Ash, "early.ash");
+    test_component!(Dust, "early.dust");
+    test_component!(Soot, "early.soot");
+    test_component!(Smoke, "early.smoke");
+    test_component!(Ember, "early.ember");
+    test_event!(Puff, "early.puff");
+    test_event!(Crack, "early.crack");
+    test_component!(Glow, "late.glow");
+    test_component!(Hue, "late.hue");
+    test_component!(Tint, "late.tint");
+    test_component!(Shade, "late.shade");
+    test_component!(Haze, "late.haze");
+    test_event!(Chime, "late.chime");
+    test_event!(Bell, "late.bell");
+
+    static EARLY_EVENTS: crate::ResourceSet = crate::ResourceSet {
+        module: "early",
+        resources: &[],
+        events: &[<Puff as crate::Event>::DECL, <Crack as crate::Event>::DECL],
+    };
+
+    static LATE_EVENTS: crate::ResourceSet = crate::ResourceSet {
+        module: "late",
+        resources: &[],
+        events: &[<Chime as crate::Event>::DECL, <Bell as crate::Event>::DECL],
+    };
+
+    static EARLY_TYPES: ComponentSet = ComponentSet {
+        module: "early",
+        components: &[Ash::DECL, Dust::DECL, Soot::DECL, Smoke::DECL, Ember::DECL],
+    };
+
+    static LATE_TYPES: ComponentSet = ComponentSet {
+        module: "late",
+        components: &[Glow::DECL, Hue::DECL, Tint::DECL, Shade::DECL, Haze::DECL],
+    };
+
+    /// The world takes the types of the module `early` alone, or of `late` alone, forgetting
+    /// the others, then a round of `writer` makes the queues of its five types and its two
+    /// events, each value aimed at no entity.
+    fn rekey_and_fill(world: &mut World, writer: WriterId, early: bool) -> Result<(), EcsError> {
+        let mut registry = TypeRegistry::new();
+        if early {
+            registry.declare(&EARLY_TYPES);
+            registry.declare_resources(&EARLY_EVENTS);
+        } else {
+            registry.declare(&LATE_TYPES);
+            registry.declare_resources(&LATE_EVENTS);
+        }
+        world.rekey(&registry.freeze()?)?;
+        let nowhere = EntityHandle::DANGLING;
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            if early {
+                deferred.insert(nowhere, Ash(1));
+                deferred.insert(nowhere, Dust(1));
+                deferred.insert(nowhere, Soot(1));
+                deferred.insert(nowhere, Smoke(1));
+                deferred.insert(nowhere, Ember(1));
+                deferred.emit(Puff(1));
+                deferred.emit(Crack(1));
+            } else {
+                deferred.insert(nowhere, Glow(1));
+                deferred.insert(nowhere, Hue(1));
+                deferred.insert(nowhere, Tint(1));
+                deferred.insert(nowhere, Shade(1));
+                deferred.insert(nowhere, Haze(1));
+                deferred.emit(Chime(1));
+                deferred.emit(Bell(1));
+            }
+        })?;
+        // Dropped, not applied: the queues stay made in the lane, and no event reaches the
+        // world, which would keep its type from being forgotten.
+        world.drop_deferred();
+        Ok(())
+    }
+
+    /// The room of the lists of the queues filled follows the queues the lane keeps: at least
+    /// the five queues of values and the two of events made; rekeys that forget them, each
+    /// followed by a system that makes as many others, leave it as it was, rekey after rekey,
+    /// the count of the queues made being reset at each (many rekeys: whatever the first room
+    /// a list is given, a count never reset would pass it). A last rekey forgets every queue
+    /// and keeps the room: a trim then gives it back. The one thing supposed of `Vec`:
+    /// `shrink_to` gives room back, as the standard library does.
+    #[test]
+    fn the_room_of_the_queues_filled_follows_the_queues_kept() -> Result<(), EcsError> {
+        const REKEYS: usize = 6;
+        let (mut world, writers) = plan_world(1)?;
+        let writer = writers[0];
+        rekey_and_fill(&mut world, writer, true)?;
+        let first = room(&world, writer)?;
+        assert!(first.0 >= 5 && first.1 >= 2, "{first:?}");
+        for rekey in 1..REKEYS {
+            rekey_and_fill(&mut world, writer, rekey % 2 == 0)?;
+            assert_eq!(room(&world, writer)?, first, "rekey {rekey}");
+        }
+        world.rekey(&TypeRegistry::new().freeze()?)?;
+        assert_eq!(room(&world, writer)?, first);
+        world.cells.deferred.trim();
+        let trimmed = room(&world, writer)?;
+        assert!(trimmed.0 < first.0 && trimmed.1 < first.1, "{trimmed:?}");
+        Ok(())
+    }
+
+    /// A step abandoned leaves nothing waiting: the next point is quiet, and borrows not even
+    /// the table of the writers, held here elsewhere. The round of one writer dropped alone
+    /// leaves the mark raised: the other writer still waits, and the next point applies it.
+    #[test]
+    fn a_step_abandoned_leaves_the_next_point_quiet() -> Result<(), EcsError> {
+        let (mut world, writers) = plan_world(2)?;
+        for &writer in &writers {
+            create_one(&mut world, writer)?;
+        }
+        world.drop_deferred();
+        quiet_point_with_the_table_held(&mut world)?;
+        for &writer in &writers {
+            create_one(&mut world, writer)?;
+        }
+        world.cells.deferred.drop_round(writers[0])?;
+        assert_eq!(world.write_queued_now()?.created, 1);
+        assert_eq!(world.status()?.entities, 1);
+        Ok(())
+    }
 
     #[test]
     fn held_counts_every_list_and_trim_waits_for_the_plan() {
@@ -2775,13 +3762,16 @@ mod tests {
         state.moved.entities.reserve(N);
         state.list.reserve(N);
         state.spans.reserve(N);
+        state.terms.reserve(N);
         state.cascade.reserve(N);
         state.spared.reserve(N);
-        state.sources.reserve(N);
+        state.occupied_links.reserve(N);
+        state.occupied_keyed.reserve(N);
         state.from_columns.reserve(N);
         state.to_columns.reserve(N);
         state.asking.reserve(N);
         state.companions.reserve(N);
+        state.filled.keys.reserve(N);
         state.applied.reserve(N);
         state.doomed = BitSet::with_capacity(8 * N);
         state.touched_set = BitSet::with_capacity(8 * N);
@@ -2793,11 +3783,15 @@ mod tests {
                 + key
                 + size_of::<StructureRecord>()
                 + 2 * handle
+                + size_of::<(ComponentKey, OnTargetDestroyed)>()
+                + key
                 + size_of::<(ArchetypeId, usize, bool)>()
-                + 3 * handle
+                + size_of::<FilterTerm>()
+                + 2 * handle
                 + 2 * key
                 + size_of::<(ComponentKey, &ComponentDecl)>()
                 + size_of::<(&ComponentDecl, ComponentKey)>()
+                + key
                 + size_of::<u32>()
                 + 2);
         let held = state.held();

@@ -108,8 +108,10 @@ impl World {
         socle_changed: &mut [bool],
     ) -> Result<Option<EcsRules>, EcsError> {
         let Ok(mut copies) = self.cells.settings.try_borrow_mut() else {
-            // Read elsewhere: never inside the node of the boundary, an exclusive node; the
-            // buffer stays, unapplied, and is applied at the next step.
+            // Read elsewhere, by a task through a share. The delta is then left unapplied, and
+            // nothing applies it later: the caller gives it back and counts it as applied, so
+            // its version would be lost. It does not happen: a delta is applied in the node of
+            // the boundary, an exclusive node, while no task holds the copies.
             return Ok(None);
         };
         let SettingsCopies {

@@ -284,7 +284,8 @@ pub fn seconds_pass<T: Seconds, const SEQUENTIAL: bool>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::curves::{CaseKind, Rng, Shape, TickForm, seconds_f32, seconds_f64};
+    use crate::curves::{CaseKind, DrawF32, Shape, TickForm, seconds_f32, seconds_f64};
+    use bench_runner::SplitMix64;
 
     #[test]
     fn a_search_finds_the_keys_around_an_instant() {
@@ -334,7 +335,7 @@ mod tests {
     #[test]
     fn four_newton_steps_find_the_bezier_parameter_on_the_drawn_handles() {
         let (low, high) = crate::curves::HANDLE_SHARE_RANGE;
-        let mut rng = Rng::new(5, "newton");
+        let mut rng = SplitMix64::labelled(5, "newton");
         let mut worst = 0.0f32;
         for _ in 0..100_000 {
             let (x1, x2, u) = (

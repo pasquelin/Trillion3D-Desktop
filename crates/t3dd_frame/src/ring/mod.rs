@@ -150,8 +150,8 @@ impl FrameSlot {
     }
 
     /// Empties what its steps published and gives back the capacity of its lanes above `keep`
-    /// records each; returns the bytes given back. Off the frame, on a free slot (node S5):
-    /// its lanes stay, for the next lot.
+    /// records each; returns the bytes given back. Off the frame, on a free slot: its lanes
+    /// stay, for the next lot. The trim (node S5) is to call it; it does not yet.
     pub fn release_capacity(&mut self, keep: usize) -> usize {
         self.steps.clear();
         self.publication.release_capacity(keep)

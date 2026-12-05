@@ -349,6 +349,35 @@ fn status_says_role_group_and_state() {
     });
 }
 
+/// A track named as the number of another track is reached by its name; the number still
+/// reaches the other track under any other text of it.
+#[test]
+fn a_track_named_as_a_number_is_reached_by_its_name() {
+    within(|| {
+        let mut scene = Scene::new();
+        let [_, second] = scene.grouped;
+        let service = idle_service(&scene.rig.scheduler);
+        let probe = Arc::clone(&scene.probe);
+        let named = scene
+            .rig
+            .add_track("1", Rate::whole(120), true, &probe, service);
+        scene.play(1);
+        assert_eq!(second.to_raw(), 1, "the second track is number 1");
+        assert_ne!(named, second, "another track than number 1");
+        let registry = registry(Some(scene.reader.clone()));
+        let by_name: TrackEntry = result(&registry, "frame.track.describe", "{\"track\":\"1\"}");
+        assert_eq!(by_name.track, u32::from(named.to_raw()));
+        assert_eq!(by_name.name, "1");
+        let only: FrameStatus = result(&registry, "frame.status", "{\"track\":\"1\"}");
+        assert_eq!(only.tracks.as_slice(), core::slice::from_ref(&by_name));
+        for text in ["01", "+1"] {
+            let args = format!("{{\"track\":\"{text}\"}}");
+            let by_number: TrackEntry = result(&registry, "frame.track.describe", &args);
+            assert_eq!(by_number.track, u32::from(second.to_raw()), "{text}");
+        }
+    });
+}
+
 /// The longest name `name.max_bytes` allows, in force for the whole process while held, put in
 /// force as the facade does; its default given back when dropped, whether the checks passed or
 /// not: no other test of the program puts another in force.

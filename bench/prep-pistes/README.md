@@ -117,7 +117,12 @@ genre ne se prédit plus). Bords : `hold` des deux côtés.
 ## Jeu de données
 
 Tiré d'une graine (`T3DD_PREP_PISTES_SEED`, 20261119 par défaut), le même pour les trois formes
-d'un même cas.
+d'un même cas. Tout se tire de SplitMix64, le générateur commun aux bancs
+(`bench/shared/src/split_mix.rs`), de la graine mêlée à une étiquette par chaque tirage, sans
+autre mélange : `shape <genre> <cadence> <secondes>` pour le jeu de données d'un cas,
+`<cadence> <genre> <lecture>` pour les images tirées (puis `<cadence> <genre> <lecture> <k>` au
+début de l'échantillon k), `agreement` pour le contrôle d'accord des formes, et
+`order <cadence> <genre>` pour l'ordre des cas.
 
 - 10⁵ courbes (`T3DD_PREP_PISTES_CURVES`) de 10 clés (`T3DD_PREP_PISTES_KEYS`), valeurs de
   l'étude.
