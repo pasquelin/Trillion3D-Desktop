@@ -2,7 +2,7 @@
 //! against the floor, and the key the pipeline cache keeps (`DriverIdentity`).
 
 use t3dd_base::{DisplayKey, read_unsigned_decimal};
-use t3dd_collections::NameId;
+use t3dd_collections::{NameError, NameId, intern};
 
 use crate::model::capability::CapabilityProfile;
 use crate::model::handles::AdapterId;
@@ -197,6 +197,37 @@ pub enum FloorVerdict {
         /// Why, in words (`Mac with an Intel processor (family Mac2)`).
         reason: &'static str,
     },
+}
+
+/// Fixed (format): the mark that ends the name of an adapter cut to `name.max_bytes`, so that a
+/// person sees the name is cut; counted in `name.max_bytes`.
+const ADAPTER_NAME_CUT_MARK: &str = "\u{2026}";
+
+/// Interns the name of an adapter, `text`, as the system gives it. A name longer than
+/// `name.max_bytes` is cut at the last boundary of a character that leaves room for
+/// `ADAPTER_NAME_CUT_MARK`, the mark added, then interned: an adapter is never refused for the
+/// length of its name. The bound is the one the refusal of the interning names. Off the frame,
+/// when the adapters are listed: a cut name costs the one text it is written in.
+///
+/// # Errors
+///
+/// When the table of interned names is full (`name.table_full`).
+pub fn intern_adapter_name(text: &str) -> Result<NameId, NameError> {
+    let max_bytes = match intern(text) {
+        Err(NameError::TooLong { max_bytes, .. }) => max_bytes,
+        interned => return interned,
+    };
+    // The bound is under the length of `text`, which fits in a `usize`.
+    let room = usize::try_from(max_bytes).map_or(text.len(), |room| room.min(text.len()));
+    // A bound too small to hold the mark keeps only what fits of the name.
+    let Some(kept_room) = room.checked_sub(ADAPTER_NAME_CUT_MARK.len()) else {
+        return intern(&text[..text.floor_char_boundary(room)]);
+    };
+    let kept = &text[..text.floor_char_boundary(kept_room)];
+    let mut cut = String::with_capacity(kept.len() + ADAPTER_NAME_CUT_MARK.len());
+    cut.push_str(kept);
+    cut.push_str(ADAPTER_NAME_CUT_MARK);
+    intern(&cut)
 }
 
 /// An adapter, as listed: read off the frame, once at start and at each change of the list.

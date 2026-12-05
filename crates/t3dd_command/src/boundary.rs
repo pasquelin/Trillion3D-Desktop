@@ -443,6 +443,12 @@ pub struct BoundaryReport {
     pub global: u32,
     /// Commands that alone passed the budget.
     pub slow: u32,
+    /// Slices of ends of jobs applied, the last slice of an end included: an end applied in
+    /// several slices does something at each pass, though its call is answered only once.
+    pub slices: u32,
+    /// Envelopes left waiting given to the outbound queue, and starts held whose `pending`
+    /// went out: work for a client that waited, though no call is applied.
+    pub passed_on: u32,
     /// Whether the endpoint was woken.
     pub woke: bool,
     /// The instant the budget of the boundary ends, from the instant it began: the deadline
@@ -590,14 +596,17 @@ fn prepared_answer_invalid() -> CommandError {
 }
 
 /// Gives the envelopes left waiting to the outbound queue, in their order, while it has room.
-fn flush_waiting(registry: &Registry, waiting: &mut VecDeque<Box<Envelope>>, woke: &mut bool) {
+/// How many it gave: the endpoint was woken when one was.
+fn flush_waiting(registry: &Registry, waiting: &mut VecDeque<Box<Envelope>>) -> u32 {
+    let mut given = 0_u32;
     while let Some(envelope) = waiting.pop_front() {
         if let Err(envelope) = registry.outbound.push(envelope) {
             waiting.push_front(envelope);
             break;
         }
-        *woke = true;
+        given = given.saturating_add(1);
     }
+    given
 }
 
 /// The work of node 1: envelopes left waiting, game actions of the step, surface writes
@@ -661,7 +670,8 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         );
     });
     // 1. The envelopes left waiting, then the reads finished by node 2.
-    flush_waiting(registry, &mut commands.waiting, &mut woke);
+    report.passed_on = flush_waiting(registry, &mut commands.waiting);
+    woke |= report.passed_on > 0;
     // The reads still with node 2 hold their places: admission counts them.
     let in_flight = crate::context::with_resource::<BoundaryReads, _>(&*world, |reads| {
         while let Some(envelope) = reads.finished.pop() {
@@ -762,6 +772,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 track,
                 &mut commands.ids,
             );
+            report.slices += 1;
             if ran == Ran::Again {
                 commands.again.push_back(envelope);
                 continue;
@@ -1753,9 +1764,9 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         record,
         budget,
     } = input;
-    let mut woke = false;
-    // Room made for what waited for it is taken now: this pass serves it.
-    registry.room_made.store(false, Ordering::Release);
+    // The wake asked for the global work is spent, before any of its sources is read; then room
+    // made for what waited for it is taken: this pass serves it.
+    registry.global_pass_begins();
     // The jobs whose operation of storage ended go on: a service of the lot, never a frame.
     registry.service_storage();
     // `confirmation.max_pending` changed: the table takes its size here, off the frame;
@@ -1766,7 +1777,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         registry.confirmations.resize(wanted, &mut dropped);
         registry.tell_expired(dropped);
     }
-    flush_waiting(registry, waiting, &mut woke);
+    let passed_on = flush_waiting(registry, waiting);
     let mut pass = ServicePass::start(
         registry,
         GlobalInput {
@@ -1778,8 +1789,9 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             record,
             budget,
         },
-        woke,
+        passed_on > 0,
     );
+    pass.report.passed_on = passed_on;
     // A retry the last deadline cut goes on first: it takes the first element of the pass.
     pass.retry_due_ones();
     registry.take_ends_from_workers();
@@ -1866,7 +1878,14 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     }
     report.woke = woke;
     wait_for_room(registry, !waiting.is_empty());
-    registry.service_pass_ended(report.deferred_by_budget > 0);
+    // What the next pass goes on with asks for it now: what the budget cut, and the ends whose
+    // next slice is due (an end applied in several slices goes on once per pass) while the
+    // waiting table has a place for their answers; a full table waits for a take of the
+    // outbound queue, which wakes the service (`wait_for_room`, `outbound_room_made`).
+    let table_has_room = waiting.len() < registry.global_queue.capacity();
+    registry.service_pass_ended(
+        report.deferred_by_budget > 0 || (table_has_room && !registry.poses.is_empty()),
+    );
     report
 }
 
@@ -2092,7 +2111,9 @@ impl<'w> ServicePass<'w> {
     fn has_room(&mut self) -> bool {
         let room = self.registry.global_queue.capacity();
         if self.waiting.len() >= room {
-            flush_waiting(self.registry, self.waiting, &mut self.woke);
+            let given = flush_waiting(self.registry, self.waiting);
+            self.woke |= given > 0;
+            self.report.passed_on = self.report.passed_on.saturating_add(given);
             if self.waiting.len() >= room {
                 self.refused_by_room = true;
                 return false;
@@ -2305,6 +2326,7 @@ impl<'w> ServicePass<'w> {
             crate::gate::MAIN_TRACK,
             &mut *self.ids,
         );
+        self.report.slices += 1;
         if ran == Ran::Again {
             // A new wait: not counted yet. A place per job: full only when more ends go on
             // than the table holds jobs.
@@ -2448,6 +2470,7 @@ impl<'w> ServicePass<'w> {
         match self.registry.outbound.push(pending) {
             Ok(()) => {
                 self.woke = true;
+                self.report.passed_on = self.report.passed_on.saturating_add(1);
                 self.launch(ready);
                 false
             }

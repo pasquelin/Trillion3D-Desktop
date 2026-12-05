@@ -24,7 +24,16 @@
 //! refusal other than the room stops; L the length of its range, R the fewest bytes a useful
 //! send takes of it when it is at the head, k the most other ranges listed meanwhile; a range
 //! alone, ⌈L ÷ R⌉. So the end of a range rewritten at every image leaves too, and no byte
-//! leaves twice unless it was marked again.
+//! leaves twice, unless marked again or in the step of a bound of a range.
+//!
+//! The step of the copies between buffers: every range starts on a multiple of the copy step of
+//! the realization (`GpuLimits::upload_align_bytes`, read at the creation) and its length is
+//! rounded up to it, the bytes added its own, never written by another; a mark is widened to
+//! that step at its two ends, within its range, so that each span starts and ends on the step a
+//! copy between buffers asks. The bytes added on either side are those of the copy kept, the
+//! values the card has or will receive: nothing false is sent, a few bytes of a range leave
+//! twice; two ranges never overlap. What it costs: a rounding of each end per mark, nothing per
+//! send.
 //!
 //! What it costs to hold, in processor memory: its own size again, the copy kept so that the
 //! comparison is exact, a direct buffer of the base counted under the account of its
@@ -81,9 +90,10 @@ impl RangeId {
 /// aligned, rounded down to the copy step of the realization, read from
 /// `GpuLimits::upload_align_bytes`: the whole span when it fits; otherwise at least one step
 /// when one step is left. It never refuses a span for being larger than the room: a lack of
-/// room says `Ok(0)`, never a refusal. What it gives back is a multiple of the copy step, unless
-/// it took the whole span. A head of a send that takes nothing keeps its place, so a callback
-/// that took all or nothing would starve it and every range behind it.
+/// room says `Ok(0)`, never a refusal. What it gives back is a multiple of the copy step: every
+/// span starts and ends on it, the end of its range rounded up to it. A head of a send that
+/// takes nothing keeps its place, so a callback that took all or nothing would starve it and
+/// every range behind it.
 pub type SendSpan<'a> = dyn FnMut(u64, &[u8]) -> Result<u64, GpuError> + 'a;
 
 /// A span of bytes of the buffer, its two bounds.
@@ -282,6 +292,10 @@ pub struct RangeBuffer {
     pending: Box<[Pending]>,
     /// The nodes marked since the last send, each once, in the order they were marked.
     marked: Vec<u32>,
+    /// The copy step of the realization, `GpuLimits::upload_align_bytes`, a power of two (a
+    /// buffer of ranges is refused otherwise): the bounds of every range and of every span
+    /// marked lie on it.
+    step: u64,
 }
 
 impl GpuDevice {
@@ -291,9 +305,11 @@ impl GpuDevice {
     /// # Errors
     ///
     /// What `create_buffer` refuses; `gpu.invalid_description` for a buffer that is not of
-    /// `Device` memory or that a copy may not write; `gpu.processor_memory_refused` when the
-    /// system refuses the memory of its copy kept on the processor, before anything is made on
-    /// the card, the error of the system said in the journal, channel `gpu`.
+    /// `Device` memory or that a copy may not write, or on a realization whose copy step
+    /// (`GpuLimits::upload_align_bytes`) is not a power of two, which no range could start on;
+    /// `gpu.processor_memory_refused` when the system refuses the memory of its copy kept on the
+    /// processor, before anything is made on the card, the error of the system said in the
+    /// journal, channel `gpu`.
     pub fn create_range_buffer(
         &self,
         desc: &BufferDesc,
@@ -309,6 +325,25 @@ impl GpuDevice {
                 reason: "a buffer of ranges is of device memory, written by copies",
             });
         }
+        // The copy step itself, a power of two, so that a mark rounds by a mask and a range taken
+        // aligned on it starts on it (the sub-allocator aligns on powers of two only): a step
+        // that is not one could not be kept by any range, and is refused before anything is made.
+        let step = self.upload_align();
+        if !step.is_power_of_two() {
+            return Err(GpuError::InvalidDescription {
+                reason: "a buffer of ranges asks a copy step that is a power of two",
+            });
+        }
+        let rounded =
+            desc.bytes
+                .checked_next_multiple_of(step)
+                .ok_or(GpuError::InvalidDescription {
+                    reason: "a buffer of ranges rounded up to the copy step",
+                })?;
+        let desc = &BufferDesc {
+            bytes: rounded,
+            ..*desc
+        };
         let bytes = usize::try_from(desc.bytes).map_err(|_| GpuError::InvalidDescription {
             reason: "a buffer of ranges is kept on the processor too",
         })?;
@@ -340,6 +375,7 @@ impl GpuDevice {
             kept,
             pending: vec![NOT_LISTED; widen(nodes)].into_boxed_slice(),
             marked: Vec::with_capacity(widen(nodes)),
+            step,
         })
     }
 }
@@ -350,23 +386,27 @@ impl RangeBuffer {
         self.buffer
     }
 
-    /// Takes a range of `bytes` aligned on `align`, a power of two: none when the buffer holds
-    /// no such free range. Its bytes start at zero, sent whole at the next send.
+    /// Takes a range of `bytes` aligned on `align`, a power of two, and on the copy step: none
+    /// when the buffer holds no such free range. Its length is rounded up to the copy step, the
+    /// bytes added its own. Its bytes start at zero, sent whole at the next send.
     pub fn take_range(&mut self, bytes: u64, align: u64) -> Option<RangeId> {
-        let range = self.ranges.take(ONE_BLOCK, bytes, align)?;
+        let align = align.max(self.step);
+        let length = bytes.checked_next_multiple_of(self.step)?;
+        let range = self.ranges.take(ONE_BLOCK, length, align)?;
         let start = usize::try_from(range.offset).ok()?;
-        let end = start.checked_add(usize::try_from(bytes).ok()?)?;
+        let end = start.checked_add(usize::try_from(length).ok()?)?;
         if let Some(kept) = self.kept.as_mut_slice().get_mut(start..end) {
             kept.fill(0);
         }
+        let taken = RangeId { range, bytes };
         self.mark(
-            range,
+            taken,
             Span {
                 start: range.offset,
-                end: range.offset + bytes,
+                end: range.offset + length,
             },
         );
-        Some(RangeId { range, bytes })
+        Some(taken)
     }
 
     /// Gives `range` back: what it had still to send is forgotten.
@@ -429,7 +469,7 @@ impl RangeBuffer {
         kept[first..=last].copy_from_slice(&bytes[first..=last]);
         let wide = |index: usize| u64::try_from(index).unwrap_or(u64::MAX);
         self.mark(
-            range.range,
+            range,
             Span {
                 start: start + wide(first),
                 end: start + wide(last) + 1,
@@ -438,12 +478,21 @@ impl RangeBuffer {
         Ok(())
     }
 
-    /// Marks `span` of `range` to send: the fresh span of the range widened to it, the range
-    /// listed once. A constant time, a test of the state and then no branch; the spans of two
-    /// ranges never merge, so that no byte is sent twice and none that did not change in a
-    /// range of its own.
-    fn mark(&mut self, range: Range, span: Span) {
-        let node = range.node();
+    /// Marks `span` of `range` to send: the span widened to the copy step at its two ends,
+    /// within the range, then the fresh span of the range widened to it, the range listed
+    /// once. A constant time, a test of the state and then no branch; the spans of two ranges
+    /// never merge, so that no byte is sent twice but in the step of a bound of a range, and
+    /// none that did not change in a range of its own.
+    fn mark(&mut self, range: RangeId, span: Span) {
+        // The range starts on the step and its length is rounded up to it: the span widened
+        // stays within it. A mask and an addition per end.
+        let mask = !(self.step - 1);
+        let end = (range.offset() + range.bytes + self.step - 1) & mask;
+        let span = Span {
+            start: span.start & mask,
+            end: ((span.end + self.step - 1) & mask).min(end),
+        };
+        let node = range.range.node();
         let Some(pending) = self.pending.get_mut(widen(node)) else {
             return;
         };
@@ -601,5 +650,75 @@ mod tests {
                 "{fresh:?} around {gone:?}"
             );
         }
+    }
+
+    /// Sends every span of `ranges` whole: their offsets and bytes, in the order handed.
+    fn sent_spans(ranges: &mut RangeBuffer) -> Vec<(u64, u64)> {
+        let mut sent = Vec::new();
+        let outcome = ranges.send(&mut |offset, bytes| {
+            let bytes = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+            sent.push((offset, bytes));
+            Ok(bytes)
+        });
+        assert_eq!(outcome, Ok(()));
+        sent
+    }
+
+    #[test]
+    fn a_range_off_the_step_leaves_widened_to_it() {
+        use crate::backend::DeviceOptions;
+        use crate::retire::tests::{buffer_desc, device_at_step};
+
+        // A realization whose copies between buffers step by 4 bytes.
+        let device = device_at_step(4, &DeviceOptions::default());
+        let mut ranges = device
+            .create_range_buffer(&buffer_desc(64), 4)
+            .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
+        let range = ranges
+            .take_range(16, 1)
+            .unwrap_or_else(|| panic!("a range"));
+        assert_eq!(sent_spans(&mut ranges), [(range.offset(), 16)]);
+        // A mark on [3, 6) of the range leaves as [0, 8).
+        assert_eq!(ranges.write(range, 3, &[1, 2, 3]), Ok(()));
+        assert_eq!(sent_spans(&mut ranges), [(range.offset(), 8)]);
+        // Two ranges taken one after the other, aligned on one byte, of 3 and 5 bytes: the
+        // second starts on the step after the first.
+        let mut ranges = device
+            .create_range_buffer(&buffer_desc(64), 4)
+            .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
+        let first = ranges.take_range(3, 1).unwrap_or_else(|| panic!("a range"));
+        let second = ranges.take_range(5, 1).unwrap_or_else(|| panic!("a range"));
+        assert_eq!(second.offset(), first.offset() + 4);
+        // Both marked, then sent: no byte copied twice.
+        let mut spans = sent_spans(&mut ranges);
+        assert_eq!(ranges.write(first, 0, &[7; 3]), Ok(()));
+        assert_eq!(ranges.write(second, 0, &[9; 5]), Ok(()));
+        spans.extend(sent_spans(&mut ranges));
+        let (taken, again) = spans.split_at(2);
+        for spans in [taken, again] {
+            let [(a, a_bytes), (b, _)] = spans else {
+                panic!("one span per range: {spans:?}");
+            };
+            assert!(a + a_bytes <= *b, "no byte copied twice: {spans:?}");
+            assert!(
+                spans
+                    .iter()
+                    .all(|(at, bytes)| at % 4 == 0 && bytes % 4 == 0)
+            );
+        }
+    }
+
+    #[test]
+    fn a_copy_step_off_a_power_of_two_refuses_a_buffer_of_ranges() {
+        use crate::backend::DeviceOptions;
+        use crate::retire::tests::{buffer_desc, device_at_step};
+
+        // A realization whose copies between buffers step by 12 bytes: no range of a buffer of
+        // ranges could start on its step; refused, never made on another step.
+        let device = device_at_step(12, &DeviceOptions::default());
+        assert!(matches!(
+            device.create_range_buffer(&buffer_desc(64), 4),
+            Err(GpuError::InvalidDescription { .. })
+        ));
     }
 }

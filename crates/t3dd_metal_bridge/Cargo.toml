@@ -43,9 +43,11 @@ crossbeam-utils = { workspace = true }
 dispatch2 = { workspace = true, features = ["alloc"] }
 # The files of Foundation the surface names: the geometry of a view, the main run loop and its
 # modes (docs/design/gpu.md §3.20); the list of the children of a view and its walk, which the
-# buttons of a window read (`NSArray`, `NSEnumerator`; F35, P210), declared here because the code
-# uses them, even where another crate pulls them too.
-objc2-foundation = { workspace = true, features = ["NSArray", "NSEnumerator", "NSGeometry", "NSRunLoop", "NSString", "objc2-core-foundation"] }
+# buttons of a window read (`NSArray`, `NSEnumerator`; F35, P210); the range of a fill (`NSRange`,
+# F16h, which `objc2-metal` takes already); the page of the system, the rounding of a heap
+# (`NSPageSize`, under `NSZone`; docs/design/gpu.md amendment 21 line 8 (d)): declared here
+# because the code uses them, even where another crate pulls them too.
+objc2-foundation = { workspace = true, features = ["NSArray", "NSEnumerator", "NSGeometry", "NSRange", "NSRunLoop", "NSString", "NSZone", "objc2-core-foundation"] }
 # The times of a presentation (`CFTimeInterval`, F21 `present`, P158).
 objc2-metal = { workspace = true, features = ["objc2-core-foundation"] }
 # The color space of the layer (`setColorspace`).

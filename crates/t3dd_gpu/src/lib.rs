@@ -28,7 +28,7 @@
 mod backend;
 mod binding;
 mod commands;
-#[cfg(feature = "conformance")]
+#[cfg(any(test, feature = "conformance"))]
 pub mod conformance;
 mod device;
 mod encode;
@@ -119,11 +119,12 @@ pub use model::handles::{
 };
 pub use model::identity::{
     AdapterKind, ApiFamily, DriverIdentity, FloorVerdict, GpuAdapterInfo, GpuApiLevel, OsVersion,
+    intern_adapter_name,
 };
 pub use model::path::{
     BlockReason, Link, LinkSet, PathForces, PathId, PathRow, PathState, Technique,
 };
-pub use module::GpuModule;
+pub use module::{GpuModule, RefusedWhy, say_refused_adapter};
 pub use queue::timeline::TimelinePoint;
 pub use queue::{QueueMap, QueueRole, QueueService};
 pub use readback::{ReadOutcome, ReadRefused, ReadSource, ReadTicket, ReadbackRing};
@@ -148,8 +149,8 @@ pub use settings::tape::{
 };
 pub use settings::timing::GpuTimingSettings;
 pub use settings::watch::{
-    GpuDeviceSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings, GpuWatchSettings,
-    WatchOptions,
+    GpuDeviceSettings, GpuEpochSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings,
+    GpuWatchSettings, MetalWatchMode, WatchOptions,
 };
 pub use submit::{BackgroundState, BackgroundSubmit, BackgroundTicket, SubmitTask};
 pub use surface::{DisplayLinkControl, GpuSurface, MainThreadToken, PresentTicket, SurfaceImage};

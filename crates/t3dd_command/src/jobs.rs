@@ -1718,9 +1718,10 @@ impl Registry {
         if envelope.status != Status::Failed {
             envelope.status = Status::Pending;
         }
-        // The queue, and the track whose boundary reads it: node S2 reads the global queue
-        // after the boundary of the main track, in the same lot.
-        let (queue, read_by) = if decl.scope == crate::decl::Scope::Global {
+        // The queue, and the track whose boundary reads it: node S2 reads the global queue in
+        // the service lot of the main track, never its boundary.
+        let global = decl.scope == crate::decl::Scope::Global;
+        let (queue, read_by) = if global {
             (Some(&self.global_queue), crate::gate::MAIN_TRACK)
         } else {
             (
@@ -1744,17 +1745,22 @@ impl Registry {
                 self.wake();
                 // An end for a boundary or for node S2: the service runs for it, a host at
                 // rest included (the main track of a host without a track has no step that
-                // would come by itself); one wake between two reads of the queue.
-                self.wake_service_on(read_by);
+                // would come by itself); one wake between two reads of the queue. An end for
+                // node S2 raises the mark of the global work, never the one of the main track:
+                // its service lot serves it, never the simulation of that track.
+                if global {
+                    self.wake_service();
+                } else {
+                    self.wake_service_on(read_by);
+                }
                 JobPoll::Parked
             }
             Err(mut envelope) => {
                 // The global queue full: the end joins the list of the ends of the workers,
                 // which holds a place per job and node S2 takes at its next pass, and the
-                // service is asked for it. Sleeping until the next boundary of the main track
-                // would not do: that boundary comes before node S2 empties the queue, and on
-                // a host at rest nothing else would come.
-                if decl.scope == crate::decl::Scope::Global {
+                // service is asked for it through the mark of the global work. Sleeping until
+                // the next pass would not do: on a host at rest nothing else would come.
+                if global {
                     envelope.counted = false;
                     match self.ends_from_workers.push(envelope) {
                         Ok(()) => {

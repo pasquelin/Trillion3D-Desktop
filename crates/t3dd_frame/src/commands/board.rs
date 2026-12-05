@@ -583,11 +583,13 @@ pub struct ConductorRecord {
     /// The requests of an image by the system that woke the conductor at rest: never in play,
     /// so never on an ordinary cycle.
     pub system_image_wakes: u64,
+    /// The lots of service of the main track that came back having done nothing.
+    pub service_lots_idle: u64,
 }
 
 impl FixedRecord for ConductorRecord {
     /// Fixed (format): the words of the record of the conductor, one per field.
-    const WORDS: usize = 37;
+    const WORDS: usize = 38;
     type Words = [u64; Self::WORDS];
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
@@ -630,6 +632,7 @@ impl FixedRecord for ConductorRecord {
         out.put(self.clock_reloads_refused);
         out.put(self.system_image_requests);
         out.put(self.system_image_wakes);
+        out.put(self.service_lots_idle);
     }
 
     fn from_words(words: &[u64]) -> Self {
@@ -677,6 +680,7 @@ impl FixedRecord for ConductorRecord {
             clock_reloads_refused: words.take(),
             system_image_requests: words.take(),
             system_image_wakes: words.take(),
+            service_lots_idle: words.take(),
         }
     }
 }
@@ -1276,6 +1280,7 @@ fn conductor_record(
         clock_reloads_refused: status.clock_reloads_refused,
         system_image_requests: status.system_image_requests,
         system_image_wakes: status.system_image_wakes,
+        service_lots_idle: status.service_lots_idle,
     }
 }
 

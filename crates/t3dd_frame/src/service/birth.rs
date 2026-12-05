@@ -185,6 +185,7 @@ fn complete(
             clock.catchup_limits(rate).max_backlog_ticks,
         )
         .map_err(|error| errors::of_world(&error))?;
+    // A world that does not take them keeps going in series: nothing more to do at a birth.
     if let Some(costs) = costs {
         give_costs(world, costs);
     }
@@ -245,15 +246,17 @@ fn bind_both(
     }
 }
 
-/// Gives `world` the costs of the propagation measured on this machine: a world without the
-/// module `spatial` has nothing to take them, and keeps going in series.
-pub(crate) fn give_costs(world: &mut World, costs: PropagationCosts) {
-    if let Err(error) = world.set_propagation_costs(costs)
-        && world
-            .types()
-            .resources()
-            .key_of::<t3dd_ecs::spatial::HierarchyTable>()
-            .is_some()
+/// Gives `world` the costs of the propagation measured on this machine: whether it took them.
+/// A world without the module `spatial` has nothing to take them, and keeps going in series.
+pub(crate) fn give_costs(world: &mut World, costs: PropagationCosts) -> bool {
+    let Err(error) = world.set_propagation_costs(costs) else {
+        return true;
+    };
+    if world
+        .types()
+        .resources()
+        .key_of::<t3dd_ecs::spatial::HierarchyTable>()
+        .is_some()
     {
         t3dd_journal::journal!(
             warn,
@@ -262,6 +265,7 @@ pub(crate) fn give_costs(world: &mut World, costs: PropagationCosts) {
             t3dd_base::HasErrorCode::code(&error).as_str()
         );
     }
+    false
 }
 
 /// The errors of a birth, built off the frame.

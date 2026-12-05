@@ -138,6 +138,13 @@ pub(crate) struct EncodeStatus {
     /// The commands the images skipped at their encoding since the opening, by reason; those
     /// skipped for a resource not resident yet are counted with the residency.
     pub(crate) skipped: SkippedCommands,
+    /// The bound of the cases of image, B, fixed at the opening: the most parts of the encoding
+    /// whose reserves of image have their places in `gpu.pools.max_per_queue` (at its rule,
+    /// `task.max_participants`); 0 without a device.
+    pub(crate) case_bound: u32,
+    /// `gpu.pools.image_cases` at the opening: the parts whose reserves of image were made
+    /// then; 0 without a device.
+    pub(crate) image_cases: u32,
     /// The kept tapes encoded in an image instead of resubmitted since the opening (no part,
     /// no form, a form refused, past the budget of closures): a still scene reads it unchanged.
     pub(crate) kept_reencoded: u64,
@@ -176,6 +183,8 @@ pub(crate) fn encode_status_of(device: &GpuDevice) -> EncodeStatus {
             faulty,
             path_blocked,
         },
+        case_bound: device.image.case_bound,
+        image_cases: device.image.image_cases,
         kept_reencoded: device.image.kept_reencoded(),
     }
 }

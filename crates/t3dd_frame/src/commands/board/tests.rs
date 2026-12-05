@@ -426,6 +426,7 @@ fn records_read_back_as_written() {
         clock_reloads_refused: 131,
         system_image_requests: 132,
         system_image_wakes: 133,
+        service_lots_idle: 134,
     };
     read_back([conductor]);
     read_back(WAIT_METHODS.map(|wait_method| ConductorRecord {
