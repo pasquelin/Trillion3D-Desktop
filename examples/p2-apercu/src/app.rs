@@ -1720,11 +1720,13 @@ impl Running {
         let applied = self.host.boundary(&mut self.session);
         while let Some(envelope) = self.host.answer() {
             let name = self.host.name_of(&envelope);
+            let for_good = self.host.loses_for_good(&envelope);
             self.events.fact(format_args!(
                 "command {name} applied: {:?}",
                 envelope.status
             ));
-            self.log.answered(name, &envelope, self.language);
+            self.log
+                .answered((name, for_good), &envelope, self.language);
         }
         applied
     }

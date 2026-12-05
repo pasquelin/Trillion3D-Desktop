@@ -780,6 +780,15 @@ impl Host {
             .and_then(|id| self.registry.decl(id))
             .map_or("", |decl| decl.name)
     }
+
+    /// Whether the command an envelope answers loses something for good, as its class says
+    /// (`destroy`): done, it cannot be undone, and its answer says so (DEC-270).
+    pub(crate) fn loses_for_good(&self, envelope: &Envelope) -> bool {
+        envelope
+            .command
+            .and_then(|id| self.registry.decl(id))
+            .is_some_and(|decl| decl.effect() == t3dd_command::Effect::Destroy)
+    }
 }
 
 #[cfg(test)]

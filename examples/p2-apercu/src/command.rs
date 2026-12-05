@@ -456,7 +456,8 @@ static REFUSALS: [(&t3dd_base::ErrorCode, Label); 16] = [
 #[t3dd_command::command_set(module = "preview")]
 pub mod preview {
     use t3dd_command::{
-        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, NoResult, ObserveCtx, Plan,
+        Applied, CommandError, ControlCtx, DestroyCtx, HandlerResult, NoArgs, NoResult, ObserveCtx,
+        Plan, WorldAccess,
     };
     use t3dd_ecs::EntityHandle;
     use t3dd_math::Vec3;
@@ -475,15 +476,17 @@ pub mod preview {
     /// The session the commands play on; its absence is a fault of the host, answered with the
     /// engine's general code.
     fn session<'a>(ctx: &'a mut ControlCtx<'_>) -> Result<&'a mut Session, CommandError> {
-        ctx.world()?
-            .as_any_mut()
-            .downcast_mut::<Session>()
-            .ok_or_else(|| {
-                refuse(
-                    &t3dd_command::codes::INTERNAL,
-                    t3dd_base::message!("the session of the preview is missing"),
-                )
-            })
+        session_in(ctx.world()?)
+    }
+
+    /// The session in `world`, the world of a command of any class ([`session`]).
+    fn session_in(world: &mut dyn WorldAccess) -> Result<&mut Session, CommandError> {
+        world.as_any_mut().downcast_mut::<Session>().ok_or_else(|| {
+            refuse(
+                &t3dd_command::codes::INTERNAL,
+                t3dd_base::message!("the session of the preview is missing"),
+            )
+        })
     }
 
     /// A refusal of `code`, saying `what`.
@@ -1479,14 +1482,16 @@ pub mod preview {
         nothing(args)
     }
 
-    /// Forget every step of undo and redo of the scene.
+    /// Forget every step of undo and redo of the scene: this cannot be undone.
     ///
-    /// The scene stays as it is, but nothing before can be undone. Refused when there is nothing
-    /// to forget.
-    #[command(name = "preview.history.clear", effect = control, errors(codes::NOTHING_TO_UNDO),
+    /// The scene stays as it is, but nothing before can be undone. Of the class that loses
+    /// something for good (DEC-270): called by name, a person agrees first, as the alert of the
+    /// window asks; its answer done says it cannot be undone. Refused when there is nothing to
+    /// forget.
+    #[command(name = "preview.history.clear", effect = destroy, errors(codes::NOTHING_TO_UNDO),
               example(args = "{}"))]
-    fn history_clear(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        let history = &mut session(ctx)?.editor.history;
+    fn history_clear(_args: &NoArgs, ctx: &mut DestroyCtx<'_>) -> Result<NoResult, CommandError> {
+        let history = &mut session_in(ctx.world()?)?.editor.history;
         if history.depths() == (0, 0) {
             return Err(refuse(
                 &codes::NOTHING_TO_UNDO,
@@ -3428,7 +3433,8 @@ impl Log {
         language: Language,
     ) {
         if let Some(envelope) = refused {
-            self.write(name, envelope, (source, step), language);
+            // Refused: nothing was lost.
+            self.write((name, false), envelope, (source, step), language);
             return;
         }
         if self.sources.len() == self.room() {
@@ -3438,19 +3444,26 @@ impl Log {
     }
 
     /// Writes the answer `envelope` of the command `name` of the oldest call waiting, in
-    /// `language`.
-    pub(crate) fn answered(&mut self, name: &str, envelope: &Envelope, language: Language) {
+    /// `language`; done, a command that loses something for good (`for_good`,
+    /// [`crate::session::Host::loses_for_good`]) says that it cannot be undone (DEC-270).
+    pub(crate) fn answered(
+        &mut self,
+        (name, for_good): (&str, bool),
+        envelope: &Envelope,
+        language: Language,
+    ) {
         let called = self.sources.pop_front().unwrap_or((Source::Mouse, false));
-        self.write(name, envelope, called, language);
+        self.write((name, for_good), envelope, called, language);
     }
 
     /// Writes the answer `envelope` of the command `name` called by `source`, a step of a
-    /// gesture or not (`step`), in `language`. The step of a gesture done writes nothing: one a
-    /// pointer move or an image of a flight would fill the log and paint its panel again at every
-    /// image.
+    /// gesture or not (`step`), in `language`; done, one that loses something for good
+    /// (`for_good`) says that it cannot be undone. The step of a gesture done writes nothing: one
+    /// a pointer move or an image of a flight would fill the log and paint its panel again at
+    /// every image.
     fn write(
         &mut self,
-        name: &str,
+        (name, for_good): (&str, bool),
         envelope: &Envelope,
         (source, step): (Source, bool),
         language: Language,
@@ -3467,7 +3480,12 @@ impl Log {
         let text = self.start(level, LogTopic::of_command(name));
         let _ = write!(text, "{name} · {} · ", source.label().text(language));
         match envelope.error_code() {
-            None => text.push_str(Label::Done.text(language)),
+            None => {
+                text.push_str(Label::Done.text(language));
+                if for_good && envelope.status == Status::Done {
+                    let _ = write!(text, " · {}", Label::CannotBeUndone.text(language));
+                }
+            }
             Some(code) => {
                 let label = REFUSALS
                     .iter()
@@ -4647,6 +4665,35 @@ mod tests {
         assert_eq!(LogTopic::of_command(""), LogTopic::Shell);
     }
 
+    /// Forgetting the history cannot be undone (DEC-270): its command is of the class that loses
+    /// something for good, which a call by name (terminal, MCP) has a person agree to first, as
+    /// the alert of the window does; done, its line of the log says it cannot be undone. A command
+    /// undone by a step does not.
+    #[test]
+    fn forgetting_the_history_is_declared_for_good_and_says_so_once_done() {
+        let (mut host, mut session) = opened();
+        let mut log = Log::new(LOG_ROOM);
+        let french = Language::French;
+        let undone = Label::CannotBeUndone.text(french);
+        for (action, for_good) in [(Action::CreateBox, false), (Action::ClearHistory, true)] {
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name} taken");
+            host.boundary(&mut session);
+            let Some(done) = host.answer() else {
+                panic!("{name} answers");
+            };
+            assert_eq!(done.status, Status::Done, "{name}");
+            assert_eq!(host.loses_for_good(&done), for_good, "{name}");
+            log.sent((name, Source::Mouse, false), None, french);
+            log.answered((name, host.loses_for_good(&done)), &done, french);
+            let said = log
+                .lines()
+                .next_back()
+                .is_some_and(|line| line.text.contains(undone));
+            assert_eq!(said, for_good, "{name}");
+        }
+    }
+
     /// A step of a gesture done writes no line of the log; the same command called as no step
     /// (an entity put back where a drag left it, a colour given up) writes one, and a step
     /// refused does too. A call refused at once is written by its own source, those that wait
@@ -4674,15 +4721,15 @@ mod tests {
         let mut log = Log::new(LOG_ROOM);
         let (name, done) = answer(Action::Place(entity, Vec3::X), None);
         log.sent((name, Source::Mouse, true), None, Language::French);
-        log.answered(name, &done, Language::French);
+        log.answered((name, false), &done, Language::French);
         assert_eq!(log.kept_count((0, 0)), 0, "a step of a drag");
         let (name, done) = answer(Action::Place(entity, Vec3::ZERO), None);
         log.sent((name, Source::Mouse, false), None, Language::French);
-        log.answered(name, &done, Language::French);
+        log.answered((name, false), &done, Language::French);
         assert_eq!(log.kept_count((0, 0)), 1, "put back");
         let (name, refused) = answer(Action::Place(entity, Vec3::X), Some(1));
         log.sent((name, Source::Mouse, true), None, Language::French);
-        log.answered(name, &refused, Language::French);
+        log.answered((name, false), &refused, Language::French);
         assert_eq!(log.kept_count((0, 0)), 2, "a step refused");
         // A call refused at once while steps wait: written by its own source; the steps that wait
         // keep theirs and, done, write nothing.
@@ -4695,7 +4742,7 @@ mod tests {
                 .next_back()
                 .is_some_and(|line| line.text.contains(by_key))
         );
-        log.answered(name, &done, Language::French);
+        log.answered((name, false), &done, Language::French);
         assert_eq!(log.kept_count((0, 0)), 3, "the step waiting, done");
     }
 
