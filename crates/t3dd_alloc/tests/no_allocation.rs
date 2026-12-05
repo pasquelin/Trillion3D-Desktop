@@ -26,19 +26,7 @@ fn a_task_arena_allocates_nothing_once_warm() -> Outcome {
         page_bytes: 4096,
     };
     let mut arena = WorkerArena::with_policy(declare_account("test.hot.arena")?, 4096, policy);
-    let stage = |arena: &mut WorkerArena| {
-        {
-            let scratch = arena.lend();
-            let mut values = scratch.vec();
-            for at in 0..50_000_u64 {
-                values.push(at);
-            }
-            let slice = scratch.alloc_slice_fill_copy(10_000, 1_u32);
-            let one = scratch.alloc([0_u8; 256]);
-            std::hint::black_box((&values, slice, one));
-        }
-        let _ = arena.end_stage(None);
-    };
+    // One stage warms it: the reset keeps the largest chunk, where the next stage fits.
     stage(&mut arena);
     assert_eq!(allocations(|| stage(&mut arena)), 0);
     assert_eq!(
@@ -47,6 +35,49 @@ fn a_task_arena_allocates_nothing_once_warm() -> Outcome {
         }),
         0
     );
+    Ok(())
+}
+
+/// One stage of a task's work, of every shape: a vector grown one value at a time, a large
+/// slice, many medium values, a small one; then the reset.
+fn stage(arena: &mut WorkerArena) {
+    {
+        let scratch = arena.lend();
+        let mut values = scratch.vec();
+        for at in 0..50_000_u64 {
+            values.push(at);
+        }
+        let slice = scratch.alloc_slice_fill_copy(10_000, 1_u32);
+        for _ in 0..64 {
+            std::hint::black_box(scratch.alloc([0_u8; 4096]));
+        }
+        let one = scratch.alloc([0_u8; 256]);
+        std::hint::black_box((&values, slice, one));
+    }
+    let _ = arena.end_stage(None);
+}
+
+#[test]
+fn a_high_water_arena_allocates_nothing_over_many_windows() -> Outcome {
+    // A window that ends at every stage: each reset weighs a shrink to the recent peak.
+    let policy = ArenaPolicy {
+        retention: ArenaRetention::HighWater,
+        high_water_window: NanoDuration(0),
+        prefault: false,
+        page_bytes: 4096,
+    };
+    let mut arena =
+        WorkerArena::with_policy(declare_account("test.hot.arena_high_water")?, 4096, policy);
+    // Two stages warm it: the first reset keeps the largest chunk, the second sizes the
+    // chunk to the peak it read; from then on, each reset finds the chunk already right.
+    stage(&mut arena);
+    stage(&mut arena);
+    let counted = allocations(|| {
+        for _ in 0..8 {
+            stage(&mut arena);
+        }
+    });
+    assert_eq!(counted, 0);
     Ok(())
 }
 

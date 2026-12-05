@@ -45,7 +45,8 @@ impl<T> FrameBuffer<T> {
             .block_resized(bytes_of::<T>(before), bytes_of::<T>(self.values.capacity()));
     }
 
-    /// Empties the buffer and keeps its capacity: the only way to empty it.
+    /// Empties the buffer and keeps its capacity: the only way to empty it. The destructor
+    /// of each value runs.
     #[inline]
     pub fn recycle(&mut self) {
         self.values.clear();
