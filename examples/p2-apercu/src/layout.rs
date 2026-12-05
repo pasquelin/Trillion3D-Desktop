@@ -190,9 +190,12 @@ impl Layout {
     }
 }
 
-/// The first line of the file of the layout: what it is and the version of its writing. A file
-/// of another version is not read.
-const FILE_HEAD: &str = "trillion3d-editor-layout 2";
+/// The first word of the file of the layout: what it is. Its version follows it on the line.
+const FILE_KIND: &str = "trillion3d-editor-layout";
+
+/// The version of the writing of the file of the layout. A file of another version is refused,
+/// never read through old words: version 3 named the panels `scene_tree` and `properties`.
+const FILE_VERSION: u32 = 3;
 
 /// The name of the file of the layout, in the folder of the person's preferences of the program.
 pub(crate) const FILE_NAME: &str = "layout.txt";
@@ -207,7 +210,7 @@ pub(crate) const PREFERENCES_FOLDER: &str = "Library/Application Support";
 pub(crate) fn written(layout: &Layout, open: &[bool; PANEL_COUNT], readout: ReadoutMode) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
-    let _ = writeln!(out, "{FILE_HEAD}");
+    let _ = writeln!(out, "{FILE_KIND} {FILE_VERSION}");
     let flag = |on: bool| u8::from(on);
     for panel in layout.order {
         let zone = PanelZone::NAMES[layout.zone(panel).index()];
@@ -258,8 +261,15 @@ pub(crate) type Kept = (Layout, [bool; PANEL_COUNT], ReadoutMode);
 /// unknown. Nothing is half read; a file without a way of counting says the default one.
 pub(crate) fn read(text: &str) -> Result<Kept, String> {
     let mut lines = text.lines();
-    if lines.next() != Some(FILE_HEAD) {
-        return Err(format!("its first line is not « {FILE_HEAD} »"));
+    let head = lines.next().unwrap_or_default();
+    let version = head
+        .strip_prefix(FILE_KIND)
+        .and_then(|rest| rest.strip_prefix(' '))
+        .ok_or_else(|| format!("its first line is not « {FILE_KIND} {FILE_VERSION} »"))?;
+    if version.parse() != Ok(FILE_VERSION) {
+        return Err(format!(
+            "it is of version {version}, this editor reads only version {FILE_VERSION}"
+        ));
     }
     let mut layout = Layout::OPENING;
     let mut open = [false; PANEL_COUNT];
@@ -521,8 +531,16 @@ mod tests {
             .collect();
         assert_ne!(off_rail, text);
         assert!(read(&off_rail).is_err(), "a window of a panel off its rail");
-        let old = text.replacen("layout 2", "layout 1", 1);
-        assert!(read(&old).is_err(), "another version");
+        let old = text.replacen("layout 3", "layout 2", 1);
+        assert_eq!(
+            read(&old),
+            Err("it is of version 2, this editor reads only version 3".to_owned()),
+            "another version, named"
+        );
+        assert!(
+            read(&text.replacen("layout 3", "layout", 1)).is_err(),
+            "no version"
+        );
         let missing: String = text
             .lines()
             .filter(|line| !line.starts_with("panel history"))

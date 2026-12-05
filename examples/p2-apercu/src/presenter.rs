@@ -151,18 +151,19 @@ const CLOSE_STEP: Duration = Duration::from_millis(1);
 const PRESENT_RESERVES: NonZeroU32 = NonZeroU32::MIN;
 
 /// The reservoirs of command pools of the bridge: the smallest; the preview makes its own pools.
-/// The bound of the pools of the queue leaves past the growth of the reservoirs, (spare +
-/// background) × growth factor, the places of the reserves of every window that presents at once.
+/// The bound of the pools of the queue counts every pool that may live on it at once, so that no
+/// path of Metal refuses one: the growth of the reservoirs, (spare + background) × growth factor;
+/// the reserves of presentation of every window that presents at once; and the pools each of
+/// those windows makes, one per image in flight.
 const POOLS: PoolSizes = {
     let smallest = NonZeroUsize::MIN;
     let reservoirs = (smallest.get() + smallest.get()) * smallest.get();
+    let per_window = PRESENT_RESERVES.get() as usize + IMAGES_IN_FLIGHT;
     PoolSizes {
         spare: smallest,
         background: smallest,
         max_growth_factor: smallest,
-        max_per_queue: match NonZeroUsize::new(
-            reservoirs + WINDOWS_AT_MOST * PRESENT_RESERVES.get() as usize,
-        ) {
+        max_per_queue: match NonZeroUsize::new(reservoirs + WINDOWS_AT_MOST * per_window) {
             Some(bound) => bound,
             None => NonZeroUsize::MIN,
         },

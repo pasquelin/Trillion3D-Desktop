@@ -10617,8 +10617,11 @@ mod tests {
         assert_eq!(editor.layout, moved.layout, "taken back");
         assert_eq!(editor.readout, moved.readout, "the way of counting back");
         let quiet = log.version;
-        // Unreadable: the opening's, and a line of the log.
-        let written = std::fs::write(&path, words.replacen("layout 2", "layout 9", 1));
+        // Of the version before, whose panels had other names: refused, the opening's, the file
+        // put aside, and a line of the log.
+        let before = words.replacen("layout 3", "layout 2", 1);
+        assert_ne!(before, words);
+        let written = std::fs::write(&path, &before);
         assert!(written.is_ok(), "{written:?}");
         let mut editor = crate::session::Editor::new(crate::history::DEPTH);
         restore_layout(
@@ -10629,6 +10632,12 @@ mod tests {
         );
         assert_eq!(editor.layout, crate::layout::Layout::OPENING);
         assert_eq!(log.version, quiet + 1, "the log says it");
+        assert!(!path.exists(), "not left where the close writes");
+        assert_eq!(
+            std::fs::read_to_string(put_aside(&path)).ok(),
+            Some(before),
+            "put aside"
+        );
         // No file: the opening's, said nowhere.
         let _ = std::fs::remove_dir_all(&folder);
         restore_layout(
