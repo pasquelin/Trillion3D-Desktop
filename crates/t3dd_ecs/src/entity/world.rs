@@ -1286,7 +1286,7 @@ impl World {
     /// once, before the first entity leaves: a store borrowed elsewhere refuses the passage
     /// (`Busy`) before anything moves. Of the keyed stores and the stores of links, only those
     /// of `keyed` and `relations` are asked about each entity: those the caller found holding
-    /// something, in the order of the names (a passage never fills an empty store).
+    /// something, the links in the order of the names (a passage never fills an empty store).
     pub(crate) fn take_out_all(
         &mut self,
         all: &mut dyn TakeOutAll,
