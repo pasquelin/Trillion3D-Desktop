@@ -1641,15 +1641,16 @@ impl crate::registry::ServiceWaker for WakeCount {
 
 /// A registry of the jobs of `gi`, its runner, its main track open, and the count of the wakes
 /// of its service.
-fn global_marked() -> Result<
-    (
-        Registry,
-        Arc<RecordingRunner>,
-        Track,
-        Arc<core::sync::atomic::AtomicUsize>,
-    ),
-    Box<dyn std::error::Error>,
-> {
+type GlobalMarked = (
+    Registry,
+    Arc<RecordingRunner>,
+    Track,
+    Arc<core::sync::atomic::AtomicUsize>,
+);
+
+/// A registry of the jobs of `gi`, its runner, its main track open, and the count of the wakes
+/// of its service.
+fn global_marked() -> Result<GlobalMarked, Box<dyn std::error::Error>> {
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&PROBE_SET).map(|_| ())
     })?;

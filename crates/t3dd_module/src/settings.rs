@@ -68,14 +68,14 @@ const fn joined<const N: usize>(first: &str, second: &str) -> [u8; N] {
     out
 }
 
-/// Setting bound: the least `module.service_min_gap_us`, in microseconds.
-const SERVICE_MIN_GAP_US_LEAST: u64 = 100;
-/// Setting bound: the most `module.service_min_gap_us`, ten seconds.
-const SERVICE_MIN_GAP_US_MOST: u64 = 10_000_000;
-/// Setting bound: the least `module.start_wait_look_us`, one millisecond.
-const START_WAIT_LOOK_US_LEAST: u64 = 1_000;
-/// Setting bound: the most `module.start_wait_look_us`, one second.
-const START_WAIT_LOOK_US_MOST: u64 = 1_000_000;
+/// Setting bound (module.service_min_gap_us): the least, in microseconds.
+pub const SERVICE_MIN_GAP_US_LEAST: u64 = 100;
+/// Setting bound (module.service_min_gap_us): the most, ten seconds.
+pub const SERVICE_MIN_GAP_US_MOST: u64 = 10_000_000;
+/// Setting bound (module.start_wait_look_us): the least, one millisecond.
+pub const START_WAIT_LOOK_US_LEAST: u64 = 1_000;
+/// Setting bound (module.start_wait_look_us): the most, one second.
+pub const START_WAIT_LOOK_US_MOST: u64 = 1_000_000;
 
 /// The least gap the host admits, what it takes before node S3 gave it the step of the main
 /// track (a host served outside a lot): the bound of `module.service_min_gap_us`.
