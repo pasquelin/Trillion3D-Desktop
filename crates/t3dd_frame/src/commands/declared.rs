@@ -533,16 +533,20 @@ mod set {
         let conductor = conductor_of(&reader)?;
         let main = conductor.main_track;
         // Every track unless one is named: a group, or a preview beside the game, in one call.
-        let mut tracks = Vec::new();
-        match args.track.as_deref() {
-            Some(text) => tracks.push(TrackEntry::of(&find_track(&reader, text)?, main)),
+        // One track named: one entry, sized so. Every track: the board keeps no count of the
+        // tracks alive, and counting them first would read each record twice; the list grows.
+        let tracks = match args.track.as_deref() {
+            Some(text) => vec![TrackEntry::of(&find_track(&reader, text)?, main)],
             None => {
+                let mut tracks = Vec::new();
                 let ControlFlow::<Infallible>::Continue(()) = reader.tracks(|record| {
                     tracks.push(TrackEntry::of(&record, main));
                     ControlFlow::Continue(())
                 });
+                tracks
             }
-        }
+        };
+        // The board keeps no count of the stages either.
         let mut outputs = Vec::new();
         reader.outputs(|record| outputs.push(OutputEntry::of(&record)));
         Ok(FrameStatus {
@@ -600,6 +604,7 @@ mod set {
     fn frame_track_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<TrackList, CommandError> {
         let reader = reader_of(ctx)?;
         conductor_of(&reader)?;
+        // The board keeps no count of the tracks alive: the list grows.
         let mut tracks = Vec::new();
         let ControlFlow::<Infallible>::Continue(()) = reader.tracks(|record| {
             tracks.push(TrackListEntry {
