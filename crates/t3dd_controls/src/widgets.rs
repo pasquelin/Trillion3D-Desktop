@@ -1061,7 +1061,12 @@ impl Look {
             sash_step: px(v.sash_step),
             title_bar: px(v.title_bar),
             window_title_room: px(v.window_title_room),
-            window_bar: px(system.title_bar),
+            // None where the system draws no bar: `px` gives at least one pixel.
+            window_bar: if system.title_bar > 0.0 {
+                px(system.title_bar)
+            } else {
+                0
+            },
             system_buttons: system.buttons,
             nav: (px(v.nav_width), px(v.nav_padding), px(v.nav_line_inset)),
             nav_rule: color(v.elevated),

@@ -688,6 +688,23 @@ fn the_menus_of_a_bar_open_in_a_surface_of_their_own() {
 }
 
 #[test]
+fn a_system_that_draws_no_bar_of_title_gives_a_head_of_no_height() {
+    let values = crate::settings::LookValues::default();
+    let system = crate::widgets::SystemLook {
+        buttons: true,
+        title_bar: 0.0,
+    };
+    for scale in [1.0, 2.0] {
+        let look = Look::chart(&values, &system, scale);
+        assert_eq!(
+            look.window_bar, 0,
+            "no band of one pixel where the system draws none"
+        );
+        assert_eq!(WindowHead::WINDOW.height(&look), 0);
+    }
+}
+
+#[test]
 fn the_head_of_a_window_says_what_lies_under_a_point() {
     let values = crate::settings::LookValues::default();
     // The system draws its buttons and resizes the window, or not: the host says which.
