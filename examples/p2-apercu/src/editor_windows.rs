@@ -650,7 +650,7 @@ fn about_words(language: Language, version: &str) -> AboutWords<'_> {
 pub(crate) fn snapshot_name(kind: WindowKind) -> &'static str {
     match kind {
         WindowKind::Modules => "modules",
-        WindowKind::NewDocument => "new-document",
+        WindowKind::NewDocument => "new_document",
         WindowKind::Licences => "licences",
         WindowKind::About => "about",
     }

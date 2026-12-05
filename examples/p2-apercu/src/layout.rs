@@ -83,7 +83,7 @@ const OPENING_ORDER: [PanelId; PANEL_COUNT] = [
     PanelId::SceneTree,
     PanelId::Properties,
     PanelId::Quality,
-    PanelId::GameMode,
+    PanelId::GameSetup,
     PanelId::Files,
     PanelId::Library,
     PanelId::Log,
@@ -412,7 +412,7 @@ mod tests {
         let mut layout = Layout::OPENING;
         assert_eq!(
             railed(&layout, PanelZone::RightBottom),
-            [PanelId::Properties, PanelId::Quality, PanelId::GameMode]
+            [PanelId::Properties, PanelId::Quality, PanelId::GameSetup]
         );
         layout.place(PanelId::Palette, PanelZone::RightBottom, 1);
         assert_eq!(layout.zone(PanelId::Palette), PanelZone::RightBottom);
@@ -422,7 +422,7 @@ mod tests {
                 PanelId::Properties,
                 PanelId::Palette,
                 PanelId::Quality,
-                PanelId::GameMode
+                PanelId::GameSetup
             ]
         );
         assert_eq!(railed(&layout, PanelZone::Left), [PanelId::Generation]);
@@ -437,10 +437,10 @@ mod tests {
         layout.place(PanelId::Files, PanelZone::LeftBottom, 0);
         assert_eq!(railed(&layout, PanelZone::LeftBottom), [PanelId::Files]);
         // Within its own zone: a new rank.
-        layout.place(PanelId::GameMode, PanelZone::RightBottom, 0);
+        layout.place(PanelId::GameSetup, PanelZone::RightBottom, 0);
         assert_eq!(
             railed(&layout, PanelZone::RightBottom)[0],
-            PanelId::GameMode
+            PanelId::GameSetup
         );
         assert_eq!(railed(&layout, PanelZone::RightBottom).len(), 5);
     }
@@ -452,7 +452,7 @@ mod tests {
         assert!(!layout.railed(PanelId::Quality));
         assert_eq!(
             railed(&layout, PanelZone::RightBottom),
-            [PanelId::Properties, PanelId::GameMode]
+            [PanelId::Properties, PanelId::GameSetup]
         );
         assert_eq!(layout.zone(PanelId::Quality), PanelZone::RightBottom);
         layout.set_railed(PanelId::Quality, true);
@@ -470,7 +470,7 @@ mod tests {
         layout.sizes.left = 412.5;
         layout.sizes.left_split = 0.3;
         layout.sizes.end_split = 0.25;
-        // The properties in a window of their own, the game mode open in their zone meanwhile.
+        // The properties in a window of their own, the game setup open in their zone meanwhile.
         let frame = Frame {
             x: -1200.5,
             y: 40.0,
@@ -480,7 +480,7 @@ mod tests {
         layout.detach(PanelId::Properties, frame);
         let mut open = crate::session::OPENING_PANELS;
         open[PanelId::Log.index()] = true;
-        open[PanelId::GameMode.index()] = true;
+        open[PanelId::GameSetup.index()] = true;
         let text = written(&layout, &open, ReadoutMode::Period);
         assert!(
             text.contains("\nwindow properties -1200.5 40 360 520.25\n"),
@@ -663,7 +663,7 @@ mod tests {
         assert_eq!(layout.window(PanelId::Quality), Some(frame));
         assert_eq!(
             railed(&layout, PanelZone::RightBottom),
-            [PanelId::Properties, PanelId::Quality, PanelId::GameMode],
+            [PanelId::Properties, PanelId::Quality, PanelId::GameSetup],
             "its icon stays where it comes back"
         );
         layout.attach(PanelId::Quality);

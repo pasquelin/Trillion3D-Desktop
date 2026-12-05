@@ -2305,7 +2305,7 @@ pub(crate) const fn panel_title(panel: PanelId) -> Label {
         PanelId::Generation => Label::PanelGeneration,
         PanelId::Library => Label::PanelLibrary,
         PanelId::Quality => Label::PanelQuality,
-        PanelId::GameMode => Label::PanelGameMode,
+        PanelId::GameSetup => Label::PanelGameSetup,
         PanelId::Problems => Label::PanelProblems,
         PanelId::History => Label::PanelHistory,
     }

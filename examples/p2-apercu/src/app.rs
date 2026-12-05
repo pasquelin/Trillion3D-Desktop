@@ -635,7 +635,7 @@ struct Running {
     /// The folders the list of the file browser shows, in its order.
     file_rows: panels::FileRows,
     properties: PropertyTexts,
-    /// How far the panel of the game mode is scrolled down.
+    /// How far the panel of the game setup is scrolled down.
     game_scroll: panels::Scroll,
     /// How far the panel of the quality of the rendering is scrolled, and the room of its words.
     quality: panels::QualityTexts,
@@ -5684,7 +5684,7 @@ struct PanelSources<'a> {
     log: &'a Log,
     tree_rows: &'a mut TreeRows,
     properties: &'a mut PropertyTexts,
-    /// How far the quality (with the room of its words) and the game mode are scrolled.
+    /// How far the quality (with the room of its words) and the game setup are scrolled.
     scrolls: (&'a mut panels::QualityTexts, &'a mut panels::Scroll),
     items: &'a mut String,
     /// The size of the view, in pixels.
@@ -5721,7 +5721,7 @@ fn paint_panel(
             let quality = (&from.session.samples, from.folds, &mut *from.scrolls.0);
             panels::quality(paint, rect, quality, drawn);
         }
-        PanelId::GameMode => panels::game_mode(paint, rect, from.folds, from.scrolls.1),
+        PanelId::GameSetup => panels::game_setup(paint, rect, from.folds, from.scrolls.1),
         PanelId::Properties => {
             panels::properties(paint, rect, from.session, from.folds, from.properties)
         }
@@ -6722,13 +6722,13 @@ impl App {
             under.is_none_or(|panel| {
                 matches!(
                     panel,
-                    PanelId::GameMode | PanelId::Quality | PanelId::Properties
+                    PanelId::GameSetup | PanelId::Quality | PanelId::Properties
                 )
             })
         }) {
-            // The properties, the game mode or the quality scroll, no further down than their end.
+            // The properties, the game setup or the quality scroll, no further down than their end.
             let scroll = match under {
-                Some(PanelId::GameMode) => &mut running.game_scroll,
+                Some(PanelId::GameSetup) => &mut running.game_scroll,
                 Some(PanelId::Quality) => &mut running.quality.scroll,
                 _ => &mut running.properties.scroll,
             };

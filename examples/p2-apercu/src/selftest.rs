@@ -1154,10 +1154,10 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::Properties, true)),
                 Expect::Panel(PanelId::Quality, false),
             ),
-            // The game mode applies nothing yet: its lines are greyed, played by nothing.
+            // The game setup applies nothing yet: its lines are greyed, played by nothing.
             step(
-                Gesture::Click(Action::Panel(PanelId::GameMode, true)),
-                Expect::Panel(PanelId::GameMode, true),
+                Gesture::Click(Action::Panel(PanelId::GameSetup, true)),
+                Expect::Panel(PanelId::GameSetup, true),
             ),
             step(
                 Gesture::ClickPiece(Hit::List(GAME_VIEW)),
@@ -1165,7 +1165,7 @@ impl SelfTest {
             ),
             step(
                 Gesture::Click(Action::Panel(PanelId::Properties, true)),
-                Expect::Panel(PanelId::GameMode, false),
+                Expect::Panel(PanelId::GameSetup, false),
             ),
             step(
                 Gesture::Click(Action::Panel(PanelId::Generation, true)),

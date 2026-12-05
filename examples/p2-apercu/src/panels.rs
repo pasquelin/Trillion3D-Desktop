@@ -40,13 +40,13 @@ pub(crate) struct Folds {
 /// web editor's: the five parts of the sky and the HLOD.
 const PROPERTIES_FOLDED: u32 = 0b1111_1100;
 
-/// The first section of the panel of the game mode that is a group of the character: after the
+/// The first section of the panel of the game setup that is a group of the character: after the
 /// project and this scene.
 const GAME_GROUPS_FIRST: u8 = 2;
 
-/// The sections of the panel of the game mode folded at the opening: the groups of the character
+/// The sections of the panel of the game setup folded at the opening: the groups of the character
 /// a game is not tuned by first.
-const GAME_MODE_FOLDED: u32 = {
+const GAME_SETUP_FOLDED: u32 = {
     let mut folded = 0;
     let mut group = 0;
     while group < CHARACTER_GROUPS.len() {
@@ -63,7 +63,7 @@ impl Folds {
         folded: {
             let mut folded = [0; crate::session::PANEL_COUNT];
             folded[PanelId::Properties as usize] = PROPERTIES_FOLDED;
-            folded[PanelId::GameMode as usize] = GAME_MODE_FOLDED;
+            folded[PanelId::GameSetup as usize] = GAME_SETUP_FOLDED;
             folded[PanelId::Quality as usize] = 1 << QUALITY_DIAGNOSTIC;
             folded
         },
@@ -113,7 +113,7 @@ fn sections_of(panel: PanelId, chosen: bool) -> u32 {
         PanelId::Generation => sections(0, GENERATION_SECTIONS.len()),
         // The project, this scene, the groups of the character, the sequence the game starts with
         // and its groups.
-        PanelId::GameMode => sections(
+        PanelId::GameSetup => sections(
             0,
             GAME_START_SEQUENCE as usize + 1 + START_SEQUENCE_GROUPS.len(),
         ),
@@ -870,11 +870,11 @@ const SEQUENCE_ENDS: [Label; 3] = [
 
 /// The views a game is played in.
 const GAME_VIEWS: [Label; 5] = [
-    Label::GmFirstPerson,
-    Label::GmThirdPerson,
-    Label::GmTopDown,
-    Label::GmVehicle,
-    Label::GmAircraft,
+    Label::SetupFirstPerson,
+    Label::SetupThirdPerson,
+    Label::SetupTopDown,
+    Label::SetupVehicle,
+    Label::SetupAircraft,
 ];
 
 /// The glyph of each mode of [`GAME_VIEWS`], in their order, worn wherever a mode is drawn: one
@@ -952,7 +952,7 @@ pub(crate) fn kept_choices(
         LIST_SCENE_ORDER => (None, &SCENE_ORDERS),
         LIST_GEN_OPERATION => (None, family.1),
         LIST_GAME_VIEW => (None, &GAME_VIEWS),
-        LIST_SCENE_VIEW => (Some(Label::GmFromProject), &GAME_VIEWS),
+        LIST_SCENE_VIEW => (Some(Label::SetupFromProject), &GAME_VIEWS),
         LIST_QUALITY_SCOPE => (None, &QUALITY_SCOPES),
         LIST_QUALITY_MODE => (None, &RESOLUTION_MODES),
         LIST_TONE_MAPPING => (None, &TONE_MAPPINGS),
@@ -1023,7 +1023,7 @@ const ASSET_KINDS: [AssetKind; crate::sample_data::ASSET_FIELDS] = [
     ),
     (
         (Icon::Person, theme::TINT_PLAYER),
-        Label::GmAvatarNone,
+        Label::SetupAvatarNone,
         None,
         None,
     ),
@@ -1035,33 +1035,33 @@ const ASSET_KINDS: [AssetKind; crate::sample_data::ASSET_FIELDS] = [
     ),
     (
         (Icon::Controls, theme::TINT_CONTROLS),
-        Label::GmBuiltInKeys,
+        Label::SetupBuiltInKeys,
         None,
         None,
     ),
     // Left empty, the editor opens the scene opened last: a choice of its own, with its glyph.
     (
         (Icon::Scene, theme::TINT_SCENE),
-        Label::GmLastOpened,
+        Label::SetupLastOpened,
         Some(Icon::FileClock),
         None,
     ),
     (
         (Icon::Play, theme::TINT_SEQUENCE),
-        Label::GmStartSequenceNone,
+        Label::SetupStartSequenceNone,
         None,
         None,
     ),
     // This scene plays its project's avatar and keys until it names its own.
     (
         (Icon::Person, theme::TINT_PLAYER),
-        Label::GmAvatarNone,
+        Label::SetupAvatarNone,
         None,
         Some(0),
     ),
     (
         (Icon::Controls, theme::TINT_CONTROLS),
-        Label::GmBuiltInKeys,
+        Label::SetupBuiltInKeys,
         None,
         None,
     ),
@@ -1074,7 +1074,7 @@ const ASSET_KINDS: [AssetKind; crate::sample_data::ASSET_FIELDS] = [
     ),
 ];
 
-/// The place of the field of the sky of the scene, then those of the game mode: the scene the game
+/// The place of the field of the sky of the scene, then those of the game setup: the scene the game
 /// starts on, the avatar, the interface, the keys, the scene the editor opens, the sequence the
 /// game starts with, the avatar, the keys and the interface of this scene.
 const ASSET_SKY: u8 = 0;
@@ -1122,7 +1122,7 @@ pub(crate) const FORM_FIELDS_MOST: usize = 12;
 /// The place of the form of the panel of generation in [`crate::ui::Inputs::forms`].
 pub(crate) const FORM_GENERATION: u8 = 0;
 
-/// The place of the form of the first group of the character of the panel of the game mode in
+/// The place of the form of the first group of the character of the panel of the game setup in
 /// [`crate::ui::Inputs::forms`]; the others follow it.
 const FORM_CHARACTER_FIRST: u8 = 1;
 
@@ -1265,12 +1265,12 @@ fn form_section(place: u8) -> Option<(PanelId, Label, bool)> {
                 .find(|(.., form, _)| *form == Some(place))?;
             (PanelId::Properties, *title, true)
         }
-        FORM_PLAYBACK => (PanelId::GameMode, Label::SeqPlayback, true),
-        FORM_WHILE_PLAYING => (PanelId::GameMode, Label::SeqWhilePlaying, true),
+        FORM_PLAYBACK => (PanelId::GameSetup, Label::SeqPlayback, true),
+        FORM_WHILE_PLAYING => (PanelId::GameSetup, Label::SeqWhilePlaying, true),
         _ => {
             let group = place.checked_sub(FORM_CHARACTER_FIRST)?;
             let (title, _, _, _) = CHARACTER_GROUPS.get(usize::from(group))?;
-            (PanelId::GameMode, *title, true)
+            (PanelId::GameSetup, *title, true)
         }
     })
 }
@@ -1345,61 +1345,81 @@ const UNBUILT_LINES: [UnbuiltLine; 24] = [
         Some(Label::QualityModeHelp),
     ),
     (
-        PanelId::GameMode,
-        Label::GmProject,
-        Label::GmStartScene,
-        Some(Label::GmStartSceneHelp),
+        PanelId::GameSetup,
+        Label::SetupProject,
+        Label::SetupStartScene,
+        Some(Label::SetupStartSceneHelp),
     ),
     (
-        PanelId::GameMode,
-        Label::GmProject,
-        Label::GmEditorStart,
-        Some(Label::GmEditorStartHelp),
+        PanelId::GameSetup,
+        Label::SetupProject,
+        Label::SetupEditorStart,
+        Some(Label::SetupEditorStartHelp),
     ),
     (
-        PanelId::GameMode,
-        Label::GmProject,
-        Label::GmPlayer,
-        Some(Label::GmPlayerHelp),
-    ),
-    (PanelId::GameMode, Label::GmProject, Label::GmAvatar, None),
-    (
-        PanelId::GameMode,
-        Label::GmProject,
-        Label::GmInterface,
-        Some(Label::GmInterfaceHelp),
+        PanelId::GameSetup,
+        Label::SetupProject,
+        Label::SetupPlayer,
+        Some(Label::SetupPlayerHelp),
     ),
     (
-        PanelId::GameMode,
-        Label::GmProject,
-        Label::GmControls,
-        Some(Label::GmControlsHelp),
-    ),
-    (PanelId::GameMode, Label::GmProject, Label::GmSave, None),
-    (
-        PanelId::GameMode,
-        Label::GmStartSequence,
-        Label::DocumentSequence,
-        Some(Label::GmStartSequenceHelp),
-    ),
-    (
-        PanelId::GameMode,
-        Label::GmStartSequence,
-        Label::SeqThen,
-        Some(Label::SeqThenHelp),
-    ),
-    (PanelId::GameMode, Label::GmThisScene, Label::GmPlayer, None),
-    (PanelId::GameMode, Label::GmThisScene, Label::GmAvatar, None),
-    (
-        PanelId::GameMode,
-        Label::GmThisScene,
-        Label::GmInterface,
+        PanelId::GameSetup,
+        Label::SetupProject,
+        Label::SetupAvatar,
         None,
     ),
     (
-        PanelId::GameMode,
-        Label::GmThisScene,
-        Label::GmControls,
+        PanelId::GameSetup,
+        Label::SetupProject,
+        Label::SetupInterface,
+        Some(Label::SetupInterfaceHelp),
+    ),
+    (
+        PanelId::GameSetup,
+        Label::SetupProject,
+        Label::SetupControls,
+        Some(Label::SetupControlsHelp),
+    ),
+    (
+        PanelId::GameSetup,
+        Label::SetupProject,
+        Label::SetupSave,
+        None,
+    ),
+    (
+        PanelId::GameSetup,
+        Label::SetupStartSequence,
+        Label::DocumentSequence,
+        Some(Label::SetupStartSequenceHelp),
+    ),
+    (
+        PanelId::GameSetup,
+        Label::SetupStartSequence,
+        Label::SeqThen,
+        Some(Label::SeqThenHelp),
+    ),
+    (
+        PanelId::GameSetup,
+        Label::SetupThisScene,
+        Label::SetupPlayer,
+        None,
+    ),
+    (
+        PanelId::GameSetup,
+        Label::SetupThisScene,
+        Label::SetupAvatar,
+        None,
+    ),
+    (
+        PanelId::GameSetup,
+        Label::SetupThisScene,
+        Label::SetupInterface,
+        None,
+    ),
+    (
+        PanelId::GameSetup,
+        Label::SetupThisScene,
+        Label::SetupControls,
         None,
     ),
     (
@@ -1441,10 +1461,10 @@ pub(crate) fn unbuilt_fields(
             .map(move |(title, _)| (PanelId::Properties, part, title.text(language)))
     });
     // The groups of the character of this scene, whose own values are not developed yet.
-    let scene = Label::GmThisScene.text(language);
+    let scene = Label::SetupThisScene.text(language);
     let character = CHARACTER_HEADS
         .iter()
-        .map(move |(title, _)| (PanelId::GameMode, scene, title.text(language)));
+        .map(move |(title, _)| (PanelId::GameSetup, scene, title.text(language)));
     forms.chain(lines).chain(groups).chain(character)
 }
 
@@ -1677,51 +1697,51 @@ fn form_help(place: u8, name: Label) -> Option<Label> {
 /// What the setting `name` of the character does, as the web editor's tooltip of its line says it.
 fn character_help(name: Label) -> Option<Label> {
     Some(match name {
-        Label::GmWalkSpeed => Label::GmWalkSpeedHelp,
-        Label::GmAcceleration => Label::GmAccelerationHelp,
-        Label::GmFootFriction => Label::GmFootFrictionHelp,
-        Label::GmGroundBraking => Label::GmGroundBrakingHelp,
-        Label::GmBrakeMultiplier => Label::GmBrakeMultiplierHelp,
-        Label::GmStickLeastSpeed => Label::GmStickLeastSpeedHelp,
-        Label::GmStepHeight => Label::GmStepHeightHelp,
-        Label::GmMaxSlope => Label::GmMaxSlopeHelp,
-        Label::GmTurnSpeed => Label::GmTurnSpeedHelp,
-        Label::GmJumpSpeed => Label::GmJumpSpeedHelp,
-        Label::GmJumps => Label::GmJumpsHelp,
-        Label::GmJumpHoldTime => Label::GmJumpHoldTimeHelp,
-        Label::GmHeldJumpGravity => Label::GmHeldJumpGravityHelp,
-        Label::GmKeepJumpSpeed => Label::GmKeepJumpSpeedHelp,
-        Label::GmSteerInAir => Label::GmSteerInAirHelp,
-        Label::GmAirBoost => Label::GmAirBoostHelp,
-        Label::GmAirBoostBelow => Label::GmAirBoostBelowHelp,
-        Label::GmGravityShare => Label::GmGravityShareHelp,
-        Label::GmAirBraking => Label::GmAirBrakingHelp,
-        Label::GmAirSideFriction => Label::GmAirSideFrictionHelp,
-        Label::GmFallSpeedMost => Label::GmFallSpeedMostHelp,
-        Label::GmEyeHeight => Label::GmEyeHeightHelp,
-        Label::GmMass => Label::GmMassHelp,
-        Label::GmPushStrength => Label::GmPushStrengthHelp,
-        Label::GmLookSpeed => Label::GmLookSpeedHelp,
-        Label::GmLookDown => Label::GmLookDownHelp,
-        Label::GmLookUp => Label::GmLookUpHelp,
-        Label::GmHeadBob => Label::GmHeadBobHelp,
-        Label::GmLandingDip => Label::GmLandingDipHelp,
-        Label::GmCanCrouch => Label::GmCanCrouchHelp,
-        Label::GmCrouchHeight => Label::GmCrouchHeightHelp,
-        Label::GmCrouchSpeed => Label::GmCrouchSpeedHelp,
-        Label::GmCrouchFromFeet => Label::GmCrouchFromFeetHelp,
-        Label::GmCanSwim => Label::GmCanSwimHelp,
-        Label::GmSwimSpeed => Label::GmSwimSpeedHelp,
-        Label::GmSwimBraking => Label::GmSwimBrakingHelp,
-        Label::GmBuoyancy => Label::GmBuoyancyHelp,
-        Label::GmFluidFriction => Label::GmFluidFrictionHelp,
-        Label::GmFlying => Label::GmFlyingHelp,
-        Label::GmFlySpeed => Label::GmFlySpeedHelp,
-        Label::GmFlyBraking => Label::GmFlyBrakingHelp,
-        Label::GmBrakingStep => Label::GmBrakingStepHelp,
-        Label::GmLongestStep => Label::GmLongestStepHelp,
-        Label::GmSubsteps => Label::GmSubstepsHelp,
-        Label::GmApexTries => Label::GmApexTriesHelp,
+        Label::SetupWalkSpeed => Label::SetupWalkSpeedHelp,
+        Label::SetupAcceleration => Label::SetupAccelerationHelp,
+        Label::SetupFootFriction => Label::SetupFootFrictionHelp,
+        Label::SetupGroundBraking => Label::SetupGroundBrakingHelp,
+        Label::SetupBrakeMultiplier => Label::SetupBrakeMultiplierHelp,
+        Label::SetupStickLeastSpeed => Label::SetupStickLeastSpeedHelp,
+        Label::SetupStepHeight => Label::SetupStepHeightHelp,
+        Label::SetupMaxSlope => Label::SetupMaxSlopeHelp,
+        Label::SetupTurnSpeed => Label::SetupTurnSpeedHelp,
+        Label::SetupJumpSpeed => Label::SetupJumpSpeedHelp,
+        Label::SetupJumps => Label::SetupJumpsHelp,
+        Label::SetupJumpHoldTime => Label::SetupJumpHoldTimeHelp,
+        Label::SetupHeldJumpGravity => Label::SetupHeldJumpGravityHelp,
+        Label::SetupKeepJumpSpeed => Label::SetupKeepJumpSpeedHelp,
+        Label::SetupSteerInAir => Label::SetupSteerInAirHelp,
+        Label::SetupAirBoost => Label::SetupAirBoostHelp,
+        Label::SetupAirBoostBelow => Label::SetupAirBoostBelowHelp,
+        Label::SetupGravityShare => Label::SetupGravityShareHelp,
+        Label::SetupAirBraking => Label::SetupAirBrakingHelp,
+        Label::SetupAirSideFriction => Label::SetupAirSideFrictionHelp,
+        Label::SetupFallSpeedMost => Label::SetupFallSpeedMostHelp,
+        Label::SetupEyeHeight => Label::SetupEyeHeightHelp,
+        Label::SetupMass => Label::SetupMassHelp,
+        Label::SetupPushStrength => Label::SetupPushStrengthHelp,
+        Label::SetupLookSpeed => Label::SetupLookSpeedHelp,
+        Label::SetupLookDown => Label::SetupLookDownHelp,
+        Label::SetupLookUp => Label::SetupLookUpHelp,
+        Label::SetupHeadBob => Label::SetupHeadBobHelp,
+        Label::SetupLandingDip => Label::SetupLandingDipHelp,
+        Label::SetupCanCrouch => Label::SetupCanCrouchHelp,
+        Label::SetupCrouchHeight => Label::SetupCrouchHeightHelp,
+        Label::SetupCrouchSpeed => Label::SetupCrouchSpeedHelp,
+        Label::SetupCrouchFromFeet => Label::SetupCrouchFromFeetHelp,
+        Label::SetupCanSwim => Label::SetupCanSwimHelp,
+        Label::SetupSwimSpeed => Label::SetupSwimSpeedHelp,
+        Label::SetupSwimBraking => Label::SetupSwimBrakingHelp,
+        Label::SetupBuoyancy => Label::SetupBuoyancyHelp,
+        Label::SetupFluidFriction => Label::SetupFluidFrictionHelp,
+        Label::SetupFlying => Label::SetupFlyingHelp,
+        Label::SetupFlySpeed => Label::SetupFlySpeedHelp,
+        Label::SetupFlyBraking => Label::SetupFlyBrakingHelp,
+        Label::SetupBrakingStep => Label::SetupBrakingStepHelp,
+        Label::SetupLongestStep => Label::SetupLongestStepHelp,
+        Label::SetupSubsteps => Label::SetupSubstepsHelp,
+        Label::SetupApexTries => Label::SetupApexTriesHelp,
         _ => return None,
     })
 }
@@ -1856,31 +1876,36 @@ impl Scroll {
     }
 }
 
-/// Paints the panel of the game mode at `rect` (§7.5): what every scene of the project plays
+/// Paints the panel of the game setup at `rect` (§7.5): what every scene of the project plays
 /// (the scene it starts on, the avatar played, the view, the interface shown at the start, the
 /// map of keys, the game save), what this scene changes of it, then the settings of the
 /// character by group (walking, jumping and falling, body, view, crouching, swimming and flying,
 /// simulation), each a form of example as the engine's schema would declare it, the groups a game
 /// is not tuned by first folded. The engine plays no game yet: the files and lists do nothing,
 /// and their tooltips say so; the forms keep what is typed. It scrolls by `scroll`.
-pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll: &mut Scroll) {
-    let panel = PanelId::GameMode;
+pub(crate) fn game_setup(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll: &mut Scroll) {
+    let panel = PanelId::GameSetup;
     let shown = folds.shown(panel, sections_of(panel, false));
-    let body = paint.panel(rect, (panel, Label::PanelGameMode), Some(shown), None);
+    let body = paint.panel(rect, (panel, Label::PanelGameSetup), Some(shown), None);
     let area = lines_area(paint, body);
     scroll.end_seen = false;
     let mut lines = Lines::new(paint, (panel, area), scroll.offset, "");
-    if !lines.head(paint, (0, Label::GmProject, ""), folds.open(panel, 0), None) {
+    if !lines.head(
+        paint,
+        (0, Label::SetupProject, ""),
+        folds.open(panel, 0),
+        None,
+    ) {
         return;
     }
     if folds.open(panel, 0) {
         // In the web editor's order: the scenes the game and the editor open on, the player and
         // its avatar, the groups of its character, the interface and the keys, what the game
         // saved.
-        lines.asset(paint, Label::GmStartScene, ASSET_GAME_FIRST);
-        lines.asset(paint, Label::GmEditorStart, ASSET_EDITOR_START);
-        lines.choice(paint, Label::GmPlayer, LIST_GAME_VIEW);
-        lines.asset(paint, Label::GmAvatar, ASSET_GAME_FIRST + 1);
+        lines.asset(paint, Label::SetupStartScene, ASSET_GAME_FIRST);
+        lines.asset(paint, Label::SetupEditorStart, ASSET_EDITOR_START);
+        lines.choice(paint, Label::SetupPlayer, LIST_GAME_VIEW);
+        lines.asset(paint, Label::SetupAvatar, ASSET_GAME_FIRST + 1);
         // The groups stand in the body of the project, lined up with its lines, a rule between
         // two and under the last; an open one says what it holds over its lines.
         for (group, (title, help, _, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
@@ -1896,14 +1921,14 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
             }
         }
         lines.close_groups(paint);
-        lines.asset(paint, Label::GmInterface, ASSET_GAME_FIRST + 2);
-        lines.asset(paint, Label::GmControls, ASSET_GAME_FIRST + 3);
+        lines.asset(paint, Label::SetupInterface, ASSET_GAME_FIRST + 2);
+        lines.asset(paint, Label::SetupControls, ASSET_GAME_FIRST + 3);
         // No game has saved anything yet: nothing to clear.
-        lines.waiting_button(paint, Label::GmSave, Label::GmClearSave);
+        lines.waiting_button(paint, Label::SetupSave, Label::SetupClearSave);
     }
     // The sequence the game starts with, then what this scene plays over its project.
     let open = folds.open(panel, GAME_START_SEQUENCE);
-    let head = (GAME_START_SEQUENCE, Label::GmStartSequence, "");
+    let head = (GAME_START_SEQUENCE, Label::SetupStartSequence, "");
     if !lines.head(paint, head, open, None) {
         return;
     }
@@ -1932,23 +1957,23 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
         lines.close_groups(paint);
     }
     let open = folds.open(panel, 1);
-    if !lines.head(paint, (1, Label::GmThisScene, SCENE_NAME), open, None) {
+    if !lines.head(paint, (1, Label::SetupThisScene, SCENE_NAME), open, None) {
         return;
     }
     if open {
-        lines.choice(paint, Label::GmPlayer, LIST_SCENE_VIEW);
-        lines.asset(paint, Label::GmAvatar, ASSET_SCENE_AVATAR);
+        lines.choice(paint, Label::SetupPlayer, LIST_SCENE_VIEW);
+        lines.asset(paint, Label::SetupAvatar, ASSET_SCENE_AVATAR);
         if !lines.groups(paint, &CHARACTER_HEADS) {
             return;
         }
         lines.close_groups(paint);
-        lines.asset(paint, Label::GmInterface, ASSET_SCENE_INTERFACE);
-        lines.asset(paint, Label::GmControls, ASSET_SCENE_CONTROLS);
+        lines.asset(paint, Label::SetupInterface, ASSET_SCENE_INTERFACE);
+        lines.asset(paint, Label::SetupControls, ASSET_SCENE_CONTROLS);
     }
     scroll.end_seen = lines.ended();
 }
 
-/// The section of the panel of the game mode that names the sequence the game starts with: after
+/// The section of the panel of the game setup that names the sequence the game starts with: after
 /// the project, its groups and this scene.
 const GAME_START_SEQUENCE: u8 = GAME_GROUPS_FIRST + CHARACTER_HEADS.len() as u8;
 
@@ -1960,7 +1985,7 @@ const START_SEQUENCE_GROUPS: [Label; 3] =
 /// The groups of the settings of the character, in order, each its title and what it holds: this
 /// scene shows them folded, its own values not developed yet.
 const CHARACTER_HEADS: [(Label, Label); CHARACTER_GROUPS.len()] = {
-    let mut heads = [(Label::GmWalking, Label::GmWalkingHelp); CHARACTER_GROUPS.len()];
+    let mut heads = [(Label::SetupWalking, Label::SetupWalkingHelp); CHARACTER_GROUPS.len()];
     let mut group = 0;
     while group < heads.len() {
         heads[group] = (CHARACTER_GROUPS[group].0, CHARACTER_GROUPS[group].1);
@@ -3256,9 +3281,9 @@ struct Lines<'f> {
 /// in any other, a list fills its control.
 const GLYPH_SECTIONS: [Label; 4] = [
     Label::SectionBackground,
-    Label::GmProject,
-    Label::GmStartSequence,
-    Label::GmThisScene,
+    Label::SetupProject,
+    Label::SetupStartSequence,
+    Label::SetupThisScene,
 ];
 
 /// The room of the lines of a panel in its body `body`: all of it but the round of its bottom
@@ -4953,7 +4978,7 @@ mod tests {
         assert_eq!(under_auto - under_fine, note + bench.inputs.look.gap);
     }
 
-    /// The project's part of the game mode lays its lines in the web editor's order — the scene
+    /// The project's part of the game setup lays its lines in the web editor's order — the scene
     /// the game starts on, the scene the editor opens (« Dernière ouverte », its own glyph in full
     /// ink), the player, its avatar — the player wearing the glyph of its mode, each line its
     /// explanation in its tooltip; the groups of the character stand in it between the avatar and
@@ -4961,7 +4986,7 @@ mod tests {
     #[test]
     fn the_game_mode_lays_its_project_as_the_web_editor_s_and_the_player_wears_its_mode() {
         let mut bench = FoldBench::new();
-        let panel = PanelId::GameMode;
+        let panel = PanelId::GameSetup;
         // Every group folded, that the whole panel is seen.
         for (group, (_, _, open, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
             if *open {
@@ -5028,14 +5053,14 @@ mod tests {
         let first = avatar + control + gap + control / 2;
         assert!(matches!(
             bench.ui.at((middle, first as f64)),
-            Some(Hit::Unbuilt(_, Some(Label::GmWalkingHelp)))
+            Some(Hit::Unbuilt(_, Some(Label::SetupWalkingHelp)))
         ));
         let Some(sequence) = bench.ui.rect_of(Hit::Asset(ASSET_START_SEQUENCE)) else {
             panic!("the sequence the game starts with drawn");
         };
         assert!(matches!(
             bench.ui.at(sequence.middle()),
-            Some(Hit::Unbuilt(_, Some(Label::GmStartSequenceHelp)))
+            Some(Hit::Unbuilt(_, Some(Label::SetupStartSequenceHelp)))
         ));
         bench.folds.toggle(Fold { panel, section: 0 });
         bench.paint(panel);
@@ -5049,7 +5074,7 @@ mod tests {
         };
         assert!(matches!(
             bench.ui.at(field.middle()),
-            Some(Hit::Unbuilt(_, Some(Label::GmEditorStartHelp)))
+            Some(Hit::Unbuilt(_, Some(Label::SetupEditorStartHelp)))
         ));
         // Each mode its glyph, the scene's first choice (the project's) none of them.
         assert_eq!(mode_glyph(LIST_GAME_VIEW, 0), Some(Icon::PersonEye));
@@ -5516,7 +5541,7 @@ mod tests {
                     let (project, rows, count) = &mut self.files;
                     files(&mut paint, rect, (project, rows), &self.session, count);
                 }
-                PanelId::GameMode => game_mode(&mut paint, rect, &self.folds, &mut self.scroll),
+                PanelId::GameSetup => game_setup(&mut paint, rect, &self.folds, &mut self.scroll),
                 PanelId::History => history(&mut paint, rect, &self.session.editor),
                 _ => properties(
                     &mut paint,
@@ -5572,7 +5597,7 @@ mod tests {
             PanelId::SceneTree,
             PanelId::Quality,
             PanelId::Generation,
-            PanelId::GameMode,
+            PanelId::GameSetup,
             PanelId::Properties,
         ] {
             let mut bench = FoldBench::new();
@@ -5895,11 +5920,11 @@ mod tests {
             assert_eq!(panel as usize, panel.index());
         }
         let folds = Folds::OPENING;
-        assert!(folds.open(PanelId::GameMode, 0));
-        assert!(folds.open(PanelId::GameMode, 1));
+        assert!(folds.open(PanelId::GameSetup, 0));
+        assert!(folds.open(PanelId::GameSetup, 1));
         for (group, (_, _, open, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
             assert_eq!(
-                folds.open(PanelId::GameMode, GAME_GROUPS_FIRST + group),
+                folds.open(PanelId::GameSetup, GAME_GROUPS_FIRST + group),
                 *open
             );
         }
@@ -5927,7 +5952,7 @@ mod tests {
         use crate::widgets::ChooserColumns;
         let panels = [
             (PanelId::Properties, true),
-            (PanelId::GameMode, true),
+            (PanelId::GameSetup, true),
             (PanelId::Quality, false),
             (PanelId::Generation, false),
         ];
@@ -6029,7 +6054,7 @@ mod tests {
         let (field, span) = file(&bench, ASSET_SKY);
         assert_eq!(field, ChooserColumns::keeping(&look, span, 1).control);
         assert!(field.right() > ChooserColumns::of(&look, span).control.right());
-        bench.paint(PanelId::GameMode);
+        bench.paint(PanelId::GameSetup);
         let (field, _) = file(&bench, ASSET_GAME_FIRST);
         assert_eq!(
             list(&bench, LIST_GAME_VIEW).x,
@@ -6148,7 +6173,7 @@ mod tests {
     /// tooltip after « Not developed yet ».
     #[test]
     fn each_group_of_the_character_says_what_it_holds() {
-        let panel = PanelId::GameMode;
+        let panel = PanelId::GameSetup;
         let mut bench = FoldBench::new();
         bench.paint(panel);
         let walking = Fold {
@@ -6166,7 +6191,7 @@ mod tests {
             panic!("a line of the walking drawn");
         };
         let width = head.width - 2 * theme::px(theme::INSET, 2.0);
-        let words = Label::GmWalkingHelp.text(Language::French);
+        let words = Label::SetupWalkingHelp.text(Language::French);
         let said = crate::widgets::about_height(&bench.text, width, words);
         assert!(first - head.bottom() >= said, "{head:?} {first}");
         // The project and the start sequence folded, this scene's groups are seen: each says what
@@ -6203,7 +6228,7 @@ mod tests {
     /// its line, each group open: how it plays, what it does while it plays, what follows its end.
     #[test]
     fn the_start_sequence_lays_how_it_plays_under_its_line() {
-        let panel = PanelId::GameMode;
+        let panel = PanelId::GameSetup;
         let mut bench = FoldBench::new();
         bench.folds.toggle(Fold { panel, section: 0 });
         bench.paint(panel);
@@ -6247,7 +6272,11 @@ mod tests {
                 assert!(!name.text(language).is_empty(), "{name:?} in {language:?}");
             }
             // Each setting, and what follows the end, says what it does in its own words.
-            let then = unbuilt_line(PanelId::GameMode, Label::GmStartSequence, Label::SeqThen);
+            let then = unbuilt_line(
+                PanelId::GameSetup,
+                Label::SetupStartSequence,
+                Label::SeqThen,
+            );
             let mut helps: Vec<_> = [FORM_PLAYBACK, FORM_WHILE_PLAYING]
                 .into_iter()
                 .flat_map(|place| form_rows(place).iter().map(move |field| (place, field.0)))
@@ -6278,14 +6307,14 @@ mod tests {
         assert_eq!(
             groups,
             [
-                (Label::GmWalking, 9),
-                (Label::GmJumping, 12),
-                (Label::GmBody, 1),
-                (Label::GmWeight, 2),
-                (Label::GmView, 5),
-                (Label::GmCrouching, 4),
-                (Label::GmSwimming, 8),
-                (Label::GmSimulation, 4),
+                (Label::SetupWalking, 9),
+                (Label::SetupJumping, 12),
+                (Label::SetupBody, 1),
+                (Label::SetupWeight, 2),
+                (Label::SetupView, 5),
+                (Label::SetupCrouching, 4),
+                (Label::SetupSwimming, 8),
+                (Label::SetupSimulation, 4),
             ]
         );
         for language in (0..).map_while(Language::of_rank) {
@@ -6312,14 +6341,14 @@ mod tests {
             assert_eq!(helps.len(), count, "{language:?}");
         }
         // Painted, the walking open shows its last line, the turn, saying what it does.
-        let panel = PanelId::GameMode;
+        let panel = PanelId::GameSetup;
         let mut bench = FoldBench::new();
         bench.paint(panel);
         let turn = (0..i64::from(BENCH.1)).any(|y| {
             (0..i64::from(BENCH.0)).step_by(10).any(|x| {
                 matches!(
                     bench.ui.at((x as f64, y as f64)),
-                    Some(Hit::Unbuilt(_, Some(Label::GmTurnSpeedHelp)))
+                    Some(Hit::Unbuilt(_, Some(Label::SetupTurnSpeedHelp)))
                 )
             })
         });
@@ -6345,19 +6374,19 @@ mod tests {
         assert!(unbuilt(over(&bench, Hit::Asset(ASSET_SKY))));
         // The groups of the character folded, that the keys under them are seen.
         for section in (GAME_GROUPS_FIRST..).take(CHARACTER_GROUPS.len()) {
-            if bench.folds.open(PanelId::GameMode, section) {
+            if bench.folds.open(PanelId::GameSetup, section) {
                 bench.folds.toggle(Fold {
-                    panel: PanelId::GameMode,
+                    panel: PanelId::GameSetup,
                     section,
                 });
             }
         }
-        bench.paint(PanelId::GameMode);
+        bench.paint(PanelId::GameSetup);
         assert!(unbuilt(over(&bench, Hit::List(LIST_GAME_VIEW))));
         assert!(unbuilt(over(&bench, Hit::Asset(ASSET_GAME_FIRST))));
         assert!(matches!(
             over(&bench, Hit::Asset(ASSET_GAME_FIRST + 3)),
-            Some(Hit::Unbuilt(_, Some(Label::GmControlsHelp)))
+            Some(Hit::Unbuilt(_, Some(Label::SetupControlsHelp)))
         ));
         bench.paint(PanelId::Quality);
         let preset = Hit::List(LIST_QUALITY_FIRST);
@@ -6881,7 +6910,7 @@ mod tests {
     #[test]
     fn a_panel_scrolled_to_its_end_shows_its_last_line() {
         let cases = [
-            (PanelId::GameMode, false),
+            (PanelId::GameSetup, false),
             (PanelId::Properties, false),
             (PanelId::Properties, true),
             (PanelId::Quality, false),

@@ -116,10 +116,10 @@ Options:
                      scene closed), welcome.recent (the same, its recent documents in front)
                      or document.<place> (that recent document opened from the welcome: 1 a
                      material, 2 a script…)
-  --window <name>    open a window of the editor at the opening: modules, new-document or
+  --window <name>    open a window of the editor at the opening: modules, new_document or
                      licences
   --panel <name>     open a panel at the opening (again for another): palette, scene_tree,
-                     properties, files, log, generation, library, quality, game-mode, problems
+                     properties, files, log, generation, library, quality, game_setup, problems
                      or history
   --self-test        resize, minimize, hide the window by itself, click the buttons, choose an
                      entity by the list and by the view, check every image, then close (exit

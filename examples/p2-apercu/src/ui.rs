@@ -501,7 +501,7 @@ pub(crate) struct Inputs {
     pub(crate) panel_menu_for: Option<PanelId>,
     /// The trail of folders at the foot of the file browser.
     pub(crate) crumbs: widgets::Crumbs,
-    /// The fields of a file of the panels (the sky of the scene, the files of the game mode), by
+    /// The fields of a file of the panels (the sky of the scene, the files of the game setup), by
     /// their places, and the file of example each chose, if one.
     pub(crate) assets: [widgets::AssetField; crate::sample_data::ASSET_FIELDS],
     pub(crate) asset_chosen: [Option<usize>; crate::sample_data::ASSET_FIELDS],

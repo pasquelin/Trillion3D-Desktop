@@ -124,7 +124,7 @@ const NEW_FILE: &[Line] = &[
     inert(Label::KindParticleSystem, ""),
     inert(Label::KindDataTable, ""),
     inert(Label::KindDistantLayer, ""),
-    inert(Label::GmAvatar, ""),
+    inert(Label::SetupAvatar, ""),
     inert(Label::DocumentScript, ""),
 ];
 
@@ -290,7 +290,7 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             panel(PanelId::Generation),
             panel(PanelId::SceneTree),
             panel(PanelId::Quality),
-            panel(PanelId::GameMode),
+            panel(PanelId::GameSetup),
             panel(PanelId::Files),
             panel(PanelId::Library),
             panel(PanelId::Log),
@@ -709,7 +709,7 @@ pub(crate) const fn panel_icon(panel: PanelId) -> Icon {
         PanelId::SceneTree => Icon::Tree,
         PanelId::Properties => Icon::Properties,
         PanelId::Quality => Icon::Gauge,
-        PanelId::GameMode => Icon::Gamepad,
+        PanelId::GameSetup => Icon::Gamepad,
         PanelId::Files => Icon::Files,
         PanelId::Library => Icon::Library,
         PanelId::Log => Icon::Log,
@@ -1572,8 +1572,8 @@ mod tests {
             }
         }
         // The properties carried (the first of the right column's second half): over its ghost it
-        // aims at nothing, and let go there nothing moves. Over the game mode, two below, the
-        // slot opens there: the ghost and the icon between stay, the game mode steps down.
+        // aims at nothing, and let go there nothing moves. Over the game setup, two below, the
+        // slot opens there: the ghost and the icon between stay, the game setup steps down.
         let (left, right) = (Rect::new(0, 46, 48, 832), Rect::new(1392, 46, 48, 832));
         let (rails, layout) = (((left, right), 1.0), Layout::OPENING);
         let carried = Some(Carried {
@@ -1585,7 +1585,7 @@ mod tests {
         assert_eq!(rail_aim(&layout, rails, PanelId::Properties, at), None);
         let on =
             |carried, panel| middle_of(&layout, (right, true), carried, RailItem::Panel(panel));
-        let (quality, game) = (on(None, PanelId::Quality), on(None, PanelId::GameMode));
+        let (quality, game) = (on(None, PanelId::Quality), on(None, PanelId::GameSetup));
         let aim = rail_aim(&layout, rails, PanelId::Properties, game);
         assert_eq!(aim, Some((PanelZone::RightBottom, 1)));
         let aimed = Some(Carried {
@@ -1599,8 +1599,8 @@ mod tests {
             game
         );
         assert!(
-            on(aimed, PanelId::GameMode).1 > game.1,
-            "the game mode steps down"
+            on(aimed, PanelId::GameSetup).1 > game.1,
+            "the game setup steps down"
         );
     }
 
@@ -1677,7 +1677,7 @@ mod tests {
             &layout,
             (right, true),
             None,
-            RailItem::Panel(PanelId::GameMode),
+            RailItem::Panel(PanelId::GameSetup),
         );
         let log = middle_of(&layout, (right, true), None, RailItem::Panel(PanelId::Log));
         assert!(
@@ -1687,7 +1687,7 @@ mod tests {
         // Halfway between, on the rail, far from every place: nothing is aimed at.
         let between = (properties.0, (properties.1 + log.1) / 2.0);
         assert_eq!(rail_aim(&layout, rails, PanelId::Palette, between), None);
-        // Just within the reach of the place after the game mode: aimed at.
+        // Just within the reach of the place after the game setup: aimed at.
         let near = (properties.0, properties.1 + reach);
         assert_eq!(
             rail_aim(&layout, rails, PanelId::Palette, near),

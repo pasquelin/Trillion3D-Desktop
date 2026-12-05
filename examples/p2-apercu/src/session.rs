@@ -65,8 +65,8 @@ pub(crate) enum PanelId {
     Library,
     /// The quality of the rendering, in turn with the tree.
     Quality,
-    /// The game mode of the scene, in turn with the tree.
-    GameMode,
+    /// The game setup of the scene, in turn with the tree.
+    GameSetup,
     /// The problems of the scripts and the files, in turn with the log.
     Problems,
     /// The steps of undo, in turn with the log.
@@ -91,7 +91,7 @@ impl PanelId {
         Self::Generation,
         Self::Library,
         Self::Quality,
-        Self::GameMode,
+        Self::GameSetup,
         Self::Problems,
         Self::History,
     ];
@@ -106,7 +106,7 @@ impl PanelId {
         "generation",
         "library",
         "quality",
-        "game-mode",
+        "game_setup",
         "problems",
         "history",
     ];
@@ -126,7 +126,7 @@ impl PanelId {
         match self {
             Self::Palette | Self::Generation => PanelZone::Left,
             Self::SceneTree => PanelZone::RightTop,
-            Self::Properties | Self::Quality | Self::GameMode => PanelZone::RightBottom,
+            Self::Properties | Self::Quality | Self::GameSetup => PanelZone::RightBottom,
             Self::Files | Self::Library => PanelZone::LowStart,
             Self::Log | Self::Problems | Self::History => PanelZone::LowEnd,
         }
