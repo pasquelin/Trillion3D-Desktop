@@ -154,8 +154,8 @@ pub const LOG_BYTES_MOST: u64 = 4_294_967_296;
 pub struct EcsChunkSettings {
     /// The target size of a chunk: the greatest power of two at or below `l1_fraction` times
     /// the first-level data cache of the level of the frame workers, between one page and
-    /// the upper bound of the setting, and never under the start of its range. 64 KiB on a cache of 128 KiB, 16 KiB on one of 32 or
-    /// 48 KiB. Taken by the archetypes created after it changes; the others keep their chunks.
+    /// the upper bound of the setting, and never under the start of its range. 64 KiB on a
+    /// cache of 128 KiB, 16 KiB on one of 32 or 48 KiB. Taken by the archetypes created after it changes; the others keep their chunks.
     #[reflect(range(t3dd_alloc::FALLBACK_PAGE_BYTES..=1_048_576), unit = "bytes")]
     #[setting(default = derived(chunk_target_bytes_setting_rule,
                                 reads = ["cpu.levels", "memory.page_bytes", "ecs.chunk.l1_fraction", "ecs.chunk.unread_l1d_bytes"]),
@@ -2226,7 +2226,8 @@ mod tests {
     }
 
     /// A new rate of the track moves the step the budget of the batches of a service is drawn
-    /// from (`deferred/batch.rs` reads it at each batch), and the window `auto` of the log
+    /// from (the world computes that budget again as it takes the new facts of its step, and
+    /// each batch reads it: `World::batch_budget`), and the window `auto` of the log
     /// (amendment 25 point 2, `frame.md` amendment 11).
     #[test]
     fn step_rate_change_moves_the_step_and_the_window() -> Outcome {

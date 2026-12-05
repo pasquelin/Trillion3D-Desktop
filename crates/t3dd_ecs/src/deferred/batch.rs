@@ -33,7 +33,7 @@ use crate::registry::decl::{BundleValue, ComponentDecl, Storage};
 use crate::registry::detached::DetachedColumn;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
-use crate::registry::rules::EcsRules;
+use crate::registry::rules::{EcsRules, share_of};
 use crate::registry::{ArchetypeId, ComponentKey};
 use crate::storage::Change;
 
@@ -1226,28 +1226,20 @@ fn group_size(batch: &CreationBatch, start: u32, count: u32) -> (u64, u64) {
     )
 }
 
-/// `fraction` of a step of `step_nanos` nanoseconds: `ecs.apply.batch_budget_fraction`, judged
-/// within its declared range by the world (`EcsRules::check`), never brought back here. Rounded
-/// down after the tolerance of `t3dd_base::noise::whole_of`, half a nanosecond in absolute: a
-/// product a hair under a whole number of nanoseconds gives that number below about 2²² ns
-/// (some 4 ms), where the error of a product stays under it; above, it is rounded down as it
-/// falls. Within `0..=step_nanos` for a fraction of its range.
-fn step_fraction(step_nanos: u64, fraction: f64) -> u64 {
-    t3dd_base::noise::whole_of(t3dd_base::noise::real(step_nanos) * fraction)
-}
-
-/// The budget of the clock of a creation batch under `rules`: `ecs.apply.batch_budget_fraction`
-/// of their nominal step. Computed by the world when it takes its rules or the facts of its
-/// step, never by a batch (`World::batch_budget`).
+/// The budget of the clock of a creation batch under `rules`, in nanoseconds:
+/// `ecs.apply.batch_budget_fraction` of their nominal step, judged within its declared range
+/// by the world (`EcsRules::check`), never brought back here; made whole by `share_of`, within
+/// `0..=step_nanos` for a fraction of its range. Computed by the world when it takes its rules
+/// or the facts of its step, never by a batch (`World::batch_budget`).
 pub(crate) fn batch_budget_of(rules: &EcsRules) -> u64 {
-    step_fraction(rules.facts.step_nanos, rules.apply_batch_budget_fraction)
+    share_of(rules.facts.step_nanos, rules.apply_batch_budget_fraction)
 }
 
 #[cfg(test)]
 mod tests {
     use t3dd_base::{GIB, KIB};
 
-    use super::{batch_budget_of, step_fraction};
+    use super::batch_budget_of;
     use crate::settings::{EcsApplySettings, EcsSettings};
     use crate::{EcsFacts, EcsRules};
 
@@ -1277,16 +1269,5 @@ mod tests {
         assert_eq!(budget(0.125), 1_000_000);
         assert_eq!(budget(0.5), 4_000_000);
         Ok(())
-    }
-
-    /// A share whose product falls a hair under a whole number of nanoseconds gives that
-    /// number, as the one rule of the engine does: 100 × 0.29 is 28.999…, 10 000 × 0.57 is
-    /// 5 699.999…
-    #[test]
-    fn a_share_a_hair_under_a_whole_number_gives_that_number() {
-        assert_eq!(step_fraction(100, 0.29), 29);
-        assert_eq!(step_fraction(10_000, 0.57), 5_700);
-        assert_eq!(step_fraction(100, 0.0), 0);
-        assert_eq!(step_fraction(100, 1.0), 100);
     }
 }

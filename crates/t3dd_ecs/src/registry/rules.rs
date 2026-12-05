@@ -375,10 +375,7 @@ fn real(setting: SettingRef, value: f64, range: &RangeInclusive<f64>) -> Result<
 /// first-level data cache of the frame workers (`unread_l1d_bytes` when the fact is
 /// missing), between one page and the upper bound of the setting, and never under the start
 /// of its range. 64 KiB for a cache of 128 KiB at one half, 16 KiB for one of 32 or 48 KiB.
-/// The share is made whole by `t3dd_base::noise::whole_of`, the one rounding of the engine,
-/// whose tolerance of 5 × 10⁻¹⁰ in absolute brings a product a hair under a whole number to
-/// that number only below about 2²² (the error of a product stays under it there): above, it
-/// is rounded down as it falls.
+/// The share is made whole by `share_of`, with its tolerance.
 pub(crate) fn chunk_target_bytes_rule(
     l1_fraction: f64,
     l1d_bytes: Option<u32>,
@@ -387,8 +384,10 @@ pub(crate) fn chunk_target_bytes_rule(
 ) -> u32 {
     let least = *EcsChunkSettings::TARGET_BYTES_RANGE.start();
     let most = *EcsChunkSettings::TARGET_BYTES_RANGE.end();
-    let wanted =
-        t3dd_base::noise::whole_of(f64::from(l1d_bytes.unwrap_or(unread_l1d_bytes)) * l1_fraction);
+    let wanted = share_of(
+        u64::from(l1d_bytes.unwrap_or(unread_l1d_bytes)),
+        l1_fraction,
+    );
     let size = power_of_two_at_or_below(u32::try_from(wanted).unwrap_or(most).min(most));
     size.max(page_bytes.min(most).next_power_of_two().min(most))
         .max(least)
@@ -436,20 +435,21 @@ pub(crate) fn log_max_bytes_rule(
     cap_bytes: u64,
 ) -> u64 {
     // The floor last: it wins over a cap under it, which the declaration refuses.
-    share_of_bytes(allowed_bytes, memory_fraction)
+    share_of(allowed_bytes, memory_fraction)
         .min(cap_bytes)
         .max(floor_bytes)
 }
 
-/// The share `fraction` of `bytes`, rounded down to a whole byte after the tolerance of
+/// The share `fraction` of a whole `count` (bytes, nanoseconds), the one writing of a share of
+/// the rules of the ECS: rounded down to a whole unit after the tolerance of
 /// `t3dd_base::noise::whole_of` (5 × 10⁻¹⁰ in absolute: a product a hair under a whole number
 /// gives that number only below about 2²², where the error of a product stays under it; above,
-/// the product is rounded down as it falls) and saturated: under zero, or not a number, gives 0; past `u64::MAX`, `u64::MAX`. `bytes` is
-/// read as a real exactly up to 2⁵³, rounded to the nearest real past it
-/// (`t3dd_base::noise::real`): a share of a power of two, such as the default 1/1 024, is then
-/// exact to the byte.
-fn share_of_bytes(bytes: u64, fraction: f64) -> u64 {
-    t3dd_base::noise::whole_of(t3dd_base::noise::real(bytes) * fraction)
+/// the product is rounded down as it falls) and saturated: under zero, or not a number, gives
+/// 0; past `u64::MAX`, `u64::MAX`. `count` is read as a real exactly up to 2⁵³, rounded to the
+/// nearest real past it (`t3dd_base::noise::real`): a share of a power of two, such as the
+/// default 1/1 024 of the log, is then exact to the unit.
+pub(crate) fn share_of(count: u64, fraction: f64) -> u64 {
+    t3dd_base::noise::whole_of(t3dd_base::noise::real(count) * fraction)
 }
 
 /// `ecs.log.retained_ticks` = `auto`: `factor` times `frame.sim.max_backlog_ticks`, within the
@@ -1237,8 +1237,8 @@ mod tests {
             16 * MIB
         );
         // A product a hair under a whole number gives that number: 100 × 0.29 is 28.999…
-        assert_eq!(share_of_bytes(100, 0.29), 29);
-        assert_eq!(share_of_bytes(10_000, 0.57), 5_700);
+        assert_eq!(share_of(100, 0.29), 29);
+        assert_eq!(share_of(10_000, 0.57), 5_700);
         // The cap, then the floor.
         assert_eq!(
             log_max_bytes_rule(16 * GIB, fraction, MIB, 4 * MIB),
@@ -1253,10 +1253,10 @@ mod tests {
             8 * MIB
         );
         // Saturated at both ends.
-        assert_eq!(share_of_bytes(u64::MAX, -1.0), 0);
-        assert_eq!(share_of_bytes(u64::MAX, f64::NAN), 0);
-        assert_eq!(share_of_bytes(u64::MAX, 2.0), u64::MAX);
-        assert_eq!(share_of_bytes(1, f64::INFINITY), u64::MAX);
+        assert_eq!(share_of(u64::MAX, -1.0), 0);
+        assert_eq!(share_of(u64::MAX, f64::NAN), 0);
+        assert_eq!(share_of(u64::MAX, 2.0), u64::MAX);
+        assert_eq!(share_of(1, f64::INFINITY), u64::MAX);
     }
 
     /// The bound of the log at the limits of a count: past 2⁵³ a size is read as the nearest

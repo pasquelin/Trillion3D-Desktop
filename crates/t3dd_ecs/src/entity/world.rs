@@ -289,9 +289,9 @@ pub struct World {
     /// The steps the structure log keeps: the window of the rules applied, the value written
     /// or the rule `auto` on the backlog of the track (`EcsRules::log_window`).
     pub(crate) log_window: u32,
-    /// The budget of the clock of a creation batch, in nanoseconds: `ecs.apply.batch_budget_fraction`
-    /// of the nominal step of the rules applied, computed when the rules or the facts of the step
-    /// change (`take_rules`), read by each batch.
+    /// The budget of the clock of a creation batch, in nanoseconds
+    /// (`ecs.apply.batch_budget_fraction` of the nominal step of the rules applied): computed
+    /// when the rules or the facts of the step change (`take_rules`), read by each batch.
     pub(crate) batch_budget: u64,
     observers: Vec<Registered>,
     /// The versions of the step open, if one is: shares are refused inside one.
@@ -3817,9 +3817,7 @@ mod tests {
         let rules = *world.rules();
         let fraction = rules.apply_batch_budget_fraction;
         let step = rules.facts.step_nanos;
-        let budget_at = |nanos: u64, share: f64| {
-            t3dd_base::noise::whole_of(t3dd_base::noise::real(nanos) * share)
-        };
+        let budget_at = crate::registry::rules::share_of;
         assert_eq!(world.batch_budget, budget_at(step, fraction));
         // Another rate: the budget follows it.
         let half = step / 2;
