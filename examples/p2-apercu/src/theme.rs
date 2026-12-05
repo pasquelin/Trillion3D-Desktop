@@ -342,3 +342,28 @@ pub(crate) const LIBRARY_PREVIEW: f64 = 240.0;
 // as measured in the web editor (its stylesheets, its components), in points.
 
 // The other measures of the controls, the lists, the tabs and the windows, in points.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The accent's ink and the warning are the web editor's tokens (`--color-accent-ink`,
+    /// `--color-warning`), one each: the player and the light of the tree wear them, the warning
+    /// as the controls draw it (lot E1b, editeur.md amendment 2, point 3.4).
+    #[test]
+    fn the_ink_of_the_accent_and_the_warning_are_the_web_s_tokens_worn_by_the_player_and_the_light()
+    {
+        let look = crate::test_kit::look(1.0);
+        assert_eq!(look.warning, rgb(0xe0, 0xa3, 0x50));
+        assert_eq!(ACCENT_INK, rgb(0x61, 0x93, 0xf3));
+        assert_eq!(TINT_PLAYER, ACCENT_INK);
+        assert_eq!(TINT_LIGHT, look.warning);
+    }
+
+    /// The band of the tabs of documents is the one the controls' tests lay the tabs in (their
+    /// `TAB_BAND`, 40 points): the tab and its air above and below.
+    #[test]
+    fn the_band_of_the_tabs_of_documents_is_the_one_the_tabs_are_tried_in() {
+        assert_eq!(px(TAB, 1.0), 40);
+    }
+}

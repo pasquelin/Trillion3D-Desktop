@@ -4859,6 +4859,14 @@ static ENGINE_VIEWS: [[&str; 15]; ENGINE_VIEW_COUNT] = [
 mod tests {
     use super::*;
 
+    /// The list at the end of the bar of the palette is named with the web editor's word, the one
+    /// the test of that list of the controls shows (« Catégorie »; lot E1b, editeur.md amendment
+    /// 2, point 3.4).
+    #[test]
+    fn the_list_of_the_categories_bears_the_web_editor_s_word() {
+        assert_eq!(Label::PlaceCategory.text(Language::French), "Catégorie");
+    }
+
     #[test]
     fn a_language_is_read_from_its_code_and_numbers_take_its_decimal_sign() {
         assert_eq!(Language::from_code("fr_FR.UTF-8"), Some(Language::French));

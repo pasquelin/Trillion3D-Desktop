@@ -1368,6 +1368,16 @@ impl Samples {
 mod tests {
     use super::*;
 
+    /// The window of the licences names the set the outlines of the icons come from, its version
+    /// and its licence (lot E1b, editeur.md amendment 2, point 3.4).
+    #[test]
+    fn the_window_of_the_licences_names_the_set_of_the_icons() {
+        assert!(
+            LICENCES.contains(&["Material Design Icons", "7.4.47", "Apache-2.0"]),
+            "the set the outlines come from, its version and its licence"
+        );
+    }
+
     #[test]
     fn a_choice_says_its_words_of_the_table_or_its_own_name() {
         for language in [Language::French, Language::English] {
