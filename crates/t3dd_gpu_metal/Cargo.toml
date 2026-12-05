@@ -33,6 +33,10 @@ raw-window-handle = { workspace = true }
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dev-dependencies]
 # The conformance suite of the contract (§3.23), played on this realization.
 t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance"] }
+# The brake that holds a batch on the GPU, for the tests of a stop in slices
+# (`src/tests/stop_in_slices.rs`; `docs/design/gpu.md` amendment 30 line 6): a dev-dependency
+# alone asks it, never a shipped build.
+t3dd_metal_bridge = { path = "../t3dd_metal_bridge", features = ["hold-on-gpu"] }
 # The allocations counted on the path of an image.
 allocation-counter = { workspace = true }
 # The accounts and the names of the objects the tests make.

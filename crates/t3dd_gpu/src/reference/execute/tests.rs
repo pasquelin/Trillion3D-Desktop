@@ -1441,6 +1441,18 @@ fn the_reference_carries_every_method() {
             "a ring given back is not ready"
         );
     }
+    let reserves = reference.count_background_reserves(main);
+    assert_eq!(
+        reserves.free, reserves.places,
+        "count_background_reserves: every reserve back at rest"
+    );
+    assert!(reserves.places > 0, "count_background_reserves: its places");
+    let other = NativeQueue(main.0 + 1);
+    assert_eq!(
+        reference.count_background_reserves(other),
+        ReserveCount { free: 0, places: 0 },
+        "count_background_reserves: no reservoir on another queue"
+    );
 }
 
 #[test]

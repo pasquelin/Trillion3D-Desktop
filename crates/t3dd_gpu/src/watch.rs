@@ -43,9 +43,24 @@ use crate::backend::submit::WaitOutcome;
 use crate::device::GpuDevice;
 use crate::encode::queue_at;
 use crate::model::error::GpuError;
+use crate::queue::QueueRole;
 use crate::queue::timeline::TimelinePoint;
 use crate::retire::widen;
 use crate::system::GpuSystem;
+
+/// The reserves of the background reservoir of a family, read by
+/// [`GpuDevice::count_background_reserves`] and by `gpu.status`: those free now, and its places
+/// (its starting size, the reserves the surfaces brought, and its growths). Exact at rest only:
+/// read while another thread takes or gives back, the two numbers are a snapshot; only
+/// `free == places` read at rest says every reserve came back. The places counting the growths, a
+/// reserve lost that a growth replaced still reads one free fewer than the places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReserveCount {
+    /// The reserves free now.
+    pub free: u32,
+    /// The reserves the reservoir holds when every one is back.
+    pub places: u32,
+}
 
 /// Fixed (format): the name of the thread that watches a device, `t3dd-gpu-watch-<n>`.
 const WATCH_THREAD: &str = "t3dd-gpu-watch";
@@ -979,6 +994,25 @@ impl GpuDevice {
         }
     }
 
+    /// The service points ended since the opening: one atomic read, no allocation, off the
+    /// image.
+    pub fn count_service_points(&self) -> u64 {
+        // SeqCst: the same order as the end of a service point, which raises it.
+        self.watch
+            .shared
+            .tools
+            .service_points
+            .load(Ordering::SeqCst)
+    }
+
+    /// The reserves of the background reservoir of the family of the main queue: those free now
+    /// and its places, read by the realization (`SubmitBackend::count_background_reserves`).
+    /// Exact at rest only ([`ReserveCount`]). No allocation, off the image.
+    pub fn count_background_reserves(&self) -> ReserveCount {
+        self.backend_ref()
+            .count_background_reserves(self.queues().native(QueueRole::Main))
+    }
+
     /// The end of a service point: raises the count of the service points, then wakes each
     /// thread that waits for it. At the service point only, off the image.
     pub(crate) fn end_service_point(&self) {
@@ -1449,7 +1483,6 @@ pub(crate) mod tests {
     use crate::backend::DeviceOptions;
     use crate::backend::objects::EpochHold;
     use crate::model::error::codes;
-    use crate::queue::QueueRole;
     use crate::retire::tests::{device, device_counting_completed, reference};
     use crate::settings::watch::{
         GpuWaitSettings, GpuWatchSettings, HANG_MS_HIGHEST, HANG_MS_LOWEST, WatchOptions,
@@ -2554,15 +2587,7 @@ pub(crate) mod tests {
             .service
             .get(widen(main.0))
             .ok_or("the main queue")?;
-        let service_points = || {
-            device
-                .watch
-                .shared
-                .tools
-                .service_points
-                .load(Ordering::SeqCst)
-        };
-        let before = service_points();
+        let before = device.count_service_points();
         reference(&device).hold_queue(main, true);
         for frame in 0..PRESENTS {
             let image = acquired(&mut presenting, &device);
@@ -2596,7 +2621,12 @@ pub(crate) mod tests {
             0,
             "every reserve back once the card is at the last value"
         );
-        let points = service_points() - before;
+        let at_end = device.count_background_reserves();
+        assert_eq!(
+            at_end.free, at_end.places,
+            "the readers say every reserve back: {at_end:?}"
+        );
+        let points = device.count_service_points() - before;
         assert!(
             points <= PRESENTS,
             "{points} service points for {PRESENTS} presents"

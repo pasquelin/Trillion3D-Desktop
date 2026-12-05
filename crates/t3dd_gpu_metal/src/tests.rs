@@ -33,6 +33,11 @@ use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 use crate::device::MetalDevice;
 use crate::table::{BufferShape, Found, Native};
 
+// Bounds of time on the card, the brake of the boundary built with the debug assertions alone
+// (`docs/design/gpu.md` amendment 30 line 6).
+#[cfg(debug_assertions)]
+mod stop_in_slices;
+
 /// How long a step waits for the card.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
 /// The texels of the textures: a row of 16 bytes in `rgba8_unorm`.

@@ -371,6 +371,12 @@ struct BatchParts {
     /// counts (`gpu.pool_dropped_in_flight` in play, the objects kept at close once its
     /// destruction began), reached by their death alone.
     in_flight_parts: Arc<InFlightParts>,
+    /// The event a hold of a test of another crate makes the batch of these parts wait for
+    /// ([`NativeBatch::hold_until_released`]): kept until the parts reopen, the GPU past it, or
+    /// with them until the end of the process if the destruction of the device keeps them, since
+    /// nothing written says a queue of Metal 4 retains it (P184).
+    #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+    held: Option<Retained<ProtocolObject<dyn MTLSharedEvent>>>,
 }
 
 impl BatchParts {
@@ -380,6 +386,11 @@ impl BatchParts {
     /// waits are given at the submission (P74).
     fn begin(&mut self) -> Result<(), BridgeError> {
         self.native.reset();
+        // The GPU passed the wait of the hold: its event may go.
+        #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+        {
+            self.held = None;
+        }
         // The GPU reached the value of the submission that presented it: back to its surface.
         if let Some(shown) = self.shown.take() {
             shown.done();
@@ -732,6 +743,8 @@ impl Drop for BatchParts {
             event: Retained::clone(&self.event),
             value: self.value,
             shown: self.shown.take(),
+            #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+            held: self.held.take(),
         };
         self.in_flight_parts.hold(awaited);
     }
@@ -748,6 +761,9 @@ pub(crate) struct AwaitedParts {
     event: Retained<ProtocolObject<dyn MTLSharedEvent>>,
     value: u64,
     shown: Option<PresentedImage>,
+    /// The event of a hold of a test their last batch waited for, kept with them.
+    #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+    held: Option<Retained<ProtocolObject<dyn MTLSharedEvent>>>,
 }
 
 impl AwaitedParts {
@@ -783,6 +799,12 @@ impl AwaitedParts {
             .free_to_reopen_with(self.value, self.shown.is_some(), || reached)
         {
             kept += self.native.parts.keep_commands();
+            // The event of a hold their batch may still wait for, kept with them (P184).
+            #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+            if let Some(held) = self.held.take() {
+                keep_forever(&held);
+                kept += 1;
+            }
         }
         if let Some(shown) = self.shown.take() {
             if reached {
@@ -1770,6 +1792,33 @@ impl BatchNative {
     }
 }
 
+/// A batch held on the GPU by a test of another crate ([`NativeBatch::hold_until_released`]):
+/// the batch waits until [`GpuHold::release`], or until the hold is let go, so that a test that
+/// fails never leaves the GPU held until the end of the process. For the tests alone (the option
+/// `hold-on-gpu`, built with the debug assertions alone).
+#[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+#[must_use]
+#[derive(Debug)]
+pub struct GpuHold {
+    /// The event the batch waits for the value 1 of; `objc2-metal` marks it `Send` and `Sync`.
+    event: Retained<ProtocolObject<dyn MTLSharedEvent>>,
+}
+
+#[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+impl GpuHold {
+    /// Lets the batch go: the value 1 set on the event. Nothing more a second time.
+    pub fn release(&self) {
+        self.event.setSignaledValue(1);
+    }
+}
+
+#[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+impl Drop for GpuHold {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 impl NativeBatch {
     /// The device of the batch.
     pub fn device(&self) -> DeviceId {
@@ -1783,24 +1832,55 @@ impl NativeBatch {
 
     /// Makes the batch wait, on the GPU, for the value 1 of a new event that the test signals
     /// from the processor (`setSignaledValue`): until then, the batch is in flight and not done,
-    /// whatever the load of the machine. The test keeps the event until the GPU is done: nothing
-    /// written says a queue of Metal 4 retains it.
+    /// whatever the load of the machine. The one writing of the brake: a new event refused, or a
+    /// batch of Metal 3 without its command buffer, is `gpu.native_refused`, never a panic.
+    #[cfg(any(test, all(feature = "hold-on-gpu", debug_assertions)))]
+    fn hold_event(
+        &self,
+        device: &BridgeDevice,
+    ) -> Result<Retained<ProtocolObject<dyn MTLSharedEvent>>, BridgeError> {
+        let event = device
+            .native()
+            .newSharedEvent()
+            .ok_or(BridgeError::NativeRefused)?;
+        let held: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(&*event);
+        match &self.parts.native.parts {
+            // The queue waits before the command buffers committed after this call.
+            Parts::Metal4 { queue, .. } => queue.waitForEvent_value(held, 1),
+            Parts::Metal3 { buffer, .. } => buffer
+                .as_ref()
+                .ok_or(BridgeError::NativeRefused)?
+                .encodeWaitForEvent_value(held, 1),
+        }
+        Ok(event)
+    }
+
+    /// The brake of the tests of this crate ([`NativeBatch::hold_event`]). The test keeps the
+    /// event until the GPU is done: nothing written says a queue of Metal 4 retains it.
     #[cfg(test)]
     pub(crate) fn hold_on_gpu(
         &self,
         device: &BridgeDevice,
     ) -> Retained<ProtocolObject<dyn MTLSharedEvent>> {
         use crate::test_support::Must;
-        let event = device.native().newSharedEvent().must();
-        let held: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(&*event);
-        match &self.parts.native.parts {
-            // The queue waits before the command buffers committed after this call.
-            Parts::Metal4 { queue, .. } => queue.waitForEvent_value(held, 1),
-            Parts::Metal3 { buffer, .. } => {
-                buffer.as_ref().must().encodeWaitForEvent_value(held, 1)
-            }
-        }
-        event
+        self.hold_event(device).must()
+    }
+
+    /// For the tests of the other crates only (the option `hold-on-gpu`, built with the debug
+    /// assertions alone): makes the batch wait, on the GPU, until the hold it gives is released,
+    /// so that it stays in flight whatever the load of the machine. Called on an open batch,
+    /// before its submission. The parts of the batch keep the event until they reopen, the GPU
+    /// past it (P184).
+    ///
+    /// # Errors
+    ///
+    /// `gpu.native_refused` when Metal makes no event, or for a batch of Metal 3 without its
+    /// command buffer.
+    #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+    pub fn hold_until_released(&mut self, device: &BridgeDevice) -> Result<GpuHold, BridgeError> {
+        let event = self.hold_event(device)?;
+        self.parts.held = Some(Retained::clone(&event));
+        Ok(GpuHold { event })
     }
 
     /// The native messages written so far for the cuts of the batch, for the tests.
@@ -2453,6 +2533,8 @@ impl BridgeDevice {
             presenting: None,
             shown: None,
             in_flight_parts: self.pool_home().in_flight_parts(),
+            #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+            held: None,
         }))
     }
 

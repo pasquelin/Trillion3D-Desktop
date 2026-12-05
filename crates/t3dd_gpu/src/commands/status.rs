@@ -11,6 +11,7 @@ use t3dd_ecs::{Resource, ResourceSet, World};
 use t3dd_module::ServiceRequester;
 use t3dd_reflect::{Reflect, Reflected};
 
+use crate::backend::objects::NativeQueue;
 use crate::commands::MODULE_NAME;
 use crate::device::GpuDevice;
 use crate::memory::heap::TrimReport;
@@ -120,6 +121,63 @@ pub(crate) struct GpuStatus {
     pub(crate) encode: EncodeStatus,
     /// The kept forms of the device, read on it at the call.
     pub(crate) kept: KeptStatus,
+    /// The watcher of the device, read on it at the call.
+    pub(crate) watch: WatchStatus,
+    /// The reservoirs of the device, read on it at the call.
+    pub(crate) pools: PoolsStatus,
+}
+
+/// The watcher of the device, as `gpu.status` says it.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.watch_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct WatchStatus {
+    /// The service points ended since the opening; 0 without a device.
+    pub(crate) service_points: u64,
+}
+
+/// The reservoirs of the device, as `gpu.status` says them.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.pools_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PoolsStatus {
+    /// The background reservoir of each native queue, in the order of their ranks; empty without
+    /// a device.
+    pub(crate) background: Vec<BackgroundReserves>,
+}
+
+/// The background reservoir of one native queue, as `gpu.status` says it: read when the command
+/// is called, so a snapshot while work is in flight; only `free` equal to `places`, read at rest,
+/// says every reserve came back.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.background_reserves", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct BackgroundReserves {
+    /// The rank of the native queue.
+    pub(crate) queue: u32,
+    /// The reserves free at the call; 0 for a queue without a background reservoir.
+    pub(crate) free: u32,
+    /// The reserves the reservoir holds when every one is back: its starting size, the reserves
+    /// the surfaces brought and its growths; 0 for a queue without a background reservoir.
+    pub(crate) places: u32,
+}
+
+/// What `pools` of `gpu.status` says of `device` now: one read of the realization per native
+/// queue. Off the frame: it allocates its list.
+pub(crate) fn pools_status_of(device: &GpuDevice) -> PoolsStatus {
+    let backend = device.backend_ref();
+    PoolsStatus {
+        background: (0..device.queues().native_count())
+            .map(|queue| {
+                let count = backend.count_background_reserves(NativeQueue(queue));
+                BackgroundReserves {
+                    queue,
+                    free: count.free,
+                    places: count.places,
+                }
+            })
+            .collect(),
+    }
 }
 
 /// The kept forms of the device, as `gpu.status` says it.
@@ -501,6 +559,8 @@ impl GpuState {
                 epochs: EpochsStatus::default(),
                 encode: EncodeStatus::default(),
                 kept: KeptStatus::default(),
+                watch: WatchStatus::default(),
+                pools: PoolsStatus::default(),
             },
             adapters: AdapterList {
                 adapters: adapter_entries(system, device),
@@ -547,6 +607,8 @@ impl GpuState {
                 };
                 status.encode = encode_status_of(&device);
                 status.kept = kept_status_of(&device);
+                status.watch.service_points = device.count_service_points();
+                status.pools = pools_status_of(&device);
                 status
             }
             Err(NoDevice::Closed) if self.status.state == STATE_OPEN => GpuStatus {
@@ -699,5 +761,35 @@ fn capability_entry(technique: Technique, state: PathState) -> CapabilityEntry {
             .map_or_else(String::new, |path| path.name().to_owned()),
         reason: reason.to_owned(),
         forced_by: technique.row().forced_by.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::DeviceOptions;
+    use crate::queue::QueueRole;
+    use crate::retire::tests::device;
+
+    /// `pools.background` of `gpu.status` (`docs/design/gpu.md` amendment 30 line 5 (c)): one
+    /// entry per native queue, in their order; at rest, the background reservoir of the main
+    /// queue of the reference full, every other queue without one. Fault seen failing: the entries
+    /// read on the main queue alone, each queue says its reserves.
+    #[test]
+    fn the_status_says_the_background_reserves_of_each_queue() {
+        let device = device(&DeviceOptions::default());
+        let queues = device.queues();
+        let main = queues.native(QueueRole::Main).0;
+        let pools = pools_status_of(&device);
+        let ranks: Vec<u32> = pools.background.iter().map(|entry| entry.queue).collect();
+        assert_eq!(ranks, (0..queues.native_count()).collect::<Vec<_>>());
+        for entry in &pools.background {
+            if entry.queue == main {
+                assert!(entry.places > 0, "{entry:?}");
+                assert_eq!(entry.free, entry.places, "at rest: {entry:?}");
+            } else {
+                assert_eq!((entry.free, entry.places), (0, 0), "{entry:?}");
+            }
+        }
     }
 }

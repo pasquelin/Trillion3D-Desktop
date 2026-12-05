@@ -16,6 +16,7 @@ use crate::model::error::{GpuError, codes};
 use crate::queue::QueueRole;
 use crate::tape::cut::PassKinds;
 use crate::tape::recorder::CommandTape;
+use crate::watch::ReserveCount;
 
 /// What a native batch is for: an image, or a submission outside an image. The layer sets it
 /// before `encode`; a background batch opens in a background pool.
@@ -674,6 +675,13 @@ pub trait SubmitBackend: Send + Sync {
     /// their creation says `true`; one that makes them resident at a service point says
     /// whether its buffer is resident. A ring given back says `false`. No wait, no allocation.
     fn ring_ready(&self, ring: ReadRingId) -> bool;
+
+    /// The reserves of the background reservoir of the family of `queue`: those free now and its
+    /// places (its starting size, the reserves the surfaces brought, those waiting for their
+    /// withdrawal included, and its growths); a queue without a background reservoir gives
+    /// `{ free: 0, places: 0 }`. A read for the tools and the tests, off the image: exact at rest
+    /// only. No wait, no allocation.
+    fn count_background_reserves(&self, queue: NativeQueue) -> ReserveCount;
 }
 
 #[cfg(test)]

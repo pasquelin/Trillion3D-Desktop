@@ -170,3 +170,4 @@ pub use tape::recorder::{
     CommandTape, DeclaredAccess, DeclaredAccesses, PassHeader, PassKind, PassRecorder, PassRegion,
     TapeChunks, TapeReader,
 };
+pub use watch::ReserveCount;

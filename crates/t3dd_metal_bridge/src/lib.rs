@@ -78,6 +78,8 @@ pub use device::{
     MISSING_ARGUMENT_BUFFERS, MISSING_SYSTEM_VERSION, OpenOptions, OpenedDevice, adapters,
     kept_at_close, open,
 };
+#[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+pub use encode::GpuHold;
 pub use encode::{
     APPLE_COLOR_TARGETS_PER_PASS, APPLE_TEXTURE_TO_BUFFER_ALIGNMENT, BufferCopy, BufferFill,
     BufferToTexture, ClearColor, CommandPool, NativeBatch, ReadSource, SpentBatch, TextureCopy,
@@ -96,8 +98,8 @@ pub use memory::{
     TextureDesc, TextureFormat, TextureUsage, ViewDesc,
 };
 pub use pool::{
-    BackgroundPool, BackgroundRefusal, FramePool, PoolCounts, PoolExhausted, PoolSizes,
-    PresentReserves, Reservoir,
+    BackgroundPool, BackgroundPools, BackgroundRefusal, FramePool, PoolCounts, PoolExhausted,
+    PoolSizes, PresentReserves, Reservoir,
 };
 pub use queue::{ApiPath, NativeQueue, NativeWait};
 pub use readback::{MappedRead, ReadOutcome, ReadRingId, ReadSlot};

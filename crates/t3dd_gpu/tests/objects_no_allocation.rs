@@ -32,9 +32,9 @@ use t3dd_gpu::{
     GpuError, GpuSystem, HandleTable, HeadCuts, HeapDesc, KeptBatch, KeptStale, MemoryKind,
     MemoryPressure, MemoryReading, NativeBatch, NativeQueue, NativeSlot, NativeWait, NotYet,
     ObjectBackend, Placement, QueueRole, RangeBuffer, ReadRingId, RegionOutcome, Released,
-    ResourceDesc, ResourceState, SamplerDesc, ServiceNote, SlotRead, SubmitBackend, SurfaceBackend,
-    SurfaceDesc, SurfaceMaking, SurfaceTarget, TextureDesc, TextureFormat, TextureUsage,
-    TimelinePoint, TrimReport, UploadBytes, ViewDesc, ViewResource, WaitOutcome,
+    ReserveCount, ResourceDesc, ResourceState, SamplerDesc, ServiceNote, SlotRead, SubmitBackend,
+    SurfaceBackend, SurfaceDesc, SurfaceMaking, SurfaceTarget, TextureDesc, TextureFormat,
+    TextureUsage, TimelinePoint, TrimReport, UploadBytes, ViewDesc, ViewResource, WaitOutcome,
 };
 
 t3dd_alloc::install_counting_allocator!();
@@ -181,6 +181,10 @@ impl SubmitBackend for WrappedDevice {
 
     fn ring_ready(&self, ring: ReadRingId) -> bool {
         self.0.ring_ready(ring)
+    }
+
+    fn count_background_reserves(&self, queue: NativeQueue) -> ReserveCount {
+        self.0.count_background_reserves(queue)
     }
 }
 

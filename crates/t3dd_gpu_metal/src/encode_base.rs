@@ -17,8 +17,8 @@ use t3dd_gpu::{
     BatchKind, BatchList, BufferUsage, CHANNELS, CommandTape, CopyKind, EXTENT_AXES, EncodeReport,
     GpuError, HandleTable, HandleWord, HeadCuts, KeptBatch, KeptStale, LoadAction, MemoryKind,
     NativeBatch, NativeQueue, NativeWait, Opcode, PLACE_FIELDS, PassKinds, ReadKind, ReadRingId,
-    Resolved, SkipReason, SlotRead, StageMask, SubmitBackend, SyncCut, Technique, TextureFormat,
-    TextureUsage, WaitOutcome, read_cuts,
+    ReserveCount, Resolved, SkipReason, SlotRead, StageMask, SubmitBackend, SyncCut, Technique,
+    TextureFormat, TextureUsage, WaitOutcome, read_cuts,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -1526,6 +1526,19 @@ impl SubmitBackend for MetalDevice {
                 .is_ready(held.native.buffer_slot())
                 .unwrap_or(false)
         })
+    }
+
+    fn count_background_reserves(&self, queue: NativeQueue) -> ReserveCount {
+        // A queue the device has not has no reservoir: none, as the boundary says of a queue
+        // outside its families.
+        let Ok(native) = self.native_queue(queue) else {
+            return ReserveCount { free: 0, places: 0 };
+        };
+        let pools = self.bridge().count_background_pools(native);
+        ReserveCount {
+            free: pools.free,
+            places: pools.places,
+        }
     }
 }
 

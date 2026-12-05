@@ -76,6 +76,7 @@ use crate::tape::format::{
     PLACE_FIELDS, ReadKind, WordSink, header, read_header,
 };
 use crate::tape::recorder::CommandTape;
+use crate::watch::ReserveCount;
 
 /// Fixed (format): why the reference skips a command it does not execute.
 const NOT_TRACED: &str = "the reference traces nothing: it executes copies, fills and clears";
@@ -2828,6 +2829,19 @@ impl SubmitBackend for ReferenceDevice {
     fn ring_ready(&self, ring: ReadRingId) -> bool {
         // Its objects are ready at their creation: a live ring is.
         self.readback.is_live(ring)
+    }
+
+    fn count_background_reserves(&self, queue: NativeQueue) -> ReserveCount {
+        // Only its main queue has a background reservoir: its places less the reserves held.
+        if queue != REFERENCE_MAIN {
+            return ReserveCount { free: 0, places: 0 };
+        }
+        let book = self.execution.book();
+        let free = u64::from(book.capacity).saturating_sub(book.held());
+        ReserveCount {
+            free: u32::try_from(free).unwrap_or(u32::MAX),
+            places: book.capacity,
+        }
     }
 }
 

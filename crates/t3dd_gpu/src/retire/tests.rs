@@ -61,6 +61,7 @@ use crate::settings::memory::{
 use crate::system::GpuSystem;
 use crate::tape::format::EXTENT_AXES;
 use crate::tape::recorder::CommandTape;
+use crate::watch::ReserveCount;
 
 /// The reference backend over one simulated adapter of Vulkan's column.
 fn reference_backend() -> ReferenceBackend {
@@ -847,6 +848,10 @@ impl SubmitBackend for ProbeDevice {
             })
             .is_ok();
         !unready && self.inner.ring_ready(ring)
+    }
+
+    fn count_background_reserves(&self, queue: NativeQueue) -> ReserveCount {
+        self.inner.count_background_reserves(queue)
     }
 }
 
