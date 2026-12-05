@@ -125,9 +125,11 @@ impl<V: PairwiseSum> ReduceInOrder<V> {
     /// node per level, never one per rank: a plan that skips chunks allocates nothing.
     /// `NoSuchRow` when the ranks of the chunks of a group do not rise in the order of the
     /// blocks (two blocks of one chunk, or blocks out of order): their place in the tree is
-    /// not known. A block of the round that no batch wrote is refused (`NoSuchRow`): a hole in
-    /// the tree would give a wrong sum, never an empty one (a block where no row counted writes
-    /// its node, absent). Held by `&mut`, no case can be borrowed while the tree ends.
+    /// not known; the same when the archetypes, or the groups of an archetype, do not rise in
+    /// the order of the blocks (a group that comes back after another). A block of the round
+    /// that no batch wrote is refused (`NoSuchRow`): a hole in the tree would give a wrong sum,
+    /// never an empty one (a block where no row counted writes its node, absent). Held by
+    /// `&mut`, no case can be borrowed while the tree ends.
     /// `finish` closes the round, ended or refused: a `finish` without a `begin` since the
     /// last one is refused (`NoSuchRow`), never the sum of the round before.
     pub fn finish(&mut self) -> Result<Option<V>, EcsError> {
@@ -143,9 +145,16 @@ impl<V: PairwiseSum> ReduceInOrder<V> {
             let Some(&node) = case.value().filter(|_| case.written) else {
                 return Err(EcsError::NoSuchRow);
             };
-            if current != Some((node.archetype, node.group)) {
+            let couple = Some((node.archetype, node.group));
+            if current != couple {
+                // The plan ranges its blocks by archetype (its rank of creation), then group
+                // (the order of its key): a couple that does not rise came back, or out of
+                // order, and its tree would be counted twice.
+                if current > couple {
+                    return Err(EcsError::NoSuchRow);
+                }
                 total = add_present(total, tree.end());
-                current = Some((node.archetype, node.group));
+                current = couple;
             }
             tree.push(node.chunk, node.value)?;
         }
@@ -459,6 +468,22 @@ mod tests {
     /// One node per block, in the order of the blocks: its archetype, its group, the rank of
     /// its chunk.
     type Leaf = (u32, u128, u32);
+
+    /// The plan ranges its blocks by archetype, then group: a group, or an archetype, that
+    /// comes back after another, or that comes before the one ended, is refused, never a
+    /// second tree counted.
+    #[test]
+    fn a_group_that_comes_back_is_refused() {
+        for leaves in [
+            [(0, 1, 0), (0, 2, 0), (0, 1, 0)],
+            [(0, 1, 0), (0, 2, 0), (0, 1, 1)],
+            [(3, 0, 0), (5, 0, 0), (3, 0, 1)],
+            [(0, 5, 0), (0, 2, 0), (0, 7, 0)],
+            [(2, 0, 0), (1, 0, 0), (3, 0, 0)],
+        ] {
+            assert_eq!(reduce(&leaves), Err(EcsError::NoSuchRow), "{leaves:?}");
+        }
+    }
 
     /// The value of the block `block`, so the order of the additions counts: 2²⁴ first, where
     /// a float steps by two, then a one on each side of the seam of blocks 4 and 5; each one
