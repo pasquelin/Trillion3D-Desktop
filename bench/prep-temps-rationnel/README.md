@@ -324,9 +324,13 @@ choix du banc ; les fractions des cadences
 décimales que donne le refus d'un nombre décimal (`DECIMAL_HINTS` : les cadences de la
 télévision et du film, des faits ; un nombre décimal y est rapproché par sa valeur, arrondie au
 nombre de chiffres tapés, et un décimal entier comme `24.0` reçoit l'entier) ; les constantes
-de SplitMix64 (le générateur des tirages et des ordres) et de FNV-1a (l'empreinte qui mêle le nom
+de SplitMix64 (le générateur des tirages et des ordres, commun aux bancs,
+`bench/shared/src/split_mix.rs` : le banc ne les tient pas) et de FNV-1a (l'empreinte qui mêle le nom
 d'un format ou d'un groupe à la graine), qui définissent ces algorithmes publics : les changer
-changerait l'algorithme, pas un réglage. La graine, elle, est un réglage
+changerait l'algorithme, pas un réglage ; `STREAM_MIX` (`timed/src/stats.rs`), le multiplicateur
+impair de l'étiquette d'une suite avant son ou exclusif avec la graine, qui sépare les suites
+d'une même graine (toute valeur impaire conviendrait ; la changer changerait les tirages, pas un
+réglage). La graine, elle, est un réglage
 (`T3DD_PREP_TEMPS_SEED`), comme le nombre de changements de l'horloge lus pour son pas : le
 réglage commun `T3DD_BENCH_CLOCK_STEP_CHANGES` (`dev.bench.clock_step_changes`, 1 000 par défaut,
 de 1 à 1 000 000, `bench/shared/README.md`).
