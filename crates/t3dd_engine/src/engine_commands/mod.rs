@@ -37,7 +37,7 @@ pub(crate) struct SocleFacts {
 
 /// The options of the multiplayer a crate of the foundation declares, each with whether this
 /// program is built with it (DEC-136).
-const MULTIPLAYER_OPTIONS: [(&str, bool); 2] = [
+const MULTIPLAYER_OPTIONS: &[(&str, bool)] = &[
     ("rollback", t3dd_ecs::ROLLBACK_BUILT),
     ("replication", t3dd_ecs::REPLICATION_BUILT),
 ];
