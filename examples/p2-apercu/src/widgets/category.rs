@@ -1,7 +1,7 @@
-//! A panel of things to add, by category (the actors to place, the nodes of a graph): the bar
+//! A panel of things to add, by category (the entities to place, the nodes of a graph): the bar
 //! with its search on one line, the list of its categories at its end, and the one rule under it;
-//! each category a section that folds as the sections of the details do; each thing a line with a
-//! tile, a name and what it does. Every such panel is this one: it is handed its categories and
+//! each category a section that folds as the sections of the properties do; each thing a line with
+//! a tile, a name and what it does. Every such panel is this one: it is handed its categories and
 //! draws nothing of its own.
 //!
 //! A click lights a line, a second click or Enter takes it. A search opens every section and

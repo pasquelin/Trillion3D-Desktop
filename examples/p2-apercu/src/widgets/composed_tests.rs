@@ -1059,7 +1059,7 @@ fn the_bubble_of_a_search_hangs_from_its_field_and_not_from_its_button_that_clea
     assert_eq!(tip(&bar, Rect::middle(order)), None, "nor over the order");
 }
 
-/// A caller's tools as the content browser's: one that never folds and one that folds at 3
+/// A caller's tools as the file browser's: one that never folds and one that folds at 3
 /// before the search, a switch that folds at 2 after it; none plays yet.
 const CALLER_TOOLS: [BarTool<'static>; 3] = [
     BarTool {

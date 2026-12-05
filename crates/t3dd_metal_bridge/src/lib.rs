@@ -76,10 +76,11 @@ pub use device::{
     adapters, kept_at_close, open,
 };
 pub use encode::{
-    BufferCopy, BufferToTexture, ClearColor, CommandPool, NativeBatch, ReadSource, SpentBatch,
+    APPLE_COLOR_TARGETS_PER_PASS, BufferCopy, BufferFill, BufferToTexture, ClearColor, CommandPool,
+    NativeBatch, ReadSource, SpentBatch, TextureCopy, TextureToBuffer,
 };
 pub use epoch::{BatchKind, KeptObjects, KeptStale, KeptVerifyError, ServiceReport};
-pub use event::{WakeOutcome, Watcher};
+pub use event::{WakeOutcome, WatchBell, Watcher};
 pub use full_screen_head::{
     BarRead, BarState, BarValues, BarWindowSeen, ContentIn, FullScreenHead, GiveBackOrder,
     GiveBackPlan, GiveBackRead, HeadAnswer, HeadBack, HeadGivenBack, HeadPlan, HeadRead, HeadStep,
@@ -91,7 +92,8 @@ pub use memory::{
     TextureDesc, TextureFormat, TextureUsage, ViewDesc,
 };
 pub use pool::{
-    BackgroundPool, BackgroundRefusal, FramePool, PoolCounts, PoolExhausted, PoolSizes, Reservoir,
+    BackgroundPool, BackgroundRefusal, FramePool, PoolCounts, PoolExhausted, PoolSizes,
+    PresentReserves, Reservoir,
 };
 pub use queue::{ApiPath, NativeQueue, NativeWait};
 pub use readback::{MappedRead, ReadOutcome, ReadRingId, ReadSlot};
@@ -103,7 +105,10 @@ pub use surface::{
 };
 pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
 pub use times::{HISTORY_PARTS, PresentedKind, PresentedTime, PresentedTimesMode};
-pub use upload::{RegionOutcome, UploadFull, UploadRing, UploadSlice, upload_slice_alignment};
+pub use upload::{
+    RegionOutcome, RetireOutcome, SliceRefused, UploadFull, UploadRing, UploadSlice,
+    upload_slice_alignment,
+};
 pub use window_buttons::{
     ButtonsPlacement, PlaceNumbers, RectPt, TitleBarPlace, TitleBarPlan, TitleBarRead,
     TitleBarStep, TitleBarWrite, place_system_buttons, restore_system_buttons,
@@ -183,6 +188,10 @@ pub enum BridgeError {
     NotResidentYet,
     /// A batch given back to another pool than its own (`gpu.pool_mismatch`).
     PoolMismatch,
+    /// The reserves of presentation a surface brings past the places of the reserves of its queue
+    /// (`gpu.pool_exhausted`, F21 `create_surface`), on both paths; nothing made. The places are
+    /// read by [`BridgeDevice::present_reserve_places`].
+    PoolExhausted,
     /// A call of the presentation layer off the main thread (`gpu.not_main_thread`, P154).
     NotMainThread,
     /// A window handle of a kind the boundary does not attach, or a view of another class than
@@ -197,7 +206,7 @@ pub enum BridgeError {
     /// A latency of the display link other than 1 or 2 images, or a range of rates refused
     /// (`gpu.surface.link_out_of_bounds`, P155).
     LinkOutOfBounds,
-    /// An image of a surface whose size or format no longer matches its layer, made before a
+    /// An image of a surface whose size, format or path no longer matches its layer, made before a
     /// change of the layer and delivered after it, or an image without a texture: let go, never
     /// held (`gpu.surface.image_stale`, P84, P150). An image of another surface, or of a chain
     /// recreated since it was taken, is a stale handle (`gpu.stale_handle`, P87).
@@ -242,6 +251,7 @@ impl BridgeError {
             Self::NotWatchThread => "gpu.not_watch_thread",
             Self::NotResidentYet => "gpu.not_resident_yet",
             Self::PoolMismatch => "gpu.pool_mismatch",
+            Self::PoolExhausted => "gpu.pool_exhausted",
             Self::NotMainThread => "gpu.not_main_thread",
             Self::WindowKindUnsupported => "gpu.surface.window_kind_unsupported",
             Self::WindowUnavailable => "gpu.surface.window_unavailable",

@@ -27,13 +27,14 @@ use t3dd_gpu::reference::{
 };
 use t3dd_gpu::{
     AdapterId, AdapterKind, ApiFamily, BatchList, BufferDesc, BufferUsage, CommandTape,
-    CreateRequest, DeviceBackend, DeviceObject, DeviceOptions, EncodeReport, FloorVerdict,
-    Footprint, GpuAdapterInfo, GpuBackend, GpuCapabilities, GpuDevice, GpuError, GpuSystem,
-    HandleTable, HeapDesc, KeptBatch, KeptStale, MemoryKind, MemoryPressure, MemoryReading,
-    NativeBatch, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, Placement, QueueRole,
-    RangeBuffer, ReadRingId, RegionOutcome, Released, ResourceDesc, ResourceState, SamplerDesc,
-    SlotRead, SubmitBackend, TextureDesc, TextureFormat, TextureUsage, TimelinePoint, TrimReport,
-    UploadBytes, ViewDesc, ViewResource, WaitOutcome,
+    CreateRequest, DeviceBackend, DeviceObject, DeviceOptions, DeviceSurfaceBackend, EncodeReport,
+    FinalPath, FloorVerdict, Footprint, GpuAdapterInfo, GpuBackend, GpuCapabilities, GpuDevice,
+    GpuError, GpuSystem, HandleTable, HeapDesc, KeptBatch, KeptStale, MemoryKind, MemoryPressure,
+    MemoryReading, NativeBatch, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend,
+    Placement, QueueRole, RangeBuffer, ReadRingId, RegionOutcome, Released, ResourceDesc,
+    ResourceState, SamplerDesc, SlotRead, SubmitBackend, SurfaceBackend, SurfaceDesc,
+    SurfaceMaking, SurfaceTarget, TextureDesc, TextureFormat, TextureUsage, TimelinePoint,
+    TrimReport, UploadBytes, ViewDesc, ViewResource, WaitOutcome,
 };
 
 t3dd_alloc::install_counting_allocator!();
@@ -81,6 +82,26 @@ impl DeviceBackend for WrappedDevice {
     fn as_any(&self) -> &dyn Any {
         self.0.as_any()
     }
+
+    fn set_watch_slice(&self, slice_us: u32) {
+        self.0.set_watch_slice(slice_us);
+    }
+}
+
+impl DeviceSurfaceBackend for WrappedDevice {
+    fn create_surface(
+        &self,
+        target: &SurfaceTarget,
+        desc: &SurfaceDesc,
+        path: FinalPath,
+        making: SurfaceMaking,
+    ) -> Result<Box<dyn SurfaceBackend>, GpuError> {
+        self.0.create_surface(target, desc, path, making)
+    }
+
+    fn on_main_thread(&self) -> bool {
+        self.0.on_main_thread()
+    }
 }
 
 impl SubmitBackend for WrappedDevice {
@@ -92,6 +113,10 @@ impl SubmitBackend for WrappedDevice {
         out: &mut NativeBatch,
     ) -> EncodeReport {
         self.0.encode(block, handles, part, out)
+    }
+
+    fn reserve_image_pools(&self, region: u32, parts: u32) -> Result<u32, GpuError> {
+        self.0.reserve_image_pools(region, parts)
     }
 
     fn encode_kept(
@@ -126,6 +151,10 @@ impl SubmitBackend for WrappedDevice {
 
     fn cut_wait(&self) {
         self.0.cut_wait();
+    }
+
+    fn wake_wait(&self) {
+        self.0.wake_wait();
     }
 
     fn create_readback_ring(&self, slots: u32, slot_bytes: u64) -> Result<ReadRingId, GpuError> {

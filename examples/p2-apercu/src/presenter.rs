@@ -12,7 +12,7 @@
 //! for that.
 
 use crate::readout::MILLI;
-use core::num::NonZeroUsize;
+use core::num::{NonZeroU32, NonZeroUsize};
 use core::time::Duration;
 use std::time::Instant;
 
@@ -21,9 +21,9 @@ use t3dd_metal_bridge::{
     AdapterInfo, ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, BufferDesc,
     BufferToTexture, BufferUsage, CommandPool, Cut, FinalCopy, FloorVerdict, LayerColorSpace,
     LayerDesc, LayerExtent, MainThreadMarker, MemoryKind, NativeBatch, NativeQueue, NativeSlot,
-    NativeWait, OpenOptions, OpenedDevice, PassStages, PoolSizes, PresentedTimesMode,
-    RegionOutcome, ReleaseRefusal, SpentBatch, SurfaceImage, SurfaceTimes, TextureDesc,
-    TextureFormat, TextureUsage, UploadRing, adapters, create_surface, open,
+    NativeWait, OpenOptions, OpenedDevice, PassStages, PoolSizes, PresentReserves,
+    PresentedTimesMode, RegionOutcome, ReleaseRefusal, SpentBatch, SurfaceImage, SurfaceTimes,
+    TextureDesc, TextureFormat, TextureUsage, UploadRing, adapters, create_surface, open,
 };
 
 use crate::canvas::pixel_count;
@@ -51,6 +51,11 @@ pub(crate) const fn layer(opaque: bool) -> LayerDesc {
         extended_range: false,
         color_space: LayerColorSpace::Srgb,
         opaque,
+        // Fixed (count): the layer's own number of images, none asked of it.
+        images: None,
+        // Fixed (mode): the wait for the display to show an image, the one mode of presentation
+        // every system gives at the start.
+        display_sync: true,
     }
 }
 
@@ -122,6 +127,14 @@ const MAX_TEXTURES: usize = 256;
 /// The heaps: none used, one reserved.
 const MAX_HEAPS: usize = 1;
 
+/// Fixed (count): the slots of a chunk of the table of the native objects: the default of the
+/// bridge's setting (1 024), more than the objects of the preview, so that the table makes one
+/// chunk only.
+const TABLE_CHUNK_SLOTS: NonZeroUsize = match NonZeroUsize::new(1024) {
+    Some(slots) => slots,
+    None => NonZeroUsize::MIN,
+};
+
 /// The cases of the table of resources: none used, a few reserved.
 const TABLE_CASES: usize = 16;
 
@@ -143,15 +156,28 @@ const CLOSE_WAIT: Duration = Duration::from_secs(2);
 /// The sleep of the end of the device between two looks at the GPU.
 const CLOSE_STEP: Duration = Duration::from_millis(1);
 
+/// Fixed (count): the reserves of presentation each surface brings to the background reservoir
+/// of its queue, the fewest the bridge takes: the preview presents from its own pools.
+const PRESENT_RESERVES: NonZeroU32 = NonZeroU32::MIN;
+
 /// The reservoirs of command pools of the bridge: the smallest; the preview makes its own pools.
-const POOLS: PoolSizes = PoolSizes {
-    spare: NonZeroUsize::MIN,
-    background: NonZeroUsize::MIN,
-    max_growth_factor: NonZeroUsize::MIN,
-    max_per_queue: match NonZeroUsize::new(16) {
-        Some(bound) => bound,
-        None => NonZeroUsize::MIN,
-    },
+/// The bound of the pools of the queue counts every pool that may live on it at once, so that no
+/// path of Metal refuses one: the growth of the reservoirs, (spare + background) × growth factor;
+/// the reserves of presentation of every window that presents at once; and the pools each of
+/// those windows makes, one per image in flight.
+const POOLS: PoolSizes = {
+    let smallest = NonZeroUsize::MIN;
+    let reservoirs = (smallest.get() + smallest.get()) * smallest.get();
+    let per_window = PRESENT_RESERVES.get() as usize + IMAGES_IN_FLIGHT;
+    PoolSizes {
+        spare: smallest,
+        background: smallest,
+        max_growth_factor: smallest,
+        max_per_queue: match NonZeroUsize::new(reservoirs + WINDOWS_AT_MOST * per_window) {
+            Some(bound) => bound,
+            None => NonZeroUsize::MIN,
+        },
+    }
 };
 
 /// The cut between two copies that touch the same image: the copy of the image before (and of
@@ -266,6 +292,7 @@ fn open_device(adapter: &AdapterInfo) -> Result<OpenedDevice, String> {
         max_pipelines: 0,
         max_accels: 0,
         max_heaps: MAX_HEAPS,
+        table_chunk_slots: TABLE_CHUNK_SLOTS,
         close_wait: CLOSE_WAIT,
         close_step: CLOSE_STEP,
         snapshots: EPOCH_SNAPSHOTS,
@@ -311,7 +338,11 @@ impl Presenter {
         };
         let queue = gpu.queue;
         let device = &gpu.opened.device;
-        let surface = create_surface(device, window, layer, extent, times, main)
+        let reserves = PresentReserves {
+            queue,
+            count: PRESENT_RESERVES,
+        };
+        let surface = create_surface(device, window, layer, extent, times, reserves, main)
             .map_err(|error| refused("the surface of the window", error))?;
         let ring = new_ring(device, largest_pixels.max(image_pixels(extent)))?;
         let output = new_output(device, extent)?;
@@ -445,7 +476,12 @@ impl Presenter {
         let mut slice = self
             .ring
             .upload_slice(index, pixels.len())
-            .map_err(|full| format!("the upload ring is full: {full:?}"))?;
+            .map_err(|refusal| {
+                format!(
+                    "a slice of the upload ring: refused ({}, {refusal:?})",
+                    refusal.code()
+                )
+            })?;
         slice.bytes().write_copy_of_slice(pixels);
         let source_offset = slice.offset();
         let mut batch = match device.open_batch(&mut flight.pool, BatchKind::Frame) {
@@ -458,6 +494,8 @@ impl Presenter {
             source_offset,
             bytes_per_row: (extent.width as usize * PIXEL_BYTES) as u64,
             destination: self.output,
+            origin: [0, 0],
+            extent: [extent.width, extent.height],
         };
         if let Err(error) = encode(device, &mut batch, &mut self.surface, &copy, image) {
             let _ = flight.pool.discard(batch);
@@ -497,7 +535,7 @@ fn encode(
     batch.cut(device, &COPY_AFTER_COPY)?;
     batch.copy_buffer_to_texture(device, copy)?;
     batch.cut(device, &COPY_AFTER_COPY)?;
-    batch.present(device, surface, copy.destination, image, None)
+    batch.present(device, surface, Some(copy.destination), image, None)
 }
 
 /// The pixels of each region of the upload ring made for an image of `needed` pixels, when the

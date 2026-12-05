@@ -108,18 +108,18 @@ Options:
                      from removing);
                      without, press that control of the main window: view.add, view.light,
                      view.views, view.mode, view.speed, view.field, view.surface, view.grid, view.angle,
-                     view.scale, palette.category, browser.order, project, details.background, quality.<rank>, quality.scope, quality.mode, outliner.order,
-                     generation.family, generation.operation, game.view,
+                     view.scale, palette.category, browser.order, project, properties.background, quality.<rank>, quality.scope, quality.mode, scene_tree.order,
+                     generation.family, generation.operation, game_setup.view,
                      scene.view; status.jobs, status.activity (the flyout of that face of
                      the status bar); colour (the box nearest the eye chosen, the picker of its
-                     colour opened: when the details show it whole); welcome (the tab of the
+                     colour opened: when the properties show it whole); welcome (the tab of the
                      scene closed), welcome.recent (the same, its recent documents in front)
                      or document.<place> (that recent document opened from the welcome: 1 a
                      material, 2 a script…)
-  --window <name>    open a window of the editor at the opening: modules, new-document or
+  --window <name>    open a window of the editor at the opening: modules, new_document or
                      licences
-  --panel <name>     open a panel at the opening (again for another): palette, outliner,
-                     details, files, log, generation, library, quality, game-mode, problems
+  --panel <name>     open a panel at the opening (again for another): palette, scene_tree,
+                     properties, files, log, generation, library, quality, game_setup, problems
                      or history
   --self-test        resize, minimize, hide the window by itself, click the buttons, choose an
                      entity by the list and by the view, check every image, then close (exit

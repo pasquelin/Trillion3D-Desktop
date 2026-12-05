@@ -22,18 +22,18 @@ use crate::widgets::{ColorField, Event, Look, Rect, WindowButton, WindowHead};
 /// Whose field of a colour a picker sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PickerOwner {
-    /// A field of the panel of details of the main window, by its place in the controls, and the
+    /// A field of the panel of properties of the main window, by its place in the controls, and the
     /// entity it colours, if one.
-    Details(u8, Option<EntityHandle>),
+    Properties(u8, Option<EntityHandle>),
     /// The field of a line of the window of settings, by the rank of the line.
     Settings(usize),
 }
 
-/// Whose picker is open, as the self-test sees it: the field of the details by its place, or a
+/// Whose picker is open, as the self-test sees it: the field of the properties by its place, or a
 /// line of the settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PickerSeen {
-    Details(u8),
+    Properties(u8),
     Settings,
 }
 
@@ -41,7 +41,7 @@ impl PickerOwner {
     /// Whose it is, as the self-test sees it.
     pub(crate) fn seen(self) -> PickerSeen {
         match self {
-            Self::Details(place, _) => PickerSeen::Details(place),
+            Self::Properties(place, _) => PickerSeen::Properties(place),
             Self::Settings(_) => PickerSeen::Settings,
         }
     }

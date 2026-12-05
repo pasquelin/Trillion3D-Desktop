@@ -41,7 +41,7 @@ use crate::hand::{Hand, Pressed};
 use crate::input;
 use crate::labels::{self, Label, Language};
 use crate::navigation::{Flight, Gesture as CameraGesture, ViewButton};
-use crate::panels::{self, DetailTexts, Folds, Project, TreeRows};
+use crate::panels::{self, Folds, Project, PropertyTexts, TreeRows};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::picker::{PickerOwner, PickerWindow};
 use crate::presenter::{self, Gpu, Presenter, Shown, screen_period_ms};
@@ -91,7 +91,7 @@ const AWAY_SHARE: (f64, f64) = (0.3, 0.8);
 /// its window across and down: within its square, at its top.
 const PICKER_DRAG: ((f32, f32), (f32, f32)) = ((0.3, 0.15), (0.7, 0.3));
 
-/// The number of each value of a vector of the Details, as its events and the pointer over it
+/// The number of each value of a vector of the properties, as its events and the pointer over it
 /// read it.
 const VECTOR_SPEC: widgets::NumberSpec =
     widgets::NumberSpec::new(crate::theme::POSITION_STEP, crate::theme::POSITION_DECIMALS);
@@ -100,7 +100,7 @@ const VECTOR_SPEC: widgets::NumberSpec =
 /// chosen. Their typing is validated as a world is called ([`Running::leave_typed_edits`]), given
 /// up as it starts to be made ([`give_up_edits`]), their focus let go then. The one list.
 const WORLD_FIELDS: [Hit; 3] = [
-    Hit::ActorName,
+    Hit::EntityName,
     Hit::Vector(panels::VECTOR_POSITION),
     Hit::Colour(panels::ENTITY_COLOUR),
 ];
@@ -417,7 +417,7 @@ enum Drag {
     Rail(PanelId, crate::carry::Held),
 }
 
-/// What the properties show of the actor chosen: its position, its colour, whether it shows.
+/// What the properties show of the entity chosen: its position, its colour, whether it shows.
 type ChosenShown = ([f32; 3], swarm::Tint, bool);
 
 /// What the panels show of the session, compared before and after a boundary.
@@ -558,7 +558,7 @@ struct Running {
     sashes: [widgets::Sash; Edge::ALL.len()],
     ui: Ui,
     /// The controls that take the keys, the one that has the focus, and the gesture of a field of
-    /// the position under way: the actor, where it was, where it is now.
+    /// the position under way: the entity, where it was, where it is now.
     inputs: Inputs,
     focus: Option<Hit>,
     /// The bar of a collection the pointer was over, if one; whether it was over the panel of
@@ -632,10 +632,10 @@ struct Running {
     axis_lit: Option<usize>,
     folds: Folds,
     tree_rows: TreeRows,
-    /// The folders the list of the content browser shows, in its order.
+    /// The folders the list of the file browser shows, in its order.
     file_rows: panels::FileRows,
-    details: DetailTexts,
-    /// How far the panel of the game mode is scrolled down.
+    properties: PropertyTexts,
+    /// How far the panel of the game setup is scrolled down.
     game_scroll: panels::Scroll,
     /// How far the panel of the quality of the rendering is scrolled, and the room of its words.
     quality: panels::QualityTexts,
@@ -673,7 +673,7 @@ struct Running {
     /// Another document came in front, or a world was made, since the last boundary: the rows of
     /// the menus, the hand and the choice follow.
     moved_outside: bool,
-    /// The entity whose name the field of the details is typed for: the one chosen when its edit
+    /// The entity whose name the field of the properties is typed for: the one chosen when its edit
     /// began, which the name kept names again.
     naming: Option<EntityHandle>,
     /// The world being made on a thread of its own, if one is: its boxes, the handles of the
@@ -703,7 +703,7 @@ struct Running {
     /// Whether the box of files of the system is asked, and the box open.
     file_asked: bool,
     picking: Option<Picking>,
-    /// The entity whose colour a field of the details changes as it goes, and its colour before,
+    /// The entity whose colour a field of the properties changes as it goes, and its colour before,
     /// while it does.
     colour_before: Option<(EntityHandle, [u8; 3])>,
     /// The window of the picker of a colour, while one is open (one at a time); and whether its
@@ -1333,7 +1333,7 @@ impl Running {
         self.place(self.frame.width(), self.frame.height());
     }
 
-    /// Plays what a field of a colour of the details meant for `entity`, the entity it colours.
+    /// Plays what a field of a colour of the properties meant for `entity`, the entity it colours.
     /// While the colour changes (its picker, or its value typed), the entity shows it, no step of
     /// undo; the colour final is one step, from `opened_with` (the colour its picker opened with)
     /// or else from the colour before the typing; given up, the colour before comes back, no step.
@@ -1389,7 +1389,7 @@ impl Running {
     /// Plays what the picker of `owner` meant: the entity or the line it sets follows.
     fn follow_picked(&mut self, owner: PickerOwner, intent: widgets::ColorIntent) {
         match owner {
-            PickerOwner::Details(place, entity) => {
+            PickerOwner::Properties(place, entity) => {
                 let opened_with = self
                     .inputs
                     .colours
@@ -1411,10 +1411,10 @@ impl Running {
     }
 
     /// Whether what the picker of `owner` sets is still there: the same entity chosen, shown in
-    /// the details of the scene; the line in the window of settings open.
+    /// the properties of the scene; the line in the window of settings open.
     fn picker_holds(&self, owner: PickerOwner) -> bool {
         match owner {
-            PickerOwner::Details(_, entity) => {
+            PickerOwner::Properties(_, entity) => {
                 self.session.editor.chosen == entity
                     && self.session.editor.open(PanelId::Properties)
                     && self.inputs.documents.scene_shown()
@@ -1429,14 +1429,14 @@ impl Running {
     /// A field whose picker opened that is not the one of the window open, if one is.
     fn picker_asked(&self) -> Option<PickerOwner> {
         let open = self.picker.as_ref().map(|window| window.owner);
-        let details = (0..)
+        let properties = (0..)
             .zip(self.inputs.colours.iter())
             .find(|(place, field)| {
                 field.is_open()
-                    && !matches!(open, Some(PickerOwner::Details(at, _)) if at == *place)
+                    && !matches!(open, Some(PickerOwner::Properties(at, _)) if at == *place)
             })
-            .map(|(place, _)| PickerOwner::Details(place, self.session.editor.chosen));
-        details.or_else(|| {
+            .map(|(place, _)| PickerOwner::Properties(place, self.session.editor.chosen));
+        properties.or_else(|| {
             self.config
                 .as_ref()?
                 .colours_open()
@@ -1473,7 +1473,7 @@ impl Running {
     ) -> Result<(), String> {
         let look = self.inputs.look;
         let (anchor, opener) = match owner {
-            PickerOwner::Details(place, _) => (
+            PickerOwner::Properties(place, _) => (
                 self.ui.rect_of(Hit::Colour(place)).map(Rect::control),
                 &self.window,
             ),
@@ -1509,9 +1509,10 @@ impl Running {
 
     /// Opens, closes or brings to the front the window of the picker of a colour as the fields
     /// ask now. It closes, its colour kept, when what it sets goes away (another entity chosen,
-    /// the details or the settings closed) or when another field opens its picker (one at a time);
-    /// it closes with its field (its buttons, Enter, Escape); a click on its field again brings it
-    /// to the front. Each turn of the loop, so that a change of a field is followed at once.
+    /// the properties or the settings closed) or when another field opens its picker (one at a
+    /// time); it closes with its field (its buttons, Enter, Escape); a click on its field again
+    /// brings it to the front. Each turn of the loop, so that a change of a field is followed at
+    /// once.
     fn follow_picker(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         if let Some(owner) = self.picker.as_ref().map(|window| window.owner)
             && !self.picker_holds(owner)
@@ -1666,8 +1667,8 @@ impl Running {
         // Another entity chosen while a name is typed: the edit ends, the name kept for the one
         // it was typed for, and the field shows the name of the one chosen now. The one it was
         // typed for removed, the name is forgotten with it.
-        if self.focus == Some(Hit::ActorName)
-            && self.inputs.actor_name.is_editing()
+        if self.focus == Some(Hit::EntityName)
+            && self.inputs.entity_name.is_editing()
             && self.session.editor.chosen != self.naming
         {
             if let Some(entity) = self.naming
@@ -1745,8 +1746,8 @@ impl Running {
     }
 
     /// Validates what is typed in the fields that edit the world, as leaving them does
-    /// (`docs/specs/editeur.md`, 18.5), as a world is asked: the name in the details or over a row
-    /// of the tree, the position, the colour in hexadecimal or in a channel of its picker, the
+    /// (`docs/specs/editeur.md`, 18.5), as a world is asked: the name in the properties or over a
+    /// row of the tree, the position, the colour in hexadecimal or in a channel of its picker, the
     /// picker then closed keeping its colour, as its button that keeps does. Each by its own
     /// command, for the entity it was typed for, called before the world's: the boundary applies
     /// them before the world is read, while no rule refuses them yet. The one writing of that
@@ -1770,7 +1771,7 @@ impl Running {
             self.give_rename(list, widgets::Event::FocusLost);
         }
         let owner = self.picker.as_ref().map(|window| window.owner);
-        if picker && let Some(owner @ PickerOwner::Details(panels::ENTITY_COLOUR, _)) = owner {
+        if picker && let Some(owner @ PickerOwner::Properties(panels::ENTITY_COLOUR, _)) = owner {
             let look = self.inputs.look;
             if let Some(field) = self.inputs.colours.get_mut(place) {
                 let intent = field.leave_channels(&look, &self.text);
@@ -2999,7 +3000,7 @@ impl Running {
         self.woken = true;
     }
 
-    /// The lines of the menu of a right click on a row of the tree, for the actor of its row: the
+    /// The lines of the menu of a right click on a row of the tree, for the entity of its row: the
     /// line that hides it or shows it, the tick of the lock of its moves, the keys of the session.
     /// Where the menu or its surface changes while they are read, they are made from
     /// [`Self::scene_state`], borrowing only the shortcuts of the session.
@@ -3007,7 +3008,7 @@ impl Running {
         crate::scene_menu::lines(self.language, self.scene_state(), &self.session.shortcuts)
     }
 
-    /// What the menu of a right click on a row of the tree shows of the actor of its row.
+    /// What the menu of a right click on a row of the tree shows of the entity of its row.
     fn scene_state(&self) -> crate::scene_menu::SceneState {
         let entity = self.inputs.scene_menu_for;
         crate::scene_menu::SceneState {
@@ -3036,7 +3037,7 @@ impl Running {
         )
     }
 
-    /// A right click on the row `index` of the tree at `point`: the row of an actor is chosen
+    /// A right click on the row `index` of the tree at `point`: the row of an entity is chosen
     /// unless it already is, and its menu opens under the pointer; the root and the room under
     /// the rows open none.
     fn open_scene_menu(&mut self, index: Option<usize>, point: (i64, i64)) {
@@ -3108,7 +3109,7 @@ impl Running {
     }
 
     /// What the menu of a right click on a row of the tree meant: a line chosen plays its command
-    /// on the actor of its row.
+    /// on the entity of its row.
     fn take_scene_menu(&mut self, intent: Intent) {
         let entity = self.inputs.scene_menu_for;
         if !self.inputs.scene_menu.is_open() {
@@ -3206,7 +3207,7 @@ impl Running {
     }
 
     /// What the bar of the collection of place `place` means: the search kept by its command;
-    /// for the content browser, the order by its command, the view and the side of the tiles
+    /// for the file browser, the order by its command, the view and the side of the tiles
     /// kept by the browser; for the tree of the scene, the order kept by its list.
     fn take_bar(&mut self, place: u8, intent: widgets::BarIntent) {
         let searched = panels::bar_panel(place);
@@ -3759,7 +3760,7 @@ impl Running {
             folds: &self.folds,
             log: &self.log,
             tree_rows: &mut self.tree_rows,
-            details: &mut self.details,
+            properties: &mut self.properties,
             scrolls: (&mut self.quality, &mut self.game_scroll),
             items,
             view: (self.zones.view.width, self.zones.view.height),
@@ -4542,7 +4543,7 @@ impl Running {
         }
     }
 
-    /// The rows of the tree of the folders of the content browser.
+    /// The rows of the tree of the folders of the file browser.
     fn folder_branches(&self) -> panels::FolderBranches<'_> {
         panels::FolderBranches {
             language: self.language,
@@ -4552,7 +4553,7 @@ impl Running {
         }
     }
 
-    /// Gives `event` to the tree of the folders of the content browser and plays what it asks:
+    /// Gives `event` to the tree of the folders of the file browser and plays what it asks:
     /// the « + » of the collections makes one, under the name the editor of the style gives a new
     /// one; the chevron of the collections or of the project (or Right and Left on its row) opens
     /// or folds it, by its command; the wheel scrolls it. Drawn again only when what it shows
@@ -4600,7 +4601,7 @@ impl Running {
         used
     }
 
-    /// Gives `event` to the list of the content browser shown as a list: a row chosen chooses its
+    /// Gives `event` to the list of the file browser shown as a list: a row chosen chooses its
     /// folder, by the command that chooses one; the wheel scrolls it. Drawn again only when what
     /// it shows changed.
     fn give_file_list(&mut self, event: widgets::Event<'_>) -> bool {
@@ -4636,7 +4637,7 @@ impl Running {
         used
     }
 
-    /// Gives `event` to the trail of folders at the foot of the content browser: the folder shown
+    /// Gives `event` to the trail of folders at the foot of the file browser: the folder shown
     /// (the project's, the browser walks no other yet), chosen, is shown whole again, its search
     /// emptied. Drawn again only when what it shows changed.
     fn give_crumbs(&mut self, event: widgets::Event<'_>) {
@@ -4719,7 +4720,7 @@ impl Running {
     }
 
     /// Gives `event` to the control that has the focus, if any, and turns what it meant into
-    /// commands: a line of the transform moves its actor ([`Self::give_vector`]); a search keeps
+    /// commands: a line of the transform moves its entity ([`Self::give_vector`]); a search keeps
     /// its words. Whether a control took it.
     fn give_focused(&mut self, event: widgets::Event<'_>) -> bool {
         let Some(focus) = self.focus else {
@@ -4734,16 +4735,16 @@ impl Running {
                 };
                 field.event(event, rect, &self.inputs.look, &self.text)
             }
-            Hit::ActorName => {
-                let field = &mut self.inputs.actor_name;
+            Hit::EntityName => {
+                let field = &mut self.inputs.entity_name;
                 if !field.is_editing() {
                     self.naming = self.session.editor.chosen;
                 }
                 let intent = field.event(event, rect, &self.inputs.look, &self.text);
                 self.layer_stale = true;
                 self.woken = true;
-                // The name kept names again the actor it was typed for, by its command: one step
-                // of undo; an empty name is refused, and the field shows the name the actor keeps.
+                // The name kept names again the entity it was typed for, by its command: one step
+                // of undo; an empty name is refused, and the field shows the name the entity keeps.
                 if intent == Intent::Submitted
                     && field.changed()
                     && let Some(entity) = self.naming
@@ -4765,7 +4766,7 @@ impl Running {
                 // Its value typed while its picker is open: the picker shows it.
                 if let Some(picker) = self.picker.as_mut()
                     && intent != widgets::ColorIntent::None
-                    && picker.owner == PickerOwner::Details(place, self.session.editor.chosen)
+                    && picker.owner == PickerOwner::Properties(place, self.session.editor.chosen)
                 {
                     picker.pane.stale = true;
                 }
@@ -5012,10 +5013,10 @@ impl Running {
     }
 
     /// Gives `event` to the line of the vector of place `place` and turns what it meant into
-    /// commands. The position of an actor the engine moves follows its values: put there while
+    /// commands. The position of an entity the engine moves follows its values: put there while
     /// they change (no step of undo), moved once when they are final, or put back to their
     /// defaults (one step each), put back when the edit is undone; an axis held or let go is kept
-    /// for the actor, a way of editing no undo takes back. A vector the engine does not move only
+    /// for the entity, a way of editing no undo takes back. A vector the engine does not move only
     /// unfolds: a press elsewhere than on its name is not given to it. Whether it took the event:
     /// a key or a text only while a value is typed (else it is a shortcut).
     fn give_vector(&mut self, place: u8, event: widgets::Event<'_>) -> bool {
@@ -5416,7 +5417,7 @@ impl Running {
                 .searches
                 .get(usize::from(place))
                 .map_or(Cursor::Default, widgets::TextField::cursor),
-            Hit::ActorName => inputs.actor_name.cursor(),
+            Hit::EntityName => inputs.entity_name.cursor(),
             Hit::Colour(place) => inputs
                 .colours
                 .get(usize::from(place))
@@ -5477,7 +5478,7 @@ impl Running {
         };
         labels::fill(
             &mut texts.counts,
-            Label::ActorsSelected.text(language),
+            Label::EntitiesChosen.text(language),
             &[entities, chosen],
         );
         let camera = &self.session.editor.camera;
@@ -5639,7 +5640,7 @@ impl Running {
             folds: &self.folds,
             log: &self.log,
             tree_rows: &mut self.tree_rows,
-            details: &mut self.details,
+            properties: &mut self.properties,
             scrolls: (&mut self.quality, &mut self.game_scroll),
             items: &mut items,
             view: (zones.view.width, zones.view.height),
@@ -5682,8 +5683,8 @@ struct PanelSources<'a> {
     folds: &'a Folds,
     log: &'a Log,
     tree_rows: &'a mut TreeRows,
-    details: &'a mut DetailTexts,
-    /// How far the quality (with the room of its words) and the game mode are scrolled.
+    properties: &'a mut PropertyTexts,
+    /// How far the quality (with the room of its words) and the game setup are scrolled.
     scrolls: (&'a mut panels::QualityTexts, &'a mut panels::Scroll),
     items: &'a mut String,
     /// The size of the view, in pixels.
@@ -5720,8 +5721,10 @@ fn paint_panel(
             let quality = (&from.session.samples, from.folds, &mut *from.scrolls.0);
             panels::quality(paint, rect, quality, drawn);
         }
-        PanelId::GameMode => panels::game_mode(paint, rect, from.folds, from.scrolls.1),
-        PanelId::Properties => panels::details(paint, rect, from.session, from.folds, from.details),
+        PanelId::GameSetup => panels::game_setup(paint, rect, from.folds, from.scrolls.1),
+        PanelId::Properties => {
+            panels::properties(paint, rect, from.session, from.folds, from.properties)
+        }
     }
     Ok(())
 }
@@ -5943,7 +5946,7 @@ impl App {
             folds: Folds::OPENING,
             tree_rows: TreeRows::new(),
             file_rows: panels::FileRows::default(),
-            details: DetailTexts::new(),
+            properties: PropertyTexts::new(),
             game_scroll: panels::Scroll::default(),
             quality: panels::QualityTexts::default(),
             texts: Texts {
@@ -6719,15 +6722,15 @@ impl App {
             under.is_none_or(|panel| {
                 matches!(
                     panel,
-                    PanelId::GameMode | PanelId::Quality | PanelId::Properties
+                    PanelId::GameSetup | PanelId::Quality | PanelId::Properties
                 )
             })
         }) {
-            // The properties, the game mode or the quality scroll, no further down than their end.
+            // The properties, the game setup or the quality scroll, no further down than their end.
             let scroll = match under {
-                Some(PanelId::GameMode) => &mut running.game_scroll,
+                Some(PanelId::GameSetup) => &mut running.game_scroll,
                 Some(PanelId::Quality) => &mut running.quality.scroll,
-                _ => &mut running.details.scroll,
+                _ => &mut running.properties.scroll,
             };
             if scroll.by(step) {
                 running.layer_stale = true;
@@ -6818,7 +6821,7 @@ impl App {
                 if let Some(
                     hit @ (Hit::Vector(_)
                     | Hit::Search(_)
-                    | Hit::ActorName
+                    | Hit::EntityName
                     | Hit::Colour(_)
                     | Hit::Shelves
                     | Hit::Tree
@@ -7778,7 +7781,7 @@ impl App {
             return;
         };
         // The picker of the colour of the box nearest the eye: the box chosen first, its swatch
-        // pressed once the details show it.
+        // pressed once the properties show it.
         if name == "colour" {
             if let Err(message) = self.play_as_a_person(Gesture::ChooseNearest) {
                 eprintln!("p2-apercu: {message}");
@@ -7811,7 +7814,7 @@ impl App {
             }
             Some(("palette", "category")) => Some(Gesture::Categories),
             Some(("browser", "order")) => Some(Gesture::BarMenu(panels::BAR_FILES)),
-            Some(("outliner", "order")) => Some(Gesture::BarMenu(panels::BAR_SCENE)),
+            Some(("scene_tree", "order")) => Some(Gesture::BarMenu(panels::BAR_SCENE)),
             Some(("status", "jobs")) => {
                 Some(Gesture::ClickPiece(Hit::Status(crate::ui::STATUS_JOBS)))
             }
@@ -8048,14 +8051,14 @@ impl App {
                 Ok(())
             }
             Gesture::Field(axis, words) => self.type_into_axis(usize::from(axis), words),
-            Gesture::ActorName(words) => {
+            Gesture::EntityName(words) => {
                 let point = self
                     .running
                     .as_ref()
-                    .and_then(|running| running.ui.rect_of(Hit::ActorName))
+                    .and_then(|running| running.ui.rect_of(Hit::EntityName))
                     .map(|rect| rect.middle())
-                    .ok_or("no name of the actor drawn")?;
-                self.type_at((Hit::ActorName, point), (words, true), ENTER)
+                    .ok_or("no name of the entity drawn")?;
+                self.type_at((Hit::EntityName, point), (words, true), ENTER)
             }
             Gesture::PositionLine(part) => {
                 self.point_at(Target::PositionLine(part))?;
@@ -8430,7 +8433,7 @@ impl App {
         self.type_at((hit, point), (words, replace), ENTER)
     }
 
-    /// Clicks the value of the axis `axis` of the position of the actor chosen, chooses all its
+    /// Clicks the value of the axis `axis` of the position of the entity chosen, chooses all its
     /// words, types `words`, then presses Enter: as a person would.
     fn type_into_axis(&mut self, axis: usize, words: &str) -> Result<(), String> {
         let hit = Hit::Vector(panels::VECTOR_POSITION);
@@ -9113,7 +9116,7 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<Action>, Option<Label>)> {
             None,
         ),
         Hit::Colour(_) => (Label::FieldColour, None, None),
-        Hit::ActorName => (Label::FieldName, None, None),
+        Hit::EntityName => (Label::FieldName, None, None),
         _ => return None,
     })
 }
@@ -9138,7 +9141,7 @@ fn play(running: &mut Running, hit: Hit) {
         Hit::Edge(_)
         | Hit::Vector(_)
         | Hit::Search(_)
-        | Hit::ActorName
+        | Hit::EntityName
         | Hit::Colour(_)
         | Hit::Shelves
         | Hit::Tree
@@ -9824,7 +9827,7 @@ fn colour_field<'a>(
     language: Language,
 ) -> Option<(&'a mut widgets::ColorField, &'a str)> {
     match owner {
-        PickerOwner::Details(place, _) => {
+        PickerOwner::Properties(place, _) => {
             let title = panels::COLOUR_LABELS
                 .get(usize::from(place))?
                 .text(language);
@@ -10178,11 +10181,11 @@ impl GivenUp {
 /// made refuses it from now: the position dragged in its field, the colour chosen in its picker, a
 /// handle of the view dragged; a text typed after the world was called, in the same image (what
 /// was typed before is validated at that call, [`Running::leave_typed_edits`]): the name in the
-/// details or over a row of the tree, the position or the colour ([`WORLD_FIELDS`]). Each is left
-/// as it was before, no step of undo; what it showed of the world on the way is to be put back by
-/// what it gives ([`GivenUp::put_back`]). The one writing of that moment.
+/// properties or over a row of the tree, the position or the colour ([`WORLD_FIELDS`]). Each is
+/// left as it was before, no step of undo; what it showed of the world on the way is to be put back
+/// by what it gives ([`GivenUp::put_back`]). The one writing of that moment.
 fn give_up_edits(inputs: &mut Inputs, under_way: UnderWay<'_>) -> GivenUp {
-    inputs.actor_name.give_up();
+    inputs.entity_name.give_up();
     inputs.rename.give_up();
     inputs.renaming = None;
     if let Some(field) = inputs.vectors.get_mut(usize::from(panels::VECTOR_POSITION)) {
@@ -10614,8 +10617,11 @@ mod tests {
         assert_eq!(editor.layout, moved.layout, "taken back");
         assert_eq!(editor.readout, moved.readout, "the way of counting back");
         let quiet = log.version;
-        // Unreadable: the opening's, and a line of the log.
-        let written = std::fs::write(&path, words.replacen("layout 2", "layout 9", 1));
+        // Of the version before, whose panels had other names: refused, the opening's, the file
+        // put aside, and a line of the log.
+        let before = words.replacen("layout 3", "layout 2", 1);
+        assert_ne!(before, words);
+        let written = std::fs::write(&path, &before);
         assert!(written.is_ok(), "{written:?}");
         let mut editor = crate::session::Editor::new(crate::history::DEPTH);
         restore_layout(
@@ -10626,6 +10632,12 @@ mod tests {
         );
         assert_eq!(editor.layout, crate::layout::Layout::OPENING);
         assert_eq!(log.version, quiet + 1, "the log says it");
+        assert!(!path.exists(), "not left where the close writes");
+        assert_eq!(
+            std::fs::read_to_string(put_aside(&path)).ok(),
+            Some(before),
+            "put aside"
+        );
         // No file: the opening's, said nowhere.
         let _ = std::fs::remove_dir_all(&folder);
         restore_layout(
@@ -10687,7 +10699,7 @@ mod tests {
     #[test]
     fn a_world_begun_lets_go_of_the_focus_of_the_controls_it_gives_up_alone() {
         for hit in [
-            Hit::ActorName,
+            Hit::EntityName,
             Hit::Colour(panels::ENTITY_COLOUR),
             Hit::Vector(panels::VECTOR_POSITION),
         ] {
@@ -11108,9 +11120,9 @@ mod tests {
     }
 
     /// As a world starts to be made, what edits the world under way is given up: the name typed
-    /// in the details and over a row of the tree, the position typed or dragged, the colour typed,
-    /// a handle dragged. What they showed is put back on the world, no step of undo, while the
-    /// rule that refuses edits already holds: a call waiting then is refused. A drag of another
+    /// in the properties and over a row of the tree, the position typed or dragged, the colour
+    /// typed, a handle dragged. What they showed is put back on the world, no step of undo, while
+    /// the rule that refuses edits already holds: a call waiting then is refused. A drag of another
     /// sort goes on.
     #[test]
     fn what_edits_the_world_under_way_is_given_up_and_put_back_as_a_world_starts_to_be_made() {
@@ -11151,7 +11163,7 @@ mod tests {
         let look = widgets::Look::chart(1.0);
         let text = crate::widgets::test_kit::text(1.0);
         let mut inputs = Inputs::new();
-        inputs.actor_name.start_selected();
+        inputs.entity_name.start_selected();
         inputs.rename.open("Box");
         inputs.renaming = Some(cube);
         let spec = widgets::NumberSpec::new(theme::POSITION_STEP, theme::POSITION_DECIMALS);
@@ -11193,7 +11205,7 @@ mod tests {
             }
         );
         assert!(drag.is_none() && gesture.is_none() && colour_before.is_none());
-        assert!(!inputs.actor_name.is_editing(), "the name typed");
+        assert!(!inputs.entity_name.is_editing(), "the name typed");
         assert!(inputs.renaming.is_none(), "the name typed over a row");
         assert_eq!(inputs.vectors[0].editing(), None, "the position typed");
         assert!(!inputs.colours[0].is_typing(), "the colour typed");
@@ -11393,12 +11405,12 @@ mod tests {
         assert_eq!(pressed_part(&zones, middle(zones.right_rail)), None);
     }
 
-    /// After a press in the body of the details, Delete still removes the actor chosen; after one
-    /// in the content browser, it does not; a press in the view gives the view the hand back with
+    /// After a press in the body of the properties, Delete still removes the entity chosen; after
+    /// one in the file browser, it does not; a press in the view gives the view the hand back with
     /// all its keys; after a button of a rail, of the status bar or of the header, Delete plays and
     /// the letters of the tools wait for a press in the view.
     #[test]
-    fn delete_plays_after_a_press_in_the_details_and_not_after_one_in_the_content_browser() {
+    fn delete_plays_after_a_press_in_the_properties_and_not_after_one_in_the_file_browser() {
         let editor = crate::session::Editor::new(crate::history::DEPTH);
         let zones =
             crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::OPENING);
@@ -11415,9 +11427,12 @@ mod tests {
             Some(pressed) => Hand::after_press(pressed),
             None => panic!("{at:?} gives the hand"),
         };
-        let details = press(in_zone(PanelId::Properties));
-        assert!(details.hears(Action::Remove), "Delete from the details");
-        assert!(!details.hears(Action::ToolMove), "G is the view's");
+        let properties = press(in_zone(PanelId::Properties));
+        assert!(
+            properties.hears(Action::Remove),
+            "Delete from the properties"
+        );
+        assert!(!properties.hears(Action::ToolMove), "G is the view's");
         let browser = press(in_zone(PanelId::Files));
         assert!(!browser.hears(Action::Remove), "Delete kept by the browser");
         assert_eq!(press(middle(zones.view)), Hand::View);
@@ -11457,9 +11472,9 @@ mod tests {
             widgets::Placement::Left
         );
         let rail = crate::ui::Rect::new(1398, 113, 36, 36);
-        let details = Hit::Act(Action::Panel(PanelId::Properties, false));
+        let properties = Hit::Act(Action::Panel(PanelId::Properties, false));
         assert_eq!(
-            placement_of(&zones, details, rail),
+            placement_of(&zones, properties, rail),
             widgets::Placement::Right
         );
         assert_eq!(

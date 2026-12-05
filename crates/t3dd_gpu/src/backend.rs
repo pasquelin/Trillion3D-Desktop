@@ -5,8 +5,10 @@
 
 pub(crate) mod objects;
 pub(crate) mod submit;
+pub(crate) mod surface;
 
 use core::any::Any;
+use core::num::NonZeroU32;
 
 use t3dd_collections::NameId;
 
@@ -16,7 +18,8 @@ use crate::model::handles::AdapterId;
 use crate::model::identity::GpuAdapterInfo;
 use crate::model::path::PathForces;
 use crate::settings::base::{BackendChoice, MetalApi, VulkanBinding};
-use crate::settings::memory::ObjectOptions;
+use crate::settings::memory::{GpuFlightSettings, ObjectOptions, within};
+use crate::settings::surface::SurfaceOptions;
 use crate::settings::tape::TapeOptions;
 use crate::settings::watch::WatchOptions;
 
@@ -27,6 +30,13 @@ pub use objects::{
 pub use submit::{
     BatchKind, BatchList, EncodeReport, KeptBatch, KeptEntry, KeptStale, NativeBatch, ReadRingId,
     SkipReason, SlotRead, SubmitBackend, WaitOutcome,
+};
+pub use surface::{
+    ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,
+    DisplayLinkSink, FinalPath, FinalStep, FrameRateRange, HdrMetadata, LinkUpdate,
+    OutputLastWrite, PresentMode, PresentedKind, PresentedTime, RuntimeImages, SurfaceBackend,
+    SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking, SurfaceTarget,
+    SurfaceWindow, TargetTime, WindowKind,
 };
 
 /// What a runtime of a headset imposes on the device, as plain values read by the module
@@ -62,6 +72,33 @@ pub struct DeviceOptions {
     /// What the parts that watch the card read at its opening: the table of the rings of
     /// reading back.
     pub watch: WatchOptions,
+    /// The table of its surfaces, and what a creation of a surface reads.
+    pub surfaces: SurfaceOptions,
+}
+
+impl DeviceOptions {
+    /// The bound of the cases of image, B: the parts whose reserves of image have their places
+    /// in `gpu.pools.max_per_queue`, the inverse of its rule (at the rule, `task.max_participants`;
+    /// at most 4 096), and never under `gpu.pools.image_cases`. What a realization makes its
+    /// cells of cases for at its opening, and the most parts `claim_image_cases` asks. Read by the
+    /// preparation of the module and by every opening, off the frame.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value outside its range; for a
+    /// `gpu.pools.max_per_queue` whose places hold fewer than `gpu.pools.image_cases` parts,
+    /// naming it; for reservoirs whose places pass its highest bound, naming
+    /// `gpu.pools.max_growth_factor` (`gpu.pools.spare` or `gpu.pools.background` when no growth
+    /// is left to take).
+    pub fn image_case_bound(&self) -> Result<NonZeroU32, GpuError> {
+        let images = within(
+            GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY,
+            GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_RANGE,
+            self.objects.flight.images_in_flight_capacity,
+        )?;
+        let surfaces = self.surfaces.max_surfaces()?.get();
+        self.tapes.case_bound_within(images, surfaces)
+    }
 }
 
 /// What a realization reads before it lists any adapter: one field per part of the layer that
@@ -111,8 +148,16 @@ pub trait GpuBackend: Send {
 /// The device's side of a backend: what an open device asks of its realization. It grows by
 /// supertraits, one trait per part of the layer, so that it stays one trait object and every
 /// method one indirect call.
-pub trait DeviceBackend: Send + Sync + ObjectBackend + SubmitBackend {
+pub trait DeviceBackend:
+    Send + Sync + ObjectBackend + SubmitBackend + DeviceSurfaceBackend
+{
     /// The realization's device itself, read through `GpuDevice::realization` only: cold,
     /// never on the path of an image.
     fn as_any(&self) -> &dyn Any;
+
+    /// Takes `slice_us`, the new value of `gpu.watch.metal_slice_us`, the slice of a wait of
+    /// its watcher in its fallback by slices: called at the service point of the module, once
+    /// per change, never per image; the next wait by slices reads it. A realization that never
+    /// waits by slices does nothing with it.
+    fn set_watch_slice(&self, slice_us: u32);
 }

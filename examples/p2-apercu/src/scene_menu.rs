@@ -1,4 +1,4 @@
-//! The menu of a right click on a row of the tree of the scene: what can be done with the actor of
+//! The menu of a right click on a row of the tree of the scene: what can be done with the entity of
 //! the row, which the right click chose first. The lines of the editor of the style, in its order,
 //! with no rule between them, each with its glyph and its shortcut; the line that locks the moves
 //! carries a tick. A line the engine plays is played by its command; one it has not yet is greyed,
@@ -12,11 +12,11 @@ use crate::widgets::{MenuEntry, MenuItem};
 /// What a line of the menu plays, when the engine has it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SceneAsk {
-    /// The name of the actor opened in its row, to be typed over.
+    /// The name of the entity opened in its row, to be typed over.
     Rename,
-    /// The camera framing the actor.
+    /// The camera framing the entity.
     Frame,
-    /// The actor shown, or hidden.
+    /// The entity shown, or hidden.
     Show,
     /// What is chosen removed.
     Remove,
@@ -62,7 +62,7 @@ const fn waits(label: Label, icon: Icon, shortcut: Shortcut) -> Line {
     }
 }
 
-/// The place of the line that shows or hides the actor: its words follow the actor.
+/// The place of the line that shows or hides the entity: its words follow the entity.
 const SHOW_LINE: usize = 16;
 /// The place of the line that locks the moves: it carries a tick.
 const LOCK_LINE: usize = 15;
@@ -120,7 +120,11 @@ const LINES: [Line; LINE_COUNT] = [
         Icon::Ground,
         Shortcut::Key(Label::KeyEnd),
     ),
-    waits(Label::MenuPilot, Icon::Airplane, Shortcut::Chord("⇧⌘P")),
+    waits(
+        Label::MenuViewThrough,
+        Icon::Airplane,
+        Shortcut::Chord("⇧⌘P"),
+    ),
     waits(Label::MenuLockMovement, Icon::Padlock, Shortcut::None),
     Line {
         label: Label::HideObject,
@@ -136,7 +140,7 @@ const LINES: [Line; LINE_COUNT] = [
     },
 ];
 
-/// What the menu shows of its actor: whether it is shown (the line that hides it, else the one
+/// What the menu shows of its entity: whether it is shown (the line that hides it, else the one
 /// that shows it), and whether every axis of its moves is held (the tick of the lock); why what
 /// edits the world is refused for now, if it is (its lines greyed, their bubble saying why).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,7 +165,7 @@ impl Shortcut {
     }
 }
 
-/// The lines of the menu in `language`, for an actor as `state` says, the keys of the actions
+/// The lines of the menu in `language`, for an entity as `state` says, the keys of the actions
 /// as `shortcuts` hold them. No list is built for them.
 pub(crate) fn lines(
     language: Language,
@@ -326,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_actor_offers_to_show_it_and_the_lock_carries_its_tick() {
+    fn a_hidden_entity_offers_to_show_it_and_the_lock_carries_its_tick() {
         let state = SceneState {
             shown: false,
             locked: true,

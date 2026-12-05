@@ -54,6 +54,15 @@ const MAX_TEXTURES: usize = 16;
 /// `gpu.objects.max_heaps`, which the engine declares and this crate does not see.
 const MAX_HEAPS: usize = 16;
 
+/// The slots of a chunk of the table of the native objects of a device of the tests: a value of
+/// the tests, below the capacity of the table, so that the tests make chunks on demand; not the
+/// default of `gpu.objects.table_chunk_slots`, which the engine declares and this crate does not
+/// see.
+const TABLE_CHUNK_SLOTS: NonZeroUsize = match NonZeroUsize::new(16) {
+    Some(slots) => slots,
+    None => NonZeroUsize::MIN,
+};
+
 /// The cases of the table of resources of a device of the tests: a value of the tests, not the
 /// default of `gpu.table.resource_slots`, which the engine declares and this crate does not see.
 const TABLE_CASES: usize = 16;
@@ -89,6 +98,7 @@ pub(crate) fn options(api: ApiPath) -> OpenOptions {
         max_pipelines: 0,
         max_accels: 0,
         max_heaps: MAX_HEAPS,
+        table_chunk_slots: TABLE_CHUNK_SLOTS,
         close_wait: FAULT_DELAY,
         close_step: CLOSE_STEP,
         snapshots: SNAPSHOTS,

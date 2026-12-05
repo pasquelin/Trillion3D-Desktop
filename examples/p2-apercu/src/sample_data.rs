@@ -322,7 +322,7 @@ pub(crate) static ROWS: &[SampleRow] = &[
     row(PageId::Three, "view.orbit_cursor", (Label::RowOrbitCursor, None), Kind::Toggle, Initial::Bool(false)),
     row(PageId::Three, "view.fly_speed", (Label::RowFlySpeed, Some(Label::RowFlySpeedHelp)), Kind::Slider { min: 0.1, max: 20.0, step: 0.1 }, Initial::Number(4.0)),
     row(PageId::Three, "view.boost", (Label::RowBoost, Some(Label::RowBoostHelp)), Kind::Slider { min: 1.0, max: 10.0, step: 0.5 }, Initial::Number(4.0)),
-    row(PageId::Three, "view.handle_size", (Label::RowGizmoSize, Some(Label::RowGizmoSizeHelp)), Kind::Slider { min: 0.75, max: 2.0, step: 0.05 }, Initial::Number(crate::theme::HANDLE_SIZE)),
+    row(PageId::Three, "view.handle_size", (Label::RowHandleSize, Some(Label::RowHandleSizeHelp)), Kind::Slider { min: 0.75, max: 2.0, step: 0.05 }, Initial::Number(crate::theme::HANDLE_SIZE)),
     row(PageId::Three, "view.surface_align", (Label::RowSurfaceAlign, Some(Label::RowSurfaceAlignHelp)), Kind::Toggle, Initial::Bool(false)),
     row(PageId::Three, "view.surface_offset", (Label::RowSurfaceOffset, Some(Label::RowSurfaceOffsetHelp)), Kind::Slider { min: 0.0, max: 1.0, step: 0.01 }, Initial::Number(0.0)),
     row(PageId::Mcp, "mcp.connect", (Label::McpConnect, Some(Label::McpConnectHelp)), Kind::Toggle, Initial::Bool(true)),
@@ -478,9 +478,9 @@ const SCENE_TEMPLATES: &[Label] = &[
     Label::TemplateBasic,
     Label::TplFirstPerson,
     Label::TplThirdPerson,
-    Label::GmTopDown,
+    Label::SetupTopDown,
     Label::TplCar,
-    Label::GmAircraft,
+    Label::SetupAircraft,
     Label::TplPhotoStudio,
     Label::TplCinema,
     Label::TplArchitecture,
@@ -565,7 +565,7 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
                 &[
                     Label::TplStudio,
                     Label::TplCharacter,
-                    Label::GmVehicle,
+                    Label::SetupVehicle,
                     Label::TplFlight,
                     Label::TplMenu,
                 ],
@@ -737,7 +737,7 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
             (
                 Icon::Person,
                 theme::TINT_CONTROLS,
-                Label::GmAvatar,
+                Label::SetupAvatar,
                 Label::NewAvatarTitle,
             ),
             (".avatar.json", "Avatars"),
@@ -771,7 +771,7 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
 pub(crate) const NEW_TILES_MOST: usize = 12;
 
 /// The count of the fields of a file of the panels: the sky of the scene, then the starting scene,
-/// the avatar, the interface and the map of keys of the game mode, the scene the editor opens, the
+/// the avatar, the interface and the map of keys of the game setup, the scene the editor opens, the
 /// sequence the game starts with, the avatar, the map of keys and the interface of this scene.
 pub(crate) const ASSET_FIELDS: usize = 10;
 
@@ -907,12 +907,12 @@ const fn from_least(step: f64, decimals: usize, min: f64) -> crate::widgets::For
     bounded(step, decimals, (min, f64::INFINITY))
 }
 
-/// The world of the scene, as the web editor's details lay it: the gravity (m/s², the Earth's by
+/// The world of the scene, as the web editor's properties lay it: the gravity (m/s², the Earth's by
 /// default), the height under which a player falling starts again (m).
 pub(crate) static WORLD_FIELDS: [SampleField; 2] = [
     number_field(Label::FieldGravity, from_least(0.1, 2, 0.0), 9.81),
     number_field(
-        Label::FieldKillZ,
+        Label::FieldFallLimit,
         bounded(1.0, 0, (f64::NEG_INFINITY, f64::INFINITY)),
         -30.0,
     ),
@@ -1115,114 +1115,114 @@ const fn positive(step: f64, decimals: usize) -> crate::widgets::FormKind {
 /// half-turn for the height of the view, whatever its size): an empty box, as the web editor's.
 const LOOK_SPEED_BYTES: usize = 16;
 
-/// The groups of the settings of the character the panel of the game mode folds, as the web editor
+/// The groups of the settings of the character the panel of the game setup folds, as the web editor
 /// lays the engine's fields of the character: the title of each, what it holds (the sentence under
 /// its open head), whether it is open at the opening (what a game is tuned by first), its fields
 /// with the engine's defaults (as its sentences give them). The walking ends on how fast the body
 /// turns, as the web editor's row under it.
 pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = [
     (
-        Label::GmWalking,
-        Label::GmWalkingHelp,
+        Label::SetupWalking,
+        Label::SetupWalkingHelp,
         true,
         &[
-            number_field(Label::GmWalkSpeed, positive(0.1, 2), 6.0),
-            number_field(Label::GmAcceleration, positive(0.1, 2), 20.48),
-            number_field(Label::GmFootFriction, positive(0.1, 2), 8.0),
-            number_field(Label::GmGroundBraking, positive(0.1, 2), 20.48),
-            number_field(Label::GmBrakeMultiplier, positive(0.1, 2), 2.0),
-            number_field(Label::GmStickLeastSpeed, positive(0.1, 2), 0.0),
-            number_field(Label::GmStepHeight, positive(0.01, 2), 0.45),
-            number_field(Label::GmMaxSlope, positive(1.0, 3), 44.765),
-            number_field(Label::GmTurnSpeed, positive(30.0, 0), 0.0),
+            number_field(Label::SetupWalkSpeed, positive(0.1, 2), 6.0),
+            number_field(Label::SetupAcceleration, positive(0.1, 2), 20.48),
+            number_field(Label::SetupFootFriction, positive(0.1, 2), 8.0),
+            number_field(Label::SetupGroundBraking, positive(0.1, 2), 20.48),
+            number_field(Label::SetupBrakeMultiplier, positive(0.1, 2), 2.0),
+            number_field(Label::SetupStickLeastSpeed, positive(0.1, 2), 0.0),
+            number_field(Label::SetupStepHeight, positive(0.01, 2), 0.45),
+            number_field(Label::SetupMaxSlope, positive(1.0, 3), 44.765),
+            number_field(Label::SetupTurnSpeed, positive(30.0, 0), 0.0),
         ],
     ),
     (
-        Label::GmJumping,
-        Label::GmJumpingHelp,
+        Label::SetupJumping,
+        Label::SetupJumpingHelp,
         true,
         &[
-            number_field(Label::GmJumpSpeed, positive(0.1, 2), 4.2),
-            number_field(Label::GmJumps, from_least(1.0, 0, 1.0), 1.0),
-            number_field(Label::GmJumpHoldTime, positive(0.01, 2), 0.0),
-            switch_field(Label::GmHeldJumpGravity, true),
-            switch_field(Label::GmKeepJumpSpeed, true),
-            number_field(Label::GmSteerInAir, SHARE, 0.05),
-            number_field(Label::GmAirBoost, positive(0.1, 2), 2.0),
-            number_field(Label::GmAirBoostBelow, positive(0.01, 2), 0.25),
-            number_field(Label::GmGravityShare, positive(0.1, 2), 1.0),
-            number_field(Label::GmAirBraking, positive(0.1, 2), 0.0),
-            number_field(Label::GmAirSideFriction, positive(0.1, 2), 0.0),
-            number_field(Label::GmFallSpeedMost, positive(1.0, 0), 40.0),
+            number_field(Label::SetupJumpSpeed, positive(0.1, 2), 4.2),
+            number_field(Label::SetupJumps, from_least(1.0, 0, 1.0), 1.0),
+            number_field(Label::SetupJumpHoldTime, positive(0.01, 2), 0.0),
+            switch_field(Label::SetupHeldJumpGravity, true),
+            switch_field(Label::SetupKeepJumpSpeed, true),
+            number_field(Label::SetupSteerInAir, SHARE, 0.05),
+            number_field(Label::SetupAirBoost, positive(0.1, 2), 2.0),
+            number_field(Label::SetupAirBoostBelow, positive(0.01, 2), 0.25),
+            number_field(Label::SetupGravityShare, positive(0.1, 2), 1.0),
+            number_field(Label::SetupAirBraking, positive(0.1, 2), 0.0),
+            number_field(Label::SetupAirSideFriction, positive(0.1, 2), 0.0),
+            number_field(Label::SetupFallSpeedMost, positive(1.0, 0), 40.0),
         ],
     ),
     (
-        Label::GmBody,
-        Label::GmBodyHelp,
+        Label::SetupBody,
+        Label::SetupBodyHelp,
         false,
-        &[number_field(Label::GmEyeHeight, positive(0.01, 2), 1.52)],
+        &[number_field(Label::SetupEyeHeight, positive(0.01, 2), 1.52)],
     ),
     (
-        Label::GmWeight,
-        Label::GmWeightHelp,
+        Label::SetupWeight,
+        Label::SetupWeightHelp,
         false,
         &[
-            number_field(Label::GmMass, positive(1.0, 0), 100.0),
-            number_field(Label::GmPushStrength, positive(1.0, 0), 250.0),
+            number_field(Label::SetupMass, positive(1.0, 0), 100.0),
+            number_field(Label::SetupPushStrength, positive(1.0, 0), 250.0),
         ],
     ),
     (
-        Label::GmView,
-        Label::GmViewHelp,
+        Label::SetupView,
+        Label::SetupViewHelp,
         true,
         &[
             (
-                Label::GmLookSpeed,
+                Label::SetupLookSpeed,
                 crate::widgets::FormKind::Text(LOOK_SPEED_BYTES, 1),
                 false,
                 crate::widgets::FormValue::Text(""),
             ),
-            number_field(Label::GmLookDown, free(1.0, 0), -89.0),
-            number_field(Label::GmLookUp, free(1.0, 0), 89.0),
-            number_field(Label::GmHeadBob, positive(0.001, 3), 0.035),
-            number_field(Label::GmLandingDip, positive(0.01, 2), 0.06),
+            number_field(Label::SetupLookDown, free(1.0, 0), -89.0),
+            number_field(Label::SetupLookUp, free(1.0, 0), 89.0),
+            number_field(Label::SetupHeadBob, positive(0.001, 3), 0.035),
+            number_field(Label::SetupLandingDip, positive(0.01, 2), 0.06),
         ],
     ),
     (
-        Label::GmCrouching,
-        Label::GmCrouchingHelp,
+        Label::SetupCrouching,
+        Label::SetupCrouchingHelp,
         false,
         &[
-            switch_field(Label::GmCanCrouch, false),
-            number_field(Label::GmCrouchHeight, positive(0.01, 2), 0.8),
-            number_field(Label::GmCrouchSpeed, positive(0.1, 2), 3.0),
-            switch_field(Label::GmCrouchFromFeet, false),
+            switch_field(Label::SetupCanCrouch, false),
+            number_field(Label::SetupCrouchHeight, positive(0.01, 2), 0.8),
+            number_field(Label::SetupCrouchSpeed, positive(0.1, 2), 3.0),
+            switch_field(Label::SetupCrouchFromFeet, false),
         ],
     ),
     (
-        Label::GmSwimming,
-        Label::GmSwimmingHelp,
+        Label::SetupSwimming,
+        Label::SetupSwimmingHelp,
         false,
         &[
-            switch_field(Label::GmCanSwim, true),
-            number_field(Label::GmSwimSpeed, positive(0.1, 2), 3.0),
-            number_field(Label::GmSwimBraking, positive(0.1, 2), 0.0),
-            number_field(Label::GmBuoyancy, positive(0.1, 2), 1.0),
-            number_field(Label::GmFluidFriction, positive(0.1, 2), 0.3),
-            switch_field(Label::GmFlying, false),
-            number_field(Label::GmFlySpeed, positive(0.1, 2), 6.0),
-            number_field(Label::GmFlyBraking, positive(0.1, 2), 0.0),
+            switch_field(Label::SetupCanSwim, true),
+            number_field(Label::SetupSwimSpeed, positive(0.1, 2), 3.0),
+            number_field(Label::SetupSwimBraking, positive(0.1, 2), 0.0),
+            number_field(Label::SetupBuoyancy, positive(0.1, 2), 1.0),
+            number_field(Label::SetupFluidFriction, positive(0.1, 2), 0.3),
+            switch_field(Label::SetupFlying, false),
+            number_field(Label::SetupFlySpeed, positive(0.1, 2), 6.0),
+            number_field(Label::SetupFlyBraking, positive(0.1, 2), 0.0),
         ],
     ),
     (
-        Label::GmSimulation,
-        Label::GmSimulationHelp,
+        Label::SetupSimulation,
+        Label::SetupSimulationHelp,
         false,
         &[
-            number_field(Label::GmBrakingStep, positive(0.001, 4), 1.0 / 33.0),
-            number_field(Label::GmLongestStep, positive(0.01, 2), 0.05),
-            number_field(Label::GmSubsteps, from_least(1.0, 0, 1.0), 8.0),
-            number_field(Label::GmApexTries, positive(1.0, 0), 2.0),
+            number_field(Label::SetupBrakingStep, positive(0.001, 4), 1.0 / 33.0),
+            number_field(Label::SetupLongestStep, positive(0.01, 2), 0.05),
+            number_field(Label::SetupSubsteps, from_least(1.0, 0, 1.0), 8.0),
+            number_field(Label::SetupApexTries, positive(1.0, 0), 2.0),
         ],
     ),
 ];

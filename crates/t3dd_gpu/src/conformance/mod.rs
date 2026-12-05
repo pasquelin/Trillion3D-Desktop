@@ -16,8 +16,14 @@
 //! (`Fixed (format)`): its tapes are the same on every realization, so that their footprints
 //! compare; none is a value of behaviour of the engine.
 //!
+//! Before its first encoding that follows a creation, a case plays a service point outside the
+//! module (`service_point`), then holds every object it made ready: an object a realization
+//! makes resident at the service point that follows its creation is named as a game names it.
+//! One case alone encodes before, by its own way: the residency of an allocation of its own.
+//!
 //! Off the frame: a case allocates, makes and destroys its objects. The suite is compiled only
-//! under the option `conformance`, which the tests of the realizations alone turn on.
+//! under the option `conformance`, which the tests of the realizations alone turn on, and for
+//! the tests of this crate.
 
 mod copies;
 mod cuts;
@@ -25,8 +31,13 @@ mod indirect;
 mod readback;
 mod residency;
 mod retire;
+mod service;
+mod surface;
 mod timelines;
 
+pub use service::service_point;
+
+use core::cell::Cell;
 use core::time::Duration;
 use std::time::Instant;
 
@@ -37,12 +48,16 @@ use t3dd_reflect::shape::Fnv;
 use crate::backend::BackendOptions;
 use crate::backend::DeviceOptions;
 use crate::backend::objects::{NativeQueue, NativeWait};
-use crate::backend::submit::{BatchKind, BatchList, EncodeReport, NativeBatch, SkipReason};
+use crate::backend::submit::{
+    BatchKind, BatchList, EncodeReport, KeptBatch, NativeBatch, SkipReason,
+};
 use crate::conformance::cuts::AFTER_COPY;
 use crate::device::GpuDevice;
 use crate::memory::kinds::{
-    BufferDesc, BufferUsage, DeviceObject, MemoryKind, TextureDesc, TextureFormat, TextureUsage,
+    BufferDesc, BufferUsage, DeviceObject, MemoryKind, ResourceState, TextureDesc, TextureFormat,
+    TextureUsage,
 };
+use crate::memory::range_buffer::RangeBuffer;
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, TextureId};
 use crate::queue::QueueRole;
@@ -67,6 +82,16 @@ pub enum ConformanceCase {
     /// Uploads of several sizes, each slice marked with its own byte, each copied into its own
     /// place: no slice overlaps another.
     UploadSlices,
+    /// A buffer filled whole with a word whose four bytes are alike: every word holds it.
+    OneByteFill,
+    /// A narrow texture written by a copy of rows, read back whole: each row at its step.
+    NarrowTextureReadWhole,
+    /// A buffer that ends with its last row of texels, no step after it, copied into a
+    /// texture: the texels arrive; one byte less is refused.
+    PackedLastRow,
+    /// A range of a buffer of ranges written off the copy step, sent by copies between
+    /// buffers: it arrives whole.
+    RangeOffCopyStep,
     /// A write, a cut, then a copy that reads what was written, in one batch; a texture whose
     /// layout a cut changes between its copies.
     CutBetweenWriteAndRead,
@@ -92,16 +117,34 @@ pub enum ConformanceCase {
     /// A resource of an allocation of its own, named in the batch of its creation: executed,
     /// or skipped and counted as not resident yet; the case says which.
     OwnAllocationInItsCreationImage,
+    /// A surface off screen acquires and presents a cleared output on `copy`: one time per
+    /// present, at the number of its ticket.
+    SurfacePresentsWithItsTimes,
+    /// An image of a surface let go comes back at the next acquisition, the takes never
+    /// growing.
+    SurfaceImageLetGoComesBack,
+    /// An image of a chain recreated is refused (`gpu.stale_handle`), never presented.
+    SurfaceImageOfAChainPassedIsRefused,
+    /// An output without the use of a source of copies or of another format is refused
+    /// (`gpu.usage_mismatch`), one of another size too (`gpu.out_of_bounds`), the image held
+    /// and taken back at the next acquisition.
+    SurfaceOutputIsChecked,
+    /// A number of images and a mode asked at the creation are kept, or refused by their name.
+    SurfaceImagesAndModeAtCreation,
 }
 
 impl ConformanceCase {
     /// Fixed (structure): every case, in the order the suite plays them.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 24] = [
         Self::BufferCopy,
         Self::TextureCopy,
         Self::BufferFill,
         Self::TextureClear,
         Self::UploadSlices,
+        Self::OneByteFill,
+        Self::NarrowTextureReadWhole,
+        Self::PackedLastRow,
+        Self::RangeOffCopyStep,
         Self::CutBetweenWriteAndRead,
         Self::QueueValues,
         Self::WaitAcrossQueues,
@@ -112,6 +155,11 @@ impl ConformanceCase {
         Self::DiscardedKeptEntry,
         Self::ReadOnceWritten,
         Self::OwnAllocationInItsCreationImage,
+        Self::SurfacePresentsWithItsTimes,
+        Self::SurfaceImageLetGoComesBack,
+        Self::SurfaceImageOfAChainPassedIsRefused,
+        Self::SurfaceOutputIsChecked,
+        Self::SurfaceImagesAndModeAtCreation,
     ];
 
     /// Its name, as a report of the suite says it.
@@ -122,6 +170,10 @@ impl ConformanceCase {
             Self::BufferFill => "a_fill_writes_every_word",
             Self::TextureClear => "a_clear_writes_its_colour",
             Self::UploadSlices => "upload_slices_never_overlap_on_every_backend",
+            Self::OneByteFill => "a_fill_of_one_byte_value_writes_every_word",
+            Self::NarrowTextureReadWhole => "a_narrow_texture_is_read_back_whole",
+            Self::PackedLastRow => "a_packed_last_row_reaches_the_texture",
+            Self::RangeOffCopyStep => "a_range_off_the_copy_step_arrives_whole",
             Self::CutBetweenWriteAndRead => "a_cut_orders_a_write_before_its_read",
             Self::QueueValues => "queue_values_follow_their_submissions",
             Self::WaitAcrossQueues => "a_wait_orders_two_queues",
@@ -132,13 +184,20 @@ impl ConformanceCase {
             Self::DiscardedKeptEntry => "a_discarded_kept_entry_touches_only_its_token",
             Self::ReadOnceWritten => "a_slot_is_read_once_its_writer_is_done",
             Self::OwnAllocationInItsCreationImage => "own_allocation_named_in_its_creation_image",
+            Self::SurfacePresentsWithItsTimes => "an_offscreen_surface_presents_with_its_times",
+            Self::SurfaceImageLetGoComesBack => "an_image_let_go_comes_back",
+            Self::SurfaceImageOfAChainPassedIsRefused => "an_image_of_a_chain_passed_is_refused",
+            Self::SurfaceOutputIsChecked => "an_output_is_checked_before_its_copy",
+            Self::SurfaceImagesAndModeAtCreation => "images_and_mode_kept_or_refused_by_name",
         }
     }
 
     /// Whether a realization may skip its commands for `reason` and count them, where the
     /// reference executes them: an allocation of its own is not resident before the service
     /// point that follows its creation on some APIs (§3.8); a realization that does not carry
-    /// kept forms refuses them (`gpu.path_blocked`, the contract of `encode_kept`).
+    /// kept forms refuses them (`gpu.path_blocked`, the contract of `encode_kept`); a fill of a
+    /// word whose bytes differ waits, under an API that fills by bytes, for the kernel that
+    /// writes it, and is skipped by its path until then. A fill of one byte value never is.
     const fn may_be_skipped(self, reason: SkipReason) -> bool {
         matches!(
             (self, reason),
@@ -146,7 +205,7 @@ impl ConformanceCase {
                 Self::OwnAllocationInItsCreationImage,
                 SkipReason::NotResidentYet
             ) | (
-                Self::KeptFormAfterDestroy | Self::DiscardedKeptEntry,
+                Self::KeptFormAfterDestroy | Self::DiscardedKeptEntry | Self::BufferFill,
                 SkipReason::PathBlocked
             )
         )
@@ -160,6 +219,10 @@ impl ConformanceCase {
             Self::BufferFill => copies::buffer_fill(stage),
             Self::TextureClear => copies::texture_clear(stage),
             Self::UploadSlices => copies::upload_slices(stage),
+            Self::OneByteFill => copies::one_byte_fill(stage),
+            Self::NarrowTextureReadWhole => copies::narrow_texture_read_whole(stage),
+            Self::PackedLastRow => copies::packed_last_row(stage),
+            Self::RangeOffCopyStep => copies::range_off_the_copy_step(stage),
             Self::CutBetweenWriteAndRead => cuts::write_cut_read(stage),
             Self::QueueValues => timelines::queue_values(stage),
             Self::WaitAcrossQueues => timelines::wait_across_queues(stage),
@@ -170,6 +233,11 @@ impl ConformanceCase {
             Self::DiscardedKeptEntry => retire::discarded_kept_entry(stage),
             Self::ReadOnceWritten => readback::read_once_written(stage),
             Self::OwnAllocationInItsCreationImage => residency::own_allocation(stage),
+            Self::SurfacePresentsWithItsTimes => surface::presents_with_its_times(stage),
+            Self::SurfaceImageLetGoComesBack => surface::image_let_go_comes_back(stage),
+            Self::SurfaceImageOfAChainPassedIsRefused => surface::chain_passed_is_refused(stage),
+            Self::SurfaceOutputIsChecked => surface::output_is_checked(stage),
+            Self::SurfaceImagesAndModeAtCreation => surface::images_and_mode(stage),
         }
     }
 }
@@ -299,6 +367,8 @@ const READ_SLOTS: u32 = 4;
 /// Fixed (structure): the bytes of a case of that ring, what the largest reading of the suite
 /// takes with its rows padded on any alignment of the slices of the upload ring an API asks.
 const READ_SLOT_BYTES: u64 = 16_384;
+/// Fixed (structure): the ranges of the buffer of ranges of a case.
+const RANGE_BUFFER_RANGES: u32 = 2;
 /// Fixed (format): the name of the memory account of the objects of the suite.
 const ACCOUNT: &str = "gpu.conformance";
 /// Fixed (format): the name of the objects of the suite.
@@ -311,6 +381,9 @@ struct Stage<'d> {
     deadline: Instant,
     ring: ReadbackRing,
     made: Vec<DeviceObject>,
+    /// Whether an object was made since the last service point the stage played, its ring of
+    /// reading back included.
+    unserved: Cell<bool>,
     account: MemoryAccount,
     name: NameId,
 }
@@ -330,6 +403,8 @@ impl<'d> Stage<'d> {
             deadline: Instant::now() + patience,
             ring,
             made: Vec::new(),
+            // The ring of reading back is made: a service point before its first use.
+            unserved: Cell::new(true),
             account,
             name,
         })
@@ -359,7 +434,26 @@ impl<'d> Stage<'d> {
             .create_buffer(&desc, None)
             .map_err(|error| CaseFailure::refused("a buffer is made", error))?;
         self.made.push(DeviceObject::Buffer(buffer));
+        self.unserved.set(true);
         Ok(buffer)
+    }
+
+    /// A buffer of ranges of `bytes` bytes, at most two ranges, that copies write and read: the
+    /// case destroys it.
+    fn range_buffer(&mut self, bytes: u64) -> Result<RangeBuffer, CaseFailure> {
+        let desc = BufferDesc {
+            bytes,
+            kind: MemoryKind::Device,
+            usage: BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION),
+            account: self.account,
+            name: self.name,
+        };
+        let ranges = self
+            .device
+            .create_range_buffer(&desc, RANGE_BUFFER_RANGES)
+            .map_err(|error| CaseFailure::refused("a buffer of ranges is made", error))?;
+        self.unserved.set(true);
+        Ok(ranges)
     }
 
     /// A buffer of `bytes` bytes that copies, fills and reads back take as source and target.
@@ -395,6 +489,7 @@ impl<'d> Stage<'d> {
             .create_texture(&desc, None)
             .map_err(|error| CaseFailure::refused("a texture is made", error))?;
         self.made.push(DeviceObject::Texture(texture));
+        self.unserved.set(true);
         Ok(texture)
     }
 
@@ -491,8 +586,55 @@ impl<'d> Stage<'d> {
     }
 
     /// Encodes `tapes`, in their order, into one native batch outside any image, for `role`:
-    /// the batch and the report of the encoding.
+    /// the batch and the report of the encoding. An object made since the last service point
+    /// the stage played: a service point first, then every object made ready, as a game names
+    /// them.
     fn encode(
+        &self,
+        role: QueueRole,
+        tapes: &[&CommandTape],
+    ) -> Result<(NativeBatch, EncodeReport), CaseFailure> {
+        self.serve_made()?;
+        self.encode_unserved(role, tapes)
+    }
+
+    /// An object made since the last service point the stage played: a service point, then
+    /// every object made ready, as a game names them; nothing otherwise.
+    fn serve_made(&self) -> Result<(), CaseFailure> {
+        if self.unserved.get() {
+            service_point(self.device).map_err(|error| {
+                CaseFailure::refused("a service point outside the module is played", error)
+            })?;
+            self.unserved.set(false);
+            let ready = |object: &DeviceObject| match *object {
+                DeviceObject::Buffer(buffer) => self.device.buffer_state(buffer),
+                DeviceObject::Texture(texture) => self.device.texture_state(texture),
+                _ => ResourceState::Ready,
+            };
+            holds(
+                self.made
+                    .iter()
+                    .all(|object| ready(object) == ResourceState::Ready),
+                "made resident by the service point that follows its creation",
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Makes the kept form of `tape` for the main queue, as a game makes one after its objects
+    /// are served (`serve_made`): the realization's answer, or a failure of the stage.
+    fn encode_kept(&self, tape: &CommandTape) -> Result<Result<KeptBatch, GpuError>, CaseFailure> {
+        self.serve_made()?;
+        Ok(self.device.backend_ref().encode_kept(
+            tape,
+            &self.device.handles(),
+            self.native(QueueRole::Main),
+        ))
+    }
+
+    /// Encodes `tapes` as `encode` does, without the service point that follows a creation:
+    /// the way of the case of the residency alone.
+    fn encode_unserved(
         &self,
         role: QueueRole,
         tapes: &[&CommandTape],
@@ -706,6 +848,75 @@ mod tests {
             "{}: {outcome:?}",
             case.name()
         );
+    }
+
+    #[test]
+    fn a_stage_serves_its_ring_before_its_first_batch() {
+        let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
+        let stage =
+            Stage::open(&device, PATIENCE).unwrap_or_else(|error| panic!("a stage: {error:?}"));
+        // Its ring of reading back made, no other object: the first batch follows a service
+        // point all the same, which opens the background regions.
+        let tape = stage
+            .copies(QueueRole::Main, |_| Ok(()))
+            .unwrap_or_else(|error| panic!("a tape: {error:?}"));
+        let (batch, _) = stage
+            .encode(QueueRole::Main, &[&tape])
+            .unwrap_or_else(|error| panic!("a batch: {error:?}"));
+        assert!(device.begin_background_region().is_ok());
+        assert!(stage.submit(QueueRole::Main, batch, &[]).is_ok());
+    }
+
+    #[test]
+    fn a_stage_serves_its_objects_before_a_kept_form() {
+        let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
+        let mut stage =
+            Stage::open(&device, PATIENCE).unwrap_or_else(|error| panic!("a stage: {error:?}"));
+        let filled = stage
+            .copy_buffer(16)
+            .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
+        let tape = stage
+            .copies(QueueRole::Main, |pass| {
+                pass.fill_buffer(whole(filled, 16), 0);
+                Ok(())
+            })
+            .unwrap_or_else(|error| panic!("a tape: {error:?}"));
+        // A kept form follows a service point, as a batch does: the background regions open.
+        let kept = stage
+            .encode_kept(&tape)
+            .unwrap_or_else(|error| panic!("the stage: {error:?}"))
+            .unwrap_or_else(|error| panic!("a kept form: {error}"));
+        assert!(device.begin_background_region().is_ok());
+        let backend = device.backend_ref();
+        assert!(backend.retire(kept.slot()).is_ok());
+    }
+
+    #[test]
+    fn only_the_fill_of_a_word_waits_for_a_fill_of_words() {
+        let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
+        let Some(reference) = device.realization().downcast_ref::<ReferenceDevice>() else {
+            panic!("a device of the reference backend");
+        };
+        // A realization that fills by bytes: the fill of words of differing bytes is skipped by
+        // its path, as the design lets it; a case that only fills to prepare its bytes is played.
+        reference.fill_by_bytes(true);
+        assert_eq!(
+            play(&device, ConformanceCase::BufferFill, PATIENCE),
+            CaseOutcome::SkippedAndCounted {
+                reason: SkipReason::PathBlocked
+            }
+        );
+        for case in ConformanceCase::ALL
+            .into_iter()
+            .filter(|case| *case != ConformanceCase::BufferFill)
+        {
+            let outcome = play(&device, case, PATIENCE);
+            assert!(
+                matches!(outcome, CaseOutcome::Played { .. }),
+                "{}: {outcome:?}",
+                case.name()
+            );
+        }
     }
 
     #[test]

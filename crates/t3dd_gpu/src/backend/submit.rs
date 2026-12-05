@@ -362,6 +362,8 @@ pub enum WaitOutcome {
     Lost,
     /// The wait was cut (`SubmitBackend::cut_wait`): never a deadline passed.
     Cut,
+    /// The wait was woken (`SubmitBackend::wake_wait`): not final, and never a deadline passed.
+    Woken,
 }
 
 /// A ring of reading back to the processor: its rank in the table of the realization
@@ -414,7 +416,8 @@ pub trait SubmitBackend: Send + Sync {
     /// encoded is skipped and counted by its reason; a `read_back` takes its case from free to
     /// writing, or is skipped (`gpu.readback_in_use`). `part` is the rank of the part of the
     /// encoding node that calls, under `gpu.pools.max_per_queue`: a realization takes its
-    /// reserve of the image by it. No wait, no allocation.
+    /// reserve of the image by it. An empty block opens the batch as another does: the present
+    /// of a surface on `copy` opens its batch so. No wait, no allocation.
     fn encode(
         &self,
         block: &[&CommandTape],
@@ -422,6 +425,25 @@ pub trait SubmitBackend: Send + Sync {
         part: u32,
         out: &mut NativeBatch,
     ) -> EncodeReport;
+
+    /// Takes the reserves of the image that holds the region of image `region`, for the
+    /// `parts` first parts of its encoding, on every native queue, before anything of the image
+    /// is recorded and before any image of a surface is acquired (§3.10): each reserve kept
+    /// when it is free and borrowed by nobody, exchanged otherwise for a free one of the spare
+    /// reservoir, else of the background reservoir of its family. Keeps `region` and the count
+    /// of the parts taken, which `encode` of a batch of image reads: the parts taken, at least
+    /// 1 (a realization that takes none is read as the refusal of its spare reservoir), at most
+    /// `parts` and at most the cases made; the cases a growth of the workers asks are made at
+    /// the next service point. Called by `GpuDevice::claim_image_cases` alone. No wait, no
+    /// allocation.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.pool_exhausted` (`reservoir: "spare"`) when no free reserve is left to exchange: the
+    /// cases exchanged before stay so, their reserves free for the next image of `region`;
+    /// `gpu.usage_mismatch` for a case found empty (two images of one device at once);
+    /// `gpu.out_of_bounds` for a region outside the ring.
+    fn reserve_image_pools(&self, region: u32, parts: u32) -> Result<u32, GpuError>;
 
     /// Makes the native form of `tape`, kept, for `queue`, in a kept pool, at the service point
     /// of the module, outside the image: the only way to make a `KeptBatch`. A form is faithful
@@ -496,6 +518,14 @@ pub trait SubmitBackend: Send + Sync {
     /// wait of its closing counts. Called by the stop of the module and by the drop of the part
     /// that watches, each after it set the stop (§3.11).
     fn cut_wait(&self);
+
+    /// Wakes the wait of the watcher, from any thread, without a wait nor an allocation: the
+    /// `wait_any` in progress returns `WaitOutcome::Woken` at once; posed while no wait is in
+    /// progress, it is kept, and the next wait returns `Woken` at once, once. A wait that ends
+    /// on `Reached` may take a wake posed during it with it. Never final, unlike a cut. Called
+    /// by an arm or a wait of a tool lower than the value the watcher awaits, or of a nearer
+    /// deadline (§3.11).
+    fn wake_wait(&self);
 
     /// Makes a ring of reading back of `slots` cases of `slot_bytes` bytes each: a native
     /// object of kind `Readback`, counted as a buffer. Off the frame.

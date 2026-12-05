@@ -4,10 +4,10 @@
 //!
 //! - those that act on what is chosen in the scene (remove it, hide it, frame it, choose nothing)
 //!   play while the hand is in the view, in the tree of the scene, or in any other panel of the
-//!   editor of the scene (the details, the log, the history, the things to place…), in its zone or
-//!   in a window of its own;
-//! - the panels of content (the content browser, the library) keep these keys for themselves, even
-//!   while nothing is chosen in them, so that no actor is removed from there by the way;
+//!   editor of the scene (the properties, the log, the history, the things to place…), in its zone
+//!   or in a window of its own;
+//! - the panels of content (the file browser, the library) keep these keys for themselves, even
+//!   while nothing is chosen in them, so that no entity is removed from there by the way;
 //! - those of the view alone (the letters of the tools, the flight of the camera, the keys of the
 //!   swarm) play only while the view has the hand.
 //!
@@ -30,7 +30,7 @@ pub(crate) enum Hand {
     /// A panel of the editor of the scene, the tree among them (none: a bar of the frame): the
     /// keys that act on what is chosen play, not those of the view alone.
     ScenePanel(Option<PanelId>),
-    /// A panel of content (the content browser, the library): no key of the scene plays.
+    /// A panel of content (the file browser, the library): no key of the scene plays.
     ContentPanel(PanelId),
 }
 
@@ -89,7 +89,7 @@ mod tests {
     use super::*;
 
     /// What acts on what is chosen plays from the view and from every panel of the scene (the
-    /// details as the tree), never from the content browser nor the library; the keys of the view
+    /// properties as the tree), never from the file browser nor the library; the keys of the view
     /// alone only from the view; those of the whole editor from everywhere.
     #[test]
     fn a_key_plays_where_its_sort_of_hand_is() {
@@ -99,19 +99,19 @@ mod tests {
             Action::HideChosen,
             Action::ChooseNone,
         ];
-        let details = Hand::ScenePanel(Some(PanelId::Properties));
+        let properties = Hand::ScenePanel(Some(PanelId::Properties));
         let browser = Hand::ContentPanel(PanelId::Files);
         for action in on_chosen {
             assert!(Hand::View.hears(action), "{action:?}");
-            assert!(details.hears(action), "{action:?} from the details");
+            assert!(properties.hears(action), "{action:?} from the properties");
             assert!(!browser.hears(action), "{action:?} from the browser");
         }
         for action in [Action::ToolMove, Action::CameraBack, Action::TogglePause] {
             assert!(Hand::View.hears(action), "{action:?}");
-            assert!(!details.hears(action), "{action:?} from a panel");
+            assert!(!properties.hears(action), "{action:?} from a panel");
             assert!(!browser.hears(action), "{action:?} from the browser");
         }
-        for hand in [Hand::View, details, browser] {
+        for hand in [Hand::View, properties, browser] {
             assert!(
                 hand.hears(Action::Undo) && hand.hears(Action::Settings(true)),
                 "{hand:?}"
@@ -119,8 +119,8 @@ mod tests {
         }
     }
 
-    /// A press in the document gives the hand to it; in the tree, the details or any other panel
-    /// of the scene (its zone or its window of its own), to a panel of the scene; in the content
+    /// A press in the document gives the hand to it; in the tree, the properties or any other panel
+    /// of the scene (its zone or its window of its own), to a panel of the scene; in the file
     /// browser or the library, to a panel of content; a button of a rail, of the header or of the
     /// status bar, to the editor of the scene: the view loses its letters of tools, Delete stays.
     #[test]
@@ -152,15 +152,15 @@ mod tests {
     /// bar's hand goes to the view once the view takes the room.
     #[test]
     fn the_hand_of_a_panel_shown_no_more_goes_to_the_view() {
-        let details = Hand::ScenePanel(Some(PanelId::Properties));
+        let properties = Hand::ScenePanel(Some(PanelId::Properties));
         let browser = Hand::ContentPanel(PanelId::Files);
         let none_shown = |_: PanelId| false;
         let all_shown = |_: PanelId| true;
-        for hand in [details, browser] {
+        for hand in [properties, browser] {
             assert_eq!(hand.following(none_shown, false), Hand::View, "{hand:?}");
             assert_eq!(hand.following(all_shown, false), hand, "{hand:?}");
         }
-        let maximized = details.following(none_shown, true);
+        let maximized = properties.following(none_shown, true);
         assert!(
             maximized.hears(Action::ToggleMaximize),
             "⇧Space gives it back"

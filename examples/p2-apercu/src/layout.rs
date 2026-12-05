@@ -83,7 +83,7 @@ const OPENING_ORDER: [PanelId; PANEL_COUNT] = [
     PanelId::SceneTree,
     PanelId::Properties,
     PanelId::Quality,
-    PanelId::GameMode,
+    PanelId::GameSetup,
     PanelId::Files,
     PanelId::Library,
     PanelId::Log,
@@ -190,9 +190,13 @@ impl Layout {
     }
 }
 
-/// The first line of the file of the layout: what it is and the version of its writing. A file
-/// of another version is not read.
-const FILE_HEAD: &str = "trillion3d-editor-layout 2";
+/// The first word of the file of the layout: what it is. Its version follows it on the line.
+const FILE_KIND: &str = "trillion3d-editor-layout";
+
+/// The version of the writing of the file of the layout. A file of another version is refused,
+/// never read through old words: version 3 named the panels `scene_tree`, `properties` and
+/// `game_setup`.
+const FILE_VERSION: u32 = 3;
 
 /// The name of the file of the layout, in the folder of the person's preferences of the program.
 pub(crate) const FILE_NAME: &str = "layout.txt";
@@ -207,7 +211,7 @@ pub(crate) const PREFERENCES_FOLDER: &str = "Library/Application Support";
 pub(crate) fn written(layout: &Layout, open: &[bool; PANEL_COUNT], readout: ReadoutMode) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
-    let _ = writeln!(out, "{FILE_HEAD}");
+    let _ = writeln!(out, "{FILE_KIND} {FILE_VERSION}");
     let flag = |on: bool| u8::from(on);
     for panel in layout.order {
         let zone = PanelZone::NAMES[layout.zone(panel).index()];
@@ -258,8 +262,15 @@ pub(crate) type Kept = (Layout, [bool; PANEL_COUNT], ReadoutMode);
 /// unknown. Nothing is half read; a file without a way of counting says the default one.
 pub(crate) fn read(text: &str) -> Result<Kept, String> {
     let mut lines = text.lines();
-    if lines.next() != Some(FILE_HEAD) {
-        return Err(format!("its first line is not « {FILE_HEAD} »"));
+    let head = lines.next().unwrap_or_default();
+    let version = head
+        .strip_prefix(FILE_KIND)
+        .and_then(|rest| rest.strip_prefix(' '))
+        .ok_or_else(|| format!("its first line is not « {FILE_KIND} {FILE_VERSION} »"))?;
+    if version.parse() != Ok(FILE_VERSION) {
+        return Err(format!(
+            "it is of version {version}, this editor reads only version {FILE_VERSION}"
+        ));
     }
     let mut layout = Layout::OPENING;
     let mut open = [false; PANEL_COUNT];
@@ -402,7 +413,7 @@ mod tests {
         let mut layout = Layout::OPENING;
         assert_eq!(
             railed(&layout, PanelZone::RightBottom),
-            [PanelId::Properties, PanelId::Quality, PanelId::GameMode]
+            [PanelId::Properties, PanelId::Quality, PanelId::GameSetup]
         );
         layout.place(PanelId::Palette, PanelZone::RightBottom, 1);
         assert_eq!(layout.zone(PanelId::Palette), PanelZone::RightBottom);
@@ -412,7 +423,7 @@ mod tests {
                 PanelId::Properties,
                 PanelId::Palette,
                 PanelId::Quality,
-                PanelId::GameMode
+                PanelId::GameSetup
             ]
         );
         assert_eq!(railed(&layout, PanelZone::Left), [PanelId::Generation]);
@@ -427,10 +438,10 @@ mod tests {
         layout.place(PanelId::Files, PanelZone::LeftBottom, 0);
         assert_eq!(railed(&layout, PanelZone::LeftBottom), [PanelId::Files]);
         // Within its own zone: a new rank.
-        layout.place(PanelId::GameMode, PanelZone::RightBottom, 0);
+        layout.place(PanelId::GameSetup, PanelZone::RightBottom, 0);
         assert_eq!(
             railed(&layout, PanelZone::RightBottom)[0],
-            PanelId::GameMode
+            PanelId::GameSetup
         );
         assert_eq!(railed(&layout, PanelZone::RightBottom).len(), 5);
     }
@@ -442,7 +453,7 @@ mod tests {
         assert!(!layout.railed(PanelId::Quality));
         assert_eq!(
             railed(&layout, PanelZone::RightBottom),
-            [PanelId::Properties, PanelId::GameMode]
+            [PanelId::Properties, PanelId::GameSetup]
         );
         assert_eq!(layout.zone(PanelId::Quality), PanelZone::RightBottom);
         layout.set_railed(PanelId::Quality, true);
@@ -460,7 +471,7 @@ mod tests {
         layout.sizes.left = 412.5;
         layout.sizes.left_split = 0.3;
         layout.sizes.end_split = 0.25;
-        // The details in a window of their own, the game mode open in their zone meanwhile.
+        // The properties in a window of their own, the game setup open in their zone meanwhile.
         let frame = Frame {
             x: -1200.5,
             y: 40.0,
@@ -470,10 +481,10 @@ mod tests {
         layout.detach(PanelId::Properties, frame);
         let mut open = crate::session::OPENING_PANELS;
         open[PanelId::Log.index()] = true;
-        open[PanelId::GameMode.index()] = true;
+        open[PanelId::GameSetup.index()] = true;
         let text = written(&layout, &open, ReadoutMode::Period);
         assert!(
-            text.contains("\nwindow details -1200.5 40 360 520.25\n"),
+            text.contains("\nwindow properties -1200.5 40 360 520.25\n"),
             "{text}"
         );
         assert_eq!(read(&text), Ok((layout, open, ReadoutMode::Period)));
@@ -499,7 +510,7 @@ mod tests {
         // Another version, a panel missing, a zone unknown, a share too large, two open in one
         // zone, a window twice or of a panel closed or with no size: refused, nothing half read.
         assert!(
-            read(&format!("{text}window details 0 0 10 10\n")).is_err(),
+            read(&format!("{text}window properties 0 0 10 10\n")).is_err(),
             "a window twice"
         );
         let flat = text.replace(" 360 520.25", " 360 0");
@@ -514,15 +525,23 @@ mod tests {
         // agree.
         let off_rail: String = text
             .lines()
-            .map(|line| match line.strip_prefix("panel details ") {
-                Some(rest) => format!("panel details {}\n", rest.replace(" 1 1", " 0 1")),
+            .map(|line| match line.strip_prefix("panel properties ") {
+                Some(rest) => format!("panel properties {}\n", rest.replace(" 1 1", " 0 1")),
                 None => format!("{line}\n"),
             })
             .collect();
         assert_ne!(off_rail, text);
         assert!(read(&off_rail).is_err(), "a window of a panel off its rail");
-        let old = text.replacen("layout 2", "layout 1", 1);
-        assert!(read(&old).is_err(), "another version");
+        let old = text.replacen("layout 3", "layout 2", 1);
+        assert_eq!(
+            read(&old),
+            Err("it is of version 2, this editor reads only version 3".to_owned()),
+            "another version, named"
+        );
+        assert!(
+            read(&text.replacen("layout 3", "layout", 1)).is_err(),
+            "no version"
+        );
         let missing: String = text
             .lines()
             .filter(|line| !line.starts_with("panel history"))
@@ -645,7 +664,7 @@ mod tests {
         assert_eq!(layout.window(PanelId::Quality), Some(frame));
         assert_eq!(
             railed(&layout, PanelZone::RightBottom),
-            [PanelId::Properties, PanelId::Quality, PanelId::GameMode],
+            [PanelId::Properties, PanelId::Quality, PanelId::GameSetup],
             "its icon stays where it comes back"
         );
         layout.attach(PanelId::Quality);

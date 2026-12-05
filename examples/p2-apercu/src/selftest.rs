@@ -146,15 +146,15 @@ pub(crate) enum Gesture {
     DragAxis,
     /// Clicks the field of the position on this axis, types these words, presses Enter.
     Field(u8, &'static str),
-    /// Clicks this part of the line of the position of the actor chosen.
+    /// Clicks this part of the line of the position of the entity chosen.
     PositionLine(LinePart),
-    /// Clicks the field of the name of the actor chosen, chooses all its words, types these
+    /// Clicks the field of the name of the entity chosen, chooses all its words, types these
     /// instead, presses Enter.
-    ActorName(&'static str),
+    EntityName(&'static str),
     /// Clicks the search of the bar of a collection of this place, chooses all its words, types
     /// these instead.
     BarSearch(u8, &'static str),
-    /// Clicks the value of the field of the colour of the actor chosen, types this colour
+    /// Clicks the value of the field of the colour of the entity chosen, types this colour
     /// instead, presses Enter.
     Colour(&'static str),
     /// Clicks this row of the menus of the system: the event the system gives for it.
@@ -193,13 +193,13 @@ pub(crate) enum Gesture {
     PressInSurface(usize),
     /// Releases the press over the line of this rank of the list open in its surface.
     ReleaseInSurface(usize),
-    /// Clicks the swatch of the field of the colour of the actor chosen: its picker opens.
+    /// Clicks the swatch of the field of the colour of the entity chosen: its picker opens.
     Swatch,
     /// Clicks the middle of this piece of the main window, as the mouse would.
     ClickPiece(Hit),
     /// Clicks the row of the panel of the history just above the one the scene stands on.
     HistoryBack,
-    /// Presses the « + » of the line of the collections of the content browser.
+    /// Presses the « + » of the line of the collections of the file browser.
     NewCollection,
     /// Presses the order of the bar of a collection of this place: its menu opens.
     BarMenu(u8),
@@ -285,7 +285,7 @@ pub(crate) enum Target {
     Over(Hit),
     /// The middle of the first control the engine has not yet.
     Inert,
-    /// The middle of this part of the line of the position of the actor chosen.
+    /// The middle of this part of the line of the position of the entity chosen.
     PositionLine(LinePart),
 }
 
@@ -357,7 +357,7 @@ pub(crate) struct Seen {
     pub(crate) model: usize,
     /// The category the panel of things to place shows (none: all of them).
     pub(crate) category: Option<usize>,
-    /// The collections the content browser holds.
+    /// The collections the file browser holds.
     pub(crate) collections: usize,
     /// Whether the system's box to choose files is open.
     pub(crate) picking: bool,
@@ -451,7 +451,7 @@ enum Expect {
     Picking(bool),
     /// Images where the centre shows this document (none: the welcome), this many open.
     Document(Option<usize>, usize),
-    /// Images where the content browser holds this many collections.
+    /// Images where the file browser holds this many collections.
     Collections(usize),
     /// Images where the panel of things to place shows this category (none: all of them).
     Category(Option<usize>),
@@ -560,7 +560,7 @@ impl SelfTest {
         // The button of the log on its rail, drawn on a ground that shows its look (the button
         // of the log of the status bar shows it by its ink alone: no probe reads it).
         let log_open = Hit::Rail(PanelId::Log);
-        let details_search = crate::ui::search_of(PanelId::Properties).unwrap_or(u8::MAX);
+        let properties_search = crate::ui::search_of(PanelId::Properties).unwrap_or(u8::MAX);
         let pointed = Gesture::Point(Target::Over(log_open));
         steps.extend([
             // The swarm, by its keys: made, paused, played, paused, undone, refused at none.
@@ -747,7 +747,7 @@ impl SelfTest {
             // colour is one step of undo, which Undo of the menu Edit takes back.
             step(
                 Gesture::Swatch,
-                Expect::Picker(Some(PickerSeen::Details(0))),
+                Expect::Picker(Some(PickerSeen::Properties(0))),
             ),
             step(Gesture::DragPicker, Expect::ViewChanged),
             step(
@@ -770,7 +770,7 @@ impl SelfTest {
             ),
             step(
                 Gesture::Point(Target::Away),
-                Expect::Picker(Some(PickerSeen::Details(0))),
+                Expect::Picker(Some(PickerSeen::Properties(0))),
             ),
             step(Gesture::PickerKey(Key::Enter), Expect::PickerClosed(1)),
             step(
@@ -780,7 +780,7 @@ impl SelfTest {
             // Opened again, Escape gives it up: the colour before, no step.
             step(
                 Gesture::Swatch,
-                Expect::Picker(Some(PickerSeen::Details(0))),
+                Expect::Picker(Some(PickerSeen::Properties(0))),
             ),
             step(Gesture::DragPicker, Expect::ViewChanged),
             step(Gesture::PickerKey(Key::Escape), Expect::PickerClosed(0)),
@@ -788,7 +788,7 @@ impl SelfTest {
             // The button of the system of its window keeps the colour, as validating does.
             step(
                 Gesture::Swatch,
-                Expect::Picker(Some(PickerSeen::Details(0))),
+                Expect::Picker(Some(PickerSeen::Properties(0))),
             ),
             step(Gesture::DragPicker, Expect::ViewChanged),
             step(Gesture::ClosePickerBySystem, Expect::PickerClosed(1)),
@@ -796,7 +796,7 @@ impl SelfTest {
             // What it sets goes away (nothing chosen): it closes, the colour kept in one step.
             step(
                 Gesture::Swatch,
-                Expect::Picker(Some(PickerSeen::Details(0))),
+                Expect::Picker(Some(PickerSeen::Properties(0))),
             ),
             step(Gesture::DragPicker, Expect::ViewChanged),
             step(
@@ -812,13 +812,13 @@ impl SelfTest {
             // gives the colour of the box up, with no step.
             step(
                 Gesture::Swatch,
-                Expect::Picker(Some(PickerSeen::Details(0))),
+                Expect::Picker(Some(PickerSeen::Properties(0))),
             ),
             step(Gesture::DragPicker, Expect::ViewChanged),
             step(command(KeyCode::Comma), Expect::Settings(true)),
             step(
                 Gesture::OpenList("appearance.accent"),
-                Expect::Picker(Some(PickerSeen::Details(0))),
+                Expect::Picker(Some(PickerSeen::Properties(0))),
             ),
             step(key(KeyCode::Escape), Expect::Settings(false)),
             step(Gesture::PickerKey(Key::Escape), Expect::PickerClosed(0)),
@@ -833,9 +833,9 @@ impl SelfTest {
             step(key(KeyCode::KeyC), Expect::ViewNoted),
             step(Gesture::Field(0, "2"), Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
-            // The name of the actor typed in the details, by its command; undone.
+            // The name of the entity typed in the properties, by its command; undone.
             step(
-                Gesture::ActorName("Lampe"),
+                Gesture::EntityName("Lampe"),
                 Expect::Played("preview.entity_name.set"),
             ),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
@@ -860,7 +860,7 @@ impl SelfTest {
             step(Gesture::PositionLine(LinePart::Name), Expect::Calm),
             step(Gesture::BarSearch(BAR_SCENE, "Light"), Expect::Rows(2)),
             // Its words cut through the clipboard of the system, then pasted back; Tab passes to
-            // the next field typed in: the name of the actor chosen, then its position.
+            // the next field typed in: the name of the entity chosen, then its position.
             // Enter validated the search and left it (as a field of the main window ends its
             // edit): a click on it takes the keys again.
             step(
@@ -871,12 +871,12 @@ impl SelfTest {
             step(command(KeyCode::KeyX), Expect::Rows(entities as usize)),
             step(command(KeyCode::KeyV), Expect::Rows(2)),
             // Tab passes to the next field typed in of the same panel: from the search of the
-            // details, to the name of the actor chosen, then to its position.
+            // properties, to the name of the entity chosen, then to its position.
             step(
-                Gesture::ClickPiece(Hit::Search(details_search)),
-                Expect::Focus(Hit::Search(details_search)),
+                Gesture::ClickPiece(Hit::Search(properties_search)),
+                Expect::Focus(Hit::Search(properties_search)),
             ),
-            step(key(KeyCode::Tab), Expect::Focus(Hit::ActorName)),
+            step(key(KeyCode::Tab), Expect::Focus(Hit::EntityName)),
             step(
                 key(KeyCode::Tab),
                 Expect::Focus(Hit::Vector(crate::panels::VECTOR_POSITION)),
@@ -1149,15 +1149,15 @@ impl SelfTest {
                 key(KeyCode::Escape),
                 Expect::Played("preview.selection.clear"),
             ),
-            // The quality took the place of the details: they are given back.
+            // The quality took the place of the properties: they are given back.
             step(
                 Gesture::Click(Action::Panel(PanelId::Properties, true)),
                 Expect::Panel(PanelId::Quality, false),
             ),
-            // The game mode applies nothing yet: its lines are greyed, played by nothing.
+            // The game setup applies nothing yet: its lines are greyed, played by nothing.
             step(
-                Gesture::Click(Action::Panel(PanelId::GameMode, true)),
-                Expect::Panel(PanelId::GameMode, true),
+                Gesture::Click(Action::Panel(PanelId::GameSetup, true)),
+                Expect::Panel(PanelId::GameSetup, true),
             ),
             step(
                 Gesture::ClickPiece(Hit::List(GAME_VIEW)),
@@ -1165,7 +1165,7 @@ impl SelfTest {
             ),
             step(
                 Gesture::Click(Action::Panel(PanelId::Properties, true)),
-                Expect::Panel(PanelId::GameMode, false),
+                Expect::Panel(PanelId::GameSetup, false),
             ),
             step(
                 Gesture::Click(Action::Panel(PanelId::Generation, true)),
@@ -1330,8 +1330,8 @@ impl SelfTest {
             ),
             step(Gesture::ChooseInSurface(5), Expect::Picking(false)),
             step(key(KeyCode::Escape), Expect::Surface(None)),
-            // The field of the sky is among the properties of the scene, which the details show
-            // while nothing is chosen: the box of the history let go.
+            // The field of the sky is among the properties of the scene, which the properties panel
+            // shows while nothing is chosen: the box of the history let go.
             step(
                 Gesture::SystemMenu(Row::Act(Action::ChooseNone)),
                 Expect::Played("preview.selection.clear"),
@@ -1346,7 +1346,7 @@ impl SelfTest {
             step(Gesture::ClickPiece(Hit::Asset(0)), Expect::Surface(None)),
             // The « + » of the collections makes one.
             step(Gesture::NewCollection, Expect::Collections(1)),
-            // The order of the content browser, in its menu: from Z, then from A again.
+            // The order of the file browser, in its menu: from Z, then from A again.
             step(
                 Gesture::BarMenu(BAR_FILES),
                 Expect::Surface(Some(Owner::Bar(BAR_FILES))),
@@ -1375,7 +1375,7 @@ impl SelfTest {
             ),
             step(command(KeyCode::KeyZ), Expect::Played("preview.edit.undo")),
             // A list open closes at a press on its own field, and does not open again; a press
-            // elsewhere closes it and acts there (the drawer of the content browser). The list of
+            // elsewhere closes it and acts there (the drawer of the file browser). The list of
             // the family of the generation, its panel shown for it, then the things to place again.
             // The menu of the chooser of the project opens at the pointer and a click keeps it:
             // the press on the list of the family closes it and opens that list.

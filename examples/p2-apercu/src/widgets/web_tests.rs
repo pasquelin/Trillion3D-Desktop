@@ -131,7 +131,8 @@ fn a_button_at_the_end_of_a_line_is_as_large_as_a_control() {
 #[test]
 fn a_line_of_a_chooser_falls_on_the_web_editor_s_columns() {
     let look = Look::chart(1.0);
-    // The rows of the panel of details of the maintainer's window (410), a wide one, a narrow one.
+    // The rows of the panel of properties of the maintainer's window (410), a wide one, a narrow
+    // one.
     for width in [410, 560, 330] {
         let row = Rect::new(8, 0, width, look.control);
         // The web's flex row, from its gauges.

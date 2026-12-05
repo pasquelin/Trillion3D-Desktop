@@ -1,6 +1,6 @@
 //! What shows a thing by its picture: the line with a tile (a glyph on a tile of its kind's color,
-//! a title, a sentence under it: the actors to place, the nodes of a palette, the kinds of a new
-//! document) and the grid of tiles (the content browser in icons: a picture square, its name
+//! a title, a sentence under it: the entities to place, the nodes of a palette, the kinds of a new
+//! document) and the grid of tiles (the file browser in icons: a picture square, its name
 //! under it, cut with an ellipsis, renamed in place by the one field of text). The line or tile
 //! chosen is on the soft accent; the tile of a grid under the pointer is on the surface, a line
 //! takes no hover; a double click on the one chosen, or Enter, opens it; the arrows move in the
@@ -30,7 +30,7 @@ pub(crate) enum TileIntent {
     None,
     /// The tile at the index is chosen: alone, or added to the choice.
     Choose(usize, bool),
-    /// The tile at the index is to be opened (placed, for an actor).
+    /// The tile at the index is to be opened (placed, for an entity).
     Open(usize),
 }
 

@@ -80,8 +80,12 @@ struct Kept<T> {
 pub(crate) struct TimeKeeper<T> {
     /// Oldest first: a ring, so that letting go of the oldest moves nothing.
     kept: VecDeque<Kept<T>>,
-    /// At most this many images kept: `maximumDrawableCount` of the layer.
+    /// At most this many images kept: the number of images of the layer in service, which
+    /// `configure` lowers or raises, never past `kept_places`.
     kept_bound: usize,
+    /// The places of the images kept, reserved at the making of the surface: the number of
+    /// images of the layer then.
+    kept_places: usize,
     history: Vec<PresentedTime>,
     /// The places of the history: `gpu.timing.history_images`.
     history_bound: usize,
@@ -92,11 +96,12 @@ pub(crate) struct TimeKeeper<T> {
 
 impl<T> TimeKeeper<T> {
     /// A keeper of at most `kept_bound` images and `history_bound` times. Off the image: it
-    /// allocates both, once.
+    /// allocates both, once; `kept_bound` is also the places of the images kept.
     pub(crate) fn new(kept_bound: usize, history_bound: usize) -> Self {
         Self {
             kept: VecDeque::with_capacity(kept_bound),
             kept_bound,
+            kept_places: kept_bound,
             history: Vec::with_capacity(history_bound),
             history_bound,
             oldest: 0,
@@ -116,15 +121,8 @@ impl<T> TimeKeeper<T> {
         if self.kept_bound == 0 {
             return;
         }
-        if self.kept.len() == self.kept_bound
-            && let Some(oldest) = self.kept.pop_front()
-        {
-            self.counts.without_time += 1;
-            self.record(PresentedTime {
-                drawable_id: oldest.drawable_id,
-                seconds: oldest.expected.unwrap_or_else(now),
-                kind: PresentedKind::Estimated,
-            });
+        if self.kept.len() >= self.kept_bound {
+            self.let_go_oldest(now);
         }
         self.kept.push_back(Kept {
             image,
@@ -133,6 +131,32 @@ impl<T> TimeKeeper<T> {
             seen: 0.0,
             replaced_at: 0.0,
         });
+    }
+
+    /// Bounds the images kept by `bound`, the number of images of the layer in service, never
+    /// past the places reserved at the making: nothing is allocated. The oldest kept past it are
+    /// let go first, without a time, `Estimated` and counted, as `keep` does at the bound; `now`
+    /// gives the time of the reading, read once at most, and only for one let go without a time
+    /// aimed at: all those let go at one reading share its time.
+    pub(crate) fn bound_kept(&mut self, bound: usize, mut now: impl FnMut() -> f64) {
+        self.kept_bound = bound.min(self.kept_places);
+        let mut read = None;
+        while self.kept.len() > self.kept_bound {
+            self.let_go_oldest(|| *read.get_or_insert_with(&mut now));
+        }
+    }
+
+    /// Lets the oldest kept go without a time from Metal: `Estimated`, at the time aimed at, or
+    /// the time of the reading, counted.
+    fn let_go_oldest(&mut self, now: impl FnOnce() -> f64) {
+        if let Some(oldest) = self.kept.pop_front() {
+            self.counts.without_time += 1;
+            self.record(PresentedTime {
+                drawable_id: oldest.drawable_id,
+                seconds: oldest.expected.unwrap_or_else(now),
+                kind: PresentedKind::Estimated,
+            });
+        }
     }
 
     /// Reads the time of every image kept, `time_of` called once for each, newest first: an image
@@ -302,6 +326,53 @@ mod tests {
                 .map(|entry| (entry.drawable_id, entry.kind))
                 .collect::<Vec<_>>(),
             [(10, PresentedKind::Shown), (11, PresentedKind::Shown)]
+        );
+    }
+
+    /// `kept_images_follow_the_layer_number` (`docs/design/gpu.md` amendment 17): three images
+    /// kept at a bound of three; the bound lowered to two lets the oldest go, `Estimated` at its
+    /// time aimed at and counted, and the next image kept lets one more go; raised to three, three
+    /// are kept again; asked past the places of the making, the bound stays at them; lowered to
+    /// one, the two let go share one reading of the time.
+    #[test]
+    fn kept_images_follow_the_layer_number() {
+        let mut keeper = TimeKeeper::new(3, 8);
+        keeper.keep(0, 10, Some(1.0), || 9.0);
+        keeper.keep(1, 11, None, || 9.0);
+        keeper.keep(2, 12, None, || 9.0);
+        keeper.bound_kept(2, || 9.0);
+        assert_eq!(
+            keeper.kept(),
+            2,
+            "the oldest past the lowered bound is let go"
+        );
+        assert_eq!(keeper.counts().without_time, 1);
+        let entries: Vec<_> = keeper.history().concat();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (entry.drawable_id, entry.seconds, entry.kind))
+                .collect::<Vec<_>>(),
+            [(10, 1.0, PresentedKind::Estimated)]
+        );
+        keeper.keep(3, 13, None, || 9.0);
+        assert_eq!(keeper.kept(), 2, "the lowered bound holds");
+        assert_eq!(keeper.counts().without_time, 2);
+        keeper.bound_kept(3, || 9.0);
+        keeper.keep(4, 14, None, || 9.0);
+        assert_eq!(keeper.kept(), 3, "the raised bound holds three");
+        keeper.bound_kept(4, || 9.0);
+        keeper.keep(5, 15, None, || 9.0);
+        assert_eq!(keeper.kept(), 3, "never past the places of the making");
+        let mut reads = 0;
+        keeper.bound_kept(1, || {
+            reads += 1;
+            9.0
+        });
+        assert_eq!(keeper.kept(), 1, "lowered to one, two let go at once");
+        assert_eq!(
+            reads, 1,
+            "one reading of the time for all those let go at once"
         );
     }
 

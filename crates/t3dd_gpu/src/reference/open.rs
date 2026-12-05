@@ -53,6 +53,10 @@ impl DeviceBackend for ReferenceDevice {
     fn as_any(&self) -> &dyn Any {
         self
     }
+
+    fn set_watch_slice(&self, _slice_us: u32) {
+        // The reference never waits by slices: its waits are woken by the queues they await.
+    }
 }
 
 /// Opens a device on `adapter`, one of `adapters`, as `capabilities` chose it.
@@ -71,6 +75,7 @@ pub(super) fn open(
         objects.capacity(),
         sizes.images_in_flight,
         options.tapes.max_per_queue()?,
+        options.tapes.background_reserves()?,
         options.tapes.kept_tapes()?,
     );
     Ok(Box::new(ReferenceDevice {
