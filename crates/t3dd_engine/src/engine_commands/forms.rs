@@ -332,6 +332,18 @@ pub struct EngineInfoResult {
     pub device_class: String,
     /// The resolution of the clock (`clock.resolution_ns`).
     pub clock_resolution_ns: u64,
+    /// The role the program plays (`engine.role`).
+    #[reflect(trusted)]
+    pub role: String,
+    /// What the program is made as: `solo`, `network` or `server`.
+    #[reflect(trusted)]
+    pub composition: String,
+    /// The options of the multiplayer this program is built with, among `rollback`,
+    /// `paired-tracks` and `replication`.
+    pub multiplayer_options: Vec<String>,
+    /// The threads past which a copy of memory saturates (`memory.copy_saturation_threads`);
+    /// absent until it is measured.
+    pub copy_saturation_threads: Option<u64>,
 }
 
 /// The arguments of `engine.stop`.
@@ -339,7 +351,8 @@ pub struct EngineInfoResult {
 #[reflect(name = "engine.stop_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EngineStopArgs {
-    /// Skips the copy of the changes not saved: their work is lost.
+    /// Skips the copy of the changes not saved: their work is lost. Without effect as long as no
+    /// module keeps such work.
     pub discard_unsaved: bool,
 }
 

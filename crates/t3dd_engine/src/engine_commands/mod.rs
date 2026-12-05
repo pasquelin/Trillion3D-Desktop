@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use t3dd_alloc::{InstalledAllocator, MachineMemoryFacts};
 use t3dd_frame::conductor::ConductorStop;
 
+use crate::settings::foundation::RoleChoice;
+
 pub(crate) use set::SET as SOCLE_SET;
 
 /// What the commands of the foundation read of the host, fixed at its start.
@@ -26,6 +28,37 @@ pub(crate) struct SocleFacts {
     pub(crate) device_class: String,
     /// The resolution of the clock (`clock.resolution_ns`).
     pub(crate) clock_resolution_ns: u64,
+    /// The role the program plays (`engine.role`), resolved at the start.
+    pub(crate) role: RoleChoice,
+    /// The threads past which a copy of memory saturates (`memory.copy_saturation_threads`),
+    /// when the start was given it.
+    pub(crate) copy_saturation_threads: Option<u64>,
+}
+
+/// The options of the multiplayer a crate of the foundation declares, each with whether this
+/// program is built with it (DEC-136).
+const MULTIPLAYER_OPTIONS: [(&str, bool); 2] = [
+    ("rollback", t3dd_ecs::ROLLBACK_BUILT),
+    ("replication", t3dd_ecs::REPLICATION_BUILT),
+];
+
+/// What a program is made as (docs/design/core.md §3.12): a server for the role `server`; a game
+/// in network for a role played with others, or a build with an option of the multiplayer; a
+/// solo game otherwise.
+fn composition(role: RoleChoice) -> &'static str {
+    match role {
+        RoleChoice::Server => "server",
+        RoleChoice::Solo if !MULTIPLAYER_OPTIONS.iter().any(|(_, built)| *built) => "solo",
+        _ => "network",
+    }
+}
+
+/// The name of `role`, as its setting writes it.
+fn role_name(role: RoleChoice) -> &'static str {
+    use t3dd_reflect::Reflect as _;
+    role.variant_rank()
+        .and_then(|rank| role.type_desc().variants.get(rank))
+        .map_or("", |variant| variant.name)
 }
 
 /// The request of the stop of a host, by `engine.stop`: a host without a track takes it after
@@ -84,7 +117,7 @@ mod set {
         MemoryPressureResult, MemoryStatusResult, MemoryTagEntry, MemoryTagList, MemoryTagListArgs,
         NameEntry, NameGetArgs, NameGetResult, NameStatusResult, ProfilingStatusResult,
     };
-    use super::{SocleFacts, StopAsk};
+    use super::{MULTIPLAYER_OPTIONS, SocleFacts, StopAsk, composition, role_name};
 
     /// A state the start publishes, or the refusal that says it is missing.
     fn state<'a, T: 'static>(
@@ -519,7 +552,9 @@ mod set {
     /// The engine: its version, the host, the platform, the build, the modules, the seed.
     ///
     /// Also the facts the facade publishes: whether a caller may wait, the class of the device,
-    /// the resolution of the clock.
+    /// the resolution of the clock, the threads past which a copy saturates once measured; and
+    /// the role the program plays, what it is made as, the options of the multiplayer it is
+    /// built with.
     #[command(
         name = "engine.info",
         effect = observe,
@@ -546,6 +581,14 @@ mod set {
             caller_may_wait: host.caller_may_wait,
             device_class: facts.device_class.clone(),
             clock_resolution_ns: facts.clock_resolution_ns,
+            role: role_name(facts.role).to_owned(),
+            composition: composition(facts.role).to_owned(),
+            multiplayer_options: MULTIPLAYER_OPTIONS
+                .iter()
+                .filter(|(_, built)| *built)
+                .map(|(option, _)| (*option).to_owned())
+                .collect(),
+            copy_saturation_threads: facts.copy_saturation_threads,
         })
     }
 
@@ -553,7 +596,8 @@ mod set {
     ///
     /// A host without a track stops once the lot that served the call ends; a host with a
     /// conductor once its loop took back every lot. The copy of the changes not saved before
-    /// the stop comes with the modules that keep such work.
+    /// the stop comes with the modules that keep such work: until one does, `discard_unsaved`
+    /// is without effect.
     #[command(
         name = "engine.stop",
         effect = control,

@@ -20,7 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::task::Waker;
 use t3dd_settings::fact_names::{
-    CPU_LEVELS, DEVICE_CLASS, MEMORY_ALLOWED_BYTES, MEMORY_TOTAL_BYTES, USER_CONFIG_DIR,
+    CPU_LEVELS, DEVICE_CLASS, MEMORY_ALLOWED_BYTES, MEMORY_COPY_SATURATION_THREADS,
+    MEMORY_TOTAL_BYTES, USER_CONFIG_DIR,
 };
 
 use t3dd_alloc::rules::BUDGET_BYTES_LOWEST;
@@ -66,6 +67,7 @@ use crate::service_only::{
 use crate::settings::apply::{ChangedParts, SocleInForce};
 use crate::settings::boundary::BOUNDARY_READER;
 use crate::settings::command::{CommandPlaySettings, CommandSettings};
+use crate::settings::foundation::EngineSettings;
 use crate::settings::memory::PRESSURE_READING_OFF;
 use crate::settings::{command_sets, foundation, inscribe_every_set, memory_sets, resolved};
 use crate::tasks::{
@@ -972,6 +974,11 @@ pub(crate) fn start_parts(
             allocator: memory_values.allocator.resolve_for_this_target(),
             device_class: memory_facts.device_class.as_str().to_owned(),
             clock_resolution_ns: machine.resolution_ns,
+            role: resolved::<EngineSettings>(&registry, EngineSettings::DECL).role,
+            copy_saturation_threads: match registry.facts().get(MEMORY_COPY_SATURATION_THREADS) {
+                FactValue::Unsigned(threads) => Some(*threads),
+                _ => None,
+            },
         }),
         Box::new(StopAsk::default()),
     ];

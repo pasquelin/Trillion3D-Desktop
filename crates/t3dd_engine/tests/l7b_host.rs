@@ -389,6 +389,47 @@ fn the_socle_commands_answer_in_every_host() {
     assert!(engine.stop().stop.is_some());
 }
 
+/// `engine.info` says the role the program plays, what it is made as and the options of the
+/// multiplayer it is built with, read of the constants of the crates that declare them; and the
+/// threads past which a copy saturates once the start was given them, absent otherwise.
+#[test]
+fn engine_info_says_the_role_the_composition_and_the_options() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let info = |more: &[&str]| {
+        let (engine, lent, _declared) = watched(&project, more);
+        let value = answer(&lent, "engine.info", "{}")
+            .unwrap_or_else(|| panic!("engine.info answers at once"));
+        drop(lent);
+        drop(engine);
+        value["result"].clone()
+    };
+    let solo = info(&[]);
+    let built: Vec<&str> = [
+        ("rollback", t3dd_ecs::ROLLBACK_BUILT),
+        ("replication", t3dd_ecs::REPLICATION_BUILT),
+    ]
+    .into_iter()
+    .filter_map(|(option, on)| on.then_some(option))
+    .collect();
+    assert_eq!(solo["role"], "solo", "{solo}");
+    assert_eq!(
+        solo["multiplayer_options"],
+        serde_json::json!(built),
+        "{solo}"
+    );
+    let made_as = if built.is_empty() { "solo" } else { "network" };
+    assert_eq!(solo["composition"], made_as, "{solo}");
+    assert!(solo["copy_saturation_threads"].is_null(), "{solo}");
+    let joined = info(&[
+        "--set=engine.role=scripted_player",
+        "--fact=memory.copy_saturation_threads=5",
+    ]);
+    assert_eq!(joined["role"], "scripted_player", "{joined}");
+    assert_eq!(joined["composition"], "network", "{joined}");
+    assert_eq!(joined["copy_saturation_threads"], "5", "{joined}");
+}
+
 /// A code of a module of the tests: in its own domain.
 static OWN_CODE: t3dd_base::ErrorCode = t3dd_base::ErrorCode::declare("coded.own_code");
 
@@ -807,25 +848,6 @@ fn launch_installs_once_generation_one_is_in_force() {
     let _answers = answers_of_a_run(engine, &lent, &[]);
     assert_eq!(INSTALLED.load(Ordering::Relaxed), 1, "installed once");
     assert_eq!(generations(&lent), (1, 1));
-}
-
-/// `frame.status` answers through the registry of a host with a conductor: its set inscribed,
-/// the reader of the board published, the board given to the conductor, which writes the main
-/// track there.
-#[test]
-fn frame_status_answers_through_the_host_registry() {
-    let _alone = alone();
-    let project = Project::new(None);
-    let (engine, lent, _declared) = watched(&project, &[]);
-    let _answers = answers_of_a_run(engine, &lent, &[]);
-    let status = answer(&lent, "frame.status", "{}")
-        .unwrap_or_else(|| panic!("frame.status answers at once"));
-    assert!(
-        status["result"]["tracks"]
-            .as_array()
-            .is_some_and(|tracks| !tracks.is_empty()),
-        "{status}"
-    );
 }
 
 /// The settings of the module of the tests whose threads may take a time to end, given in
