@@ -1,4 +1,4 @@
-//! Passing entities from one world to another (docs/design/ecs.md §3.19, T-ECS-8): the
+//! Passing entities from one world to another (docs/design/ecs.md §3.19): the
 //! channels of a server, a paired host, zones. `World::extract`, in an exclusive node, takes
 //! rows out under the form a loading takes in: sections by archetype in detached columns,
 //! made for the types of the world of arrival, and a group per entity. The selection is a list
@@ -11,7 +11,10 @@
 //! have is removed from the batch and named, never in silence. In `Move`, the entities leave
 //! the world (destroyed at the same point, their links cleaned, their generations moved on).
 
-use t3dd_collections::BitSet;
+use core::ops::Range;
+
+use t3dd_collections::{BitSet, FastSet};
+use t3dd_reflect::Reflect;
 
 use crate::deferred::batch::{CreationBatch, SectionId};
 use crate::deferred::lanes::local_handle;
@@ -19,13 +22,14 @@ use crate::deferred::values::replace_references;
 use crate::deferred::writer::QueryFilter;
 use crate::entity::EntityHandle;
 use crate::entity::observer::AppliedFrom;
-use crate::entity::table::Location;
+use crate::entity::table::{EntityTable, Location};
 use crate::entity::world::{World, WorldCells};
-use crate::registry::ComponentKey;
-use crate::registry::archetype::Archetype;
-use crate::registry::decl::{ComponentDecl, OnTargetDestroyed, Storage};
+use crate::registry::archetype::{Archetype, ArchetypeGraph};
+use crate::registry::decl::{OnTargetDestroyed, Storage};
 use crate::registry::detached::DetachedColumn;
-use crate::registry::error::EcsError;
+use crate::registry::error::{BorrowNow, EcsError};
+use crate::registry::frozen::FrozenTypes;
+use crate::registry::{ArchetypeId, ComponentKey};
 use crate::storage::{RowTarget, TakeOutAll};
 
 /// Whether the entities leave the world, or are copied.
@@ -94,10 +98,188 @@ struct Placed {
     row: u32,
 }
 
+/// The key a type of this world has in the world of arrival, looked up once per extraction.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Arrival {
+    /// Not looked up yet.
+    Unasked,
+    /// The world of arrival lacks the type.
+    Absent,
+    /// Its key there.
+    There(ComponentKey),
+}
+
+/// The key in `types`, those of the world of arrival, of the type `key` of this world: looked
+/// up by its name the first time, kept in `arrival`, indexed by the keys of this world.
+/// `None` for a type the world of arrival lacks.
+fn ask(
+    arrival: &mut [Arrival],
+    cells: &WorldCells,
+    types: &FrozenTypes,
+    key: ComponentKey,
+) -> Option<ComponentKey> {
+    let slot = arrival.get_mut(key.index())?;
+    if *slot == Arrival::Unasked {
+        *slot = match types.type_by_name(cells.types.name_of(key)) {
+            Ok(there) => Arrival::There(there),
+            Err(_) => Arrival::Absent,
+        };
+    }
+    match *slot {
+        Arrival::There(there) => Some(there),
+        Arrival::Absent | Arrival::Unasked => None,
+    }
+}
+
+/// The key in the world of arrival of the type `key` of this world, by the table `arrival`
+/// indexed by the keys of this world: `None` for a type it lacks (or not looked up).
+fn there(arrival: &[Arrival], key: ComponentKey) -> Option<ComponentKey> {
+    match arrival.get(key.index()) {
+        Some(&Arrival::There(there)) => Some(there),
+        _ => None,
+    }
+}
+
+/// No section, in the table of the sections by archetype.
+const NO_SECTION: u32 = u32::MAX;
+
+/// The sections of an extraction: one per archetype and set of keyed types held, in the order
+/// of the first entity that needs it. A section is found by its archetype, then among the
+/// sections of that archetype (one, unless keyed types tell them apart) by its keyed types.
+#[derive(Default)]
+struct Sections {
+    /// The first section of each archetype, by its index; `NO_SECTION` for none.
+    first: Vec<u32>,
+    /// The next section of the same archetype; `NO_SECTION` for none.
+    next: Vec<u32>,
+    /// The archetype of each section.
+    archetype: Vec<ArchetypeId>,
+    /// The keyed types each section holds: a range of `keyed_keys`.
+    keyed: Vec<Range<usize>>,
+    /// The keyed types of every section, one after the other.
+    keyed_keys: Vec<ComponentKey>,
+    /// The count of rows of each section.
+    counts: Vec<u32>,
+    /// The archetypes of the sections, each once, in the order of their first section.
+    distinct: Vec<ArchetypeId>,
+}
+
+impl Sections {
+    /// The sections of the archetypes of `graph`, none yet.
+    fn new(graph: &ArchetypeGraph) -> Self {
+        Self {
+            first: vec![NO_SECTION; graph.len()],
+            ..Self::default()
+        }
+    }
+
+    /// The section of the archetype `archetype` and the keyed types `keyed`, made when it is
+    /// new; with the row the next entity takes in it, counted.
+    fn place(
+        &mut self,
+        archetype: ArchetypeId,
+        keyed: &[ComponentKey],
+    ) -> Result<(usize, u32), EcsError> {
+        let mut at = self
+            .first
+            .get(archetype.index())
+            .copied()
+            .ok_or(EcsError::UnknownArchetype)?;
+        let mut last = NO_SECTION;
+        while at != NO_SECTION {
+            #[cfg(test)]
+            counts::add(&counts::SIGNATURES_COMPARED);
+            let rank = usize::try_from(at).map_err(|_| EcsError::Full)?;
+            let range = self.keyed.get(rank).cloned().ok_or(EcsError::NoSuchRow)?;
+            if self.keyed_keys.get(range) == Some(keyed) {
+                let count = self.counts.get_mut(rank).ok_or(EcsError::NoSuchRow)?;
+                let row = *count;
+                *count = count.checked_add(1).ok_or(EcsError::Full)?;
+                return Ok((rank, row));
+            }
+            last = at;
+            at = self.next.get(rank).copied().unwrap_or(NO_SECTION);
+        }
+        let rank = self.archetype.len();
+        let made = u32::try_from(rank)
+            .ok()
+            .filter(|&made| made != NO_SECTION)
+            .ok_or(EcsError::Full)?;
+        let link = if last == NO_SECTION {
+            self.distinct.push(archetype);
+            self.first.get_mut(archetype.index())
+        } else {
+            usize::try_from(last)
+                .ok()
+                .and_then(|last| self.next.get_mut(last))
+        };
+        *link.ok_or(EcsError::NoSuchRow)? = made;
+        let start = self.keyed_keys.len();
+        self.keyed_keys.extend_from_slice(keyed);
+        self.keyed.push(start..self.keyed_keys.len());
+        self.archetype.push(archetype);
+        self.next.push(NO_SECTION);
+        self.counts.push(1);
+        Ok((rank, 0))
+    }
+
+    /// The count of sections.
+    fn len(&self) -> usize {
+        self.archetype.len()
+    }
+}
+
+/// A type of a section: its key here, and its key in the world of arrival.
+type TypePair = (ComponentKey, ComponentKey);
+
+/// A marker of a section: a type without a value in the world, its starting value made once,
+/// and its key in the world of arrival. Each row of the section takes a copy of the value.
+type Marker = (Box<dyn Reflect>, ComponentKey);
+
+/// The types of each section of an extraction, with their key in the world of arrival, and
+/// the starting value of each of its markers: ranges of tables shared by every section.
+struct SectionTypes {
+    /// The section in the batch.
+    ids: Vec<SectionId>,
+    /// The types of each section: a range of `pairs`.
+    pairs_of: Vec<Range<usize>>,
+    /// The types of every section, one after the other.
+    pairs: Vec<TypePair>,
+    /// The markers of each section: a range of `markers`.
+    markers_of: Vec<Range<usize>>,
+    /// The markers of every section, one after the other.
+    markers: Vec<Marker>,
+}
+
+impl SectionTypes {
+    /// The section in the batch of the section of rank `rank`, its types and its markers.
+    fn of(&self, rank: usize) -> Result<(SectionId, &[TypePair], &[Marker]), EcsError> {
+        let id = self.ids.get(rank).copied().ok_or(EcsError::NoSuchRow)?;
+        let pairs = self
+            .pairs_of
+            .get(rank)
+            .and_then(|range| self.pairs.get(range.clone()))
+            .ok_or(EcsError::NoSuchRow)?;
+        let markers = self
+            .markers_of
+            .get(rank)
+            .and_then(|range| self.markers.get(range.clone()))
+            .ok_or(EcsError::NoSuchRow)?;
+        Ok((id, pairs, markers))
+    }
+}
+
 impl World {
     /// Takes the entities of `selection` out into `out`, a batch made for the types of the
     /// world of arrival (`CreationBatch::new`), empty: in an exclusive node. In `Move` they
     /// leave this world. `WrongType` for a batch that holds sections already.
+    ///
+    /// Not all or nothing: an error leaves the batch partial, to be dropped. In `Copy`, this
+    /// world is left as it was. In `Move`, the stores of columns of every archetype of the
+    /// selection are taken before the first entity leaves, so that one borrowed elsewhere
+    /// refuses the call (`Busy`) before anything moves; an error past that point (a keyed
+    /// store or a store of links borrowed elsewhere, a value the batch refuses) leaves the
+    /// entities taken out before it gone from this world.
     pub fn extract(
         &mut self,
         selection: &ExtractSelection<'_>,
@@ -110,43 +292,36 @@ impl World {
         let mut report = ExtractReport::default();
         let (chosen, closed) = self.selection(selection, mode)?;
         report.closed_by_destroy_source = closed;
+        report.entities = u32::try_from(chosen.len()).map_err(|_| EcsError::Full)?;
         let cells: &WorldCells = &self.cells;
+        let graph = cells.archetypes()?;
         // The sections: one per archetype and set of keyed types, in the order of the first
         // entity that needs it; each entity's row in its section.
-        let mut signatures: Vec<(crate::registry::ArchetypeId, Vec<ComponentKey>)> = Vec::new();
-        let mut counts: Vec<u32> = Vec::new();
+        let mut sections = Sections::new(&graph);
         let mut placed: Vec<Placed> = Vec::with_capacity(chosen.len());
-        let mut keyed_present = Vec::new();
         {
             let entities = cells.entities()?;
+            // The keyed stores that hold a value, borrowed once: an empty one holds nothing
+            // of any entity.
+            let mut live_keyed = Vec::new();
+            for &key in cells.keyed_keys.iter() {
+                let store = cells.keyed(key)?.shared()?;
+                if store.len() != 0 {
+                    live_keyed.push((key, store));
+                }
+            }
+            let mut keyed_present = Vec::with_capacity(live_keyed.len());
             for &entity in &chosen {
                 let location = entities.locate(entity)?;
                 keyed_present.clear();
-                for &key in cells.keyed_keys.iter() {
-                    let has = cells
-                        .keyed(key)?
-                        .try_borrow()
-                        .map_err(|_| EcsError::Busy)?
-                        .value(entity)
-                        .is_some();
-                    if has {
-                        keyed_present.push(key);
+                for (key, store) in &live_keyed {
+                    #[cfg(test)]
+                    counts::add(&counts::KEYED_PROBES);
+                    if store.value(entity).is_some() {
+                        keyed_present.push(*key);
                     }
                 }
-                let section = match signatures.iter().position(|(archetype, keyed)| {
-                    *archetype == location.archetype && *keyed == keyed_present
-                }) {
-                    Some(at) => at,
-                    None => {
-                        signatures.push((location.archetype, keyed_present.clone()));
-                        counts.push(0);
-                        signatures.len() - 1
-                    }
-                };
-                let row = counts.get(section).copied().unwrap_or(0);
-                if let Some(count) = counts.get_mut(section) {
-                    *count += 1;
-                }
+                let (section, row) = sections.place(location.archetype, &keyed_present)?;
                 placed.push(Placed {
                     entity,
                     location,
@@ -155,43 +330,66 @@ impl World {
                 });
             }
         }
-        // The keys of each section in the world of arrival; the types it lacks, named.
-        let arrival = out.types().clone();
-        let mut section_ids: Vec<SectionId> = Vec::with_capacity(signatures.len());
-        let mut section_keys: Vec<Vec<(ComponentKey, ComponentKey)>> =
-            Vec::with_capacity(signatures.len());
-        {
-            let graph = cells.archetypes()?;
-            for ((archetype, keyed), &count) in signatures.iter().zip(&counts) {
-                let described: &Archetype = graph.get(*archetype)?;
-                let mut pairs = Vec::new();
-                for &key in described.by_name().iter().chain(keyed.iter()) {
-                    let name = cells.types.name_of(key);
-                    match arrival.type_by_name(name) {
-                        Ok(there) => pairs.push((key, there)),
-                        Err(_) => {
-                            if !out.absent.contains(&name) {
-                                out.absent.push(name);
-                                report.types_absent += 1;
-                            }
+        // The key in the world of arrival of each type a section or a link of the extraction
+        // has, looked up once, by the key of this world.
+        let mut arrival = vec![Arrival::Unasked; cells.types.len()];
+        // The types of each section in the world of arrival; the types it lacks, named.
+        let mut types = SectionTypes {
+            ids: Vec::with_capacity(sections.len()),
+            pairs_of: Vec::with_capacity(sections.len()),
+            pairs: Vec::new(),
+            markers_of: Vec::with_capacity(sections.len()),
+            markers: Vec::new(),
+        };
+        let mut keys_there: Vec<ComponentKey> = Vec::new();
+        for rank in 0..sections.len() {
+            let archetype = sections.archetype.get(rank).copied();
+            let described: &Archetype = graph.get(archetype.ok_or(EcsError::NoSuchRow)?)?;
+            let keyed = sections.keyed.get(rank).cloned().unwrap_or_default();
+            let keyed = sections.keyed_keys.get(keyed).unwrap_or_default();
+            let start = types.pairs.len();
+            let markers_start = types.markers.len();
+            keys_there.clear();
+            for &key in described.by_name().iter().chain(keyed.iter()) {
+                match ask(&mut arrival, cells, out.types(), key) {
+                    Some(there) => {
+                        types.pairs.push((key, there));
+                        keys_there.push(there);
+                        // A marker has no value in the world: its rows take its starting
+                        // value, made once here.
+                        let decl = cells.types.decl(key)?;
+                        if matches!(decl.storage, Storage::Dense) && !cells.stores.has_store(key) {
+                            let made = decl.desc.default_value.ok_or(EcsError::NoComponent)?;
+                            #[cfg(test)]
+                            counts::add(&counts::DEFAULTS_MADE);
+                            types.markers.push((made(), there));
+                        }
+                    }
+                    None => {
+                        let name = cells.types.name_of(key);
+                        if !out.absent.contains(&name) {
+                            out.absent.push(name);
+                            report.types_absent += 1;
                         }
                     }
                 }
-                let there: Vec<ComponentKey> = pairs.iter().map(|(_, there)| *there).collect();
-                let section = out.section(&there)?;
-                // A section without a column (an entity without a component, or whose types
-                // the world of arrival lacks) says its rows.
-                out.rows(section, count)?;
-                section_ids.push(section);
-                section_keys.push(pairs);
             }
+            let section = out.section(&keys_there)?;
+            // A section without a column (an entity without a component, or whose types the
+            // world of arrival lacks) says its rows.
+            out.rows(section, sections.counts.get(rank).copied().unwrap_or(0))?;
+            types.ids.push(section);
+            types.pairs_of.push(start..types.pairs.len());
+            types.markers_of.push(markers_start..types.markers.len());
         }
+        drop(graph);
         // Where each entity of the selection goes: its section and its row, the one numbering
         // of the batch (amendment 23 point 4).
         let mut by_entity: Vec<(u64, SectionId, u32)> = placed
             .iter()
             .filter_map(|placed| {
-                section_ids
+                types
+                    .ids
                     .get(placed.section)
                     .map(|&section| (handle_key(placed.entity), section, placed.row))
             })
@@ -208,10 +406,7 @@ impl World {
         let mut dangling = 0_u32;
         for &relation in cells.relations_by_name.iter() {
             let name = cells.types.name_of(relation);
-            let pairs = cells
-                .pairs(relation)?
-                .try_borrow()
-                .map_err(|_| EcsError::Busy)?;
+            let pairs = cells.pairs(relation)?.shared()?;
             for placed in &placed {
                 pairs.sources_of(placed.entity, &mut |source, _| {
                     if local(source).is_none() {
@@ -220,7 +415,7 @@ impl World {
                     }
                 });
             }
-            let Ok(there) = arrival.type_by_name(name) else {
+            let Some(there) = ask(&mut arrival, cells, out.types(), relation) else {
                 // Named only when an entity of the selection holds such a link.
                 let held = placed.iter().any(|placed| pairs.has_targets(placed.entity));
                 if held && !out.absent.contains(&name) {
@@ -255,53 +450,36 @@ impl World {
             ExtractMode::Copy => {
                 let mut outcome = Ok(());
                 for placed in &placed {
-                    let (Some(&section), Some(keys)) = (
-                        section_ids.get(placed.section),
-                        section_keys.get(placed.section),
-                    ) else {
-                        continue;
-                    };
-                    let step = copy_values(&self.cells, placed, section, keys, out)
-                        .and_then(|()| {
+                    let step = types
+                        .of(placed.section)
+                        .and_then(|(section, keys, markers)| {
+                            copy_values(&self.cells, placed, section, keys, markers, out)?;
                             localize_row(&self.cells, section, keys, out, &local, &mut dangling)
-                        })
-                        .map(|made| localized |= made);
-                    if let Err(error) = step {
-                        outcome = Err(error);
-                        break;
+                        });
+                    match step {
+                        Ok(made) => localized |= made,
+                        Err(error) => {
+                            outcome = Err(error);
+                            break;
+                        }
                     }
                 }
                 outcome
             }
             // One change for the whole passage: every entity moved, never copied.
             ExtractMode::Move => {
-                // The markers of each section, found once: their rows take their starting value.
-                let mut markers: Vec<Vec<(&'static ComponentDecl, ComponentKey)>> =
-                    Vec::with_capacity(section_keys.len());
-                for keys in &section_keys {
-                    let mut found = Vec::new();
-                    for &(key, there) in keys {
-                        let decl = self.cells.types.decl(key)?;
-                        if matches!(decl.storage, Storage::Dense)
-                            && !self.cells.stores.has_store(key)
-                        {
-                            found.push((decl, there));
-                        }
-                    }
-                    markers.push(found);
-                }
                 let mut all = MoveAll {
                     placed: &placed,
-                    section_ids: &section_ids,
-                    section_keys: &section_keys,
-                    markers: &markers,
+                    types: &types,
+                    arrival: &arrival,
                     out,
                     local: &local,
                     dangling: &mut dangling,
                     localized: false,
                     current: None,
                 };
-                let moved = self.take_out_all(&mut all, &mut records);
+                // Each archetype held once, before the first entity leaves.
+                let moved = self.take_out_all(&mut all, &sections.distinct, &mut records);
                 localized = all.localized;
                 moved
             }
@@ -317,40 +495,49 @@ impl World {
             out.local_references = true;
         }
         for placed in &placed {
-            let Some(&section) = section_ids.get(placed.section) else {
+            let Some(&section) = types.ids.get(placed.section) else {
                 continue;
             };
             out.group(&[(section, placed.row, 1)])?;
         }
-        report.entities = u32::try_from(placed.len()).map_err(|_| EcsError::Full)?;
         report.dangling_refs = dangling;
         Ok(report)
     }
 
     /// The entities of `selection`, live, each once, closed by its types of link: the order
-    /// of the list (or of a walk of the filter), then the sources found, in order.
-    /// In `Move`, the selection is closed by every link that destroys its source as well
-    /// (amendment 23 point 5): the second value counts the entities it added.
+    /// of the list (or of the indices of the entities the filter matches), then the sources
+    /// found, in order. In `Move`, the selection is closed by every link that destroys its
+    /// source as well (amendment 23 point 5): the second value counts the entities it added.
     fn selection(
         &self,
         selection: &ExtractSelection<'_>,
         mode: ExtractMode,
     ) -> Result<(Vec<EntityHandle>, u32), EcsError> {
         let cells: &WorldCells = &self.cells;
+        let entities = cells.entities()?;
         let mut chosen: Vec<EntityHandle> = Vec::new();
-        let end = usize::try_from(cells.entities()?.end()).unwrap_or(0);
-        let mut seen = BitSet::with_capacity(end.max(1));
-        let mut take = |entity: EntityHandle, chosen: &mut Vec<EntityHandle>| {
-            let index = usize::try_from(entity.raw().index()).unwrap_or(usize::MAX);
-            let taken = self.contains(entity) && seen.insert(index);
-            if taken {
-                chosen.push(entity);
+        // The entities taken: a set of bits of the size of the world when a filter walks it,
+        // a table of the size of what is taken otherwise.
+        let mut seen = match selection.filter {
+            Some(filter) => {
+                let end = usize::try_from(entities.end()).map_err(|_| EcsError::Full)?;
+                let mut bits = BitSet::with_capacity(end);
+                matching(cells, &entities, filter, &mut bits, &mut chosen)?;
+                Seen::World(bits)
             }
-            taken
+            None => {
+                let mut few = Seen::Few(FastSet::with_capacity_and_hasher(
+                    selection.entities.len(),
+                    Default::default(),
+                ));
+                for &entity in selection.entities {
+                    if entities.locate(entity).is_ok() && few.insert(entity) {
+                        chosen.push(entity);
+                    }
+                }
+                few
+            }
         };
-        for &entity in selection.entities {
-            take(entity, &mut chosen);
-        }
         let mut closing: Vec<ComponentKey> = Vec::new();
         if mode == ExtractMode::Move {
             for &relation in cells.relations_by_name.iter() {
@@ -363,19 +550,6 @@ impl World {
             }
         }
         let mut closed = 0_u32;
-        if let Some(filter) = selection.filter {
-            let graph = cells.archetypes()?;
-            let entities = cells.entities()?;
-            for index in 0..u32::try_from(end).unwrap_or(u32::MAX) {
-                let Some((entity, location)) = entities.live_at(index) else {
-                    continue;
-                };
-                let archetype = graph.get(location.archetype)?;
-                if filter_matches(cells, filter, archetype, entity)? {
-                    take(entity, &mut chosen);
-                }
-            }
-        }
         let mut next = 0;
         let mut found = Vec::new();
         while let Some(&entity) = chosen.get(next) {
@@ -384,12 +558,15 @@ impl World {
                 found.clear();
                 cells
                     .pairs(relation)?
-                    .try_borrow()
-                    .map_err(|_| EcsError::Busy)?
+                    .shared()?
                     .sources_of(entity, &mut |source, _| found.push(source));
                 for &source in &found {
-                    if take(source, &mut chosen) && rank >= selection.follow.len() {
-                        closed = closed.saturating_add(1);
+                    let taken = entities.locate(source).is_ok() && seen.insert(source);
+                    if taken {
+                        chosen.push(source);
+                        if rank >= selection.follow.len() {
+                            closed = closed.saturating_add(1);
+                        }
                     }
                 }
             }
@@ -398,26 +575,137 @@ impl World {
     }
 }
 
+/// The entities a selection took, by index.
+enum Seen {
+    /// A set of bits of the size of the world: what a filter, which walks it, takes.
+    World(BitSet),
+    /// A table of the size of what is taken: a list, and what closes it.
+    Few(FastSet<u32>),
+}
+
+impl Seen {
+    /// Takes `entity`; whether it was not taken yet.
+    fn insert(&mut self, entity: EntityHandle) -> bool {
+        let index = entity.raw().index();
+        match self {
+            Self::World(bits) => bits.insert(usize::try_from(index).unwrap_or(usize::MAX)),
+            Self::Few(set) => set.insert(index),
+        }
+    }
+}
+
+/// Adds to `chosen`, empty, the live entities `filter` matches, in the order of their indices,
+/// each marked in `bits`, a set of bits of the size of the world. The types of the archetypes
+/// are judged once per archetype; only the keyed types and the links of the filter are judged
+/// entity by entity, in the archetypes whose types match.
+fn matching(
+    cells: &WorldCells,
+    entities: &EntityTable,
+    filter: &QueryFilter,
+    bits: &mut BitSet,
+    chosen: &mut Vec<EntityHandle>,
+) -> Result<(), EcsError> {
+    // The types of the filter, split once: those of the archetypes, and the others.
+    let mut with_dense = Vec::new();
+    let mut without_dense = Vec::new();
+    let mut outside: Vec<(ComponentKey, bool)> = Vec::new();
+    for decl in filter.with {
+        // A type of another build: no entity has it.
+        let Some(key) = cells.types.key_of_decl(decl) else {
+            return Ok(());
+        };
+        if cells.types.decl(key)?.in_archetype() {
+            with_dense.push(key);
+        } else {
+            outside.push((key, true));
+        }
+    }
+    for decl in filter.without {
+        if let Some(key) = cells.types.key_of_decl(decl) {
+            if cells.types.decl(key)?.in_archetype() {
+                without_dense.push(key);
+            } else {
+                outside.push((key, false));
+            }
+        }
+    }
+    let graph = cells.archetypes()?;
+    let layouts = cells.stores.read_layouts()?;
+    for (id, archetype) in graph.iter() {
+        let types_match = with_dense.iter().all(|&key| archetype.has(key))
+            && !without_dense.iter().any(|&key| archetype.has(key));
+        if !types_match {
+            continue;
+        }
+        let mut walked = Ok(());
+        layouts.chunks_in_order(id, &mut |block, _| {
+            if walked.is_err() {
+                return;
+            }
+            walked = layouts.chunk_entities(id, block).and_then(|rows| {
+                for &entity in rows {
+                    if outside_matches(cells, &outside, entity)? {
+                        bits.insert(usize::try_from(entity.raw().index()).unwrap_or(usize::MAX));
+                    }
+                }
+                Ok(())
+            });
+        })?;
+        walked?;
+    }
+    chosen.reserve(bits.len());
+    for index in bits.iter() {
+        let index = u32::try_from(index).map_err(|_| EcsError::Full)?;
+        let (entity, _) = entities.live_at(index).ok_or(EcsError::Stale)?;
+        chosen.push(entity);
+    }
+    Ok(())
+}
+
+/// Whether `entity` has every keyed type and link of `outside` marked `true`, and none marked
+/// `false`.
+fn outside_matches(
+    cells: &WorldCells,
+    outside: &[(ComponentKey, bool)],
+    entity: EntityHandle,
+) -> Result<bool, EcsError> {
+    for &(key, wanted) in outside {
+        #[cfg(test)]
+        counts::add(&counts::ENTITIES_JUDGED);
+        let has = if cells.types.decl(key)?.relation.is_some() {
+            cells.pairs(key)?.shared()?.has_targets(entity)
+        } else {
+            cells.keyed(key)?.shared()?.value(entity).is_some()
+        };
+        if has != wanted {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// A key that orders handles: the index, then the generation.
 fn handle_key(handle: EntityHandle) -> u64 {
     let raw = handle.raw();
     (u64::from(raw.index()) << 32) | u64::from(raw.generation().get())
 }
 
-/// Copies the values of `placed` into its row of `section` of `out`, through the reflection.
+/// Copies the values of `placed` into its row of `section` of `out`, through the reflection;
+/// its markers take their starting value, made once for the section.
 fn copy_values(
     cells: &WorldCells,
     placed: &Placed,
     section: SectionId,
-    keys: &[(ComponentKey, ComponentKey)],
+    keys: &[TypePair],
+    markers: &[Marker],
     out: &mut CreationBatch,
 ) -> Result<(), EcsError> {
     let location = placed.location;
     for &(key, there) in keys {
         let decl = cells.types.decl(key)?;
-        let column = out.column(section, there)?;
         match decl.storage {
             Storage::Dense if cells.stores.has_store(key) => {
+                let column = out.column(section, there)?;
                 let mut pushed = Ok(0);
                 cells
                     .stores
@@ -426,13 +714,27 @@ fn copy_values(
                     })?;
                 pushed?;
             }
-            Storage::Dense => push_default(decl, column)?,
+            // A marker: pushed below.
+            Storage::Dense => {}
             Storage::Keyed => {
-                let store = cells.keyed(key)?.try_borrow().map_err(|_| EcsError::Busy)?;
+                let column = out.column(section, there)?;
+                let store = cells.keyed(key)?.shared()?;
                 let value = store.value(placed.entity).ok_or(EcsError::NoComponent)?;
                 column.push_reflected(value)?;
             }
         }
+    }
+    push_markers(markers, section, out)
+}
+
+/// Pushes the starting value of each of `markers` in its column of `section` of `out`.
+fn push_markers(
+    markers: &[Marker],
+    section: SectionId,
+    out: &mut CreationBatch,
+) -> Result<(), EcsError> {
+    for (value, there) in markers {
+        out.column(section, *there)?.push_reflected(&**value)?;
     }
     Ok(())
 }
@@ -441,29 +743,16 @@ fn copy_values(
 /// never a copy (ecs.md amendment 22 point 3), their references made local or dangling.
 struct MoveAll<'a> {
     placed: &'a [Placed],
-    section_ids: &'a [SectionId],
-    section_keys: &'a [Vec<(ComponentKey, ComponentKey)>],
-    /// The markers of each section, with their key in the world of arrival.
-    markers: &'a [Vec<(&'static ComponentDecl, ComponentKey)>],
+    types: &'a SectionTypes,
+    /// The key in the world of arrival of each type of this world, by its key here.
+    arrival: &'a [Arrival],
     out: &'a mut CreationBatch,
     local: &'a dyn Fn(EntityHandle) -> Option<(SectionId, u32)>,
     dangling: &'a mut u32,
     /// Whether a reference was made local.
     localized: bool,
-    /// The section of the entity leaving, and the rank of its keys.
+    /// The section of the entity leaving, and its rank.
     current: Option<(SectionId, usize)>,
-}
-
-impl MoveAll<'_> {
-    /// The section of the entity of rank `at`, and the rank of its keys.
-    fn section_of(&self, at: usize) -> Result<(SectionId, usize), EcsError> {
-        let placed = self.placed.get(at).ok_or(EcsError::NoSuchRow)?;
-        let section = self
-            .section_ids
-            .get(placed.section)
-            .ok_or(EcsError::NoSuchRow)?;
-        Ok((*section, placed.section))
-    }
 }
 
 impl TakeOutAll for MoveAll<'_> {
@@ -476,18 +765,17 @@ impl TakeOutAll for MoveAll<'_> {
     }
 
     fn target(&mut self, at: usize) -> Result<&mut dyn RowTarget, EcsError> {
-        let (section, rank) = self.section_of(at)?;
+        let rank = self.placed.get(at).ok_or(EcsError::NoSuchRow)?.section;
+        let (section, _, markers) = self.types.of(rank)?;
         // A marker has no value in the world: its row takes its starting value.
-        for &(decl, there) in self.markers.get(rank).ok_or(EcsError::NoSuchRow)? {
-            push_default(decl, self.out.column(section, there)?)?;
-        }
+        push_markers(markers, section, self.out)?;
         self.current = Some((section, rank));
         Ok(self)
     }
 
     fn left(&mut self, cells: &WorldCells) -> Result<(), EcsError> {
         let (section, rank) = self.current.ok_or(EcsError::NoSuchRow)?;
-        let keys = self.section_keys.get(rank).ok_or(EcsError::NoSuchRow)?;
+        let (_, keys, _) = self.types.of(rank)?;
         let made = localize_row(cells, section, keys, self.out, self.local, self.dangling)?;
         self.localized |= made;
         Ok(())
@@ -496,17 +784,12 @@ impl TakeOutAll for MoveAll<'_> {
 
 impl RowTarget for MoveAll<'_> {
     fn column(&mut self, key: ComponentKey) -> Option<&mut dyn DetachedColumn> {
-        let (section, rank) = self.current?;
-        let keys = self.section_keys.get(rank)?;
-        let &(_, there) = keys.iter().find(|(here, _)| *here == key)?;
-        self.out.column(section, there).ok()
+        #[cfg(test)]
+        counts::add(&counts::COLUMN_PROBES);
+        let (section, _) = self.current?;
+        // A type the section lacks has no column there: its value is dropped.
+        self.out.column(section, there(self.arrival, key)?).ok()
     }
-}
-
-/// The starting value of the type of `decl`, pushed in `column`.
-fn push_default(decl: &ComponentDecl, column: &mut dyn DetachedColumn) -> Result<(), EcsError> {
-    let made = decl.desc.default_value.ok_or(EcsError::NoComponent)?;
-    column.push_reflected(&*made()).map(drop)
 }
 
 /// Replaces the references of the last row of `section` of `out`: to an entity of the
@@ -515,7 +798,7 @@ fn push_default(decl: &ComponentDecl, column: &mut dyn DetachedColumn) -> Result
 fn localize_row(
     cells: &WorldCells,
     section: SectionId,
-    keys: &[(ComponentKey, ComponentKey)],
+    keys: &[TypePair],
     out: &mut CreationBatch,
     local: &dyn Fn(EntityHandle) -> Option<(SectionId, u32)>,
     dangling: &mut u32,
@@ -555,27 +838,426 @@ fn localize_row(
     Ok(localized)
 }
 
-/// Whether `entity`, of `archetype`, matches `filter`.
-fn filter_matches(
-    cells: &WorldCells,
-    filter: &QueryFilter,
-    archetype: &Archetype,
-    entity: EntityHandle,
-) -> Result<bool, EcsError> {
-    for decl in filter.with {
-        let Some(key) = cells.types.key_of_decl(decl) else {
-            return Ok(false);
+/// What the tests of the extraction count, on the thread that extracts.
+#[cfg(test)]
+mod counts {
+    use core::cell::Cell;
+    use std::thread::LocalKey;
+
+    thread_local! {
+        /// The keyed types and links judged entity by entity, for a filter.
+        pub(super) static ENTITIES_JUDGED: Cell<u64> = const { Cell::new(0) };
+        /// The sections compared to find the section of an entity.
+        pub(super) static SIGNATURES_COMPARED: Cell<u64> = const { Cell::new(0) };
+        /// The keyed stores asked for the value of an entity, to find its section.
+        pub(super) static KEYED_PROBES: Cell<u64> = const { Cell::new(0) };
+        /// The types looked at to find the column a moved value goes to.
+        pub(super) static COLUMN_PROBES: Cell<u64> = const { Cell::new(0) };
+        /// The starting values of markers made.
+        pub(super) static DEFAULTS_MADE: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// One more of `counter`.
+    pub(super) fn add(counter: &'static LocalKey<Cell<u64>>) {
+        counter.with(|count| count.set(count.get().saturating_add(1)));
+    }
+
+    /// The count of `counter`, set back to zero.
+    pub(super) fn take(counter: &'static LocalKey<Cell<u64>>) -> u64 {
+        counter.with(|count| count.replace(0))
+    }
+}
+
+/// What an extraction costs, counted: what it looks at grows with what it takes, never with
+/// the world, the world of arrival or the rows of a marker.
+#[cfg(test)]
+mod tests {
+    use core::sync::atomic::Ordering;
+
+    use t3dd_reflect::Reflect;
+
+    use super::counts;
+    use crate::deferred::batch::SectionId;
+    use crate::{
+        Component, ComponentDecl, ComponentSet, CreationBatch, EcsError, EcsFacts, EcsRules,
+        EntityHandle, ExtractMode, ExtractSelection, FrozenTypes, QueryFilter, ReflectedValues,
+        Storage, TypeRegistry, World,
+    };
+
+    /// A place.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+    #[reflect(name = "pass.spot")]
+    struct Spot(f32);
+
+    /// A weight.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+    #[reflect(name = "pass.weight")]
+    struct Weight(u32);
+
+    /// A size.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+    #[reflect(name = "pass.size")]
+    struct Size(u8);
+
+    /// A speed.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+    #[reflect(name = "pass.speed")]
+    struct Speed(f32);
+
+    /// A tint.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+    #[reflect(name = "pass.tint")]
+    struct Tint(u16);
+
+    /// A marker, without a column.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+    #[reflect(name = "pass.flag")]
+    struct Flag;
+
+    /// A note, kept by key.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+    #[reflect(name = "pass.note")]
+    struct Note(u32);
+
+    /// A mark, kept by key.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+    #[reflect(name = "pass.mark")]
+    struct Mark(u32);
+
+    /// A type of another module: what makes the world of arrival larger.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+    #[reflect(name = "far.one")]
+    struct FarOne(u32);
+
+    /// Another type of the module `far`.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+    #[reflect(name = "far.two")]
+    struct FarTwo(u32);
+
+    impl Component for Spot {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Spot>();
+    }
+
+    impl Component for Weight {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Weight>();
+    }
+
+    impl Component for Size {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Size>();
+    }
+
+    impl Component for Speed {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Speed>();
+    }
+
+    impl Component for Tint {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Tint>();
+    }
+
+    impl Component for Flag {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Flag>();
+    }
+
+    impl Component for Note {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Note>().with_storage(Storage::Keyed);
+    }
+
+    impl Component for Mark {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Mark>().with_storage(Storage::Keyed);
+    }
+
+    impl Component for FarOne {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<FarOne>();
+    }
+
+    impl Component for FarTwo {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<FarTwo>();
+    }
+
+    static PASS_TYPES: ComponentSet = ComponentSet {
+        module: "pass",
+        components: &[
+            Spot::DECL,
+            Weight::DECL,
+            Size::DECL,
+            Speed::DECL,
+            Tint::DECL,
+            Flag::DECL,
+            Note::DECL,
+            Mark::DECL,
+        ],
+    };
+
+    static FAR_TYPES: ComponentSet = ComponentSet {
+        module: "far",
+        components: &[FarOne::DECL, FarTwo::DECL],
+    };
+
+    /// The frozen types of `sets`.
+    fn types(sets: &[&'static ComponentSet]) -> Result<FrozenTypes, EcsError> {
+        let mut registry = TypeRegistry::new();
+        for set in sets {
+            registry.declare(set);
+        }
+        registry.freeze()
+    }
+
+    /// A world of the module `pass`, on a machine of a cache of 128 KiB.
+    fn world() -> Result<World, EcsError> {
+        let facts = EcsFacts {
+            l1d_bytes: Some(128 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 16 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 8 << 30,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
         };
-        if !crate::entity::world::has_type(cells, entity, archetype, key)? {
-            return Ok(false);
-        }
+        World::new(&types(&[&PASS_TYPES])?, &EcsRules::with_rules(facts))
     }
-    for decl in filter.without {
-        if let Some(key) = cells.types.key_of_decl(decl)
-            && crate::entity::world::has_type(cells, entity, archetype, key)?
-        {
-            return Ok(false);
-        }
+
+    /// An entity of the types whose bits `shape` sets, in the order spot, weight, size, speed,
+    /// tint, flag.
+    fn make(world: &mut World, shape: u32, at: u32) -> Result<EntityHandle, EcsError> {
+        let (spot, weight, size, speed, tint) =
+            (Spot(1.5), Weight(at), Size(3), Speed(2.5), Tint(7));
+        let all: [(&'static ComponentDecl, &dyn Reflect); 6] = [
+            (Spot::DECL, &spot),
+            (Weight::DECL, &weight),
+            (Size::DECL, &size),
+            (Speed::DECL, &speed),
+            (Tint::DECL, &tint),
+            (Flag::DECL, &Flag),
+        ];
+        let chosen: Vec<(&'static ComponentDecl, &dyn Reflect)> = all
+            .iter()
+            .zip(0_u32..)
+            .filter(|(_, bit)| shape & (1 << bit) != 0)
+            .map(|(pair, _)| *pair)
+            .collect();
+        world.create_now(&mut ReflectedValues(&chosen))
     }
-    Ok(true)
+
+    /// `count` entities of the types `shape` gives for each rank.
+    fn made(
+        world: &mut World,
+        count: u32,
+        shape: impl Fn(u32) -> u32,
+    ) -> Result<Vec<EntityHandle>, EcsError> {
+        (0..count).map(|at| make(world, shape(at), at)).collect()
+    }
+
+    /// Extracts `entities` from `world` into a new batch of `arrival`.
+    fn extract(
+        world: &mut World,
+        entities: &[EntityHandle],
+        mode: ExtractMode,
+        arrival: &FrozenTypes,
+    ) -> Result<CreationBatch, EcsError> {
+        let mut batch = CreationBatch::new(arrival);
+        world.extract(&ExtractSelection::entities(entities, &[]), mode, &mut batch)?;
+        Ok(batch)
+    }
+
+    /// The section of rank `rank` of a batch of `arrival`: the sections of a batch are
+    /// numbered from zero in the order they are made.
+    fn section(arrival: &FrozenTypes, rank: u32) -> Result<SectionId, EcsError> {
+        let mut numbering = CreationBatch::new(arrival);
+        let mut made = numbering.section(&[])?;
+        for _ in 0..rank {
+            made = numbering.section(&[])?;
+        }
+        Ok(made)
+    }
+
+    /// The bytes an extraction in `Copy` of `entities` asks of the heap, into a batch made
+    /// beforehand for `arrival`; after one extraction to warm up.
+    fn bytes_of(
+        world: &mut World,
+        entities: &[EntityHandle],
+        arrival: &FrozenTypes,
+    ) -> Result<u64, EcsError> {
+        extract(world, entities, ExtractMode::Copy, arrival)?;
+        let mut batch = CreationBatch::new(arrival);
+        let selection = ExtractSelection::entities(entities, &[]);
+        let mut outcome = Ok(());
+        let counted = allocation_counter::measure(|| {
+            outcome = world
+                .extract(&selection, ExtractMode::Copy, &mut batch)
+                .map(drop);
+        });
+        outcome?;
+        Ok(counted.bytes_total)
+    }
+
+    /// The types of the world of arrival are read where they are, never copied: an extraction
+    /// asks the same bytes of the heap whatever their count.
+    #[test]
+    fn the_types_of_arrival_are_not_copied() -> Result<(), EcsError> {
+        let mut world = world()?;
+        let entities = made(&mut world, 8, |_| 0b11)?;
+        let small = types(&[&PASS_TYPES])?;
+        let large = types(&[&PASS_TYPES, &FAR_TYPES])?;
+        let with_small = bytes_of(&mut world, &entities, &small)?;
+        let with_large = bytes_of(&mut world, &entities, &large)?;
+        assert_eq!(with_small, with_large);
+        Ok(())
+    }
+
+    /// A list takes room for what it takes, never for the world: three entities out of a large
+    /// world ask the same bytes as out of a small one.
+    #[test]
+    fn a_list_takes_room_for_the_list_not_the_world() -> Result<(), EcsError> {
+        let arrival = types(&[&PASS_TYPES])?;
+        let mut bytes = Vec::new();
+        for size in [64, 40_000] {
+            let mut world = world()?;
+            let entities = made(&mut world, size, |_| 0b1)?;
+            let three = entities.get(..3).ok_or(EcsError::NoSuchRow)?;
+            bytes.push(bytes_of(&mut world, three, &arrival)?);
+        }
+        assert_eq!(bytes.first(), bytes.last());
+        Ok(())
+    }
+
+    static DENSE_ONLY: QueryFilter = QueryFilter::new(&[Spot::DECL], &[Weight::DECL]);
+    static WITH_NOTE: QueryFilter = QueryFilter::new(&[Spot::DECL, Note::DECL], &[]);
+
+    /// A filter judges the types of an archetype once; only its keyed types are judged entity
+    /// by entity, in the archetypes that match. The entities come in the order of their
+    /// indices, whatever the order of the archetypes.
+    #[test]
+    fn a_filter_judges_archetypes_and_keeps_the_order_of_the_indices() -> Result<(), EcsError> {
+        let mut world = world()?;
+        let shapes = [0b01, 0b11, 0b10];
+        let entities = made(&mut world, 90, |at| {
+            shapes
+                .get(usize::try_from(at % 3).unwrap_or(0))
+                .copied()
+                .unwrap_or(1)
+        })?;
+        for &entity in entities.iter().step_by(4) {
+            world.insert_now(entity, Note(1))?;
+        }
+        counts::take(&counts::ENTITIES_JUDGED);
+        let (chosen, _) = world.selection(
+            &ExtractSelection::filter(&DENSE_ONLY, &[]),
+            ExtractMode::Copy,
+        )?;
+        let expected: Vec<EntityHandle> = entities.iter().copied().step_by(3).collect();
+        assert_eq!(chosen, expected);
+        assert_eq!(
+            counts::take(&counts::ENTITIES_JUDGED),
+            0,
+            "types of archetypes only"
+        );
+        let (chosen, _) = world.selection(
+            &ExtractSelection::filter(&WITH_NOTE, &[]),
+            ExtractMode::Copy,
+        )?;
+        let expected: Vec<EntityHandle> = entities
+            .iter()
+            .zip(0..)
+            .filter(|(_, at)| at % 3 != 2 && at % 4 == 0)
+            .map(|(&entity, _)| entity)
+            .collect();
+        assert_eq!(chosen, expected);
+        // The 60 entities of the two archetypes with a spot, one keyed type each.
+        assert_eq!(counts::take(&counts::ENTITIES_JUDGED), 60);
+        Ok(())
+    }
+
+    /// The section of an entity is found by its archetype, in one comparison, however many
+    /// sections the extraction has.
+    #[test]
+    fn a_section_is_found_in_one_comparison() -> Result<(), EcsError> {
+        let mut world = world()?;
+        let entities = made(&mut world, 310, |at| at % 31 + 1)?;
+        let arrival = types(&[&PASS_TYPES])?;
+        counts::take(&counts::SIGNATURES_COMPARED);
+        let batch = extract(&mut world, &entities, ExtractMode::Copy, &arrival)?;
+        assert_eq!(batch.section_count(), 31);
+        // Each entity after the first of its section: one comparison.
+        assert_eq!(counts::take(&counts::SIGNATURES_COMPARED), 310 - 31);
+        Ok(())
+    }
+
+    /// A keyed store that holds nothing is never asked about an entity.
+    #[test]
+    fn empty_keyed_stores_are_not_asked() -> Result<(), EcsError> {
+        let mut world = world()?;
+        let entities = made(&mut world, 50, |_| 0b1)?;
+        let arrival = types(&[&PASS_TYPES])?;
+        counts::take(&counts::KEYED_PROBES);
+        extract(&mut world, &entities, ExtractMode::Copy, &arrival)?;
+        assert_eq!(counts::take(&counts::KEYED_PROBES), 0);
+        if let Some(&first) = entities.first() {
+            world.insert_now(first, Note(2))?;
+        }
+        extract(&mut world, &entities, ExtractMode::Copy, &arrival)?;
+        // One store holds a value: asked once per entity; the other, empty, never.
+        assert_eq!(counts::take(&counts::KEYED_PROBES), 50);
+        Ok(())
+    }
+
+    /// A value moved finds its column in one look, whatever the count of types of its
+    /// section.
+    #[test]
+    fn a_moved_value_finds_its_column_in_one_look() -> Result<(), EcsError> {
+        let mut world = world()?;
+        let entities = made(&mut world, 20, |_| 0b1111)?;
+        let arrival = types(&[&PASS_TYPES])?;
+        counts::take(&counts::COLUMN_PROBES);
+        extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
+        // Four values per entity, each one look.
+        assert_eq!(counts::take(&counts::COLUMN_PROBES), 20 * 4);
+        Ok(())
+    }
+
+    /// The starting value of a marker is made once per section, not once per row, in both
+    /// modes.
+    #[test]
+    fn a_marker_value_is_made_once_per_section() -> Result<(), EcsError> {
+        let arrival = types(&[&PASS_TYPES])?;
+        for mode in [ExtractMode::Copy, ExtractMode::Move] {
+            let mut world = world()?;
+            let entities = made(&mut world, 40, |_| 0b10_0001)?;
+            counts::take(&counts::DEFAULTS_MADE);
+            let batch = extract(&mut world, &entities, mode, &arrival)?;
+            assert_eq!(counts::take(&counts::DEFAULTS_MADE), 1, "{mode:?}");
+            let flag = arrival.key_of::<Flag>().ok_or(EcsError::UnknownType)?;
+            let mut batch = batch;
+            assert_eq!(
+                batch.column(section(&arrival, 0)?, flag)?.len(),
+                40,
+                "{mode:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// A passage in `Move` holds the columns of each archetype once, however its entities
+    /// alternate between archetypes; the rows of the batch keep the order of the selection.
+    #[test]
+    fn a_passage_holds_each_archetype_once() -> Result<(), EcsError> {
+        let mut world = world()?;
+        let entities = made(&mut world, 20, |at| if at % 2 == 0 { 0b1 } else { 0b11 })?;
+        let arrival = types(&[&PASS_TYPES])?;
+        let before = world.cells.stores.column_holds.load(Ordering::Relaxed);
+        let mut batch = extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
+        let holds = world.cells.stores.column_holds.load(Ordering::Relaxed) - before;
+        assert_eq!(holds, 2);
+        // The weights of the second section, in the order of the selection.
+        let weight = arrival.key_of::<Weight>().ok_or(EcsError::UnknownType)?;
+        let column = batch.column(section(&arrival, 1)?, weight)?;
+        let weights: Vec<u32> = (0..column.len())
+            .filter_map(|row| column.row(row))
+            .filter_map(|value| t3dd_reflect::value_as::<Weight>(value).map(|weight| weight.0))
+            .collect();
+        let odd: Vec<u32> = (1..20).step_by(2).collect();
+        assert_eq!(weights, odd);
+        Ok(())
+    }
 }

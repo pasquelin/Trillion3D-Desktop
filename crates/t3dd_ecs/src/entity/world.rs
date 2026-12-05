@@ -1230,13 +1230,16 @@ impl World {
     }
 
     /// Takes the entities of `all` out of the world without their cascade, under one change
-    /// for them all, the columns of an archetype held once: their links cleaned, their values
-    /// moved into the columns their target gives (dropped for a type it has none for), their
-    /// indexes freed; their records added to `records`, for one notice of the whole passage
-    /// (`World::extract`).
+    /// for them all: their links cleaned, their values moved into the columns their target
+    /// gives (dropped for a type it has none for), their indexes freed; their records added to
+    /// `records`, for one notice of the whole passage (`World::extract`). The columns of each
+    /// archetype of `archetypes`, every archetype of the entities of `all` named once, are held
+    /// once, before the first entity leaves: a store borrowed elsewhere refuses the passage
+    /// (`Busy`) before anything moves.
     pub(crate) fn take_out_all(
         &mut self,
         all: &mut dyn TakeOutAll,
+        archetypes: &[ArchetypeId],
         records: &mut Vec<StructureRecord>,
     ) -> Result<(), EcsError> {
         let Self {
@@ -1248,29 +1251,19 @@ impl World {
         } = self;
         let cells: &WorldCells = cells;
         let mut change = cells.stores.begin_change(*version)?;
-        let archetypes = cells.archetypes()?;
+        let graph = cells.archetypes()?;
+        for &archetype in archetypes {
+            change.hold(graph.get(archetype)?.columns())?;
+        }
         let mut lists = Leaving {
             sources,
             records,
             moved: &mut apply.moved,
         };
-        let mut held = None;
         for at in 0..all.count() {
             let entity = all.entity(at).ok_or(EcsError::NoSuchRow)?;
-            let location = cells.entities()?.locate(entity)?;
-            if held != Some(location.archetype) {
-                change.hold(archetypes.get(location.archetype)?.columns())?;
-                held = Some(location.archetype);
-            }
             let target = all.target(at)?;
-            destroy_one(
-                cells,
-                &mut change,
-                &archetypes,
-                &mut lists,
-                entity,
-                Some(target),
-            )?;
+            destroy_one(cells, &mut change, &graph, &mut lists, entity, Some(target))?;
             all.left(cells)?;
         }
         Ok(())
