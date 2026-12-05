@@ -1631,8 +1631,7 @@ fn calls_waiting_says_a_track_has_calls() -> Outcome {
     Ok(())
 }
 
-/// A registry of the jobs of `gi`, its runner, its main track open, and the count of the wakes
-/// of its service.
+/// A registry, its runner of jobs, its main track, and the count of the wakes of its service.
 type GlobalMarked = (
     Registry,
     Arc<RecordingRunner>,
@@ -1731,6 +1730,31 @@ fn the_global_mark_is_lowered_by_the_service_pass() -> Outcome {
             .global_wake_asked
             .load(core::sync::atomic::Ordering::SeqCst)
     );
+    Ok(())
+}
+
+#[test]
+fn one_take_for_a_track_and_node_s2_raises_the_global_mark() -> Outcome {
+    let (registry, _runner, _track, wakes) = global_marked()?;
+    registry.global_pass_begins();
+    // A boundary of a track and node S2 both wait for room in the outbound queue.
+    registry
+        .tracks_want_room
+        .store(true, core::sync::atomic::Ordering::SeqCst);
+    registry
+        .room_wanted
+        .store(true, core::sync::atomic::Ordering::SeqCst);
+    let before = wakes_of(&wakes);
+    // One take serves both: the service wakes, and the mark of the global work is raised, so
+    // that the conductor gives node S2 its pass.
+    registry.outbound_room_made();
+    assert!(wakes_of(&wakes) > before);
+    assert!(
+        registry
+            .global_wake_asked
+            .load(core::sync::atomic::Ordering::SeqCst)
+    );
+    assert!(registry.global_wake_taken());
     Ok(())
 }
 

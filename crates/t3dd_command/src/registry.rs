@@ -1493,15 +1493,15 @@ impl Registry {
     /// lot of the main track serves it, never the simulation of that track. Without a waker set,
     /// nothing. With one: a barrier, then one read of the mark when a wake is asked already;
     /// otherwise one exchange that raises it, and the one that raised it calls the waker.
-    /// Lock-free, allocates nothing.
+    /// Lock-free, allocates nothing. Whether it called the waker.
     ///
     /// Why no wake is lost: the proof of `wake_service_for`, word for word, node S2 taking the
     /// place of the boundary (`global_pass_begins` lowers the mark, passes a barrier, then reads
     /// every source of the global work), and the conductor when it lowers a mark it found raised
     /// without work (`global_wake_taken`).
-    pub(crate) fn wake_service(&self) {
+    pub(crate) fn wake_service(&self) -> bool {
         let Some(waker) = self.service_waker.get() else {
-            return;
+            return false;
         };
         // The work is in its list; against node S2 and the conductor, which lower the mark then
         // read the lists: one of the two sees the other.
@@ -1509,9 +1509,10 @@ impl Registry {
         if self.global_wake_asked.load(Ordering::Relaxed)
             || self.global_wake_asked.swap(true, Ordering::Relaxed)
         {
-            return;
+            return false;
         }
         waker.wake();
+        true
     }
 
     /// Whether the work of node S2 asks for the service lot of the main track, for the
@@ -1743,10 +1744,11 @@ impl Registry {
             && self.tracks_want_room.swap(false, Ordering::Relaxed);
         let for_service = self.room_wanted.load(Ordering::Relaxed)
             && !self.room_made.swap(true, Ordering::AcqRel);
-        if for_tracks {
+        // Both at once: the mark of the global work is raised all the same, or node S2 would
+        // never get the pass the room was made for; the conductor is woken once.
+        let woke = for_service && self.wake_service();
+        if for_tracks && !woke {
             self.wake_service_now();
-        } else if for_service {
-            self.wake_service();
         }
     }
 
