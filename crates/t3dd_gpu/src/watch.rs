@@ -1432,7 +1432,11 @@ pub(crate) mod tests {
         scheduler.spawn_fixed_to(to, &READ_IN_FRAME_TASK, TaskPayload([0; 4]), Band::Frame)?;
         let mut taken = Vec::new();
         let played = until(|| {
-            participant.pump(nanos(PAUSE));
+            // A refusal cannot come (this thread is in no task); it never ends the wait, which
+            // then fails at its bound.
+            if participant.pump(nanos(PAUSE)).is_err() {
+                return false;
+            }
             if let Ok(mut held) = FRAME_READINGS.lock() {
                 taken.append(&mut held);
             }

@@ -274,7 +274,8 @@ pub(crate) mod tests {
         let started = std::time::Instant::now();
         let mut played = None;
         while played.is_none() && started.elapsed() < BOUND {
-            participant.pump(t3dd_base::NanoDuration(1_000_000));
+            // A refusal cannot come (this thread is in no task); `?` fails the test if it does.
+            participant.pump(t3dd_base::NanoDuration(1_000_000))?;
             played = FRAME_CODES.lock().ok().and_then(|mut held| held.take());
         }
         drop(participant);
