@@ -799,6 +799,8 @@ mod tests {
                 source_offset: slice.offset(),
                 bytes_per_row: texel,
                 destination: texture,
+                origin: [0, 0],
+                extent: [1, 1],
             };
             assert_eq!(
                 batch.copy_buffer_to_texture(device, &copy),

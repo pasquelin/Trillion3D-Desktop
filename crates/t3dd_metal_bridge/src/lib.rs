@@ -76,7 +76,8 @@ pub use device::{
     adapters, kept_at_close, open,
 };
 pub use encode::{
-    BufferCopy, BufferToTexture, ClearColor, CommandPool, NativeBatch, ReadSource, SpentBatch,
+    APPLE_COLOR_TARGETS_PER_PASS, BufferCopy, BufferFill, BufferToTexture, ClearColor, CommandPool,
+    NativeBatch, ReadSource, SpentBatch, TextureCopy, TextureToBuffer,
 };
 pub use epoch::{BatchKind, KeptObjects, KeptStale, KeptVerifyError, ServiceReport};
 pub use event::{WakeOutcome, Watcher};

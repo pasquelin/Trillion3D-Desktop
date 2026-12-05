@@ -1161,12 +1161,13 @@ fn identity_after(given: u64) -> Option<u64> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::common::{FAULT_DELAY, allocations, floor_adapter, options, paths};
     use crate::cut::{Cut, PassStages};
     use crate::encode::{
-        BufferCopy, BufferToTexture, CommandPool, NativeBatch, ReadSource, SpentBatch,
+        BufferCopy, BufferFill, BufferToTexture, CommandPool, NativeBatch, ReadSource, SpentBatch,
+        TextureCopy, TextureToBuffer,
     };
     use crate::epoch::{BatchKind, KeptVerifyError};
     use crate::memory::{BufferUsage, MemoryKind, TextureFormat, TextureUsage};
@@ -1193,7 +1194,7 @@ mod tests {
 
     /// A device of the path `api`, on a machine whose adapter meets the floor ([`paths`] is
     /// empty otherwise).
-    fn open_on(api: ApiPath) -> OpenedDevice {
+    pub(crate) fn open_on(api: ApiPath) -> OpenedDevice {
         open(adapter().must().registry_id, &options(api)).must()
     }
 
@@ -1210,13 +1211,13 @@ mod tests {
     }
 
     /// What a test's submission of one batch gives: the value it signals, and the batch's parts.
-    struct Sent {
-        value: u64,
-        spent: SpentBatch,
+    pub(crate) struct Sent {
+        pub(crate) value: u64,
+        pub(crate) spent: SpentBatch,
     }
 
     /// Submits one batch with `waits`, for the tests that need no list.
-    fn send(device: &BridgeDevice, batch: NativeBatch, waits: &[NativeWait]) -> Sent {
+    pub(crate) fn send(device: &BridgeDevice, batch: NativeBatch, waits: &[NativeWait]) -> Sent {
         let mut batches = vec![batch];
         let mut spent = Vec::with_capacity(1);
         let value = device.submit(&mut batches, waits, &mut spent).must();
@@ -1239,7 +1240,7 @@ mod tests {
     /// Waits until `queue` reached `value`, by the watcher, then, under Metal 4, until Metal gave
     /// the feedback of every commit up to it, yielding the core: the parts of those commits are
     /// then free to reopen. The delay only bounds a fault.
-    fn wait_done(opened: &OpenedDevice, queue: NativeQueue, value: u64) {
+    pub(crate) fn wait_done(opened: &OpenedDevice, queue: NativeQueue, value: u64) {
         opened.watcher.bind_to_this_thread().must();
         let mut waited = Duration::ZERO;
         while opened.device.completed(queue) < value {
@@ -1292,6 +1293,16 @@ mod tests {
         settle(opened);
         for &slot in slots {
             release_fully(opened, slot);
+        }
+    }
+
+    /// The reading of the whole of a texture of the tests, `SIDE` pixels square, its rows packed.
+    pub(crate) fn whole_read(texture: NativeSlot) -> ReadSource {
+        ReadSource::Texture {
+            texture,
+            origin: [0, 0],
+            extent: [SIDE, SIDE],
+            bytes_per_row: u64::from(SIDE) * TextureFormat::Rgba8Unorm.texel_bytes(),
         }
     }
 
@@ -1545,9 +1556,7 @@ mod tests {
             };
             let slot = device.readback_slot(0).must();
             let mut batch = device.open_batch(&mut pool_b, BatchKind::Frame).must();
-            batch
-                .read_back(device, ReadSource::Texture { texture }, slot)
-                .must();
+            batch.read_back(device, whole_read(texture), slot).must();
             // `readback_writer_blocks_borrow`: marked by a batch not yet submitted.
             assert!(matches!(device.try_take(slot), Ok(ReadOutcome::NotYet)));
             let read = send(device, batch, &[wait]);
@@ -1824,9 +1833,7 @@ mod tests {
                     },
                 )
                 .must();
-            batch
-                .read_back(device, ReadSource::Texture { texture }, slot)
-                .must();
+            batch.read_back(device, whole_read(texture), slot).must();
             let read = send(device, batch, &own);
             assert_eq!(
                 device.own_queue_waits_kept(),
@@ -2003,9 +2010,7 @@ mod tests {
                 };
                 let slot = device.readback_slot(0).must();
                 let mut reading = device.open_batch(&mut after, BatchKind::Frame).must();
-                reading
-                    .read_back(device, ReadSource::Texture { texture }, slot)
-                    .must();
+                reading.read_back(device, whole_read(texture), slot).must();
                 let waited = send(device, reading, &[wait]);
                 wait_done(&opened, other, waited.value);
                 let device = &opened.device;
@@ -2081,7 +2086,7 @@ mod tests {
             let before = batch.cut_messages();
             batch.refuse_next_encoder();
             assert_eq!(
-                batch.read_back(device, ReadSource::Texture { texture }, slot),
+                batch.read_back(device, whole_read(texture), slot),
                 Err(BridgeError::NativeRefused),
                 "{api:?}"
             );
@@ -2092,9 +2097,7 @@ mod tests {
                 ),
                 "{api:?}: the slot is free"
             );
-            batch
-                .read_back(device, ReadSource::Texture { texture }, slot)
-                .must();
+            batch.read_back(device, whole_read(texture), slot).must();
             assert!(
                 batch.cut_messages() > before,
                 "{api:?}: the cut, kept, is written in the next pass"
@@ -2146,9 +2149,7 @@ mod tests {
                     },
                 )
                 .must();
-            batch
-                .read_back(device, ReadSource::Texture { texture }, slot)
-                .must();
+            batch.read_back(device, whole_read(texture), slot).must();
             let written = match api {
                 ApiPath::Metal4 => 1,
                 ApiPath::Metal3 => 2,
@@ -2309,9 +2310,7 @@ mod tests {
             batch.copy_buffer(device, &whole_copy(y, z)).must();
             let before = batch.watch_encoder().must().load().must();
             batch.cut(device, &RENDER_TO_COPY).must();
-            batch
-                .read_back(device, ReadSource::Texture { texture: x }, slot)
-                .must();
+            batch.read_back(device, whole_read(x), slot).must();
             let (written, same_pass) = match api {
                 ApiPath::Metal4 => (2, true),
                 ApiPath::Metal3 => (3, false),
@@ -2357,9 +2356,7 @@ mod tests {
                 0,
                 "{api:?}: written at the first pass"
             );
-            batch
-                .read_back(device, ReadSource::Texture { texture: x }, slot)
-                .must();
+            batch.read_back(device, whole_read(x), slot).must();
             assert_eq!(batch.cut_messages(), 1, "{api:?}");
             let read = send(device, batch, &[]);
             assert_read(&opened, queue, read.value, slot, [255, 255, 0, 255], api);
@@ -2466,9 +2463,7 @@ mod tests {
             let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
             batch.clear(device, x, [1.0, 0.0, 1.0, 1.0]).must();
             batch.cut(device, &RENDER_TO_COPY).must();
-            batch
-                .read_back(device, ReadSource::Texture { texture: x }, first)
-                .must();
+            batch.read_back(device, whole_read(x), first).must();
             assert_eq!(batch.cut_messages(), 1);
             let open = batch.watch_encoder().must().load().must();
             let copies = Cut {
@@ -2477,9 +2472,7 @@ mod tests {
             };
             batch.cut(device, &copies).must();
             batch.cut(device, &copies).must();
-            batch
-                .read_back(device, ReadSource::Texture { texture: x }, second)
-                .must();
+            batch.read_back(device, whole_read(x), second).must();
             assert_eq!(batch.cut_messages(), 3);
             let still = batch.watch_encoder().must().load().must();
             assert!(core::ptr::eq(&*open, &*still), "the pass of copy was ended");
@@ -3426,9 +3419,7 @@ mod tests {
                     batch.clear(device, texture, [0.0, 0.0, 1.0, 1.0]).must();
                     batch.copy_buffer(device, &whole_copy(from, to)).must();
                     watched.extend(batch.watch_encoder());
-                    batch
-                        .read_back(device, ReadSource::Texture { texture }, slot)
-                        .must();
+                    batch.read_back(device, whole_read(texture), slot).must();
                     let submitted = send(device, batch, &[]);
                     wait_done(&opened, queue, submitted.value);
                     watched.extend(submitted.spent.watch());
@@ -4145,8 +4136,9 @@ mod tests {
     /// `the_path_of_an_image_never_allocates` (C-2): once a worker is primed and its pool's
     /// parts made, no function of the path of an image allocates: reserving the pools of the
     /// image, opening a region of the upload ring and taking a slice of it, opening a batch,
-    /// clearing, cutting, copying (the slice uploaded among them), reading back a buffer or a
-    /// texture, submitting, a refused submission, recycling, throwing a batch away into its pool,
+    /// clearing, cutting, copying (the slice uploaded among them; a part of a texture, a texture
+    /// into another and into a buffer), filling a buffer, reading back a buffer, a texture or a
+    /// part of one with its rows spaced, submitting, a refused submission, recycling, throwing a batch away into its pool,
     /// reading the value reached, trying and dropping a borrow, letting a spent batch go and
     /// opening the batch that takes its parts from the box. On each path of the machine; each
     /// function counted alone.
@@ -4201,9 +4193,10 @@ mod tests {
             let device = &opened.device;
             let queue = device.queue(0).must();
             let far = device.queue(1).must();
-            let (slot_a, slot_b) = (
+            let (slot_a, slot_b, slot_c) = (
                 device.readback_slot(0).must(),
                 device.readback_slot(1).must(),
+                device.readback_slot(2).must(),
             );
             // The pool of a worker of a frame, reserved at the start of each image.
             let mut frames = [device.create_frame_pool(queue).must()];
@@ -4213,6 +4206,42 @@ mod tests {
                 source_offset: 0,
                 bytes_per_row: u64::from(SIDE) * TextureFormat::Rgba8Unorm.texel_bytes(),
                 destination: painted,
+                origin: [0, 0],
+                extent: [SIDE, SIDE],
+            };
+            // A part of a texture, written, read with its rows spaced, copied into another and
+            // into a buffer; a buffer filled.
+            let to_part = BufferToTexture {
+                origin: [1, 1],
+                extent: [2, 2],
+                ..to_texture
+            };
+            let spaced_part = ReadSource::Texture {
+                texture,
+                origin: [1, 0],
+                extent: [2, 3],
+                bytes_per_row: 16,
+            };
+            let between = TextureCopy {
+                source: texture,
+                source_origin: [0, 0],
+                destination: painted,
+                destination_origin: [2, 2],
+                extent: [2, 2],
+            };
+            let into_buffer = TextureToBuffer {
+                source: texture,
+                origin: [2, 1],
+                extent: [2, 2],
+                destination: to,
+                destination_offset: 16,
+                bytes_per_row: 16,
+            };
+            let fill = BufferFill {
+                buffer: to,
+                offset: 0,
+                bytes: 256,
+                byte: u8::MAX,
             };
             let mut last = 0;
             // The lists of a submission, reserved once, as a worker does.
@@ -4274,9 +4303,8 @@ mod tests {
                 let (count, read) = allocations(|| batch.read_back(device, from_buffer, slot_a));
                 counted(count, "read_back of a buffer");
                 read.must();
-                let (count, read) = allocations(|| {
-                    batch.read_back(device, ReadSource::Texture { texture }, slot_b)
-                });
+                let (count, read) =
+                    allocations(|| batch.read_back(device, whole_read(texture), slot_b));
                 counted(count, "read_back of a texture");
                 read.must();
                 let (count, copied) = allocations(|| batch.copy_buffer(device, &upload));
@@ -4286,6 +4314,23 @@ mod tests {
                     allocations(|| batch.copy_buffer_to_texture(device, &to_texture));
                 counted(count, "copy_buffer_to_texture");
                 copied.must();
+                let (count, copied) =
+                    allocations(|| batch.copy_buffer_to_texture(device, &to_part));
+                counted(count, "copy_buffer_to_texture of a part");
+                copied.must();
+                let (count, read) = allocations(|| batch.read_back(device, spaced_part, slot_c));
+                counted(count, "read_back of a part of a texture, its rows spaced");
+                read.must();
+                let (count, copied) = allocations(|| batch.copy_texture(device, &between));
+                counted(count, "copy_texture");
+                copied.must();
+                let (count, copied) =
+                    allocations(|| batch.copy_texture_to_buffer(device, &into_buffer));
+                counted(count, "copy_texture_to_buffer");
+                copied.must();
+                let (count, filled) = allocations(|| batch.fill_buffer(device, &fill));
+                counted(count, "fill_buffer");
+                filled.must();
                 batches.push(batch);
                 let (count, refused) =
                     allocations(|| other.device.submit(&mut batches, &[], &mut spent));
@@ -4303,7 +4348,7 @@ mod tests {
                 counted(count, "completed");
                 wait_done(&opened, queue, last);
                 let device = &opened.device;
-                for slot in [slot_a, slot_b] {
+                for slot in [slot_a, slot_b, slot_c] {
                     let (count, taken) = allocations(|| match device.try_take(slot) {
                         Ok(ReadOutcome::Ready(borrow)) => borrow.bytes().len(),
                         _ => 0,
@@ -4417,6 +4462,8 @@ mod tests {
             source_offset,
             bytes_per_row,
             destination: texture,
+            origin: [0, 0],
+            extent: [SIDE, SIDE],
         };
         for (offset, pitch) in [(2, row), (0, row + 2), (0, longest + 4)] {
             assert_eq!(
@@ -4450,6 +4497,8 @@ mod tests {
             source_offset: 0,
             bytes_per_row: u64::from(SIDE) * 4,
             destination,
+            origin: [0, 0],
+            extent: [SIDE, SIDE],
         };
         assert_eq!(
             batch.copy_buffer_to_texture(device, &copy(upload)),
