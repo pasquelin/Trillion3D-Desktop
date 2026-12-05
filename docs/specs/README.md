@@ -39,6 +39,8 @@ sert aussi P8. Le chantier P3c (DEC-065) a sa spec, `ombres-ciel-et-image`, écr
 Le 2026-12-05, pour le chantier P6b, la spec `particules` a été écrite, et `animation` et `audio` ont été
 complétées : leur section 15 ne garde que ce qui reste à lire.
 
+Le 2026-12-05, pour le chantier P6c, la spec `terrain-et-vegetation` a été écrite (terrain, végétation, vent).
+
 ## Index
 
 | Spec | Chantier | Préfixe | Défauts | dont graves | Exigences | Questions | `[à vérifier]` | Mots |
@@ -66,13 +68,14 @@ complétées : leur section 15 ne garde que ce qui reste à lire.
 | [`animation`](animation.md) | P6b | `ANI-F#` | 22 | 4 | 32 | 21 | 23 | 15086 |
 | [`audio`](audio.md) | P6b | `AUD-F#` | 22 | 7 | 26 | 19 | 31 | 12391 |
 | [`particules`](particules.md) | P6b | `PTC-F#` | 13 | 4 | 20 | 15 | 27 | 7876 |
+| [`terrain-et-vegetation`](terrain-et-vegetation.md) | P6c | `TVG-F#` | 18 | 5 | 26 | 15 | 12 | 8094 |
 | [`script-et-code-de-jeu`](script-et-code-de-jeu.md) | P7 | `SCR-F#` | 14 | 6 | 22 | 12 | 12 | 8795 |
 | [`reseau`](reseau.md) | P9 | `NET-F#` | 15 | 5 | 28 | 17 | 13 | 10322 |
 | [`geometrie-virtualisee`](geometrie-virtualisee.md) | P10 | `NAN-F#` | 11 | 4 | 15 | 15 | 10 | 8602 |
 | [`ombres-virtuelles`](ombres-virtuelles.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 3 | 8382 |
 | [`illumination-globale`](illumination-globale.md) | P10 | `LUM-F#` | 15 | 6 | 15 | 12 | 7 | 7592 |
 | [`texturing-virtuel`](texturing-virtuel.md) | P10 | `VTX-F#` | 14 | 3 | 14 | 12 | 4 | 8506 |
-| **Total : 29 specs** | | | **612** | **170** | | | | **376565** |
+| **Total : 30 specs** | | | **630** | **175** | | | | **384659** |
 
 `core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux
 specs du chantier et en rassemble les défauts graves.
@@ -84,23 +87,23 @@ concernées. Un défaut de spec peut citer plusieurs références.
 
 | Référence | Défauts de spec | Specs concernées |
 |:---:|:---:|:---:|
-| D1 | 33 | 13 |
+| D1 | 34 | 14 |
 | D2 | 58 | 20 |
 | D3 | 13 | 9 |
-| D4 | 55 | 21 |
+| D4 | 57 | 22 |
 | D5 | 13 | 7 |
-| D6 | 28 | 12 |
-| D7 | 22 | 10 |
+| D6 | 29 | 13 |
+| D7 | 24 | 11 |
 | D8 | 15 | 4 |
 | D9 | 8 | 4 |
-| D10 | 33 | 11 |
+| D10 | 35 | 12 |
 | D11 | 5 | 2 |
 | D12 | 21 | 4 |
-| D13 | 21 | 9 |
+| D13 | 22 | 10 |
 | D14 | 8 | 3 |
 | D15 | 48 | 13 |
-| D16 | 95 | 27 |
-| hors liste | 233 | |
+| D16 | 98 | 28 |
+| hors liste | 239 | |
 
 Les défauts « hors liste » sont des constats de lecture qui ne relèvent d'aucun des seize
 points du brief. Ils sont légitimes : le design de leur système doit y répondre aussi.

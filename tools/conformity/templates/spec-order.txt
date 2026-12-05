@@ -23,6 +23,7 @@ monde
 animation
 audio
 particules
+terrain-et-vegetation
 script-et-code-de-jeu
 reseau
 geometrie-virtualisee
