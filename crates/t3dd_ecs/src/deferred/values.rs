@@ -18,7 +18,7 @@ use crate::registry::decl::BundleValue;
 use crate::registry::detached::value_from_source;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
-use crate::settings::REFERENCE_DEPTH;
+use crate::settings::{JUDGED_ROOM_SETTING, REFERENCE_DEPTH};
 
 /// The queue of the values of one type, behind `Any`: what the world calls without knowing
 /// the type.
@@ -544,8 +544,9 @@ impl Verdict {
     }
 }
 
-/// The room of `Judged`: as many verdicts as the composites a judgment may enter.
-const JUDGED_ROOM: usize = REFERENCE_DEPTH as usize;
+/// Setting (`ecs.deferred.judged_room`): the verdicts `Judged` keeps; too small, a judgment
+/// more, never a wrong answer.
+pub(crate) const JUDGED_ROOM: usize = JUDGED_ROOM_SETTING.value_usize();
 
 /// A verdict kept by `Judged`.
 #[derive(Clone, Copy)]
@@ -1457,12 +1458,20 @@ mod tests {
         };
         // The items at the head, then the colour: the judgment of the items enters three
         // composites (the item, the colour, the wrap) on its way to the reference, and the wrap
-        // is read back from it. A build that lets it enter fewer cuts it before the wrap, judged
-        // then on its own. Kept from one item to the next as soon as the build gives the
-        // verdicts the fields ask for room (two of them).
+        // is read back from it. A build that lets it enter fewer cuts it before the wrap, and
+        // one that keeps fewer than these three verdicts loses the wrap: judged then on its
+        // own. Kept from one item to the next as soon as the build lets a judgment enter two
+        // composites and gives the verdicts the fields ask for room (two of them).
         let one = judged(1);
-        assert_eq!(one, if REFERENCE_DEPTH >= 3 { 2 } else { 3 });
-        if REFERENCE_DEPTH >= 2 {
+        assert_eq!(
+            one,
+            if REFERENCE_DEPTH >= 3 && JUDGED_ROOM >= 3 {
+                2
+            } else {
+                3
+            }
+        );
+        if REFERENCE_DEPTH >= 2 && JUDGED_ROOM >= 2 {
             assert_eq!(judged(100), one);
         }
     }
@@ -1722,8 +1731,8 @@ mod tests {
 
     /// A reference at the end of 8 levels of composite is replaced, and the walk judges each
     /// description once: the composites its judgments enter grow with the levels, not with
-    /// their square (at most one per level when the build lets a judgment enter them all,
-    /// `REFERENCE_DEPTH` per level otherwise).
+    /// their square (at most one per level when the build lets a judgment enter them all and
+    /// keep a verdict for each, `REFERENCE_DEPTH` per level otherwise).
     #[test]
     fn a_walk_judges_each_description_once() {
         const LEVELS: u64 = 8;
@@ -1733,7 +1742,8 @@ mod tests {
         let entered = ENTERED.get() - before;
         assert_eq!(value.target(), handle(2));
         let depth = u64::from(REFERENCE_DEPTH);
-        let most = if depth >= LEVELS {
+        let room = u64::try_from(JUDGED_ROOM).unwrap_or(u64::MAX);
+        let most = if depth >= LEVELS && room >= LEVELS {
             LEVELS
         } else {
             LEVELS * depth

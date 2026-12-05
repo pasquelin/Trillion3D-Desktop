@@ -22,5 +22,6 @@ pub use world::{
     EcsLogSettings, EcsSettings, REFERENCE_DEPTH,
 };
 
+pub(crate) use world::JUDGED_ROOM_SETTING;
 #[cfg(test)]
 pub(crate) use world::REFERENCE_DEPTH_MOST;
