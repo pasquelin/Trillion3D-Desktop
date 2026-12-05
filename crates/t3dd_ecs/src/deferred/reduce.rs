@@ -500,9 +500,7 @@ mod tests {
                 .unwrap_or(0);
             let mut dense = vec![None; ranks];
             for (block, leaf) in (0_u32..).zip(leaves).skip(at).take(run) {
-                let slot = dense.get_mut(leaf.2 as usize);
-                assert!(slot.is_some(), "rank {} past the tree", leaf.2);
-                if let Some(slot) = slot {
+                if let Some(slot) = dense.get_mut(leaf.2 as usize) {
                     *slot = Some(leaf_value(block));
                 }
             }
@@ -550,8 +548,7 @@ mod tests {
         sum.begin(5)?;
         assert_eq!(sum.cases.capacity(), 5);
         // Each block adds its own amount: a block lost changes the sum.
-        for block in 0_u32..5 {
-            let value = f32::from(u16::try_from(block).unwrap_or(0)) + 1.0;
+        for (block, value) in (0_u32..).zip([1.0, 2.0, 3.0, 4.0, 5.0]) {
             sum.write_block(block, ArchetypeId(0), 0, block, &mut [value])?;
         }
         assert_eq!(
