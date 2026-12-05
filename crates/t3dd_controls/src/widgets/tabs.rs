@@ -884,11 +884,7 @@ mod tests {
 
     #[test]
     fn a_click_on_the_chevron_of_a_page_folds_it_and_leaves_it_lit_under_the_pointer() {
-        let look = Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        );
+        let look = crate::widgets::test_kit::look(1.0);
         let rect = Rect::new(0, 0, 224, 200);
         let pages = [NavPage {
             answer: (None, "Rendu"),
@@ -909,11 +905,7 @@ mod tests {
 
     #[test]
     fn a_list_of_pages_scrolled_lights_the_page_under_the_pointer_or_none_by_the_keys() {
-        let look = Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        );
+        let look = crate::widgets::test_kit::look(1.0);
         let pitch = look.control + look.menu_gap;
         let rect = Rect::new(0, 0, 224, 5 * pitch);
         let page = NavPage {
@@ -945,11 +937,7 @@ mod tests {
     #[test]
     fn the_pointer_over_a_list_of_pages_measures_the_line_under_it_only() {
         // Walking every page to find the one under the pointer would never end here.
-        let look = Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        );
+        let look = crate::widgets::test_kit::look(1.0);
         let rect = Rect::new(0, 0, 224, 400);
         let mut nav = NavList::default();
         let pitch = look.control + look.menu_gap;

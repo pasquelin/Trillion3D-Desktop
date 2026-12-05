@@ -629,11 +629,7 @@ mod tests {
 
     #[test]
     fn a_floating_surface_has_its_four_corners_clear_and_one_edge_and_its_shadow_around() {
-        let look = Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            2.0,
-        );
+        let look = crate::widgets::test_kit::look(2.0);
         let (left, top, right, bottom) = look.floating.margins();
         let size = (240, 160);
         let mut window = canvas(
@@ -686,11 +682,7 @@ mod tests {
 
     #[test]
     fn a_bubble_of_help_casts_the_shadow_of_its_own_corners() {
-        let look = Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            2.0,
-        );
+        let look = crate::widgets::test_kit::look(2.0);
         let (left, top, right, bottom) = look.floating.margins();
         let size = (200, 60);
         let whole = (size.0 + left + right, size.1 + top + bottom);
@@ -766,11 +758,7 @@ mod tests {
     /// worked out pixel by pixel, the same box moved included.
     #[test]
     fn a_kept_shadow_lays_the_same_bytes_as_one_worked_out_pixel_by_pixel() {
-        let look = Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            2.0,
-        );
+        let look = crate::widgets::test_kit::look(2.0);
         let (furniture, blur, drop) = look.furniture_shadow;
         let (floating_colour, floating_blur, floating_drop) = look.floating.shadow;
         let cases = [
@@ -867,11 +855,7 @@ mod tests {
     #[test]
     #[ignore = "a measure, run by hand"]
     fn the_shadow_of_the_bars_of_a_full_screen_view_timed() {
-        let look = Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            2.0,
-        );
+        let look = crate::widgets::test_kit::look(2.0);
         let (color, blur, drop) = look.furniture_shadow;
         let bars = [Rect::new(32, 140, 88, 900), Rect::new(140, 140, 1400, 88)];
         let mut screen = canvas(4112, 2580);

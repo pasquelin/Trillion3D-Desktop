@@ -435,14 +435,7 @@ mod tests {
 
     #[test]
     fn the_folder_the_arrows_reach_is_brought_into_view() {
-        let (look, text) = (
-            Look::chart(
-                &crate::settings::LookValues::default(),
-                &crate::widgets::SystemLook::default(),
-                1.0,
-            ),
-            test_kit::text(1.0),
-        );
+        let (look, text) = (test_kit::look(1.0), test_kit::text(1.0));
         let rect = Rect::new(0, 0, 586, 288);
         let (_, frame) = FolderColumns::split(&text, &look, rect);
         let inner = FolderColumns::inner(&look, frame);
@@ -479,14 +472,7 @@ mod tests {
 
     #[test]
     fn a_column_shows_its_top_once_a_folder_is_chosen_before_it_and_never_scrolls_past_its_end() {
-        let (look, text) = (
-            Look::chart(
-                &crate::settings::LookValues::default(),
-                &crate::widgets::SystemLook::default(),
-                1.0,
-            ),
-            test_kit::text(1.0),
-        );
+        let (look, text) = (test_kit::look(1.0), test_kit::text(1.0));
         let rect = Rect::new(0, 0, 586, 288);
         let mut folders = FolderColumns::default();
         let long = Tall {
@@ -543,14 +529,7 @@ mod tests {
 
     #[test]
     fn a_column_walks_only_the_folders_it_shows_however_many_it_holds() {
-        let (look, text) = (
-            Look::chart(
-                &crate::settings::LookValues::default(),
-                &crate::widgets::SystemLook::default(),
-                1.0,
-            ),
-            test_kit::text(1.0),
-        );
+        let (look, text) = (test_kit::look(1.0), test_kit::text(1.0));
         let rect = Rect::new(0, 0, 586, 288);
         let (_, frame) = FolderColumns::split(&text, &look, rect);
         let inner = FolderColumns::inner(&look, frame);

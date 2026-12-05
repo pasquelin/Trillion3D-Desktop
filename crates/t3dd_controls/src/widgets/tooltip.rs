@@ -218,22 +218,13 @@ mod tests {
     fn the_look_of_a_bubble_is_the_web_editor_s() {
         // Shown after a second (the chart §4.14, DEC-287); `01-en-tete.md`: 4 8 inside, 291 at
         // most, radius 6.
-        let look = Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        );
+        let look = crate::widgets::test_kit::look(1.0);
         assert_eq!(look.tooltip_delay, 1_000);
         assert_eq!(look.tooltip_padding, (8, 4));
         assert_eq!(look.tooltip_most, 291);
         assert_eq!(look.radius_middle, 6);
         assert_eq!(
-            Look::chart(
-                &crate::settings::LookValues::default(),
-                &crate::widgets::SystemLook::default(),
-                2.0
-            )
-            .tooltip_most,
+            crate::widgets::test_kit::look(2.0).tooltip_most,
             582,
             "in points"
         );
@@ -241,11 +232,7 @@ mod tests {
 
     #[test]
     fn a_bubble_shows_after_the_delay_on_one_control_and_starts_again_on_another() {
-        let look = Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        );
+        let look = crate::widgets::test_kit::look(1.0);
         let mut tip = Tooltip::new();
         tip.follow(Some(CONTROL), 1_000);
         assert_eq!(tip.due(&look), Some(2_000));
@@ -263,11 +250,7 @@ mod tests {
 
     #[test]
     fn a_press_or_a_key_puts_it_away_until_the_pointer_leaves_its_control() {
-        let look = Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        );
+        let look = crate::widgets::test_kit::look(1.0);
         let mut tip = Tooltip::new();
         tip.follow(Some(CONTROL), 0);
         assert!(tip.shown(1_100, &look));
@@ -304,14 +287,7 @@ mod tests {
 
     #[test]
     fn its_window_holds_its_sentence_wrapped_within_291_at_its_side_the_pointer_through() {
-        let (look, text) = (
-            Look::chart(
-                &crate::settings::LookValues::default(),
-                &crate::widgets::SystemLook::default(),
-                1.0,
-            ),
-            text(1.0),
-        );
+        let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
         let mut tip = Tooltip::new();
         tip.follow(Some(CONTROL), 0);
         tip.say(&Tip {
@@ -362,14 +338,7 @@ mod tests {
 
     #[test]
     fn it_is_drawn_on_the_surface_of_a_control_within_its_edge() {
-        let (look, text) = (
-            Look::chart(
-                &crate::settings::LookValues::default(),
-                &crate::widgets::SystemLook::default(),
-                2.0,
-            ),
-            text(2.0),
-        );
+        let (look, text) = (crate::widgets::test_kit::look(2.0), text(2.0));
         let mut tip = Tooltip::new();
         tip.say(&Tip {
             name: "Réglages",

@@ -342,11 +342,7 @@ mod tests {
 
     #[test]
     fn the_release_of_a_press_on_the_thumb_or_the_track_is_the_bar_s_and_no_other() {
-        let look = Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        );
+        let look = crate::widgets::test_kit::look(1.0);
         let view = Rect::new(0, 0, 100, 100);
         let content = 1000;
         let Some(thumb) = ScrollBar::thumb(&look, view, content as f64, 0.0) else {
@@ -375,11 +371,7 @@ mod tests {
 
     #[test]
     fn a_bar_is_lit_under_the_pointer_only_and_put_out_as_it_leaves_or_the_window_does() {
-        let look = Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        );
+        let look = crate::widgets::test_kit::look(1.0);
         let view = Rect::new(0, 0, 100, 100);
         let place = (1000.0, 0.0);
         let mut bar = ScrollBar::default();
@@ -403,11 +395,7 @@ mod tests {
      {
         // As the web editor's bar laid over the content: a pill of 7, 2 from the edge, the text
         // at 35 %; under the pointer 11, its outer edge kept, its ink the same.
-        let look = Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        );
+        let look = crate::widgets::test_kit::look(1.0);
         assert_eq!(look.scroll_thumb, (7, 11, 24));
         assert_eq!(look.scroll_inset, 2);
         let mut ink = crate::canvas::rgb(223, 225, 229);
@@ -436,11 +424,7 @@ mod tests {
 
     #[test]
     fn a_thumb_dragged_stays_where_it_is_when_the_pointer_leaves_the_window() {
-        let look = Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        );
+        let look = crate::widgets::test_kit::look(1.0);
         let view = Rect::new(0, 0, 100, 100);
         let on_thumb = ((view.right() - look.scroll_inset - 2) as f32, 4.0);
         let mut bar = ScrollBar::default();
@@ -467,11 +451,7 @@ mod tests {
 
     #[test]
     fn a_press_on_the_track_moves_a_page_toward_it_or_where_the_computer_says_brings_the_thumb() {
-        let mut look = Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        );
+        let mut look = crate::widgets::test_kit::look(1.0);
         let view = Rect::new(0, 0, 100, 100);
         let track_x = (view.right() - look.scroll_inset - 2) as f32;
         let press = |look: &Look, y, offset| {
@@ -495,11 +475,7 @@ mod tests {
 
     #[test]
     fn a_bar_pressed_or_dragged_stays_a_moment_after_the_release_then_hides() {
-        let mut look = Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        );
+        let mut look = crate::widgets::test_kit::look(1.0);
         look.scroll_shown = super::ScrollShown::WhileScrolling;
         let view = Rect::new(0, 0, 100, 100);
         let x = (view.right() - look.scroll_inset - 2) as f32;
@@ -543,11 +519,7 @@ mod tests {
 
     #[test]
     fn a_view_lower_than_the_ends_of_its_track_has_no_thumb() {
-        let look = Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        );
+        let look = crate::widgets::test_kit::look(1.0);
         let low = Rect::new(0, 0, 20, 2 * look.scroll_inset);
         assert_eq!(ScrollBar::thumb(&look, low, 1000.0, 0.0), None);
         let high = Rect::new(0, 0, 20, 2 * look.scroll_inset + 1);

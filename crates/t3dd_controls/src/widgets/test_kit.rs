@@ -22,6 +22,16 @@ pub fn text(scale: f64) -> Text {
     text_with(scale, &crate::settings::TextValues::default())
 }
 
+/// The look of the chart at `scale`: the default values, on a system that draws neither buttons
+/// nor bar of title.
+pub fn look(scale: f64) -> super::Look {
+    super::Look::chart(
+        &crate::settings::LookValues::default(),
+        &super::SystemLook::default(),
+        scale,
+    )
+}
+
 /// The text at `scale` made with `values`.
 pub fn text_with(scale: f64, values: &crate::settings::TextValues) -> Text {
     let mut text = Text::load(None, values);

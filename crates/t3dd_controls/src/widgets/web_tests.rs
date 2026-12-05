@@ -26,14 +26,7 @@ fn drawn(canvas: &Canvas, rect: Rect, ground: crate::canvas::Pixel) -> bool {
 /// widest choice and those two.
 #[test]
 fn the_words_of_the_closed_box_of_a_list_end_28_from_its_end_as_the_web_s() {
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let rect = Rect::new(10, 0, 200, look.control);
     let mut canvas = canvas(220, look.control as u32);
     let (start, end) = select::Select::draw_closed(&mut canvas, (&text, &look), rect, false);
@@ -46,11 +39,7 @@ fn the_words_of_the_closed_box_of_a_list_end_28_from_its_end_as_the_web_s() {
 /// The tints of the player and of the light of the tree are the editor's, tested with it.
 #[test]
 fn the_warning_is_the_web_s_token() {
-    let look = Look::chart(
-        &crate::settings::LookValues::default(),
-        &crate::widgets::SystemLook::default(),
-        1.0,
-    );
+    let look = crate::widgets::test_kit::look(1.0);
     assert_eq!(look.warning, crate::canvas::rgb(0xe0, 0xa3, 0x50));
 }
 
@@ -58,11 +47,7 @@ fn the_warning_is_the_web_s_token() {
 /// theme, at one pixel a point: each its value of the chart.
 #[test]
 fn the_chart_reads_the_measures_of_the_controls_and_the_windows_from_the_theme() {
-    let look = Look::chart(
-        &crate::settings::LookValues::default(),
-        &crate::widgets::SystemLook::default(),
-        1.0,
-    );
+    let look = crate::widgets::test_kit::look(1.0);
     assert_eq!((look.field_padding, look.menu_gap), (8, 2));
     assert_eq!(
         (look.slider_rail, look.slider_thumb, look.scroll_room),
@@ -86,11 +71,7 @@ fn the_chart_reads_the_measures_of_the_controls_and_the_windows_from_the_theme()
 
 #[test]
 fn the_chart_reads_the_measures_of_the_lines_and_the_share_of_a_tile_from_the_theme() {
-    let look = Look::chart(
-        &crate::settings::LookValues::default(),
-        &crate::widgets::SystemLook::default(),
-        2.0,
-    );
+    let look = crate::widgets::test_kit::look(2.0);
     assert_eq!(look.tile_row, 96, "a line with a tile: 48 points");
     assert_eq!(look.tile_mark, (64, 36), "its tile of 32, its glyph of 18");
     assert_eq!((look.row_gap, look.row_clear), (8, 2));
@@ -115,15 +96,7 @@ fn the_chart_reads_the_measures_of_the_lines_and_the_share_of_a_tile_from_the_th
     // Every edge and rule is one point, as the web's 1 px: two pixels here, one at one pixel to
     // the point.
     assert_eq!(look.edge, 2);
-    assert_eq!(
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0
-        )
-        .edge,
-        1
-    );
+    assert_eq!(crate::widgets::test_kit::look(1.0).edge, 1);
 }
 
 #[test]
@@ -134,23 +107,14 @@ fn the_accent_is_the_web_editor_s() {
         crate::canvas::rgb(52, 110, 242)
     );
     assert_eq!(
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0
-        )
-        .accent,
+        crate::widgets::test_kit::look(1.0).accent,
         crate::canvas::rgb_word(crate::theme::ACCENT)
     );
 }
 
 #[test]
 fn a_button_at_the_end_of_a_line_is_as_large_as_a_control() {
-    let look = Look::chart(
-        &crate::settings::LookValues::default(),
-        &crate::widgets::SystemLook::default(),
-        1.0,
-    );
+    let look = crate::widgets::test_kit::look(1.0);
     let line = PropertyLine::at(&look, Rect::new(0, 0, 436, look.control));
     let reset = line.action(&look, 1);
     assert_eq!((reset.w, reset.h), (look.control, look.control), "28 × 28");
@@ -169,11 +133,7 @@ fn a_button_at_the_end_of_a_line_is_as_large_as_a_control() {
 /// a field of another kind fills from the glyph's box to the end of the tools' room.
 #[test]
 fn a_line_of_a_chooser_falls_on_the_web_editor_s_columns() {
-    let look = Look::chart(
-        &crate::settings::LookValues::default(),
-        &crate::widgets::SystemLook::default(),
-        1.0,
-    );
+    let look = crate::widgets::test_kit::look(1.0);
     // The rows of the panel of properties of the maintainer's window (410), a wide one, a narrow
     // one.
     for width in [410, 560, 330] {
@@ -212,14 +172,7 @@ fn a_line_of_a_chooser_falls_on_the_web_editor_s_columns() {
 
 #[test]
 fn the_reset_of_a_vector_is_always_drawn_and_faded_while_nothing_differs() {
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let spec = NumberSpec::new(0.01, 2);
     let line = PropertyLine::at(&look, Rect::new(0, 0, 436, look.control));
     let reset = line.action(&look, 1);
@@ -252,14 +205,7 @@ fn the_reset_of_a_vector_is_always_drawn_and_faded_while_nothing_differs() {
 
 #[test]
 fn the_letter_of_an_axis_stands_before_its_field_whose_start_edge_takes_the_color_of_its_axis() {
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let spec = NumberSpec::new(0.01, 2);
     let line = PropertyLine::at(&look, Rect::new(0, 0, 436, look.control));
     let mut vector = VectorField::new([1.0, 2.0, 3.0], false);
@@ -311,14 +257,7 @@ fn press(
 
 #[test]
 fn a_press_on_the_name_unfolds_a_line_per_axis_each_with_its_padlock_and_its_reset() {
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let line = PropertyLine::at(&look, Rect::new(0, 0, 436, look.control));
     let mut vector = VectorField::new([0.0, 0.5, 0.0], false)
         .with_defaults([0.0; 3])
@@ -413,14 +352,7 @@ fn a_press_on_the_name_unfolds_a_line_per_axis_each_with_its_padlock_and_its_res
 /// validated first, then the axis held; none is left shown and never given.
 #[test]
 fn a_press_on_the_padlock_of_an_axis_typed_validates_it_before_it_holds_it() {
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let line = PropertyLine::at(&look, Rect::new(0, 0, 436, look.control));
     let mut vector = VectorField::new([0.0, 0.5, 0.0], false)
         .with_defaults([0.0; 3])
@@ -457,14 +389,7 @@ fn a_press_on_the_padlock_of_an_axis_typed_validates_it_before_it_holds_it() {
 /// left shown and never given.
 #[test]
 fn an_axis_held_while_it_is_typed_gives_back_its_value_of_before() {
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let line = PropertyLine::at(&look, Rect::new(0, 0, 436, look.control));
     let mut vector = VectorField::new([0.0, 0.5, 0.0], false)
         .with_defaults([0.0; 3])
@@ -488,14 +413,7 @@ fn an_axis_held_while_it_is_typed_gives_back_its_value_of_before() {
 
 #[test]
 fn a_held_axis_does_not_follow_the_proportions_nor_the_reset_of_its_line() {
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let line = PropertyLine::at(&look, Rect::new(0, 0, 436, look.control));
     let mut vector = VectorField::new([1.0, 2.0, 4.0], true)
         .with_defaults([1.0; 3])
@@ -543,14 +461,7 @@ fn a_held_axis_does_not_follow_the_proportions_nor_the_reset_of_its_line() {
 #[test]
 fn a_line_of_setting_puts_its_words_under_its_head_its_name_in_place_and_its_reset_hidden_at_rest()
 {
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let height = SettingLine::height(&text, &look, true);
     assert_eq!(
         height,
@@ -619,14 +530,7 @@ impl Models for One {
 
 #[test]
 fn a_model_shows_its_picture_filling_the_box_of_its_line_and_its_control_no_chevron() {
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let line = Rect::new(0, 0, 300, look.tile_row);
     let mut sheet = canvas(300, line.h as u32);
     sheet.fill(0, 0, 300, line.h, look.panel);
@@ -659,14 +563,7 @@ fn a_model_shows_its_picture_filling_the_box_of_its_line_and_its_control_no_chev
 
 #[test]
 fn the_name_of_a_new_document_has_its_name_above_and_its_extension_after_the_field() {
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let height = FileNameField::height(&text, &look);
     assert_eq!(
         height,
@@ -743,14 +640,7 @@ impl FolderTree for Project {
 
 #[test]
 fn the_folders_stand_in_columns_each_the_content_of_the_one_chosen_before() {
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let rect = Rect::new(0, 0, 586, 288);
     let mut folders = FolderColumns::default();
     let top = text.line_height(look.form_style) + look.gap + look.edge;
@@ -855,14 +745,7 @@ fn a_column_whose_folders_are_still_read_says_so_and_an_empty_one_says_it_is_emp
             self.0 && column == 1
         }
     }
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let rect = Rect::new(0, 0, 586, 288);
     let second = {
         let top = text.line_height(look.form_style) + look.gap + look.edge;
@@ -887,14 +770,7 @@ fn a_column_whose_folders_are_still_read_says_so_and_an_empty_one_says_it_is_emp
 
 #[test]
 fn an_empty_place_of_a_shortcut_says_so_at_rest() {
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let words = KeyWords {
         mods: ["⇧", "⌘", "⌥"],
         keys: &[],
@@ -949,14 +825,7 @@ fn an_empty_place_of_a_shortcut_says_so_at_rest() {
 
 #[test]
 fn the_pointer_is_told_point_by_point_over_tiles_a_rail_a_bar_and_a_form() {
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     // Tiles: the hand over a tile, the arrow in the space after the last.
     let tiles = Tiles::default();
     let rect = Rect::new(0, 0, 400, 400);
@@ -1023,14 +892,7 @@ fn the_status_bar_shows_the_arrow() {
 
 #[test]
 fn a_field_of_text_or_of_a_number_starts_its_words_12_in_and_a_number_reads_in_11() {
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     assert_eq!(look.input_padding, 12);
     assert_eq!(
         look.value_style,
@@ -1063,14 +925,7 @@ fn a_field_of_text_or_of_a_number_starts_its_words_12_in_and_a_number_reads_in_1
 
 #[test]
 fn a_search_writes_from_28_after_its_lens_and_the_search_of_a_window_from_12_without_one() {
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let rect = Rect::new(0, 0, 200, look.control);
     let inside = |from: i64, to: i64| Rect::new(from, 4, to - from, look.control - 8);
     let sheet_of = |kind: FieldKind| {
@@ -1102,11 +957,7 @@ fn a_search_writes_from_28_after_its_lens_and_the_search_of_a_window_from_12_wit
 fn a_shortcut_another_command_holds_too_is_outlined_in_the_danger_and_filled_with_it_under_the_pointer()
  {
     let text = text(1.0);
-    let look = Look::chart(
-        &crate::settings::LookValues::default(),
-        &crate::widgets::SystemLook::default(),
-        1.0,
-    );
+    let look = crate::widgets::test_kit::look(1.0);
     let rect = Rect::new(4, 4, look.setting_controls.shortcut, look.control);
     let words = KeyWords {
         mods: ["⇧", "⌘", "⌥"],
@@ -1142,11 +993,7 @@ fn a_shortcut_another_command_holds_too_is_outlined_in_the_danger_and_filled_wit
 #[test]
 fn the_colour_of_a_setting_is_its_swatch_alone_as_wide_as_its_room() {
     let text = text(1.0);
-    let look = Look::chart(
-        &crate::settings::LookValues::default(),
-        &crate::widgets::SystemLook::default(),
-        1.0,
-    );
+    let look = crate::widgets::test_kit::look(1.0);
     let red = crate::canvas::rgb(0xe0, 0x31, 0x31);
     let rect = Rect::new(4, 4, look.setting_controls.swatch, look.control);
     let mut canvas = canvas(80, 40);
@@ -1166,14 +1013,7 @@ fn the_arrow_of_a_line_that_opens_a_submenu_is_in_the_muted_ink_of_a_shortcut() 
     // accent when the line is lit.
     const INNER: [MenuEntry<'static>; 1] = [MenuEntry::Item(MenuItem::new("Cube"))];
     let lines = [MenuEntry::Submenu(MenuItem::new("Ajouter"), &INNER)];
-    let (text, look) = (
-        text(2.0),
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            2.0,
-        ),
-    );
+    let (text, look) = (text(2.0), crate::widgets::test_kit::look(2.0));
     let size = (320, look.control + 2 * look.menu_padding);
     let mut menu = super::menu::Menu::default();
     menu.open_beside(Rect::new(0, 0, 40, 40));
@@ -1209,11 +1049,7 @@ fn the_arrow_of_a_line_that_opens_a_submenu_is_in_the_muted_ink_of_a_shortcut() 
 fn the_title_of_the_column_a_list_is_ordered_by_is_in_medium_in_the_ink_of_the_text() {
     // `05-lignes-des-listes.md`: « Nom ⌃ », trié, 11/16.5 en 500, clair; the others muted.
     use crate::text::Style;
-    let look = Look::chart(
-        &crate::settings::LookValues::default(),
-        &crate::widgets::SystemLook::default(),
-        1.0,
-    );
+    let look = crate::widgets::test_kit::look(1.0);
     assert_eq!(
         super::table::title_look(&look, true),
         (Style::LabelStrong, look.text)
@@ -1234,14 +1070,7 @@ fn the_title_of_the_column_a_list_is_ordered_by_is_in_medium_in_the_ink_of_the_t
 fn a_menu_of_a_right_click_hangs_from_the_pointer_and_names_the_line_under_it_greyed_or_not() {
     use super::menu::Menu;
     use super::surface::Side;
-    let (text, look) = (
-        text(1.0),
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-    );
+    let (text, look) = (text(1.0), crate::widgets::test_kit::look(1.0));
     const LINES: [MenuEntry<'static>; 3] = [
         MenuEntry::Item(MenuItem::new("Renommer l’objet")),
         MenuEntry::Separator,
@@ -1290,11 +1119,7 @@ fn a_menu_of_a_right_click_hangs_from_the_pointer_and_names_the_line_under_it_gr
 #[test]
 fn a_menu_shows_the_hand_over_a_line_not_allowed_over_a_greyed_one_and_the_status_bar_the_arrow() {
     use super::menu::Menu;
-    let look = Look::chart(
-        &crate::settings::LookValues::default(),
-        &crate::widgets::SystemLook::default(),
-        1.0,
-    );
+    let look = crate::widgets::test_kit::look(1.0);
     const INNER: [MenuEntry<'static>; 2] = [
         MenuEntry::Item(MenuItem::new("Cube")),
         MenuEntry::Item(MenuItem {
@@ -1361,14 +1186,7 @@ fn a_button_may_wear_a_glyph_before_its_words_6_from_them_the_two_centred() {
     // « Créer un projet » and « Nouveau dossier » of the web editor: a new folder before the
     // words.
     use crate::icons::Icon;
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let words = "Nouveau dossier";
     let plain = Button::width(&text, &look, words);
     let with = Button::width_with(&text, &look, (words, Some(Icon::FolderPlus)));
@@ -1390,14 +1208,7 @@ fn a_button_may_wear_a_glyph_before_its_words_6_from_them_the_two_centred() {
 fn a_menu_keeps_8_at_its_end_for_its_bar_writes_its_shortcuts_in_10_and_grows_to_512() {
     // As the web editor's menus: their room 4 8 4 4, a shortcut in 10 points, 512 high at most.
     use super::menu::Menu;
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     assert_eq!(look.menu_most, 512);
     assert_eq!(look.menu_shortcut_style, crate::text::Style::Caption);
     const LINES: [MenuEntry<'static>; 1] = [MenuEntry::Item(MenuItem {
@@ -1435,14 +1246,7 @@ fn a_menu_keeps_8_at_its_end_for_its_bar_writes_its_shortcuts_in_10_and_grows_to
 fn the_shortcut_of_a_line_of_a_menu_stands_20_after_its_words() {
     // `MenuRow` of the web editor: 8 between the parts of the line, 12 before the shortcut.
     use super::menu::Menu;
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let label = "Rechercher dans le navigateur de contenu";
     let bare = [MenuEntry::Item(MenuItem::new(label))];
     let keyed = [MenuEntry::Item(MenuItem {
@@ -1468,14 +1272,7 @@ fn the_shortcut_of_a_line_of_a_menu_stands_20_after_its_words() {
 /// surface inside, the glyph in its middle; never a bare glyph.
 #[test]
 fn the_tools_of_a_file_are_boxes_in_the_frame_of_a_list() {
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let rect = Rect::new(0, 0, 400, look.control);
     let spec = AssetSpec {
         kind: (crate::icons::Icon::File, [0, 160, 255, 255]),
@@ -1513,11 +1310,7 @@ fn the_tools_of_a_file_are_boxes_in_the_frame_of_a_list() {
 #[test]
 fn a_list_framed_under_a_search_shows_the_hand_over_its_lines_and_the_bar_of_text_over_its_search()
 {
-    let look = Look::chart(
-        &crate::settings::LookValues::default(),
-        &crate::widgets::SystemLook::default(),
-        1.0,
-    );
+    let look = crate::widgets::test_kit::look(1.0);
     let field = AssetField::new();
     let files = ["sol.png", "ciel.hdr"];
     let size = (240, 200);
@@ -1536,14 +1329,7 @@ fn a_list_framed_under_a_search_shows_the_hand_over_its_lines_and_the_bar_of_tex
 #[test]
 fn the_name_over_a_field_of_a_form_is_written_in_the_words_of_the_form_as_the_web_editor_s() {
     // The captions of a new document (its name, its template, its place): 12 points, muted.
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let words = "Emplacement";
     let mut named = canvas(200, 40);
     draw_field_name(&mut named, (&text, &look), ((0, 0), 200), words);
@@ -1561,14 +1347,7 @@ fn the_name_over_a_field_of_a_form_is_written_in_the_words_of_the_form_as_the_we
 fn the_button_that_makes_a_project_is_semibold_its_corners_4_edged_in_the_accent_and_darker_lit() {
     // `09-nouveau-document.md`: 12/18 600, radius 4, an edge of 1 in the accent, the accent
     // filled, rgb(46,99,220) under the pointer.
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     assert_eq!(
         Button::shape(&look, ButtonKind::Project),
         (crate::text::Style::Strong, 4)
@@ -1600,14 +1379,7 @@ fn the_button_that_makes_a_project_is_semibold_its_corners_4_edged_in_the_accent
 fn a_list_of_pages_of_the_settings_writes_12_in_a_new_document_8_and_its_rule_is_the_raised_grey() {
     // `10-reglages-et-clic-droit.md`: a page 0 12; `09-nouveau-document.md`: a kind 0 8, the
     // column ruled at its right in rgb(60,63,68).
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let rect = Rect::new(0, 0, 224, 100);
     let items: [Answer<'_>; 1] = [(None, "Général")];
     let first_ink = |nav: NavList| {
@@ -1629,14 +1401,7 @@ fn a_list_of_pages_of_the_settings_writes_12_in_a_new_document_8_and_its_rule_is
 fn a_page_under_the_pointer_takes_the_ground_of_a_panel_and_a_page_under_another_steps_in_12() {
     // `09-nouveau-document.md`: a kind under the pointer on rgb(25,26,28);
     // `10-reglages-et-clic-droit.md`: the pages under « Rendu » stepped in, about 12.
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let rect = Rect::new(0, 0, 224, 120);
     let page = |depth| NavPage {
         answer: (None, "Ombres"),
@@ -1667,14 +1432,7 @@ fn a_row_hidden_keeps_its_glyph_and_a_row_greyed_is_drawn_whole_at_40_percent() 
     // `05-lignes-des-listes.md` §3: a row hidden has its title alone quiet and struck through, in
     // the color of text when chosen; a row greyed (« Collections », « Favoris » empty) stands at
     // 40 % of opacity, every part of it.
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let tint = crate::canvas::rgb(80, 200, 120);
     let rect = Rect::new(0, 0, 300, look.control);
     let spec = TreeSpec {
@@ -1733,14 +1491,7 @@ fn a_row_hidden_keeps_its_glyph_and_a_row_greyed_is_drawn_whole_at_40_percent() 
 fn the_page_chosen_is_on_the_soft_accent_across_its_whole_line_of_28() {
     // `10-reglages-et-clic-droit.md`: a line of a page 28 high, corners of 4; chosen, its ground
     // the accent at 55 %, from its top to its bottom.
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let rect = Rect::new(0, 0, 224, 120);
     let pages = [NavPage {
         answer: (None, "Apparence"),
@@ -1762,14 +1513,7 @@ fn the_page_chosen_is_on_the_soft_accent_across_its_whole_line_of_28() {
 fn the_cross_of_a_tab_is_16_and_8_from_its_end_and_the_glyph_of_its_kind_stays_muted() {
     // `07-panneaux.md`: the tab « Main » ends at 459.1, its cross of 16 at 435.1 (its margin of
     // 4, then the padding of 4 of the tab); the glyph of the kind muted on the tab chosen too.
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let tabs = [Tab {
         label: "Main",
         icon: Some(crate::icons::Icon::Cube),
@@ -1823,14 +1567,7 @@ fn the_cross_of_a_tab_is_16_and_8_from_its_end_and_the_glyph_of_its_kind_stays_m
 
 #[test]
 fn a_tab_and_its_cross_go_dark_when_the_pointer_leaves_the_window() {
-    let (look, text) = (
-        Look::chart(
-            &crate::settings::LookValues::default(),
-            &crate::widgets::SystemLook::default(),
-            1.0,
-        ),
-        text(1.0),
-    );
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
     let tab = |label| Tab {
         label,
         icon: None,

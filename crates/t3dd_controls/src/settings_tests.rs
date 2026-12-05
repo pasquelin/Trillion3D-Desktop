@@ -31,11 +31,7 @@ fn the_sets_of_the_controls_freeze_on_every_host() {
 
 #[test]
 fn the_defaults_are_the_chart() {
-    let look = Look::chart(
-        &LookValues::default(),
-        &crate::widgets::SystemLook::default(),
-        1.0,
-    );
+    let look = crate::widgets::test_kit::look(1.0);
     assert_eq!(look.panel, rgb(0x19, 0x1a, 0x1c));
     assert_eq!(look.accent, rgb(0x34, 0x6e, 0xf2));
     assert_eq!(look.control, 28);

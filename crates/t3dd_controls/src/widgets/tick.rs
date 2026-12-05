@@ -183,14 +183,7 @@ mod tests {
 
     #[test]
     fn a_box_to_check_shows_its_mark_in_the_ink_of_text_only_when_ticked() {
-        let (look, text) = (
-            Look::chart(
-                &crate::settings::LookValues::default(),
-                &crate::widgets::SystemLook::default(),
-                2.0,
-            ),
-            test_kit::text(2.0),
-        );
+        let (look, text) = (test_kit::look(2.0), test_kit::text(2.0));
         let rect = Checkbox::at_start(&look, Rect::new(0, 0, 80, look.control));
         assert_eq!((rect.w, rect.h), (look.tick, look.tick));
         let drawn = |on: bool, disabled: bool| {
