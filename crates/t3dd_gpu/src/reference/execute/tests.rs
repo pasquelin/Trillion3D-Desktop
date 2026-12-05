@@ -546,7 +546,9 @@ fn the_cases_of_the_images_refused_say_their_own_capacity() {
 
 #[test]
 fn a_discarded_batch_frees_its_case() {
-    let device = device(&at_the_case_floor(DeviceOptions::default(), 1));
+    let options = at_the_case_floor(DeviceOptions::default(), 1);
+    let cases = options.tapes.pools.max_per_queue;
+    let device = device(&options);
     let target = buffer(&device, 16);
     let fill = tape(&device, |pass| pass.fill_buffer(whole(target, 16), 7));
     let (batch, report) = encoded(&device, &[&fill], BatchKind::Background);
@@ -566,6 +568,16 @@ fn a_discarded_batch_frees_its_case() {
     assert!(list.push(batch).is_ok());
     assert_eq!(reference(&device).discard(&mut list), Ok(()));
     // Never executed; its case encodes the next one.
+    assert!(content(&device, target).iter().all(|byte| *byte == 0));
+    // Past the cases of the queue, each batch encoded then discarded: a case lost by a discard
+    // would refuse one of them.
+    for turn in 0..=cases {
+        let (batch, report) = encoded(&device, &[&fill], BatchKind::Background);
+        assert_eq!(report.refused, None, "turn {turn} of {cases} cases");
+        let mut list = BatchList::with_capacity(1);
+        assert!(list.push(batch).is_ok());
+        assert_eq!(reference(&device).discard(&mut list), Ok(()));
+    }
     assert!(content(&device, target).iter().all(|byte| *byte == 0));
     let report = reference(&device).encode(&[&fill], &device.handles(), 0, &mut second);
     assert_eq!(report.refused, None);

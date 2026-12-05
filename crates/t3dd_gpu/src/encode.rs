@@ -1000,8 +1000,11 @@ pub(crate) mod tests {
     use crate::model::handles::BufferId;
     use crate::readback::{ReadOutcome, ReadSource, ReadTicket, ReadbackRing};
     use crate::retire::tests::{buffer_desc, device, reference};
+    use crate::settings::memory::setting_key;
     use crate::settings::surface::SURFACE_MAX_LOWEST;
-    use crate::settings::tape::{POOL_BACKGROUND_LOWEST, POOL_GROWTH_LOWEST, POOL_SPARE_LOWEST};
+    use crate::settings::tape::{
+        GpuPoolSettings, POOL_BACKGROUND_LOWEST, POOL_GROWTH_LOWEST, POOL_SPARE_LOWEST,
+    };
     use crate::tape::format::{BufferRange, BufferRef, HandleKind, HandleWord};
     use crate::tape::recorder::{PassHeader, PassRegion};
     use t3dd_base::ModuleName;
@@ -1245,7 +1248,8 @@ pub(crate) mod tests {
 
     /// `options` with `image_cases` cases of image, the reservoirs and the surfaces at their
     /// lowest bounds, and `gpu.pools.max_per_queue` at its floor, the fewest places that hold
-    /// them all: B is `image_cases`. The floor read from the refusal one place under it.
+    /// them all: B is `image_cases`. The floor read from the refusal of
+    /// `gpu.pools.max_per_queue` one place under it; any other answer is a fault of the test.
     pub(crate) fn at_the_case_floor(mut options: DeviceOptions, image_cases: u32) -> DeviceOptions {
         let pools = &mut options.tapes.pools;
         pools.spare = POOL_SPARE_LOWEST;
@@ -1254,11 +1258,12 @@ pub(crate) mod tests {
         pools.image_cases = image_cases;
         options.surfaces.surface.max = SURFACE_MAX_LOWEST;
         options.tapes.pools.max_per_queue = 1;
+        let max_per_queue = setting_key(GpuPoolSettings::MAX_PER_QUEUE);
         match options.image_case_bound() {
-            Err(GpuError::SettingOutOfRange { lowest, .. }) => {
+            Err(GpuError::SettingOutOfRange { key, lowest, .. }) if key == max_per_queue => {
                 options.tapes.pools.max_per_queue = u32::try_from(lowest).unwrap_or(u32::MAX);
             }
-            other => panic!("one place is under the floor: {other:?}"),
+            other => panic!("one place is under the floor of {max_per_queue}: {other:?}"),
         }
         options
     }
@@ -1270,26 +1275,32 @@ pub(crate) mod tests {
 
     #[test]
     fn parts_stay_under_max_per_queue() {
-        // The places of `gpu.pools.max_per_queue` hold the reserves of two parts: four workers
-        // share the image in two.
+        // Reserves and participants both past `gpu.pools.max_per_queue`: the plan shares the
+        // image in `max_per_queue` parts, never more.
         let device = Arc::new(device(&at_the_case_floor(DeviceOptions::default(), 2)));
-        let (last, each) = (buffer(&device, 1), buffer(&device, 8));
-        let mut images = Images::new(&device, 4);
-        lend_ranked(&device, 8, last, each);
-        images.run();
+        let most = device.image.max_per_queue;
+        let past = most + 2;
+        // `past` tapes per part: shared among `past` parts, a block would hold fewer, and the
+        // blocks would pass `most`.
+        let tapes = most * past;
+        let (last, each) = (buffer(&device, 1), buffer(&device, u64::from(tapes)));
+        lend_ranked(&device, tapes, last, each);
+        // No floor of words: only the parts bound the blocks.
+        device.image.min_block_words.store(1, Ordering::Relaxed);
+        device.image.reserved_parts.store(past, Ordering::Relaxed);
+        assert_eq!(
+            device.image.plan(&device, past),
+            most,
+            "the blocks of the queue"
+        );
+        assert!(!device.image.is_refused());
+        assert_eq!(
+            device.image.last_parts.load(Ordering::Relaxed),
+            most,
+            "the parts the plan wanted"
+        );
+        assert_eq!(blocks_of(&device).len(), widen(most));
         assert!(device.take_back_image_tapes().is_some());
-        assert_eq!(refused_images(&device), 0, "no refusal of place");
-        assert_eq!(
-            blocks_of(&device),
-            [(0, 3), (4, 7)],
-            "two parts, two batches"
-        );
-        assert_eq!(
-            words(&device, last),
-            [8],
-            "the queue ran its tapes in their order"
-        );
-        assert_eq!(words(&device, each), [1, 2, 3, 4, 5, 6, 7, 8]);
     }
 
     #[test]
