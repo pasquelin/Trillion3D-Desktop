@@ -327,21 +327,11 @@ impl PublishedCopies {
     /// the sets a buffer changed since the last call are touched: nothing when nothing
     /// changed, whatever the count of sets.
     pub fn clear_changed(&mut self) {
-        let _ = self.clear_touched();
-    }
-
-    /// Clears the changed fields of the sets a buffer changed since the last call, and gives
-    /// how many sets it cleared.
-    fn clear_touched(&mut self) -> usize {
-        let mut cleared = 0;
-        for &at in &self.touched {
+        for at in self.touched.drain(..) {
             if let Some(changed) = self.changed.get_mut(at) {
                 changed.clear();
-                cleared += 1;
             }
         }
-        self.touched.clear();
-        cleared
     }
 }
 
@@ -491,7 +481,7 @@ mod tests {
         // each once even when two buffers change it, whatever the count of sets.
         for count in [1, 8, 512] {
             let mut copies = copies(count);
-            assert_eq!(copies.clear_touched(), 0, "{count} sets, nothing changed");
+            assert!(copies.touched.is_empty(), "{count} sets, nothing changed");
             let ranks: Vec<usize> = [0, count / 2, count - 1]
                 .into_iter()
                 .collect::<std::collections::BTreeSet<_>>()
@@ -503,9 +493,10 @@ mod tests {
             for (rank, changed) in copies.changed.iter().enumerate() {
                 assert_eq!(changed.is_clear(), !ranks.contains(&rank), "rank {rank}");
             }
-            assert_eq!(copies.clear_touched(), ranks.len(), "{count} sets");
+            assert_eq!(copies.touched, ranks, "{count} sets");
+            copies.clear_changed();
             assert!(copies.changed.iter().all(FieldBits::is_clear));
-            assert_eq!(copies.clear_touched(), 0, "{count} sets, cleared already");
+            assert!(copies.touched.is_empty(), "{count} sets, cleared already");
         }
     }
 
