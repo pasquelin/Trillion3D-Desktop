@@ -959,15 +959,12 @@ impl Running {
     /// The look of the controls at the density of the window, numbers written with the decimal
     /// sign of the regional formats of the system.
     fn chart(&self) -> widgets::Look {
-        let scale = self.scale();
-        let mut look = widgets::Look::chart(&self.look_values, &self.system, scale);
+        let mut look = look_of(&self.look_values, &self.system, (self.screen(), self.zoom));
         look.decimal = labels::decimal_sign();
         look.right_to_left = self.language.runs_right_to_left();
         look.scroll_shown = input::scroll_bars_shown();
         look.double_click = input::double_click_ms(look.double_click);
         look.track_pages = input::track_pages(look.track_pages);
-        // The system's bar is as high at any zoom of the editor: in the pixels of the screen.
-        look.window_bar = (self.system.title_bar * self.screen()).round() as i64;
         look
     }
 
@@ -10621,6 +10618,20 @@ fn place_content(window: &Window, frame: crate::layout::Frame) {
     }
 }
 
+/// The look of the controls made from `values` with what the editor read of the system, `system`,
+/// at `screen` pixels to the point times `zoom`: made again at each density and each value
+/// changed, `system` given each time. The system's bar is as high at any zoom of the editor: in
+/// the pixels of the screen.
+fn look_of(
+    values: &LookValues,
+    system: &widgets::SystemLook,
+    (screen, zoom): (f64, f64),
+) -> widgets::Look {
+    let mut look = widgets::Look::chart(values, system, screen * zoom);
+    look.window_bar = (system.title_bar * screen).round() as i64;
+    look
+}
+
 /// The window of its own of `panel`, among those `detached`, if it shows in one.
 fn window_apart(detached: &[Detached], panel: Option<PanelId>) -> Option<&Window> {
     let panel = panel?;
@@ -10642,6 +10653,60 @@ fn api_name(api: ApiPath) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The height of the bar of title macOS draws over a window, in points.
+    const SYSTEM_BAR: f64 = 28.0;
+
+    /// Under macOS, with what the editor reads of the system, the head of a window other than the
+    /// main one draws no button of its own, at every density and with a value of the look changed:
+    /// the system's buttons are not drawn twice. A system that draws no bar leaves the head its
+    /// own buttons (lot E1b, editeur.md amendment 2, point 3.1).
+    #[test]
+    fn a_head_draws_no_button_where_the_system_puts_its_own_at_every_density_and_value() {
+        use widgets::{WindowHead, WindowPart};
+        let system = crate::panes::system_look_of(SYSTEM_BAR);
+        assert!(
+            system.buttons,
+            "a system that draws a bar puts the buttons in it"
+        );
+        let changed = LookValues {
+            accent: 0x12_34_56,
+            control: 32.0,
+            ..LookValues::default()
+        };
+        let size = (600, 400);
+        let parts = |look: &widgets::Look| {
+            let head = WindowHead::WINDOW;
+            (0..size.0)
+                .flat_map(|x| (0..head.height(look)).map(move |y| (x as f32, y as f32)))
+                .map(|point| head.part_at(look, (size, true), point))
+                .collect::<Vec<_>>()
+        };
+        for values in [&LookValues::default(), &changed] {
+            for (screen, zoom) in [(1.0, 1.0), (2.0, 1.0), (2.0, 1.5), (3.0, 0.75)] {
+                let look = look_of(values, &system, (screen, zoom));
+                assert!(look.system_buttons, "kept at {screen} × {zoom}");
+                let bar = (SYSTEM_BAR * screen).round() as i64;
+                assert_eq!(look.window_bar, bar, "the system's bar, at any zoom");
+                assert_eq!(WindowHead::WINDOW.height(&look), bar);
+                assert!(
+                    parts(&look)
+                        .iter()
+                        .all(|part| !matches!(part, WindowPart::Button(_))),
+                    "no button of its own at {screen} × {zoom}"
+                );
+            }
+        }
+        let none = crate::panes::system_look_of(0.0);
+        assert!(!none.buttons);
+        let look = look_of(&LookValues::default(), &none, (2.0, 1.0));
+        assert!(
+            parts(&look)
+                .iter()
+                .any(|part| matches!(part, WindowPart::Button(_))),
+            "its own buttons where the system draws none"
+        );
+    }
 
     /// The frame of the editor at its opening (its rails and its status bar) painted at 2 pixels
     /// a point with `hovered` and `pressed` under the pointer, as the self-test reads it: the look
