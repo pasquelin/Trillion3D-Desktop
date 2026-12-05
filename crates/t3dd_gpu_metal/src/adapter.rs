@@ -190,6 +190,19 @@ fn links_of(read: &bridge::AdapterInfo) -> [LinkSet; Technique::COUNT] {
     })
 }
 
+/// The step of the offset in the buffer of a copy from a texture to a buffer, the one the
+/// boundary checks (`docs/design/gpu.md` amendment 29 line 2).
+const TEXTURE_TO_BUFFER_STEP: u32 = {
+    let step = bridge::APPLE_TEXTURE_TO_BUFFER_ALIGNMENT;
+    assert!(step <= u32::MAX as u64);
+    step as u32
+};
+
+/// Fixed (standard): the step of the offset of a copy from a buffer to a texture and of its
+/// rows, under Metal: the texel alone, which the format gives (*Metal Feature Set Tables*;
+/// `docs/design/gpu.md` amendment 29 line 2).
+const TEXEL_STEP_ALONE: u32 = 1;
+
 /// The profile of an adapter: the Metal column, its family, its links, its memory and the
 /// limits the boundary reads (`docs/design/gpu.md` amendment 20 line 8). A GPU of Apple renders
 /// by tiles; one without an Apple family is a card of a Mac with an Intel processor under macOS,
@@ -214,6 +227,9 @@ fn profile_of(read: &bridge::AdapterInfo) -> CapabilityProfile {
             max_group_threads: read.max_group_threads,
             descriptor_bytes: 0,
             upload_align_bytes: bridge::upload_slice_alignment(),
+            texture_to_buffer_align_bytes: TEXTURE_TO_BUFFER_STEP,
+            buffer_to_texture_align_bytes: TEXEL_STEP_ALONE,
+            copy_row_pitch_align_bytes: TEXEL_STEP_ALONE,
         },
     }
 }
@@ -264,6 +280,27 @@ mod tests {
             }
         );
         assert_eq!(listed.profile.family, "mac2");
+    }
+
+    /// `the_profile_says_the_steps_of_the_copies_of_texels` (`docs/design/gpu.md` amendment 29
+    /// line 2): the offset of a copy from a texture on the step the boundary checks, the other
+    /// offset and the rows on the texel alone; the step of a slice of the upload ring a multiple of
+    /// the offset of a copy to a texture, a slice being its source. Fault seen failing: the step
+    /// from a texture left at 1, a copy at one texel passes the layer and the boundary refuses it.
+    #[test]
+    fn the_profile_says_the_steps_of_the_copies_of_texels() {
+        let limits = profile_of(&read(Some(bridge::AppleFamily::Apple7), true)).limits;
+        assert_eq!(
+            u64::from(limits.texture_to_buffer_align_bytes),
+            bridge::APPLE_TEXTURE_TO_BUFFER_ALIGNMENT
+        );
+        assert_eq!(limits.buffer_to_texture_align_bytes, 1);
+        assert_eq!(limits.copy_row_pitch_align_bytes, 1);
+        assert!(
+            limits
+                .upload_align_bytes
+                .is_multiple_of(limits.buffer_to_texture_align_bytes)
+        );
     }
 
     #[test]

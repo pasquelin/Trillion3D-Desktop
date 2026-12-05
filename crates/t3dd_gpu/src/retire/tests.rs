@@ -94,6 +94,18 @@ pub(crate) fn device_at_step(step: u32, options: &DeviceOptions) -> GpuDevice {
     device_on(Box::new(reference_backend_on(profile)), options)
 }
 
+/// A device of the reference backend on a simulated adapter of Vulkan's column whose steps of
+/// the copies between a buffer and a texture are `steps`: the offset of a copy from a texture,
+/// that of a copy to a texture, and the rows (`docs/design/gpu.md` amendment 29 line 2).
+pub(crate) fn device_with_texel_steps(steps: [u32; 3], options: &DeviceOptions) -> GpuDevice {
+    let mut profile = simulated_profile(ApiFamily::Vulkan, ALL_LINKS);
+    let [from_texture, to_texture, rows] = steps;
+    profile.limits.texture_to_buffer_align_bytes = from_texture;
+    profile.limits.buffer_to_texture_align_bytes = to_texture;
+    profile.limits.copy_row_pitch_align_bytes = rows;
+    device_on(Box::new(reference_backend_on(profile)), options)
+}
+
 /// A device of the reference backend on a simulated adapter of Vulkan's column.
 pub(crate) fn device(options: &DeviceOptions) -> GpuDevice {
     device_on(Box::new(reference_backend()), options)

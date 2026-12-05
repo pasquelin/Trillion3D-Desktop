@@ -71,8 +71,9 @@ pub(crate) const APPLE_BUFFER_COPY_ALIGNMENT: u64 = 4;
 /// Fixed (standard): the multiple of bytes the offset in the buffer of a copy from a texture to a
 /// buffer keeps, on top of the size of a pixel (`docs/design/gpu.md` §9; *Metal Feature Set
 /// Tables*, page 8, "Buffer alignment for copying an existing texture to a buffer": 16 bytes,
-/// Apple3 to Apple11, read).
-pub(crate) const APPLE_TEXTURE_TO_BUFFER_ALIGNMENT: u64 = 16;
+/// Apple3 to Apple11, read). Public: the backend gives it as the step of the offset of a copy from
+/// a texture to a buffer of its limits (`docs/design/gpu.md` amendment 29 line 2).
+pub const APPLE_TEXTURE_TO_BUFFER_ALIGNMENT: u64 = 16;
 
 /// Fixed (standard): the multiple of bytes the start and the length of the range of a fill keep
 /// (`docs/design/gpu.md` amendment 10 line 206; page `fillBuffer(_:range:value:)`: "on macOS … a
@@ -2112,6 +2113,12 @@ impl NativeBatch {
     /// the borrow gives the bytes from the first row to the end of the last), then links the slot
     /// in the batch's chain: the submission turns it `Written`, a batch thrown away frees it. No
     /// capacity, no refusal for the count of the slots a batch writes; no count is touched.
+    ///
+    /// An empty source (a buffer of zero bytes, or a region with no texel on an axis) is a read of
+    /// nothing (`docs/design/gpu.md` amendment 29 line 3): after the checks that do not depend on
+    /// its extent, the slot is taken for zero bytes and linked in the chain, no copy encoded; the
+    /// submission turns it `Written` and its borrow gives an empty slice. The origin of an empty
+    /// region stays inside the texture on each axis.
     pub fn read_back(
         &mut self,
         device: &BridgeDevice,
@@ -2143,8 +2150,13 @@ impl NativeBatch {
                     return Err(BridgeError::UsageMismatch);
                 }
                 range_inside(from_offset, bytes, source.bytes)?;
-                if bytes == 0 || bytes > room || !aligned(from_offset) || !aligned(bytes) {
+                if bytes > room || !aligned(from_offset) || !aligned(bytes) {
                     return Err(BridgeError::OutOfBounds);
+                }
+                if bytes == 0 {
+                    let mark = ring.begin_write(slot, 0, device)?;
+                    parts.readbacks.keep(mark);
+                    return Ok(());
                 }
                 let (from_offset, to_offset, length) = (
                     to_native(from_offset)?,
@@ -2171,6 +2183,14 @@ impl NativeBatch {
                 let source = as_texture(&read)?;
                 if !source.usage.contains(TextureUsage::COPY_SOURCE) || source.format.is_depth() {
                     return Err(BridgeError::UsageMismatch);
+                }
+                if extent.contains(&0) {
+                    if origin[0] > source.width || origin[1] > source.height {
+                        return Err(BridgeError::OutOfBounds);
+                    }
+                    let mark = ring.begin_write(slot, 0, device)?;
+                    parts.readbacks.keep(mark);
+                    return Ok(());
                 }
                 let region = TexelRegion::of(source, origin, extent)?;
                 let span = rows_span(
@@ -3117,6 +3137,48 @@ mod tests {
                 .flat_map(|(x, y)| texel(x, y))
                 .collect();
             assert_eq!(stage.read(slot), expected, "{api:?}");
+        }
+    }
+
+    /// `an_empty_read_back_is_written_empty` (F16o; `docs/design/gpu.md` amendment 29 line 3): a
+    /// read of a buffer of zero bytes and one of a region of width zero, alone in their batch: no
+    /// pass is opened, and after the submission each slot is written, its borrow an empty slice.
+    /// On each path. Fault seen failing: the slot not taken for an empty source, the slot stays
+    /// free and its reading says it was never written.
+    #[test]
+    fn an_empty_read_back_is_written_empty() {
+        for (_, api) in paths() {
+            let mut stage = Stage::new(api);
+            let texture = stage.texture(4, 4);
+            let buffer = stage.buffer(16);
+            stage.ready();
+            let (from_buffer, from_texture) = (
+                stage.device().readback_slot(0).must(),
+                stage.device().readback_slot(1).must(),
+            );
+            let mut batch = stage.batch();
+            let device = stage.device();
+            let empty_buffer = ReadSource::Buffer {
+                buffer,
+                offset: 0,
+                bytes: 0,
+            };
+            let empty_region = ReadSource::Texture {
+                texture,
+                origin: [1, 2],
+                extent: [0, 2],
+                bytes_per_row: 0,
+            };
+            batch.read_back(device, empty_buffer, from_buffer).must();
+            batch.read_back(device, empty_region, from_texture).must();
+            assert!(
+                !batch.parts.native.opened_a_pass,
+                "{api:?}: no copy encoded"
+            );
+            stage.run(batch);
+            for slot in [from_buffer, from_texture] {
+                assert_eq!(stage.read(slot), Vec::<u8>::new(), "{api:?}");
+            }
         }
     }
 

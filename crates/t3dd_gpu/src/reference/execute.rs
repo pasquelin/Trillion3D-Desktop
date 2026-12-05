@@ -1333,6 +1333,30 @@ const fn faulty(error: GpuError) -> Skip {
     (SkipReason::Faulty, error)
 }
 
+/// The way of a copy between the rows of a buffer and a texture, whose offset step it names.
+#[derive(Clone, Copy, Debug)]
+enum TexelWay {
+    /// From the rows of a buffer into a texture.
+    ToTexture,
+    /// From a texture into the rows of a buffer.
+    FromTexture,
+}
+
+/// An offset of rows off the step of a copy from a texture to a buffer.
+const OFF_THE_STEP_FROM_TEXTURE: GpuError = GpuError::OutOfBounds {
+    what: "an offset of rows off the step of a copy from a texture",
+};
+
+/// An offset of rows off the step of a copy from a buffer to a texture.
+const OFF_THE_STEP_TO_TEXTURE: GpuError = GpuError::OutOfBounds {
+    what: "an offset of rows off the step of a copy to a texture",
+};
+
+/// A step of rows off the step of the rows of a copy between a buffer and a texture.
+const OFF_THE_PITCH: GpuError = GpuError::OutOfBounds {
+    what: "a step of rows off the pitch of a copy",
+};
+
 /// A range outside its resource.
 const OUTSIDE: GpuError = GpuError::OutOfBounds {
     what: "a range or a place outside its resource",
@@ -1465,6 +1489,12 @@ impl ReferenceDevice {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// For the tests: where the case `slot` of the ring `ring` starts in its native object.
+    #[cfg(test)]
+    pub(crate) fn readback_slot_start(&self, ring: ReadRingId, slot: u32) -> Option<u64> {
+        self.readback.slot_start(ring, slot)
+    }
+
     /// For the tests: the marks of a head cut `encode` received since the opening.
     #[cfg(test)]
     pub(crate) fn head_cuts_received(&self) -> u64 {
@@ -1593,23 +1623,46 @@ impl ReferenceDevice {
     }
 
     /// The rows `rows` of a buffer checked to hold `extent` texels of `texel` bytes, and the
-    /// shape of the buffer.
+    /// shape of the buffer: the range inside the buffer, each row as long as a row of the region,
+    /// the rows inside the range, their start and their step on a texel; then the steps of the
+    /// limits of its profile (`docs/design/gpu.md` amendment 29 line 2), as a realization checks
+    /// them, at the same rank: the offset on the step of the copy `way`, the rows on the step of
+    /// the rows.
     fn native_rows(
         &self,
         handles: &HandleTable<'_>,
         rows: Rows,
         extent: [u32; EXTENT_AXES],
         texel: u64,
+        way: TexelWay,
     ) -> Result<(HandleWord, Shape), Skip> {
         let (native, shape) = self.native_range(handles, (rows.buffer, rows.offset, rows.bytes))?;
         let row = u64::from(extent[0]) * texel;
         let needed = u64::from(extent[1].saturating_sub(1)) * u64::from(rows.row_bytes) + row;
-        // The step of the rows a multiple of the texel, as a realization asks: a defense, which
-        // a tape recorded never reaches while the copy step of the layer and every texel are
-        // one a multiple of the other; the same fault on every encoding of one tape.
-        let off_the_texel = !u64::from(rows.row_bytes).is_multiple_of(texel.max(1));
+        // The start and the step of the rows multiples of the texel, as a realization asks.
+        let texel = texel.max(1);
+        let off_the_texel =
+            !u64::from(rows.row_bytes).is_multiple_of(texel) || !rows.offset.is_multiple_of(texel);
         if u64::from(rows.row_bytes) < row || off_the_texel || rows.bytes < needed {
             return Err(faulty(OUTSIDE));
+        }
+        let limits = self.capabilities().profile().limits;
+        let (offset_step, off_the_step) = match way {
+            TexelWay::ToTexture => (
+                limits.buffer_to_texture_align_bytes,
+                OFF_THE_STEP_TO_TEXTURE,
+            ),
+            TexelWay::FromTexture => (
+                limits.texture_to_buffer_align_bytes,
+                OFF_THE_STEP_FROM_TEXTURE,
+            ),
+        };
+        if !rows.offset.is_multiple_of(u64::from(offset_step.max(1))) {
+            return Err(faulty(off_the_step));
+        }
+        let pitch = u64::from(limits.copy_row_pitch_align_bytes.max(1));
+        if !u64::from(rows.row_bytes).is_multiple_of(pitch) {
+            return Err(faulty(OFF_THE_PITCH));
         }
         Ok((native, shape))
     }
@@ -1709,8 +1762,13 @@ impl ReferenceDevice {
                 match copy {
                     TexelCopy::BufferToTexture(from, to) => {
                         let (target, shape) = self.native_place(handles, to, extent)?;
-                        let (source, rows_shape) =
-                            self.native_rows(handles, from, extent, shape.texel())?;
+                        let (source, rows_shape) = self.native_rows(
+                            handles,
+                            from,
+                            extent,
+                            shape.texel(),
+                            TexelWay::ToTexture,
+                        )?;
                         copy_usages(Some(&rows_shape), Some(&shape))?;
                         sink.word(header(opcode, length));
                         sink.word(CopyKind::BufferToTexture as u32);
@@ -1719,8 +1777,13 @@ impl ReferenceDevice {
                     }
                     TexelCopy::TextureToBuffer(from, to) => {
                         let (source, shape) = self.native_place(handles, from, extent)?;
-                        let (target, rows_shape) =
-                            self.native_rows(handles, to, extent, shape.texel())?;
+                        let (target, rows_shape) = self.native_rows(
+                            handles,
+                            to,
+                            extent,
+                            shape.texel(),
+                            TexelWay::FromTexture,
+                        )?;
                         copy_usages(Some(&shape), Some(&rows_shape))?;
                         sink.word(header(opcode, length));
                         sink.word(CopyKind::TextureToBuffer as u32);
@@ -1951,9 +2014,20 @@ impl ReferenceDevice {
                     }));
                 }
                 let row = u64::from(extent[0]) * shape.texel();
-                // The step a multiple of the texel, with the rows and before the case, as for the
-                // copies of rows: a defense the recording makes unreachable.
-                if row_bytes < row || !row_bytes.is_multiple_of(shape.texel().max(1)) {
+                // The step a multiple of the texel and of the step of the rows of its profile,
+                // with the rows and before the case, as for the copies of rows: a defense the
+                // recording, which computes it, makes unreachable.
+                let pitch = u64::from(
+                    self.capabilities()
+                        .profile()
+                        .limits
+                        .copy_row_pitch_align_bytes
+                        .max(1),
+                );
+                if row_bytes < row
+                    || !row_bytes.is_multiple_of(shape.texel().max(1))
+                    || !row_bytes.is_multiple_of(pitch)
+                {
                     return Err(faulty(OUTSIDE));
                 }
                 let bytes = u64::from(extent[1]).saturating_mul(row_bytes);
@@ -2654,7 +2728,13 @@ impl SubmitBackend for ReferenceDevice {
     }
 
     fn create_readback_ring(&self, slots: u32, slot_bytes: u64) -> Result<ReadRingId, GpuError> {
-        self.readback.create(&self.objects, slots, slot_bytes)
+        let step = self
+            .capabilities()
+            .profile()
+            .limits
+            .texture_to_buffer_align_bytes;
+        self.readback
+            .create(&self.objects, slots, slot_bytes, u64::from(step))
     }
 
     fn release_readback_ring(&self, ring: ReadRingId) -> Result<(), GpuError> {

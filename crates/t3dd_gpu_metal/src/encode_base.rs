@@ -415,6 +415,30 @@ fn depth_read_blocked() -> Skip {
     later(Technique::DepthTextureRead.name())
 }
 
+/// The fault of an offset of rows off the step of a copy from a texture to a buffer.
+const OFF_THE_STEP_FROM_TEXTURE: Skip = (
+    SkipReason::Faulty,
+    GpuError::OutOfBounds {
+        what: "an offset of rows off the step of a copy from a texture",
+    },
+);
+
+/// The fault of an offset of rows off the step of a copy from a buffer to a texture.
+const OFF_THE_STEP_TO_TEXTURE: Skip = (
+    SkipReason::Faulty,
+    GpuError::OutOfBounds {
+        what: "an offset of rows off the step of a copy to a texture",
+    },
+);
+
+/// The fault of a step of rows off the step of the rows of a copy between a buffer and a texture.
+const OFF_THE_PITCH: Skip = (
+    SkipReason::Faulty,
+    GpuError::OutOfBounds {
+        what: "a step of rows off the pitch of a copy",
+    },
+);
+
 /// The fault of a copy whose source and destination share a texel of one texture.
 const OVERLAPPING: Skip = (
     SkipReason::Faulty,
@@ -718,15 +742,17 @@ impl MetalDevice {
     /// The rows of a buffer a copy names, `rows` from `offset` for `bytes`, read `row_bytes`
     /// apart for `extent` texels of `texel` bytes, checked in the order of the reference: the
     /// buffer found and the range the tape declares inside it, the rows read inside that range,
-    /// each as long as a row of the region, the last one tight, their start and their step on a
-    /// texel; then the step within the largest side (P53).
+    /// each as long as a row of the region, the last one whole, their start and their step on a
+    /// texel; then the steps of the limits of the profile (`docs/design/gpu.md` amendment 29
+    /// line 2), the offset on the step of the copy `to_texture` names and the rows on the step of
+    /// the rows, faults before any path blocked; then the step within the largest side (P53).
     fn rows_of(
         &self,
         handles: &HandleTable<'_>,
         (rows, offset, bytes): (HandleWord, u64, u64),
         row_bytes: u64,
-        extent: [u32; EXTENT_AXES],
-        texel: u64,
+        (extent, texel): ([u32; EXTENT_AXES], u64),
+        to_texture: bool,
     ) -> Result<(bridge::NativeSlot, BufferShape), Skip> {
         let (buffer, shape) = self.buffer(handles, rows)?;
         let row = u64::from(extent[0]) * texel;
@@ -740,6 +766,18 @@ impl MetalDevice {
             || !on_texel
         {
             return Err(OUTSIDE);
+        }
+        let steps = self.texel_copy_steps;
+        let (step, off_the_step) = if to_texture {
+            (steps.to_texture, OFF_THE_STEP_TO_TEXTURE)
+        } else {
+            (steps.from_texture, OFF_THE_STEP_FROM_TEXTURE)
+        };
+        if !offset.is_multiple_of(step) {
+            return Err(off_the_step);
+        }
+        if !row_bytes.is_multiple_of(steps.rows) {
+            return Err(OFF_THE_PITCH);
         }
         self.row_step_within_side(row_bytes, texel)?;
         Ok((buffer, shape))
@@ -763,7 +801,7 @@ impl MetalDevice {
         }
         let row_bytes = u64::from(row_bytes);
         let texel = destination.format.texel_bytes();
-        let (source, shape) = self.rows_of(handles, rows, row_bytes, extent, texel)?;
+        let (source, shape) = self.rows_of(handles, rows, row_bytes, (extent, texel), true)?;
         copy_uses(shape.usage, destination)?;
         if destination.format == TextureFormat::Depth32Float {
             return Err(depth_copy_blocked());
@@ -801,7 +839,8 @@ impl MetalDevice {
         }
         let row_bytes = u64::from(row_bytes);
         let texel = source.format.texel_bytes();
-        let (destination, shape) = self.rows_of(handles, rows, row_bytes, extent, texel)?;
+        let (destination, shape) =
+            self.rows_of(handles, rows, row_bytes, (extent, texel), false)?;
         if !source.usage.contains(TextureUsage::COPY_SOURCE) {
             return Err(misuse(NO_COPY_SOURCE));
         }

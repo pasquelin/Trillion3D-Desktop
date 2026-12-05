@@ -2128,3 +2128,198 @@ fn a_switch_to_the_ring_in_use_is_refused() {
         Ok(true)
     );
 }
+
+/// Fixed (test): the steps of the copies between a buffer and a texture under Metal, the offset
+/// from a texture, the offset to a texture, the rows (`docs/design/gpu.md` amendment 29 line 2).
+const METAL_TEXEL_STEPS: [u32; 3] = [16, 1, 1];
+/// Fixed (test): those of Direct3D 12 without unrestricted pitches.
+const STRICT_TEXEL_STEPS: [u32; 3] = [512, 512, 256];
+/// Fixed (test): the bytes of the buffer of rows of these copies, past every step.
+const STEPPED_ROWS_BYTES: u64 = 2048;
+
+/// What the encoding of a copy of texels said: `None` when it encoded, the description of its
+/// fault otherwise.
+fn texel_copy_fault(device: &GpuDevice, copy: TextureCopy) -> Option<&'static str> {
+    let copied = tape(device, |pass| pass.copy_texture(&copy));
+    let report = run(device, &[&copied]);
+    match report.first_skip {
+        None => None,
+        Some(GpuError::OutOfBounds { what }) => Some(what),
+        Some(other) => panic!("a fault of bounds: {other:?}"),
+    }
+}
+
+/// `the_reference_refuses_what_its_profile_refuses` (`docs/design/gpu.md` amendment 29 line 2):
+/// the reference opened at the steps of Metal, then at those of Direct3D 12 without unrestricted
+/// pitches: a copy from a texture to a buffer at an offset of one texel, a copy from a buffer to
+/// a texture at the same offset, a copy whose rows are a texel past a row, each refused by the
+/// fault its profile names, in the order of the faults (the offset before the rows), or encoded.
+/// Fault seen failing: the check on a value fixed and not read, the offset of one texel from a
+/// texture encoded at the steps of Metal.
+#[test]
+fn the_reference_refuses_what_its_profile_refuses() {
+    use crate::retire::tests::device_with_texel_steps;
+
+    const FROM: &str = "an offset of rows off the step of a copy from a texture";
+    const TO: &str = "an offset of rows off the step of a copy to a texture";
+    const PITCH: &str = "a step of rows off the pitch of a copy";
+    for (steps, expected) in [
+        (METAL_TEXEL_STEPS, [Some(FROM), None, None, Some(FROM)]),
+        (
+            STRICT_TEXEL_STEPS,
+            [Some(FROM), Some(TO), Some(PITCH), Some(FROM)],
+        ),
+    ] {
+        let device = device_with_texel_steps(steps, &DeviceOptions::default());
+        let usage = TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION);
+        let texture = texture(&device, usage);
+        let rows = buffer(&device, STEPPED_ROWS_BYTES);
+        let texel = TextureFormat::Rgba8Unorm.texel_bytes();
+        let row = 4 * texel;
+        let texels = |offset: u64, row_bytes: u64| BufferTexels {
+            range: BufferRange {
+                buffer: BufferRef::Buffer(rows),
+                offset,
+                bytes: STEPPED_ROWS_BYTES - offset,
+            },
+            row_bytes: u32::try_from(row_bytes).unwrap_or(u32::MAX),
+        };
+        let place = TextureRegion::corner(texture);
+        let copies = [
+            TextureCopy::TextureToBuffer {
+                from: place,
+                to: texels(texel, row),
+                extent: [4, 1],
+            },
+            TextureCopy::BufferToTexture {
+                from: texels(texel, row),
+                to: place,
+                extent: [4, 1],
+            },
+            TextureCopy::TextureToBuffer {
+                from: place,
+                to: texels(0, row + texel),
+                extent: [4, 2],
+            },
+            TextureCopy::TextureToBuffer {
+                from: place,
+                to: texels(texel, row + texel),
+                extent: [4, 2],
+            },
+        ];
+        for (at, (copy, expected)) in copies.into_iter().zip(expected).enumerate() {
+            assert_eq!(
+                texel_copy_fault(&device, copy),
+                expected,
+                "copy {at} at the steps {steps:?}"
+            );
+        }
+    }
+}
+
+/// `readback_slots_start_on_the_texture_copy_step` (`docs/design/gpu.md` amendment 29 line 2):
+/// on the reference at its own profile, at the steps of Metal and at those of Direct3D 12
+/// without unrestricted pitches, every case of a ring of cases of four bytes starts on a
+/// multiple of the step of the offset of a copy from a texture. Fault seen failing: the step of
+/// the cases at 4, the second case starts at 4 at the steps of Metal.
+#[test]
+fn readback_slots_start_on_the_texture_copy_step() {
+    use crate::retire::tests::device_with_texel_steps;
+
+    /// Fixed (test): the cases of the ring, and their bytes, under every step.
+    const SLOTS: u32 = 3;
+    const SLOT_BYTES: u64 = 4;
+    for steps in [[1, 1, 1], METAL_TEXEL_STEPS, STRICT_TEXEL_STEPS] {
+        let device = device_with_texel_steps(steps, &DeviceOptions::default());
+        let ring = device
+            .create_readback_ring(SLOTS, SLOT_BYTES)
+            .unwrap_or_else(|error| panic!("a ring: {error}"));
+        for slot in 0..SLOTS {
+            let start = reference(&device)
+                .readback_slot_start(ring.id(), slot)
+                .unwrap_or_else(|| panic!("the case {slot}"));
+            assert!(
+                start.is_multiple_of(u64::from(steps[0])),
+                "the case {slot} starts at {start} at the steps {steps:?}"
+            );
+        }
+    }
+}
+
+/// `a_read_back_row_follows_the_row_pitch` (`docs/design/gpu.md` amendment 29 line 2): on the
+/// reference at the steps of Direct3D 12 without unrestricted pitches, a reading of 3 × 2 texels
+/// of `rgba8_unorm` takes rows of 256 bytes, and its second row arrives a row further. Fault seen
+/// failing: the step of the rows on the copy step alone, rows of 16 bytes.
+#[test]
+fn a_read_back_row_follows_the_row_pitch() {
+    use crate::retire::tests::device_with_texel_steps;
+
+    /// Fixed (test): the rows of a reading at the steps of Direct3D 12.
+    const PITCH: u64 = 256;
+    /// Fixed (test): the bytes of a row of three texels of `rgba8_unorm`.
+    const ROW: usize = 12;
+    let device = device_with_texel_steps(STRICT_TEXEL_STEPS, &DeviceOptions::default());
+    assert!(device.begin_upload_region(0).is_ok());
+    let desc = TextureDesc {
+        width: 3,
+        height: 2,
+        usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+        ..texture_desc(4)
+    };
+    let texture: TextureId = device
+        .create_texture(&desc, None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let ring = device
+        .create_readback_ring(1, 2 * PITCH)
+        .unwrap_or_else(|error| panic!("a ring: {error}"));
+    let rows = buffer(&device, 2 * PITCH);
+    let texels: [u8; 2 * ROW] = core::array::from_fn(|at| u8::try_from(at + 1).unwrap_or(0));
+    let mut ticket = None;
+    let copied = tape(&device, |pass| {
+        // Each row of texels at its place in the buffer of rows, on the pitch of the copies.
+        for (at, texels) in texels.chunks(ROW).enumerate() {
+            let from = pass
+                .upload(ROW, &mut |bytes| assert!(bytes.write(0, texels).is_ok()))
+                .unwrap_or_else(|error| panic!("an upload: {error}"));
+            pass.copy_buffer(&BufferCopy {
+                from,
+                to: rows,
+                to_offset: PITCH * u64::try_from(at).unwrap_or(0),
+            });
+        }
+        pass.copy_texture(&TextureCopy::BufferToTexture {
+            from: BufferTexels {
+                range: whole(rows, 2 * PITCH),
+                row_bytes: u32::try_from(PITCH).unwrap_or(u32::MAX),
+            },
+            to: TextureRegion::corner(texture),
+            extent: [3, 2],
+        });
+        ticket = pass
+            .read_back(
+                &ring,
+                ReadSource::Texture {
+                    from: TextureRegion::corner(texture),
+                    extent: [3, 2],
+                    format: TextureFormat::Rgba8Unorm,
+                },
+            )
+            .ok();
+    });
+    let ticket = ticket.unwrap_or_else(|| panic!("a ticket"));
+    assert_eq!(ticket.row_bytes(), PITCH, "rows on the pitch of the copies");
+    let report = run(&device, &[&copied]);
+    assert_eq!(report.first_skip, None, "{report:?}");
+    let mut bytes = Vec::new();
+    assert_eq!(
+        ring.try_take(&device, ticket, &mut |case| bytes = case.to_vec()),
+        Ok(ReadOutcome::Ready)
+    );
+    let pitch = usize::try_from(PITCH).unwrap_or(usize::MAX);
+    assert_eq!(bytes.get(..ROW), texels.get(..ROW), "the first row");
+    assert_eq!(
+        bytes.get(pitch..pitch + ROW),
+        texels.get(ROW..),
+        "the second row, a pitch further"
+    );
+}

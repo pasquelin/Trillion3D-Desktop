@@ -829,10 +829,13 @@ impl<'d> PassRecorder<'d> {
             ReadSource::Buffer(range) => (range.bytes, range.bytes, RANGE_WORDS),
             ReadSource::Texture { extent, format, .. } => {
                 // The bytes of a texel from the format its caller declares: no lock, no table.
+                // The step of the rows, which the caller does not choose: the least multiple of
+                // the copy step and of the step of the rows of the device that holds a row.
                 let texel = format.texel_bytes();
+                let step = self.device.capabilities().profile().limits.read_row_step();
                 let row = u64::from(extent[0])
                     .checked_mul(texel)
-                    .and_then(|row| row.checked_next_multiple_of(self.device.upload_align()))
+                    .and_then(|row| row.checked_next_multiple_of(step))
                     .ok_or(past)?;
                 let bytes = u64::from(extent[1]).checked_mul(row).ok_or(past)?;
                 (bytes, row, READ_TEXTURE_WORDS)

@@ -347,7 +347,7 @@ step() {
             # The boundary crates that exist and the realizations on them; each chooses its
             # platform by `cfg`, and says "skipped" on a machine without a GPU at the floor
             # (docs/design/gpu.md, amendment 2, line 23; amendment 22, line 2).
-            description="the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and their medians of time, one test at a time, off the load of the whole suite"
+            description="the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process"
             set -- cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 ;;
         gpu-metal)
             description="the conformance suite and the tests on the card of the realization of Metal, under the validation of Metal (MTL_DEBUG_LAYER=1); skipped by each test on a machine without an adapter at the floor"

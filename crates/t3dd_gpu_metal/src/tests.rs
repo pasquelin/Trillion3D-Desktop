@@ -525,6 +525,66 @@ fn a_read_back_skipped_reads_unwritten() {
     drop((reads, abandoned));
 }
 
+/// `readback_slots_start_on_the_texture_copy_step` (`docs/design/gpu.md` amendment 29 line 2):
+/// on the card, a ring of three cases a texel past a row of a reading, then a reading of one texel
+/// into each: each arrives, the boundary refusing a copy from a texture into a case that starts
+/// off the step of its offset. Fault seen failing: the step of the cases of the boundary at 4, the
+/// second case starts at a row and a texel and its reading is never written.
+#[test]
+fn readback_slots_start_on_the_texture_copy_step() {
+    /// Fixed (test): the cases of the ring.
+    const SLOTS: usize = 3;
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    let format = TextureFormat::Rgba8Unorm;
+    let texel = format.texel_bytes();
+    let texture = card.texture(
+        format,
+        TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+    );
+    card.settle();
+    let limits = card.device.capabilities().profile().limits;
+    // The rows of a reading under Metal: on the copy step alone, its rows on the texel.
+    assert_eq!(limits.copy_row_pitch_align_bytes, 1);
+    let row = texel.next_multiple_of(u64::from(limits.upload_align_bytes.max(1)));
+    let ring = card
+        .device
+        .create_readback_ring(SLOTS as u32, row + texel)
+        .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
+    serve_until(&card.device, "the ring becomes resident", || {
+        ring.is_ready(&card.device)
+    });
+    let clear = card.render(&[ColorAttachment {
+        target: corner(texture),
+        load: LoadAction::Clear(FIRST.0),
+        store: StoreAction::Store,
+    }]);
+    let mut tickets = Vec::with_capacity(SLOTS);
+    let reads = copy_pass(&card.device, QueueRole::Main, |pass| {
+        pass.cuts(&[AFTER_COLOUR]);
+        for _ in 0..SLOTS {
+            let ticket = pass
+                .read_back(
+                    &ring,
+                    ReadSource::Texture {
+                        from: corner(texture),
+                        extent: [1, 1],
+                        format,
+                    },
+                )
+                .unwrap_or_else(|error| panic!("a read back: {error:?}"));
+            tickets.push(ticket);
+        }
+    });
+    card.run(&[&clear, &reads]);
+    for (slot, ticket) in tickets.into_iter().enumerate() {
+        let (outcome, read) = read_ticket(&card.device, &ring, ticket);
+        assert_eq!(outcome, ReadOutcome::Ready, "the case {slot}");
+        assert_eq!(read.get(..4), Some(&FIRST.1[..]), "the case {slot}");
+    }
+}
+
 /// A pass that clears a target already cleared, then names `refused`, which refuses the whole
 /// pass: the target keeps its first clear.
 fn a_refused_pass_clears_nothing(refused_format: TextureFormat, refused_usage: TextureUsage) {
@@ -1188,7 +1248,7 @@ fn a_heap_creation_sleeps_while_the_service_point_is_held() {
     /// The time a machine under the load of the whole suite may take to run a thread woken, past
     /// the slices of its wait: a wait that slept through the point given back (the whole of
     /// `HELD` again, or more) still shows.
-    const WOKEN_WITHIN: Duration = Duration::from_millis(50);
+    const WAKE_SLACK: Duration = Duration::from_millis(50);
     let Some(device) = open(&DeviceOptions::default()) else {
         return;
     };
@@ -1216,7 +1276,7 @@ fn a_heap_creation_sleeps_while_the_service_point_is_held() {
     assert!(made.is_ok(), "the heap is made: {made:?}");
     let late = at.checked_duration_since(given_back);
     assert!(
-        late.is_some_and(|late| late <= slice * 2 + WOKEN_WITHIN),
+        late.is_some_and(|late| late <= slice * 2 + WAKE_SLACK),
         "made within two slices of the point given back: {late:?}"
     );
     // Counted on the time the maker really waited: a machine that runs it late makes it turn

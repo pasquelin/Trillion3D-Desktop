@@ -89,6 +89,21 @@ pub(crate) struct MetalDevice {
     pub(crate) pools_per_queue: NonZeroU32,
     /// The largest side of a 2D texture of the adapter, in texels.
     pub(crate) max_texture_side: u32,
+    /// The steps of the copies between a buffer and a texture its profile gives
+    /// (`docs/design/gpu.md` amendment 29 line 2), each at least 1.
+    pub(crate) texel_copy_steps: TexelCopySteps,
+}
+
+/// The steps of the copies between a buffer and a texture, in bytes, read from the limits of the
+/// profile at the opening, each at least 1.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TexelCopySteps {
+    /// The step of the offset in the buffer of a copy from a texture to a buffer.
+    pub(crate) from_texture: u64,
+    /// The step of the offset in the buffer of a copy from a buffer to a texture.
+    pub(crate) to_texture: u64,
+    /// The step of the rows of a copy between a buffer and a texture.
+    pub(crate) rows: u64,
 }
 
 impl MetalDevice {
@@ -244,6 +259,11 @@ pub(crate) fn open(
         sizes,
         pools_per_queue: pools.max_per_queue,
         max_texture_side: profile.limits.max_texture_2d_side,
+        texel_copy_steps: TexelCopySteps {
+            from_texture: u64::from(profile.limits.texture_to_buffer_align_bytes.max(1)),
+            to_texture: u64::from(profile.limits.buffer_to_texture_align_bytes.max(1)),
+            rows: u64::from(profile.limits.copy_row_pitch_align_bytes.max(1)),
+        },
     })
 }
 

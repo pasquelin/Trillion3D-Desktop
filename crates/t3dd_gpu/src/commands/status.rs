@@ -370,6 +370,12 @@ pub(crate) struct LimitsEntry {
     pub(crate) max_group_threads: u32,
     /// The size of a descriptor, in bytes; 0 where the API writes none.
     pub(crate) descriptor_bytes: u32,
+    /// The step of the offset in the buffer of a copy from a texture to a buffer, in bytes.
+    pub(crate) texture_to_buffer_align_bytes: u32,
+    /// The step of the offset in the buffer of a copy from a buffer to a texture, in bytes.
+    pub(crate) buffer_to_texture_align_bytes: u32,
+    /// The step of the rows of a copy between a buffer and a texture, in bytes.
+    pub(crate) copy_row_pitch_align_bytes: u32,
 }
 
 /// What `gpu.capability.list` answers.
@@ -671,6 +677,9 @@ fn capability_list(capabilities: &GpuCapabilities) -> CapabilityList {
             max_texture_2d_side: limits.max_texture_2d_side,
             max_group_threads: limits.max_group_threads,
             descriptor_bytes: limits.descriptor_bytes,
+            texture_to_buffer_align_bytes: limits.texture_to_buffer_align_bytes,
+            buffer_to_texture_align_bytes: limits.buffer_to_texture_align_bytes,
+            copy_row_pitch_align_bytes: limits.copy_row_pitch_align_bytes,
         },
     }
 }

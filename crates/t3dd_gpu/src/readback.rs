@@ -45,7 +45,8 @@ pub enum ReadSource {
 
 /// The ticket of a read back: its ring, its case, and the bytes the reader receives. For a
 /// texture, a row takes `row_bytes` in the case, its width times the bytes of a texel rounded
-/// up to `GpuLimits::upload_align_bytes`; for a buffer, `row_bytes` is `bytes`.
+/// up to the least common multiple of `GpuLimits::upload_align_bytes` and of
+/// `GpuLimits::copy_row_pitch_align_bytes`; for a buffer, `row_bytes` is `bytes`.
 ///
 /// # A ticket is presented once
 ///
