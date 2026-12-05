@@ -945,6 +945,88 @@ mod tests {
         Ok(allocations)
     }
 
+    /// The value an `Option<T>` behind `slot` holds, taken.
+    fn take<T: 'static>(slot: &mut dyn Any) -> Option<T> {
+        slot.downcast_mut::<Option<T>>().and_then(Option::take)
+    }
+
+    /// A trail of one point, `at`.
+    fn trail(at: u32) -> Trail {
+        Trail { points: vec![at] }
+    }
+
+    /// Values are ranked in the order they are pushed; a slot gives its value once; a type
+    /// that does not copy refuses a copy.
+    #[test]
+    fn pushed_values_are_ranked_and_taken_once() -> Result<(), EcsError> {
+        let mut queue = value_queue_for::<Trail>();
+        let values = values_of::<Trail>(&mut *queue)?;
+        assert_eq!(values.push(trail(1))?, 0);
+        assert_eq!(values.push(trail(2))?, 1);
+        assert!(!queue.copies());
+        let slot = queue.slot_mut(1).ok_or(EcsError::NoComponent)?;
+        assert_eq!(take::<Trail>(slot), Some(trail(2)));
+        assert!(queue.get(1).is_none());
+        assert!(queue.value(1).is_none());
+        assert!(queue.slot_mut(2).is_none());
+        assert!(matches!(queue.copy_to_spare(0), Err(EcsError::NotCopyable)));
+        let slot = queue.slot_mut(0).ok_or(EcsError::NoComponent)?;
+        assert_eq!(take::<Trail>(slot), Some(trail(1)));
+        Ok(())
+    }
+
+    /// A copy left in the spare slot is replaced by the next one; a rank without a value, out
+    /// of the queue or already taken, gives no copy.
+    #[test]
+    fn a_copy_replaces_the_one_left_in_the_spare_slot() -> Result<(), EcsError> {
+        let mut queue = value_queue_cloned_for::<Trail>();
+        let values = values_of::<Trail>(&mut *queue)?;
+        let first = values.push(trail(1))?;
+        let second = values.push(trail(2))?;
+        assert!(queue.copies());
+        queue.copy_to_spare(first)?;
+        let slot = queue.copy_to_spare(second)?;
+        assert_eq!(take::<Trail>(slot), Some(trail(2)));
+        assert!(matches!(queue.copy_to_spare(2), Err(EcsError::NoComponent)));
+        let slot = queue.slot_mut(first).ok_or(EcsError::NoComponent)?;
+        assert_eq!(take::<Trail>(slot), Some(trail(1)));
+        assert!(matches!(
+            queue.copy_to_spare(first),
+            Err(EcsError::NoComponent)
+        ));
+        Ok(())
+    }
+
+    /// `clear` empties the queue and its spare slot and keeps the capacity of its rows: the
+    /// pushes of the next step allocate nothing.
+    #[test]
+    fn clear_keeps_the_capacity_of_the_rows() -> Result<(), EcsError> {
+        const ROWS: u32 = 8;
+        let mut queue = value_queue_cloned_for::<Trail>();
+        for at in 0..ROWS {
+            values_of::<Trail>(&mut *queue)?.push(trail(at))?;
+        }
+        queue.copy_to_spare(0)?;
+        let with_spare = queue.held();
+        queue.clear();
+        let slot = u64::try_from(size_of::<Option<Trail>>()).unwrap_or(u64::MAX);
+        assert_eq!(queue.held(), with_spare - slot);
+        assert!(queue.get(0).is_none());
+        assert!(values_of::<Trail>(&mut *queue)?.spare.is_none());
+        let mut next: Vec<Trail> = (0..ROWS).map(trail).collect();
+        let values = values_of::<Trail>(&mut *queue)?;
+        let mut ranks = Ok(0);
+        let allocations = allocation_counter::measure(|| {
+            for value in next.drain(..) {
+                ranks = values.push(value);
+            }
+        })
+        .count_total;
+        assert_eq!(allocations, 0);
+        assert_eq!(ranks?, ROWS - 1);
+        Ok(())
+    }
+
     /// A copy left in the spare slot is counted held, and given back by `trim` with the rows.
     #[test]
     fn trim_gives_back_the_spare_slot_and_held_counts_it() -> Result<(), EcsError> {
