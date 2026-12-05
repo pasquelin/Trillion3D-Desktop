@@ -109,7 +109,7 @@ Options:
                      without, press that control of the main window: view.add, view.light,
                      view.views, view.mode, view.speed, view.field, view.surface, view.grid, view.angle,
                      view.scale, palette.category, browser.order, project, properties.background, quality.<rank>, quality.scope, quality.mode, scene_tree.order,
-                     generation.family, generation.operation, game.view,
+                     generation.family, generation.operation, game_setup.view,
                      scene.view; status.jobs, status.activity (the flyout of that face of
                      the status bar); colour (the box nearest the eye chosen, the picker of its
                      colour opened: when the properties show it whole); welcome (the tab of the

@@ -127,8 +127,9 @@ const MAX_TEXTURES: usize = 256;
 /// The heaps: none used, one reserved.
 const MAX_HEAPS: usize = 1;
 
-/// Fixed (count): the slots of a chunk of the table of the native objects: the default of the bridge's setting
-/// (1 024), more than the objects of the preview, so that the table makes one chunk only.
+/// Fixed (count): the slots of a chunk of the table of the native objects: the default of the
+/// bridge's setting (1 024), more than the objects of the preview, so that the table makes one
+/// chunk only.
 const TABLE_CHUNK_SLOTS: NonZeroUsize = match NonZeroUsize::new(1024) {
     Some(slots) => slots,
     None => NonZeroUsize::MIN,

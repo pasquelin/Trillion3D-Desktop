@@ -901,13 +901,13 @@ fn mode_glyph(place: u8, chosen: usize) -> Option<Icon> {
 
 /// The place of the list of a panel named `name` (`--open`): properties.background,
 /// `quality.<rank>`, quality.scope, quality.mode, generation.family, generation.operation,
-/// game.view or scene.view.
+/// game_setup.view or scene.view.
 pub(crate) fn list_named(name: &str) -> Option<u8> {
     Some(match name {
         "properties.background" => LIST_BACKGROUND,
         "generation.family" => LIST_GEN_FAMILY,
         "generation.operation" => LIST_GEN_OPERATION,
-        "game.view" => LIST_GAME_VIEW,
+        "game_setup.view" => LIST_GAME_VIEW,
         "scene.view" => LIST_SCENE_VIEW,
         "quality.scope" => LIST_QUALITY_SCOPE,
         "quality.mode" => LIST_QUALITY_MODE,
@@ -4984,7 +4984,7 @@ mod tests {
     /// explanation in its tooltip; the groups of the character stand in it between the avatar and
     /// the interface; then the sequence the game starts with, then this scene.
     #[test]
-    fn the_game_mode_lays_its_project_as_the_web_editor_s_and_the_player_wears_its_mode() {
+    fn the_game_setup_lays_its_project_as_the_web_editor_s_and_the_player_wears_its_mode() {
         let mut bench = FoldBench::new();
         let panel = PanelId::GameSetup;
         // Every group folded, that the whole panel is seen.
