@@ -39,7 +39,7 @@ use crate::registry::decl::{BundleValue, Tracking};
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey, KeyMap};
-use column::{Chunk, DenseStore, ErasedColumns};
+use column::{Chunk, ChunkCell, DenseStore, ErasedColumns};
 use layout::{ArchetypeLayout, SlotTaken};
 
 pub(crate) use column::ChunkMeta;
@@ -1344,15 +1344,25 @@ impl LayoutsGuard<'_> {
 pub(crate) struct StoreGuard<'s>(AtomicRef<'s, Box<dyn ErasedColumns>>);
 
 impl<'s> StoreGuard<'s> {
+    /// The column of `archetype`, found once: the store resolved to its type and the column
+    /// looked up, then its chunks borrowed one by one without looking for either again.
+    /// `NoComponent` when the archetype has no column of the type.
+    pub(crate) fn column<T: Reflected>(
+        &self,
+        archetype: ArchetypeId,
+    ) -> Result<ColumnCells<'_, T>, EcsError> {
+        let (chunks, version) = typed::<T>(&**self.0)?.column_cells(archetype)?;
+        Ok(ColumnCells { chunks, version })
+    }
+
     /// The rows of the chunk `block` of the column of `archetype`, borrowed in shared mode.
     pub(crate) fn block<T: Reflected>(
         &self,
         archetype: ArchetypeId,
         block: BlockIndex,
     ) -> Result<AtomicRef<'_, [T]>, EcsError> {
-        let store = typed::<T>(&**self.0)?;
-        let chunk = store.chunk_cell(archetype, block.0)?.shared()?;
-        Ok(AtomicRef::map(chunk, |chunk| chunk.rows()))
+        let chunk = self.column::<T>(archetype)?.chunk(block)?;
+        Ok(AtomicRef::map(chunk.0, |chunk| chunk.rows()))
     }
 
     /// The chunk `block` of the column of `archetype`, its rows and what it holds beside
@@ -1362,8 +1372,7 @@ impl<'s> StoreGuard<'s> {
         archetype: ArchetypeId,
         block: BlockIndex,
     ) -> Result<ChunkShared<'_, T>, EcsError> {
-        let store = typed::<T>(&**self.0)?;
-        Ok(ChunkShared(store.chunk_cell(archetype, block.0)?.shared()?))
+        self.column::<T>(archetype)?.chunk(block)
     }
 
     /// The chunk `block` of the column of `archetype`, its rows and its marks, borrowed in
@@ -1374,11 +1383,7 @@ impl<'s> StoreGuard<'s> {
         archetype: ArchetypeId,
         block: BlockIndex,
     ) -> Result<ChunkExclusive<'_, T>, EcsError> {
-        let store = typed::<T>(&**self.0)?;
-        Ok(ChunkExclusive {
-            chunk: store.chunk_cell(archetype, block.0)?.exclusive()?,
-            column_version: store.column_version(archetype)?,
-        })
+        self.column::<T>(archetype)?.chunk_mut(block)
     }
 
     /// What the chunk `block` of the column of `archetype` holds beside its rows, borrowed in
@@ -1417,6 +1422,37 @@ fn raise_shared(version: &AtomicU64, to: u64) -> bool {
     // Read first; written only when lower, and said written only by the task whose write
     // raised it (two tasks at once: one of them).
     version.load(Ordering::Relaxed) < to && version.fetch_max(to, Ordering::AcqRel) < to
+}
+
+/// The column of one type in one archetype, found once (`StoreGuard::column`): the cells of
+/// its chunks and its version, each chunk then borrowed without looking for the column again.
+pub(crate) struct ColumnCells<'s, T> {
+    chunks: &'s [ChunkCell<T>],
+    version: &'s AtomicU64,
+}
+
+impl<'s, T> ColumnCells<'s, T> {
+    /// The cell of the chunk `block`.
+    fn cell(&self, block: BlockIndex) -> Result<&'s AtomicRefCell<Chunk<T>>, EcsError> {
+        self.chunks
+            .get(usize::try_from(block.0).map_err(|_| EcsError::NoSuchRow)?)
+            .map(|cell| &cell.0)
+            .ok_or(EcsError::NoSuchRow)
+    }
+
+    /// The chunk `block`, its rows and what it holds beside them, borrowed in shared mode.
+    pub(crate) fn chunk(&self, block: BlockIndex) -> Result<ChunkShared<'s, T>, EcsError> {
+        Ok(ChunkShared(self.cell(block)?.shared()?))
+    }
+
+    /// The chunk `block`, its rows and its marks, borrowed in exclusive mode, with the version
+    /// of the column, which a task raises once it changed a row of it.
+    pub(crate) fn chunk_mut(&self, block: BlockIndex) -> Result<ChunkExclusive<'s, T>, EcsError> {
+        Ok(ChunkExclusive {
+            chunk: self.cell(block)?.exclusive()?,
+            column_version: self.version,
+        })
+    }
 }
 
 /// A chunk borrowed in shared mode: its rows and what it holds beside them.
@@ -1478,8 +1514,23 @@ impl Deref for MetaShared<'_> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The stores borrowed in shared mode resolved to their type (`typed`) on this thread,
+    /// counted for the tests only.
+    static RESOLUTIONS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// The stores resolved to their type on this thread so far, for the tests only.
+#[cfg(test)]
+pub(crate) fn resolutions() -> u64 {
+    RESOLUTIONS.with(core::cell::Cell::get)
+}
+
 /// The store of `T` behind its erased form.
 fn typed<T: Reflected>(store: &dyn ErasedColumns) -> Result<&DenseStore<T>, EcsError> {
+    #[cfg(test)]
+    RESOLUTIONS.with(|count| count.set(count.get().saturating_add(1)));
     (store as &dyn Any)
         .downcast_ref::<DenseStore<T>>()
         .ok_or(EcsError::WrongType)

@@ -11,7 +11,9 @@ use crate::entity::keyed::KeyedColumn;
 use crate::entity::world::WorldCells;
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::{ArchetypeId, ComponentKey};
-use crate::storage::{BlockIndex, ChunkExclusive, ChunkMeta, ChunkShared, MetaShared, StoreGuard};
+use crate::storage::{
+    BlockIndex, ChunkExclusive, ChunkMeta, ChunkShared, ColumnCells, MetaShared, StoreGuard,
+};
 
 /// One type a query reads or writes, as its declaration gave it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -79,6 +81,17 @@ impl<'w> TypedStore<'w> {
         }
     }
 
+    /// The column of `T` of `archetype`, found once for its chunks: `NoComponent` for a keyed
+    /// store or an archetype without the type.
+    pub(crate) fn column<T: Reflected>(
+        &self,
+        archetype: ArchetypeId,
+    ) -> Result<TypedColumn<'_, T>, EcsError> {
+        Ok(TypedColumn {
+            cells: self.columns()?.column(archetype)?,
+        })
+    }
+
     /// The keyed store, for a keyed type.
     pub(crate) fn keyed(&self) -> Option<&dyn KeyedColumn> {
         match &self.held {
@@ -98,6 +111,13 @@ impl<'w> TypedStore<'w> {
     }
 }
 
+/// The column of one type of a query in one archetype, found once for all its chunks: each
+/// chunk is then borrowed without looking for the column again. A type of the storage is never
+/// named by a public signature: this one stands for it.
+pub struct TypedColumn<'s, T> {
+    cells: ColumnCells<'s, T>,
+}
+
 /// What a chunk holds beside its rows, read by the filters of a walk.
 #[derive(Clone, Copy)]
 pub struct MetaView<'g> {
@@ -110,10 +130,10 @@ pub struct SharedChunk<'s, T> {
 }
 
 impl<'s, T: Reflected> SharedChunk<'s, T> {
-    /// The chunk `at` of the store, to read.
-    pub(crate) fn borrow(store: &'s TypedStore<'_>, at: ChunkAt) -> Result<Self, EcsError> {
+    /// The chunk `block` of the column, to read.
+    pub(crate) fn borrow(column: &TypedColumn<'s, T>, block: BlockIndex) -> Result<Self, EcsError> {
         Ok(Self {
-            chunk: store.columns()?.chunk::<T>(at.archetype, at.block)?,
+            chunk: column.cells.chunk(block)?,
         })
     }
 
@@ -139,6 +159,17 @@ pub enum ReadChunk<'s, T> {
     Keyed(&'s T),
 }
 
+/// What a query that reads a type if present (`Option<&T>`) finds of it in an archetype, once
+/// for its chunks.
+pub enum OptionalColumn<'s, T> {
+    /// The column of the type.
+    Present(TypedColumn<'s, T>),
+    /// The archetype has no column of the type.
+    Absent,
+    /// A keyed type: its value found by the entity of each row.
+    Keyed(KeyedRead<'s>),
+}
+
 /// What a query that reads a type if present (`Option<&T>`) reads in a chunk.
 pub enum OptionalChunk<'s, T> {
     /// The chunk of the column of the type.
@@ -161,9 +192,9 @@ pub struct ExclusiveChunk<'s, T> {
 }
 
 impl<'s, T: Reflected> ExclusiveChunk<'s, T> {
-    /// The chunk `at` of the store, to write.
-    pub(crate) fn borrow(store: &'s TypedStore<'_>, at: ChunkAt) -> Result<Self, EcsError> {
-        let chunk = store.columns()?.chunk_mut::<T>(at.archetype, at.block)?;
+    /// The chunk `block` of the column, to write.
+    pub(crate) fn borrow(column: &TypedColumn<'s, T>, block: BlockIndex) -> Result<Self, EcsError> {
+        let chunk = column.cells.chunk_mut(block)?;
         let before = chunk.meta().marks().changed();
         Ok(Self { chunk, before })
     }

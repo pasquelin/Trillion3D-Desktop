@@ -167,7 +167,7 @@ fn switch_place(offset: u32) -> (usize, u32) {
 
 /// The cell of one chunk, alone on its cache line: two tasks that borrow two neighbouring
 /// chunks never write the same line.
-type ChunkCell<T> = CacheAligned<AtomicRefCell<Chunk<T>>>;
+pub(super) type ChunkCell<T> = CacheAligned<AtomicRefCell<Chunk<T>>>;
 
 /// The column of one archetype.
 struct Column<T> {
@@ -292,8 +292,18 @@ impl<T: Reflected> DenseStore<T> {
             .ok_or(EcsError::NoComponent)
     }
 
+    /// The cells of the chunks of the column of `archetype`, and the version of the column:
+    /// found once, for a walk of its chunks.
+    pub(super) fn column_cells(
+        &self,
+        archetype: ArchetypeId,
+    ) -> Result<(&[ChunkCell<T>], &AtomicU64), EcsError> {
+        let column = self.column(archetype)?;
+        Ok((&column.chunks, &column.version))
+    }
+
     /// The cell of the chunk `slot` of the column of `archetype`.
-    pub(super) fn chunk_cell(
+    fn chunk_cell(
         &self,
         archetype: ArchetypeId,
         slot: u32,

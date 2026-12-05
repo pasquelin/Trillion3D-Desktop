@@ -16,14 +16,16 @@ use t3dd_reflect::Reflected;
 use crate::entity::EntityHandle;
 use crate::entity::keyed::KeyedColumn;
 use crate::query::fetch::{
-    ChunkAt, DataKey, ExclusiveChunk, KeyedRead, MetaView, OptionalChunk, ReadChunk, SharedChunk,
-    TypedStore,
+    ChunkAt, DataKey, ExclusiveChunk, KeyedRead, MetaView, OptionalChunk, OptionalColumn,
+    ReadChunk, SharedChunk, TypedColumn, TypedStore,
 };
 use crate::query::filter::key_of;
 use crate::query::write::{ChunkWrite, RowRef, TrackedMut};
+use crate::registry::ArchetypeId;
 use crate::registry::decl::{Component, Storage, refuse_write_in_place};
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
+use crate::storage::BlockIndex;
 
 /// How a query touches a type.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -52,6 +54,9 @@ pub trait RowAccess {
     type Item<'r>;
     /// What a row read by its handle gives.
     type ReadItem<'q>;
+    /// The columns of one archetype, found once for all its chunks.
+    #[doc(hidden)]
+    type Columns<'s>;
     /// The chunks of one step of the walk.
     #[doc(hidden)]
     type Chunks<'s>;
@@ -62,9 +67,27 @@ pub trait RowAccess {
     /// The types, in order, with how each is touched.
     #[doc(hidden)]
     fn declare(types: &FrozenTypes, out: &mut Vec<DataKey>) -> Result<(), EcsError>;
-    /// Borrows the chunks of `at` in `stores` (this access's own, in order).
+    /// Finds the columns of `archetype` in `stores` (this access's own, in order): each store
+    /// resolved to its type and its column looked up, once for all the chunks of the archetype.
     #[doc(hidden)]
-    fn chunks<'s>(stores: &'s [TypedStore<'_>], at: ChunkAt) -> Result<Self::Chunks<'s>, EcsError>;
+    fn columns<'s>(
+        stores: &'s [TypedStore<'_>],
+        archetype: ArchetypeId,
+    ) -> Result<Self::Columns<'s>, EcsError>;
+    /// Borrows the chunks `block` of `columns`: nothing looked up, the borrows alone.
+    #[doc(hidden)]
+    fn chunks<'s>(
+        columns: &Self::Columns<'s>,
+        block: BlockIndex,
+    ) -> Result<Self::Chunks<'s>, EcsError>;
+    /// Borrows the chunks of `at` in `stores`, for a single chunk (a row taken by its handle).
+    #[doc(hidden)]
+    fn chunks_at<'s>(
+        stores: &'s [TypedStore<'_>],
+        at: ChunkAt,
+    ) -> Result<Self::Chunks<'s>, EcsError> {
+        Self::chunks(&Self::columns(stores, at.archetype)?, at.block)
+    }
     /// What the chunk of the type of rank `index` holds beside its rows.
     #[doc(hidden)]
     fn meta<'g>(chunks: &'g Self::Chunks<'_>, index: usize) -> Option<MetaView<'g>>;
@@ -195,6 +218,7 @@ impl<T: Component> RowAccess for &T {
     type Run<'r> = &'r [T];
     type Item<'r> = &'r T;
     type ReadItem<'q> = RowRef<'q, T>;
+    type Columns<'s> = TypedColumn<'s, T>;
     type Chunks<'s> = SharedChunk<'s, T>;
     type RowChunks<'s> = ReadChunk<'s, T>;
     const TYPES: usize = ONE_TYPE;
@@ -203,9 +227,19 @@ impl<T: Component> RowAccess for &T {
         declare_one::<T>(types, out, false, false)
     }
 
-    fn chunks<'s>(stores: &'s [TypedStore<'_>], at: ChunkAt) -> Result<Self::Chunks<'s>, EcsError> {
+    fn columns<'s>(
+        stores: &'s [TypedStore<'_>],
+        archetype: ArchetypeId,
+    ) -> Result<Self::Columns<'s>, EcsError> {
         // A keyed type is never walked as `&T`: the walk is refused before any chunk.
-        SharedChunk::borrow(first(stores)?, at)
+        first(stores)?.column(archetype)
+    }
+
+    fn chunks<'s>(
+        columns: &Self::Columns<'s>,
+        block: BlockIndex,
+    ) -> Result<Self::Chunks<'s>, EcsError> {
+        SharedChunk::borrow(columns, block)
     }
 
     fn meta<'g>(chunks: &'g Self::Chunks<'_>, index: usize) -> Option<MetaView<'g>> {
@@ -245,7 +279,7 @@ impl<T: Component> RowAccess for &T {
         match store.keyed() {
             // The value of the entity, `NoComponent` when it has none.
             Some(keyed) => keyed_row(keyed, entity).map(ReadChunk::Keyed),
-            None => SharedChunk::borrow(store, at).map(ReadChunk::Present),
+            None => Self::chunks_at(stores, at).map(ReadChunk::Present),
         }
     }
 
@@ -279,6 +313,7 @@ impl<T: Component> RowAccess for &mut T {
     type Run<'r> = ChunkWrite<'r, T>;
     type Item<'r> = TrackedMut<'r, T>;
     type ReadItem<'q> = RowRef<'q, T>;
+    type Columns<'s> = TypedColumn<'s, T>;
     type Chunks<'s> = ExclusiveChunk<'s, T>;
     type RowChunks<'s> = ExclusiveChunk<'s, T>;
     const TYPES: usize = ONE_TYPE;
@@ -291,8 +326,18 @@ impl<T: Component> RowAccess for &mut T {
         declare_one::<T>(types, out, true, false)
     }
 
-    fn chunks<'s>(stores: &'s [TypedStore<'_>], at: ChunkAt) -> Result<Self::Chunks<'s>, EcsError> {
-        ExclusiveChunk::borrow(first(stores)?, at)
+    fn columns<'s>(
+        stores: &'s [TypedStore<'_>],
+        archetype: ArchetypeId,
+    ) -> Result<Self::Columns<'s>, EcsError> {
+        first(stores)?.column(archetype)
+    }
+
+    fn chunks<'s>(
+        columns: &Self::Columns<'s>,
+        block: BlockIndex,
+    ) -> Result<Self::Chunks<'s>, EcsError> {
+        ExclusiveChunk::borrow(columns, block)
     }
 
     fn meta<'g>(chunks: &'g Self::Chunks<'_>, index: usize) -> Option<MetaView<'g>> {
@@ -346,7 +391,7 @@ impl<T: Component> RowAccess for &mut T {
         at: ChunkAt,
         _entity: EntityHandle,
     ) -> Result<Self::RowChunks<'s>, EcsError> {
-        Self::chunks(stores, at)
+        Self::chunks_at(stores, at)
     }
 
     fn row_item<'r>(
@@ -376,6 +421,7 @@ impl<T: Component> RowAccess for Option<&T> {
     type Run<'r> = Option<&'r [T]>;
     type Item<'r> = Option<&'r T>;
     type ReadItem<'q> = Option<RowRef<'q, T>>;
+    type Columns<'s> = OptionalColumn<'s, T>;
     type Chunks<'s> = OptionalChunk<'s, T>;
     type RowChunks<'s> = OptionalChunk<'s, T>;
     const TYPES: usize = ONE_TYPE;
@@ -384,15 +430,31 @@ impl<T: Component> RowAccess for Option<&T> {
         declare_one::<T>(types, out, false, true)
     }
 
-    fn chunks<'s>(stores: &'s [TypedStore<'_>], at: ChunkAt) -> Result<Self::Chunks<'s>, EcsError> {
+    fn columns<'s>(
+        stores: &'s [TypedStore<'_>],
+        archetype: ArchetypeId,
+    ) -> Result<Self::Columns<'s>, EcsError> {
         let store = first(stores)?;
         if let Some(keyed) = store.keyed() {
-            return Ok(OptionalChunk::Keyed(KeyedRead(keyed)));
+            return Ok(OptionalColumn::Keyed(KeyedRead(keyed)));
         }
-        // An archetype without the type has no column of it: absent for the whole chunk.
-        Ok(match absent_as_none(SharedChunk::borrow(store, at))? {
-            Some(chunk) => OptionalChunk::Present(chunk),
-            None => OptionalChunk::Absent,
+        // An archetype without the type has no column of it: absent for all its chunks.
+        Ok(match absent_as_none(store.column(archetype))? {
+            Some(column) => OptionalColumn::Present(column),
+            None => OptionalColumn::Absent,
+        })
+    }
+
+    fn chunks<'s>(
+        columns: &Self::Columns<'s>,
+        block: BlockIndex,
+    ) -> Result<Self::Chunks<'s>, EcsError> {
+        Ok(match columns {
+            OptionalColumn::Present(column) => {
+                OptionalChunk::Present(SharedChunk::borrow(column, block)?)
+            }
+            OptionalColumn::Absent => OptionalChunk::Absent,
+            OptionalColumn::Keyed(keyed) => OptionalChunk::Keyed(*keyed),
         })
     }
 
@@ -438,7 +500,7 @@ impl<T: Component> RowAccess for Option<&T> {
         at: ChunkAt,
         _entity: EntityHandle,
     ) -> Result<Self::RowChunks<'s>, EcsError> {
-        Self::chunks(stores, at)
+        Self::chunks_at(stores, at)
     }
 
     fn row_item<'r>(
@@ -505,6 +567,7 @@ macro_rules! row_access_tuple {
             type Run<'r> = ($($element::Run<'r>,)+);
             type Item<'r> = ($($element::Item<'r>,)+);
             type ReadItem<'q> = ($($element::ReadItem<'q>,)+);
+            type Columns<'s> = ($($element::Columns<'s>,)+);
             type Chunks<'s> = ($($element::Chunks<'s>,)+);
             type RowChunks<'s> = ($($element::RowChunks<'s>,)+);
             const TYPES: usize = 0 $(+ $element::TYPES)+;
@@ -514,11 +577,19 @@ macro_rules! row_access_tuple {
                 Ok(())
             }
 
-            fn chunks<'s>(
+            fn columns<'s>(
                 stores: &'s [TypedStore<'_>],
-                at: ChunkAt,
+                archetype: ArchetypeId,
+            ) -> Result<Self::Columns<'s>, EcsError> {
+                Ok(split_stores!(stores, own, $(($element, $element::columns(own, archetype)?)),+))
+            }
+
+            fn chunks<'s>(
+                columns: &Self::Columns<'s>,
+                block: BlockIndex,
             ) -> Result<Self::Chunks<'s>, EcsError> {
-                Ok(split_stores!(stores, own, $(($element, $element::chunks(own, at)?)),+))
+                let ($($part,)+) = columns;
+                Ok(($($element::chunks($part, block)?,)+))
             }
 
             fn meta<'g>(chunks: &'g Self::Chunks<'_>, index: usize) -> Option<MetaView<'g>> {

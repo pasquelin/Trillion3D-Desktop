@@ -500,6 +500,8 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             {
                 continue;
             }
+            // The columns of the archetype found once, for all its chunks.
+            let columns = D::columns(walker.stores, archetype)?;
             let mut failed = None;
             let mut each = |rank: u32, block: BlockIndex, rows: u32| -> bool {
                 let at = start.saturating_add(rank);
@@ -512,7 +514,14 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
                 let done = layouts
                     .chunk_entities(archetype, block)
                     .and_then(|entities| {
-                        walker.chunk(ChunkAt { archetype, block }, rows, entities, changed, visit)
+                        walker.chunk(
+                            &columns,
+                            ChunkAt { archetype, block },
+                            rows,
+                            entities,
+                            changed,
+                            visit,
+                        )
                     });
                 match done {
                     Ok(()) => true,
@@ -585,11 +594,13 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
         )
     }
 
-    /// Walks the chunk `at` of `rows` rows: its chunks borrowed, the tests that read them
-    /// first, then the stores of the filter only for a chunk still kept; `visit` called with
-    /// each run kept, then the end of the chunk noted.
+    /// Walks the chunk `at` of `rows` rows: its chunks borrowed in `columns` (those of its
+    /// archetype, found once), the tests that read them first, then the stores of the filter
+    /// only for a chunk still kept; `visit` called with each run kept, then the end of the
+    /// chunk noted.
     fn chunk<V>(
         &self,
+        columns: &D::Columns<'_>,
         at: ChunkAt,
         rows: u32,
         entities: &[EntityHandle],
@@ -603,7 +614,7 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
             .unwrap_or(usize::MAX)
             .min(entities.len());
         let mut metas: [Option<MetaShared<'_>>; OWN_STORES_MAX] = Default::default();
-        let mut chunks = D::chunks(self.stores, at)?;
+        let mut chunks = D::chunks(columns, at.block)?;
         let mut kept = self.kept(&chunks, &metas, len, Pass::Data);
         // A group reads a store of the filter exactly when the filter has one of its own.
         if kept != Kept::None && !self.state.own.is_empty() {
@@ -907,7 +918,68 @@ impl StorageShare {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_reflect::Reflect;
+
     use super::*;
+    use crate::registry::decl::{Component, ComponentSet};
+    use crate::registry::frozen::TypeRegistry;
+    use crate::{EcsFacts, EcsRules, ReflectedValues};
+
+    /// A value written by the walk.
+    #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]
+    #[reflect(name = "walk.mass")]
+    struct Mass(u64);
+
+    /// A value read by the walk.
+    #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]
+    #[reflect(name = "walk.size")]
+    struct Size(u64);
+
+    static WALK_TYPES: ComponentSet = crate::component_set!(walk: Mass, Size);
+
+    /// A world of the module `walk`, on a machine of a cache of 128 KiB.
+    fn walk_world() -> Result<World, EcsError> {
+        let mut registry = TypeRegistry::new();
+        registry.declare(&WALK_TYPES);
+        let facts = EcsFacts {
+            l1d_bytes: Some(128 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 16 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 8 << 30,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        };
+        World::new(&registry.freeze()?, &EcsRules::with_rules(facts))
+    }
+
+    /// A walk finds the column of each type of the query once per archetype, never once per
+    /// chunk: the stores are resolved to their types, and their columns looked up, as many
+    /// times as there are types, whatever the count of chunks.
+    #[test]
+    fn a_walk_resolves_its_columns_once_per_archetype() -> Result<(), EcsError> {
+        let mut world = walk_world()?;
+        for at in 0..20_000_u64 {
+            world.create_now(&mut ReflectedValues(&[
+                (Mass::DECL, &Mass(at)),
+                (Size::DECL, &Size(1)),
+            ]))?;
+        }
+        let mut state = QueryState::<(&mut Mass, &Size)>::new(world.types())?;
+        let since = world.version();
+        let mut query = world.query(&mut state, since)?;
+        let mut chunks = 0_u64;
+        let before = crate::storage::resolutions();
+        query.for_each_chunk(|view| {
+            chunks += 1;
+            let (mut masses, sizes) = view.split();
+            masses.write_tracked_with(sizes, |mass, size| Mass(mass.0 + size.0));
+        })?;
+        let resolved = crate::storage::resolutions() - before;
+        assert!(chunks > 1, "the walk must cross several chunks: {chunks}");
+        assert_eq!(resolved, 2, "two types, one archetype, {chunks} chunks");
+        Ok(())
+    }
 
     /// Every run of a chunk of `len` rows whose words are `words`: its first row and the row
     /// past its last.
