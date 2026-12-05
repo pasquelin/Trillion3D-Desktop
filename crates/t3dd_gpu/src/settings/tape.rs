@@ -175,12 +175,12 @@ fn setting_u32(view: &FactView<'_>, name: &str) -> Option<u32> {
 }
 
 /// The unsigned setting `name` the view reads, else `default`.
-fn setting_or(view: &FactView<'_>, name: &str, default: u32) -> u32 {
+pub(crate) fn setting_or(view: &FactView<'_>, name: &str, default: u32) -> u32 {
     setting_u32(view, name).unwrap_or(default)
 }
 
 /// `count` brought within `range`.
-fn count_within(count: u64, range: RangeInclusive<u32>) -> u32 {
+pub(crate) fn count_within(count: u64, range: RangeInclusive<u32>) -> u32 {
     u32::try_from(count)
         .unwrap_or(*range.end())
         .clamp(*range.start(), *range.end())

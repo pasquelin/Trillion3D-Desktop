@@ -14,6 +14,7 @@ use t3dd_topology::ThreadClass;
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
 use crate::settings::memory::{GpuFlightSettings, setting_key, within};
+use crate::settings::tape::{count_within, setting_or};
 
 /// Setting bound (gpu.watch.hang_ms): `reasoning:` a tenth of a second, under which a sound
 /// card under a heavy image would be called hung.
@@ -124,11 +125,12 @@ pub(crate) const METAL_CLOSE_STEP_US_HIGHEST: u32 = 100_000;
 /// `gpu.device.metal_close_step_us`: the value of `gpu.watch.metal_slice_us`, its default while
 /// the view does not read it.
 fn metal_close_step_rule(view: &FactView<'_>) -> SettingValue {
-    let slice_us = view
-        .setting(METAL_SLICE_US_SETTING)
-        .and_then(SettingValue::as_unsigned)
-        .unwrap_or(u64::from(GpuWatchSettings::METAL_SLICE_US_DEFAULT));
-    SettingValue::Unsigned(slice_us)
+    let slice_us = setting_or(
+        view,
+        METAL_SLICE_US_SETTING,
+        GpuWatchSettings::METAL_SLICE_US_DEFAULT,
+    );
+    SettingValue::Unsigned(u64::from(slice_us))
 }
 
 /// Fixed (format): the key of the slice of the watcher under Metal, which the rule of the step
@@ -168,19 +170,17 @@ fn snapshots_of(images: u32) -> u32 {
     let snapshots = u64::from(images)
         .saturating_add(1)
         .saturating_mul(SNAPSHOTS_PER_EPOCH_SPAN);
-    u32::try_from(snapshots)
-        .unwrap_or(SNAPSHOTS_HIGHEST)
-        .clamp(SNAPSHOTS_LOWEST, SNAPSHOTS_HIGHEST)
+    count_within(snapshots, SNAPSHOTS_LOWEST..=SNAPSHOTS_HIGHEST)
 }
 
 /// `gpu.epoch.snapshots` on the settings the view reads; the images in flight absent, their
 /// declared default.
 fn snapshots_rule(view: &FactView<'_>) -> SettingValue {
-    let images = view
-        .setting(IMAGES_SETTING)
-        .and_then(SettingValue::as_unsigned)
-        .and_then(|images| u32::try_from(images).ok())
-        .unwrap_or(GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT);
+    let images = setting_or(
+        view,
+        IMAGES_SETTING,
+        GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
+    );
     SettingValue::Unsigned(u64::from(snapshots_of(images)))
 }
 
@@ -190,11 +190,8 @@ const IMAGES_SETTING: &str = "gpu.images_in_flight_capacity";
 /// `gpu.device.close_wait_ms`: the value of `gpu.watch.hang_ms`, its default while the view
 /// does not read it.
 fn close_wait_rule(view: &FactView<'_>) -> SettingValue {
-    let hang_ms = view
-        .setting(HANG_MS_SETTING)
-        .and_then(SettingValue::as_unsigned)
-        .unwrap_or(u64::from(GpuWatchSettings::HANG_MS_DEFAULT));
-    SettingValue::Unsigned(hang_ms)
+    let hang_ms = setting_or(view, HANG_MS_SETTING, GpuWatchSettings::HANG_MS_DEFAULT);
+    SettingValue::Unsigned(u64::from(hang_ms))
 }
 
 /// Fixed (format): the key of the deadline of a hang, which the rule of the wait of a closing

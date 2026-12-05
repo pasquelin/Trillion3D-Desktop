@@ -10,7 +10,7 @@ use crate::queue::QueueRole;
 use crate::readback::ReadSource;
 use crate::tape::cut::Layout;
 use crate::tape::format::{
-    BufferCopy, BufferRange, BufferTexels, ColorAttachment, LoadAction, RenderPassDesc,
+    BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, LoadAction, RenderPassDesc,
     StoreAction, TextureCopy, TextureRegion,
 };
 use crate::tape::recorder::PassRecorder;
@@ -415,9 +415,8 @@ pub(super) fn packed_last_row(stage: &mut Stage<'_>) -> Result<CaseOutcome, Case
 /// copies between buffers, then read back: the range arrives whole.
 pub(super) fn range_off_the_copy_step(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     stage.open_uploads()?;
-    let (bytes, at, written) = STEP_RANGE;
     let mut ranges = stage.range_buffer(STEP_BUFFER_BYTES)?;
-    let played = send_off_the_step(stage, &mut ranges, (bytes, at, written));
+    let played = send_off_the_step(stage, &mut ranges);
     let destroyed = ranges
         .destroy(stage.device)
         .map_err(|error| CaseFailure::refused("a buffer of ranges is destroyed", error));
@@ -429,11 +428,8 @@ pub(super) fn range_off_the_copy_step(stage: &mut Stage<'_>) -> Result<CaseOutco
 }
 
 /// The body of `range_off_the_copy_step`: what it read back.
-fn send_off_the_step(
-    stage: &Stage<'_>,
-    ranges: &mut RangeBuffer,
-    (bytes, at, written): (u64, u64, u64),
-) -> Result<Vec<u8>, CaseFailure> {
+fn send_off_the_step(stage: &Stage<'_>, ranges: &mut RangeBuffer) -> Result<Vec<u8>, CaseFailure> {
+    let (bytes, at, written) = STEP_RANGE;
     let range = ranges.take_range(bytes, 1).ok_or(CaseFailure::because(
         "a range of a buffer of ranges is taken",
     ))?;
@@ -456,7 +452,7 @@ fn send_off_the_step(
         .map_err(|error| CaseFailure::refused("a range is written", error))?;
     send(stage, ranges)?;
     let read = stage.read_buffer(BufferRange {
-        buffer: crate::tape::format::BufferRef::Buffer(target),
+        buffer: BufferRef::Buffer(target),
         offset: range.offset(),
         bytes,
     })?;

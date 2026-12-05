@@ -41,7 +41,7 @@ use crate::memory::kinds::{
 use crate::memory::range_buffer::{PENDING_ALIGN, PENDING_BYTES, RangeBuffer, RangeId, SPAN_BYTES};
 use crate::memory::suballoc::SubAllocator;
 use crate::memory::upload_bytes::UploadBytes;
-use crate::model::capability::GpuCapabilities;
+use crate::model::capability::{CapabilityProfile, GpuCapabilities};
 use crate::model::error::{GpuError, codes};
 use crate::model::handles::{AdapterId, BindIndex, BufferId, HeapId};
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo};
@@ -62,11 +62,16 @@ use crate::tape::recorder::CommandTape;
 
 /// The reference backend over one simulated adapter of Vulkan's column.
 fn reference_backend() -> ReferenceBackend {
+    reference_backend_on(simulated_profile(ApiFamily::Vulkan, ALL_LINKS))
+}
+
+/// The reference backend over one simulated adapter of `profile`.
+fn reference_backend_on(profile: CapabilityProfile) -> ReferenceBackend {
     let adapter = simulated_adapter(
         AdapterId(1),
         AdapterKind::Discrete,
         FloorVerdict::Meets,
-        simulated_profile(ApiFamily::Vulkan, ALL_LINKS),
+        profile,
     )
     .unwrap_or_else(|error| panic!("the name of an adapter is interned: {error:?}"));
     ReferenceBackend::new(vec![adapter])
@@ -84,7 +89,9 @@ fn device_on(backend: Box<dyn GpuBackend>, options: &DeviceOptions) -> GpuDevice
 /// A device of the reference backend on a simulated adapter of Vulkan's column whose copy step
 /// is `step`: a buffer of ranges at the step 1 sends exactly the bytes marked.
 pub(crate) fn device_at_step(step: u32, options: &DeviceOptions) -> GpuDevice {
-    device_on(Box::new(ReferenceDevice::backend_at_step(step)), options)
+    let mut profile = simulated_profile(ApiFamily::Vulkan, ALL_LINKS);
+    profile.limits.upload_align_bytes = step;
+    device_on(Box::new(reference_backend_on(profile)), options)
 }
 
 /// A device of the reference backend on a simulated adapter of Vulkan's column.
@@ -2282,19 +2289,7 @@ fn small_uploads_take_their_exact_bytes() {
 #[test]
 fn upload_offsets_follow_the_profile_alignment() {
     // A profile whose step is no power of two.
-    let mut profile = simulated_profile(ApiFamily::Vulkan, ALL_LINKS);
-    profile.limits.upload_align_bytes = 12;
-    let adapter = simulated_adapter(
-        AdapterId(1),
-        AdapterKind::Discrete,
-        FloorVerdict::Meets,
-        profile,
-    )
-    .unwrap_or_else(|error| panic!("the name of an adapter is interned: {error:?}"));
-    let device = device_on(
-        Box::new(ReferenceBackend::new(vec![adapter])),
-        &DeviceOptions::default(),
-    );
+    let device = device_at_step(12, &DeviceOptions::default());
     for region in [0, 1] {
         assert_eq!(
             device.begin_upload_region(region),
