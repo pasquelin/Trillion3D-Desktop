@@ -328,7 +328,8 @@ impl SectionTypes {
 impl World {
     /// Takes the entities of `selection` out into `out`, a batch made for the types of the
     /// world of arrival (`CreationBatch::new`), empty: in an exclusive node. In `Move` they
-    /// leave this world. `WrongType` for a batch that holds sections already.
+    /// leave this world. `WrongType` for a batch that holds sections already. A selection that
+    /// chooses nothing borrows no store and gives an empty report.
     ///
     /// Not all or nothing: an error leaves the batch partial, to be dropped. In `Copy`, this
     /// world is left as it was. In `Move`, the stores of columns of every archetype of the
@@ -387,6 +388,10 @@ impl World {
         }
         let mut report = ExtractReport::default();
         let (chosen, closed) = self.selection(selection, mode)?;
+        // Nothing chosen: nothing to take out, no store borrowed, an empty report.
+        if chosen.is_empty() {
+            return Ok(report);
+        }
         report.closed_by_destroy_source = closed;
         report.entities = u32::try_from(chosen.len()).map_err(|_| EcsError::Full)?;
         let cells: &WorldCells = &self.cells;
@@ -1108,8 +1113,8 @@ mod tests {
     use crate::registry::error::BorrowNow;
     use crate::{
         Component, ComponentDecl, ComponentSet, CreationBatch, EcsError, EcsFacts, EcsRules,
-        EntityHandle, ExtractMode, ExtractSelection, FrozenTypes, OnTargetDestroyed, QueryFilter,
-        ReflectedValues, RelationDecl, RelationTargets, Storage, TypeRegistry, World,
+        EntityHandle, ExtractMode, ExtractReport, ExtractSelection, FrozenTypes, OnTargetDestroyed,
+        QueryFilter, ReflectedValues, RelationDecl, RelationTargets, Storage, TypeRegistry, World,
     };
 
     /// A place.
@@ -1943,19 +1948,28 @@ mod tests {
                 );
             }
         }
+        let memo = world
+            .cells
+            .types
+            .key_of_decl(Memo::DECL)
+            .ok_or(EcsError::UnknownType)?;
         let cells = std::sync::Arc::clone(&world.cells);
         let held = cells.pairs(tie)?.exclusive()?;
+        let held_keyed = cells.keyed(memo)?.exclusive()?;
         let follow = [tie];
         let selection = ExtractSelection::entities(&[], &follow);
+        let arrival = types(&[&PASS_TYPES])?;
         for mode in [ExtractMode::Copy, ExtractMode::Move] {
             assert_eq!(world.selection(&selection, mode)?, (Vec::new(), 0));
+            // The whole passage of an empty selection borrows no store either: an empty
+            // report, an empty batch.
+            let mut batch = CreationBatch::new(&arrival);
+            let report = world.extract(&selection, mode, &mut batch)?;
+            assert_eq!(report, ExtractReport::default());
+            assert_eq!(batch.section_count(), 0);
         }
+        drop(held_keyed);
         drop(held);
-        // The whole passage of an empty selection goes through as well.
-        let arrival = types(&[&PASS_TYPES])?;
-        let mut batch = CreationBatch::new(&arrival);
-        world.extract(&selection, ExtractMode::Move, &mut batch)?;
-        assert_eq!(batch.section_count(), 0);
         Ok(())
     }
 }
