@@ -18,7 +18,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 
+use crate::change::marks::{WORD_ROWS, bit_rank};
 use crate::deferred::DeferredWriter;
+use crate::deferred::lanes::{Op, Record};
 use crate::entity::world::{StorageShare, World};
 use crate::registry::error::{EcsError, RekeyRefusal};
 use crate::registry::{KeyMap, KeyTable};
@@ -226,13 +228,21 @@ impl<E: Reflected> EventValues for EventQueue<E> {
 
 /// The ring of the queues by step of one type of event, behind `Any`.
 pub(crate) trait EventRing: Any + Send + Sync {
-    /// Moves the event `index` of the lane queue `lane` into the queue of the step.
-    fn take_from(&mut self, lane: &mut dyn EventValues, index: u32) -> Result<(), EcsError>;
+    /// Moves the events of the lane queue `lane` that `records` emitted, one group of
+    /// `Op::Emit` of this type, into the queue of the step, in their order: one cast for the
+    /// group. Returns how many were moved, and the error that stopped the group, if one did.
+    fn take_group(
+        &mut self,
+        lane: &mut dyn EventValues,
+        records: &[Record],
+    ) -> (usize, Result<(), EcsError>);
     /// Ranges an event made from `value` (of the type, or of the carrier of its kind) in the
     /// queue of the step; returns its number.
     fn add_reflected(&mut self, value: &dyn Reflect) -> Result<u64, EcsError>;
     /// The step ends: the oldest queue is emptied and becomes the queue of the next step.
-    fn next_step(&mut self);
+    /// Returns whether a turn to come still moves something: false once every queue is empty
+    /// and starts at the next number, a ring a turn leaves as it is.
+    fn next_step(&mut self) -> bool;
     /// Adds a reader owned by `owner`, in a place given back if there is one; returns its rank
     /// and its generation.
     fn add_reader(
@@ -274,15 +284,21 @@ pub(crate) trait EventRing: Any + Send + Sync {
 struct KeptPlace;
 
 impl EventRing for KeptPlace {
-    fn take_from(&mut self, _lane: &mut dyn EventValues, _index: u32) -> Result<(), EcsError> {
-        Err(EcsError::UnknownType)
+    fn take_group(
+        &mut self,
+        _lane: &mut dyn EventValues,
+        _records: &[Record],
+    ) -> (usize, Result<(), EcsError>) {
+        (0, Err(EcsError::UnknownType))
     }
 
     fn add_reflected(&mut self, _value: &dyn Reflect) -> Result<u64, EcsError> {
         Err(EcsError::UnknownType)
     }
 
-    fn next_step(&mut self) {}
+    fn next_step(&mut self) -> bool {
+        false
+    }
 
     fn add_reader(
         &mut self,
@@ -370,13 +386,20 @@ pub(crate) struct Ring<E> {
     readers: Vec<Reader>,
     /// The events the readers retired had lost: the total of the losses never goes down.
     retired_lost: u64,
+    /// The turns left before every queue is empty and starts at `next`, counted from the last
+    /// event ranged: a ring at zero turns to nothing, and is left out of the turn.
+    turns_left: usize,
 }
 
 impl<E: Reflected> Ring<E> {
     /// A ring of `steps` queues, boxed.
     fn boxed(steps: u32) -> Box<dyn EventRing> {
-        let steps = usize::try_from(steps.max(1)).unwrap_or(1);
-        Box::new(Self {
+        Box::new(Self::new(usize::try_from(steps.max(1)).unwrap_or(1)))
+    }
+
+    /// A ring of `steps` queues, empty.
+    fn new(steps: usize) -> Self {
+        Self {
             queues: (0..steps)
                 .map(|_| StepQueue {
                     first: 0,
@@ -387,13 +410,15 @@ impl<E: Reflected> Ring<E> {
             next: 0,
             readers: Vec::new(),
             retired_lost: 0,
-        })
+            turns_left: 0,
+        }
     }
 
     /// Pushes `value` in the queue of the step.
     fn push(&mut self, value: E) -> Result<u64, EcsError> {
         let queue = self.queues.get_mut(self.head).ok_or(EcsError::Full)?;
         queue.values.push(value);
+        self.turns_left = self.queues.len();
         let number = self.next;
         self.next = self.next.saturating_add(1);
         Ok(number)
@@ -415,27 +440,31 @@ impl<E: Reflected> Ring<E> {
             .map_or(self.next, |queue| queue.first)
     }
 
-    /// Calls `f` with each event from `cursor` on, typed; the number after the last and the
-    /// events lost.
-    fn read_typed(&self, cursor: u64, f: &mut dyn FnMut(u64, &E)) -> (u64, u64) {
+    /// Calls `f` with each event from `cursor` on, typed, called directly; the number after
+    /// the last, the events lost, and the events read (counted once per queue).
+    fn read_typed<F: FnMut(u64, &E)>(&self, cursor: u64, mut f: F) -> (u64, u64, usize) {
         let oldest = self.oldest();
         let lost = oldest.saturating_sub(cursor);
         let start = cursor.max(oldest);
         let steps = self.queues.len();
+        let mut read = 0_usize;
         for step in 1..=steps {
             let Some(queue) = self.queues.get((self.head + step) % steps.max(1)) else {
                 continue;
             };
             // The events before `start` are skipped by rank, not walked.
             let skip = usize::try_from(start.saturating_sub(queue.first)).unwrap_or(usize::MAX);
-            for (rank, value) in queue.values.iter().enumerate().skip(skip) {
-                let number = queue
-                    .first
-                    .saturating_add(u64::try_from(rank).unwrap_or(u64::MAX));
+            let Some(values) = queue.values.get(skip..) else {
+                continue;
+            };
+            read = read.saturating_add(values.len());
+            let mut number = start.max(queue.first);
+            for value in values {
                 f(number, value);
+                number = number.saturating_add(1);
             }
         }
-        (self.next, lost)
+        (self.next, lost, read)
     }
 }
 
@@ -455,13 +484,42 @@ impl<E: Reflected> EventRing for Ring<E> {
         before.saturating_sub(self.held())
     }
 
-    fn take_from(&mut self, lane: &mut dyn EventValues, index: u32) -> Result<(), EcsError> {
-        let value = (lane as &mut dyn Any)
-            .downcast_mut::<EventQueue<E>>()
-            .and_then(|queue| queue.rows.get_mut(usize::try_from(index).ok()?))
-            .and_then(Option::take)
-            .ok_or(EcsError::WrongType)?;
-        self.push(value).map(|_| ())
+    fn take_group(
+        &mut self,
+        lane: &mut dyn EventValues,
+        records: &[Record],
+    ) -> (usize, Result<(), EcsError>) {
+        let Some(lane) = (lane as &mut dyn Any).downcast_mut::<EventQueue<E>>() else {
+            return (0, Err(EcsError::WrongType));
+        };
+        let Some(queue) = self.queues.get_mut(self.head) else {
+            return (0, Err(EcsError::Full));
+        };
+        queue.values.reserve(records.len());
+        let mut taken = 0_usize;
+        let mut outcome = Ok(());
+        for record in records {
+            let value = match record.op {
+                Op::Emit { index, .. } => usize::try_from(index)
+                    .ok()
+                    .and_then(|index| lane.rows.get_mut(index))
+                    .and_then(Option::take),
+                _ => None,
+            };
+            let Some(value) = value else {
+                outcome = Err(EcsError::WrongType);
+                break;
+            };
+            queue.values.push(value);
+            taken += 1;
+        }
+        if taken > 0 {
+            self.next = self
+                .next
+                .saturating_add(u64::try_from(taken).unwrap_or(u64::MAX));
+            self.turns_left = self.queues.len();
+        }
+        (taken, outcome)
     }
 
     fn add_reflected(&mut self, value: &dyn Reflect) -> Result<u64, EcsError> {
@@ -469,7 +527,7 @@ impl<E: Reflected> EventRing for Ring<E> {
         self.push(value)
     }
 
-    fn next_step(&mut self) {
+    fn next_step(&mut self) -> bool {
         let steps = self.queues.len().max(1);
         self.head = (self.head + 1) % steps;
         let next = self.next;
@@ -477,6 +535,8 @@ impl<E: Reflected> EventRing for Ring<E> {
             queue.values.clear();
             queue.first = next;
         }
+        self.turns_left = self.turns_left.saturating_sub(1);
+        self.turns_left > 0
     }
 
     fn add_reader(
@@ -537,7 +597,8 @@ impl<E: Reflected> EventRing for Ring<E> {
     }
 
     fn read(&self, cursor: u64, f: &mut dyn FnMut(u64, &dyn Reflect)) -> (u64, u64) {
-        self.read_typed(cursor, &mut |number, value| f(number, value))
+        let (next, lost, _) = self.read_typed(cursor, |number, value| f(number, value));
+        (next, lost)
     }
 
     fn give_back(&self, rank: u32, generation: u32, cursor: u64) {
@@ -582,6 +643,37 @@ pub(crate) struct EventCells {
     /// The latest version an event was ranged at, of any type: a step that only emits events
     /// has written something (`World::written_in`).
     ranged: AtomicU64,
+    /// One bit per ring, by key: set when the ring ranges an event, cleared by the turn that
+    /// leaves it with nothing to move. The turn of a step reads only the rings marked.
+    turning: Box<[AtomicU64]>,
+    /// The borrows of a ring that ranged a group of events emitted: what a test reads.
+    #[cfg(test)]
+    group_borrows: AtomicU64,
+    /// The rings a turn of a step borrowed: what a test reads.
+    #[cfg(test)]
+    turned: AtomicU64,
+}
+
+/// The marks of `rings` rings, none set: a bit each, `WORD_ROWS` to a word.
+fn turning_marks(rings: usize) -> Box<[AtomicU64]> {
+    (0..rings.div_ceil(WORD_ROWS))
+        .map(|_| AtomicU64::new(0))
+        .collect()
+}
+
+/// The word of `marks` that holds the mark of the ring `at`, and its bit in the word.
+fn turning_bit(marks: &[AtomicU64], at: usize) -> Option<(&AtomicU64, u64)> {
+    let word = marks.get(at / WORD_ROWS)?;
+    Some((word, 1_u64 << (at % WORD_ROWS)))
+}
+
+/// Sets the mark of the ring `at` in `marks`, written only if it is not set yet.
+fn set_turning(marks: &[AtomicU64], at: usize) {
+    if let Some((word, bit)) = turning_bit(marks, at)
+        && word.load(Ordering::Relaxed) & bit == 0
+    {
+        word.fetch_or(bit, Ordering::Relaxed);
+    }
 }
 
 impl EventCells {
@@ -594,7 +686,17 @@ impl EventCells {
                 .map(|decl| AtomicRefCell::new((decl.ops.ring)(steps)))
                 .collect(),
             ranged: AtomicU64::new(0),
+            turning: turning_marks(events.len()),
+            #[cfg(test)]
+            group_borrows: AtomicU64::new(0),
+            #[cfg(test)]
+            turned: AtomicU64::new(0),
         }
+    }
+
+    /// Marks the ring of `event` as one the turns of the steps move, from now on.
+    fn mark_turning(&self, event: EventKey) {
+        set_turning(&self.turning, event.index());
     }
 
     /// The ring of the type `event`, to read.
@@ -615,18 +717,30 @@ impl EventCells {
             .map_err(|_| EcsError::Busy)
     }
 
-    /// Moves the event `index` of the lane queue `lane` of the type `event` into its queue of
-    /// the step, at the version `version` of the node of plan.
-    pub(crate) fn take_from(
+    /// Moves the events of the lane queue `lane` of the type `event` that `records` emitted
+    /// (consecutive `Op::Emit` of that type) into its queue of the step, at the version
+    /// `version` of the node of plan: one borrow of the ring and one mark of the version for
+    /// the group. Returns how many were moved, and the error that stopped the group, if one
+    /// did.
+    pub(crate) fn take_group(
         &self,
         event: EventKey,
         lane: &mut dyn EventValues,
-        index: u32,
+        records: &[Record],
         version: u64,
-    ) -> Result<(), EcsError> {
-        self.ring_mut(event)?.take_from(lane, index)?;
-        self.ranged.fetch_max(version, Ordering::AcqRel);
-        Ok(())
+    ) -> (usize, Result<(), EcsError>) {
+        let mut ring = match self.ring_mut(event) {
+            Ok(ring) => ring,
+            Err(error) => return (0, Err(error)),
+        };
+        #[cfg(test)]
+        self.group_borrows.fetch_add(1, Ordering::Relaxed);
+        let (taken, outcome) = ring.take_group(lane, records);
+        if taken > 0 {
+            self.ranged.fetch_max(version, Ordering::AcqRel);
+            self.mark_turning(event);
+        }
+        (taken, outcome)
     }
 
     /// The latest version an event was ranged at.
@@ -653,11 +767,33 @@ impl EventCells {
             .fold(0, u64::saturating_add)
     }
 
-    /// The step ends: every ring turns.
+    /// The step ends: every ring marked turns; one a turn leaves with nothing to move is no
+    /// longer marked. A ring never marked, or emptied by its turns, is not read: its turn would
+    /// leave it as it is. Marks are only cleared here, under `&mut World` once the plan has
+    /// run, so no mark is set at the same time: clearing a bit after the word was read loses
+    /// none.
     pub(crate) fn next_step(&self) {
-        for ring in self.rings.iter() {
-            if let Ok(mut ring) = ring.try_borrow_mut() {
-                ring.next_step();
+        for (at, word) in self.turning.iter().enumerate() {
+            let mut bits = word.load(Ordering::Relaxed);
+            let mut done = 0_u64;
+            while bits != 0 {
+                let low = bit_rank(bits);
+                bits &= bits - 1;
+                let index = at * WORD_ROWS + low;
+                let Some(ring) = self.rings.get(index) else {
+                    continue;
+                };
+                #[cfg(test)]
+                self.turned.fetch_add(1, Ordering::Relaxed);
+                // A ring borrowed elsewhere keeps its mark, for the next turn.
+                if let Ok(mut ring) = ring.try_borrow_mut()
+                    && !ring.next_step()
+                {
+                    done |= 1_u64 << low;
+                }
+            }
+            if done != 0 {
+                word.fetch_and(!done, Ordering::Relaxed);
             }
         }
     }
@@ -757,31 +893,50 @@ impl EventCells {
                 });
             }
         }
+        let turning = turning_marks(new.len());
         let rings = new
             .table
             .decls()
             .zip(map.events_from())
-            .map(|(decl, from)| {
+            .enumerate()
+            .map(|(at, (decl, from))| {
                 let ring: Box<dyn EventRing> = match from {
-                    Some(_) => Box::new(KeptPlace),
+                    Some(before) => {
+                        // A ring kept keeps its mark, at its new key.
+                        if self.is_turning(*before) {
+                            set_turning(&turning, at);
+                        }
+                        Box::new(KeptPlace)
+                    }
                     None => (decl.ops.ring)(steps),
                 };
                 AtomicRefCell::new(ring)
             })
             .collect();
-        Ok(RekeyedEvents(rings))
+        Ok(RekeyedEvents { rings, turning })
+    }
+
+    /// Whether the ring of `event` is marked for the turns of the steps.
+    fn is_turning(&self, event: EventKey) -> bool {
+        turning_bit(&self.turning, event.index())
+            .is_some_and(|(word, bit)| word.load(Ordering::Relaxed) & bit != 0)
     }
 
     /// Takes the rings `rekeyed` made, each ring of a type kept, its events and its readers,
-    /// moved to its new key: the second phase of `World::rekey`, only exchanges.
+    /// moved to its new key, and their marks: the second phase of `World::rekey`, only
+    /// exchanges.
     pub(crate) fn take_rekeyed(&mut self, rekeyed: RekeyedEvents, map: &KeyMap) {
-        map.take_events(&mut self.rings, rekeyed.0);
+        map.take_events(&mut self.rings, rekeyed.rings);
+        self.turning = rekeyed.turning;
     }
 }
 
-/// The rings of the events at the new keys of a world, before they take the place of its own
-/// (`EventCells::rekeyed`).
-pub(crate) struct RekeyedEvents(Box<[AtomicRefCell<Box<dyn EventRing>>]>);
+/// The rings of the events at the new keys of a world and their marks, before they take the
+/// place of its own (`EventCells::rekeyed`).
+pub(crate) struct RekeyedEvents {
+    rings: Box<[AtomicRefCell<Box<dyn EventRing>>]>,
+    turning: Box<[AtomicU64]>,
+}
 
 /// A reader of a type of event (`World::add_event_reader`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -807,16 +962,12 @@ impl<E: Event> EventInbox<'_, E> {
             return 0;
         };
         let cursor = reader.cursor.load(Ordering::Acquire);
-        let mut seen = 0_u32;
-        let (next, lost) = self.ring.read_typed(cursor, &mut |_, value| {
-            seen = seen.saturating_add(1);
-            f(value);
-        });
+        let (next, lost, seen) = self.ring.read_typed(cursor, |_, value| f(value));
         reader.cursor.store(next, Ordering::Release);
         if lost > 0 {
             reader.lost.fetch_add(lost, Ordering::Relaxed);
         }
-        seen
+        u32::try_from(seen).unwrap_or(u32::MAX)
     }
 
     /// The cursor of the reader, before any read: what a run that took the inbox gives back
@@ -938,6 +1089,7 @@ impl World {
         let events = &self.cells.events;
         let number = events.ring_mut(event)?.add_reflected(value)?;
         events.ranged.fetch_max(self.version, Ordering::AcqRel);
+        events.mark_turning(event);
         Ok(number)
     }
 
@@ -985,4 +1137,223 @@ fn event_inbox<E: Event>(
         rank: usize::try_from(reader.rank).map_err(|_| EcsError::Full)?,
         _event: PhantomData,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_reflect::Reflect;
+    use t3dd_tasks::NodeRank;
+
+    use super::*;
+    use crate::change::step::next_test_time;
+    use crate::change::{NodeSet, VersionRange, WorldVersion};
+    use crate::deferred::SystemId;
+    use crate::registry::frozen::TypeRegistry;
+    use crate::registry::rules::{EcsFacts, EcsRules};
+    use crate::resource::ResourceSet;
+
+    /// An event of the tests.
+    #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Event)]
+    #[reflect(name = "unit.tick")]
+    struct Tick(u64);
+
+    /// Another event of the tests.
+    #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Event)]
+    #[reflect(name = "unit.tock")]
+    struct Tock(u64);
+
+    /// A third event of the tests.
+    #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Event)]
+    #[reflect(name = "unit.tack")]
+    struct Tack(u64);
+
+    static UNIT_EVENTS: ResourceSet = ResourceSet {
+        module: "unit",
+        resources: &[],
+        events: &[
+            <Tick as Event>::DECL,
+            <Tock as Event>::DECL,
+            <Tack as Event>::DECL,
+        ],
+    };
+
+    /// The events of the tests, in another order: other keys.
+    static UNIT_EVENTS_MOVED: ResourceSet = ResourceSet {
+        module: "unit",
+        resources: &[],
+        events: &[
+            <Tack as Event>::DECL,
+            <Tock as Event>::DECL,
+            <Tick as Event>::DECL,
+        ],
+    };
+
+    /// The types of `set`, frozen.
+    fn types_of(set: &'static ResourceSet) -> Result<crate::FrozenTypes, EcsError> {
+        let mut registry = TypeRegistry::new();
+        registry.declare_resources(set);
+        registry.freeze()
+    }
+
+    /// A ring marked for the turns keeps its mark at its new key, and the others stay unmarked.
+    #[test]
+    fn a_ring_given_a_new_key_keeps_its_mark() -> Result<(), EcsError> {
+        let old = types_of(&UNIT_EVENTS)?;
+        let new = types_of(&UNIT_EVENTS_MOVED)?;
+        let map = old.key_map_to(&new)?;
+        let tick = old.events().key_of::<Tick>().ok_or(EcsError::UnknownType)?;
+        let moved = new.events().key_of::<Tick>().ok_or(EcsError::UnknownType)?;
+        assert_ne!(tick, moved);
+        let mut cells = EventCells::new(old.events(), 2);
+        cells.ring_mut(tick)?.add_reflected(&Tick(1))?;
+        cells.mark_turning(tick);
+        let rekeyed = cells.rekeyed(old.events(), new.events(), &map, 2)?;
+        cells.take_rekeyed(rekeyed, &map);
+        let marked: Vec<EventKey> = new
+            .events()
+            .keys()
+            .filter(|&key| cells.is_turning(key))
+            .collect();
+        assert_eq!(marked, [moved]);
+        Ok(())
+    }
+
+    /// Plays one step of `world`, adding a `Tick` in it when `tick` says so.
+    fn play_step(world: &mut World, tick: bool) -> Result<(), EcsError> {
+        let start = world.version().0.saturating_add(1);
+        let step = VersionRange {
+            start: WorldVersion(start),
+            end: WorldVersion(start.saturating_add(2)),
+        };
+        world.open_step(step, next_test_time(world))?;
+        world.enter_node(WorldVersion(start.saturating_add(1)))?;
+        if tick {
+            let event = world
+                .types()
+                .events()
+                .key_of::<Tick>()
+                .ok_or(EcsError::UnknownType)?;
+            world.add_event(event, &Tick(start))?;
+        }
+        world.written_in(step, &NodeSet::with_capacity(0));
+        Ok(())
+    }
+
+    /// The rings the turns of the steps of `world` borrowed so far.
+    fn turned(world: &World) -> u64 {
+        world.cells.events.turned.load(Ordering::Relaxed)
+    }
+
+    /// The turn of a step reads only the rings that ranged an event, as long as they hold one:
+    /// of three types, one receives, and only its ring turns, until its event is out of the
+    /// retention (two steps); then no ring turns, and the event kept no longer is lost.
+    #[test]
+    fn a_turn_reads_only_the_rings_that_hold_events() -> Result<(), EcsError> {
+        let mut world = world()?;
+        let late = world.add_event_reader::<Tick>("unit.late")?;
+        let early = world.add_event_reader::<Tick>("unit.early")?;
+        play_step(&mut world, true)?;
+        assert_eq!(turned(&world), 1);
+        // Kept for the step after its own.
+        assert_eq!(world.event_inbox::<Tick>(early)?.for_each(|_| {}), 1);
+        // Still held, it turns once more, out of the retention.
+        play_step(&mut world, false)?;
+        assert_eq!(turned(&world), 2);
+        let mut inbox = world.event_inbox::<Tick>(late)?;
+        assert_eq!(inbox.for_each(|_| {}), 0);
+        assert_eq!(inbox.lost(), 1);
+        drop(inbox);
+        // Nothing held: no ring turns.
+        play_step(&mut world, false)?;
+        assert_eq!(turned(&world), 2);
+        // A new event marks its ring again.
+        play_step(&mut world, true)?;
+        assert_eq!(turned(&world), 3);
+        assert_eq!(world.event_inbox::<Tick>(early)?.for_each(|_| {}), 1);
+        Ok(())
+    }
+
+    /// A world of the events of the tests.
+    fn world() -> Result<World, EcsError> {
+        let types = types_of(&UNIT_EVENTS)?;
+        let rules = EcsRules::with_rules(EcsFacts {
+            l1d_bytes: Some(32 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 1 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 1 << 29,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        });
+        World::new(&types, &rules)
+    }
+
+    /// The events emitted one after the other, of one type, are ranged in one borrow of their
+    /// ring, in the order they were emitted: three groups, three borrows, for six events.
+    #[test]
+    fn events_emitted_in_a_row_are_ranged_by_group() -> Result<(), EcsError> {
+        let mut world = world()?;
+        let ticks = world.add_event_reader::<Tick>("unit.ticks")?;
+        let tocks = world.add_event_reader::<Tock>("unit.tocks")?;
+        let writer = world.add_writer(SystemId(NodeRank(1)))?;
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            for at in 0..3 {
+                deferred.emit(Tick(at));
+            }
+            deferred.emit(Tock(7));
+            for at in 3..5 {
+                deferred.emit(Tick(at));
+            }
+        })?;
+        world.write_queued_now()?;
+        assert_eq!(world.cells.events.group_borrows.load(Ordering::Relaxed), 3);
+        let mut seen = Vec::new();
+        world
+            .event_inbox::<Tick>(ticks)?
+            .for_each(|tick| seen.push(tick.0));
+        assert_eq!(seen, [0, 1, 2, 3, 4]);
+        let mut heard = Vec::new();
+        world
+            .event_inbox::<Tock>(tocks)?
+            .for_each(|tock| heard.push(tock.0));
+        assert_eq!(heard, [7]);
+        Ok(())
+    }
+
+    /// Pushes the events numbered `from..to`, each holding its number.
+    fn push(ring: &mut Ring<Tick>, from: u64, to: u64) -> Result<(), EcsError> {
+        for number in from..to {
+            assert_eq!(ring.push(Tick(number))?, number);
+        }
+        Ok(())
+    }
+
+    /// What a read from `cursor` gives: each number with the value it holds, the number after
+    /// the last, the losses and the count read.
+    fn read(ring: &Ring<Tick>, cursor: u64) -> (Vec<(u64, u64)>, u64, u64, usize) {
+        let mut seen = Vec::new();
+        let (next, lost, count) =
+            ring.read_typed(cursor, |number, tick| seen.push((number, tick.0)));
+        (seen, next, lost, count)
+    }
+
+    /// A read from a cursor inside a queue numbers each event from it, across the queues; a
+    /// cursor older than the oldest kept counts the losses, the read starting at the oldest.
+    #[test]
+    fn a_read_numbers_its_events_and_counts_its_losses() -> Result<(), EcsError> {
+        let mut ring = Ring::<Tick>::new(2);
+        push(&mut ring, 0, 3)?;
+        ring.next_step();
+        push(&mut ring, 3, 5)?;
+        let pairs = |range: core::ops::Range<u64>| range.map(|n| (n, n)).collect::<Vec<_>>();
+        assert_eq!(read(&ring, 1), (pairs(1..5), 5, 0, 4));
+        // The queue of the first step is emptied: from 1, the events 1 and 2 are lost.
+        ring.next_step();
+        push(&mut ring, 5, 6)?;
+        assert_eq!(read(&ring, 1), (pairs(3..6), 6, 2, 3));
+        assert_eq!(read(&ring, 4), (pairs(4..6), 6, 0, 2));
+        assert_eq!(read(&ring, 6), (Vec::new(), 6, 0, 0));
+        Ok(())
+    }
 }

@@ -160,7 +160,8 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         state.check_world(cells)?;
         cells.run_versions.check(run.version, run.since)?;
         let layouts = cells.stores.read_layouts()?;
-        // Only the stores of the query written: nothing to fill nor to empty past them.
+        // One store per type the query reads or writes, in an inline list: only those places
+        // are written now and emptied when the query ends, never the room past them.
         let mut stores = InlineVec::default();
         for wanted in &state.data {
             stores
@@ -461,6 +462,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         if !self.types_moved(walk) {
             return Ok(());
         }
+        let layout_changes = self.cells.stores.layout_changes();
         let Self {
             state,
             layouts,
@@ -483,8 +485,10 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             since: *since,
             walk,
         };
-        let mut first = 0_u32;
-        for matched in &state.matched {
+        // The archetypes wholly before the range are passed over by halves in the ranks of the
+        // plan, when the layouts did not change since it.
+        let (from, mut first) = state.walk_start(blocks.start, layout_changes);
+        for matched in state.matched.get(from..).unwrap_or_default() {
             let archetype = matched.archetype;
             let count = layouts.used_chunks(archetype)?;
             let start = first;
@@ -505,12 +509,12 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
                 data: None,
                 own: None,
             };
+            // The rank of the first chunk of the range in the archetype: the walks of its
+            // chunks start there, those before it are not read.
+            let skip = blocks.start.saturating_sub(start);
             let mut failed = None;
             let mut each = |rank: u32, block: BlockIndex, rows: u32| -> bool {
                 let at = start.saturating_add(rank);
-                if at < blocks.start {
-                    return true;
-                }
                 if at >= blocks.end {
                     return false;
                 }
@@ -535,9 +539,8 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
                 }
             };
             match walk.group {
-                Some(key) => layouts.group_chunks(archetype, key, &mut each)?,
+                Some(key) => layouts.group_chunks(archetype, key, skip, &mut each)?,
                 None => {
-                    let skip = blocks.start.saturating_sub(start);
                     let mut rank = skip;
                     layouts.chunks_from(archetype, skip, &mut |block, rows| {
                         let kept = each(rank, block, rows);

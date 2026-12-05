@@ -3,13 +3,15 @@
 //! groups, the rows changed; and the walks of a frame allocate nothing.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::{
     AccessMode, AnyRowsChanged, Enabled, QueryRun, QueryState, RowAccess, RowFilter, RowsChanged,
     With, Without,
 };
-use t3dd_ecs::{ComponentKey, EcsError, EntityHandle, World};
+use t3dd_ecs::{ComponentKey, EcsError, EntityHandle, StorageShare, World};
+use t3dd_tasks::WorkPlan;
 
 use crate::support::{
     Bundle, Cell, Frozen, Gauge0, Gauge1, Gauge2, Gauge3, Gauge4, Gauge5, Gauge6, Gauge7, Gauge8,
@@ -53,17 +55,72 @@ fn matching_follows_the_new_archetypes() -> Outcome {
     let mut world = world(4096)?;
     let mut still = QueryState::<&Position, Without<Velocity>>::new(world.types())?;
     let mut frozen = QueryState::<(&Position, &Velocity), With<Frozen>>::new(world.types())?;
-    world.create_now(&mut Bundle::at(1.0))?;
+    let lone = world.create_now(&mut Bundle::at(1.0))?;
     assert_eq!(still.plan_world(&world)?.blocks, 1);
     assert_eq!(frozen.plan_world(&world)?.blocks, 0);
-    // Archetypes made after the first plan are matched at the next.
-    world.create_now(&mut Bundle::at(2.0).velocity(1.0).frozen())?;
+    // Archetypes made after the first plan are matched at the next, with their own numbers,
+    // in their order of creation: one of each query (the first made since is one of them),
+    // and those of neither between them.
+    let celled = world.create_now(&mut Bundle::at(4.0).cell(1))?;
+    let held = world.create_now(&mut Bundle::at(2.0).velocity(1.0).frozen())?;
     world.create_now(&mut Bundle::at(3.0).velocity(1.0))?;
-    assert_eq!(still.plan_world(&world)?.blocks, 1);
+    assert_eq!(still.plan_world(&world)?.blocks, 2);
     let plan = frozen.plan_world(&world)?;
     assert_eq!(plan.blocks, 1);
     assert_eq!(plan.rows, Some(1));
-    assert_eq!(frozen.matched_archetypes().count(), 1);
+    let archetype_of = |entity| world.place(entity).map(|place| place.archetype);
+    assert_eq!(
+        still.matched_archetypes().collect::<Vec<_>>(),
+        [archetype_of(lone)?, archetype_of(celled)?]
+    );
+    assert_eq!(
+        frozen.matched_archetypes().collect::<Vec<_>>(),
+        [archetype_of(held)?]
+    );
+    // A plan with no archetype made since keeps them as they are.
+    assert_eq!(still.plan_world(&world)?.blocks, 2);
+    assert_eq!(still.matched_archetypes().count(), 2);
+    Ok(())
+}
+
+/// The plan of `state` on `world` after a change of its rows: what a query that never planned
+/// before plans, and not `last`, the plan before the change.
+fn plan_follows(
+    state: &mut QueryState<&'static Position>,
+    world: &World,
+    last: WorkPlan,
+) -> Result<WorkPlan, Box<dyn std::error::Error>> {
+    let plan = state.plan_world(world)?;
+    assert_eq!(
+        plan,
+        QueryState::<&Position>::new(world.types())?.plan_world(world)?
+    );
+    assert_ne!(plan, last);
+    Ok(plan)
+}
+
+#[test]
+fn a_plan_follows_each_change_of_the_rows() -> Outcome {
+    let mut world = world(4096)?;
+    let mut state = QueryState::<&Position>::new(world.types())?;
+    let mut bodies = Vec::new();
+    for rank in 0..300_u16 {
+        bodies.push(world.create_now(&mut Bundle::at(f32::from(rank)))?);
+    }
+    let mut last = state.plan_world(&world)?;
+    assert!(last.blocks > 1, "{last:?}");
+    // A row made, a row gone, then a chunk freed, then an archetype matched made.
+    bodies.push(world.create_now(&mut Bundle::at(1.0))?);
+    last = plan_follows(&mut state, &world, last)?;
+    world.destroy_now(bodies.pop().ok_or("a body")?)?;
+    last = plan_follows(&mut state, &world, last)?;
+    let blocks = last.blocks;
+    while last.blocks == blocks {
+        world.destroy_now(bodies.pop().ok_or("a body")?)?;
+        last = plan_follows(&mut state, &world, last)?;
+    }
+    world.create_now(&mut Bundle::at(1.0).velocity(1.0))?;
+    plan_follows(&mut state, &world, last)?;
     Ok(())
 }
 
@@ -198,48 +255,131 @@ fn an_option_reads_the_type_where_it_is() -> Outcome {
     Ok(())
 }
 
+/// The entities of each chunk `state` walks in the range `blocks`, chunk by chunk: a walk
+/// without a filter gives each chunk whole, in one run.
+fn chunks_walked(
+    share: &StorageShare,
+    state: &QueryState<&'static Position>,
+    version: WorldVersion,
+    blocks: Range<u32>,
+) -> Result<Vec<Vec<EntityHandle>>, EcsError> {
+    let mut chunks = Vec::new();
+    share
+        .query(
+            state,
+            QueryRun {
+                version,
+                since: WorldVersion(0),
+                blocks,
+            },
+        )?
+        .for_each_chunk(|view| chunks.push(view.entities().to_vec()))?;
+    Ok(chunks)
+}
+
+/// Each range of chunks a scheduler could cut, and those past the last chunk, walked by
+/// `state`: the chunks of `whole` at the same ranks, in the same order, and nothing else.
+fn every_range_walks_its_chunks(
+    share: &StorageShare,
+    state: &QueryState<&'static Position>,
+    version: WorldVersion,
+    whole: &[Vec<EntityHandle>],
+) -> Outcome {
+    let blocks = u32::try_from(whole.len())?;
+    for start in 0..=blocks + 1 {
+        for end in start..=blocks + 1 {
+            let kept = usize::try_from(start.min(blocks))?..usize::try_from(end.min(blocks))?;
+            let walked = chunks_walked(share, state, version, start..end)?;
+            assert_eq!(
+                walked.as_slice(),
+                whole.get(kept).unwrap_or_default(),
+                "{start}..{end}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn the_ranges_of_the_tasks_cover_the_query_once() -> Outcome {
     let mut world = world(4096)?;
-    let mut created = Vec::new();
-    for rank in 0..4000_u16 {
-        let mut bundle = Bundle::at(f32::from(rank));
-        if rank % 3 == 0 {
-            bundle = bundle.velocity(1.0);
-        }
-        if rank % 5 == 0 {
-            bundle = bundle.frozen();
-        }
-        created.push(world.create_now(&mut bundle)?);
+    // The archetypes of the query, in their order of creation: one of many chunks, one left
+    // empty, one of a single chunk, one of many chunks.
+    let mut moving = Vec::new();
+    for rank in 0..2000_u16 {
+        moving.push(world.create_now(&mut Bundle::at(f32::from(rank)).velocity(1.0))?);
+    }
+    let gone = world.create_now(&mut Bundle::at(0.0).frozen())?;
+    world.destroy_now(gone)?;
+    let mut still = vec![world.create_now(&mut Bundle::at(1.0))?];
+    let mut headed = Vec::new();
+    for rank in 0..1500_u16 {
+        headed.push(world.create_now(&mut Bundle::at(f32::from(rank)).heading(0.0))?);
     }
     let version = world.version();
     let mut state = QueryState::<&Position>::new(world.types())?;
-    let mut binding = world.storage_binding()?;
-    let share = binding.share();
+    let share = share_of(&world)?;
     let blocks = state.plan(&share)?.blocks;
-    assert!(blocks > 8, "{blocks} chunks");
-    let run = |blocks| QueryRun {
-        version,
-        since: WorldVersion(0),
-        blocks,
-    };
-    let mut whole = Vec::new();
-    share
-        .query(&state, run(0..blocks))?
-        .for_each_chunk(|view| whole.extend_from_slice(view.entities()))?;
-    // Three tasks, cut where the scheduler would cut: every row once, in the order of the
-    // query.
-    let mut seen = Vec::new();
-    for range in [0..3, 3..blocks / 2, blocks / 2..blocks] {
-        share
-            .query(&state, run(range))?
-            .for_each_chunk(|view| seen.extend_from_slice(view.entities()))?;
+    let whole = chunks_walked(&share, &state, version, 0..blocks)?;
+    assert_eq!(whole.len(), usize::try_from(blocks)?);
+    // The chunks of each archetype matched: none, one and many among them.
+    let mut chunks_of = Vec::new();
+    for archetype in state.matched_archetypes() {
+        let mut count = 0;
+        for chunk in &whole {
+            if world
+                .place(*chunk.first().ok_or("an empty chunk")?)?
+                .archetype
+                == archetype
+            {
+                count += 1;
+            }
+        }
+        chunks_of.push(count);
     }
-    assert_eq!(seen, whole);
+    assert!(
+        chunks_of.contains(&0) && chunks_of.contains(&1) && chunks_of.iter().any(|&c| c > 2),
+        "{chunks_of:?}"
+    );
     // The whole range: every entity created, each once.
-    whole.sort_unstable();
+    let mut every: Vec<EntityHandle> = whole.concat();
+    every.sort_unstable();
+    let mut created: Vec<EntityHandle> = [moving.as_slice(), &still, &headed].concat();
     created.sort_unstable();
-    assert_eq!(whole, created);
+    assert_eq!(every, created);
+    every_range_walks_its_chunks(&share, &state, version, &whole)?;
+    // The layouts change after the plan, no archetype made: a walk of the plan before them
+    // walks what a plan after them walks.
+    for rank in 0..700_u16 {
+        still.push(world.create_now(&mut Bundle::at(f32::from(rank)))?);
+    }
+    for entity in moving.drain(..1200) {
+        world.destroy_now(entity)?;
+    }
+    let version = world.version();
+    let mut after = QueryState::<&Position>::new(world.types())?;
+    let planned = blocks;
+    let blocks = after.plan(&share)?.blocks;
+    let whole = chunks_walked(&share, &after, version, 0..blocks)?;
+    assert_ne!(blocks, planned);
+    every_range_walks_its_chunks(&share, &state, version, &whole)?;
+    // An archetype made between two plans, and the chunks of the others changed: the walks of
+    // the second plan.
+    for rank in 0..900_u32 {
+        world.create_now(&mut Bundle::at(0.0).cell(rank % 3))?;
+    }
+    for entity in headed.drain(..1000) {
+        world.destroy_now(entity)?;
+    }
+    for rank in 0..500_u16 {
+        moving.push(world.create_now(&mut Bundle::at(f32::from(rank)).velocity(1.0))?);
+    }
+    let version = world.version();
+    state.plan(&share)?;
+    let mut fresh = QueryState::<&Position>::new(world.types())?;
+    let blocks = fresh.plan(&share)?.blocks;
+    let whole = chunks_walked(&share, &fresh, version, 0..blocks)?;
+    every_range_walks_its_chunks(&share, &state, version, &whole)?;
     Ok(())
 }
 
@@ -641,14 +781,25 @@ fn the_walks_of_a_frame_allocate_nothing() -> Outcome {
     let mut world = world(4096)?;
     let position = world.types().key_of::<Position>().ok_or("position")?;
     let mut bodies: Vec<EntityHandle> = Vec::new();
+    // Three archetypes every query walks, one of them grouped in three cells.
     for rank in 0..2000_u16 {
         bodies.push(world.create_now(&mut Bundle::at(f32::from(rank)).velocity(1.0).moving())?);
     }
+    for rank in 0..600_u16 {
+        let moving = Bundle::at(f32::from(rank)).velocity(1.0).moving();
+        world.create_now(&mut moving.heading(0.0))?;
+    }
+    for rank in 0..300_u32 {
+        let moving = Bundle::at(1.0).velocity(1.0).moving();
+        world.create_now(&mut moving.cell(rank % 3))?;
+    }
+    let rows = 2900_u64;
     bodies.truncate(100);
     let mut integrate = QueryState::<(&mut Position, &Velocity)>::new(world.types())?;
     let mut changed = QueryState::<&Position, RowsChanged<Position>>::new(world.types())?;
     let mut enabled = QueryState::<&mut Velocity, Enabled<Moving>>::new(world.types())?;
     let mut reader = QueryState::<(&Position, &Velocity)>::new(world.types())?;
+    let mut cells = QueryState::<(&Cell, &Position)>::new(world.types())?;
     let ran = executed(&[1, 2]);
     let mut base = 10_u64;
     let mut frame = |world: &mut World, base: u64| -> Result<u64, EcsError> {
@@ -674,24 +825,58 @@ fn the_walks_of_a_frame_allocate_nothing() -> Outcome {
             .changed_rows(position, WorldVersion(base))
             .for_each(&mut |_, _| seen += 1)?;
         world.log_since(WorldVersion(base), &mut |_, _| seen += 1)?;
-        // Rows read by their handles: the table of the entities borrowed once.
+        // Rows read by their handles: the table of the entities borrowed once; then the rows
+        // whose types changed since the node before.
         {
-            let query = world.query(&mut reader, WorldVersion(base))?;
+            let mut query = world.query(&mut reader, WorldVersion(base))?;
             for &body in &bodies {
                 let (row, _) = query.get(body)?;
                 seen += u64::from(row.x >= 0.0);
+            }
+            query.for_each_changed(WorldVersion(base), |_| seen += 1)?;
+        }
+        // The groups, then the chunks of one of them.
+        {
+            let mut query = world.query(&mut cells, WorldVersion(base))?;
+            for group in query.groups() {
+                seen += u64::from(group.rows);
+            }
+            if let Some(mut group) = query.group(1) {
+                group.for_each_chunk(|view| seen += u64::try_from(view.len()).unwrap_or(0))?;
             }
         }
         world.written_in(nodes(base), &ran);
         Ok(seen)
     };
+    // Frames each followed by a point of application, as in the loop of a game: the room of
+    // the first application is taken there.
     for _ in 0..40 {
         frame(&mut world, base)?;
+        world.write_queued_now()?;
         base += STRIDE;
     }
-    let mut outcome = Ok(0);
-    let allocations = allocation_counter::measure(|| outcome = frame(&mut world, base)).count_total;
-    assert_eq!(outcome?, 4100);
+    // An archetype none of the queries matches, made between two frames: the plans of the
+    // frame after it test it, and keep nothing.
+    world.create_now(&mut Bundle::default().heading(0.0))?;
+    // The counter counts: an allocation made on purpose is seen.
+    let witness =
+        allocation_counter::measure(|| drop(std::hint::black_box(Vec::<u8>::with_capacity(1))))
+            .count_total;
+    assert_eq!(witness, 1);
+    // The frame after it, whose plans sum the chunks again, then a point of application with
+    // nothing waiting, then the next frame, whose plans give the sums they kept.
+    let (mut outcome, mut applied, mut next) = (Ok(0), Ok(()), Ok(0));
+    let allocations = allocation_counter::measure(|| {
+        outcome = frame(&mut world, base);
+        applied = world.write_queued_now().map(drop);
+        next = frame(&mut world, base + STRIDE);
+    })
+    .count_total;
+    applied?;
+    // The rows changed, three times (by the filter, by their marks, by the walk of changes),
+    // the rows read by handle, the rows of the groups, then those of the cell 1.
+    assert_eq!(outcome?, 3 * rows + 100 + 300 + 100);
+    assert_eq!(next?, 3 * rows + 100 + 300 + 100);
     assert_eq!(allocations, 0);
     Ok(())
 }
