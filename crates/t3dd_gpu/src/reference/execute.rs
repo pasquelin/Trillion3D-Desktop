@@ -1566,7 +1566,11 @@ impl ReferenceDevice {
         let (native, shape) = self.native_range(handles, (rows.buffer, rows.offset, rows.bytes))?;
         let row = u64::from(extent[0]) * texel;
         let needed = u64::from(extent[1].saturating_sub(1)) * u64::from(rows.row_bytes) + row;
-        if u64::from(rows.row_bytes) < row || rows.bytes < needed {
+        // The step of the rows a multiple of the texel, as a realization asks: a defense, which
+        // a tape recorded never reaches while the copy step of the layer and every texel are
+        // one a multiple of the other; the same fault on every encoding of one tape.
+        let off_the_texel = !u64::from(rows.row_bytes).is_multiple_of(texel.max(1));
+        if u64::from(rows.row_bytes) < row || off_the_texel || rows.bytes < needed {
             return Err(faulty(OUTSIDE));
         }
         Ok((native, shape))
@@ -1897,7 +1901,9 @@ impl ReferenceDevice {
                     }));
                 }
                 let row = u64::from(extent[0]) * shape.texel();
-                if row_bytes < row {
+                // The step a multiple of the texel, with the rows and before the case, as for the
+                // copies of rows: a defense the recording makes unreachable.
+                if row_bytes < row || !row_bytes.is_multiple_of(shape.texel().max(1)) {
                     return Err(faulty(OUTSIDE));
                 }
                 let bytes = u64::from(extent[1]).saturating_mul(row_bytes);

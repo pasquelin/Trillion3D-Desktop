@@ -55,6 +55,7 @@ use crate::memory::kinds::{
     BufferDesc, BufferUsage, DeviceObject, MemoryKind, ResourceState, TextureDesc, TextureFormat,
     TextureUsage,
 };
+use crate::memory::range_buffer::RangeBuffer;
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, TextureId};
 use crate::queue::QueueRole;
@@ -79,6 +80,16 @@ pub enum ConformanceCase {
     /// Uploads of several sizes, each slice marked with its own byte, each copied into its own
     /// place: no slice overlaps another.
     UploadSlices,
+    /// A buffer filled whole with a word whose four bytes are alike: every word holds it.
+    OneByteFill,
+    /// A narrow texture written by a copy of rows, read back whole: each row at its step.
+    NarrowTextureReadWhole,
+    /// A buffer that ends with its last row of texels, no step after it, copied into a
+    /// texture: the texels arrive; one byte less is refused.
+    PackedLastRow,
+    /// A range of a buffer of ranges written off the copy step, sent by copies between
+    /// buffers: it arrives whole.
+    RangeOffCopyStep,
     /// A write, a cut, then a copy that reads what was written, in one batch; a texture whose
     /// layout a cut changes between its copies.
     CutBetweenWriteAndRead,
@@ -122,12 +133,16 @@ pub enum ConformanceCase {
 
 impl ConformanceCase {
     /// Fixed (structure): every case, in the order the suite plays them.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 24] = [
         Self::BufferCopy,
         Self::TextureCopy,
         Self::BufferFill,
         Self::TextureClear,
         Self::UploadSlices,
+        Self::OneByteFill,
+        Self::NarrowTextureReadWhole,
+        Self::PackedLastRow,
+        Self::RangeOffCopyStep,
         Self::CutBetweenWriteAndRead,
         Self::QueueValues,
         Self::WaitAcrossQueues,
@@ -153,6 +168,10 @@ impl ConformanceCase {
             Self::BufferFill => "a_fill_writes_every_word",
             Self::TextureClear => "a_clear_writes_its_colour",
             Self::UploadSlices => "upload_slices_never_overlap_on_every_backend",
+            Self::OneByteFill => "a_fill_of_one_byte_value_writes_every_word",
+            Self::NarrowTextureReadWhole => "a_narrow_texture_is_read_back_whole",
+            Self::PackedLastRow => "a_packed_last_row_reaches_the_texture",
+            Self::RangeOffCopyStep => "a_range_off_the_copy_step_arrives_whole",
             Self::CutBetweenWriteAndRead => "a_cut_orders_a_write_before_its_read",
             Self::QueueValues => "queue_values_follow_their_submissions",
             Self::WaitAcrossQueues => "a_wait_orders_two_queues",
@@ -174,7 +193,9 @@ impl ConformanceCase {
     /// Whether a realization may skip its commands for `reason` and count them, where the
     /// reference executes them: an allocation of its own is not resident before the service
     /// point that follows its creation on some APIs (§3.8); a realization that does not carry
-    /// kept forms refuses them (`gpu.path_blocked`, the contract of `encode_kept`).
+    /// kept forms refuses them (`gpu.path_blocked`, the contract of `encode_kept`); a fill of a
+    /// word whose bytes differ waits, under an API that fills by bytes, for the kernel that
+    /// writes it, and is skipped by its path until then. A fill of one byte value never is.
     const fn may_be_skipped(self, reason: SkipReason) -> bool {
         matches!(
             (self, reason),
@@ -182,7 +203,7 @@ impl ConformanceCase {
                 Self::OwnAllocationInItsCreationImage,
                 SkipReason::NotResidentYet
             ) | (
-                Self::KeptFormAfterDestroy | Self::DiscardedKeptEntry,
+                Self::KeptFormAfterDestroy | Self::DiscardedKeptEntry | Self::BufferFill,
                 SkipReason::PathBlocked
             )
         )
@@ -196,6 +217,10 @@ impl ConformanceCase {
             Self::BufferFill => copies::buffer_fill(stage),
             Self::TextureClear => copies::texture_clear(stage),
             Self::UploadSlices => copies::upload_slices(stage),
+            Self::OneByteFill => copies::one_byte_fill(stage),
+            Self::NarrowTextureReadWhole => copies::narrow_texture_read_whole(stage),
+            Self::PackedLastRow => copies::packed_last_row(stage),
+            Self::RangeOffCopyStep => copies::range_off_the_copy_step(stage),
             Self::CutBetweenWriteAndRead => cuts::write_cut_read(stage),
             Self::QueueValues => timelines::queue_values(stage),
             Self::WaitAcrossQueues => timelines::wait_across_queues(stage),
@@ -340,6 +365,8 @@ const READ_SLOTS: u32 = 4;
 /// Fixed (structure): the bytes of a case of that ring, what the largest reading of the suite
 /// takes with its rows padded on any alignment of the slices of the upload ring an API asks.
 const READ_SLOT_BYTES: u64 = 16_384;
+/// Fixed (structure): the ranges of the buffer of ranges of a case.
+const RANGE_BUFFER_RANGES: u32 = 2;
 /// Fixed (format): the name of the memory account of the objects of the suite.
 const ACCOUNT: &str = "gpu.conformance";
 /// Fixed (format): the name of the objects of the suite.
@@ -405,6 +432,24 @@ impl<'d> Stage<'d> {
         self.made.push(DeviceObject::Buffer(buffer));
         self.unserved.set(true);
         Ok(buffer)
+    }
+
+    /// A buffer of ranges of `bytes` bytes, at most two ranges, that copies write and read: the
+    /// case destroys it.
+    fn range_buffer(&mut self, bytes: u64) -> Result<RangeBuffer, CaseFailure> {
+        let desc = BufferDesc {
+            bytes,
+            kind: MemoryKind::Device,
+            usage: BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION),
+            account: self.account,
+            name: self.name,
+        };
+        let ranges = self
+            .device
+            .create_range_buffer(&desc, RANGE_BUFFER_RANGES)
+            .map_err(|error| CaseFailure::refused("a buffer of ranges is made", error))?;
+        self.unserved.set(true);
+        Ok(ranges)
     }
 
     /// A buffer of `bytes` bytes that copies, fills and reads back take as source and target.
