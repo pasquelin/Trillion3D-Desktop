@@ -421,13 +421,59 @@ fn engine_info_says_the_role_the_composition_and_the_options() {
     let made_as = if built.is_empty() { "solo" } else { "network" };
     assert_eq!(solo["composition"], made_as, "{solo}");
     assert!(solo["copy_saturation_threads"].is_null(), "{solo}");
-    let joined = info(&[
-        "--set=engine.role=scripted_player",
-        "--fact=memory.copy_saturation_threads=5",
-    ]);
-    assert_eq!(joined["role"], "scripted_player", "{joined}");
-    assert_eq!(joined["composition"], "network", "{joined}");
-    assert_eq!(joined["copy_saturation_threads"], "5", "{joined}");
+    let measured = info(&["--fact=memory.copy_saturation_threads=5"]);
+    assert_eq!(measured["copy_saturation_threads"], "5", "{measured}");
+}
+
+/// A program of the host `Game`, built without the options of the multiplayer and without the
+/// module of the network, plays `solo`, and refuses at its start every other role, saying what
+/// it needs: the option of the pair, the module of the network and the command that adds it, the
+/// host of a server.
+#[test]
+fn engine_role_needs_what_it_needs() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (engine, lent, _declared) = watched(&project, &["--set=engine.role=solo"]);
+    let info =
+        answer(&lent, "engine.info", "{}").unwrap_or_else(|| panic!("engine.info answers at once"));
+    assert_eq!(info["result"]["role"], "solo", "{info}");
+    drop(lent);
+    drop(engine);
+    let refused = |role: &str| {
+        builder(&project, &[&format!("--set=engine.role={role}")])
+            .modules(&WATCHED, &DIRECTORY, BuildMark(""))
+            .start()
+            .err()
+            .unwrap_or_else(|| panic!("the role {role} is refused at the start"))
+    };
+    let pair = refused("local_pair");
+    assert_eq!(pair.code.as_str(), "engine.role_needs_option");
+    assert!(
+        t3dd_engine::error_text(&pair).contains("paired-tracks"),
+        "{}",
+        t3dd_engine::error_text(&pair)
+    );
+    for role in ["host", "join", "scripted_player"] {
+        let network = refused(role);
+        assert_eq!(network.code.as_str(), "engine.role_needs_module", "{role}");
+        assert_eq!(
+            network.message.template().hint_command,
+            Some("project.module.add"),
+            "{role}"
+        );
+        assert!(
+            t3dd_engine::error_text(&network).contains("net"),
+            "{}",
+            t3dd_engine::error_text(&network)
+        );
+    }
+    let server = refused("server");
+    assert_eq!(server.code.as_str(), "engine.role_needs_host");
+    assert!(
+        t3dd_engine::error_text(&server).contains("server"),
+        "{}",
+        t3dd_engine::error_text(&server)
+    );
 }
 
 /// A code of a module of the tests: in its own domain.

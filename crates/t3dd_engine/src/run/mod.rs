@@ -7,6 +7,7 @@
 
 mod modules;
 mod pressure;
+pub(crate) mod role;
 mod sink;
 mod source;
 mod start;

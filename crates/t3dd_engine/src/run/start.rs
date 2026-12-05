@@ -34,12 +34,14 @@ use t3dd_settings::{Address, FactSet, Lookup, SettingKey, SettingValue, Settings
 use t3dd_tasks::{AttachedRole, CoreOccupancy};
 
 use super::pressure::PressureTimer;
+use super::role::{self, RoleMeans};
 use super::sink::{CoreSink, TaskValues};
 use super::source::{FacadeServices, RecipeCompiler};
 use super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
 use super::{Engine, ExitCause, Running};
 use crate::boot::{StartParts, apply_facts, error};
 use crate::engine_commands::StopAsk;
+use crate::settings::foundation::EngineSettings;
 use crate::settings::resolved;
 
 /// Fixed (format): the name of the main track, under which its settings per world resolve; the
@@ -202,6 +204,12 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         )
     })?;
     let registry = service.registry();
+    // The role first: a role the program cannot play makes nothing of the conductor.
+    let role = resolved::<EngineSettings>(registry, EngineSettings::DECL).role;
+    role::judge(
+        role,
+        &RoleMeans::of(&commands, host.declarations().map(|(module, _)| module)),
+    )?;
     let sets = conductor_sets(registry);
     let settings = FrameSettings::read(&sets)?;
     let helpers = resolved::<FrameWaitHelperSettings>(registry, FrameWaitHelperSettings::DECL);
