@@ -452,11 +452,13 @@ mod tests {
 
     /// The value of the block `block`, so the order of the additions counts: 2²⁴ first, where
     /// a float steps by two, then a one on each side of the seam of blocks 4 and 5; each one
-    /// added alone to 2²⁴ is lost, the two added together first are not.
+    /// added alone to 2²⁴ is lost, the two added together first are not. A four on block 12
+    /// survives any addition, so a tree after the seam that is never ended shows.
     fn leaf_value(block: u32) -> f32 {
         match block {
             0 => 16_777_216.0,
             4 | 5 => 1.0,
+            12 => 4.0,
             _ => 0.0,
         }
     }
@@ -489,9 +491,18 @@ mod tests {
                 .skip(at)
                 .take_while(|leaf| same(first, leaf))
                 .count();
-            let mut dense = vec![None; 64];
+            let ranks = leaves
+                .iter()
+                .skip(at)
+                .take(run)
+                .map(|leaf| leaf.2 as usize + 1)
+                .max()
+                .unwrap_or(0);
+            let mut dense = vec![None; ranks];
             for (block, leaf) in (0_u32..).zip(leaves).skip(at).take(run) {
-                if let Some(slot) = dense.get_mut(leaf.2 as usize) {
+                let slot = dense.get_mut(leaf.2 as usize);
+                assert!(slot.is_some(), "rank {} past the tree", leaf.2);
+                if let Some(slot) = slot {
                     *slot = Some(leaf_value(block));
                 }
             }
@@ -535,20 +546,19 @@ mod tests {
     /// past the round is refused.
     #[test]
     fn a_round_past_the_capacity_grows() -> Result<(), EcsError> {
-        let leaves: Vec<Leaf> = (0..5).map(|chunk| (0, 0, chunk)).collect();
         let mut sum = ReduceInOrder::<f32>::with_capacity(2);
         sum.begin(5)?;
-        for (block, &(_, _, chunk)) in (0_u32..).zip(&leaves) {
-            sum.write_block(block, ArchetypeId(0), 0, chunk, &mut [leaf_value(block)])?;
+        assert_eq!(sum.cases.capacity(), 5);
+        // Each block adds its own amount: a block lost changes the sum.
+        for block in 0_u32..5 {
+            let value = f32::from(u16::try_from(block).unwrap_or(0)) + 1.0;
+            sum.write_block(block, ArchetypeId(0), 0, block, &mut [value])?;
         }
         assert_eq!(
             sum.write_block(5, ArchetypeId(0), 0, 5, &mut [1.0]),
             Err(EcsError::NoSuchRow)
         );
-        assert_eq!(
-            sum.finish()?.map(f32::to_bits),
-            by_levels(&leaves, |_, _| true).map(f32::to_bits)
-        );
+        assert_eq!(sum.finish(), Ok(Some(15.0)));
         Ok(())
     }
 
@@ -574,11 +584,14 @@ mod tests {
     /// as empty, wherever it sits.
     #[test]
     fn a_block_not_written_is_refused() -> Result<(), EcsError> {
+        // The blocks written sit in group 1, at ranks 10 to 12: the case never written, in
+        // group 0 at rank 0, starts a tree of its own, so the order of the ranks never refuses
+        // it and the check of the hole alone speaks.
         for forgotten in 0_u32..3 {
             let mut sum = ReduceInOrder::<f32>::with_capacity(3);
             sum.begin(3)?;
             for block in (0_u32..3).filter(|&block| block != forgotten) {
-                sum.write_block(block, ArchetypeId(0), 0, block, &mut [1.5, 0.25])?;
+                sum.write_block(block, ArchetypeId(0), 1, 10 + block, &mut [1.5, 0.25])?;
             }
             assert_eq!(sum.finish(), Err(EcsError::NoSuchRow), "block {forgotten}");
         }
