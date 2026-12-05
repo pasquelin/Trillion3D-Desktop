@@ -427,6 +427,12 @@ pub struct SettingSetDecl {
 pub type SetCheck = fn(&dyn SettingSetValue) -> Result<(), CombinationError>;
 
 impl SettingSetDecl {
+    /// The identity of the set: the address of its declaration, what tells two sets apart.
+    /// The key of a table that finds the copy of a set without a search.
+    pub fn identity(&'static self) -> usize {
+        core::ptr::from_ref(self).addr()
+    }
+
     /// The group of the setting at `field`.
     pub fn group_of(&self, field: FieldIndex) -> GroupName {
         self.settings

@@ -236,7 +236,7 @@ impl SettingsVersion {
     }
 }
 
-/// The rank of the copy of each set, by the address of its declaration.
+/// The rank of the copy of each set, by its identity (`SettingSetDecl::identity`).
 pub type CopyRanks = FastMap<usize, usize>;
 
 /// The copies of every set for a world, an output or a user profile that is born, with the
@@ -289,7 +289,7 @@ impl PublishedCopies {
         }
         if let (Some(slot), Some(changed)) = (self.sets.get_mut(rank), self.changed.get_mut(rank)) {
             *changed = FieldBits::for_fields(copy.decl().settings.len());
-            self.ranks.insert(declaration_address(copy.decl()), rank);
+            self.ranks.insert(copy.decl().identity(), rank);
             *slot = Some(copy);
         }
         self.touched
@@ -313,7 +313,7 @@ impl PublishedCopies {
 
     /// The rank of the copy of `set`: one read of the table, never a walk of the copies.
     fn rank_of(&self, set: &'static SettingSetDecl) -> Option<usize> {
-        self.ranks.get(&declaration_address(set)).copied()
+        self.ranks.get(&set.identity()).copied()
     }
 
     /// The copy of `set`.
@@ -338,11 +338,6 @@ impl PublishedCopies {
             }
         }
     }
-}
-
-/// The address of a declaration of a set: what tells two sets apart.
-fn declaration_address(set: &'static SettingSetDecl) -> usize {
-    core::ptr::from_ref(set).addr()
 }
 
 impl SettingsPublisher for PublishedCopies {
@@ -492,22 +487,25 @@ mod tests {
         assert_eq!(ranks.len(), 2);
         for (at, copy) in sets.iter().enumerate() {
             if let Some(copy) = copy {
-                assert_eq!(
-                    ranks.get(&declaration_address(copy.decl())),
-                    Some(&at),
-                    "rank {at}"
-                );
+                assert_eq!(ranks.get(&copy.decl().identity()), Some(&at), "rank {at}");
             }
         }
+        assert_eq!(ranks.get(&ProbeSettings::DECL.identity()), Some(&2));
+        assert_eq!(ranks.get(&OtherSettings::DECL.identity()), Some(&5));
+        assert_eq!(ranks.get(&AbsentSettings::DECL.identity()), None);
+    }
+
+    #[test]
+    fn two_sets_have_two_identities_and_one_set_one() {
+        // The identity tells two sets apart, and gives one set the same key each time.
         assert_eq!(
-            ranks.get(&declaration_address(ProbeSettings::DECL)),
-            Some(&2)
+            ProbeSettings::DECL.identity(),
+            ProbeSettings::DECL.identity()
         );
-        assert_eq!(
-            ranks.get(&declaration_address(OtherSettings::DECL)),
-            Some(&5)
+        assert_ne!(
+            ProbeSettings::DECL.identity(),
+            OtherSettings::DECL.identity()
         );
-        assert_eq!(ranks.get(&declaration_address(AbsentSettings::DECL)), None);
     }
 
     #[test]

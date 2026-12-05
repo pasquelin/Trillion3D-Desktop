@@ -38,21 +38,16 @@ pub(crate) struct SettingsCopies {
     sets: Vec<Option<Box<dyn SettingSetValue>>>,
     changed: Vec<FieldBits>,
     versions: Vec<u64>,
-    /// The rank of each copy by the address of its declaration: a reader finds its copy
-    /// without a search, made once when the copies are installed.
+    /// The rank of each copy by the identity of its set: a reader finds its copy without a
+    /// search; the table made as the copies were placed, taken with them.
     ranks: FastMap<usize, usize>,
 }
 
 impl SettingsCopies {
     /// The rank of the copy of `set`, if the world reads it.
     fn rank_of(&self, set: &'static SettingSetDecl) -> Option<usize> {
-        self.ranks.get(&declaration_address(set)).copied()
+        self.ranks.get(&set.identity()).copied()
     }
-}
-
-/// The address of a declaration of a set: what tells two sets apart.
-fn declaration_address(set: &'static SettingSetDecl) -> usize {
-    core::ptr::from_ref(set).addr()
 }
 
 impl SettingsPublisher for World {
