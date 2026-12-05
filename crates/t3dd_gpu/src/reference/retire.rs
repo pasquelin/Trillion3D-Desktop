@@ -5,13 +5,17 @@
 //! released in two calls: the first writes the neutral value into the case and reads the
 //! counters again, the next one, once they are reached, destroys the object.
 //!
-//! Every slot is a few atomics reserved at the opening; nothing allocates afterwards and no
-//! lock is taken.
+//! Every slot is a few atomics asked of the allocator at zero at the opening, never written
+//! there: a word at zero is a free slot of generation 1 (the word holds the generation less
+//! one), and a case at zero holds the neutral texture (a case holds its value inverted). Its
+//! ranks come from a stock that writes nothing at its making; a slot whose generation reached
+//! its end is never given back. Nothing allocates afterwards and no lock is taken.
 
-use core::num::{NonZeroU32, NonZeroUsize};
+use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use t3dd_collections::BoundedQueue;
+use t3dd_alloc::{ZeroedRefused, zeroed_atomics_u32, zeroed_atomics_u64};
+use t3dd_collections::RankStock;
 
 use crate::backend::objects::{
     CreateRequest, Footprint, MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeWait,
@@ -96,8 +100,9 @@ struct Word {
 }
 
 impl Word {
+    /// The word, its generation held less one: a word at zero is a free slot of generation 1.
     fn pack(self) -> u64 {
-        u64::from(self.generation)
+        u64::from(self.generation.wrapping_sub(1))
             | (self.state as u64) << STATE_SHIFT
             | (self.kind as u64) << KIND_SHIFT
             | (self.memory as u64) << MEMORY_SHIFT
@@ -106,7 +111,9 @@ impl Word {
     fn unpack(word: u64) -> Self {
         let byte = |shift: u32| usize::try_from((word >> shift) & BYTE_MASK).unwrap_or(0);
         Self {
-            generation: u32::try_from(word & u64::from(u32::MAX)).unwrap_or(0),
+            generation: u32::try_from(word & u64::from(u32::MAX))
+                .unwrap_or(0)
+                .wrapping_add(1),
             state: [
                 SlotState::Free,
                 SlotState::Live,
@@ -165,8 +172,12 @@ pub(super) struct ReferenceObjects {
     cases: Box<[AtomicU32]>,
     /// Per slot, the value each native queue had submitted when it was marked or nulled.
     snapshots: Box<[AtomicU64]>,
-    free: BoundedQueue<u32>,
+    /// Which slots are free.
+    ranks: RankStock,
+    /// The cases of the resource table, each holding its value inverted: a case at zero holds
+    /// the neutral texture.
     resource_cases: Box<[AtomicU64]>,
+    /// The cases of the sampler table, inverted alike.
     sampler_cases: Box<[AtomicU64]>,
     neutral_buffer_bytes: u32,
     budget: AtomicU64,
@@ -183,27 +194,45 @@ impl core::fmt::Debug for ReferenceObjects {
     }
 }
 
-/// A slice of `count` atomics at `value`.
-fn atomics(count: usize, value: u64) -> Box<[AtomicU64]> {
-    (0..count).map(|_| AtomicU64::new(value)).collect()
+/// The refusal of the memory of the table, said as the layer says it.
+fn refused(refused: ZeroedRefused) -> GpuError {
+    GpuError::ProcessorMemoryRefused {
+        what: "the table of the native objects of the reference backend",
+        bytes: refused.bytes,
+    }
 }
 
-/// A slice of `count` 32-bit atomics at zero.
-fn atomics32(count: usize) -> Box<[AtomicU32]> {
-    (0..count).map(|_| AtomicU32::new(0)).collect()
+/// A slice of `count` atomics at zero, asked of the allocator at zero.
+fn atomics(count: usize) -> Result<Box<[AtomicU64]>, GpuError> {
+    zeroed_atomics_u64(count).map_err(refused)
+}
+
+/// A slice of `count` 32-bit atomics at zero, asked of the allocator at zero.
+fn atomics32(count: usize) -> Result<Box<[AtomicU32]>, GpuError> {
+    zeroed_atomics_u32(count).map_err(refused)
+}
+
+/// What a case stores for `value`: its inverse, so that a case at zero holds the neutral
+/// texture.
+const fn stored(value: u64) -> u64 {
+    !value
 }
 
 impl ReferenceObjects {
     /// The table of device `device`, of `queues` native queues, sized by `sizes` and by
-    /// `max_rings` rings of reading back, its budget `budget`: every slot and every case
-    /// reserved now.
+    /// `max_rings` rings of reading back, its budget `budget`: every slot and every case asked
+    /// of the allocator at zero, nothing written that follows the capacity.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.processor_memory_refused` when the allocator refuses an array.
     pub(super) fn new(
         device: u32,
         queues: u32,
         sizes: &ObjectSizes,
         max_rings: NonZeroU32,
         budget: u64,
-    ) -> Self {
+    ) -> Result<Self, GpuError> {
         // One slot per object every table of the layer holds, and those no table counts: the
         // buffers of the upload ring and the rings of reading back. A table of the layer is
         // full before this one.
@@ -220,37 +249,31 @@ impl ReferenceObjects {
         .fold(0_u32, u32::saturating_add);
         let slots = widen(capacity);
         let queues = widen(queues).max(1);
-        let free = BoundedQueue::new(NonZeroUsize::new(slots).unwrap_or(NonZeroUsize::MIN));
-        for rank in 0..capacity {
-            // The queue holds `capacity` ranks: none is refused.
-            let _ = free.push(rank);
-        }
-        let initial = Word {
-            generation: 1,
-            state: SlotState::Free,
-            kind: NativeKind::Heap,
-            memory: MemoryKind::Device,
-        }
-        .pack();
-        Self {
+        Ok(Self {
             device,
             queues,
-            submitted: atomics(queues, 0),
-            completed: atomics(queues, 0),
-            words: atomics(slots, initial),
-            bytes: atomics(slots, 0),
-            usage: atomics32(slots),
-            dependants: atomics32(slots),
-            names: atomics32(slots),
-            cases: atomics32(slots),
-            snapshots: atomics(slots.saturating_mul(queues), 0),
-            free,
-            resource_cases: atomics(widen(sizes.resource_slots), NEUTRAL_TEXTURE_CASE),
-            sampler_cases: atomics(widen(sizes.sampler_slots), NEUTRAL_TEXTURE_CASE),
+            submitted: atomics(queues)?,
+            completed: atomics(queues)?,
+            words: atomics(slots)?,
+            bytes: atomics(slots)?,
+            usage: atomics32(slots)?,
+            dependants: atomics32(slots)?,
+            names: atomics32(slots)?,
+            cases: atomics32(slots)?,
+            snapshots: atomics(slots.saturating_mul(queues))?,
+            ranks: RankStock::new(capacity).map_err(refused)?,
+            resource_cases: atomics(widen(sizes.resource_slots))?,
+            sampler_cases: atomics(widen(sizes.sampler_slots))?,
             neutral_buffer_bytes: sizes.neutral_buffer_bytes,
             budget: AtomicU64::new(budget),
             used: AtomicU64::new(0),
-        }
+        })
+    }
+
+    /// The slots ever taken once: a slot never taken costs nothing.
+    #[cfg(test)]
+    pub(super) fn fresh_taken(&self) -> u32 {
+        self.ranks.fresh_taken()
     }
 
     /// Its slots: the ranks the shapes and the contents of the execution count too.
@@ -298,7 +321,7 @@ impl ReferenceObjects {
         names: Option<usize>,
         case: u32,
     ) -> Result<NativeSlot, GpuError> {
-        let Some(rank) = self.free.pop() else {
+        let Some(rank) = self.ranks.take() else {
             // Never reached through the layer, whose tables are full first.
             return Err(GpuError::TableFull {
                 table: "native objects of the reference backend",
@@ -468,13 +491,18 @@ impl ReferenceObjects {
         memory: MemoryKind,
         names: Option<usize>,
     ) -> Result<NativeSlot, GpuError> {
-        let held = cell.load(Ordering::SeqCst);
+        let held = stored(cell.load(Ordering::SeqCst));
         if held != NEUTRAL_TEXTURE_CASE && held != NEUTRAL_BUFFER_CASE {
             return Err(GpuError::CaseTaken);
         }
         let slot = self.take(kind, memory, 0, 0, names, case)?;
         if cell
-            .compare_exchange(held, case_of(slot), Ordering::SeqCst, Ordering::SeqCst)
+            .compare_exchange(
+                stored(held),
+                stored(case_of(slot)),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
             .is_err()
         {
             self.give_back(widen(slot.rank()));
@@ -580,11 +608,12 @@ impl ReferenceObjects {
             _ => (&self.resource_cases, NEUTRAL_TEXTURE_CASE),
         };
         if let Some(cell) = cases.get(widen(self.cases[rank].load(Ordering::Relaxed))) {
-            cell.store(neutral, Ordering::SeqCst);
+            cell.store(stored(neutral), Ordering::SeqCst);
         }
     }
 
-    /// Frees the slot `rank`: what it names loses a dependant, its generation changes.
+    /// Frees the slot `rank`: what it names loses a dependant, its generation changes; a slot
+    /// whose generation reached its end is never given back.
     fn free(&self, rank: usize, word: Word) {
         let named = self.names[rank].load(Ordering::SeqCst);
         if let Some(named) = named.checked_sub(1) {
@@ -593,20 +622,22 @@ impl ReferenceObjects {
             self.used
                 .fetch_sub(self.bytes[rank].load(Ordering::Relaxed), Ordering::Relaxed);
         }
+        let next = word.generation.checked_add(1);
         let freed = Word {
-            generation: word.generation.wrapping_add(1),
+            generation: next.unwrap_or(word.generation),
             state: SlotState::Free,
             ..word
         };
         self.words[rank].store(freed.pack(), Ordering::SeqCst);
-        self.give_back(rank);
+        if next.is_some() {
+            self.give_back(rank);
+        }
     }
 
     /// Gives the rank back to the free slots.
     fn give_back(&self, rank: usize) {
         if let Ok(rank) = u32::try_from(rank) {
-            // The queue holds every rank: none is refused.
-            let _ = self.free.push(rank);
+            self.ranks.give_back(rank);
         }
     }
 
@@ -751,7 +782,7 @@ fn case_of(slot: NativeSlot) -> u64 {
 
 /// What a case holds.
 fn content_of(cell: &AtomicU64) -> CaseContent {
-    match cell.load(Ordering::SeqCst) {
+    match stored(cell.load(Ordering::SeqCst)) {
         NEUTRAL_TEXTURE_CASE => CaseContent::NeutralTexture,
         NEUTRAL_BUFFER_CASE => CaseContent::NeutralBuffer,
         held => CaseContent::Object {

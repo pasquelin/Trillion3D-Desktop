@@ -391,7 +391,7 @@ pub(super) fn objects_of(
             &sizes,
             max_rings,
             profile.memory.budget_bytes,
-        ),
+        )?,
         ReferenceRing::new(&sizes, profile.limits.upload_align_bytes),
         sizes,
     ))

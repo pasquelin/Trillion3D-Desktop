@@ -86,6 +86,12 @@ impl ReferenceTrial {
 }
 
 impl ReferenceDevice {
+    /// For the tests: the slots of its table of native objects ever taken once.
+    #[cfg(test)]
+    pub(crate) fn fresh_taken(&self) -> u32 {
+        self.objects.fresh_taken()
+    }
+
     /// The adapter it simulates.
     pub fn adapter(&self) -> AdapterId {
         self.adapter

@@ -6,7 +6,11 @@
 //! **The handles.** Each kind of object has a table of slots reserved at the opening
 //! (`gpu.objects.*`): per slot, one word of state (its generation and whether it is live or
 //! retiring), the native slot of the realization, and a count of the objects that name it.
-//! A free slot is taken from a queue without a lock; the frame reads a handle by one acquire
+//! Both arrays are asked of the allocator at zero, never written at the opening: a word at zero
+//! is a free slot of generation 1, which the word holds less one. A free slot is taken from a
+//! stock of ranks without a lock (a rank given back first, else a fresh one, never taken
+//! before); a slot whose generation reached its end is never given back. The frame reads a
+//! handle by one acquire
 //! load of its word, one acquire load of its native slot and one relaxed of its device, one
 //! relaxed load of its word again, no fence, and never takes a lock.
 //!
@@ -40,8 +44,9 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError, TryLockError};
 
 use t3dd_alloc::MemoryAccount;
+use t3dd_alloc::{ZeroedRefused, zeroed_atomics_u64};
 use t3dd_base::RawHandle;
-use t3dd_collections::{BoundedQueue, NameId};
+use t3dd_collections::{BoundedQueue, NameId, RankStock};
 use t3dd_journal::journal;
 use t3dd_module::ServiceRequester;
 
@@ -267,16 +272,21 @@ pub(crate) struct ViewInfo {
 pub(crate) struct ObjectSlots<I> {
     table: &'static str,
     setting: &'static str,
-    /// Per slot, one word: its generation, its state, and the count of the live objects that
-    /// name it (the views of a resource, the resources placed in a heap). Every change of the
-    /// state or of the count is one compare-exchange on this word, at its generation, so that
-    /// a dependant never reaches the next occupant of a slot taken again.
+    /// Per slot, one word: its generation less one, its state, and the count of the live
+    /// objects that name it (the views of a resource, the resources placed in a heap). Every
+    /// change of the state or of the count is one compare-exchange on this word, at its
+    /// generation, so that a dependant never reaches the next occupant of a slot taken again.
+    /// Made at zero by the allocator: a word at zero is a free slot of generation 1.
     words: Box<[AtomicU64]>,
-    /// Per slot: the rank and the generation of its native slot.
+    /// Per slot: the rank and the generation of its native slot. Made at zero by the allocator.
     natives: Box<[AtomicU64]>,
     /// The device of the native slots.
     device: AtomicU32,
-    free: BoundedQueue<u32>,
+    /// Which slots are free: a fresh slot was never written by anyone, its zeros come from the
+    /// allocation, made before the table is shared.
+    ranks: RankStock,
+    /// The slots whose generation reached its end, never given back: `retire.exhausted_slots`.
+    exhausted: AtomicU32,
     /// What the commands read, written at a creation and at a release, never in a frame.
     info: Mutex<Vec<Option<I>>>,
     /// For the tests: what the reading of a slot for the commands runs between its first read
@@ -291,14 +301,17 @@ thread_local! {
     pub(crate) static INFO_LOCKS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
 
-/// The word of a slot of `generation`, in `state`, named by `count` live objects.
+/// The word of a slot of `generation`, in `state`, named by `count` live objects: the
+/// generation held less one, so that a word at zero is a free slot of generation 1.
 fn word_of(generation: u32, state: u64, count: u64) -> u64 {
-    u64::from(generation) | state << STATE_SHIFT | count << COUNT_SHIFT
+    u64::from(generation.wrapping_sub(1)) | state << STATE_SHIFT | count << COUNT_SHIFT
 }
 
-/// The generation in a word.
+/// The generation in a word: the field plus one, an addition and no load.
 fn generation_of(word: u64) -> u32 {
-    u32::try_from(word & u64::from(u32::MAX)).unwrap_or(0)
+    u32::try_from(word & u64::from(u32::MAX))
+        .unwrap_or(0)
+        .wrapping_add(1)
 }
 
 /// The state in a word.
@@ -322,27 +335,43 @@ pub(crate) fn widen(index: u32) -> usize {
 }
 
 impl<I: Copy> ObjectSlots<I> {
-    /// The table of `table`, of `capacity` slots set by `setting`, all reserved now.
-    pub(crate) fn new(table: &'static str, setting: &'static str, capacity: u32) -> Self {
+    /// The table of `table`, of `capacity` slots set by `setting`: its arrays asked of the
+    /// allocator at zero, nothing written that follows the capacity.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.processor_memory_refused` when the allocator refuses an array, said in the journal.
+    pub(crate) fn new(
+        table: &'static str,
+        setting: &'static str,
+        capacity: u32,
+    ) -> Result<Self, GpuError> {
         let slots = widen(capacity);
-        let free = BoundedQueue::new(NonZeroUsize::new(slots).unwrap_or(NonZeroUsize::MIN));
-        for index in 0..capacity {
-            // The queue holds `capacity` indices: none is refused.
-            let _ = free.push(index);
-        }
-        Self {
+        let refused = |refused: ZeroedRefused| {
+            journal!(
+                warn,
+                GPU_CHANNEL,
+                "the table of {} was refused {} bytes of processor memory at zero",
+                table,
+                refused.bytes
+            );
+            GpuError::ProcessorMemoryRefused {
+                what: "a table of handles",
+                bytes: refused.bytes,
+            }
+        };
+        Ok(Self {
             table,
             setting,
-            words: (0..slots)
-                .map(|_| AtomicU64::new(word_of(1, FREE, 0)))
-                .collect(),
-            natives: (0..slots).map(|_| AtomicU64::new(0)).collect(),
+            words: zeroed_atomics_u64(slots).map_err(refused)?,
+            natives: zeroed_atomics_u64(slots).map_err(refused)?,
             device: AtomicU32::new(0),
-            free,
+            ranks: RankStock::new(capacity).map_err(refused)?,
+            exhausted: AtomicU32::new(0),
             info: Mutex::new(Vec::with_capacity(slots)),
             #[cfg(test)]
             after_word: None,
-        }
+        })
     }
 
     /// Its slots.
@@ -350,10 +379,22 @@ impl<I: Copy> ObjectSlots<I> {
         u32::try_from(self.words.len()).unwrap_or(u32::MAX)
     }
 
-    /// The slots not free: held, or being made.
+    /// The slots held, or being made: those taken less those exhausted, which are neither held
+    /// nor free. The two counts are read at two instants: a reading, never a decision.
     pub(crate) fn held_count(&self) -> u32 {
-        let free = u32::try_from(self.free.len()).unwrap_or(u32::MAX);
-        self.capacity().saturating_sub(free)
+        self.ranks.held().saturating_sub(self.exhausted_count())
+    }
+
+    /// The slots whose generation reached its end, never served again.
+    pub(crate) fn exhausted_count(&self) -> u32 {
+        // Relaxed: a count shown, never a proof.
+        self.exhausted.load(Ordering::Relaxed)
+    }
+
+    /// The slots ever taken once: a slot never taken costs nothing.
+    #[cfg(test)]
+    pub(crate) fn fresh_taken(&self) -> u32 {
+        self.ranks.fresh_taken()
     }
 
     fn info(&self) -> std::sync::MutexGuard<'_, Vec<Option<I>>> {
@@ -364,17 +405,16 @@ impl<I: Copy> ObjectSlots<I> {
 
     /// Takes a free slot, or `gpu.table_full`.
     pub(crate) fn take(&self) -> Result<u32, GpuError> {
-        self.free.pop().ok_or(GpuError::TableFull {
+        self.ranks.take().ok_or(GpuError::TableFull {
             table: self.table,
             capacity: self.capacity(),
             setting: self.setting,
         })
     }
 
-    /// Gives back a slot taken and never published.
+    /// Gives back a slot taken and never published, its generation unchanged.
     pub(crate) fn put_back(&self, index: u32) {
-        // The queue holds every index: none is refused.
-        let _ = self.free.push(index);
+        self.ranks.give_back(index);
     }
 
     /// Publishes the slot `index`, live, for `native` and `info`: its handle.
@@ -392,14 +432,14 @@ impl<I: Copy> ObjectSlots<I> {
         self.device.store(native.device(), Ordering::Relaxed);
         // Release: a reader of an old handle whose acquire load sees this native slot then
         // sees the word of the slot past its generation (`live`): the release of the slot by
-        // the former occupant wrote that word before it put the slot in the free queue, whose
-        // push happens before the take of this thread that read it. The word below publishes
-        // the slot to every other reader.
+        // the former occupant wrote that word before it gave the slot back to the stock of
+        // ranks, whose release push happens before the acquire pop of this thread that took
+        // it. The word below publishes the slot to every other reader.
         self.natives[slot].store(
             u64::from(native.generation()) << u32::BITS | u64::from(native.rank()),
             Ordering::Release,
         );
-        // Relaxed: the slot is this thread's alone since its take from the free queue.
+        // Relaxed: the slot is this thread's alone since its take from the stock of ranks.
         let generation = generation_of(self.words[slot].load(Ordering::Relaxed));
         // Release: whoever reads the word live (acquire) sees the native slot and the
         // information written above.
@@ -462,9 +502,9 @@ impl<I: Copy> ObjectSlots<I> {
     /// `gpu.use_after_destroy` while it retires, `gpu.stale_handle` once it is gone.
     ///
     /// Why no fence is needed: the native slot of a next occupant is stored with release,
-    /// after the release of this generation wrote the word past it and put the slot in the
-    /// free queue, whose push of an index happens before the take that reads it, as any safe
-    /// queue holds. An acquire load that reads that native slot synchronizes with its store,
+    /// after the release of this generation wrote the word past it and gave the slot back to
+    /// the stock of ranks, whose push (a compare-exchange with release) happens before the pop
+    /// that takes it (a compare-exchange with acquire). An acquire load that reads that native slot synchronizes with its store,
     /// so the release of this generation happens before it, and before the second load of the
     /// word, which then reads the generation changed, by the coherence of one atomic: the
     /// handle is refused. A read-modify-write of the word (the count of its dependants)
@@ -620,18 +660,29 @@ impl<I: Copy> ObjectSlots<I> {
     }
 
     /// Frees the retiring slot of `handle`, released by the realization: its generation
-    /// changes, so that no handle of before names its next occupant. What it kept.
+    /// changes, so that no handle of before names its next occupant. A slot whose generation
+    /// reached its end is never given back: exhausted, counted, never set to 1 again, so that
+    /// a stale handle never names a next occupant. What it kept.
     pub(crate) fn release(&self, handle: RawHandle) -> Option<I> {
         let slot = widen(handle.index());
         let kept = self.info().get_mut(slot).and_then(Option::take);
-        let next = handle.generation().get().checked_add(1).unwrap_or(1);
-        // Release: the next occupant, published after its take from the free queue, follows
-        // the reading of what this one kept. The free word is written before the slot goes
-        // back to the free queue, never after: a command that reads the word again under the
+        let generation = handle.generation().get();
+        let next = generation.checked_add(1);
+        // Release: the next occupant, published after its take from the stock of ranks,
+        // follows the reading of what this one kept. The free word is written before the slot
+        // goes back to the stock, never after: a command that reads the word again under the
         // lock of the information (`held_at`, `native_held_at`) then never reads the word of
         // this occupant with the information of the next.
-        self.words[slot].store(word_of(next, FREE, 0), Ordering::Release);
-        self.put_back(handle.index());
+        self.words[slot].store(
+            word_of(next.unwrap_or(generation), FREE, 0),
+            Ordering::Release,
+        );
+        if next.is_some() {
+            self.put_back(handle.index());
+        } else {
+            // Relaxed: a count shown, never a proof.
+            self.exhausted.fetch_add(1, Ordering::Relaxed);
+        }
         kept
     }
 
@@ -662,7 +713,7 @@ impl<I: Copy> ObjectSlots<I> {
     /// answer comes from it. For a slot held, the word is read again under the lock of the
     /// information, and the answer is made of that second read only: `release` takes the
     /// information out under that lock before it writes the free word, then gives the slot
-    /// back to the free queue, from which only the next creation takes it; `publish` writes the
+    /// back to the stock of ranks, from which only the next creation takes it; `publish` writes the
     /// information of the next occupant under that lock before its live word. A word and an
     /// information read under the lock are therefore those of one occupant.
     fn reading<R>(&self, index: u32, read: impl FnOnce(&I) -> R) -> Option<(u64, NativeSlot, R)> {
@@ -844,11 +895,11 @@ impl DeviceObjects {
         budget.take(upload.taken());
         Ok(Self {
             queues: QueueMap::of(capabilities),
-            buffers: ObjectSlots::new("buffers", "gpu.objects.max_buffers", sizes.max_buffers),
-            textures: ObjectSlots::new("textures", "gpu.objects.max_textures", sizes.max_textures),
-            heaps: ObjectSlots::new("heaps", "gpu.objects.max_heaps", sizes.max_heaps),
-            views: ObjectSlots::new("views", "gpu.table.resource_slots", sizes.resource_slots),
-            samplers: ObjectSlots::new("samplers", "gpu.table.sampler_slots", sizes.sampler_slots),
+            buffers: ObjectSlots::new("buffers", "gpu.objects.max_buffers", sizes.max_buffers)?,
+            textures: ObjectSlots::new("textures", "gpu.objects.max_textures", sizes.max_textures)?,
+            heaps: ObjectSlots::new("heaps", "gpu.objects.max_heaps", sizes.max_heaps)?,
+            views: ObjectSlots::new("views", "gpu.table.resource_slots", sizes.resource_slots)?,
+            samplers: ObjectSlots::new("samplers", "gpu.table.sampler_slots", sizes.sampler_slots)?,
             blocks: HeapBlocks::new(&sizes)?,
             budget,
             upload,
@@ -965,6 +1016,21 @@ impl GpuDevice {
     pub fn waiting_on_views(&self) -> u32 {
         // Relaxed: a count shown, never a proof.
         self.objects.waiting_on_views.load(Ordering::Relaxed)
+    }
+
+    /// The cases of names of its tables exhausted since the opening, their generation at its
+    /// end, which serve no more: `retire.exhausted_slots` of `gpu.status`. Five atomic loads.
+    pub fn exhausted_slots(&self) -> u32 {
+        let objects = &self.objects;
+        [
+            objects.buffers.exhausted_count(),
+            objects.textures.exhausted_count(),
+            objects.heaps.exhausted_count(),
+            objects.views.exhausted_count(),
+            objects.samplers.exhausted_count(),
+        ]
+        .into_iter()
+        .fold(0, u32::saturating_add)
     }
 
     /// Its upload ring.

@@ -213,6 +213,9 @@ pub(crate) struct RetireStatus {
     /// The buffers and textures destroyed that wait on their views, which hold them until they
     /// are destroyed too; 0 without a device.
     pub(crate) waiting_on_views: u32,
+    /// The cases of names exhausted since the opening, their generation at its end: they serve no
+    /// more; 0 without a device.
+    pub(crate) exhausted_slots: u32,
 }
 
 /// One adapter, as `gpu.adapter.list` says it.
@@ -499,6 +502,7 @@ impl GpuState {
             Ok(device) => {
                 let mut status = self.status.clone();
                 status.retire.waiting_on_views = device.waiting_on_views();
+                status.retire.exhausted_slots = device.exhausted_slots();
                 status.encode = encode_status_of(&device);
                 status.kept = kept_status_of(&device);
                 status
