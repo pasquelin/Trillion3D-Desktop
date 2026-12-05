@@ -509,6 +509,8 @@ impl World {
             declare_account(ENTITIES_ACCOUNT).map_err(|_| EcsError::NoMemoryAccount)?;
         let log_account = declare_account(LOG_ACCOUNT).map_err(|_| EcsError::NoMemoryAccount)?;
         let tables = TypeTables::of(types)?;
+        let relation_count = tables.relations_by_name.len();
+        let keyed_count = tables.keyed_keys.len();
         let mut keyed = Vec::with_capacity(types.len());
         let mut pairs = Vec::with_capacity(types.len());
         for key in types.keys() {
@@ -591,9 +593,10 @@ impl World {
             inserting: Vec::with_capacity(types.len()),
             cascade: Vec::new(),
             sources: Vec::new(),
-            // Of the types at most: room made once.
-            live_relations: Vec::with_capacity(types.len()),
-            live_keyed: Vec::with_capacity(types.len()),
+            // Of the types of link and the keyed types at most: room made once, made again
+            // by `rekey`.
+            live_relations: Vec::with_capacity(relation_count),
+            live_keyed: Vec::with_capacity(keyed_count),
             records: Vec::new(),
             doomed: BitSet::with_capacity(0),
             apply: ApplyState::default(),
@@ -3199,6 +3202,10 @@ struct Rekeyed {
     staged: Vec<ComponentKey>,
     wanting: Vec<(ComponentKey, &'static ComponentDecl)>,
     inserting: Vec<Inserting>,
+    /// The room of the lists a destruction fills, for the count of the new types of link and
+    /// keyed types.
+    live_relations: Vec<ComponentKey>,
+    live_keyed: Vec<ComponentKey>,
     /// The room of the lists of the plan of application at the new keys, for a world that
     /// applied deferred changes already.
     apply_room: Option<ApplyRoom>,
@@ -3238,6 +3245,8 @@ impl Rekeyed {
             world.rules.events_retention_steps,
         )?;
         let tables = TypeTables::of(types)?;
+        let live_relations = Vec::with_capacity(tables.relations_by_name.len());
+        let live_keyed = Vec::with_capacity(tables.keyed_keys.len());
         let page_bytes = world.rules.facts.page_bytes;
         let account = cells.stores.account();
         let mut keyed = Vec::with_capacity(types.len());
@@ -3263,6 +3272,8 @@ impl Rekeyed {
             staged: Vec::with_capacity(types.len()),
             wanting: Vec::with_capacity(types.len()),
             inserting: Vec::with_capacity(types.len()),
+            live_relations,
+            live_keyed,
             apply_room: world.apply.room_for(types.len()),
         })
     }
@@ -3339,6 +3350,8 @@ impl World {
             staged,
             wanting,
             inserting,
+            live_relations,
+            live_keyed,
             apply_room,
         } = made;
         let archetype_count = u32::try_from(archetypes.len()).unwrap_or(u32::MAX);
@@ -3362,6 +3375,8 @@ impl World {
         self.staged = staged;
         self.wanting = wanting;
         self.inserting = inserting;
+        self.live_relations = live_relations;
+        self.live_keyed = live_keyed;
         if let Some(room) = apply_room {
             self.apply.rekey(&map, room);
         }
@@ -4149,6 +4164,91 @@ mod tests {
             }
             assert!(world.cells.entities()?.locate(besides).is_ok());
         }
+        Ok(())
+    }
+
+    /// A second link that destroys its source with its target.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "bind.clasp")]
+    struct Clasp;
+
+    impl Component for Clasp {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Clasp>().with_relation(
+            RelationDecl::unordered(RelationTargets::Many, OnTargetDestroyed::DestroySource),
+        );
+    }
+
+    /// A second link that is only removed with its target.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "bind.strap")]
+    struct Strap;
+
+    impl Component for Strap {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Strap>().with_relation(
+            RelationDecl::unordered(RelationTargets::Many, OnTargetDestroyed::Remove),
+        );
+    }
+
+    /// A second keyed type.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "bind.mark")]
+    struct Mark(u32);
+
+    impl Component for Mark {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Mark>().with_storage(Storage::Keyed);
+    }
+
+    static BIND_TYPES: ComponentSet = ComponentSet {
+        module: "bind",
+        components: &[Clasp::DECL, Strap::DECL, Mark::DECL],
+    };
+
+    /// A chain of `count` entities (`chain`), each also tied to the one before and holding a
+    /// memo; with `bound`, each also clasped and strapped to the one before and holding a mark.
+    /// The first, destroyed, takes all the others with it.
+    fn knot(world: &mut World, count: u32, bound: bool) -> Result<EntityHandle, EcsError> {
+        let types = world.types().clone();
+        let key = |decl| types.key_of_decl(decl).ok_or(EcsError::UnknownType);
+        let chain = chain(world, count)?;
+        let tie = key(Tie::DECL)?;
+        for (at, &entity) in chain.iter().enumerate() {
+            world.insert_now(entity, Memo(1))?;
+            if bound {
+                world.insert_now(entity, Mark(1))?;
+            }
+            let Some(&target) = at.checked_sub(1).and_then(|before| chain.get(before)) else {
+                continue;
+            };
+            world.relate_now(tie, entity, target, &Tie)?;
+            if bound {
+                world.relate_now(key(Clasp::DECL)?, entity, target, &Clasp)?;
+                world.relate_now(key(Strap::DECL)?, entity, target, &Strap)?;
+            }
+        }
+        chain.first().copied().ok_or(EcsError::NoSuchRow)
+    }
+
+    /// The lists a destruction fills are made again for the types of link and the keyed types
+    /// of new keys: the first destruction after a rekey that adds such types, with something
+    /// in each of their stores, allocates nothing.
+    #[test]
+    fn a_destruction_after_a_rekey_that_adds_types_allocates_nothing() -> Result<(), EcsError> {
+        let mut world = world_of(&[&MOVE_TYPES, &FALL_TYPES])?;
+        // Every other list of a destruction given its room, by a larger knot.
+        let root = knot(&mut world, 16, false)?;
+        world.destroy_now(root)?;
+        let mut registry = TypeRegistry::new();
+        registry.declare(&MOVE_TYPES);
+        registry.declare(&FALL_TYPES);
+        registry.declare(&BIND_TYPES);
+        world.rekey(&registry.freeze()?)?;
+        let root = knot(&mut world, 4, true)?;
+        let mut outcome = Ok(());
+        let counted = allocation_counter::measure(|| outcome = world.destroy_now(root));
+        outcome?;
+        assert_eq!(counted.count_total, 0);
+        assert!(world.cells.entities()?.locate(root).is_err());
         Ok(())
     }
 }
