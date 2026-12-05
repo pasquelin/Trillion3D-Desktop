@@ -1,0 +1,1070 @@
+//! The commands that read the card back to the processor (§9, §3.13): `gpu.queue.wait`,
+//! `gpu.resource.read` and `gpu.texture.export`. Each runs as a background job of the commands,
+//! on the scheduler, never on a thread of the image: its preparation, at node S2, takes the
+//! device of the module weakly; its job reaches it for the time of its one step.
+//!
+//! A read checks the resource before anything is made (its use `copy_source`, its format for a
+//! file, its bytes against `gpu.read.max_bytes`), makes a ring of reading back of one case of
+//! its own, records a pass of copy without a region, submits it off the image on the main queue
+//! (`submit_background`), after the highest value submitted on each other native queue that the
+//! card has not reached, so that it reads what every queue submitted before it, waits for its
+//! value (`wait_until`), takes its bytes in a callback that copies the rows tight, and gives its
+//! ring back. Every wait of the job is bounded by
+//! `gpu.wait.max_ms`, counted once from its start.
+
+use std::sync::{Arc, Weak};
+use std::time::Instant;
+
+use t3dd_base::{ErrorCode, ErrorMessage, HasErrorCode, MessageTemplate, NanoDuration};
+use t3dd_command::{
+    CommandError, ControlCtx, FileWrite, JobCtx, Prepared, StoragePath, StorageRoot,
+};
+
+use crate::commands::memory::{Described, handle_named, refusal_without_device};
+use crate::commands::refusal_without_state;
+use crate::commands::status::{CLOSED_DETAIL, GpuState};
+use crate::device::GpuDevice;
+use crate::memory::kinds::{BufferUsage, DeviceObject, TextureFormat, TextureUsage};
+use crate::model::error::GpuError;
+use crate::model::handles::{BufferId, TextureId};
+use crate::queue::QueueRole;
+use crate::queue::timeline::TimelinePoint;
+use crate::readback::{ReadOutcome, ReadSource, ReadTicket, ReadbackRing};
+use crate::submit::{BackgroundState, BackgroundSubmit};
+use crate::tape::format::{BufferRange, BufferRef, EXTENT_AXES, TextureRegion};
+use crate::tape::recorder::{CommandTape, PassHeader, PassRegion};
+use crate::watch::nanos_of;
+
+/// Fixed (structure): the name of the pass of copy of a read, in the reports of a skipped
+/// command: the commands record no other pass.
+const READ_PASS: u32 = 0;
+
+/// Fixed (structure): the bytes of a texel of the PNG file `gpu.texture.export` writes, eight
+/// bits for each of red, green, blue and alpha.
+const PNG_TEXEL_BYTES: usize = 4;
+
+/// Fixed (format): the bytes of red and of blue in a texel of `bgra8_unorm`, swapped into the
+/// order of a PNG file.
+const SWAPPED_CHANNELS: (usize, usize) = (0, 2);
+
+/// Fixed (format): the longest handle of a resource or of a surface named in an argument of
+/// the commands of the layer, in bytes: `<kind>:<index>v<generation>`, its kind a word and its
+/// two numbers of 32 bits, holds under it.
+pub(crate) const HANDLE_ARG_MAX_BYTES: u32 = 64;
+
+/// Fixed (format): the longest path of a file named in an argument of the commands of the
+/// layer, in bytes, the bound the commands of the base give their paths.
+pub(crate) const PATH_ARG_MAX_BYTES: u32 = 4096;
+
+/// A refusal of the layer, as a command answers it: its code, and its text.
+static GPU_REFUSAL: MessageTemplate =
+    MessageTemplate::checked("{refusal}", &["refusal"], None, None);
+
+/// `error` as the answer of a command, its code kept.
+pub(crate) fn gpu_refusal(error: &GpuError) -> CommandError {
+    refusal_said(error.code(), error.to_string())
+}
+
+/// A refusal of code `code`, said by `text`.
+fn refusal_said(code: ErrorCode, text: String) -> CommandError {
+    CommandError::new(code, ErrorMessage::built(&GPU_REFUSAL, text, Vec::new()))
+}
+
+/// What the preparation of a read hands to its job: the device of the module, weakly, which
+/// keeps nothing alive.
+struct DeviceOfJob(Weak<GpuDevice>);
+
+/// The preparation of every command of this file, at node S2: the device of the module,
+/// handed weakly to the job; without a state of the module or a device, the refusal of the
+/// call, and no job.
+pub(crate) fn hand_the_device(ctx: &mut ControlCtx<'_>) -> Result<Prepared, CommandError> {
+    let device = ctx
+        .with_module_state::<GpuState, _>(|state| {
+            state
+                .device()
+                .map(|device| Arc::downgrade(&device))
+                .map_err(|missing| refusal_without_device(missing, state))
+        })
+        .map_err(|missing| refusal_without_state(ctx.registry(), missing))??;
+    Ok(Prepared::Job(Box::new(DeviceOfJob(device))))
+}
+
+/// The device the preparation handed to the job, for the time of its step; `unavailable` once
+/// the module that owned it is gone.
+pub(crate) fn device_of_job(ctx: &mut JobCtx<'_>) -> Result<Arc<GpuDevice>, CommandError> {
+    ctx.handed()
+        .and_then(|handed| handed.downcast_ref::<DeviceOfJob>())
+        .and_then(|handed| handed.0.upgrade())
+        .ok_or_else(|| {
+            CommandError::new(
+                t3dd_command::codes::UNAVAILABLE,
+                t3dd_base::message!(
+                    "{reason}",
+                    reason = CLOSED_DETAIL;
+                    hint_command = "gpu.status"
+                ),
+            )
+        })
+}
+
+/// What a read copies back: a range of a buffer, or a place of a texture.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ReadWhat {
+    /// `bytes` of `buffer` from `offset`.
+    Buffer {
+        /// The buffer.
+        buffer: BufferId,
+        /// The first byte.
+        offset: u64,
+        /// The bytes.
+        bytes: u64,
+    },
+    /// The texels of `extent` from `from`, of `format`.
+    Texture {
+        /// The texture, its level, its layer and the corner.
+        from: TextureRegion,
+        /// A width and a height.
+        extent: [u32; EXTENT_AXES],
+        /// The format of the texture.
+        format: TextureFormat,
+    },
+}
+
+impl ReadWhat {
+    /// The bytes of a row as the reader receives them, tight; the whole for a buffer.
+    fn tight_row(self) -> u64 {
+        match self {
+            Self::Buffer { bytes, .. } => bytes,
+            Self::Texture { extent, format, .. } => {
+                u64::from(extent[0]).saturating_mul(format.texel_bytes())
+            }
+        }
+    }
+
+    /// The rows; one for a buffer.
+    fn rows(self) -> u64 {
+        match self {
+            Self::Buffer { .. } => 1,
+            Self::Texture { extent, .. } => u64::from(extent[1]),
+        }
+    }
+
+    /// The bytes the case of its ring holds: its rows at the step of a copy for a texture.
+    fn case_bytes(self, align: u64) -> u64 {
+        match self {
+            Self::Buffer { bytes, .. } => bytes,
+            Self::Texture { .. } => self
+                .tight_row()
+                .next_multiple_of(align.max(1))
+                .saturating_mul(self.rows()),
+        }
+    }
+
+    /// The source of its read back.
+    fn source(self) -> ReadSource {
+        match self {
+            Self::Buffer {
+                buffer,
+                offset,
+                bytes,
+            } => ReadSource::Buffer(BufferRange {
+                buffer: BufferRef::Buffer(buffer),
+                offset,
+                bytes,
+            }),
+            Self::Texture {
+                from,
+                extent,
+                format,
+            } => ReadSource::Texture {
+                from,
+                extent,
+                format,
+            },
+        }
+    }
+}
+
+/// The part of a resource a read asks: all of it, a range of a buffer, or a place of a texture.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ReadPart {
+    /// A whole buffer, or the level `mip` of the layer `layer` of a texture, whole.
+    Whole {
+        /// The level of a texture.
+        mip: u32,
+        /// The layer of a texture.
+        layer: u32,
+    },
+    /// `bytes` of a buffer from `offset`.
+    Range {
+        /// The first byte.
+        offset: u64,
+        /// The bytes.
+        bytes: u64,
+    },
+    /// The texels of `extent` from `(x, y)` of the level `mip` of the layer `layer`.
+    Region {
+        /// The level.
+        mip: u32,
+        /// The layer.
+        layer: u32,
+        /// The corner.
+        corner: [u32; EXTENT_AXES],
+        /// A width and a height.
+        extent: [u32; EXTENT_AXES],
+    },
+}
+
+/// What a read of `part` of `object` on `device` copies back, checked before anything is made:
+/// the resource held, its use `copy_source`, the part inside it, and its bytes at most `limit`.
+///
+/// # Errors
+///
+/// `gpu.stale_handle` for a resource the device does not hold; `gpu.usage_mismatch`, naming
+/// `copy_source`, for a resource made without it, or for a part of the other sort;
+/// `gpu.out_of_bounds` for a part outside the resource, or past `limit`.
+pub(crate) fn read_of(
+    device: &GpuDevice,
+    object: DeviceObject,
+    part: ReadPart,
+    limit: u64,
+) -> Result<ReadWhat, GpuError> {
+    let Some((entry, Some(described), _)) = device.described(object) else {
+        return Err(GpuError::StaleHandle {
+            object: "the resource read",
+        });
+    };
+    let what = match (object, described, part) {
+        (DeviceObject::Buffer(buffer), Described::Buffer(usage), part) => {
+            if !usage.contains(BufferUsage::COPY_SOURCE) {
+                return Err(GpuError::UsageMismatch {
+                    what: "a read of a buffer made without copy_source",
+                });
+            }
+            let (offset, bytes) = match part {
+                ReadPart::Whole { .. } => (0, entry.bytes),
+                ReadPart::Range { offset, bytes } => (offset, bytes),
+                ReadPart::Region { .. } => {
+                    return Err(GpuError::UsageMismatch {
+                        what: "a region of texels in a buffer",
+                    });
+                }
+            };
+            if bytes == 0
+                || offset
+                    .checked_add(bytes)
+                    .is_none_or(|end| end > entry.bytes)
+            {
+                return Err(GpuError::OutOfBounds {
+                    what: "a range read outside its buffer",
+                });
+            }
+            ReadWhat::Buffer {
+                buffer,
+                offset,
+                bytes,
+            }
+        }
+        (DeviceObject::Texture(texture), Described::Texture(shape), part) => {
+            if !shape.usage.contains(TextureUsage::COPY_SOURCE) {
+                return Err(GpuError::UsageMismatch {
+                    what: "a read of a texture made without copy_source",
+                });
+            }
+            let (mip, layer, corner, extent) = match part {
+                ReadPart::Whole { mip, layer } => (
+                    mip,
+                    layer,
+                    [0, 0],
+                    [level_side(shape.width, mip), level_side(shape.height, mip)],
+                ),
+                ReadPart::Region {
+                    mip,
+                    layer,
+                    corner,
+                    extent,
+                } => (mip, layer, corner, extent),
+                ReadPart::Range { .. } => {
+                    return Err(GpuError::UsageMismatch {
+                        what: "a range of bytes in a texture",
+                    });
+                }
+            };
+            let inside = |axis: usize, side: u32| {
+                corner[axis]
+                    .checked_add(extent[axis])
+                    .is_some_and(|end| extent[axis] > 0 && end <= level_side(side, mip))
+            };
+            if mip >= shape.mips
+                || layer >= shape.layers
+                || !inside(0, shape.width)
+                || !inside(1, shape.height)
+            {
+                return Err(GpuError::OutOfBounds {
+                    what: "a region read outside its texture",
+                });
+            }
+            ReadWhat::Texture {
+                from: TextureRegion {
+                    texture,
+                    mip,
+                    layer,
+                    x: corner[0],
+                    y: corner[1],
+                },
+                extent,
+                format: shape.format,
+            }
+        }
+        _ => {
+            return Err(GpuError::StaleHandle {
+                object: "the resource read",
+            });
+        }
+    };
+    let align = device.upload_align();
+    if what.case_bytes(align) > limit {
+        return Err(GpuError::OutOfBounds {
+            what: "a read past gpu.read.max_bytes or its limit_bytes",
+        });
+    }
+    Ok(what)
+}
+
+/// The side of the level `mip` of a texture whose first level has `side` texels: halved per
+/// level, one texel at least.
+fn level_side(side: u32, mip: u32) -> u32 {
+    side.checked_shr(mip).unwrap_or(0).max(1)
+}
+
+/// The time left before `until`; `gpu.wait_timed_out` once it passed.
+fn left_before(until: Instant, point: TimelinePoint) -> Result<NanoDuration, GpuError> {
+    let left = until.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(GpuError::WaitTimedOut {
+            value: point.value,
+            reached: 0,
+        });
+    }
+    Ok(NanoDuration(nanos_of(left)))
+}
+
+/// A ring of reading back of a command, given back as it drops, whatever became of the read.
+struct HeldRing<'d> {
+    device: &'d GpuDevice,
+    ring: ReadbackRing,
+}
+
+impl Drop for HeldRing<'_> {
+    fn drop(&mut self) {
+        // A case still written by the card (a read given up at a wait past `gpu.wait.max_ms`,
+        // its ticket abandoned first) leaves the ring to a service point, which gives it back
+        // once the copy ends. The ring is of this device and given back once, here: no other
+        // refusal comes.
+        let _ = self.device.release_readback_ring(&self.ring);
+    }
+}
+
+/// The ticket of a read not taken, given up: its case comes back once its writer is done.
+fn give_up(held: &HeldRing<'_>, ticket: ReadTicket) {
+    if let Ok(ReadOutcome::NotYet(ticket)) = held.ring.try_take(held.device, ticket, &mut |_| ()) {
+        let _ = held.ring.abandon(held.device, ticket);
+    }
+}
+
+/// Reads `what` back from `device`, its rows tight, waiting at most until `until`: off the
+/// image, on the thread of a job or of a tool.
+///
+/// # Errors
+///
+/// What the layer refused, with its code: the ring, the pass, the submission, the waits
+/// (`gpu.wait_timed_out` past `until`); the code of a submission refused at its queue; a copy
+/// skipped at its encoding (`gpu.stale_handle`, the resource gone); a device lost.
+pub(crate) fn read_tight(
+    device: &GpuDevice,
+    what: ReadWhat,
+    until: Instant,
+) -> Result<Vec<u8>, CommandError> {
+    let align = device.upload_align();
+    let ring = device
+        .create_readback_ring(1, what.case_bytes(align))
+        .map_err(|error| gpu_refusal(&error))?;
+    let held = HeldRing { device, ring };
+    let header = PassHeader {
+        pass: READ_PASS,
+        queue: QueueRole::Main,
+        region: PassRegion::without(),
+        accesses: &[],
+    };
+    let mut pass = device
+        .begin_copy(&header)
+        .map_err(|error| gpu_refusal(&error))?;
+    let ticket = pass
+        .read_back(&held.ring, what.source())
+        .map_err(|error| gpu_refusal(&error))?;
+    let tape = pass.finish().map_err(|error| gpu_refusal(&error))?;
+    let point = match submitted(device, &tape, until) {
+        Ok(point) => point,
+        Err(error) => {
+            give_up(&held, ticket);
+            return Err(error);
+        }
+    };
+    if let Err(error) = left_before(until, point).and_then(|left| device.wait_until(point, left)) {
+        give_up(&held, ticket);
+        return Err(gpu_refusal(&error));
+    }
+    let row_bytes = usize::try_from(ticket.row_bytes()).unwrap_or(usize::MAX);
+    let tight_row = usize::try_from(what.tight_row()).unwrap_or(usize::MAX);
+    let rows = usize::try_from(what.rows()).unwrap_or(usize::MAX);
+    let mut tight = vec![0; tight_row.saturating_mul(rows)];
+    let outcome = held.ring.try_take(device, ticket, &mut |case| {
+        for (row, out) in tight.chunks_exact_mut(tight_row.max(1)).enumerate() {
+            let start = row.saturating_mul(row_bytes);
+            if let Some(read) = case.get(start..start.saturating_add(tight_row)) {
+                out.copy_from_slice(read);
+            }
+        }
+    });
+    match outcome {
+        Ok(ReadOutcome::Ready) => Ok(tight),
+        Ok(ReadOutcome::NotYet(ticket)) => {
+            give_up(&held, ticket);
+            Err(gpu_refusal(&GpuError::WaitTimedOut {
+                value: point.value,
+                reached: device.completed(point.role),
+            }))
+        }
+        Ok(ReadOutcome::Unwritten) => Err(gpu_refusal(&GpuError::StaleHandle {
+            object: "the resource read, skipped at the encoding of its copy",
+        })),
+        Ok(ReadOutcome::Lost) => Err(lost()),
+        Err(refused) => {
+            give_up(&held, refused.ticket);
+            Err(gpu_refusal(&refused.error))
+        }
+    }
+}
+
+/// What a read answers on a device lost.
+fn lost() -> CommandError {
+    CommandError::new(
+        t3dd_command::codes::UNAVAILABLE,
+        t3dd_base::message!("the device is lost: the read did not take place"; hint_command = "gpu.status"),
+    )
+}
+
+/// What the copy of a read waits for, written into `waits`: for each role whose native queue is
+/// not the main one, the highest value the layer submitted on that queue while the card has not
+/// reached it, so that the copy reads what every queue submitted before it (§9). At most the
+/// roles less one; none when those queues have nothing in flight. Two roles on one native queue
+/// give the same point, which `submit_background` keeps once.
+fn other_queues_in_flight<'a>(
+    device: &GpuDevice,
+    waits: &'a mut [TimelinePoint; QueueRole::COUNT],
+) -> &'a [TimelinePoint] {
+    let queues = device.queues();
+    let main = queues.native(QueueRole::Main);
+    let mut count = 0;
+    for role in QueueRole::ALL {
+        let native = queues.native(role);
+        let point = TimelinePoint {
+            role,
+            value: device.last_submitted(native),
+        };
+        if native != main
+            && !device.reached(point)
+            && let Some(wait) = waits.get_mut(count)
+        {
+            *wait = point;
+            count += 1;
+        }
+    }
+    waits.get(..count).unwrap_or(&[])
+}
+
+/// Submits `tape` off the image on the main queue, after the highest value submitted on each
+/// other native queue that the card has not reached, and gives the point of its value; queued
+/// behind a token held, waits for service points until it leaves, at most until `until`. A
+/// background reservoir empty, or no case of ticket free, is tried again after the next service
+/// point, the tape never encoded twice.
+fn submitted(
+    device: &GpuDevice,
+    tape: &CommandTape,
+    until: Instant,
+) -> Result<TimelinePoint, CommandError> {
+    let mut waits = [TimelinePoint {
+        role: QueueRole::Main,
+        value: 0,
+    }; QueueRole::COUNT];
+    let waits = other_queues_in_flight(device, &mut waits);
+    let ticket = loop {
+        match device.submit_background(QueueRole::Main, &[tape], waits, None) {
+            Ok(BackgroundSubmit::Submitted(point)) => return Ok(point),
+            Ok(BackgroundSubmit::Queued(ticket)) => break ticket,
+            Err(GpuError::PoolExhausted { .. } | GpuError::QueueBusy) => {
+                next_service_point(device, until)?;
+            }
+            Err(error) => return Err(gpu_refusal(&error)),
+        }
+    };
+    loop {
+        match device
+            .background_state(ticket)
+            .map_err(|error| gpu_refusal(&error))?
+        {
+            BackgroundState::Submitted(point) => return Ok(point),
+            BackgroundState::Pending => next_service_point(device, until)?,
+            BackgroundState::Refused(code) => return Err(refused_at_queue(code)),
+            BackgroundState::Lost => return Err(lost()),
+        }
+    }
+}
+
+/// Waits for the end of the next service point of `device`, at most until `until`; the box of
+/// the waits full, the refusal ends the read at once (`gpu.table_full`).
+pub(crate) fn next_service_point(device: &GpuDevice, until: Instant) -> Result<(), CommandError> {
+    let nothing = TimelinePoint {
+        role: QueueRole::Main,
+        value: 0,
+    };
+    let left = left_before(until, nothing).map_err(|error| gpu_refusal(&error))?;
+    device
+        .wait_service_point(left)
+        .map_err(|error| gpu_refusal(&error))?;
+    Ok(())
+}
+
+/// A submission refused at its queue, with the code its case says.
+fn refused_at_queue(code: ErrorCode) -> CommandError {
+    CommandError::new(
+        code,
+        t3dd_base::message!("the copy of the read was refused at its queue"; hint_command = "gpu.status"),
+    )
+}
+
+/// The texels of a whole level of a texture of `format`, one a PNG file of eight bits holds
+/// ([`png_holds`], checked before), as rows of red, green, blue and alpha of eight bits, from
+/// `tight`, its rows tight in its format: the channels swapped in place for `bgra8_unorm`.
+fn rgba_of(format: TextureFormat, mut tight: Vec<u8>) -> Vec<u8> {
+    if format == TextureFormat::Bgra8Unorm {
+        for texel in tight.as_chunks_mut::<PNG_TEXEL_BYTES>().0 {
+            texel.swap(SWAPPED_CHANNELS.0, SWAPPED_CHANNELS.1);
+        }
+    }
+    tight
+}
+
+/// Whether a PNG file of eight bits holds the texels of `format`.
+///
+/// # Errors
+///
+/// `gpu.invalid_description` for a format other than `rgba8_unorm` and `bgra8_unorm`.
+fn png_holds(format: TextureFormat) -> Result<(), GpuError> {
+    match format {
+        TextureFormat::Rgba8Unorm | TextureFormat::Bgra8Unorm => Ok(()),
+        TextureFormat::Rgba16Float
+        | TextureFormat::Rgba32Float
+        | TextureFormat::R32Float
+        | TextureFormat::Depth32Float => Err(GpuError::InvalidDescription {
+            reason: "a PNG file of eight bits holds rgba8_unorm and bgra8_unorm only",
+        }),
+    }
+}
+
+/// The PNG file of the level `mip` of the layer `layer` of `texture` on `device`, read back
+/// tight, waiting at most until `until`; its width and height.
+///
+/// # Errors
+///
+/// Those of `read_of` and of `read_tight`; `gpu.invalid_description` for a format a PNG file of
+/// eight bits does not hold, before anything is made; `command.internal` for an encoding the
+/// PNG writer refused.
+pub(crate) fn texture_png(
+    device: &GpuDevice,
+    texture: TextureId,
+    (mip, layer): (u32, u32),
+    until: Instant,
+) -> Result<(Vec<u8>, [u32; EXTENT_AXES]), CommandError> {
+    let what = read_of(
+        device,
+        DeviceObject::Texture(texture),
+        ReadPart::Whole { mip, layer },
+        device.watch.read_max_bytes(),
+    )
+    .map_err(|error| gpu_refusal(&error))?;
+    let ReadWhat::Texture { extent, format, .. } = what else {
+        return Err(gpu_refusal(&GpuError::StaleHandle {
+            object: "the texture exported",
+        }));
+    };
+    // Refused before the ring is made.
+    png_holds(format).map_err(|error| gpu_refusal(&error))?;
+    let tight = read_tight(device, what, until)?;
+    let rgba = rgba_of(format, tight);
+    let png = png_file(extent, &rgba)
+        .map_err(|error| refusal_said(t3dd_command::codes::INTERNAL, error.to_string()))?;
+    Ok((png, extent))
+}
+
+/// `rgba`, rows of `extent[0]` texels, `extent[1]` of them, as a PNG file of eight bits.
+fn png_file(extent: [u32; EXTENT_AXES], rgba: &[u8]) -> Result<Vec<u8>, png::EncodingError> {
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, extent[0], extent[1]);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(rgba)?;
+    writer.finish()?;
+    Ok(file)
+}
+
+/// The path `text` names: `<root>:<path>`, or a path in the project.
+pub(crate) fn export_path(text: &str) -> Result<StoragePath, CommandError> {
+    StoragePath::parse(text)
+        .or_else(|| StoragePath::new(StorageRoot::Project, text))
+        .ok_or_else(|| {
+            CommandError::new(
+                t3dd_command::codes::INVALID_ARGUMENTS,
+                t3dd_base::message!(
+                    "the path {path} climbs out of its root or is empty",
+                    path = text
+                ),
+            )
+        })
+}
+
+/// The resource a command names by `handle`.
+fn named(handle: &str) -> Result<DeviceObject, CommandError> {
+    handle_named(handle).ok_or_else(|| {
+        CommandError::new(
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            t3dd_base::message!(
+                "the handle {handle} is not of the form <buffer|texture>:<index>v<generation>",
+                handle = handle;
+                hint_command = "gpu.resource.list"
+            ),
+        )
+    })
+}
+
+/// The logical queue `name` says.
+fn role_named(name: &str) -> Result<QueueRole, CommandError> {
+    QueueRole::ALL
+        .into_iter()
+        .find(|role| role.as_str() == name)
+        .ok_or_else(|| {
+            CommandError::new(
+                t3dd_command::codes::INVALID_ARGUMENTS,
+                t3dd_base::message!(
+                    "no logical queue is named {name}",
+                    name = name;
+                    hint_command = "gpu.queue.list"
+                ),
+            )
+        })
+}
+
+/// The instant past which a job of `device` stops waiting: `gpu.wait.max_ms` from now.
+pub(crate) fn deadline_of(device: &GpuDevice) -> Instant {
+    let now = Instant::now();
+    now.checked_add(core::time::Duration::from_nanos(device.watch.wait_max().0))
+        .unwrap_or(now)
+}
+
+/// What an export into a PNG file wrote.
+pub(crate) struct PngExported {
+    /// The path written; empty in a dry run.
+    pub(crate) path: String,
+    /// The width of the image.
+    pub(crate) width: u32,
+    /// The height of the image.
+    pub(crate) height: u32,
+    /// The bytes of the file.
+    pub(crate) bytes: u64,
+    /// The hash of the content of the file.
+    pub(crate) hash: String,
+}
+
+/// Writes the level `mip` of the layer `layer` of `texture` on `device` into a PNG file at
+/// `path`, by `ctx`, waiting at most `gpu.wait.max_ms`: the device let go before the file is
+/// written, which never holds it.
+///
+/// # Errors
+///
+/// Those of `texture_png`, then those of the writing of the file.
+pub(crate) fn export_png(
+    device: Arc<GpuDevice>,
+    texture: TextureId,
+    (mip, layer): (u32, u32),
+    path: &StoragePath,
+    ctx: &mut JobCtx<'_>,
+) -> Result<PngExported, CommandError> {
+    let (file, [width, height]) =
+        texture_png(&device, texture, (mip, layer), deadline_of(&device))?;
+    drop(device);
+    let written = ctx.replace_files(&[FileWrite { path, bytes: &file }])?;
+    let (bytes, hash) = written.files.first().map_or((0, String::new()), |file| {
+        (file.bytes, file.hash.to_string())
+    });
+    Ok(PngExported {
+        path: if written.dry_run {
+            String::new()
+        } else {
+            path.to_text()
+        },
+        width,
+        height,
+        bytes,
+        hash,
+    })
+}
+
+#[t3dd_command::command_set(module = "gpu")]
+mod set {
+    use t3dd_command::{CommandError, ControlCtx, JobCtx, JobStep, ObserveCtx, Plan, Prepared};
+
+    use t3dd_base::{NS_PER_MS, NanoDuration};
+
+    use super::{
+        DeviceObject, HANDLE_ARG_MAX_BYTES, PATH_ARG_MAX_BYTES, PngExported, ReadPart, deadline_of,
+        device_of_job, export_path, export_png, gpu_refusal, hand_the_device, named, read_of,
+        read_tight, role_named,
+    };
+    use crate::model::error::GpuError;
+    use crate::queue::QueueRole;
+    use crate::queue::timeline::TimelinePoint;
+
+    /// Fixed (format): the longest name of a logical queue (`QueueRole::as_str`), in bytes, read
+    /// off the queues at compile time: the bound of a queue named in an argument. The assertion
+    /// makes the cast exact.
+    const QUEUE_NAME_MAX_BYTES: u32 = {
+        let mut longest = 0;
+        let mut rank = 0;
+        while rank < QueueRole::ALL.len() {
+            let bytes = QueueRole::ALL[rank].as_str().len();
+            if bytes > longest {
+                longest = bytes;
+            }
+            rank += 1;
+        }
+        assert!(longest <= u32::MAX as usize);
+        longest as u32
+    };
+
+    /// The arguments of `gpu.queue.wait`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "gpu.queue_wait_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct QueueWaitArgs {
+        /// The logical queue, as `gpu.queue.list` names it.
+        #[reflect(length(1..=QUEUE_NAME_MAX_BYTES))]
+        pub(crate) queue: String,
+        /// The value waited for; the last submitted on its native queue when absent.
+        pub(crate) value: Option<u64>,
+        /// How long the wait lasts at most, in milliseconds; at most `gpu.wait.max_ms`.
+        pub(crate) timeout_ms: u32,
+    }
+
+    /// What `gpu.queue.wait` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "gpu.queue_wait_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct QueueWaitResult {
+        /// Whether the card reached the value before the delay passed.
+        pub(crate) reached: bool,
+        /// The value waited for.
+        pub(crate) value: u64,
+        /// The value the card reached on the queue at the end of the wait.
+        pub(crate) completed: u64,
+    }
+
+    /// Wait until the card reaches a value of a queue, at most a delay; answers whether it did.
+    ///
+    /// A background job, never on a thread of the image: it waits asleep for the value given,
+    /// or the last submitted on the native queue under the logical one, at most `timeout_ms`,
+    /// itself at most `gpu.wait.max_ms`. The delay passed is an answer, not a failure.
+    #[command(
+        name = "gpu.queue.wait",
+        effect = observe,
+        phase = background,
+        scope = global,
+        priority = interactive,
+        requires(gpu),
+        prepared_at_boundary = queue_wait_prepare,
+        example(args = "{\"queue\":\"main\",\"timeout_ms\":1000}"),
+    )]
+    fn gpu_queue_wait(
+        args: &QueueWaitArgs,
+        result: &mut QueueWaitResult,
+        ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        let device = device_of_job(ctx)?;
+        let role = role_named(&args.queue)?;
+        let native = device.queues().native(role);
+        let value = args.value.unwrap_or_else(|| device.last_submitted(native));
+        let timeout = NanoDuration(u64::from(args.timeout_ms).saturating_mul(NS_PER_MS));
+        result.reached = match device.wait_until(TimelinePoint { role, value }, timeout) {
+            Ok(()) => true,
+            Err(GpuError::WaitTimedOut { .. }) => false,
+            Err(error) => return Err(gpu_refusal(&error)),
+        };
+        result.value = value;
+        result.completed = device.completed(role);
+        Ok(JobStep::Done)
+    }
+
+    fn queue_wait_prepare(
+        _args: &QueueWaitArgs,
+        _result: &mut QueueWaitResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<Prepared, CommandError> {
+        hand_the_device(ctx)
+    }
+
+    /// A range of a buffer, as `gpu.resource.read` takes it.
+    #[t3dd_command::command_args]
+    #[reflect(name = "gpu.read_range", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct ReadRange {
+        /// The first byte.
+        pub(crate) offset: u64,
+        /// The bytes.
+        pub(crate) bytes: u64,
+    }
+
+    /// A place of a texture, as `gpu.resource.read` takes it.
+    #[t3dd_command::command_args]
+    #[reflect(name = "gpu.read_region", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct ReadRegion {
+        /// The level of detail.
+        pub(crate) mip: u32,
+        /// The layer.
+        pub(crate) layer: u32,
+        /// The left of the corner, in texels.
+        pub(crate) x: u32,
+        /// The top of the corner, in texels.
+        pub(crate) y: u32,
+        /// The width, in texels.
+        pub(crate) width: u32,
+        /// The height, in texels.
+        pub(crate) height: u32,
+    }
+
+    /// The arguments of `gpu.resource.read`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "gpu.resource_read_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct ResourceReadArgs {
+        /// The buffer or the texture, as `gpu.resource.list` writes its handle.
+        #[reflect(length(1..=HANDLE_ARG_MAX_BYTES))]
+        pub(crate) handle: String,
+        /// A range of a buffer; the whole buffer when absent.
+        pub(crate) range: Option<ReadRange>,
+        /// A place of a texture; its first level and layer, whole, when absent.
+        pub(crate) region: Option<ReadRegion>,
+        /// The most bytes read; `gpu.read.max_bytes` when absent, and never past it.
+        pub(crate) limit_bytes: Option<u64>,
+    }
+
+    /// What `gpu.resource.read` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "gpu.resource_read_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct ResourceReadResult {
+        /// The bytes read; for a texture, its rows one after the other, tight.
+        pub(crate) bytes: Vec<u8>,
+        /// The bytes of a row; all of them for a buffer.
+        pub(crate) row_bytes: u64,
+    }
+
+    /// Read the bytes of a buffer or of a texture back from the card, once its copy is done.
+    ///
+    /// A background job, never on a thread of the image: the resource checked (made with
+    /// `copy_source`, the part inside it, its bytes at most `limit_bytes` and
+    /// `gpu.read.max_bytes`) before anything is made, a copy submitted off the image on the main
+    /// queue behind what is submitted there, its value waited for at most `gpu.wait.max_ms`,
+    /// then its bytes; a texture's rows tight, in its format.
+    #[command(
+        name = "gpu.resource.read",
+        effect = observe,
+        phase = background,
+        scope = global,
+        priority = interactive,
+        requires(gpu),
+        prepared_at_boundary = resource_read_prepare,
+        example(args = "{\"handle\":\"buffer:0v1\"}"),
+        example(args = "{\"handle\":\"texture:0v1\",\"region\":{\"width\":4,\"height\":4}}"),
+    )]
+    fn gpu_resource_read(
+        args: &ResourceReadArgs,
+        result: &mut ResourceReadResult,
+        ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        let device = device_of_job(ctx)?;
+        let object = named(&args.handle)?;
+        let part = match (&args.range, &args.region) {
+            (Some(_), Some(_)) => {
+                return Err(CommandError::new(
+                    t3dd_command::codes::INVALID_ARGUMENTS,
+                    t3dd_base::message!(
+                        "a read takes a range of a buffer or a region of a texture, not both"
+                    ),
+                ));
+            }
+            (Some(range), None) => ReadPart::Range {
+                offset: range.offset,
+                bytes: range.bytes,
+            },
+            (None, Some(region)) => ReadPart::Region {
+                mip: region.mip,
+                layer: region.layer,
+                corner: [region.x, region.y],
+                extent: [region.width, region.height],
+            },
+            (None, None) => ReadPart::Whole { mip: 0, layer: 0 },
+        };
+        let most = device.watch.read_max_bytes();
+        let limit = args.limit_bytes.map_or(most, |asked| asked.min(most));
+        let what = read_of(&device, object, part, limit).map_err(|error| gpu_refusal(&error))?;
+        result.bytes = read_tight(&device, what, deadline_of(&device))?;
+        result.row_bytes = what.tight_row();
+        Ok(JobStep::Done)
+    }
+
+    fn resource_read_prepare(
+        _args: &ResourceReadArgs,
+        _result: &mut ResourceReadResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<Prepared, CommandError> {
+        hand_the_device(ctx)
+    }
+
+    /// The format of the file `gpu.texture.export` writes.
+    #[t3dd_command::command_args]
+    #[reflect(name = "gpu.export_format", default)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(crate) enum ExportFormat {
+        /// A PNG file of eight bits per channel.
+        #[default]
+        Png,
+    }
+
+    /// The arguments of `gpu.texture.export`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "gpu.texture_export_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct TextureExportArgs {
+        /// The texture, as `gpu.resource.list` writes its handle.
+        #[reflect(length(1..=HANDLE_ARG_MAX_BYTES))]
+        pub(crate) handle: String,
+        /// Where the file is written: `<root>:<path>`, or a path in the project.
+        #[reflect(length(1..=PATH_ARG_MAX_BYTES))]
+        pub(crate) path: String,
+        /// The format of the file.
+        pub(crate) format: ExportFormat,
+        /// The level of detail written.
+        pub(crate) mip: u32,
+        /// The layer written.
+        pub(crate) layer: u32,
+    }
+
+    /// What `gpu.texture.export` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "gpu.texture_exported", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct TextureExported {
+        /// The path written; empty in a dry run.
+        pub(crate) path: String,
+        /// The width of the image, in texels.
+        pub(crate) width: u32,
+        /// The height of the image, in texels.
+        pub(crate) height: u32,
+        /// The bytes of the file.
+        pub(crate) bytes: u64,
+        /// The hash of the content of the file.
+        pub(crate) hash: String,
+    }
+
+    /// Write a level of a texture into a PNG file, once its copy back from the card is done.
+    ///
+    /// A background job, never on a thread of the image: the texture checked (made with
+    /// `copy_source`, of `rgba8_unorm` or `bgra8_unorm`, its bytes at most `gpu.read.max_bytes`)
+    /// before anything is made, its level copied off the image on the main queue, its value
+    /// waited for at most `gpu.wait.max_ms`, its rows taken tight, then the file written; a
+    /// file present at the path is kept in the common store of copies.
+    #[command(
+        name = "gpu.texture.export",
+        effect = persist,
+        phase = background,
+        scope = global,
+        priority = background,
+        requires(gpu),
+        prepared_at_boundary = texture_export_prepare,
+        example(args = "{\"handle\":\"texture:0v1\",\"path\":\"project:capture.png\"}"),
+    )]
+    fn gpu_texture_export(
+        args: &TextureExportArgs,
+        result: &mut TextureExported,
+        ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        let path = export_path(&args.path)?;
+        let device = device_of_job(ctx)?;
+        let DeviceObject::Texture(texture) = named(&args.handle)? else {
+            return Err(gpu_refusal(&GpuError::UsageMismatch {
+                what: "an export of a resource that is not a texture",
+            }));
+        };
+        let PngExported {
+            path,
+            width,
+            height,
+            bytes,
+            hash,
+        } = export_png(device, texture, (args.mip, args.layer), &path, ctx)?;
+        *result = TextureExported {
+            path,
+            width,
+            height,
+            bytes,
+            hash,
+        };
+        Ok(JobStep::Done)
+    }
+
+    fn texture_export_prepare(
+        args: &TextureExportArgs,
+        _result: &mut TextureExported,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<Prepared, CommandError> {
+        export_path(&args.path)?;
+        hand_the_device(ctx)
+    }
+
+    /// What `gpu.texture.export` would write: the path; the texture is read only by the call.
+    #[plan]
+    fn gpu_texture_export_plan(
+        args: &TextureExportArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let path = export_path(&args.path)?;
+        Ok(Plan {
+            summary: format!(
+                "the level {} of the layer {} of {} would be written as a PNG file at {}; a file present there kept in the common store of copies",
+                args.mip,
+                args.layer,
+                args.handle,
+                path.to_text()
+            ),
+            ..Plan::default()
+        })
+    }
+}
+
+pub(crate) use set::SET;
+#[cfg(test)]
+pub(crate) use set::{QueueWaitResult, ResourceReadResult, TextureExported};
+
+#[cfg(test)]
+pub(crate) mod tests;

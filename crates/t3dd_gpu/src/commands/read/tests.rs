@@ -1,0 +1,260 @@
+use core::time::Duration;
+use std::time::Instant;
+
+use super::*;
+use crate::backend::DeviceOptions;
+use crate::backend::objects::NativeWait;
+use crate::memory::kinds::TextureDesc;
+use crate::memory::upload_ring::BackgroundRegion;
+use crate::retire::tests::{buffer_with, device, reference, texture_desc};
+use crate::settings::watch::{GpuReadbackSettings, WatchOptions};
+use crate::submit::tests::service_point;
+use crate::tape::format::{BufferTexels, TextureCopy};
+
+/// Fixed (structure): how long a read of the tests may wait; the reference reaches its values
+/// at the end of each submission.
+const TEST_WAIT: Duration = Duration::from_secs(5);
+
+/// A texture of `width` × `height` texels of `rgba8_unorm` made with `usage`, holding `texels`,
+/// sent through a background region of `device` and copied off the image.
+fn texture_holding(
+    device: &GpuDevice,
+    extent: [u32; 2],
+    usage: TextureUsage,
+    texels: &[u8],
+) -> TextureId {
+    service_point(device);
+    let mut leased = device
+        .begin_background_region()
+        .unwrap_or_else(|error| panic!("a lease: {error}"));
+    texture_sent(device, &mut leased, extent, usage, texels)
+}
+
+/// A texture of `width` × `height` texels of `rgba8_unorm` made with `usage`, holding `texels`,
+/// sent through the lease `leased` of `device` and copied off the image on the main queue.
+pub(crate) fn texture_sent(
+    device: &GpuDevice,
+    leased: &mut BackgroundRegion<'_>,
+    [width, height]: [u32; 2],
+    usage: TextureUsage,
+    texels: &[u8],
+) -> TextureId {
+    let texture = device
+        .create_texture(
+            &TextureDesc {
+                width,
+                height,
+                usage: usage.with(TextureUsage::COPY_DESTINATION),
+                ..texture_desc(1)
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let header = PassHeader {
+        pass: 1,
+        queue: QueueRole::Main,
+        region: leased.pass_region(),
+        accesses: &[],
+    };
+    let mut pass = device
+        .begin_copy(&header)
+        .unwrap_or_else(|error| panic!("a pass: {error}"));
+    let range = pass
+        .upload(texels.len(), &mut |bytes| {
+            assert!(bytes.write(0, texels).is_ok());
+        })
+        .unwrap_or_else(|error| panic!("an upload: {error}"));
+    pass.copy_texture(&TextureCopy::BufferToTexture {
+        from: BufferTexels {
+            range,
+            row_bytes: width * 4,
+        },
+        to: TextureRegion::corner(texture),
+        extent: [width, height],
+    });
+    let tape = pass
+        .finish()
+        .unwrap_or_else(|error| panic!("a tape: {error}"));
+    let sent = device.submit_background(QueueRole::Main, &[&tape], &[], Some(leased));
+    assert!(
+        matches!(sent, Ok(BackgroundSubmit::Submitted(_))),
+        "{sent:?}"
+    );
+    texture
+}
+
+/// The instant a read of the tests waits until.
+fn later() -> Instant {
+    Instant::now() + TEST_WAIT
+}
+
+#[test]
+fn a_texture_export_writes_its_rows_tight() {
+    let device = device(&DeviceOptions::default());
+    // A pattern of 3 × 2 texels of four bytes: rows of twelve bytes, fewer than the step of a
+    // copy, so that a case holds them apart.
+    let pattern: Vec<u8> = (1..=24).collect();
+    let texture = texture_holding(&device, [3, 2], TextureUsage::COPY_SOURCE, &pattern);
+    let align = device.upload_align();
+    assert!(align > 12, "the rows of the case are apart: {align}");
+    let (file, extent) = texture_png(&device, texture, (0, 0), later())
+        .unwrap_or_else(|error| panic!("an export: {error:?}"));
+    assert_eq!(extent, [3, 2]);
+    let decoder = png::Decoder::new(std::io::Cursor::new(file));
+    let mut reader = decoder
+        .read_info()
+        .unwrap_or_else(|error| panic!("a PNG file: {error}"));
+    let info = reader.info();
+    assert_eq!((info.width, info.height), (3, 2));
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    assert_eq!(info.bit_depth, png::BitDepth::Eight);
+    let mut read = vec![0; reader.output_buffer_size().unwrap_or(0)];
+    let frame = reader
+        .next_frame(&mut read)
+        .unwrap_or_else(|error| panic!("its image: {error}"));
+    read.truncate(frame.buffer_size());
+    assert_eq!(read[..12], pattern[..12], "the first row");
+    assert_eq!(read[12..], pattern[12..], "the second row, right after it");
+}
+
+#[test]
+fn a_read_without_copy_source_is_refused_by_name() {
+    // One place of ring, held: a read that made a ring would be refused for the table instead.
+    let device = device(&DeviceOptions {
+        watch: WatchOptions {
+            readback: GpuReadbackSettings { max_rings: 1 },
+            ..WatchOptions::default()
+        },
+        ..DeviceOptions::default()
+    });
+    let texture = texture_holding(&device, [2, 2], TextureUsage::SHADER_READ, &[7; 16]);
+    let held = device
+        .create_readback_ring(1, 64)
+        .unwrap_or_else(|error| panic!("the ring of the test: {error}"));
+    let Err(refused) = texture_png(&device, texture, (0, 0), later()) else {
+        panic!("an export of a texture without copy_source is refused");
+    };
+    assert_eq!(refused.0.code, crate::model::error::codes::USAGE_MISMATCH);
+    let text = format!("{refused:?}");
+    assert!(text.contains("copy_source"), "the use named: {text}");
+    assert_eq!(device.release_readback_ring(&held), Ok(()));
+}
+
+#[test]
+fn a_read_past_its_bound_is_refused_before_any_ring() {
+    let device = device(&DeviceOptions::default());
+    let texture = texture_holding(&device, [3, 2], TextureUsage::COPY_SOURCE, &[1; 24]);
+    let whole = ReadPart::Whole { mip: 0, layer: 0 };
+    let object = DeviceObject::Texture(texture);
+    assert!(read_of(&device, object, whole, u64::MAX).is_ok());
+    assert!(matches!(
+        read_of(&device, object, whole, 1),
+        Err(GpuError::OutOfBounds { .. })
+    ));
+    let outside = ReadPart::Region {
+        mip: 0,
+        layer: 0,
+        corner: [2, 0],
+        extent: [2, 1],
+    };
+    assert!(matches!(
+        read_of(&device, object, outside, u64::MAX),
+        Err(GpuError::OutOfBounds { .. })
+    ));
+}
+
+#[test]
+fn a_read_waits_for_every_queue() {
+    let device = device(&DeviceOptions::default());
+    let queues = device.queues();
+    let (main, copy) = (
+        queues.native(QueueRole::Main),
+        queues.native(QueueRole::Copy),
+    );
+    assert_ne!(main, copy, "the reference has a queue of copies of its own");
+    // A buffer written by a submission of the queue of copies, still in flight: the card holds
+    // that queue.
+    let buffer = buffer_with(&device, 64, BufferUsage::COPY_SOURCE);
+    let reference = reference(&device);
+    reference.hold_queue(copy, true);
+    let header = PassHeader {
+        pass: 1,
+        queue: QueueRole::Copy,
+        region: PassRegion::without(),
+        accesses: &[],
+    };
+    let mut pass = device
+        .begin_copy(&header)
+        .unwrap_or_else(|error| panic!("a pass: {error}"));
+    pass.fill_buffer(
+        BufferRange {
+            buffer: BufferRef::Buffer(buffer),
+            offset: 0,
+            bytes: 64,
+        },
+        0x0102_0304,
+    );
+    let tape = pass
+        .finish()
+        .unwrap_or_else(|error| panic!("a tape: {error}"));
+    let Ok(BackgroundSubmit::Submitted(written)) =
+        device.submit_background(QueueRole::Copy, &[&tape], &[], None)
+    else {
+        panic!("the write is submitted");
+    };
+    assert!(!device.reached(written), "the queue of copies is held");
+    // The copy of the read waits for the value of the queue of copies.
+    let what = read_of(
+        &device,
+        DeviceObject::Buffer(buffer),
+        ReadPart::Whole { mip: 0, layer: 0 },
+        u64::MAX,
+    )
+    .unwrap_or_else(|error| panic!("what to read: {error}"));
+    let read =
+        read_tight(&device, what, later()).unwrap_or_else(|error| panic!("a read: {error:?}"));
+    let mut waits = [NativeWait {
+        queue: main,
+        value: 0,
+    }; QueueRole::COUNT];
+    let count = reference.last_waits(main, &mut waits);
+    assert_eq!(
+        waits.get(..count),
+        Some(
+            &[NativeWait {
+                queue: copy,
+                value: written.value,
+            }][..]
+        ),
+        "the copy of the read waits for the queue of copies"
+    );
+    // The reference runs a submission as it comes and orders no queue after another: it held
+    // only the counter of the queue of copies, and the read had its bytes before that queue was
+    // let go. The order is proved by the waits noted above, not by the bytes, which say only
+    // that the copy read what the write wrote.
+    assert_eq!(read.len(), 64);
+    assert!(
+        read.as_chunks::<4>()
+            .0
+            .iter()
+            .all(|word| *word == 0x0102_0304_u32.to_le_bytes()),
+        "the bytes written"
+    );
+    // The queue of copies let go and its value reached: a read after it waits for no queue.
+    reference.hold_queue(copy, false);
+    reference.simulate_progress(copy, written.value);
+    assert!(device.reached(written));
+    let what = read_of(
+        &device,
+        DeviceObject::Buffer(buffer),
+        ReadPart::Whole { mip: 0, layer: 0 },
+        u64::MAX,
+    )
+    .unwrap_or_else(|error| panic!("what to read: {error}"));
+    read_tight(&device, what, later()).unwrap_or_else(|error| panic!("a read: {error:?}"));
+    assert_eq!(
+        reference.last_waits(main, &mut waits),
+        0,
+        "nothing in flight on another queue: the copy waits for none"
+    );
+}

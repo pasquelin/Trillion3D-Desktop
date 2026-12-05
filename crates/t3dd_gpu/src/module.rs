@@ -11,7 +11,9 @@ use core::any::Any;
 use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, ErrorMessage, HasErrorCode, HostProfile, MessageTemplate, NameKey};
+use t3dd_base::{
+    EngineError, ErrorMessage, HasErrorCode, HostProfile, MessageTemplate, MonotonicClock, NameKey,
+};
 use t3dd_ecs::World;
 use t3dd_journal::{JournalLevel, journal};
 use t3dd_module::{
@@ -40,6 +42,17 @@ use crate::settings::base::{
 use crate::settings::memory::{
     GpuBindSettings, GpuFlightSettings, GpuHandleSettings, GpuHeapSettings, GpuMemorySettings,
     GpuRetireSettings, GpuTableSettings, GpuUploadSettings, ObjectOptions, carry_memory_setting,
+};
+use crate::settings::metal::GpuMetalTimesSettings;
+use crate::settings::surface::{GpuSurfaceSettings, SurfaceOptions, carry_surface_setting};
+use crate::settings::tape::{
+    GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
+    TapeOptions, carry_tape_setting, check_reservoir,
+};
+use crate::settings::timing::GpuTimingSettings;
+use crate::settings::watch::{
+    GpuDeviceSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings, GpuWatchSettings,
+    WatchOptions, carry_watch_setting,
 };
 use crate::system::{AdapterChoice, GpuSystem};
 
@@ -70,7 +83,24 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
     GpuBindSettings::DECL,
     GpuMemorySettings::DECL,
     GpuHandleSettings::DECL,
+    GpuTapeSettings::DECL,
+    GpuEncodeSettings::DECL,
+    GpuKeptSettings::DECL,
+    GpuPushSettings::DECL,
+    GpuPoolSettings::DECL,
+    GpuReadbackSettings::DECL,
+    GpuWatchSettings::DECL,
+    GpuDeviceSettings::DECL,
+    GpuWaitSettings::DECL,
+    GpuReadSettings::DECL,
+    GpuSurfaceSettings::DECL,
+    GpuTimingSettings::DECL,
+    GpuMetalTimesSettings::DECL,
 ];
+
+/// Fixed (format): the setting that bounds how long the threads of the module take to end after
+/// its stop: the watcher closes the device, waiting once for the work in flight.
+const STOP_WAIT: &str = "gpu.device.close_wait_ms";
 
 /// The module `gpu`: the realizations the binary holds for its platform, and the reference
 /// backend when the build takes it. Its crate of module writes the one value
@@ -172,7 +202,8 @@ impl GpuModule {
     /// Opens the device of `values` on the first realization of `tried` that lists an adapter
     /// it may open, with what an earlier preparation of this life kept. When none does, the
     /// module is blocked by what every realization tried saw, those that listed nothing
-    /// counting none and said in the journal.
+    /// counting none and said in the journal. The system takes the clock of the engine the
+    /// values carry, which its device gives its surfaces.
     fn open(
         &self,
         values: &Values,
@@ -195,7 +226,12 @@ impl GpuModule {
                     .and_then(|backend| GpuSystem::new(backend, os_version)),
             };
             let mut system = match made {
-                Ok(system) => system,
+                Ok(mut system) => {
+                    if let Some(clock) = values.clock {
+                        system.set_clock(clock);
+                    }
+                    system
+                }
                 Err(error) => {
                     say_lists_none(realization.backend, &error.to_string());
                     continue;
@@ -412,6 +448,11 @@ struct Values {
     indirect: GpuIndirectSettings,
     path: GpuPathSettings,
     objects: ObjectOptions,
+    tapes: TapeOptions,
+    watch: WatchOptions,
+    surfaces: SurfaceOptions,
+    /// The clock of the engine the preparation gives; none outside a preparation.
+    clock: Option<MonotonicClock>,
 }
 
 impl Values {
@@ -438,6 +479,25 @@ impl Values {
                 memory: copy_of(context, GpuMemorySettings::DECL),
                 objects: copy_of(context, GpuHandleSettings::DECL),
             },
+            tapes: TapeOptions {
+                tape: copy_of(context, GpuTapeSettings::DECL),
+                encode: copy_of(context, GpuEncodeSettings::DECL),
+                kept: copy_of(context, GpuKeptSettings::DECL),
+                pools: copy_of(context, GpuPoolSettings::DECL),
+            },
+            watch: WatchOptions {
+                readback: copy_of(context, GpuReadbackSettings::DECL),
+                watch: copy_of(context, GpuWatchSettings::DECL),
+                device: copy_of(context, GpuDeviceSettings::DECL),
+                wait: copy_of(context, GpuWaitSettings::DECL),
+                read: copy_of(context, GpuReadSettings::DECL),
+            },
+            surfaces: SurfaceOptions {
+                surface: copy_of(context, GpuSurfaceSettings::DECL),
+                timing: copy_of(context, GpuTimingSettings::DECL),
+                metal: copy_of(context, GpuMetalTimesSettings::DECL),
+            },
+            clock: Some(context.clock()),
         }
     }
 
@@ -466,12 +526,16 @@ impl Values {
             capability,
             reason: BlockReason::ForcedNotCarried.text(),
         })?;
+        self.tapes.pool_counts()?;
         Ok(DeviceOptions {
             paths,
             metal_api: self.metal.api,
             vulkan_binding: self.vulkan.binding,
             runtime: None,
             objects: self.objects.clone(),
+            tapes: self.tapes.clone(),
+            watch: self.watch.clone(),
+            surfaces: self.surfaces.clone(),
         })
     }
 }
@@ -525,7 +589,10 @@ impl ModuleDefinition for GpuModule {
         declared.fact(facts::GPU_FACTS);
         declared.commands(&commands::SET);
         declared.commands(&commands::memory::SET);
+        declared.commands(&commands::read::SET);
+        declared.commands(&commands::surface::SET);
         declared.resources(&GPU_RESOURCES);
+        declared.stop_wait(STOP_WAIT);
         Ok(declared)
     }
 
@@ -541,6 +608,14 @@ impl ModuleDefinition for GpuModule {
                 state: GpuState::without_device(os_version),
             }));
         }
+        // Before anything is made: the worst image past the memory allowed is refused, and a
+        // reservoir brought under its ceiling is said.
+        check_reservoir(
+            context.facts(),
+            &values.tapes,
+            values.objects.flight.images_in_flight_capacity,
+        )
+        .map_err(|error| refusal(&error))?;
         let kept = context
             .take_kept()
             .and_then(|kept| kept.downcast::<Kept>().ok())
@@ -551,6 +626,13 @@ impl ModuleDefinition for GpuModule {
                 // What may fail is done on `Opened` whole: dropped, its device goes before its
                 // system.
                 let objects = ObjectService::new(context, &mut opened.device)?;
+                let opener = context.opener();
+                opened
+                    .device
+                    .start_watch(0, |spec, index, body| {
+                        opener.spawn_dedicated_indexed(spec, index, body)
+                    })
+                    .map_err(|error| refusal(&error))?;
                 let allow_software = values.adapter.allow_software;
                 let adapter_count = facts::publish_device(
                     context.facts_out(),
@@ -558,21 +640,22 @@ impl ModuleDefinition for GpuModule {
                     &opened.device,
                     allow_software,
                 )?;
-                let by = opened.by;
+                // Declared after `opened`, the device drops before the system it still holds.
+                let device = Arc::new(opened.device);
+                let state = GpuState::open(
+                    &opened.system,
+                    &device,
+                    opened.by,
+                    context.opener().service_requester(),
+                );
                 let live = Live {
-                    device: Arc::new(opened.device),
-                    system: opened.system,
+                    device: Some(device),
+                    system: Some(opened.system),
                     facts: context.facts_out().clone(),
                     allow_software,
                     adapter_count,
                     objects,
                 };
-                let state = GpuState::open(
-                    &live.system,
-                    &live.device,
-                    by,
-                    context.opener().service_requester(),
-                );
                 Ok(Box::new(Prepared {
                     live: Some(live),
                     state,
@@ -593,11 +676,15 @@ impl ModuleDefinition for GpuModule {
 
 /// A device open, and what its service needs: the outbox of the facts and what the count of
 /// the adapters was published as. The module alone owns the device, the state of its commands
-/// holding only a weak reference; declared first, it drops before the system that made it, on
-/// every end (a stop, a panic, the host dropped without a stop).
+/// holding only a weak reference; a tool, a job or a node may hold it a while longer. On every
+/// end, the system follows the device: given back to it, it drops after its realization, with
+/// the last reference to the device, whoever holds it. At a stop, both are taken out, the
+/// system given back and the device given to its watcher; on any other end (a panic, the host
+/// dropped without a stop), the drop of `Live` gives the system back, then lets the device go.
+/// Both are set from the preparation until one of these ends takes them.
 struct Live {
-    device: Arc<GpuDevice>,
-    system: GpuSystem,
+    device: Option<Arc<GpuDevice>>,
+    system: Option<GpuSystem>,
     facts: FactOutbox,
     allow_software: bool,
     adapter_count: u64,
@@ -605,11 +692,24 @@ struct Live {
     objects: ObjectService,
 }
 
+impl Drop for Live {
+    fn drop(&mut self) {
+        let Some(device) = self.device.take() else {
+            return;
+        };
+        if let Some(system) = self.system.take() {
+            device.keep_system(system);
+        }
+    }
+}
+
 impl Live {
     /// Reads the adapters again, as the reading `number` a command asked, and writes what it
     /// found in `state`; publishes the count again when it changed. Off the frame, at node S3.
     fn read_again(&mut self, state: &mut GpuState, number: u64) {
-        let Self { device, system, .. } = self;
+        let (Some(device), Some(system)) = (&self.device, &mut self.system) else {
+            return;
+        };
         let reading = system.reread_adapters();
         if let Err(error) = &reading {
             journal!(
@@ -685,8 +785,11 @@ impl RunningModule for Running {
         values: &dyn SettingSetValue,
         _ctx: &mut ServiceContext<'_>,
     ) {
-        if let Some(live) = &self.live {
-            carry_memory_setting(&live.device, values);
+        if let Some(device) = self.live.as_ref().and_then(|live| live.device.as_ref()) {
+            carry_memory_setting(device, values);
+            carry_tape_setting(device, values);
+            carry_watch_setting(device, values);
+            carry_surface_setting(device, values);
         }
     }
 
@@ -694,10 +797,16 @@ impl RunningModule for Running {
         let Some(live) = &mut self.live else {
             return;
         };
+        let Some(device) = &live.device else {
+            return;
+        };
         // The state, found once per service point: what the objects and the reading of the
         // adapters take, each marking it written only when it writes.
         let mut state = ctx.world.resource_mut::<GpuState>().ok();
-        live.objects.serve(&live.device, state.as_mut());
+        // Before the objects, whose service ends the service point and wakes the tools that
+        // wait for it: they find the reservoir grown.
+        device.serve_tapes();
+        live.objects.serve(device, state.as_mut());
         if let Some(state) = &mut state
             && let Some(number) = state.reread_due()
         {
@@ -707,11 +816,17 @@ impl RunningModule for Running {
 
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
         context.remove_resource(STATE_RESOURCE);
-        // No work is ever in flight on the device before submissions exist: it is given back
-        // here, before its system, without waiting.
-        drop(self);
+        // The device, its system given back, goes to its watcher, which closes it, waiting for
+        // the work in flight at most `gpu.device.close_wait_ms`, unless another holds it a while
+        // longer; its system drops after it, and the stop never waits.
+        let Self { live } = *self;
+        if let Some(mut live) = live
+            && let (Some(device), Some(system)) = (live.device.take(), live.system.take())
+        {
+            device.close_on_watcher(system);
+        }
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

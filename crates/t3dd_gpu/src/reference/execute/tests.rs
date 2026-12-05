@@ -1,0 +1,2036 @@
+use std::sync::Arc;
+
+use super::*;
+use crate::backend::DeviceOptions;
+use crate::backend::objects::{NativePlacement, ObjectBackend};
+use crate::binding::{ViewDesc, ViewResource};
+use crate::device::GpuDevice;
+use crate::encode::ImageTape;
+use crate::encode::tests::Images;
+use crate::memory::kinds::{BufferDesc, DeviceObject, MemoryKind, TextureDesc};
+use crate::model::handles::{BindIndex, BufferId, TextureId};
+use crate::queue::QueueRole;
+use crate::readback::{ReadOutcome, ReadSource};
+use crate::retire::tests::{buffer_desc, buffer_with, device, heap_desc, reference, texture_desc};
+use crate::settings::memory::{OBJECTS_LOWEST, RESOURCE_SLOTS_LOWEST, SAMPLER_SLOTS_LOWEST};
+use crate::tape::format::{
+    BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, IndirectBatch,
+    RenderPassDesc, StoreAction, TextureCopy, TextureRegion,
+};
+use crate::tape::kept::KeptTape;
+use crate::tape::kept::tests::resubmit;
+use crate::tape::recorder::{PassHeader, PassRegion};
+
+/// Fixed (test): the deadline of a wait that times out.
+const DEADLINE: Duration = Duration::from_millis(60);
+/// Fixed (test): the deadline of a wait a value reached ends long before; a lost wake
+/// fails the test instead of holding it.
+const PATIENCE: Duration = Duration::from_secs(5);
+/// Fixed (test): the main native queue of the reference.
+const MAIN: NativeQueue = NativeQueue(0);
+/// The header of a pass of these tests, on the main queue, region 0 of the upload ring.
+const HEADER: PassHeader<'static> = PassHeader {
+    pass: 3,
+    queue: QueueRole::Main,
+    region: PassRegion::image(0),
+    accesses: &[],
+};
+
+/// A buffer of `bytes` bytes on `device`, a source and a target of copies.
+fn buffer(device: &GpuDevice, bytes: u64) -> BufferId {
+    buffer_with(device, bytes, BufferUsage::COPY_SOURCE)
+}
+
+/// The native object of `word` on `device`.
+fn slot_of(device: &GpuDevice, word: HandleWord) -> NativeSlot {
+    match device.handles().resolve(word) {
+        Resolved::Live(slot) => slot,
+        other => panic!("a live object: {other:?}"),
+    }
+}
+
+/// The content of the object `word` names on `device`.
+fn content_of(device: &GpuDevice, word: HandleWord) -> Vec<u8> {
+    let slot = slot_of(device, word);
+    let mut read = Vec::new();
+    assert!(reference(device).read_content(slot, &mut |bytes| read = bytes.to_vec()));
+    read
+}
+
+/// The content of `buffer` on `device`.
+fn content(device: &GpuDevice, buffer: BufferId) -> Vec<u8> {
+    content_of(device, HandleWord::of(HandleKind::Buffer, buffer.raw()))
+}
+
+/// The content of `texture` on `device`.
+fn texture_content(device: &GpuDevice, texture: TextureId) -> Vec<u8> {
+    content_of(device, HandleWord::of(HandleKind::Texture, texture.raw()))
+}
+
+/// The whole of `buffer`, `bytes` long.
+fn whole(buffer: BufferId, bytes: u64) -> BufferRange {
+    BufferRange {
+        buffer: BufferRef::Buffer(buffer),
+        offset: 0,
+        bytes,
+    }
+}
+
+/// A tape of a pass of copies on `device`, what `record` writes.
+fn tape(
+    device: &GpuDevice,
+    record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
+) -> CommandTape {
+    let mut recorder = device
+        .begin_copy(&HEADER)
+        .unwrap_or_else(|error| panic!("a pass: {error}"));
+    record(&mut recorder);
+    recorder
+        .finish()
+        .unwrap_or_else(|error| panic!("a tape: {error}"))
+}
+
+/// Encodes `tapes` into a new batch of `kind` on the main queue: the batch and the report.
+fn encoded(
+    device: &GpuDevice,
+    tapes: &[&CommandTape],
+    kind: BatchKind,
+) -> (NativeBatch, EncodeReport) {
+    let mut batch = NativeBatch::empty(kind, MAIN);
+    let report = reference(device).encode(tapes, &device.handles(), 0, &mut batch);
+    (batch, report)
+}
+
+/// Submits `batch` alone on the main queue.
+fn submitted(device: &GpuDevice, batch: NativeBatch) -> Result<u64, GpuError> {
+    let mut list = BatchList::with_capacity(1);
+    assert!(list.push(batch).is_ok());
+    reference(device).submit(MAIN, &mut list, &[])
+}
+
+/// Encodes and submits `tapes` on the main queue: the report of the encoding.
+fn run(device: &GpuDevice, tapes: &[&CommandTape]) -> EncodeReport {
+    let (batch, report) = encoded(device, tapes, BatchKind::Image);
+    assert_eq!(report.refused, None);
+    let value = submitted(device, batch);
+    assert!(value.is_ok(), "{value:?}");
+    report
+}
+
+#[test]
+fn the_reference_wait_any_times_out_only_at_its_deadline() {
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    let reached = reference.simulate_submission(MAIN);
+    reference.simulate_progress(MAIN, reached);
+    let armed = [NativeWait {
+        queue: MAIN,
+        value: reached,
+    }];
+    assert_eq!(
+        reference.wait_any(&armed, NanoDuration(0)),
+        WaitOutcome::Reached
+    );
+    let beyond = reference.simulate_submission(MAIN);
+    let armed = [NativeWait {
+        queue: MAIN,
+        value: beyond,
+    }];
+    // A wake given beforehand: a wake without cause of the sleep that follows.
+    thread::current().unpark();
+    let timeout = NanoDuration(u64::try_from(DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    let started = Instant::now();
+    assert_eq!(reference.wait_any(&armed, timeout), WaitOutcome::TimedOut);
+    assert!(
+        started.elapsed() >= DEADLINE,
+        "timed out after {:?}, before its deadline",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_value_reached_wakes_the_wait() {
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    let value = reference.simulate_submission(MAIN);
+    let armed = [NativeWait { queue: MAIN, value }];
+    let patience = NanoDuration(u64::try_from(PATIENCE.as_nanos()).unwrap_or(u64::MAX));
+    let started = Instant::now();
+    let outcome = thread::scope(|scope| {
+        let waiting = scope.spawn(|| reference.wait_any(&armed, patience));
+        // The value is reached once the waiter is in the box, never before: only its wake
+        // can end the wait before its deadline.
+        while reference.execution.waiter.is_empty() {
+            thread::yield_now();
+        }
+        reference.simulate_progress(MAIN, value);
+        waiting.join()
+    });
+    assert!(matches!(outcome, Ok(WaitOutcome::Reached)));
+    assert!(started.elapsed() < PATIENCE, "woken by the value reached");
+}
+
+/// Fixed (test): the deadline of a wait a cut ends.
+const CUT_DEADLINE: Duration = Duration::from_secs(60);
+/// Fixed (test): the time within which a cut ends a wait.
+const CUT_WITHIN: Duration = Duration::from_secs(1);
+
+#[test]
+fn a_cut_wait_returns_at_once() {
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    // A value never reached, a deadline of a minute, cut from another thread once the waiter
+    // is in the box.
+    let never = reference.simulate_submission(MAIN);
+    let armed = [NativeWait {
+        queue: MAIN,
+        value: never,
+    }];
+    let timeout = NanoDuration(u64::try_from(CUT_DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    let started = Instant::now();
+    let outcome = thread::scope(|scope| {
+        let waiting = scope.spawn(|| reference.wait_any(&armed, timeout));
+        while reference.execution.waiter.is_empty() {
+            thread::yield_now();
+        }
+        reference.cut_wait();
+        waiting.join()
+    });
+    assert!(matches!(outcome, Ok(WaitOutcome::Cut)), "{outcome:?}");
+    assert!(started.elapsed() < CUT_WITHIN, "{:?}", started.elapsed());
+    // A cut made with no wait in progress: the next wait, and each one after, returns at once.
+    let device = self::device(&DeviceOptions::default());
+    let reference = self::reference(&device);
+    let never = reference.simulate_submission(MAIN);
+    let armed = [NativeWait {
+        queue: MAIN,
+        value: never,
+    }];
+    reference.cut_wait();
+    let started = Instant::now();
+    for _ in 0..2 {
+        assert_eq!(reference.wait_any(&armed, timeout), WaitOutcome::Cut);
+    }
+    assert!(started.elapsed() < CUT_WITHIN, "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_woken_wait_returns_once_and_is_not_final() {
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    let never = reference.simulate_submission(MAIN);
+    let armed = [NativeWait {
+        queue: MAIN,
+        value: never,
+    }];
+    let long = NanoDuration(u64::try_from(CUT_DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    let short = NanoDuration(u64::try_from(DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    // A wake posed while no wait is in progress is kept: the next wait returns at once, once.
+    reference.wake_wait();
+    let started = Instant::now();
+    assert_eq!(reference.wait_any(&armed, long), WaitOutcome::Woken);
+    assert!(started.elapsed() < CUT_WITHIN, "{:?}", started.elapsed());
+    assert_eq!(reference.wait_any(&armed, short), WaitOutcome::TimedOut);
+    // A wake posed during a wait ends it at once, and the wait after it still waits for its
+    // value: not final, unlike a cut.
+    let started = Instant::now();
+    let outcome = thread::scope(|scope| {
+        let waiting = scope.spawn(|| reference.wait_any(&armed, long));
+        while reference.execution.waiter.is_empty() {
+            thread::yield_now();
+        }
+        reference.wake_wait();
+        waiting.join()
+    });
+    assert!(matches!(outcome, Ok(WaitOutcome::Woken)), "{outcome:?}");
+    assert!(started.elapsed() < CUT_WITHIN, "{:?}", started.elapsed());
+    reference.simulate_progress(MAIN, never);
+    assert_eq!(reference.wait_any(&armed, long), WaitOutcome::Reached);
+    // A wait that ends on its value takes a wake posed with it: the wait after it waits.
+    reference.wake_wait();
+    assert_eq!(reference.wait_any(&armed, long), WaitOutcome::Reached);
+    let later = reference.simulate_submission(MAIN);
+    let armed = [NativeWait {
+        queue: MAIN,
+        value: later,
+    }];
+    assert_eq!(reference.wait_any(&armed, short), WaitOutcome::TimedOut);
+    // A cut goes before a wake posed with it.
+    reference.wake_wait();
+    reference.cut_wait();
+    assert_eq!(reference.wait_any(&armed, long), WaitOutcome::Cut);
+}
+
+#[test]
+fn a_buffer_fill_writes_every_word() {
+    let device = device(&DeviceOptions::default());
+    let target = buffer(&device, 64);
+    let fill = tape(&device, |pass| {
+        pass.fill_buffer(whole(target, 64), 0xA5C3_0F1E)
+    });
+    let report = run(&device, &[&fill]);
+    assert_eq!(report.commands, 1);
+    let read = content(&device, target);
+    assert_eq!(read.len(), 64);
+    assert!(every_word_is(&read, 0xA5C3_0F1E_u32.to_le_bytes()));
+}
+
+#[test]
+fn a_misaligned_fill_is_skipped_and_counted() {
+    let device = device(&DeviceOptions::default());
+    let target = buffer(&device, 64);
+    let range = BufferRange {
+        offset: 2,
+        bytes: 8,
+        ..whole(target, 64)
+    };
+    let fill = tape(&device, |pass| pass.fill_buffer(range, u32::MAX));
+    let report = run(&device, &[&fill]);
+    assert_eq!(report.commands, 0);
+    assert_eq!(report.skipped[SkipReason::Faulty as usize], 1);
+    assert!(matches!(
+        report.first_skip,
+        Some(GpuError::OutOfBounds { .. })
+    ));
+    assert!(content(&device, target).iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn an_upload_reaches_the_reference_as_written() {
+    let device = device(&DeviceOptions::default());
+    assert!(device.begin_upload_region(0).is_ok());
+    let target = buffer(&device, 260);
+    let written: [u8; 256] = core::array::from_fn(|at| u8::try_from(at * 7 % 251 + 1).unwrap_or(0));
+    let copy = tape(&device, |pass| {
+        let from = pass
+            .upload(written.len(), &mut |bytes| {
+                assert!(bytes.write(0, &written).is_ok());
+            })
+            .unwrap_or_else(|error| panic!("an upload: {error}"));
+        pass.copy_buffer(&BufferCopy {
+            from,
+            to: target,
+            to_offset: 4,
+        });
+    });
+    assert_eq!(run(&device, &[&copy]).commands, 1);
+    let read = content(&device, target);
+    assert_eq!(read[..4], [0; 4]);
+    assert_eq!(read[4..], written);
+}
+
+#[test]
+fn a_texture_copy_follows_the_shape_its_creation_gave() {
+    let device = device(&DeviceOptions::default());
+    assert!(device.begin_upload_region(0).is_ok());
+    let desc = TextureDesc {
+        width: 3,
+        height: 2,
+        usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+        ..texture_desc(4)
+    };
+    let texture: TextureId = device
+        .create_texture(&desc, None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    // Rows of 16 bytes in the buffer read back, 12 of texels each.
+    let target = buffer(&device, 32);
+    let texels: [u8; 24] = core::array::from_fn(|at| u8::try_from(at + 1).unwrap_or(0));
+    let at_origin = TextureRegion::corner(texture);
+    let copy = tape(&device, |pass| {
+        let from = pass
+            .upload(texels.len(), &mut |bytes| {
+                assert!(bytes.write(0, &texels).is_ok());
+            })
+            .unwrap_or_else(|error| panic!("an upload: {error}"));
+        pass.copy_texture(&TextureCopy::BufferToTexture {
+            from: BufferTexels {
+                range: from,
+                row_bytes: 12,
+            },
+            to: at_origin,
+            extent: [3, 2],
+        });
+        pass.copy_texture(&TextureCopy::TextureToBuffer {
+            from: at_origin,
+            to: BufferTexels {
+                range: whole(target, 32),
+                row_bytes: 16,
+            },
+            extent: [3, 2],
+        });
+    });
+    assert_eq!(run(&device, &[&copy]).commands, 2);
+    let read = content(&device, target);
+    assert_eq!(read[..12], texels[..12]);
+    assert_eq!(read[12..16], [0; 4]);
+    assert_eq!(read[16..28], texels[12..]);
+}
+
+#[test]
+fn a_transient_target_lives_through_its_pass() {
+    let device = device(&DeviceOptions::default());
+    let desc = TextureDesc {
+        usage: TextureUsage::RENDER_TARGET.with(TextureUsage::TRANSIENT),
+        kind: MemoryKind::Device,
+        ..texture_desc(4)
+    };
+    let texture = device
+        .create_texture(&desc, None)
+        .unwrap_or_else(|error| panic!("a transient texture: {error}"));
+    let target = TextureRegion::corner(texture);
+    let pass = |load, store| {
+        let colors = [ColorAttachment {
+            target,
+            load,
+            store,
+        }];
+        let recorder = device
+            .begin_render(
+                &RenderPassDesc {
+                    colors: &colors,
+                    depth: None,
+                    resumes: false,
+                    suspends: false,
+                },
+                &HEADER,
+            )
+            .unwrap_or_else(|error| panic!("a render pass: {error}"));
+        recorder
+            .finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}"))
+    };
+    // Cleared, then thrown away: no refusal, the clear executed.
+    let lives = pass(
+        LoadAction::Clear([1.0, 0.0, 0.0, 1.0]),
+        StoreAction::DontCare,
+    );
+    let report = run(&device, &[&lives]);
+    assert_eq!(report.commands, 1);
+    assert_eq!(report.first_skip, None);
+    assert!(every_word_is(
+        &texture_content(&device, texture),
+        [255, 0, 0, 255]
+    ));
+}
+
+#[test]
+fn indirect_batch_count_from_gpu() {
+    let device = device(&DeviceOptions::default());
+    // Room for four records of four words; the batch reads two at most.
+    let args = buffer_with(&device, 64, BufferUsage::INDIRECT);
+    let count = buffer_with(&device, 16, BufferUsage::INDIRECT);
+    let texture = device
+        .create_texture(
+            &TextureDesc {
+                usage: TextureUsage::RENDER_TARGET,
+                ..texture_desc(4)
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a target: {error}"));
+    let colors = [ColorAttachment {
+        target: TextureRegion::corner(texture),
+        load: LoadAction::DontCare,
+        store: StoreAction::DontCare,
+    }];
+    let pass = RenderPassDesc {
+        colors: &colors,
+        depth: None,
+        resumes: false,
+        suspends: false,
+    };
+    let draws = device
+        .begin_render(&pass, &HEADER)
+        .and_then(|mut recorder| {
+            recorder.draw_indirect(&IndirectBatch {
+                args: whole(args, 64),
+                count: whole(count, 4),
+                max_count: 2,
+                stride: 16,
+            });
+            recorder.finish()
+        })
+        .unwrap_or_else(|error| panic!("a pass of indirect draws: {error}"));
+    // The count the card writes, in the same batch, before the draws: read at the execution.
+    let writes = |value| tape(&device, |pass| pass.fill_buffer(whole(count, 16), value));
+    let three = writes(3);
+    let report = run(&device, &[&three, &draws]);
+    assert_eq!(report.commands, 3);
+    assert_eq!(
+        reference(&device).indirect_draws(),
+        2,
+        "never past its most"
+    );
+    let one = writes(1);
+    run(&device, &[&one, &draws]);
+    assert_eq!(reference(&device).indirect_draws(), 3);
+    // A batch whose records do not hold its most: skipped and counted at its encoding.
+    let past = device
+        .begin_render(&pass, &HEADER)
+        .and_then(|mut recorder| {
+            recorder.draw_indirect(&IndirectBatch {
+                args: whole(args, 64),
+                count: whole(count, 4),
+                max_count: 5,
+                stride: 16,
+            });
+            recorder.finish()
+        })
+        .unwrap_or_else(|error| panic!("a pass of indirect draws: {error}"));
+    let report = run(&device, &[&past]);
+    assert_eq!(report.skipped[SkipReason::Faulty as usize], 1);
+    assert_eq!(reference(&device).indirect_draws(), 3);
+}
+
+#[test]
+fn a_clear_of_half_floats_writes_each_channel_on_sixteen_bits() {
+    let colour = [1.0, -2.0, 0.5, 0.0];
+    let (texel, used) = clear_texel(TextureFormat::Rgba16Float, colour);
+    assert_eq!(used, 8);
+    let halves: Vec<u16> = texel[..used]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
+    assert_eq!(halves, [0x3C00, 0xC000, 0x3800, 0]);
+    // Past its range, its infinity; below its normal numbers, a subnormal; a NaN stays one.
+    assert_eq!(half_bits(1.0e6), 0x7C00);
+    assert_eq!(half_bits(-1.0e6), 0xFC00);
+    assert_eq!(half_bits(2.0_f32.powi(-20)), 0x0010);
+    assert_eq!(half_bits(f32::NAN) & 0x7E00, 0x7E00);
+    // Rounded to the nearest as a card converts, to even at a tie; a carry reaches the
+    // exponent, and past the largest number, the infinity.
+    assert_eq!(half_bits(0.7), 0x399A);
+    assert_eq!(half_bits(1.0 + 2.0_f32.powi(-11)), 0x3C00);
+    assert_eq!(half_bits(1.0 + 3.0 * 2.0_f32.powi(-11)), 0x3C02);
+    assert_eq!(half_bits(65_519.0), 0x7BFF);
+    assert_eq!(half_bits(65_520.0), 0x7C00);
+    assert_eq!(half_bits(1.5 * 2.0_f32.powi(-24)), 0x0002);
+    assert_eq!(half_bits(2.0_f32.powi(-25)), 0);
+    // Eight bits a channel, clamped and rounded; blue first where the format says so.
+    let (texel, used) = clear_texel(TextureFormat::Bgra8Unorm, [1.0, 0.5, 2.0, -1.0]);
+    assert_eq!(texel[..used], [255, 128, 255, 0]);
+}
+
+#[test]
+fn the_cases_of_the_images_refused_say_their_own_capacity() {
+    let mut options = DeviceOptions::default();
+    options.tapes.pools.max_per_queue = 1;
+    let device = device(&options);
+    let target = buffer(&device, 16);
+    let fill = tape(&device, |pass| pass.fill_buffer(whole(target, 16), 7));
+    let mut held = Vec::new();
+    let refused = loop {
+        let (batch, report) = encoded(&device, &[&fill], BatchKind::Image);
+        if let Some(refused) = report.refused {
+            break refused;
+        }
+        held.push(batch);
+    };
+    let taken = u32::try_from(held.len()).unwrap_or(u32::MAX);
+    assert!(taken > 1, "a case per image in flight");
+    assert!(
+        matches!(
+            refused,
+            GpuError::TableFull { capacity, setting, .. }
+                if capacity == taken && setting.contains("gpu.images_in_flight_capacity")
+        ),
+        "{refused:?}"
+    );
+    let mut list = BatchList::with_capacity(held.len());
+    for batch in held {
+        assert!(list.push(batch).is_ok());
+    }
+    assert_eq!(reference(&device).discard(&mut list), Ok(()));
+}
+
+#[test]
+fn a_discarded_batch_frees_its_case() {
+    let mut options = DeviceOptions::default();
+    options.tapes.pools.max_per_queue = 1;
+    let device = device(&options);
+    let target = buffer(&device, 16);
+    let fill = tape(&device, |pass| pass.fill_buffer(whole(target, 16), 7));
+    let (batch, report) = encoded(&device, &[&fill], BatchKind::Background);
+    assert_eq!(report.refused, None);
+    // Its one case is held: a second batch is refused.
+    let (mut second, refused) = encoded(&device, &[&fill], BatchKind::Background);
+    assert!(matches!(refused.refused, Some(GpuError::TableFull { .. })));
+    assert!(second.is_empty());
+    let mut list = BatchList::with_capacity(1);
+    assert!(list.push(batch).is_ok());
+    assert_eq!(reference(&device).discard(&mut list), Ok(()));
+    // Never executed; its case encodes the next one.
+    assert!(content(&device, target).iter().all(|byte| *byte == 0));
+    let report = reference(&device).encode(&[&fill], &device.handles(), 0, &mut second);
+    assert_eq!(report.refused, None);
+    assert!(submitted(&device, second).is_ok());
+    assert!(every_word_is(
+        &content(&device, target),
+        7_u32.to_le_bytes()
+    ));
+}
+
+#[test]
+fn a_batch_of_another_generation_is_refused() {
+    // One background case per queue: the batch after the discard takes the same case.
+    let mut options = DeviceOptions::default();
+    options.tapes.pools.max_per_queue = 1;
+    let device = device(&options);
+    let target = buffer(&device, 16);
+    let fill = tape(&device, |pass| pass.fill_buffer(whole(target, 16), 9));
+    let (mut batch, _) = encoded(&device, &[&fill], BatchKind::Background);
+    let Some((case, generation, owner)) = batch.take() else {
+        panic!("an encoded batch is filled");
+    };
+    assert!(batch.fill(case, generation, owner).is_ok());
+    let mut list = BatchList::with_capacity(1);
+    assert!(list.push(batch).is_ok());
+    assert_eq!(reference(&device).discard(&mut list), Ok(()));
+    let (next, report) = encoded(&device, &[&fill], BatchKind::Background);
+    assert_eq!(report.refused, None);
+    assert_eq!(next.named().map(|(at, ..)| at), Some(case));
+    // A copy of the old handle, after the discard: refused before anything, nothing executed,
+    // the batch of the case left whole.
+    let mut copy = NativeBatch::empty(BatchKind::Background, MAIN);
+    assert!(copy.fill(case, generation, owner).is_ok());
+    let mut list = BatchList::with_capacity(1);
+    assert!(list.push(copy).is_ok());
+    assert!(matches!(
+        reference(&device).submit(MAIN, &mut list, &[]),
+        Err(GpuError::StaleHandle { .. })
+    ));
+    assert!(content(&device, target).iter().all(|byte| *byte == 0));
+    assert!(submitted(&device, next).is_ok());
+    assert!(every_word_is(
+        &content(&device, target),
+        9_u32.to_le_bytes()
+    ));
+}
+
+#[test]
+fn an_object_released_after_encoding_is_skipped_at_submit() {
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    reference.hold_queue(MAIN, true);
+    let source = buffer(&device, 16);
+    let target = buffer(&device, 16);
+    let seed = tape(&device, |pass| {
+        pass.fill_buffer(whole(source, 16), 5);
+        pass.fill_buffer(whole(target, 16), 3);
+    });
+    run(&device, &[&seed]);
+    let value = reference.objects.completed(MAIN);
+    let copy = tape(&device, |pass| {
+        pass.copy_buffer(&BufferCopy {
+            from: whole(source, 16),
+            to: target,
+            to_offset: 0,
+        });
+    });
+    let (batch, report) = encoded(&device, &[&copy], BatchKind::Image);
+    assert_eq!(report.commands, 1);
+    // The source destroyed, then given back at a service point.
+    assert!(device.destroy(DeviceObject::Buffer(source)).is_ok());
+    let submitted_value = reference.simulate_submission(MAIN);
+    reference.simulate_progress(MAIN, submitted_value);
+    device.serve_objects();
+    assert!(reference.objects.completed(MAIN) > value);
+    assert!(submitted(&device, batch).is_ok());
+    assert_eq!(reference.skipped_at_submit(), 1);
+    assert!(every_word_is(
+        &content(&device, target),
+        3_u32.to_le_bytes()
+    ));
+}
+
+#[test]
+fn a_pass_whose_target_is_released_after_encoding_clears_none() {
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    let target = || {
+        device
+            .create_texture(
+                &TextureDesc {
+                    usage: TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+                    ..texture_desc(4)
+                },
+                None,
+            )
+            .unwrap_or_else(|error| panic!("a target: {error}"))
+    };
+    let (kept, released) = (target(), target());
+    let clear = |texture| ColorAttachment {
+        target: TextureRegion::corner(texture),
+        load: LoadAction::Clear([1.0, 0.0, 0.0, 1.0]),
+        store: StoreAction::Store,
+    };
+    let colors = [clear(kept), clear(released)];
+    let pass = device
+        .begin_render(
+            &RenderPassDesc {
+                colors: &colors,
+                depth: None,
+                resumes: false,
+                suspends: false,
+            },
+            &HEADER,
+        )
+        .and_then(crate::tape::recorder::PassRecorder::finish)
+        .unwrap_or_else(|error| panic!("a render pass: {error}"));
+    let (batch, report) = encoded(&device, &[&pass], BatchKind::Image);
+    assert_eq!(report.commands, 1);
+    // Its second target destroyed, then given back at a service point, before the submission.
+    assert!(device.destroy(DeviceObject::Texture(released)).is_ok());
+    let value = reference.simulate_submission(MAIN);
+    reference.simulate_progress(MAIN, value);
+    device.serve_objects();
+    assert!(submitted(&device, batch).is_ok());
+    assert_eq!(reference.skipped_at_submit(), 1);
+    assert!(
+        texture_content(&device, kept).iter().all(|byte| *byte == 0),
+        "the pass skipped whole: never half cleared"
+    );
+}
+
+#[test]
+fn the_bytes_of_an_object_given_back_are_freed() {
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    let bytes = 4096;
+    let source = buffer(&device, bytes);
+    let fill = tape(&device, |pass| pass.fill_buffer(whole(source, bytes), 5));
+    run(&device, &[&fill]);
+    let rank = slot_of(&device, HandleWord::of(HandleKind::Buffer, source.raw())).rank();
+    let held = |rank| {
+        reference
+            .execution
+            .content(rank)
+            .map_or(0, |content| content.bytes.capacity())
+    };
+    assert!(held(rank) >= 4096, "its bytes held while it lives");
+    assert!(device.destroy(DeviceObject::Buffer(source)).is_ok());
+    device.serve_objects();
+    assert_eq!(held(rank), 0, "its bytes given back with it");
+}
+
+#[test]
+fn a_release_keeps_the_bytes_a_later_occupant_wrote() {
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    let bytes = 4096;
+    let source = buffer(&device, bytes);
+    let fill = tape(&device, |pass| pass.fill_buffer(whole(source, bytes), 5));
+    run(&device, &[&fill]);
+    let slot = slot_of(&device, HandleWord::of(HandleKind::Buffer, source.raw()));
+    // Its rank taken again and written by a later occupant before the release of the first
+    // gives its bytes back: those bytes stay.
+    let later = slot.generation().wrapping_add(1);
+    let len = usize::try_from(bytes).unwrap_or(usize::MAX);
+    reference
+        .execution
+        .content(slot.rank())
+        .unwrap_or_else(|| panic!("the content of its rank"))
+        .of(later, bytes)
+        .fill(7);
+    reference.execution.forget_content(slot);
+    assert!(
+        reference
+            .execution
+            .contents
+            .get(widen(slot.rank()))
+            .is_some_and(|cell| cell.used.load(Ordering::Relaxed)),
+        "its bytes given back at the release of their occupant"
+    );
+    let content = reference
+        .execution
+        .content(slot.rank())
+        .unwrap_or_else(|| panic!("the content of its rank"));
+    assert_eq!(content.generation, later);
+    assert_eq!(
+        content.bytes,
+        vec![7; len],
+        "the later occupant's bytes kept"
+    );
+}
+
+#[test]
+fn a_multisampled_target_is_a_path_the_reference_blocks() {
+    let device = device(&DeviceOptions::default());
+    let target = device
+        .create_texture(
+            &TextureDesc {
+                usage: TextureUsage::RENDER_TARGET,
+                samples: 4,
+                ..texture_desc(4)
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a multisampled target: {error}"));
+    let colors = [ColorAttachment {
+        target: TextureRegion::corner(target),
+        load: LoadAction::Clear([1.0, 0.0, 0.0, 1.0]),
+        store: StoreAction::Store,
+    }];
+    let pass = device
+        .begin_render(
+            &RenderPassDesc {
+                colors: &colors,
+                depth: None,
+                resumes: false,
+                suspends: false,
+            },
+            &HEADER,
+        )
+        .and_then(crate::tape::recorder::PassRecorder::finish)
+        .unwrap_or_else(|error| panic!("a render pass: {error}"));
+    let report = run(&device, &[&pass]);
+    assert_eq!(report.skipped[SkipReason::PathBlocked as usize], 1);
+    assert_eq!(
+        report.skipped[SkipReason::Faulty as usize],
+        0,
+        "never at fault"
+    );
+    assert!(matches!(
+        report.first_skip,
+        Some(GpuError::PathBlocked { .. })
+    ));
+}
+
+#[test]
+fn a_read_back_of_an_object_released_after_encoding_is_never_said_ready() {
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    let source = buffer(&device, 16);
+    let ring = device
+        .create_readback_ring(1, 16)
+        .unwrap_or_else(|error| panic!("a ring: {error}"));
+    // The case written once with the source, so that old bytes would read as a copy.
+    let seed = tape(&device, |pass| pass.fill_buffer(whole(source, 16), 5));
+    run(&device, &[&seed]);
+    let mut ticket = None;
+    let read = tape(&device, |pass| {
+        ticket = pass
+            .read_back(&ring, ReadSource::Buffer(whole(source, 16)))
+            .ok();
+    });
+    run(&device, &[&read]);
+    let first = ticket.take().unwrap_or_else(|| panic!("a ticket"));
+    assert_eq!(
+        ring.try_take(&device, first, &mut |_| ()),
+        Ok(ReadOutcome::Ready)
+    );
+    let read = tape(&device, |pass| {
+        ticket = pass
+            .read_back(&ring, ReadSource::Buffer(whole(source, 16)))
+            .ok();
+    });
+    let (batch, report) = encoded(&device, &[&read], BatchKind::Image);
+    assert_eq!(report.commands, 1);
+    // The source destroyed, then given back at a service point, before the submission.
+    assert!(device.destroy(DeviceObject::Buffer(source)).is_ok());
+    let value = reference.simulate_submission(MAIN);
+    reference.simulate_progress(MAIN, value);
+    device.serve_objects();
+    assert!(submitted(&device, batch).is_ok());
+    assert_eq!(reference.skipped_at_submit(), 1);
+    let second = ticket.unwrap_or_else(|| panic!("a ticket"));
+    assert_eq!(
+        ring.try_take(&device, second, &mut |_| ()),
+        Ok(ReadOutcome::Unwritten),
+        "its copy never happened: never ready with the bytes before it"
+    );
+}
+
+/// A texture of 4 × 4 texels of `usage` on `device`.
+fn texture(device: &GpuDevice, usage: TextureUsage) -> TextureId {
+    let desc = TextureDesc {
+        usage,
+        ..texture_desc(4)
+    };
+    device
+        .create_texture(&desc, None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"))
+}
+
+#[test]
+fn a_copy_without_its_usages_is_skipped_and_counted() {
+    let device = device(&DeviceOptions::default());
+    assert!(device.begin_upload_region(0).is_ok());
+    // Without `COPY_SOURCE`, filled with 5; with it, filled with 5; a target, filled with 3.
+    let plain = device
+        .create_buffer(&buffer_desc(16), None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let (source, target) = (buffer(&device, 16), buffer(&device, 16));
+    // Without `COPY_DESTINATION`.
+    let unwritable = device
+        .create_buffer(
+            &BufferDesc {
+                usage: BufferUsage::COPY_SOURCE,
+                ..buffer_desc(16)
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let sealed = texture(&device, TextureUsage::SHADER_READ);
+    let unreadable = texture(&device, TextureUsage::COPY_DESTINATION);
+    let seed = tape(&device, |pass| {
+        pass.fill_buffer(whole(plain, 16), 5);
+        pass.fill_buffer(whole(source, 16), 5);
+        pass.fill_buffer(whole(target, 16), 3);
+    });
+    assert_eq!(run(&device, &[&seed]).commands, 3);
+    let ring = device
+        .create_readback_ring(1, 16)
+        .unwrap_or_else(|error| panic!("a ring: {error}"));
+    let mut ticket = None;
+    let copies = [
+        tape(&device, |pass| {
+            pass.copy_buffer(&BufferCopy {
+                from: whole(plain, 16),
+                to: target,
+                to_offset: 0,
+            });
+        }),
+        tape(&device, |pass| {
+            pass.copy_buffer(&BufferCopy {
+                from: whole(source, 16),
+                to: unwritable,
+                to_offset: 0,
+            });
+        }),
+        tape(&device, |pass| {
+            let from = pass
+                .upload(16, &mut |bytes| assert!(bytes.write(0, &[7; 16]).is_ok()))
+                .unwrap_or_else(|error| panic!("an upload: {error}"));
+            pass.copy_texture(&TextureCopy::BufferToTexture {
+                from: BufferTexels {
+                    range: from,
+                    row_bytes: 16,
+                },
+                to: TextureRegion::corner(sealed),
+                extent: [4, 1],
+            });
+        }),
+        tape(&device, |pass| {
+            pass.copy_texture(&TextureCopy::TextureToBuffer {
+                from: TextureRegion::corner(unreadable),
+                to: BufferTexels {
+                    range: whole(target, 16),
+                    row_bytes: 16,
+                },
+                extent: [4, 1],
+            });
+        }),
+        tape(&device, |pass| {
+            ticket = pass
+                .read_back(&ring, ReadSource::Buffer(whole(plain, 16)))
+                .ok();
+        }),
+    ];
+    for (at, copy) in copies.iter().enumerate() {
+        let report = run(&device, &[copy]);
+        assert_eq!(report.commands, 0, "copy {at} skipped: {report:?}");
+        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "copy {at}");
+        assert!(
+            matches!(report.first_skip, Some(GpuError::UsageMismatch { .. })),
+            "copy {at}: {report:?}"
+        );
+    }
+    assert!(every_word_is(
+        &content(&device, target),
+        3_u32.to_le_bytes()
+    ));
+    assert!(content(&device, unwritable).iter().all(|byte| *byte == 0));
+    assert!(
+        texture_content(&device, sealed)
+            .iter()
+            .all(|byte| *byte == 0)
+    );
+    let ticket = ticket.unwrap_or_else(|| panic!("a ticket"));
+    assert_eq!(
+        reference(&device).read_slot(ring.id(), ticket.slot(), &mut |_| ()),
+        Ok(SlotRead::Unwritten),
+        "its case never written"
+    );
+}
+
+#[test]
+fn a_texture_read_takes_its_format_from_its_caller() {
+    let device = device(&DeviceOptions::default());
+    assert!(device.begin_upload_region(0).is_ok());
+    let desc = TextureDesc {
+        width: 3,
+        height: 2,
+        usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+        ..texture_desc(4)
+    };
+    let texture: TextureId = device
+        .create_texture(&desc, None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let texels: [u8; 24] = core::array::from_fn(|at| u8::try_from(at + 1).unwrap_or(0));
+    let from = TextureRegion::corner(texture);
+    let align = device.upload_align();
+    let row = 12_u64.next_multiple_of(align);
+    // A case holds the rows of the wider format too: the read declared wrong is recorded.
+    let ring = device
+        .create_readback_ring(2, 2 * 24_u64.next_multiple_of(align))
+        .unwrap_or_else(|error| panic!("a ring: {error}"));
+    let read = |format| ReadSource::Texture {
+        from,
+        extent: [3, 2],
+        format,
+    };
+    let (mut right, mut wrong) = (None, None);
+    let copy = tape(&device, |pass| {
+        let upload = pass
+            .upload(texels.len(), &mut |bytes| {
+                assert!(bytes.write(0, &texels).is_ok());
+            })
+            .unwrap_or_else(|error| panic!("an upload: {error}"));
+        pass.copy_texture(&TextureCopy::BufferToTexture {
+            from: BufferTexels {
+                range: upload,
+                row_bytes: 12,
+            },
+            to: from,
+            extent: [3, 2],
+        });
+        right = pass.read_back(&ring, read(TextureFormat::Rgba8Unorm)).ok();
+        wrong = pass.read_back(&ring, read(TextureFormat::Rgba16Float)).ok();
+    });
+    let right = right.unwrap_or_else(|| panic!("a ticket"));
+    assert_eq!(
+        right.row_bytes(),
+        row,
+        "the width times 4, rounded to the step"
+    );
+    let report = run(&device, &[&copy]);
+    assert_eq!(report.commands, 2, "{report:?}");
+    assert_eq!(report.skipped[SkipReason::Faulty as usize], 1);
+    assert!(matches!(
+        report.first_skip,
+        Some(GpuError::InvalidDescription { .. })
+    ));
+    let mut bytes = Vec::new();
+    assert_eq!(
+        ring.try_take(&device, right, &mut |case| bytes = case.to_vec()),
+        Ok(ReadOutcome::Ready)
+    );
+    let at = usize::try_from(row).unwrap_or(usize::MAX);
+    assert_eq!(bytes[..12], texels[..12], "the first row");
+    assert_eq!(
+        bytes[at..at + 12],
+        texels[12..],
+        "the second row, a row further"
+    );
+    let wrong = wrong.unwrap_or_else(|| panic!("a ticket"));
+    assert_eq!(
+        ring.try_take(&device, wrong, &mut |_| ()),
+        Ok(ReadOutcome::Unwritten)
+    );
+}
+
+#[test]
+fn a_held_token_refuses_before_anything() {
+    let device = device(&DeviceOptions::default());
+    let target = buffer(&device, 16);
+    let fill = tape(&device, |pass| pass.fill_buffer(whole(target, 16), 1));
+    let (batch, _) = encoded(&device, &[&fill], BatchKind::Image);
+    let reference = reference(&device);
+    reference.hold_token(MAIN, true);
+    let mut list = BatchList::with_capacity(1);
+    assert!(list.push(batch).is_ok());
+    assert_eq!(
+        reference.submit(MAIN, &mut list, &[]),
+        Err(GpuError::QueueBusy)
+    );
+    assert_eq!(list.as_slice().len(), 1, "the list is left as it was");
+    reference.hold_token(MAIN, false);
+    assert!(reference.submit(MAIN, &mut list, &[]).is_ok());
+    assert!(every_word_is(
+        &content(&device, target),
+        1_u32.to_le_bytes()
+    ));
+}
+
+/// A kept copy of the whole of `source` into `target`, both of 16 bytes, its native form made.
+fn kept_copy(device: &GpuDevice, source: BufferId, target: BufferId) -> KeptTape {
+    let copy = tape(device, |pass| {
+        pass.copy_buffer(&BufferCopy {
+            from: whole(source, 16),
+            to: target,
+            to_offset: 0,
+        });
+    });
+    let kept = copy.keep().unwrap_or_else(|error| panic!("kept: {error}"));
+    assert!(kept.ask_form(device), "its form is asked");
+    device.serve_kept_forms();
+    assert!(
+        kept.form_guard().is_some(),
+        "its form is made at the service point"
+    );
+    kept
+}
+
+/// Resubmits the form of `kept` on the main queue: verified, then submitted alone in a list.
+fn resubmitted(device: &GpuDevice, kept: &KeptTape) -> Result<u64, KeptStale> {
+    let form = kept.form_guard().unwrap_or_else(|| panic!("a native form"));
+    resubmit(device, MAIN, &form)
+}
+
+/// Fixed (test): the buffers made at most until a native rank given back is made again, more
+/// than the native ranks of a device of the smallest tables.
+const RANKS_TRIED: usize = 4_096;
+
+#[test]
+fn every_ring_has_its_native_object_once_the_tables_of_the_layer_are_full() {
+    let mut options = DeviceOptions::default();
+    options.objects.table.resource_slots = Some(RESOURCE_SLOTS_LOWEST);
+    options.objects.table.sampler_slots = Some(SAMPLER_SLOTS_LOWEST);
+    let handles = &mut options.objects.objects;
+    handles.max_buffers = Some(OBJECTS_LOWEST);
+    handles.max_textures = Some(OBJECTS_LOWEST);
+    handles.max_heaps = Some(OBJECTS_LOWEST);
+    let device = device(&options);
+    let reference = reference(&device);
+    let objects = &device.objects;
+    let room = [
+        (objects.buffers.capacity(), objects.buffers.held_count()),
+        (objects.textures.capacity(), objects.textures.held_count()),
+        (objects.heaps.capacity(), objects.heaps.held_count()),
+        (objects.views.capacity(), objects.views.held_count()),
+        (objects.samplers.capacity(), objects.samplers.held_count()),
+    ]
+    .into_iter()
+    .map(|(capacity, held)| capacity - held)
+    .sum::<u32>();
+    // The tables of the layer filled, each object a native one.
+    let desc = buffer_desc(16);
+    let native = || {
+        reference.create(&CreateRequest::Buffer {
+            desc: &desc,
+            at: None,
+            upload_ring: false,
+        })
+    };
+    for _ in 0..room {
+        assert!(native().is_ok());
+    }
+    // Every ring of reading back still has its native object, and so has the buffer a change
+    // of size of the upload ring makes while the first lives.
+    let rings = options
+        .watch
+        .max_rings()
+        .unwrap_or_else(|error| panic!("{error}"));
+    let made: Vec<_> = (0..rings.get())
+        .map(|_| device.create_readback_ring(1, 16))
+        .collect();
+    let refused = made.iter().filter(|ring| ring.is_err()).count();
+    assert_eq!(refused, 0, "rings refused");
+    assert!(native().is_ok(), "the second buffer of the upload ring");
+    assert!(
+        matches!(native(), Err(GpuError::TableFull { .. })),
+        "nothing more"
+    );
+    assert_eq!(
+        reference.execution.kept_base,
+        reference.objects.capacity(),
+        "the ranks of the shapes are those of the native table"
+    );
+}
+
+#[test]
+fn kept_tape_after_destroy_is_not_resubmitted() {
+    // The smallest tables, so that the native ranks, taken in turn, come round soon.
+    let mut options = DeviceOptions::default();
+    options.objects.table.resource_slots = Some(RESOURCE_SLOTS_LOWEST);
+    options.objects.table.sampler_slots = Some(SAMPLER_SLOTS_LOWEST);
+    let handles = &mut options.objects.objects;
+    handles.max_buffers = Some(OBJECTS_LOWEST);
+    handles.max_textures = Some(OBJECTS_LOWEST);
+    handles.max_heaps = Some(OBJECTS_LOWEST);
+    let device = device(&options);
+    let source = buffer(&device, 16);
+    let target = buffer(&device, 16);
+    let native_rank = |buffer: BufferId| {
+        slot_of(&device, HandleWord::of(HandleKind::Buffer, buffer.raw())).rank()
+    };
+    let rank = native_rank(source);
+    run(
+        &device,
+        &[&tape(&device, |pass| {
+            pass.fill_buffer(whole(source, 16), 7)
+        })],
+    );
+    let kept = kept_copy(&device, source, target);
+    assert!(resubmitted(&device, &kept).is_ok());
+    assert!(every_word_is(
+        &content(&device, target),
+        7_u32.to_le_bytes()
+    ));
+    run(
+        &device,
+        &[&tape(&device, |pass| {
+            pass.fill_buffer(whole(target, 16), 2)
+        })],
+    );
+    // The source retiring, not released yet: the form is refused before anything runs.
+    assert!(device.destroy(DeviceObject::Buffer(source)).is_ok());
+    assert_eq!(resubmitted(&device, &kept), Err(KeptStale::Stale));
+    assert!(every_word_is(
+        &content(&device, target),
+        2_u32.to_le_bytes()
+    ));
+    // Its tape encoded anew: the command at fault is skipped and said.
+    let (batch, report) = encoded(&device, &[kept.tape()], BatchKind::Image);
+    assert_eq!(report.commands, 0);
+    assert_eq!(report.skipped[SkipReason::UseAfterDestroy as usize], 1);
+    assert!(submitted(&device, batch).is_ok());
+    assert!(every_word_is(
+        &content(&device, target),
+        2_u32.to_le_bytes()
+    ));
+    // The native rank of the source given back, then made again: a form that names its new
+    // occupant is received, never stale.
+    drop(kept);
+    for _ in 0..2 {
+        let _ = device.serve_objects();
+        device.serve_kept_forms();
+    }
+    assert_eq!(
+        device.resource(DeviceObject::Buffer(source)),
+        None,
+        "given back"
+    );
+    // Buffers made, each given back, until one takes the native rank of the source again,
+    // whose mark of retirement names the source.
+    let mut tried = 0;
+    let again = loop {
+        let again = buffer(&device, 16);
+        if native_rank(again) == rank {
+            break again;
+        }
+        assert!(device.destroy(DeviceObject::Buffer(again)).is_ok());
+        for _ in 0..2 {
+            let _ = device.serve_objects();
+        }
+        tried += 1;
+        assert!(
+            tried < RANKS_TRIED,
+            "the native rank of the source made again"
+        );
+    };
+    let kept = kept_copy(&device, again, target);
+    assert!(resubmitted(&device, &kept).is_ok());
+}
+
+#[test]
+fn a_stale_kept_form_goes_through_retirement() {
+    let mut options = DeviceOptions::default();
+    options.tapes.kept.max_tapes = 1;
+    let device = device(&options);
+    let reference = reference(&device);
+    let source = buffer(&device, 16);
+    let target = buffer(&device, 16);
+    let kept = kept_copy(&device, source, target);
+    reference.hold_queue(MAIN, true);
+    let last = resubmitted(&device, &kept).unwrap_or_else(|stale| panic!("{stale:?}"));
+    assert!(reference.objects.completed(MAIN) < last);
+    assert!(device.destroy(DeviceObject::Buffer(source)).is_ok());
+    assert_eq!(resubmitted(&device, &kept), Err(KeptStale::Stale));
+    // The tape let go: the last hold on its part lets its form go into the retreat.
+    drop(kept);
+    // Another form finds no case while the one in retreat waits for its last value.
+    let other = tape(&device, |pass| pass.fill_buffer(whole(target, 16), 1));
+    let main = device.objects.queues.native(QueueRole::Main);
+    device.serve_kept_forms();
+    assert!(matches!(
+        reference.encode_kept(&other, &device.handles(), main),
+        Err(GpuError::TableFull { .. })
+    ));
+    reference.simulate_progress(MAIN, last);
+    device.serve_kept_forms();
+    let made = reference.encode_kept(&other, &device.handles(), main);
+    assert!(made.is_ok(), "{made:?}");
+    stale_at_the_plan_in_an_image();
+}
+
+/// Lends `tapes` to `device` for its next image, in their order.
+fn lend_image(device: &GpuDevice, tapes: Vec<ImageTape>) {
+    let mut lent = device.new_image_tapes();
+    for tape in tapes {
+        assert!(lent.push(tape).is_ok());
+    }
+    assert!(device.lend_image_tapes(lent).is_ok());
+}
+
+/// Takes the tapes of the last image of `device` back: its kept tape.
+fn kept_given_back(device: &GpuDevice) -> KeptTape {
+    device
+        .take_back_image_tapes()
+        .and_then(|mut tapes| {
+            tapes.drain().find_map(|tape| match tape {
+                ImageTape::Kept(kept) => Some(kept),
+                ImageTape::Recorded(_) => None,
+            })
+        })
+        .unwrap_or_else(|| panic!("the kept tape given back"))
+}
+
+/// The end of `a_stale_kept_form_goes_through_retirement`, in an image: a form found stale at
+/// the plan has its tape encoded at its place, and is given back after the value of its last
+/// resubmission.
+fn stale_at_the_plan_in_an_image() {
+    let device = Arc::new(device(&DeviceOptions::default()));
+    let reference = reference(&device);
+    let mut images = Images::new(&device, 1);
+    let (x, y, z) = (
+        buffer(&device, 16),
+        buffer(&device, 16),
+        buffer(&device, 16),
+    );
+    let fill = |target, value| {
+        ImageTape::Recorded(tape(&device, |pass| {
+            pass.fill_buffer(whole(target, 16), value);
+        }))
+    };
+    // The form copies X into Y and fills Z, between a fill of X with 1 and one with 2.
+    let copy = tape(&device, |pass| {
+        pass.copy_buffer(&BufferCopy {
+            from: whole(x, 16),
+            to: y,
+            to_offset: 0,
+        });
+        pass.fill_buffer(whole(z, 16), 3);
+    });
+    let kept = copy.keep().unwrap_or_else(|error| panic!("kept: {error}"));
+    assert!(kept.ask_form(&device));
+    device.serve_kept_forms();
+    assert!(kept.form_guard().is_some(), "its form made");
+    reference.hold_queue(MAIN, true);
+    lend_image(&device, vec![fill(x, 1), ImageTape::Kept(kept), fill(x, 2)]);
+    images.run();
+    assert_eq!(device.image.kept_reencoded(), 0, "resubmitted");
+    assert!(every_word_is(&content(&device, y), 1_u32.to_le_bytes()));
+    let last = device.last_submitted(MAIN);
+    // Z destroyed: the next plan finds the form stale, its tape encoded at its place.
+    let kept = kept_given_back(&device);
+    assert!(device.destroy(DeviceObject::Buffer(z)).is_ok());
+    lend_image(
+        &device,
+        vec![fill(y, 0), fill(x, 1), ImageTape::Kept(kept), fill(x, 2)],
+    );
+    images.run();
+    assert_eq!(device.image.kept_reencoded(), 1, "encoded, not resubmitted");
+    assert_eq!(
+        device.image.skipped()[SkipReason::UseAfterDestroy as usize],
+        1,
+        "the fill of Z skipped"
+    );
+    assert!(
+        every_word_is(&content(&device, y), 1_u32.to_le_bytes()),
+        "the tape ran at its place"
+    );
+    let kept = kept_given_back(&device);
+    // The form in retreat until its queue reached the value of its last resubmission.
+    device.serve_kept_forms();
+    assert_eq!(device.kept_forms_in_retreat(), 1, "not before its value");
+    reference.simulate_progress(MAIN, last);
+    device.serve_kept_forms();
+    assert_eq!(device.kept_forms_in_retreat(), 0, "given back after it");
+    drop(kept);
+}
+
+#[test]
+fn the_reference_carries_every_method() {
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    let target = buffer(&device, 16);
+    let fill = tape(&device, |pass| pass.fill_buffer(whole(target, 16), 4));
+    let main = device.objects.queues.native(QueueRole::Main);
+    let not_carried = |error: &GpuError| matches!(error, GpuError::PathBlocked { .. });
+    let (batch, report) = encoded(&device, &[&fill], BatchKind::Image);
+    assert!(report.refused.is_none(), "encode: {report:?}");
+    let made = reference.encode_kept(&fill, &device.handles(), main);
+    assert!(made.is_ok(), "encode_kept: {made:?}");
+    let value = submitted(&device, batch);
+    assert!(value.is_ok(), "submit: {value:?}");
+    let (batch, _) = encoded(&device, &[&fill], BatchKind::Image);
+    let mut list = BatchList::with_capacity(1);
+    assert!(list.push(batch).is_ok());
+    let discarded = reference.discard(&mut list);
+    assert!(discarded.is_ok(), "discard: {discarded:?}");
+    if let Ok(kept) = &made {
+        let again = reference.verify_kept(main, kept);
+        assert!(again.is_ok(), "verify_kept: {again:?}");
+    }
+    let armed = [NativeWait {
+        queue: MAIN,
+        value: reference.objects.completed(MAIN),
+    }];
+    assert_eq!(
+        reference.wait_any(&armed, NanoDuration(0)),
+        WaitOutcome::Reached
+    );
+    let ring = reference.create_readback_ring(1, 16);
+    assert!(ring.is_ok(), "create_readback_ring: {ring:?}");
+    if let Ok(ring) = ring {
+        let read = reference.read_slot(ring, 0, &mut |_| {});
+        assert!(
+            !read.as_ref().is_err_and(not_carried),
+            "read_slot: {read:?}"
+        );
+        let abandoned = reference.abandon_slot(ring, 0);
+        assert!(
+            !abandoned.as_ref().is_err_and(not_carried),
+            "abandon_slot: {abandoned:?}"
+        );
+        let released = reference.release_readback_ring(ring);
+        assert!(released.is_ok(), "release_readback_ring: {released:?}");
+    }
+}
+
+#[test]
+fn wrong_device_is_refused() {
+    let one = device(&DeviceOptions::default());
+    let other = device(&DeviceOptions::default());
+    let (source, target) = (buffer(&one, 16), buffer(&one, 16));
+    run(
+        &one,
+        &[&tape(&one, |pass| pass.fill_buffer(whole(source, 16), 7))],
+    );
+    let copy = tape(&one, |pass| {
+        pass.copy_buffer(&BufferCopy {
+            from: whole(source, 16),
+            to: target,
+            to_offset: 0,
+        });
+    });
+    let value = |device: &GpuDevice| reference(device).objects.completed(MAIN);
+    let before = (value(&one), value(&other));
+    // A batch of the one submitted to the other: refused before anything runs, on either.
+    let (batch, report) = encoded(&one, &[&copy], BatchKind::Image);
+    assert_eq!(report.commands, 1);
+    assert_eq!(
+        submitted(&other, batch),
+        Err(GpuError::WrongDevice { object: "batch" })
+    );
+    // A kept form of the one presented to the other: refused, by its check and by a
+    // submission.
+    let main = one.objects.queues.native(QueueRole::Main);
+    let form = reference(&one)
+        .encode_kept(&copy, &one.handles(), main)
+        .unwrap_or_else(|error| panic!("a kept form: {error}"));
+    assert_eq!(
+        reference(&other).verify_kept(main, &form),
+        Err(KeptStale::WrongDevice)
+    );
+    let mut list = BatchList::with_places(0, 1);
+    assert!(list.push_kept(&form).is_ok());
+    assert_eq!(
+        reference(&other).submit(main, &mut list, &[]),
+        Err(GpuError::WrongDevice {
+            object: "kept form"
+        })
+    );
+    assert_eq!(
+        (value(&one), value(&other)),
+        before,
+        "nothing submitted on either"
+    );
+    assert!(
+        !every_word_is(&content(&one, target), 7_u32.to_le_bytes()),
+        "the copy never ran"
+    );
+    assert!(reference(&one).verify_kept(main, &form).is_ok());
+    // A native object of the one, retired on the other: refused by its name, nothing marked;
+    // the object of the other at the same rank and generation stays live.
+    let slot = slot_of(&one, HandleWord::of(HandleKind::Buffer, source.raw()));
+    let twin_buffer = buffer(&other, 16);
+    let twin = slot_of(
+        &other,
+        HandleWord::of(HandleKind::Buffer, twin_buffer.raw()),
+    );
+    assert_eq!(
+        (twin.rank(), twin.generation()),
+        (slot.rank(), slot.generation())
+    );
+    let objects = &reference(&other).objects;
+    let wrong = |object| GpuError::WrongDevice { object };
+    assert_eq!(objects.retire(slot), Err(wrong("native object")));
+    assert_eq!(
+        reference(&other).retire(form.slot()),
+        Err(wrong("kept form")),
+        "a kept form of the one, retired on the other"
+    );
+    // Its release touches nothing and says it gone: the twin keeps its shape and is written.
+    assert_eq!(reference(&other).release(slot), Ok(Released::Gone));
+    run(
+        &other,
+        &[&tape(&other, |pass| {
+            pass.fill_buffer(whole(twin_buffer, 16), 5)
+        })],
+    );
+    assert!(
+        every_word_is(&content(&other, twin_buffer), 5_u32.to_le_bytes()),
+        "the twin is written after the release of the slot of the one"
+    );
+    // A placement in a heap of the one, and a view of a buffer of the one, asked of the
+    // other: refused by name, nothing made.
+    let heap = reference(&one)
+        .objects
+        .create(&CreateRequest::Heap(&heap_desc(4096)))
+        .unwrap_or_else(|error| panic!("a heap: {error}"));
+    let placed = buffer_desc(16);
+    assert_eq!(
+        objects.create(&CreateRequest::Buffer {
+            desc: &placed,
+            at: Some(NativePlacement { heap, offset: 0 }),
+            upload_ring: false,
+        }),
+        Err(wrong("heap"))
+    );
+    let view = ViewDesc {
+        resource: ViewResource::Buffer(source),
+        writable: false,
+    };
+    assert_eq!(
+        objects.create(&CreateRequest::View {
+            desc: &view,
+            resource: slot,
+            case: BindIndex(0),
+        }),
+        Err(wrong("resource"))
+    );
+    // Nothing taken: the next object of the other takes the rank after its twin.
+    let next = slot_of(
+        &other,
+        HandleWord::of(HandleKind::Buffer, buffer(&other, 16).raw()),
+    );
+    assert_eq!(next.rank(), twin.rank() + 1, "no rank taken by a refusal");
+    // The twin was never marked: it retires now.
+    assert_eq!(objects.retire(twin), Ok(()));
+}
+
+#[test]
+fn kept_batch_after_reopen_is_refused() {
+    let before = device(&DeviceOptions::default());
+    let target = buffer(&before, 16);
+    let fill = tape(&before, |pass| pass.fill_buffer(whole(target, 16), 3));
+    let main = before.objects.queues.native(QueueRole::Main);
+    let form = reference(&before)
+        .encode_kept(&fill, &before.handles(), main)
+        .unwrap_or_else(|error| panic!("a kept form: {error}"));
+    // The device closed without giving the form back, then opened again.
+    drop(before);
+    let reopened = device(&DeviceOptions::default());
+    // The same handle on the reopened device, holding other words: what the old form would
+    // overwrite were it run.
+    let again = buffer(&reopened, 16);
+    assert_eq!(again, target);
+    run(
+        &reopened,
+        &[&tape(&reopened, |pass| {
+            pass.fill_buffer(whole(again, 16), 9)
+        })],
+    );
+    let submitted_before = reference(&reopened).objects.completed(MAIN);
+    assert_eq!(
+        reference(&reopened).verify_kept(main, &form),
+        Err(KeptStale::WrongDevice)
+    );
+    assert_eq!(
+        resubmit(&reopened, main, &form),
+        Err(KeptStale::WrongDevice)
+    );
+    assert_eq!(
+        reference(&reopened).objects.completed(MAIN),
+        submitted_before,
+        "nothing submitted"
+    );
+    assert!(
+        every_word_is(&content(&reopened, again), 9_u32.to_le_bytes()),
+        "nothing of the old form ran"
+    );
+}
+
+/// Whether `bytes` are whole words, each `word`.
+fn every_word_is(bytes: &[u8], word: [u8; 4]) -> bool {
+    let (words, rest) = bytes.as_chunks::<4>();
+    rest.is_empty() && !words.is_empty() && words.iter().all(|each| *each == word)
+}
+
+#[test]
+fn full_upload_grows_at_the_service_point() {
+    use crate::backend::objects::RegionOutcome;
+    use crate::memory::range_buffer::RangeBuffer;
+    use crate::memory::upload_ring::wanted_region_bytes;
+    use crate::queue::timeline::TimelinePoint;
+    use crate::settings::memory::UPLOAD_BYTES_HIGHEST;
+
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    let ring = device.upload_ring();
+    let region = ring.region_bytes();
+    let half = region / 2;
+    let opening = ring.native();
+    let align = device.upload_align();
+    let asked = |bytes: u64| usize::try_from(bytes).unwrap_or(usize::MAX);
+    // An image takes half a region, then an upload of a whole region is refused.
+    assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+    let mut refused = None;
+    tape(&device, |pass| {
+        assert!(pass.upload(asked(half), &mut |_| {}).is_ok());
+        refused = Some(pass.upload(asked(region), &mut |_| {}));
+    });
+    assert!(matches!(refused, Some(Err(GpuError::UploadFull { .. }))));
+    let sealed = reference.simulate_submission(MAIN);
+    let point = TimelinePoint {
+        role: QueueRole::Main,
+        value: sealed,
+    };
+    assert_eq!(ring.seal(0, point), Ok(()));
+    reference.simulate_progress(MAIN, sealed);
+    // Work in flight on the main queue when the ring changes: the old buffer waits for it.
+    let in_flight = reference.simulate_submission(MAIN);
+    device.serve_objects();
+    device.serve_upload_ring(false);
+    let wanted = wanted_region_bytes(half, region, 1, align, UPLOAD_BYTES_HIGHEST);
+    assert!(wanted > region);
+    assert_eq!(
+        ring.region_bytes(),
+        wanted,
+        "the regions take the size wanted"
+    );
+    assert_ne!(ring.native(), opening);
+    assert_eq!(ring.switched(), 1);
+    // The old buffer is retired, not given back while a queue may still read it.
+    assert!(reference.read_content(opening, &mut |_| {}));
+    device.serve_upload_ring(false);
+    assert!(reference.read_content(opening, &mut |_| {}));
+    // Every queue passed it: the next service point gives it back.
+    reference.simulate_progress(MAIN, in_flight);
+    device.serve_upload_ring(false);
+    assert!(!reference.read_content(opening, &mut |_| {}));
+    // The upload of a whole region goes through at the next image, read from the new buffer.
+    assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+    let target = buffer(&device, region);
+    let written: Vec<u8> = (0..region)
+        .map(|at| u8::try_from(at % 251).unwrap_or(0))
+        .collect();
+    let copy = tape(&device, |pass| {
+        let from = pass
+            .upload(written.len(), &mut |bytes| {
+                assert!(bytes.write(0, &written).is_ok());
+            })
+            .unwrap_or_else(|error| panic!("an upload of a whole region: {error}"));
+        pass.copy_buffer(&BufferCopy {
+            from,
+            to: target,
+            to_offset: 0,
+        });
+    });
+    assert_eq!(run(&device, &[&copy]).commands, 1);
+    assert!(
+        content(&device, target) == written,
+        "the copy read the new buffer"
+    );
+    let at = reference.simulate_submission(MAIN);
+    assert_eq!(
+        ring.seal(
+            0,
+            TimelinePoint {
+                role: QueueRole::Main,
+                value: at,
+            }
+        ),
+        Ok(())
+    );
+    reference.simulate_progress(MAIN, at);
+    // A buffer of ranges of four ranges of half a region each, sent by `send_ranges`: what
+    // the region does not hold is counted once, all of it, so that the service point makes
+    // one ring of the size missing, and the buffer leaves whole at the next image.
+    let grown = ring.region_bytes();
+    let quarter = (grown / 2).next_multiple_of(align);
+    let mut ranges = device
+        .create_range_buffer(&buffer_desc(8 * quarter), 8)
+        .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
+    let range_align = 1 << align.trailing_zeros();
+    let sent: Vec<u8> = (0..4 * quarter)
+        .map(|at| u8::try_from(at % 241).unwrap_or(0))
+        .collect();
+    let mut placed = Vec::new();
+    for bytes in sent.chunks(asked(quarter)) {
+        let range = ranges
+            .take_range(quarter, range_align)
+            .unwrap_or_else(|| panic!("a range"));
+        assert_eq!(ranges.write(range, 0, bytes), Ok(()));
+        placed.push((range.offset(), bytes));
+    }
+    let send = |ranges: &mut RangeBuffer| {
+        assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+        let tape = tape(&device, |pass| {
+            assert_eq!(pass.send_ranges(ranges), Ok(()));
+        });
+        run(&device, &[&tape]);
+        let at = reference.simulate_submission(MAIN);
+        let point = TimelinePoint {
+            role: QueueRole::Main,
+            value: at,
+        };
+        assert_eq!(ring.seal(0, point), Ok(()));
+        reference.simulate_progress(MAIN, at);
+    };
+    send(&mut ranges);
+    let waiting = ranges.pending_bytes();
+    assert!(waiting > quarter, "more than the span refused waits");
+    let switched = ring.switched();
+    device.serve_objects();
+    device.serve_upload_ring(false);
+    device.serve_upload_ring(false);
+    assert_eq!(ring.switched(), switched + 1, "one new ring");
+    assert!(ring.region_bytes() >= 4 * quarter, "of the size missing");
+    send(&mut ranges);
+    assert_eq!(ranges.pending_bytes(), 0, "the buffer left whole");
+    let received = content(&device, ranges.buffer());
+    for (offset, bytes) in placed {
+        let start = asked(offset);
+        assert!(
+            received.get(start..start + bytes.len()) == Some(bytes),
+            "the range at {offset} at its place"
+        );
+    }
+}
+
+/// Fixed (test): the seed of the ranges drawn, so that a failure replays.
+const RANGES_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+/// Fixed (test): how many copies and how many fills draw their ranges.
+const RANGES_DRAWN: usize = 96;
+/// Fixed (test): the bytes of the buffers the ranges are drawn around.
+const RANGE_BUFFER_BYTES: u64 = 64;
+/// Fixed (test): one draw in this many falls near the end of the integers.
+const NEAR_OVERFLOW_ONE_IN: u64 = 6;
+
+/// The next number of `state`, a shift register of 64 bits.
+fn next_drawn(state: &mut u64) -> u64 {
+    let mut value = *state;
+    value ^= value << 13;
+    value ^= value >> 7;
+    value ^= value << 17;
+    *state = value;
+    value
+}
+
+/// An offset or a size drawn: mostly a byte from zero to twice the buffer, sometimes near the
+/// end of the integers, so that an end that overflows is drawn too.
+fn drawn_bound(state: &mut u64) -> u64 {
+    let value = next_drawn(state);
+    if value.is_multiple_of(NEAR_OVERFLOW_ONE_IN) {
+        u64::MAX - (value >> 8) % RANGE_BUFFER_BYTES
+    } else {
+        (value >> 8) % (RANGE_BUFFER_BYTES * 2 + 1)
+    }
+}
+
+/// Whether `bytes` from `offset` lie in a buffer of `RANGE_BUFFER_BYTES`.
+fn fits(offset: u64, bytes: u64) -> bool {
+    offset
+        .checked_add(bytes)
+        .is_some_and(|end| end <= RANGE_BUFFER_BYTES)
+}
+
+/// The span `offset..offset + bytes` of a buffer, as indices.
+fn span_of(offset: u64, bytes: u64) -> core::ops::Range<usize> {
+    let start = usize::try_from(offset).unwrap_or(usize::MAX);
+    start..start.saturating_add(usize::try_from(bytes).unwrap_or(usize::MAX))
+}
+
+/// Asserts that `report` says one command skipped at fault, out of bounds, and none encoded.
+fn refused_out_of_bounds(report: &EncodeReport, what: &str) {
+    assert_eq!(report.commands, 0, "{what}: {report:?}");
+    assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{what}");
+    assert!(
+        matches!(report.first_skip, Some(GpuError::OutOfBounds { .. })),
+        "{what}: {report:?}"
+    );
+}
+
+#[test]
+fn out_of_bounds_ranges_are_refused() {
+    let device = device(&DeviceOptions::default());
+    let (source, target) = (
+        buffer(&device, RANGE_BUFFER_BYTES),
+        buffer(&device, RANGE_BUFFER_BYTES),
+    );
+    // Each word of the source its own value, so that a byte copied from the wrong place shows.
+    let seed = tape(&device, |pass| {
+        for word in 0..RANGE_BUFFER_BYTES / 4 {
+            let range = BufferRange {
+                offset: word * 4,
+                bytes: 4,
+                ..whole(source, RANGE_BUFFER_BYTES)
+            };
+            pass.fill_buffer(range, u32::try_from(word + 1).unwrap_or(0) * 0x0101_0101);
+        }
+    });
+    run(&device, &[&seed]);
+    let source_bytes = content(&device, source);
+    let mut expected = content(&device, target);
+    let mut state = RANGES_SEED;
+    let (mut inside, mut outside) = (0, 0);
+    for at in 0..RANGES_DRAWN {
+        let (offset, bytes, to_offset) = (
+            drawn_bound(&mut state),
+            drawn_bound(&mut state),
+            drawn_bound(&mut state),
+        );
+        let copy = tape(&device, |pass| {
+            pass.copy_buffer(&BufferCopy {
+                from: BufferRange {
+                    offset,
+                    bytes,
+                    ..whole(source, RANGE_BUFFER_BYTES)
+                },
+                to: target,
+                to_offset,
+            });
+        });
+        let report = run(&device, &[&copy]);
+        let what = format!("copy {at}: {bytes} bytes from {offset} to {to_offset}");
+        if fits(offset, bytes) && fits(to_offset, bytes) {
+            inside += 1;
+            assert_eq!(report.commands, 1, "{what}: {report:?}");
+            let copied = &source_bytes[span_of(offset, bytes)];
+            expected[span_of(to_offset, bytes)].copy_from_slice(copied);
+        } else {
+            outside += 1;
+            refused_out_of_bounds(&report, &what);
+        }
+        assert_eq!(content(&device, target), expected, "{what}");
+        // A fill of the same range, its words aligned.
+        let (offset, bytes) = (offset & !3, bytes & !3);
+        let fill = tape(&device, |pass| {
+            let range = BufferRange {
+                offset,
+                bytes,
+                ..whole(target, RANGE_BUFFER_BYTES)
+            };
+            pass.fill_buffer(range, u32::try_from(at).unwrap_or(0));
+        });
+        let report = run(&device, &[&fill]);
+        let what = format!("fill {at}: {bytes} bytes from {offset}");
+        if fits(offset, bytes) {
+            inside += 1;
+            assert_eq!(report.commands, 1, "{what}: {report:?}");
+            let value = u32::try_from(at).unwrap_or(0).to_le_bytes();
+            for word in expected[span_of(offset, bytes)].as_chunks_mut::<4>().0 {
+                *word = value;
+            }
+        } else {
+            outside += 1;
+            refused_out_of_bounds(&report, &what);
+        }
+        assert_eq!(content(&device, target), expected, "{what}");
+    }
+    assert!(inside > 0 && outside > 0, "{inside} in, {outside} out");
+    // Within one buffer: two ranges that share a byte are refused, two apart are copied.
+    let within = |offset, to_offset| {
+        tape(&device, |pass| {
+            pass.copy_buffer(&BufferCopy {
+                from: BufferRange {
+                    offset,
+                    bytes: 16,
+                    ..whole(target, RANGE_BUFFER_BYTES)
+                },
+                to: target,
+                to_offset,
+            });
+        })
+    };
+    refused_out_of_bounds(&run(&device, &[&within(0, 8)]), "overlapping, after");
+    refused_out_of_bounds(&run(&device, &[&within(8, 0)]), "overlapping, before");
+    assert_eq!(content(&device, target), expected);
+    assert_eq!(run(&device, &[&within(0, 16)]).commands, 1);
+    expected.copy_within(0..16, 16);
+    assert_eq!(content(&device, target), expected);
+    // The places of a texture: past its side, past its mips, and over itself.
+    let texture = texture(
+        &device,
+        TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+    );
+    let place = |mip, x| TextureRegion {
+        texture,
+        mip,
+        layer: 0,
+        x,
+        y: 0,
+    };
+    let copy = |from, to| {
+        tape(&device, |pass| {
+            pass.copy_texture(&TextureCopy::TextureToTexture {
+                from,
+                to,
+                extent: [2, 1],
+            });
+        })
+    };
+    let refused = [
+        ("past its side", place(0, 3)),
+        ("past its mips", place(1, 2)),
+        ("over itself", place(0, 1)),
+    ];
+    for (what, to) in refused {
+        refused_out_of_bounds(&run(&device, &[&copy(place(0, 0), to)]), what);
+    }
+    assert_eq!(run(&device, &[&copy(place(0, 0), place(0, 2))]).commands, 1);
+}
+
+#[test]
+fn usage_mismatch_is_refused() {
+    let device = device(&DeviceOptions::default());
+    let made = |usage| {
+        device
+            .create_buffer(
+                &BufferDesc {
+                    usage,
+                    ..buffer_desc(16)
+                },
+                None,
+            )
+            .unwrap_or_else(|error| panic!("a buffer: {error}"))
+    };
+    let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+    let (readable, writable, either) = (
+        made(BufferUsage::COPY_SOURCE),
+        made(BufferUsage::COPY_DESTINATION),
+        made(both),
+    );
+    let fill = |target| tape(&device, |pass| pass.fill_buffer(whole(target, 16), 6));
+    let copy = |from, to| {
+        tape(&device, |pass| {
+            pass.copy_buffer(&BufferCopy {
+                from: whole(from, 16),
+                to,
+                to_offset: 0,
+            });
+        })
+    };
+    let attached = |usage| {
+        let texture = texture(&device, usage);
+        let colors = [ColorAttachment {
+            target: TextureRegion::corner(texture),
+            load: LoadAction::Clear([1.0, 0.0, 0.0, 1.0]),
+            store: StoreAction::Store,
+        }];
+        let pass = device
+            .begin_render(
+                &RenderPassDesc {
+                    colors: &colors,
+                    depth: None,
+                    resumes: false,
+                    suspends: false,
+                },
+                &HEADER,
+            )
+            .and_then(crate::tape::recorder::PassRecorder::finish)
+            .unwrap_or_else(|error| panic!("a render pass: {error}"));
+        (texture, pass)
+    };
+    // Each use, on a resource made without it: skipped, at fault, by `gpu.usage_mismatch`.
+    let (unattachable, cleared_in_vain) = attached(TextureUsage::SHADER_READ);
+    let refused = [
+        ("a fill without copy_destination", fill(readable)),
+        ("a copy without copy_source", copy(writable, either)),
+        ("a copy without copy_destination", copy(either, readable)),
+        ("an attachment without render_target", cleared_in_vain),
+    ];
+    for (what, tape) in &refused {
+        let report = run(&device, &[tape]);
+        assert_eq!(report.commands, 0, "{what}: {report:?}");
+        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{what}");
+        assert!(
+            matches!(report.first_skip, Some(GpuError::UsageMismatch { .. })),
+            "{what}: {report:?}"
+        );
+    }
+    for buffer in [readable, writable, either] {
+        assert!(content(&device, buffer).iter().all(|byte| *byte == 0));
+    }
+    assert!(
+        texture_content(&device, unattachable)
+            .iter()
+            .all(|byte| *byte == 0)
+    );
+    // The same uses, on resources made with them: encoded and executed.
+    let (target, cleared) = attached(TextureUsage::RENDER_TARGET);
+    for tape in [fill(writable), copy(readable, either), cleared] {
+        assert_eq!(run(&device, &[&tape]).commands, 1);
+    }
+    assert!(every_word_is(
+        &content(&device, writable),
+        6_u32.to_le_bytes()
+    ));
+    assert!(every_word_is(
+        &texture_content(&device, target),
+        [255, 0, 0, 255]
+    ));
+    // An indirect batch reads its arguments and its count only in buffers made with
+    // `indirect`: without it, skipped at fault and nothing drawn; with it, executed.
+    let indirect = |args_usage, count_usage| {
+        let args = buffer_with(&device, 32, args_usage);
+        let count = buffer_with(&device, 16, count_usage);
+        let one = tape(&device, |pass| pass.fill_buffer(whole(count, 16), 1));
+        let draws = indirect_draws(&device, args, count);
+        let before = reference(&device).indirect_draws();
+        let report = run(&device, &[&one, &draws]);
+        (report, reference(&device).indirect_draws() - before)
+    };
+    let without = BufferUsage::COPY_SOURCE;
+    for (what, args, count) in [
+        ("arguments without indirect", without, BufferUsage::INDIRECT),
+        ("a count without indirect", BufferUsage::INDIRECT, without),
+    ] {
+        let (report, drawn) = indirect(args, count);
+        assert_eq!(report.commands, 2, "{what}: the fill and the pass only");
+        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{what}");
+        assert!(
+            matches!(report.first_skip, Some(GpuError::UsageMismatch { .. })),
+            "{what}: {report:?}"
+        );
+        assert_eq!(drawn, 0, "{what}: nothing drawn");
+    }
+    let (report, drawn) = indirect(BufferUsage::INDIRECT, BufferUsage::INDIRECT);
+    assert_eq!(report.commands, 3, "{report:?}");
+    assert_eq!(drawn, 1);
+}
+
+/// A render pass into a target of its own that draws one indirect batch, its arguments in
+/// `args`, its count in the first word of `count`, at most one draw.
+fn indirect_draws(device: &GpuDevice, args: BufferId, count: BufferId) -> CommandTape {
+    let target = texture(device, TextureUsage::RENDER_TARGET);
+    let colors = [ColorAttachment {
+        target: TextureRegion::corner(target),
+        load: LoadAction::DontCare,
+        store: StoreAction::DontCare,
+    }];
+    let pass = RenderPassDesc {
+        colors: &colors,
+        depth: None,
+        resumes: false,
+        suspends: false,
+    };
+    device
+        .begin_render(&pass, &HEADER)
+        .and_then(|mut recorder| {
+            recorder.draw_indirect(&IndirectBatch {
+                args: whole(args, 16),
+                count: whole(count, 4),
+                max_count: 1,
+                stride: 16,
+            });
+            recorder.finish()
+        })
+        .unwrap_or_else(|error| panic!("a pass of indirect draws: {error}"))
+}

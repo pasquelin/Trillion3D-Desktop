@@ -7,7 +7,10 @@ use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::GpuAdapterInfo;
+use crate::queue::QueueMap;
+use crate::reference::execute::ReferenceExecution;
 use crate::reference::memory::{ReferenceRing, objects_of};
+use crate::reference::readback::ReferenceReadback;
 use crate::reference::retire::ReferenceObjects;
 use crate::system::find_adapter;
 
@@ -20,6 +23,10 @@ pub struct ReferenceDevice {
     pub(super) objects: ReferenceObjects,
     /// Its upload ring.
     pub(super) ring: ReferenceRing,
+    /// What executes its batches and wakes its waits.
+    pub(super) execution: ReferenceExecution,
+    /// Its rings of reading back.
+    pub(super) readback: ReferenceReadback,
     adapter: AdapterId,
     capabilities: GpuCapabilities,
     runtime: Option<RuntimeConstraints>,
@@ -56,10 +63,22 @@ pub(super) fn open(
     options: &DeviceOptions,
 ) -> Result<Box<dyn DeviceBackend>, GpuError> {
     find_adapter(adapters, adapter)?;
-    let (objects, ring) = objects_of(capabilities, &options.objects)?;
+    let max_rings = options.watch.max_rings()?;
+    let (objects, ring, sizes) = objects_of(capabilities, &options.objects, max_rings)?;
+    // The ranks of the execution are those of the table of native objects, one writing.
+    let execution = ReferenceExecution::new(
+        QueueMap::of(capabilities).native_count(),
+        objects.capacity(),
+        sizes.images_in_flight,
+        options.tapes.max_per_queue()?,
+        options.tapes.background_reserves()?,
+        options.tapes.kept_tapes()?,
+    );
     Ok(Box::new(ReferenceDevice {
         objects,
         ring,
+        execution,
+        readback: ReferenceReadback::new(max_rings),
         adapter,
         capabilities: *capabilities,
         runtime: options.runtime.clone(),

@@ -45,7 +45,7 @@ use crate::reference::{
 use crate::settings::base::{HeadlessChoice, INDIRECT_MAX_LEVEL_RULE_CAP, MetalApi};
 
 /// What a test gives back: a failure is said by its message.
-type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub(crate) type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// The facts `gpu.*` the table of the known facts names, each once, given by the module.
 fn gpu_fact_count() -> usize {
@@ -669,7 +669,7 @@ impl t3dd_journal::JournalSink for TextSearch<'_> {
 
 /// The records of the channel `channel` numbered past `after` that hold `text`, once every
 /// record written before this call is in the history. Waits for drains, never for a time.
-fn journal_lines_after(after: u64, channel: &str, text: &str) -> Outcome<usize> {
+pub(crate) fn journal_lines_after(after: u64, channel: &str, text: &str) -> Outcome<usize> {
     let start = Instant::now();
     let mut drained = 0;
     while drained < DRAINS_BEFORE_SEARCH {
@@ -865,6 +865,61 @@ static EMPTY: GpuModule = GpuModule::new(&[], None);
 static P_EMPTY: PresentModule = present(&EMPTY);
 static REFERENCE_ONLY: GpuModule = GpuModule::new(&[], Some(REFERENCE_REALIZATION));
 static P_REFERENCE_ONLY: PresentModule = present(&REFERENCE_ONLY);
+
+#[test]
+fn a_pool_bound_under_its_reservoirs_refuses_the_preparation() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let reference = || -> Box<dyn SettingSetValue> {
+        Box::new(GpuSettings {
+            backend: BackendChoice::Reference,
+            ..GpuSettings::default()
+        })
+    };
+    // One reserve a queue, under the two reservoirs of a family (1 + 1): refused before any
+    // realization opens, by the name of the setting and its lowest admitted value.
+    let start = Start::on(vec![
+        reference(),
+        choosing("auto"),
+        Box::new(GpuPoolSettings {
+            max_per_queue: 1,
+            ..GpuPoolSettings::default()
+        }),
+    ]);
+    let Err(error) = host_of(&P_REFERENCE_ONLY, &start, &scheduler, &commands) else {
+        panic!("a bound under the reservoirs refuses the preparation");
+    };
+    let said = error.to_string();
+    assert!(said.contains("gpu.setting_out_of_range"), "{said}");
+    // The refusal the preparation gives names the setting and the lowest value admitted.
+    let values = Values {
+        tapes: TapeOptions {
+            pools: GpuPoolSettings {
+                max_per_queue: 1,
+                ..GpuPoolSettings::default()
+            },
+            ..TapeOptions::default()
+        },
+        ..Values::default()
+    };
+    assert!(matches!(
+        values.device_options(),
+        Err(GpuError::SettingOutOfRange {
+            key: "gpu.pools.max_per_queue",
+            value: 1,
+            lowest: 2,
+            ..
+        })
+    ));
+    // The defaults prepare the module on the reference.
+    let start = Start::on(vec![reference(), choosing("auto")]);
+    let mut host = host_of(&P_REFERENCE_ONLY, &start, &scheduler, &commands)?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
 
 #[test]
 fn a_backend_absent_from_the_binary_fails_by_name() -> Outcome {
@@ -1241,6 +1296,17 @@ impl Gate {
             CallTicket::Ready(envelope) => return Ok(*envelope),
             CallTicket::Queued(invocation) => invocation,
         };
+        self.pass(world)?;
+        while let Some(envelope) = self.registry.take_outbound() {
+            if envelope.invocation == invocation {
+                return Ok(*envelope);
+            }
+        }
+        Err(format!("{name} answers after its service lot").into())
+    }
+
+    /// One pass of a service lot: the boundary of the main track, then node S2 on `world`.
+    fn pass(&mut self, world: &mut World) -> Outcome {
         let limits = play_limits()?;
         t3dd_command::apply_surface_writes(
             &self.registry,
@@ -1262,12 +1328,39 @@ impl Gate {
                 .input(world, &mut self.history, TickIndex(self.tick), None, None),
         );
         self.tick += 1;
-        while let Some(envelope) = self.registry.take_outbound() {
-            if envelope.invocation == invocation {
-                return Ok(*envelope);
+        Ok(())
+    }
+
+    /// The result of `name` called with `args`, read as `T`: a command whose job runs on the
+    /// scheduler, answered `pending` first, then by its end, which node S2 puts out at a later
+    /// pass; at most `WAIT_LIMIT`.
+    fn job_result<T: Reflect + Clone>(
+        &mut self,
+        world: &mut World,
+        name: &str,
+        args: &str,
+    ) -> Outcome<T> {
+        let mut envelope = self.run(world, name, args)?;
+        let start = Instant::now();
+        while envelope.status == Status::Pending {
+            if start.elapsed() > WAIT_LIMIT {
+                return Err(format!("{name}: its job never ended").into());
+            }
+            std::thread::yield_now();
+            self.pass(world)?;
+            while let Some(out) = self.registry.take_outbound() {
+                if out.invocation == envelope.invocation {
+                    envelope = *out;
+                }
             }
         }
-        Err(format!("{name} answers after its service lot").into())
+        if envelope.status != Status::Done {
+            return Err(format!("{name}: {:?}", envelope.error).into());
+        }
+        envelope
+            .result_as::<T>()
+            .cloned()
+            .ok_or_else(|| format!("{name} answers its result").into())
     }
 
     /// The result of `name` called with `args`, read as `T`.
@@ -1316,6 +1409,7 @@ fn host_with_commands(
     );
     builder.add_set(&commands::SET)?;
     builder.add_set(&commands::memory::SET)?;
+    builder.add_set(&commands::read::SET)?;
     builder.publish(Box::new(host.board()))?;
     let registry = Arc::new(builder.freeze()?);
     prepare(&mut host, start, scheduler, &registry, clock)?;
@@ -1371,6 +1465,9 @@ fn the_commands_of_the_module_enter_the_registry() -> Outcome {
         ("gpu.adapter.reread", true, true),
         ("gpu.capability.list", false, true),
         ("gpu.capability.get", false, true),
+        ("gpu.queue.wait", false, true),
+        ("gpu.resource.read", false, true),
+        ("gpu.texture.export", true, true),
     ] {
         let decl = registry
             .find(name)
@@ -1779,8 +1876,10 @@ fn a_memory_setting_changed_while_running_reaches_the_device() -> Outcome {
 /// asks, and those a service point asks for what it left, on a device of the reference backend
 /// the test reaches through the state of the module.
 mod objects_served {
-    use core::sync::atomic::AtomicU64;
+    use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64};
     use std::sync::Weak;
+
+    use crate::queue::timeline::TimelinePoint;
 
     use t3dd_base::{Rate, RateAnchor};
     use t3dd_command::{EVENT_PAYLOAD_WORDS, EventSorter, SourceId, TopicId};
@@ -1806,11 +1905,13 @@ mod objects_served {
         DeviceObject, MemoryKind, Placement, TextureDesc, TextureFormat, TextureUsage,
     };
     use crate::model::handles::BufferId;
+    use crate::module_device;
     use crate::queue::QueueRole;
     use crate::reference::CaseContent;
     use crate::retire::tests::{
-        CreationStop, DEVICE_ENDED, EndLog, SYSTEM_ENDED, budget_read_from, buffer_desc,
-        ends_noted_in, fill_the_retire_queue, heap_desc, own_bytes, reference, stopped_at, view_of,
+        CreationStop, DEVICE_ENDED, EndLog, RING_CHANGES, RING_NOT_MADE, SYSTEM_ENDED,
+        budget_read_from, buffer_desc, ends_noted_in, fill_the_retire_queue, heap_desc, own_bytes,
+        reference, ring_changes_refused_by, stopped_at, view_of,
     };
     use crate::settings::memory::{OBJECTS_LOWEST, RETIRE_CAPACITY_LOWEST};
 
@@ -2318,6 +2419,433 @@ mod objects_served {
     static ENDING: GpuModule = GpuModule::new(&[realization(ends_noted)], None);
     static P_ENDING: PresentModule = present(&ENDING);
 
+    /// What the ends of the devices of `watched_ends_noted` and of their systems say.
+    static WATCHED_ENDS: EndLog = EndLog::new();
+
+    /// A card whose device and system note their ends, and the threads they end on, in
+    /// `WATCHED_ENDS`.
+    fn watched_ends_noted(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(ends_noted_in(&WATCHED_ENDS)))
+    }
+
+    static WATCHED_ENDING: GpuModule = GpuModule::new(&[realization(watched_ends_noted)], None);
+    static P_WATCHED_ENDING: PresentModule = present(&WATCHED_ENDING);
+
+    #[test]
+    fn device_parts_are_dropped_before_the_backend() -> Outcome {
+        let scheduler = scheduler()?;
+        let commands = commands()?;
+        let mut host = host_of(
+            &P_WATCHED_ENDING,
+            &Start::on(Vec::new()),
+            &scheduler,
+            &commands,
+        )?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        // The watcher of the device holds its share of the realization until it ends: the
+        // realization ends after the device, on the thread that drops it, the watcher's, then
+        // the system.
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        let ends = ends_in_time(&WATCHED_ENDS, 2);
+        let on = ends.first().map(|(_, thread)| *thread);
+        let on = on.ok_or("the device ended")?;
+        assert_eq!(ends, [(DEVICE_ENDED, on), (SYSTEM_ENDED, on)]);
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// Fixed (test): the pause between two readings of an end not noted yet.
+    const END_PAUSE: Duration = Duration::from_millis(1);
+
+    /// The ends `log` notes, `count` of them, read until the closing wait of a device of the
+    /// default settings passed: what a watcher that closes a device notes after the stop.
+    fn ends_in_time(log: &EndLog, count: usize) -> Vec<(&'static str, std::thread::ThreadId)> {
+        let wait = WatchOptions::default()
+            .close_wait_ms()
+            .map_or(Duration::ZERO, |ms| Duration::from_millis(u64::from(ms)));
+        ends_by(log, count, Instant::now() + wait)
+    }
+
+    /// The ends `log` notes, `count` of them, read until `deadline`.
+    fn ends_by(
+        log: &EndLog,
+        count: usize,
+        deadline: Instant,
+    ) -> Vec<(&'static str, std::thread::ThreadId)> {
+        let mut ends = log.taken_with_threads();
+        while ends.len() < count && Instant::now() < deadline {
+            std::thread::sleep(END_PAUSE);
+            ends.extend(log.taken_with_threads());
+        }
+        ends
+    }
+
+    /// Whether the device `weak` names is held by at most `holders` strong references before the
+    /// closing wait of a device of the default settings passed, read without ever holding it: 0
+    /// for a device closed.
+    fn held_in_time(weak: &Weak<GpuDevice>, holders: usize) -> bool {
+        let wait = WatchOptions::default()
+            .close_wait_ms()
+            .map_or(Duration::ZERO, |ms| Duration::from_millis(u64::from(ms)));
+        let deadline = Instant::now() + wait;
+        while weak.strong_count() > holders && Instant::now() < deadline {
+            std::thread::sleep(END_PAUSE);
+        }
+        weak.strong_count() <= holders
+    }
+
+    /// What the ends of the devices of `closed_ends_noted` and of their systems say.
+    static CLOSED_ENDS: EndLog = EndLog::new();
+
+    /// A card whose device and system note their ends in `CLOSED_ENDS`.
+    fn closed_ends_noted(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(ends_noted_in(&CLOSED_ENDS)))
+    }
+
+    static CLOSED: GpuModule = GpuModule::new(&[realization(closed_ends_noted)], None);
+    static P_CLOSED: PresentModule = present(&CLOSED);
+
+    #[test]
+    fn the_watcher_closes_the_device() -> Outcome {
+        let scheduler = scheduler()?;
+        let commands = commands()?;
+        let mut host = host_of(&P_CLOSED, &Start::on(Vec::new()), &scheduler, &commands)?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let weak = weak_device(ctx.world)?;
+        let close_wait = WatchOptions::default().close_wait_ms()?;
+        // The stop gives the device to its watcher, which closes it on its own thread, drops the
+        // system after it, and ends, within the closing wait from the stop: ends noted later are
+        // not read.
+        let stopped = Instant::now();
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        let within = stopped + Duration::from_millis(u64::from(close_wait));
+        let ends = ends_by(&CLOSED_ENDS, 2, within);
+        let here = std::thread::current().id();
+        let on = ends.first().map(|(_, thread)| *thread);
+        let on = on.ok_or("the device closed within the closing wait")?;
+        assert_ne!(on, here, "not on the node of the stop");
+        assert_eq!(ends, [(DEVICE_ENDED, on), (SYSTEM_ENDED, on)]);
+        assert!(weak.upgrade().is_none());
+        closed_with_work_in_flight(&scheduler, &commands)?;
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// Fixed (test): the deadline of a hang of a device with work in flight, the longest.
+    const IN_FLIGHT_HANG_MS: u32 = 60_000;
+    /// Fixed (test): the closing wait of that device.
+    const IN_FLIGHT_CLOSE_WAIT_MS: u32 = 2_000;
+    /// Fixed (test): the pause of its stop between its cut and the letting go of its share of
+    /// the realization: a watcher that closed without waiting for it would leave the end of the
+    /// realization to the stop.
+    const STOP_PAUSE_MS: u64 = 100;
+
+    /// The end of `the_watcher_closes_the_device`: a value in flight the card never reaches, the
+    /// deadline of a hang a minute; the stop cuts the wait of the watcher, which closes the device
+    /// on its thread within the closing wait, the realization ending there, never on the stop's.
+    fn closed_with_work_in_flight(scheduler: &Scheduler, commands: &Arc<Registry>) -> Outcome {
+        let watch = GpuWatchSettings {
+            hang_ms: IN_FLIGHT_HANG_MS,
+            ..GpuWatchSettings::default()
+        };
+        let closing = GpuDeviceSettings {
+            close_wait_ms: IN_FLIGHT_CLOSE_WAIT_MS,
+        };
+        let start = Start::on(vec![Box::new(watch), Box::new(closing)]);
+        let mut host = host_of(&P_CLOSED, &start, scheduler, commands)?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let device = device_of(ctx.world)?;
+        device.pause_stop_after_cut(STOP_PAUSE_MS);
+        let deadline = Instant::now() + Duration::from_millis(u64::from(IN_FLIGHT_CLOSE_WAIT_MS));
+        in_flight(&device, deadline)?;
+        let weak = Arc::downgrade(&device);
+        drop(device);
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        let ends = ends_by(&CLOSED_ENDS, 2, deadline);
+        let on = ends.first().map(|(_, thread)| *thread);
+        let on = on.ok_or("the device closed within the closing wait")?;
+        assert_ne!(
+            on,
+            std::thread::current().id(),
+            "not on the node of the stop"
+        );
+        assert_eq!(ends, [(DEVICE_ENDED, on), (SYSTEM_ENDED, on)]);
+        assert!(weak.upgrade().is_none());
+        Ok(())
+    }
+
+    /// Submits on the main queue of `device`, a device of the reference, a value its card never
+    /// reaches, armed on the watcher; returns once the watcher sleeps on it, by `deadline`.
+    fn in_flight(device: &GpuDevice, deadline: Instant) -> Outcome {
+        let main = device.queues().native(crate::queue::QueueRole::Main);
+        let reference: &ReferenceDevice = device
+            .realization()
+            .downcast_ref()
+            .ok_or("a device of the reference")?;
+        reference.hold_queue(main, true);
+        let mut list = crate::backend::submit::BatchList::with_places(0, 0);
+        let value = device.backend_ref().submit(main, &mut list, &[])?;
+        device.arm_submitted(main, value);
+        while !reference.is_waiting() {
+            if Instant::now() >= deadline {
+                return Err("the watcher waits for the value in flight".into());
+            }
+            std::thread::yield_now();
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_tool_woken_by_a_service_point_finds_the_reservoir_grown() -> Outcome {
+        use crate::settings::tape::{CHUNKS_LOWEST, GpuTapeSettings};
+        use crate::tape::recorder::{PassHeader, PassRegion};
+
+        let scheduler = scheduler()?;
+        let commands = commands()?;
+        let tapes = GpuTapeSettings {
+            chunks: CHUNKS_LOWEST,
+            ..GpuTapeSettings::default()
+        };
+        let mut host = host_of(
+            &P_OPENS,
+            &Start::on(vec![Box::new(tapes)]),
+            &scheduler,
+            &commands,
+        )?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let device = device_of(ctx.world)?;
+        let header = PassHeader {
+            pass: 1,
+            queue: QueueRole::Main,
+            region: PassRegion::without(),
+            accesses: &[],
+        };
+        // Every chunk held: a pass is refused, and the next service point grows the reservoir.
+        let holders = (0..device.tape_chunks().free)
+            .map(|_| device.begin_copy(&header))
+            .collect::<Result<Vec<_>, _>>()?;
+        let refused = device.begin_copy(&header)?.finish();
+        assert!(matches!(refused, Err(GpuError::TapeFull { .. })));
+        requester_of(ctx.world)?.request();
+        serve_point(&mut host, &mut ctx);
+        // The end of the service point, which wakes the tools, comes after the growth.
+        assert_eq!(device.grown_at_end_of_service(), 1);
+        drop(holders);
+        drop(device);
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// What the ends of the devices of `late_ends_noted` and of their systems say.
+    static LATE_ENDS: EndLog = EndLog::new();
+
+    /// A card whose device and system note their ends in `LATE_ENDS`.
+    fn late_ends_noted(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(ends_noted_in(&LATE_ENDS)))
+    }
+
+    static LATE: GpuModule = GpuModule::new(&[realization(late_ends_noted)], None);
+    static P_LATE: PresentModule = present(&LATE);
+
+    #[test]
+    fn a_device_given_as_its_watcher_ends_is_still_closed() -> Outcome {
+        let scheduler = scheduler()?;
+        let commands = commands()?;
+        let watch = GpuWatchSettings {
+            hang_ms: IN_FLIGHT_HANG_MS,
+            ..GpuWatchSettings::default()
+        };
+        let mut host = host_of(
+            &P_LATE,
+            &Start::on(vec![Box::new(watch)]),
+            &scheduler,
+            &commands,
+        )?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let device = device_of(ctx.world)?;
+        let deadline = Instant::now() + WAIT_LIMIT;
+        in_flight(&device, deadline)?;
+        // The watcher ends before the stop: cut, it stops between its first look at the share
+        // the stop gives, which finds none, and `done`.
+        let hold = device.hold_watcher_before_done();
+        device.backend_ref().cut_wait();
+        while !hold.held() {
+            if Instant::now() >= deadline {
+                hold.release();
+                return Err("the watcher ends".into());
+            }
+            std::thread::yield_now();
+        }
+        let weak = Arc::downgrade(&device);
+        drop(device);
+        // The stop gives the device to the watcher, still serving, and reads `done` not written
+        // yet: it leaves the device to it.
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        hold.release();
+        let ends = ends_in_time(&LATE_ENDS, 2);
+        let on = ends.first().map(|(_, thread)| *thread);
+        let on = on.ok_or("the device closed once the watcher wrote its end")?;
+        assert_ne!(
+            on,
+            std::thread::current().id(),
+            "not on the node of the stop"
+        );
+        assert_eq!(ends, [(DEVICE_ENDED, on), (SYSTEM_ENDED, on)]);
+        assert!(weak.upgrade().is_none());
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn the_drop_of_the_watch_cuts_its_wait() -> Outcome {
+        let scheduler = scheduler()?;
+        let commands = commands()?;
+        let watch = GpuWatchSettings {
+            hang_ms: IN_FLIGHT_HANG_MS,
+            ..GpuWatchSettings::default()
+        };
+        let mut host = host_of(
+            &P_OPENS,
+            &Start::on(vec![Box::new(watch)]),
+            &scheduler,
+            &commands,
+        )?;
+        let mut world = new_world(&host)?;
+        installed(&mut host, &mut world)?;
+        let within = Duration::from_millis(u64::from(IN_FLIGHT_CLOSE_WAIT_MS));
+        let device = device_of(&world)?;
+        in_flight(&device, Instant::now() + within)?;
+        let weak = Arc::downgrade(&device);
+        drop(device);
+        // The host dropped without a stop: the device drops here, its part that watches cuts the
+        // wait of the watcher, never held until the deadline of the hang.
+        let dropped = Instant::now();
+        drop(host);
+        assert!(dropped.elapsed() < within, "{:?}", dropped.elapsed());
+        assert!(weak.upgrade().is_none());
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn the_watch_thread_takes_its_class() -> Outcome {
+        use t3dd_tasks::DedicatedClass;
+        use t3dd_topology::ThreadClass;
+
+        let scheduler = scheduler()?;
+        let commands = commands()?;
+        // A class no role of service takes by default.
+        let watch = GpuWatchSettings {
+            thread_class: DedicatedClass::Critical,
+            ..GpuWatchSettings::default()
+        };
+        let start = Start::on(vec![Box::new(watch)]);
+        let mut host = host_of(&P_OPENS, &start, &scheduler, &commands)?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let watcher = scheduler
+            .thread_list()
+            .into_iter()
+            .find(|thread| thread.name.starts_with("t3dd-gpu-watch"))
+            .ok_or("the watcher is a thread of the scheduler")?;
+        assert_eq!(watcher.requested, ThreadClass::Critical);
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// Fixed (test): how long a test waits for the watcher to ask the service, far past what a
+    /// wake of a thread takes, so that only a service never asked fails it.
+    const ASK_BOUND: Duration = Duration::from_secs(5);
+
+    /// Fixed (test): the pause between two readings of whether the service is asked.
+    const ASK_PAUSE: Duration = Duration::from_millis(1);
+
+    /// Whether a lot of service is asked before `ASK_BOUND` passes.
+    fn asked_in_time(running: &ServingHost) -> bool {
+        let deadline = Instant::now() + ASK_BOUND;
+        while Instant::now() < deadline {
+            if running.asked() {
+                return true;
+            }
+            std::thread::sleep(ASK_PAUSE);
+        }
+        running.asked()
+    }
+
+    #[test]
+    fn a_retire_waiting_on_the_card_is_served_once_reached() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        let buffer = device.create_buffer(&buffer_desc(256), None)?;
+        let realization = reference(&device);
+        let main = device.queues().native(QueueRole::Main);
+        let submitted = realization.simulate_submission(main);
+        // Submitted as an image submits: the watcher watches the value.
+        device.arm_submitted(main, submitted);
+        device.destroy(DeviceObject::Buffer(buffer))?;
+        // The lot the destruction asked finds the buffer waiting for the card: it asks nothing
+        // more, and arms the value on the watcher.
+        assert_eq!(running.lot(), 1);
+        assert!(!running.asked());
+        assert!(device.resource(DeviceObject::Buffer(buffer)).is_some());
+        // The card reaches it: the watcher asks the service, and nobody else does.
+        realization.simulate_progress(main, submitted);
+        assert!(asked_in_time(&running));
+        assert_eq!(running.lot(), 1);
+        assert_eq!(device.resource(DeviceObject::Buffer(buffer)), None);
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn an_armed_wake_comes_once_its_point_is_reached() -> Outcome {
+        let running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        let realization = reference(&device);
+        let main = device.queues().native(QueueRole::Main);
+        let value = realization.simulate_submission(main);
+        device.arm_submitted(main, value);
+        let woken = Arc::new(AtomicBool::new(false));
+        let (handle_out, handle_in) = std::sync::mpsc::channel();
+        let sleeper = {
+            let woken = Arc::clone(&woken);
+            std::thread::spawn(move || {
+                let sent = handle_out.send(t3dd_frame::conductor::WakeHandle::of_current_thread());
+                std::thread::park();
+                woken.store(sent.is_ok(), Ordering::SeqCst);
+            })
+        };
+        let handle = handle_in.recv()?;
+        let point = TimelinePoint {
+            role: QueueRole::Main,
+            value,
+        };
+        assert!(!device.reached(point));
+        device.arm_wake(point, &handle);
+        // Not reached: nobody wakes the thread.
+        std::thread::sleep(ASK_PAUSE.saturating_mul(10));
+        assert!(!woken.load(Ordering::SeqCst));
+        // Reached: the watcher wakes it.
+        realization.simulate_progress(main, value);
+        let deadline = Instant::now() + ASK_BOUND;
+        while !woken.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(ASK_PAUSE);
+        }
+        assert!(woken.load(Ordering::SeqCst));
+        sleeper.join().map_err(|_| "the sleeper ends")?;
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
     /// The device of the module, as the state in `world` reaches it.
     fn device_of(world: &World) -> Outcome<Arc<GpuDevice>> {
         Ok(world
@@ -2353,7 +2881,11 @@ mod objects_served {
         let mut ctx = installed(&mut host, &mut world)?;
         let weak = weak_device(ctx.world)?;
         host.stop_all(&mut ctx, ChangeCause::HostStop);
-        assert_eq!(ENDS.taken(), ended, "at the stop");
+        let at_stop: Vec<&str> = ends_in_time(&ENDS, ended.len())
+            .into_iter()
+            .map(|(what, _)| what)
+            .collect();
+        assert_eq!(at_stop, ended, "at the stop");
         assert!(weak.upgrade().is_none());
         // A panic at the service point: the module dropped, then its state taken out.
         let mut host = host_of(&P_ENDING, &Start::on(Vec::new()), &scheduler, &commands)?;
@@ -2503,6 +3035,190 @@ mod objects_served {
             }
         );
         assert_eq!(running.device.memory_report().blocks, 1);
+        running.stop();
+        Ok(())
+    }
+
+    /// Grows the upload ring of `running`: an image takes half a region and is refused a whole
+    /// one, then a service point grows the ring. Its size before.
+    fn grow_ring(running: &mut ServingHost) -> Outcome<u64> {
+        use crate::backend::objects::RegionOutcome;
+        use crate::queue::QueueRole;
+        use crate::queue::timeline::TimelinePoint;
+
+        let device = Arc::clone(&running.device);
+        let reference = crate::retire::tests::reference(&device);
+        let main = device.queues().native(QueueRole::Main);
+        let ring = device.upload_ring();
+        let set = ring.region_bytes();
+        assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+        device.take_upload_chunk(0, set / 2, &mut |_| {})?;
+        assert!(device.take_upload_chunk(0, set, &mut |_| {}).is_err());
+        let value = reference.simulate_submission(main);
+        ring.seal(
+            0,
+            TimelinePoint {
+                role: QueueRole::Main,
+                value,
+            },
+        )?;
+        reference.simulate_progress(main, value);
+        device.objects.ask_service();
+        running.lot();
+        assert!(ring.region_bytes() > set, "the ring grew");
+        Ok(set)
+    }
+
+    #[test]
+    fn a_trim_gives_back_the_grown_ring() -> Outcome {
+        use crate::queue::QueueRole;
+
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let mut heard = Heard::of(&running.registry)?;
+        let mut gate = running.gate()?;
+        let device = Arc::clone(&running.device);
+        let reference = crate::retire::tests::reference(&device);
+        let main = device.queues().native(QueueRole::Main);
+        let ring = device.upload_ring();
+        let taken = device.memory_status().taken_bytes;
+        let set = grow_ring(&mut running)?;
+        let grown = ring.region_bytes();
+        let grown_buffer = ring.native();
+        let regions = ring.region_count();
+        // A value in flight on the main queue, held at the change: the grown buffer waits for it.
+        reference.hold_queue(main, true);
+        let value = reference.simulate_submission(main);
+        device.arm_submitted(main, value);
+        // The trim answers the empty blocks it gave back, none here, and asks the lot that
+        // brings the ring back; twice before that lot, the same.
+        let trimmed: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+        assert_eq!(trimmed, TrimReport::default(), "the answer counts no ring");
+        let twice: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+        assert_eq!(twice, TrimReport::default());
+        assert!(running.asked());
+        heard.trimmed(&running.registry);
+        running.lot();
+        assert_eq!(ring.region_bytes(), set, "back to the size of its setting");
+        assert_eq!(ring.switched(), 2);
+        // The lot that brought it back says its bytes, once.
+        assert_eq!(
+            heard.trimmed(&running.registry),
+            [words(&[(grown - set) * regions, 0, 1])]
+        );
+        // A lot asked meanwhile gives nothing back while the card holds the buffer, and nothing
+        // asks the service before the card moves.
+        if running.asked() {
+            running.lot();
+        }
+        assert!(
+            reference.read_content(grown_buffer, &mut |_| {}),
+            "the grown buffer waits for the card"
+        );
+        assert!(!running.asked(), "no service point in a loop");
+        // The queue let go, and no image: the watcher asks the service point that gives the
+        // buffer back, and the budget takes its bytes back.
+        reference.hold_queue(main, false);
+        reference.simulate_progress(main, value);
+        assert!(
+            asked_in_time(&running),
+            "the buffer that left armed the service"
+        );
+        running.lot();
+        assert!(!reference.read_content(grown_buffer, &mut |_| {}));
+        assert_eq!(device.memory_status().taken_bytes, taken, "the budget");
+        // Nothing left to give back: a second trim answers nothing of the ring.
+        let again: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+        assert_eq!(again, TrimReport::default());
+        running.lot();
+        // A trim on a card at rest, nothing in flight, no image: the grown buffer leaves at the
+        // service point, which asks the next one again, which gives it back.
+        grow_ring(&mut running)?;
+        let grown_buffer = ring.native();
+        let _: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+        running.lot();
+        assert_eq!(ring.region_bytes(), set, "back to the size of its setting");
+        assert!(
+            asked_in_time(&running),
+            "the service asked again for the buffer that left"
+        );
+        running.lot();
+        assert!(!reference.read_content(grown_buffer, &mut |_| {}));
+        assert_eq!(device.memory_status().taken_bytes, taken, "the budget");
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    /// The step of a change of the upload ring the devices of `ring_refusing` refuse.
+    static RING_REFUSAL: AtomicU8 = AtomicU8::new(RING_CHANGES);
+
+    /// A card whose changes of the upload ring a test refuses at `RING_REFUSAL`.
+    fn ring_refusing(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(ring_changes_refused_by(&RING_REFUSAL)))
+    }
+
+    static RING_REFUSED: GpuModule = GpuModule::new(&[realization(ring_refusing)], None);
+    static P_RING_REFUSED: PresentModule = present(&RING_REFUSED);
+
+    #[test]
+    fn a_refused_return_of_the_ring_announces_nothing() -> Outcome {
+        let mut running = ServingHost::start(&P_RING_REFUSED)?;
+        let mut heard = Heard::of(&running.registry)?;
+        let mut gate = running.gate()?;
+        let device = Arc::clone(&running.device);
+        let ring = device.upload_ring();
+        let set = grow_ring(&mut running)?;
+        let grown = ring.region_bytes();
+        let regions = ring.region_count();
+        heard.trimmed(&running.registry);
+        // Its return refused by the realization: the answer counts no ring, the lot announces
+        // nothing, the refusal is counted, and the ring keeps its size.
+        RING_REFUSAL.store(RING_NOT_MADE, Ordering::SeqCst);
+        let trimmed: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+        assert_eq!(trimmed, TrimReport::default(), "the answer counts no ring");
+        running.lot();
+        let refused = heard.trimmed(&running.registry);
+        let switch_refused = ring.switch_refused();
+        let kept = ring.region_bytes();
+        // Allowed again, the return stays asked: the next lot brings it back and says its bytes.
+        RING_REFUSAL.store(RING_CHANGES, Ordering::SeqCst);
+        running.requester.request();
+        running.lot();
+        let given = heard.trimmed(&running.registry);
+        assert_eq!(refused, Vec::<Words>::new(), "nothing announced");
+        assert_eq!((switch_refused, kept), (1, grown));
+        assert_eq!(ring.region_bytes(), set, "back to the size of its setting");
+        assert_eq!(given, [words(&[(grown - set) * regions, 0, 1])]);
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_trim_of_the_ring_alone_asks_the_service() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let mut gate = running.gate()?;
+        let device = Arc::clone(&running.device);
+        let ring = device.upload_ring();
+        let set = grow_ring(&mut running)?;
+        // The buffer the growth left given back by the lot it asked: an engine at rest, nothing
+        // asks the service.
+        if running.asked() {
+            running.lot();
+        }
+        assert!(!running.asked(), "at rest");
+        // No empty block, the ring grown: the answer is 0, and the lot that brings it back is
+        // asked all the same.
+        let trimmed: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+        assert_eq!(trimmed, TrimReport::default());
+        let asked = running.asked();
+        if asked {
+            running.lot();
+        }
+        let size = ring.region_bytes();
+        assert!(asked, "a trim of the ring alone asks the service");
+        assert_eq!(size, set, "back to the size of its setting");
+        drop(device);
         running.stop();
         Ok(())
     }
@@ -2692,7 +3408,7 @@ mod objects_served {
         assert_eq!(got.views, vec![view.raw().index()]);
         assert!(alone(&weak), "after {GET}");
         host.stop_all(&mut ctx, ChangeCause::HostStop);
-        assert!(weak.upgrade().is_none());
+        assert!(held_in_time(&weak, 0), "closed by its watcher");
         scheduler.stop();
         Ok(())
     }
@@ -3224,6 +3940,367 @@ mod objects_served {
         );
         assert_eq!(second.next_cursor, 0);
         running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_dropped_form_asks_the_service() -> Outcome {
+        use crate::tape::format::{BufferRange, BufferRef};
+        use crate::tape::recorder::{PassHeader, PassRegion};
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        let buffer = device.create_buffer(&buffer_desc(16), None)?;
+        let header = PassHeader {
+            pass: 1,
+            queue: QueueRole::Main,
+            region: PassRegion::without(),
+            accesses: &[],
+        };
+        let mut pass = device.begin_copy(&header)?;
+        let whole = BufferRange {
+            buffer: BufferRef::Buffer(buffer),
+            offset: 0,
+            bytes: 16,
+        };
+        pass.fill_buffer(whole, 1);
+        let kept = pass.finish()?.keep()?;
+        // Asked as the plan of an image asks it: the service point of the module makes it.
+        assert!(kept.ask_form(&device));
+        device.ask_kept_service();
+        assert_eq!(running.lot(), 1);
+        assert!(
+            kept.form_guard().is_some(),
+            "the form made at the service point"
+        );
+        assert!(!running.asked());
+        // Let go: its form enters the retreat and asks the service, which gives it back.
+        drop(kept);
+        assert_eq!(device.kept_forms_in_retreat(), 1);
+        assert!(running.asked(), "the form let go asks the service");
+        assert_eq!(running.lot(), 1);
+        assert_eq!(device.kept_forms_in_retreat(), 0, "the form given back");
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_image_deposit_asks_the_service() -> Outcome {
+        use crate::encode::tests::{Images, buffer, lend_ranked, refused_images, words};
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        let realization = reference(&device);
+        let main = device.queues().native(QueueRole::Main);
+        let (last, each) = (buffer(&device, 1), buffer(&device, 2));
+        let mut images = Images::new(&device, 2);
+        // The token held: the image deposits its batches, and its drainer asks the service.
+        realization.hold_token(main, true);
+        device.claim_image_cases(0)?;
+        lend_ranked(&device, 2, last, each);
+        images.run();
+        assert!(device.take_back_image_tapes().is_some());
+        assert_eq!(refused_images(&device), 0, "deposited, not refused");
+        assert!(running.asked());
+        // The token given back: the service point drains the deposit, which the realization
+        // refuses.
+        realization.hold_token(main, false);
+        realization.refuse_next_submission(main);
+        assert_eq!(running.lot(), 1);
+        assert_eq!(refused_images(&device), 1, "refused at its drain");
+        assert_eq!(words(&device, each), [0, 0], "nothing of the image ran");
+        // Refused, what its case held is to give back: the service is asked, as for a deposit
+        // submitted.
+        assert!(running.asked(), "the refused deposit asks the service");
+        assert_eq!(running.lot(), 1);
+        assert!(!running.asked());
+        drop(images);
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    /// The three commands that read the card back, played through the registry as a game plays
+    /// them: each prepared at node S2, its job run on the scheduler by the runner the facade
+    /// sets, its end put out by node S2 at a later pass.
+    #[test]
+    fn the_read_commands_run_as_jobs_of_the_registry() -> Outcome {
+        use t3dd_command::{StorageAnswer, StorageOp, StoragePath, StorageStart, StorageWake};
+
+        use crate::commands::read::tests::texture_sent;
+        use crate::commands::read::{QueueWaitResult, ResourceReadResult, TextureExported};
+
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let registry = Arc::clone(&running.registry);
+        let runner = running.scheduler.job_runner(Arc::downgrade(&registry));
+        assert!(registry.set_runner(Box::new(runner)));
+        // The service points of the installation opened the background regions; a texture of
+        // 2 × 2 texels sent through a lease, the main queue held: its copy submitted, its value
+        // not reached.
+        let device = Arc::clone(&running.device);
+        let main = device.queues().native(QueueRole::Main);
+        reference(&device).hold_queue(main, true);
+        let texels: Vec<u8> = (1..=16).collect();
+        let mut leased = device.begin_background_region()?;
+        let texture = texture_sent(
+            &device,
+            &mut leased,
+            [2, 2],
+            TextureUsage::COPY_SOURCE,
+            &texels,
+        );
+        drop(leased);
+        let sent = device.last_submitted(main);
+        let mut gate = running.gate()?;
+        let not_yet: QueueWaitResult = gate.job_result(
+            &mut running.world,
+            "gpu.queue.wait",
+            r#"{"queue":"main","timeout_ms":1}"#,
+        )?;
+        assert!(!not_yet.reached, "the delay passed is an answer");
+        assert_eq!(not_yet.value, sent);
+        assert!(not_yet.completed < sent);
+        reference(&device).hold_queue(main, false);
+        reference(&device).simulate_progress(main, sent);
+        let reached: QueueWaitResult = gate.job_result(
+            &mut running.world,
+            "gpu.queue.wait",
+            r#"{"queue":"main","timeout_ms":1000}"#,
+        )?;
+        assert!(reached.reached);
+        assert_eq!((reached.value, reached.completed), (sent, sent));
+        // The texture read back, its rows tight.
+        let handle = handle_of("texture", texture.raw());
+        let read: ResourceReadResult = gate.job_result(
+            &mut running.world,
+            "gpu.resource.read",
+            &format!(r#"{{"handle":"{handle}"}}"#),
+        )?;
+        assert_eq!(
+            (read.bytes.as_slice(), read.row_bytes),
+            (texels.as_slice(), 8)
+        );
+        // Exported into a file of the storage of the registry.
+        let exported: TextureExported = gate.job_result(
+            &mut running.world,
+            "gpu.texture.export",
+            &format!(r#"{{"handle":"{handle}","path":"project:captures/read.png"}}"#),
+        )?;
+        assert_eq!(
+            (exported.path.as_str(), exported.width, exported.height),
+            ("project:captures/read.png", 2, 2)
+        );
+        let path = StoragePath::parse(&exported.path).ok_or("the path written")?;
+        let StorageStart::Ready(Ok(StorageAnswer::Bytes(file))) = registry
+            .storage()
+            .begin(StorageOp::Read(&path), StorageWake::NOBODY)
+        else {
+            return Err("the file written is read back".into());
+        };
+        assert_eq!(u64::try_from(file.len())?, exported.bytes);
+        let mut reader = png::Decoder::new(std::io::Cursor::new(file)).read_info()?;
+        let mut image = vec![0; reader.output_buffer_size().unwrap_or(0)];
+        let frame = reader.next_frame(&mut image)?;
+        image.truncate(frame.buffer_size());
+        assert_eq!(image, texels, "the file holds the texels");
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    /// What the ends of the devices of `held_ends_noted` and of their systems say.
+    static HELD_ENDS: EndLog = EndLog::new();
+
+    /// A card whose device and system note their ends, and the threads they end on, in
+    /// `HELD_ENDS`.
+    fn held_ends_noted(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(ends_noted_in(&HELD_ENDS)))
+    }
+
+    static HELD_ENDING: GpuModule = GpuModule::new(&[realization(held_ends_noted)], None);
+    static P_HELD_ENDING: PresentModule = present(&HELD_ENDING);
+
+    /// Fixed (test): how long the wait of `gpu.queue.wait` lasts while the module stops, far past
+    /// what the stop and the end of the watcher take, even on a loaded machine, so that the wait
+    /// still holds the device once they are over: the longest `gpu.wait.max_ms` admits by
+    /// default.
+    const HELD_WAIT_MS: u32 = 10_000;
+
+    /// A strong reference to a device, held on a thread of its own until `let_go`.
+    struct HeldElsewhere {
+        release: std::sync::mpsc::Sender<()>,
+        holder: std::thread::JoinHandle<std::thread::ThreadId>,
+    }
+
+    impl HeldElsewhere {
+        /// Moves `device` to a thread of its own, which holds it.
+        fn hold(device: Arc<GpuDevice>) -> Self {
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let holder = std::thread::spawn(move || {
+                // A sender dropped lets the device go too.
+                let _ = released.recv();
+                drop(device);
+                std::thread::current().id()
+            });
+            Self { release, holder }
+        }
+
+        /// Lets the device go on its thread: that thread.
+        fn let_go(self) -> Outcome<std::thread::ThreadId> {
+            self.release.send(())?;
+            Ok(self.holder.join().map_err(|_| "the holder ends")?)
+        }
+    }
+
+    /// The device of the module in `world` as a tool reaches it, `module_device`, and a strong
+    /// reference to it held on another thread.
+    fn held_by_a_tool(world: &World) -> Outcome<(Weak<GpuDevice>, HeldElsewhere)> {
+        let weak = module_device(world).ok_or("the state names the device")?;
+        let device = weak.upgrade().ok_or("the device of the module is open")?;
+        Ok((weak, HeldElsewhere::hold(device)))
+    }
+
+    /// Checks one end of the module while `held`, another thread, holds its device, `weak` naming
+    /// it: once the module and its watcher let it go, nothing has ended; let go, the realization
+    /// ends, then the system, on that thread.
+    fn ends_after_its_holder(held: HeldElsewhere, weak: &Weak<GpuDevice>, end: &str) -> Outcome {
+        assert!(held_in_time(weak, 1), "{end}: let go by the module");
+        assert_eq!(HELD_ENDS.taken(), Vec::<&str>::new(), "{end}: held");
+        let on = held.let_go()?;
+        assert_eq!(
+            HELD_ENDS.taken_with_threads(),
+            [(DEVICE_ENDED, on), (SYSTEM_ENDED, on)],
+            "{end}: let go"
+        );
+        assert!(weak.upgrade().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn the_system_follows_a_device_held_past_its_module() -> Outcome {
+        let scheduler = scheduler()?;
+        let commands = commands()?;
+        // The stop: the device goes to its watcher, which lets it go and ends.
+        let mut host = host_of(
+            &P_HELD_ENDING,
+            &Start::on(Vec::new()),
+            &scheduler,
+            &commands,
+        )?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let (weak, held) = held_by_a_tool(ctx.world)?;
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        ends_after_its_holder(held, &weak, "at the stop")?;
+        // A panic at the service point: the module dropped, then its state taken out.
+        let mut host = host_of(
+            &P_HELD_ENDING,
+            &Start::on(Vec::new()),
+            &scheduler,
+            &commands,
+        )?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let (weak, held) = held_by_a_tool(ctx.world)?;
+        HELD_ENDS.panic_at_next_service();
+        requester_of(ctx.world)?.request();
+        serve_point(&mut host, &mut ctx);
+        ends_after_its_holder(held, &weak, "at the panic")?;
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        // The host dropped without a stop: the module dropped, its state left in the world.
+        let mut host = host_of(
+            &P_HELD_ENDING,
+            &Start::on(Vec::new()),
+            &scheduler,
+            &commands,
+        )?;
+        let mut world = new_world(&host)?;
+        installed(&mut host, &mut world)?;
+        let (weak, held) = held_by_a_tool(&world)?;
+        drop(host);
+        ends_after_its_holder(held, &weak, "at the drop of the host")?;
+        scheduler.stop();
+        // The step of `gpu.queue.wait` waiting on the scheduler while the module stops: the
+        // device ends with that step, on its thread.
+        let mut running = ServingHost::start(&P_HELD_ENDING)?;
+        let registry = Arc::clone(&running.registry);
+        let runner = running.scheduler.job_runner(Arc::downgrade(&registry));
+        assert!(registry.set_runner(Box::new(runner)));
+        let main = running.device.queues().native(QueueRole::Main);
+        let submitted = reference(&running.device).simulate_submission(main);
+        running.device.arm_submitted(main, submitted);
+        let mut gate = running.gate()?;
+        let waiting = gate.run(
+            &mut running.world,
+            "gpu.queue.wait",
+            &format!(r#"{{"queue":"main","timeout_ms":{HELD_WAIT_MS}}}"#),
+        )?;
+        assert_eq!(waiting.status, Status::Pending);
+        let weak = Arc::downgrade(&running.device);
+        // The module, the test and the step.
+        let deadline = Instant::now() + WAIT_LIMIT;
+        while weak.strong_count() < 3 && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert_eq!(weak.strong_count(), 3, "the step holds the device");
+        let ServingHost {
+            device,
+            mut host,
+            mut world,
+            scheduler,
+            ..
+        } = running;
+        drop(device);
+        let mut ctx = ServiceContext {
+            track: TRACK,
+            world: &mut world,
+        };
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        assert!(held_in_time(&weak, 1), "let go by the module");
+        assert_eq!(HELD_ENDS.taken(), Vec::<&str>::new(), "held by the step");
+        // The card reaches the value, no reference to the device taken here: the step ends
+        // within a look of its wait alone, long before its deadline.
+        let reached = Instant::now();
+        HELD_ENDS.reach_every_value();
+        let ends = ends_by(&HELD_ENDS, 2, Instant::now() + WAIT_LIMIT);
+        let took = reached.elapsed();
+        assert!(
+            took < Duration::from_millis(u64::from(HELD_WAIT_MS) / 2),
+            "the step ends once its value is reached: {took:?}"
+        );
+        let on = ends.first().map(|(_, thread)| *thread);
+        let on = on.ok_or("the device ended with the step")?;
+        assert_ne!(on, std::thread::current().id(), "on the thread of the step");
+        assert_eq!(ends, [(DEVICE_ENDED, on), (SYSTEM_ENDED, on)]);
+        assert!(weak.upgrade().is_none());
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_tool_reaches_the_device_of_the_module() -> Outcome {
+        let scheduler = scheduler()?;
+        let commands = commands()?;
+        // Running on the reference: the reference upgrades to the very device the state holds.
+        let mut host = host_of(&P_OPENS, &Start::on(Vec::new()), &scheduler, &commands)?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let weak = module_device(ctx.world).ok_or("a running module names its device")?;
+        let reached = weak.upgrade().ok_or("the device of the module is open")?;
+        assert!(Arc::ptr_eq(&reached, &device_of(ctx.world)?));
+        drop(reached);
+        // Stopped: the reference taken before no longer upgrades, and the world, without the
+        // state, names no device.
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        assert!(held_in_time(&weak, 0), "closed by its watcher");
+        assert!(weak.upgrade().is_none());
+        assert!(module_device(&world).is_none(), "the state taken out");
+        // A host that opens no device.
+        let mut host = host_of(&P_OPENS, &Start::headless_none(), &scheduler, &commands)?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        assert!(module_device(ctx.world).is_none(), "gpu.headless = none");
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        scheduler.stop();
         Ok(())
     }
 }

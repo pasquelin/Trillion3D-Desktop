@@ -6,7 +6,7 @@ use core::any::Any;
 use core::cmp::Reverse;
 use core::fmt;
 
-use t3dd_base::{DisplayKey, read_unsigned_decimal};
+use t3dd_base::{DisplayKey, MonotonicClock, read_unsigned_decimal};
 
 use crate::backend::{DeviceOptions, GpuBackend};
 use crate::device::GpuDevice;
@@ -138,6 +138,9 @@ fn performance(kind: AdapterKind) -> Performance {
 pub struct GpuSystem {
     adapters: Vec<GpuAdapterInfo>,
     os_version: u64,
+    /// The clock of the engine: the module's, or the system's own for a system made outside
+    /// the module; given to each device it opens.
+    clock: MonotonicClock,
     backend: Box<dyn GpuBackend>,
 }
 
@@ -158,8 +161,15 @@ impl GpuSystem {
         Ok(Self {
             adapters,
             os_version,
+            clock: MonotonicClock::start(),
             backend,
         })
+    }
+
+    /// Takes `clock`, the clock of the engine, for the devices it opens next: what the module
+    /// gives at its preparation.
+    pub(crate) fn set_clock(&mut self, clock: MonotonicClock) {
+        self.clock = clock;
     }
 
     /// The adapters, as last listed: every one, those under the floor with what they miss.
@@ -259,7 +269,14 @@ impl GpuSystem {
             ..info.driver
         };
         let backend = self.backend.open(adapter, &capabilities, options)?;
-        GpuDevice::new(adapter, identity, capabilities, options, backend)
+        GpuDevice::new(
+            adapter,
+            identity,
+            capabilities,
+            options,
+            backend,
+            self.clock,
+        )
     }
 
     /// The realization itself, cold: only the realization names its type, so only it can find

@@ -33,8 +33,10 @@
 //! time codes the document does not give are checked against the format it gives.
 //!
 //! A list starts empty and grows by its items: an item read whole is made from the value
-//! read (`Reflected::from_reflected`), any other from its starting value. A read-only field
-//! is loaded like any other: only a write by path refuses it.
+//! read (`Reflected::from_reflected`), any other from its starting value. An enumeration
+//! given by the text of a variant without fields is read whole too, as the rank of that
+//! variant (`ChosenVariant`): in a list or an empty optional value, it needs no starting
+//! value. A read-only field is loaded like any other: only a write by path refuses it.
 //!
 //! A name read follows the rule of the caller (`NameRule`): looked up only, for the
 //! arguments of a command, or interned, for a scene and the settings, once the whole value
@@ -65,7 +67,7 @@ use crate::desc::{
 use crate::error::ReflectError;
 use crate::path::{resolve, resolve_for_write, write_path_names};
 use crate::pattern::TextPattern;
-use crate::provided::{BITS_32, BITS_64};
+use crate::provided::{BITS_32, BITS_64, ChosenVariant};
 use crate::reflect::{Reflect, copy_value, timecode_format, value_as, value_as_mut};
 
 /// The form of a 64-bit integer given as a text.
@@ -141,17 +143,18 @@ pub enum ValueEvent<'t> {
 
 impl ValueEvent<'_> {
     /// Whether the event opens a table or a list.
-    fn opens(self) -> bool {
+    pub fn opens(self) -> bool {
         matches!(self, Self::TableStart | Self::ListStart)
     }
 
     /// Whether the event closes a table or a list.
-    fn closes(self) -> bool {
+    pub fn closes(self) -> bool {
         matches!(self, Self::TableEnd | Self::ListEnd)
     }
 
-    /// Whether the event can begin a value.
-    fn begins_value(self) -> bool {
+    /// Whether the event can begin a value: what a caller that follows the events counts the
+    /// items of a list by.
+    pub fn begins_value(self) -> bool {
         !self.closes() && !matches!(self, Self::Key(_))
     }
 }
@@ -316,14 +319,18 @@ impl Slot {
         matches!(self.desc.kind, TypeKind::Opaque) && self.desc.value_kind.is_scalar()
     }
 
-    /// Whether the value is written once, when read whole: a scalar, or a world position
-    /// at the end of its list. It is made from the value read, and needs no starting value.
-    fn reads_whole(&self) -> bool {
-        self.is_scalar()
-            || matches!(
-                (self.desc.kind, self.desc.value_kind),
-                (TypeKind::Opaque, ValueKind::WorldPosition)
-            )
+    /// Whether the value that `event` begins is written once, when read whole: a scalar, a
+    /// world position at the end of its list, or a variant of an enumeration named by a text
+    /// (made from its rank, `ChosenVariant`). It is made from the value read, and needs no
+    /// starting value.
+    fn reads_whole(&self, event: ValueEvent<'_>) -> bool {
+        match self.desc.kind {
+            TypeKind::Opaque => {
+                self.is_scalar() || matches!(self.desc.value_kind, ValueKind::WorldPosition)
+            }
+            TypeKind::Enum => matches!(event, ValueEvent::Text(_)),
+            TypeKind::Struct | TypeKind::Tuple => false,
+        }
     }
 
     fn ranges(&self) -> Ranges {
@@ -433,7 +440,8 @@ struct Marks {
 /// short, an event out of place).
 enum Undo {
     Nothing,
-    /// An optional value filled for the frame: emptied again.
+    /// An optional value filled for the frame, or a list that grows and held nothing before
+    /// it: emptied again.
     Empty {
         path: FieldPath,
         peel: u32,
@@ -733,9 +741,21 @@ pub struct ReflectReader<'a> {
     /// The 64-bit integers in the one form of the schema of the commands (JSON): a decimal
     /// text past ±2⁵³, a number within. Off: both forms are read (the text form of a file).
     one_integer_form: bool,
+    /// The most items a list that grows holds, whatever its field admits; none without a cap.
+    list_cap: Option<u32>,
 }
 
 impl<'a> ReflectReader<'a> {
+    /// Refuses a list that grows at its first item given past `max_items`, refused items
+    /// counted, while it is read, as one past the length of its field: `TooLong`, what is
+    /// admitted then being a length up to `max_items`, and the list put back whole. What a
+    /// caller bounds every list of a value by, whatever its fields admit (the settings, by
+    /// `setting.max_list_items`): the reading of a list too long stops there.
+    pub fn with_list_cap(mut self, max_items: u32) -> Self {
+        self.list_cap = Some(max_items);
+        self
+    }
+
     /// Reads every 64-bit integer in the one form of the schema of the commands, and refuses
     /// the other with `TypeMismatch` (docs/design/commandes.md §3.3.1): a decimal text when
     /// the ranges of its field pass ±2⁵³, a number when they keep within.
@@ -788,6 +808,7 @@ impl<'a> ReflectReader<'a> {
             stacks,
             progress: Progress::Waiting,
             one_integer_form: false,
+            list_cap: None,
         }
     }
 
@@ -1264,7 +1285,7 @@ impl<'a> ReflectReader<'a> {
                     }
                     let inside = slot.inside(desc.item().ok_or(mismatch)?);
                     let empty = self.target(slot.peel).map_err(bare)?.item_count() == 0;
-                    if empty && inside.reads_whole() {
+                    if empty && inside.reads_whole(event) {
                         // Made from the value read by the `set_from` of the optional value,
                         // only once accepted.
                         slot = inside;
@@ -1315,8 +1336,7 @@ impl<'a> ReflectReader<'a> {
                 TypeKind::Enum => match event {
                     ValueEvent::Text(name) => match desc.variant_rank(name) {
                         Some(rank) if desc.variants[rank].fields.is_empty() => {
-                            self.write(slot.peel, |target| target.select_variant(rank))
-                                .map_err(bare)?;
+                            self.choose_variant(slot, rank).map_err(bare)?;
                             Ok(None)
                         }
                         Some(_) => Err(mismatch),
@@ -1349,17 +1369,29 @@ impl<'a> ReflectReader<'a> {
                 let item = slot.desc.item().filter(|_| event == ValueEvent::ListStart);
                 let item = item.ok_or(mismatch)?;
                 let fixed = fixed.map(|count| usize::try_from(count).unwrap_or(usize::MAX));
-                // An array, or a list whose length is bounded, may be refused whole: a copy
-                // of it puts it back. Any other list costs no copy.
-                if (fixed.is_some() || slot.length().is_some())
+                // An array, or a list whose length is bounded (by its field, or by the cap of
+                // the reader), may be refused whole: a copy of it puts it back; a list that
+                // grows and holds nothing yet is emptied again, without a copy. Any other list
+                // costs no copy.
+                if (fixed.is_some() || slot.length().is_some() || self.list_cap.is_some())
                     && matches!(undo, Undo::Nothing)
-                    && let Some(copy) = self.copy_at_path(slot.desc, slot.peel)
                 {
-                    *undo = Undo::Restore {
-                        path: self.path,
-                        peel: slot.peel,
-                        copy,
-                    };
+                    let holds_nothing = fixed.is_none()
+                        && self
+                            .target(slot.peel)
+                            .is_ok_and(|list| list.item_count() == 0);
+                    if holds_nothing {
+                        *undo = Undo::Empty {
+                            path: self.path,
+                            peel: slot.peel,
+                        };
+                    } else if let Some(copy) = self.copy_at_path(slot.desc, slot.peel) {
+                        *undo = Undo::Restore {
+                            path: self.path,
+                            peel: slot.peel,
+                            copy,
+                        };
+                    }
                 }
                 if fixed.is_none() {
                     self.write(slot.peel, |target| target.resize_items(0))
@@ -1972,22 +2004,33 @@ impl<'a> ReflectReader<'a> {
             return self.misplaced(top, event, span);
         }
         let past_fixed = fixed.is_some_and(|fixed| next >= fixed);
-        let past_length =
-            length.is_some_and(|length| usize::try_from(length.max).is_ok_and(|max| count >= max));
+        let past = |max: u32| usize::try_from(max).is_ok_and(|max| count >= max);
+        let past_length = length.is_some_and(|length| past(length.max));
+        // The cap of the reader bounds a list that grows, past what its field admits. It counts
+        // the items given, refused ones too, so that a list of refused items stops there.
+        let cap = self
+            .list_cap
+            .filter(|&cap| fixed.is_none() && usize::try_from(cap).is_ok_and(|cap| next >= cap));
         if let Shape::Items {
             next, overflowed, ..
         } = &mut self.stacks.frames[top].shape
         {
             *next += 1;
-            *overflowed |= past_fixed || past_length;
+            *overflowed |= past_fixed || past_length || cap.is_some();
         }
-        if past_fixed || past_length {
+        if past_fixed || past_length || cap.is_some() {
             self.pass_over(event, span);
             if overflowed {
                 // One error for the items too many, not one each.
                 return Ok(());
             }
-            let admitted = length.map_or(Admitted::Nothing, Admitted::Length);
+            let admitted = match (past_length, cap) {
+                (false, Some(cap)) => Admitted::Length(LengthRange {
+                    min: length.map_or(0, |length| length.min),
+                    max: cap,
+                }),
+                _ => length.map_or(Admitted::Nothing, Admitted::Length),
+            };
             return Err(self.error(Refusal::new(ReflectError::TooLong, admitted), span));
         }
         let mut slot = Slot {
@@ -2005,10 +2048,10 @@ impl<'a> ReflectReader<'a> {
             self.push_step(next);
             return self.begin_value(slot, event, span, 1);
         }
-        // An item read whole (a scalar, a world position) is made from the value read and
-        // added once accepted; any other is made from its starting value, and removed again
-        // when refused.
-        let made = if slot.reads_whole() {
+        // An item read whole (a scalar, a world position, a variant named by a text) is made
+        // from the value read and added once accepted; any other is made from its starting
+        // value, and removed again when refused.
+        let made = if slot.reads_whole(event) {
             slot.append = Some(self.path);
             slot.peel = peel;
             false
@@ -2327,6 +2370,27 @@ impl<'a> ReflectReader<'a> {
         });
     }
 
+    /// Chooses the variant without fields `rank` of the enumeration a text named: added at the
+    /// end of its list, made by the `set_from` of the empty optional value at the path, or
+    /// selected in place. Made from its rank alone (`ChosenVariant`), it needs no starting
+    /// value.
+    fn choose_variant(&mut self, slot: Slot, rank: usize) -> Result<(), ReflectError> {
+        let chosen = ChosenVariant { rank };
+        match slot.append {
+            _ if self.overflow > 0 => Err(ReflectError::PathTooLong),
+            Some(list) => self
+                .target_at(&list, slot.peel)
+                .and_then(|list| list.push_item(&chosen)),
+            None => self.write(slot.peel, |target| {
+                if matches!(target.type_desc().value_kind, ValueKind::Optional) {
+                    target.set_from(&chosen)
+                } else {
+                    target.select_variant(rank)
+                }
+            }),
+        }
+    }
+
     /// Writes a scalar into the value at the path; or, for an item to make, through the
     /// `push_item` of its list.
     fn write_carrier(&mut self, slot: Slot, carrier: Carrier<'_>) -> Result<(), Refusal> {
@@ -2618,5 +2682,106 @@ mod tests {
         assert!(taken.type_desc().same_type(list));
         assert!(stacks.spare_at(list).is_none());
         assert_eq!(MADE.load(Ordering::Relaxed), 2);
+    }
+
+    /// Reads `events` into `target` under the cap `cap`; the errors met.
+    fn read_capped(
+        target: &mut dyn Reflect,
+        cap: u32,
+        events: &[ValueEvent<'_>],
+    ) -> Vec<ReadError> {
+        let mut reader =
+            ReflectReader::new(target, UnknownFields::Refuse, NameRule::Intern).with_list_cap(cap);
+        let mut errors = Vec::new();
+        for (at, event) in events.iter().enumerate() {
+            let span = TextSpan {
+                start: at,
+                end: at + 1,
+            };
+            if let Err(error) = reader.push(*event, span) {
+                errors.push(error);
+            }
+        }
+        if let Err(error) = reader.finish() {
+            errors.push(error);
+        }
+        errors
+    }
+
+    #[test]
+    fn a_list_past_the_cap_is_refused_at_its_first_item_too_many_and_put_back() {
+        use ValueEvent as E;
+        let mut list = vec![9_u32];
+        let events = [
+            E::ListStart,
+            E::Int(1),
+            E::Int(2),
+            E::Int(3),
+            E::Int(4),
+            E::ListEnd,
+        ];
+        let errors = read_capped(&mut list, 2, &events);
+        // One error, at the first item too many, which admits a length up to the cap.
+        let refused: Vec<_> = errors
+            .iter()
+            .map(|error| (error.error, error.span.start, error.admitted))
+            .collect();
+        let up_to_cap = Admitted::Length(LengthRange { min: 0, max: 2 });
+        assert_eq!(refused, [(ReflectError::TooLong, 3, up_to_cap)]);
+        // The list refused whole is put back as it was.
+        assert_eq!(list, [9]);
+        // At the cap, the list is read whole.
+        let errors = read_capped(
+            &mut list,
+            2,
+            &[E::ListStart, E::Int(1), E::Int(2), E::ListEnd],
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(list, [1, 2]);
+        // An array is bounded by its own count, never by the cap.
+        let mut array = [0_u8; 3];
+        let events = [E::ListStart, E::Int(1), E::Int(2), E::Int(3), E::ListEnd];
+        let errors = read_capped(&mut array, 2, &events);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(array, [1, 2, 3]);
+        // A list that held nothing, refused at the cap, is empty again.
+        let mut empty = Vec::<u32>::new();
+        let events = [
+            E::ListStart,
+            E::Int(1),
+            E::Int(2),
+            E::Int(3),
+            E::Int(4),
+            E::ListEnd,
+        ];
+        let errors = read_capped(&mut empty, 2, &events);
+        let refused: Vec<_> = errors.iter().map(|error| error.error).collect();
+        assert_eq!(refused, [ReflectError::TooLong]);
+        assert!(empty.is_empty(), "{empty:?}");
+    }
+
+    #[test]
+    fn a_list_of_refused_items_is_cut_at_the_cap_too() {
+        use ValueEvent as E;
+        // Seven items, each past what a byte holds: the cap counts the items given, so two
+        // are refused one by one, then the third is the first too many, and nothing after.
+        let mut list = Vec::<u8>::new();
+        let mut events = vec![E::ListStart];
+        events.extend([E::Int(1_000); 7]);
+        events.push(E::ListEnd);
+        let errors = read_capped(&mut list, 2, &events);
+        let refused: Vec<_> = errors
+            .iter()
+            .map(|error| (error.error, error.span.start))
+            .collect();
+        assert_eq!(
+            refused,
+            [
+                (ReflectError::OutOfRange, 1),
+                (ReflectError::OutOfRange, 2),
+                (ReflectError::TooLong, 3),
+            ]
+        );
+        assert!(list.is_empty(), "{list:?}");
     }
 }

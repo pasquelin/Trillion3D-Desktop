@@ -4,8 +4,11 @@
 //! source, sub-folders included, and refuses any call by name.
 //!
 //! It is a reading of the text: it cannot see a fusion made inside a library or chosen by
-//! the compiler. The full guarantee comes from `deterministic_values_match_fixture`, whose
-//! values, written on aarch64, the continuous integration compares bit for bit on x86-64.
+//! the compiler. The library operations that fuse on some machines are replaced, under the
+//! option, by the crate's own scalar code; the cross product and the inverse are compared bit
+//! for bit with their formula on every architecture (`deterministic_fixed_order`). The full
+//! guarantee comes from `deterministic_values_match_fixture`, whose values, written on
+//! aarch64, the continuous integration compares bit for bit on x86-64.
 
 use std::error::Error;
 use std::path::{Path, PathBuf};

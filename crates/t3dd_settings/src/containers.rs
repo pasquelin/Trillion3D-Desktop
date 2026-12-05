@@ -12,10 +12,13 @@ use t3dd_reflect::{
 use crate::value::{KindMismatch, SettingType, SettingValue};
 
 /// A list of settings of type `T`, bounded by the caps of the registry and by its
-/// `length`. Its items are held as values, the form of a version: applying a changed list
-/// to a world swaps two boxes.
+/// `length`. Its items are held as values, the form of a version, in a `Vec` whose room is
+/// exactly its length outside a reading: applying a changed list to a world swaps the box of
+/// the version with that `Vec`, without conversion, allocation nor free. Only a list being
+/// read grows by `push_item`, doubling its room, so that reading a list is linear; it leaves
+/// the reading by `to_value`, an exact copy.
 pub struct SettingList<T> {
-    items: Box<[SettingValue]>,
+    items: Vec<SettingValue>,
     item: PhantomData<fn() -> T>,
 }
 
@@ -23,7 +26,7 @@ impl<T> SettingList<T> {
     /// An empty list.
     pub fn new() -> Self {
         Self {
-            items: Box::default(),
+            items: Vec::new(),
             item: PhantomData,
         }
     }
@@ -45,10 +48,12 @@ impl<T> SettingList<T> {
 }
 
 impl<T: SettingType> SettingList<T> {
-    /// The list of `items`.
+    /// The list of `items`, its room exactly their count.
     pub fn of(items: &[T]) -> Self {
+        let mut values = Vec::with_capacity(items.len());
+        values.extend(items.iter().map(SettingType::to_value));
         Self {
-            items: items.iter().map(SettingType::to_value).collect(),
+            items: values,
             item: PhantomData,
         }
     }
@@ -73,9 +78,10 @@ impl<T> Default for SettingList<T> {
 }
 
 impl<T> Clone for SettingList<T> {
+    /// An exact copy: its room is its length, whatever the room of the list copied.
     fn clone(&self) -> Self {
         Self {
-            items: self.items.clone(),
+            items: self.items.as_slice().to_vec(),
             item: PhantomData,
         }
     }
@@ -94,21 +100,23 @@ impl<T> core::fmt::Debug for SettingList<T> {
 }
 
 impl<T: SettingType> SettingType for SettingList<T> {
+    /// An exact copy of the items, once: how a list being read leaves the reading.
     fn to_value(&self) -> SettingValue {
-        SettingValue::List(self.items.clone())
+        SettingValue::List(self.items.as_slice().into())
     }
 
+    /// The list of `value`, its room exactly its length.
     fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
         let SettingValue::List(items) = value else {
             return Err(KindMismatch);
         };
         // Each item in the canonical form of `T` (`120` for a rate is `120/1`).
-        let items = items
-            .iter()
-            .map(|item| T::from_value(item).map(|typed| typed.to_value()))
-            .collect::<Result<_, _>>()?;
+        let mut values = Vec::with_capacity(items.len());
+        for item in items {
+            values.push(T::from_value(item)?.to_value());
+        }
         Ok(Self {
-            items,
+            items: values,
             item: PhantomData,
         })
     }
@@ -117,7 +125,8 @@ impl<T: SettingType> SettingType for SettingList<T> {
         matches!(value, SettingValue::List(items) if items.iter().all(T::fits))
     }
 
-    /// Takes the box of the list: nothing is converted, copied nor freed.
+    /// Takes the box of the list, which becomes the exact `Vec` of the field: nothing is
+    /// converted, copied nor freed.
     fn take_value(value: &mut SettingValue) -> Result<Self, KindMismatch> {
         if !Self::fits(value) {
             return Err(KindMismatch);
@@ -126,16 +135,17 @@ impl<T: SettingType> SettingType for SettingList<T> {
             return Err(KindMismatch);
         };
         Ok(Self {
-            items: core::mem::take(items),
+            items: core::mem::take(items).into_vec(),
             item: PhantomData,
         })
     }
 
     fn into_value(self) -> SettingValue {
-        SettingValue::List(self.items)
+        SettingValue::List(self.items.into_boxed_slice())
     }
 
-    /// Swaps the two boxes: no conversion, no allocation, whatever the length.
+    /// The box of the version becomes the `Vec` of the field, and the former `Vec`, exact,
+    /// becomes a box: no conversion, no allocation, no free, whatever the length.
     fn swap_value(&mut self, value: &mut SettingValue) -> Result<(), KindMismatch> {
         if !Self::fits(value) {
             return Err(KindMismatch);
@@ -143,7 +153,8 @@ impl<T: SettingType> SettingType for SettingList<T> {
         let SettingValue::List(items) = value else {
             return Err(KindMismatch);
         };
-        core::mem::swap(&mut self.items, items);
+        let fresh = core::mem::take(items).into_vec();
+        *items = core::mem::replace(&mut self.items, fresh).into_boxed_slice();
         Ok(())
     }
 }
@@ -178,9 +189,17 @@ impl<T: SettingType + Reflected> Reflect for SettingList<T> {
         None
     }
 
+    /// An exact copy of `other`: never the room the field held before, nor that of `other`.
+    /// Into the room the field holds when it is enough, then brought to the length (no
+    /// allocation when the room is exactly that); into one room of the length otherwise.
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
         let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-        self.items.clone_from(&other.items);
+        if self.items.capacity() < other.items.len() {
+            self.items = other.items.as_slice().to_vec();
+        } else {
+            self.items.clone_from(&other.items);
+            self.items.shrink_to_fit();
+        }
         Ok(())
     }
 
@@ -197,22 +216,22 @@ impl<T: SettingType + Reflected> Reflect for SettingList<T> {
         self.items.len()
     }
 
-    /// Only shortens: an item is made from a value read, never from nothing.
+    /// Only shortens: an item is made from a value read, never from nothing. The room stays,
+    /// for the items a reading adds next.
     fn resize_items(&mut self, count: usize) -> Result<(), ReflectError> {
         if count > self.items.len() {
             return Err(ReflectError::NoDefault);
         }
-        let mut items = core::mem::take(&mut self.items).into_vec();
-        items.truncate(count);
-        self.items = items.into_boxed_slice();
+        self.items.truncate(count);
         Ok(())
     }
 
+    /// Adds the item, the room doubling when full: reading a list costs at most twice its
+    /// items in moves, and of the order of log₂ n allocations. Off the frame: a reading,
+    /// never step 1c.
     fn push_item(&mut self, item: &dyn Reflect) -> Result<(), ReflectError> {
         let typed = T::from_reflected(item).ok_or(ReflectError::TypeMismatch)?;
-        let mut items = core::mem::take(&mut self.items).into_vec();
-        items.push(typed.to_value());
-        self.items = items.into_boxed_slice();
+        self.items.push(typed.to_value());
         Ok(())
     }
 }
@@ -220,11 +239,12 @@ impl<T: SettingType + Reflected> Reflect for SettingList<T> {
 /// A setting per key of a set known at the freeze (`journal.level.<channel>`): one value per
 /// key, indexed by the rank of the key, read as a slice. A key that has no value yet reads
 /// the default of the declaration. The freeze writes every key, which sizes the slice once;
-/// after it, a write of a key is in place and allocates nothing.
+/// after it, a write of a key is in place and allocates nothing. A reading adds values by
+/// `push_item`, the room doubling when full: linear.
 #[derive(Clone, PartialEq, Debug)]
 pub struct KeyedSetting<T> {
     default: T,
-    values: Box<[T]>,
+    values: Vec<T>,
 }
 
 impl<T: Clone> KeyedSetting<T> {
@@ -232,7 +252,7 @@ impl<T: Clone> KeyedSetting<T> {
     pub fn new(default: T) -> Self {
         Self {
             default,
-            values: Box::default(),
+            values: Vec::new(),
         }
     }
 
@@ -264,9 +284,7 @@ impl<T: Clone + SettingType> KeyedSetting<T> {
     pub fn write(&mut self, key: usize, value: &SettingValue) -> Result<(), KindMismatch> {
         let fresh = T::from_value(value)?;
         if key >= self.values.len() {
-            let mut values = core::mem::take(&mut self.values).into_vec();
-            values.resize(key + 1, self.default.clone());
-            self.values = values.into_boxed_slice();
+            self.values.resize(key + 1, self.default.clone());
         }
         if let Some(held) = self.values.get_mut(key) {
             *held = fresh;
@@ -320,17 +338,15 @@ impl<T: Reflected + Clone> Reflect for KeyedSetting<T> {
     }
 
     fn resize_items(&mut self, count: usize) -> Result<(), ReflectError> {
-        let mut values = core::mem::take(&mut self.values).into_vec();
-        values.resize(count, self.default.clone());
-        self.values = values.into_boxed_slice();
+        self.values.resize(count, self.default.clone());
         Ok(())
     }
 
+    /// Adds the value, the room doubling when full: reading the values costs at most twice
+    /// their count in moves.
     fn push_item(&mut self, item: &dyn Reflect) -> Result<(), ReflectError> {
         let made = T::from_reflected(item).ok_or(ReflectError::TypeMismatch)?;
-        let mut values = core::mem::take(&mut self.values).into_vec();
-        values.push(made);
-        self.values = values.into_boxed_slice();
+        self.values.push(made);
         Ok(())
     }
 }
@@ -416,6 +432,123 @@ mod tests {
             space.swap_value(&mut SettingValue::Text("stage".into())),
             Err(KindMismatch)
         );
+    }
+
+    /// The allocations `push` makes, counted: a reallocation counts as one.
+    fn allocations_of(push: impl FnOnce() -> Result<(), ReflectError>) -> u64 {
+        let mut pushed = Ok(());
+        let counted = allocation_counter::measure(|| pushed = push());
+        assert_eq!(pushed, Ok(()));
+        counted.count_total
+    }
+
+    /// The items a long reading adds: no heap of their own, so that only the room of the list
+    /// is counted.
+    const LONG_READING: u32 = 65_536;
+
+    /// The allocations that adding `LONG_READING` items may make: the room doubling, from
+    /// nothing, with one more for its first room.
+    fn linear_allocations() -> u64 {
+        u64::from(LONG_READING.ilog2() + 2)
+    }
+
+    #[test]
+    fn a_long_setting_list_is_read_in_linear_work() {
+        let mut list = SettingList::<u32>::new();
+        let allocations =
+            allocations_of(|| (0..LONG_READING).try_for_each(|item| list.push_item(&item)));
+        assert!(
+            allocations <= linear_allocations(),
+            "{allocations} allocations for {LONG_READING} items"
+        );
+        assert_eq!(list.len(), LONG_READING as usize);
+        assert_eq!(list.get(LONG_READING as usize - 1), Some(LONG_READING - 1));
+    }
+
+    #[test]
+    fn a_keyed_setting_grows_in_linear_work() {
+        let mut keyed = KeyedSetting::new(0_u32);
+        assert_eq!(keyed.write(2, &SettingValue::Unsigned(9)), Ok(()));
+        let allocations =
+            allocations_of(|| (0..LONG_READING).try_for_each(|item| keyed.push_item(&item)));
+        assert!(
+            allocations <= linear_allocations(),
+            "{allocations} allocations for {LONG_READING} values"
+        );
+        assert_eq!(keyed.as_slice()[..4], [0, 0, 9, 0]);
+        assert_eq!(keyed.as_slice().len(), LONG_READING as usize + 3);
+    }
+
+    /// A set of one list, to make a field through `SettingSetValue::write`, as the copy a world
+    /// receives is made.
+    #[derive(Clone, PartialEq, Debug, crate::Settings, Reflect)]
+    #[reflect(name = "test.containers", version = 1, default)]
+    #[settings(domain = "test", group = none)]
+    struct OneList {
+        /// The list.
+        #[reflect(range(0..=9), unit = "count(items)")]
+        #[setting(default = SettingList::new(), machine = none, origin = "reasoning: a test",
+                  sources = "project", writer = author)]
+        items: SettingList<u32>,
+    }
+
+    /// The version of `items`, as a world receives it.
+    fn version(items: &[u32]) -> SettingValue {
+        SettingList::of(items).to_value()
+    }
+
+    #[test]
+    fn a_setting_list_swaps_without_allocation_whatever_made_it() {
+        use crate::decl::{FieldIndex, SettingSetValue as _};
+
+        let three = version(&[4, 5, 6]);
+        // Made by `of`.
+        swaps_without_allocation(SettingList::<u32>::of(&[1, 2, 3]), three.clone());
+        // Made by `take_value` of a version.
+        let mut taken = version(&[1, 2]);
+        let Ok(field) = SettingList::<u32>::take_value(&mut taken) else {
+            panic!("a list of numbers takes a version of numbers");
+        };
+        swaps_without_allocation(field, three.clone());
+        // Made by `from_value`, through the write of a set.
+        let mut set = OneList {
+            items: SettingList::new(),
+        };
+        assert_eq!(set.write(FieldIndex(0), &version(&[7, 8, 9])), Ok(()));
+        swaps_without_allocation(set.items, three.clone());
+        // A list grown by `push_item`, as a reading grows it: more room than items.
+        let mut grown = SettingList::<u32>::new();
+        for item in [1_u32, 2, 3] {
+            assert_eq!(grown.push_item(&item), Ok(()));
+        }
+        // Made by `clone` of it.
+        swaps_without_allocation(grown.clone(), three.clone());
+        // Made by `set_from` of it, into a field that held more items than it.
+        let mut wide = SettingList::<u32>::of(&[0; 8]);
+        assert_eq!(wide.set_from(&grown), Ok(()));
+        swaps_without_allocation(wide, three.clone());
+        // Made by `set_from` of it, into a field that held fewer items than it.
+        let mut narrow = SettingList::<u32>::of(&[0]);
+        assert_eq!(narrow.set_from(&grown), Ok(()));
+        swaps_without_allocation(narrow, three);
+    }
+
+    #[test]
+    fn a_setting_list_copied_into_its_exact_room_allocates_nothing() {
+        let grown = {
+            let mut grown = SettingList::<u32>::new();
+            for item in [1_u32, 2, 3] {
+                assert_eq!(grown.push_item(&item), Ok(()));
+            }
+            grown
+        };
+        let mut field = SettingList::<u32>::of(&[0; 3]);
+        let mut copied = Ok(());
+        let counted = allocation_counter::measure(|| copied = field.set_from(&grown));
+        let frees = i64::try_from(counted.count_total).unwrap_or(i64::MAX) - counted.count_current;
+        assert_eq!(copied, Ok(()));
+        assert_eq!((counted.count_total, frees), (0, 0), "allocations, frees");
+        assert_eq!(field, SettingList::of(&[1, 2, 3]));
     }
 
     #[test]

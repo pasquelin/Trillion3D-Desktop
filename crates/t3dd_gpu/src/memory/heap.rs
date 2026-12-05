@@ -395,6 +395,9 @@ impl GpuDevice {
         at: Option<Placement>,
     ) -> Result<TextureId, GpuError> {
         let textures = &self.objects.textures;
+        if let Some(what) = desc.usage.transient_refusal(desc.kind) {
+            return Err(GpuError::UsageMismatch { what });
+        }
         let index = textures.take()?;
         let made = self.place(ResourceDesc::Texture(desc), desc.kind, at, |at| {
             CreateRequest::Texture { desc, at }

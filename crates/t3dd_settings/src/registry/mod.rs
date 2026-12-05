@@ -168,6 +168,9 @@ pub(crate) struct Context {
     pub(crate) session: Vec<(SettingKey, SourceEntry)>,
     /// Its own source: the scene of a world, the file of a user profile.
     pub(crate) own: SourceSnapshot,
+    /// For a user profile, the settings whose list from its file was refused for the cap of
+    /// every list since that file was last loaded: its write copies them back.
+    pub(crate) refused_lists: Vec<SettingKey>,
     /// The values imposed by the world that decides, sorted (a world only).
     pub(crate) imposed: Vec<(SettingKey, SettingValue)>,
     /// The values imposed before the imposition not yet judged, sorted: what comes back when
@@ -264,6 +267,13 @@ pub struct SettingsRegistry {
     pub(crate) user: Vec<Option<SourceEntry>>,
     /// Where the file of the user was read from: `setting.file.list` lists it.
     pub(crate) user_origin: Option<crate::source::FileOrigin>,
+    /// The settings whose list from the file of the user was refused for the cap of every list
+    /// since that file was last loaded: its write copies them back.
+    pub(crate) user_refused_lists: Vec<SettingKey>,
+    /// The file each list of the session read from a file comes from, by setting, sorted: the
+    /// store by key keeps no path. Made at the freeze, kept up to date at each swap of the
+    /// session.
+    pub(crate) session_list_files: Vec<(SettingKey, Box<str>)>,
     pub(crate) project: SourceSnapshot,
     pub(crate) platforms: Vec<PlatformState>,
     /// The platforms that apply, by index, in the order of the project.
@@ -661,6 +671,19 @@ impl SettingsRegistry {
         }
     }
 
+    /// The settings whose list from the file of the player of `profile` (`None`: the file of
+    /// the user) was refused for the cap of every list since that file was last loaded.
+    pub(crate) fn refused_lists_of(&self, profile: Option<UserProfileId>) -> &[SettingKey] {
+        match profile {
+            None => self.user_refused_lists.as_slice(),
+            Some(id) => self
+                .context_of(Address::User(id))
+                .and_then(|ctx| self.context(ctx))
+                .map(|context| context.refused_lists.as_slice())
+                .unwrap_or_default(),
+        }
+    }
+
     /// The live contexts of `scope`.
     pub(crate) fn contexts_of_scope(&self, scope: Scope) -> impl Iterator<Item = Ctx> + use<> {
         let (count, make): (usize, fn(usize) -> Ctx) = match scope {
@@ -989,11 +1012,14 @@ fn visit_entry(
     }
 }
 
+/// The rank of the entry of `key` in a table sorted by key: a search by halves.
+pub(crate) fn sorted_at<T>(table: &[(SettingKey, T)], key: SettingKey) -> Option<usize> {
+    table.binary_search_by_key(&key, |(held, _)| *held).ok()
+}
+
 /// The entry of `key` in a table sorted by key.
 pub(crate) fn sorted_get<T>(table: &[(SettingKey, T)], key: SettingKey) -> Option<&T> {
-    table
-        .binary_search_by_key(&key, |(held, _)| *held)
-        .ok()
+    sorted_at(table, key)
         .and_then(|at| table.get(at))
         .map(|(_, value)| value)
 }

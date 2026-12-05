@@ -28,8 +28,12 @@
 mod backend;
 mod binding;
 mod commands;
+#[cfg(feature = "conformance")]
+pub mod conformance;
 mod device;
+mod encode;
 mod facts;
+mod handle_table;
 mod memory {
     pub(crate) mod budget;
     pub(crate) mod heap;
@@ -37,6 +41,7 @@ mod memory {
     pub(crate) mod range_buffer;
     pub(crate) mod serve;
     pub(crate) mod suballoc;
+    pub(crate) mod upload_bytes;
     pub(crate) mod upload_ring;
 }
 mod model {
@@ -48,21 +53,43 @@ mod model {
 }
 mod module;
 mod queue;
+mod readback;
 #[cfg(any(test, feature = "reference-backend"))]
 pub mod reference;
 mod retire;
+mod submit;
 mod settings {
     pub(crate) mod base;
     pub(crate) mod memory;
+    pub(crate) mod metal;
+    pub(crate) mod surface;
+    pub(crate) mod tape;
+    pub(crate) mod timing;
+    pub(crate) mod watch;
 }
+mod surface;
 mod system;
+mod tape {
+    pub(crate) mod chunk_pool;
+    pub(crate) mod cut;
+    pub(crate) mod format;
+    pub(crate) mod kept;
+    pub(crate) mod recorder;
+}
 #[cfg(test)]
 mod test_support;
+mod watch;
 
 pub use backend::{
-    BackendOptions, CreateRequest, DeviceBackend, DeviceOptions, Footprint, GpuBackend,
-    MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend,
-    Realization, RegionOutcome, Released, ResourceDesc, RuntimeConstraints,
+    BackendOptions, BatchKind, BatchList, ChainImage, CopiedOutput, CreateRequest, DeviceBackend,
+    DeviceOptions, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc, DisplayLinkSink,
+    EncodeReport, FinalPath, FinalStep, Footprint, FrameRateRange, GpuBackend, HdrMetadata,
+    KeptBatch, KeptEntry, KeptStale, LinkUpdate, MemoryReading, NativeBatch, NativePlacement,
+    NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, OutputLastWrite, PresentMode,
+    PresentedKind, PresentedTime, ReadRingId, Realization, RegionOutcome, Released, ResourceDesc,
+    RuntimeConstraints, RuntimeImages, SkipReason, SlotRead, SubmitBackend, SurfaceBackend,
+    SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking, SurfaceTarget,
+    SurfaceWindow, TargetTime, WaitOutcome, WindowKind,
 };
 pub use binding::{
     SamplerAddress, SamplerDesc, SamplerFilter, SamplerId, ViewDesc, ViewId, ViewResource,
@@ -71,7 +98,10 @@ pub use commands::memory::{
     MemoryGroup, MemoryGrouping, MemoryReport, ResourceEntry, ResourceSort,
 };
 pub use commands::queue::{QueueEntry, QueuePriority};
+pub use commands::status::module_device;
 pub use device::GpuDevice;
+pub use encode::{ImageTape, ImageTapes, NativeEncodeTask};
+pub use handle_table::{HandleTable, Resolved};
 pub use memory::budget::{BudgetChange, MemoryPressure, MemoryStatus};
 pub use memory::heap::TrimReport;
 pub use memory::kinds::{
@@ -79,7 +109,8 @@ pub use memory::kinds::{
     TextureDesc, TextureFormat, TextureUsage,
 };
 pub use memory::range_buffer::{RangeBuffer, RangeId, SendSpan};
-pub use memory::upload_ring::{UploadChunk, UploadRing};
+pub use memory::upload_bytes::UploadBytes;
+pub use memory::upload_ring::{BackgroundRegion, UploadChunk, UploadRing};
 pub use model::capability::{AdapterMemory, CapabilityProfile, GpuCapabilities, GpuLimits};
 pub use model::error::{GpuError, codes};
 pub use model::handles::{
@@ -95,6 +126,7 @@ pub use model::path::{
 pub use module::GpuModule;
 pub use queue::timeline::TimelinePoint;
 pub use queue::{QueueMap, QueueRole, QueueService};
+pub use readback::{ReadOutcome, ReadRefused, ReadSource, ReadTicket, ReadbackRing};
 pub use retire::ServiceReport;
 pub use settings::base::{
     ADAPTER_CHOICE_AUTO, AutoOffChoice, BackendChoice, BackgroundQueueChoice, GpuAdapterSettings,
@@ -108,4 +140,29 @@ pub use settings::memory::{
     GpuFlightSettings, GpuHandleSettings, GpuHeapSettings, GpuMemorySettings, GpuRetireSettings,
     GpuTableSettings, GpuUploadSettings, OBJECTS_PIPELINES_AND_ACCELS, ObjectOptions, ObjectSizes,
 };
+pub use settings::metal::{GpuMetalTimesSettings, PresentedTimes};
+pub use settings::surface::{FinalCopyChoice, GpuSurfaceSettings, SurfaceOptions};
+pub use settings::tape::{
+    GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
+    PUSH_DATA_BYTES, PUSH_DATA_DEFAULT, PoolCounts, TapeOptions, TapeSizes,
+};
+pub use settings::timing::GpuTimingSettings;
+pub use settings::watch::{
+    GpuDeviceSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings, GpuWatchSettings,
+    WatchOptions,
+};
+pub use submit::{BackgroundState, BackgroundSubmit, BackgroundTicket, SubmitTask};
+pub use surface::{DisplayLinkControl, GpuSurface, MainThreadToken, PresentTicket, SurfaceImage};
 pub use system::{AdapterChange, AdapterChoice, GpuSystem};
+pub use tape::cut::{AccessMask, Layout, StageMask, SubresourceRange, SyncCut, read_cuts};
+pub use tape::format::{
+    AccelBuild, BufferCopy, BufferRange, BufferRef, BufferTexels, CHANNELS, ColorAttachment,
+    CommandWords, CopyKind, DepthAttachment, DrawArgs, EXTENT_AXES, GROUP_AXES, HandleKind,
+    HandleWord, IndirectBatch, LoadAction, Opcode, PLACE_FIELDS, ReadKind, RenderPassDesc,
+    StoreAction, TextureCopy, TextureRegion, TimingLabel,
+};
+pub use tape::kept::KeptTape;
+pub use tape::recorder::{
+    CommandTape, DeclaredAccess, DeclaredAccesses, PassHeader, PassKind, PassRecorder, PassRegion,
+    TapeChunks, TapeReader,
+};

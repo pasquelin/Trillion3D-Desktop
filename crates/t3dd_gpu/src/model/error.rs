@@ -131,11 +131,155 @@ pub mod codes {
         pub ACCOUNT_REFUSED = "gpu.account_refused"
     );
     t3dd_base::error_code!(
+        /// The system refused the processor memory a part of the device keeps for itself; the
+        /// API refused nothing, and nothing was made on the card. What to do: free processor
+        /// memory, or ask for a smaller object; the error of the system is in the journal,
+        /// channel gpu.
+        pub PROCESSOR_MEMORY_REFUSED = "gpu.processor_memory_refused"
+    );
+    t3dd_base::error_code!(
         /// A size of the device set outside the range of its setting by a code that does not
         /// go through the registry (the options of the objects filled by hand): never brought
         /// back in silence. What to do: set it inside the range the message gives
         /// (`setting.out_of_range` for the registry).
         pub SETTING_OUT_OF_RANGE = "gpu.setting_out_of_range"
+    );
+    t3dd_base::error_code!(
+        /// The reservoir of chunks of the tapes was empty while a pass recorded: the whole pass
+        /// is refused, never half of it, and the commands it lost are counted. What to do:
+        /// skip the pass for this image, and raise `gpu.tape.chunks`, which takes effect at the
+        /// next opening.
+        pub TAPE_FULL = "gpu.tape_full"
+    );
+    t3dd_base::error_code!(
+        /// The submission token of the queue is held: nothing was submitted, the batches are
+        /// left as they were. What to do: submit them again once the token is given back.
+        pub QUEUE_BUSY = "gpu.queue_busy"
+    );
+    t3dd_base::error_code!(
+        /// A batch, a kept form or a ring of another device. What to do: give it to the device
+        /// that made it.
+        pub WRONG_DEVICE = "gpu.wrong_device"
+    );
+    t3dd_base::error_code!(
+        /// Every case of the ring of reading back is taken, each by a ticket not read nor
+        /// abandoned yet; counted, nothing recorded. What to do: read or abandon the tickets
+        /// already given, or make the ring with more cases.
+        pub READBACK_FULL = "gpu.readback_full"
+    );
+    t3dd_base::error_code!(
+        /// A case of a ring of reading back that a writer or a reader holds: written by a batch
+        /// not finished, borrowed, or abandoned while its copy runs on the card. The command
+        /// that would write it is skipped; the ring is not given back. What to do: read or
+        /// abandon its ticket, then try again after the next service point.
+        pub READBACK_IN_USE = "gpu.readback_in_use"
+    );
+    t3dd_base::error_code!(
+        /// A case of a ring of reading back that nothing was asked of: no copy written there,
+        /// or its bytes read already. What to do: read a ticket once, the one `read_back` gave.
+        pub READBACK_NOT_REQUESTED = "gpu.readback_not_requested"
+    );
+    t3dd_base::error_code!(
+        /// A case of a ring of reading back abandoned by its ticket: nothing is to read. What
+        /// to do: drop the ticket.
+        pub READBACK_ABANDONED = "gpu.readback_abandoned"
+    );
+    t3dd_base::error_code!(
+        /// A tape that writes a case of a ring of reading back is never kept: each submission
+        /// again would write the case without asking it. What to do: record that pass anew at
+        /// each image, or keep it without its reading back.
+        pub KEPT_TAPE_WRITES_READBACK = "gpu.kept_tape_writes_readback"
+    );
+    t3dd_base::error_code!(
+        /// A reservoir the image needs is empty: the image is skipped before anything is
+        /// recorded or submitted, and no image of the chain is taken. What to do: nothing for an
+        /// image; the refusal names the reservoir and the settings that size it.
+        pub POOL_EXHAUSTED = "gpu.pool_exhausted"
+    );
+    t3dd_base::error_code!(
+        /// A tape that reads the upload ring is never kept: each submission again would read
+        /// bytes the ring gave to another image since. The tape is given back, nothing kept.
+        /// What to do: send the lasting bytes once into a buffer of your own and keep the tape
+        /// that reads that buffer.
+        pub KEPT_TAPE_NAMES_UPLOAD_RING = "gpu.kept_tape_names_upload_ring"
+    );
+    t3dd_base::error_code!(
+        /// A wait for the card asked on a thread of the image: a frame worker, the conductor,
+        /// or a thread that runs a task of the frame bands; nothing waited for. What to do: ask
+        /// it from a background job or a tool.
+        pub WAIT_IN_FRAME = "gpu.wait_in_frame"
+    );
+    t3dd_base::error_code!(
+        /// A submission outside an image, a lease of a background region or a reread after a
+        /// call that held a token, asked on a thread of the image; nothing encoded. What to do:
+        /// make it from a background job or a tool.
+        pub BACKGROUND_IN_FRAME = "gpu.background_in_frame"
+    );
+    t3dd_base::error_code!(
+        /// The value waited for is not reached at the deadline. It is not a hang, which
+        /// `gpu.watch.hang_ms` says. What to do: wait again, or ask a longer delay, up to
+        /// `gpu.wait.max_ms`.
+        pub WAIT_TIMED_OUT = "gpu.wait_timed_out"
+    );
+    t3dd_base::error_code!(
+        /// A rank of queue the device has not. What to do: name a queue of the device
+        /// (`gpu.queue.list`).
+        pub UNKNOWN_QUEUE = "gpu.unknown_queue"
+    );
+    t3dd_base::error_code!(
+        /// A wait for a value not submitted yet on its queue: it would never come. What to do:
+        /// wait for a value the queue was given (`gpu.queue.list` says the last).
+        pub WAIT_NOT_SUBMITTED = "gpu.wait_not_submitted"
+    );
+    t3dd_base::error_code!(
+        /// Every background region of the upload ring is leased or waits for its value; nothing
+        /// taken, counted. What to do: try again after the next service point, or raise
+        /// `gpu.upload.background_regions`.
+        pub UPLOAD_REGION_BUSY = "gpu.upload_region_busy"
+    );
+    t3dd_base::error_code!(
+        /// A call that touches the display layer, made off the main thread; nothing done. What
+        /// to do: call it from the main thread, with its `MainThreadToken`.
+        pub NOT_MAIN_THREAD = "gpu.not_main_thread"
+    );
+    t3dd_base::error_code!(
+        /// The window of the surface is unavailable: the system took the native window back (an
+        /// application sent to the background); nothing executed. What to do: destroy the
+        /// surface, and make it again when the window comes back.
+        pub SURFACE_WINDOW_UNAVAILABLE = "gpu.surface.window_unavailable"
+    );
+    t3dd_base::error_code!(
+        /// A window of a kind the realization does not take; nothing made. What to do: give the
+        /// window of the platform (AppKit under macOS, UIKit under the other systems of Apple).
+        pub SURFACE_WINDOW_KIND_UNSUPPORTED = "gpu.surface.window_kind_unsupported"
+    );
+    t3dd_base::error_code!(
+        /// The surface refuses the path `copy`, and no other path is left; nothing made nor
+        /// changed. What to do: read the paths tried and the refusal of each in the message;
+        /// choose a path the surface takes in `gpu.surface.final_copy`.
+        pub SURFACE_COPY_UNSUPPORTED = "gpu.surface.copy_unsupported"
+    );
+    t3dd_base::error_code!(
+        /// An image whose size, format or path are no longer those of its chain: let go, never
+        /// held.
+        /// What to do: acquire again; after a change of size, once the chain is recreated.
+        pub SURFACE_IMAGE_STALE = "gpu.surface.image_stale"
+    );
+    t3dd_base::error_code!(
+        /// A target time, or a least duration, given to a present while the surface has a live
+        /// display link, or a display link asked while a present at a time waits; nothing
+        /// presented. What to do: present without a time under a link, or end the link.
+        pub SURFACE_TARGET_TIME_WITH_LINK = "gpu.surface.target_time_with_link"
+    );
+    t3dd_base::error_code!(
+        /// A control of a display link whose surface is destroyed or whose link was replaced;
+        /// nothing done. What to do: drop the control, and use the one of the live link.
+        pub SURFACE_LINK_ENDED = "gpu.surface.link_ended"
+    );
+    t3dd_base::error_code!(
+        /// A latency or a range of rates of a display link outside what the API takes; nothing
+        /// changed. What to do: give a value within the bounds the message names.
+        pub SURFACE_LINK_OUT_OF_BOUNDS = "gpu.surface.link_out_of_bounds"
     );
 
     /// Every code of this list, in the order above.
@@ -160,7 +304,32 @@ pub mod codes {
         &BACKEND_ABSENT,
         &NAME_REFUSED,
         &ACCOUNT_REFUSED,
+        &PROCESSOR_MEMORY_REFUSED,
         &SETTING_OUT_OF_RANGE,
+        &TAPE_FULL,
+        &QUEUE_BUSY,
+        &WRONG_DEVICE,
+        &READBACK_FULL,
+        &READBACK_IN_USE,
+        &READBACK_NOT_REQUESTED,
+        &READBACK_ABANDONED,
+        &KEPT_TAPE_WRITES_READBACK,
+        &POOL_EXHAUSTED,
+        &KEPT_TAPE_NAMES_UPLOAD_RING,
+        &WAIT_IN_FRAME,
+        &BACKGROUND_IN_FRAME,
+        &WAIT_TIMED_OUT,
+        &UNKNOWN_QUEUE,
+        &WAIT_NOT_SUBMITTED,
+        &UPLOAD_REGION_BUSY,
+        &NOT_MAIN_THREAD,
+        &SURFACE_WINDOW_UNAVAILABLE,
+        &SURFACE_WINDOW_KIND_UNSUPPORTED,
+        &SURFACE_COPY_UNSUPPORTED,
+        &SURFACE_IMAGE_STALE,
+        &SURFACE_TARGET_TIME_WITH_LINK,
+        &SURFACE_LINK_ENDED,
+        &SURFACE_LINK_OUT_OF_BOUNDS,
     ];
 }
 
@@ -237,6 +406,12 @@ pub enum GpuError {
         /// Why.
         reason: &'static str,
     },
+    /// `gpu.invalid_description`: a configuration of a surface asks more images than the
+    /// surface was made with.
+    MoreImagesThanMade {
+        /// The images the surface was made with.
+        made: u32,
+    },
     /// `gpu.usage_mismatch`: a use the resource was not made for.
     UsageMismatch {
         /// The use asked.
@@ -279,6 +454,14 @@ pub enum GpuError {
         /// Why the table refused it.
         error: AccountsFull,
     },
+    /// `gpu.processor_memory_refused`: the system refused the processor memory a part of the
+    /// device keeps for itself; the API refused nothing.
+    ProcessorMemoryRefused {
+        /// What did not get its memory.
+        what: &'static str,
+        /// The bytes asked.
+        bytes: u64,
+    },
     /// `gpu.setting_out_of_range`: a size set outside the range of its setting.
     SettingOutOfRange {
         /// The key of the setting.
@@ -289,6 +472,128 @@ pub enum GpuError {
         lowest: u64,
         /// The highest value of its range.
         highest: u64,
+    },
+    /// `gpu.setting_out_of_range`, naming `gpu.tape.chunks`: the reservoir of chunks set passes
+    /// its ceiling, `gpu.tape.reservoir_max_bytes`; refused before it is made.
+    ReservoirPastItsCeiling {
+        /// `gpu.tape.chunks` × `gpu.tape.chunk_bytes`.
+        bytes: u64,
+        /// `gpu.tape.reservoir_max_bytes`.
+        ceiling: u64,
+    },
+    /// `gpu.setting_out_of_range`, naming `gpu.tape.commands_per_image`: the reservoir the rules
+    /// give for the worst image passes the memory allowed to the process.
+    WorstImagePastMemory {
+        /// The bytes of the reservoir of the rules.
+        bytes: u64,
+        /// `memory.allowed_bytes`.
+        allowed: u64,
+    },
+    /// `gpu.tape_full`: the reservoir of chunks was empty while a pass recorded; the pass is
+    /// refused whole.
+    TapeFull {
+        /// The commands the pass lost.
+        dropped: u32,
+        /// The chunks of the reservoir, set by `gpu.tape.chunks`.
+        chunks: u32,
+    },
+    /// `gpu.queue_busy`: the submission token of the queue is held; nothing was submitted.
+    QueueBusy,
+    /// `gpu.wrong_device`: an object of another device.
+    WrongDevice {
+        /// What was given.
+        object: &'static str,
+    },
+    /// `gpu.readback_full`: every case of the ring of reading back is taken.
+    ReadbackFull {
+        /// The cases of the ring.
+        slots: u32,
+    },
+    /// `gpu.readback_in_use`: a case a writer or a reader holds.
+    ReadbackInUse,
+    /// `gpu.readback_not_requested`: a case nothing was asked of.
+    ReadbackNotRequested,
+    /// `gpu.readback_abandoned`: a case abandoned by its ticket.
+    ReadbackAbandoned,
+    /// `gpu.kept_tape_writes_readback`: a tape that writes a case of reading back, never kept.
+    KeptTapeWritesReadback,
+    /// `gpu.pool_exhausted`: a reservoir the image needs is empty; the image is skipped; or, at
+    /// `create_surface`, the reserves of presentation at their bound (`present_reserves`),
+    /// nothing made.
+    PoolExhausted {
+        /// The reservoir: `image_case`, the cases where an image deposits its batches;
+        /// `present_reserves`, the reserves of presentation of the main queue.
+        reservoir: &'static str,
+        /// Its places.
+        size: u32,
+    },
+    /// `gpu.kept_tape_names_upload_ring`: a tape that reads the upload ring, never kept.
+    KeptTapeNamesUploadRing,
+    /// `gpu.wait_in_frame`: a wait for the card asked on a thread of the image.
+    WaitInFrame {
+        /// What the thread is to the image.
+        thread: &'static str,
+    },
+    /// `gpu.background_in_frame`: a submission outside an image asked on a thread of the image.
+    BackgroundInFrame {
+        /// What the thread is to the image.
+        thread: &'static str,
+    },
+    /// `gpu.wait_timed_out`: the value waited for is not reached at the deadline.
+    WaitTimedOut {
+        /// The value waited for.
+        value: u64,
+        /// The value the queue reached at the deadline.
+        reached: u64,
+    },
+    /// `gpu.unknown_queue`: a rank of queue the device has not.
+    UnknownQueue {
+        /// The rank given.
+        queue: u32,
+    },
+    /// `gpu.wait_not_submitted`: a wait for a value not submitted yet on its queue.
+    WaitNotSubmitted {
+        /// The value waited for.
+        value: u64,
+        /// The last value submitted on the queue.
+        submitted: u64,
+    },
+    /// `gpu.upload_region_busy`: every background region is leased or waits for its value.
+    UploadRegionBusy {
+        /// The background regions of the ring, `gpu.upload.background_regions`.
+        regions: u32,
+    },
+    /// `gpu.not_main_thread`: a call that touches the display layer made off the main thread.
+    NotMainThread {
+        /// The call.
+        what: &'static str,
+    },
+    /// `gpu.surface.window_unavailable`: the system took the native window back.
+    SurfaceWindowUnavailable,
+    /// `gpu.surface.window_kind_unsupported`: a window of a kind the realization does not take.
+    SurfaceWindowKindUnsupported {
+        /// The kind received, in lower case (`xlib`, `win32`).
+        kind: &'static str,
+    },
+    /// `gpu.surface.copy_unsupported`: the surface refuses `copy`, and no other path is left.
+    SurfaceCopyUnsupported {
+        /// Why the surface refuses `copy`.
+        reason: &'static str,
+        /// The refusal of `direct`, when it was tried before.
+        direct: Option<ErrorCode>,
+        /// The refusal of `compose`, when it was tried.
+        compose: Option<ErrorCode>,
+    },
+    /// `gpu.surface.image_stale`: an image whose size, format or path no longer match its chain.
+    SurfaceImageStale,
+    /// `gpu.surface.target_time_with_link`: a target time under a live display link.
+    SurfaceTargetTimeWithLink,
+    /// `gpu.surface.link_ended`: a control of a display link that ended.
+    SurfaceLinkEnded,
+    /// `gpu.surface.link_out_of_bounds`: a value of a display link outside what the API takes.
+    SurfaceLinkOutOfBounds {
+        /// The value, and its bounds, in words.
+        what: &'static str,
     },
 }
 
@@ -306,7 +611,9 @@ impl HasErrorCode for GpuError {
             Self::AlreadyRetiring => codes::ALREADY_RETIRING,
             Self::UseAfterDestroy { .. } => codes::USE_AFTER_DESTROY,
             Self::OutOfBounds { .. } => codes::OUT_OF_BOUNDS,
-            Self::InvalidDescription { .. } => codes::INVALID_DESCRIPTION,
+            Self::InvalidDescription { .. } | Self::MoreImagesThanMade { .. } => {
+                codes::INVALID_DESCRIPTION
+            }
             Self::UsageMismatch { .. } => codes::USAGE_MISMATCH,
             Self::CaseTaken => codes::CASE_TAKEN,
             Self::UploadFull { .. } => codes::UPLOAD_FULL,
@@ -315,7 +622,34 @@ impl HasErrorCode for GpuError {
             Self::BackendAbsent { .. } => codes::BACKEND_ABSENT,
             Self::NameRefused { .. } => codes::NAME_REFUSED,
             Self::AccountRefused { .. } => codes::ACCOUNT_REFUSED,
-            Self::SettingOutOfRange { .. } => codes::SETTING_OUT_OF_RANGE,
+            Self::ProcessorMemoryRefused { .. } => codes::PROCESSOR_MEMORY_REFUSED,
+            Self::SettingOutOfRange { .. }
+            | Self::ReservoirPastItsCeiling { .. }
+            | Self::WorstImagePastMemory { .. } => codes::SETTING_OUT_OF_RANGE,
+            Self::TapeFull { .. } => codes::TAPE_FULL,
+            Self::QueueBusy => codes::QUEUE_BUSY,
+            Self::WrongDevice { .. } => codes::WRONG_DEVICE,
+            Self::ReadbackFull { .. } => codes::READBACK_FULL,
+            Self::ReadbackInUse => codes::READBACK_IN_USE,
+            Self::ReadbackNotRequested => codes::READBACK_NOT_REQUESTED,
+            Self::ReadbackAbandoned => codes::READBACK_ABANDONED,
+            Self::KeptTapeWritesReadback => codes::KEPT_TAPE_WRITES_READBACK,
+            Self::PoolExhausted { .. } => codes::POOL_EXHAUSTED,
+            Self::KeptTapeNamesUploadRing => codes::KEPT_TAPE_NAMES_UPLOAD_RING,
+            Self::WaitInFrame { .. } => codes::WAIT_IN_FRAME,
+            Self::BackgroundInFrame { .. } => codes::BACKGROUND_IN_FRAME,
+            Self::WaitTimedOut { .. } => codes::WAIT_TIMED_OUT,
+            Self::UnknownQueue { .. } => codes::UNKNOWN_QUEUE,
+            Self::WaitNotSubmitted { .. } => codes::WAIT_NOT_SUBMITTED,
+            Self::UploadRegionBusy { .. } => codes::UPLOAD_REGION_BUSY,
+            Self::NotMainThread { .. } => codes::NOT_MAIN_THREAD,
+            Self::SurfaceWindowUnavailable => codes::SURFACE_WINDOW_UNAVAILABLE,
+            Self::SurfaceWindowKindUnsupported { .. } => codes::SURFACE_WINDOW_KIND_UNSUPPORTED,
+            Self::SurfaceCopyUnsupported { .. } => codes::SURFACE_COPY_UNSUPPORTED,
+            Self::SurfaceImageStale => codes::SURFACE_IMAGE_STALE,
+            Self::SurfaceTargetTimeWithLink => codes::SURFACE_TARGET_TIME_WITH_LINK,
+            Self::SurfaceLinkEnded => codes::SURFACE_LINK_ENDED,
+            Self::SurfaceLinkOutOfBounds { .. } => codes::SURFACE_LINK_OUT_OF_BOUNDS,
         }
     }
 }
@@ -371,6 +705,10 @@ impl fmt::Display for GpuError {
             Self::InvalidDescription { reason } => {
                 write!(f, "{code}: the description is refused: {reason}")
             }
+            Self::MoreImagesThanMade { made } => write!(
+                f,
+                "{code}: the description is refused: more images than the {made} the surface was made with; make the surface again to go past {made}"
+            ),
             Self::UsageMismatch { what } => {
                 write!(f, "{code}: {what} asks a use the resource was not made for")
             }
@@ -404,6 +742,11 @@ impl fmt::Display for GpuError {
                 "{code}: {what} has no account of the memory ({}: {error})",
                 error.code()
             ),
+            Self::ProcessorMemoryRefused { what, bytes } => write!(
+                f,
+                "{code}: the system refused {bytes} bytes of processor memory for {what}; its \
+                 error is in the journal, channel gpu"
+            ),
             Self::SettingOutOfRange {
                 key,
                 value,
@@ -413,6 +756,122 @@ impl fmt::Display for GpuError {
                 f,
                 "{code}: {key} = {value} is outside its range, {lowest} to {highest}; set it inside"
             ),
+            Self::ReservoirPastItsCeiling { bytes, ceiling } => write!(
+                f,
+                "{code}: gpu.tape.chunks × gpu.tape.chunk_bytes is {bytes} bytes, above gpu.tape.reservoir_max_bytes ({ceiling} bytes); read it with setting.get, lower gpu.tape.chunks"
+            ),
+            Self::WorstImagePastMemory { bytes, allowed } => write!(
+                f,
+                "{code}: gpu.tape.commands_per_image gives a reservoir of {bytes} bytes for the worst image, above the memory allowed to the process ({allowed} bytes); lower it"
+            ),
+            Self::TapeFull { dropped, chunks } => write!(
+                f,
+                "{code}: the pass is refused whole, {dropped} commands lost; the reservoir of {chunks} chunks is set by gpu.tape.chunks"
+            ),
+            Self::QueueBusy => write!(
+                f,
+                "{code}: the submission token of the queue is held, nothing submitted; submit again once it is given back"
+            ),
+            Self::WrongDevice { object } => write!(
+                f,
+                "{code}: the {object} is of another device; give it to the device that made it"
+            ),
+            Self::ReadbackFull { slots } => write!(
+                f,
+                "{code}: the {slots} cases of the ring are taken; read or abandon a ticket, or make the ring larger"
+            ),
+            Self::ReadbackInUse => write!(
+                f,
+                "{code}: the case is written, borrowed or abandoned while its copy runs; read or abandon its ticket"
+            ),
+            Self::ReadbackNotRequested => write!(
+                f,
+                "{code}: nothing was asked of the case, or it was read already"
+            ),
+            Self::ReadbackAbandoned => {
+                write!(f, "{code}: the case was abandoned; drop the ticket")
+            }
+            Self::KeptTapeWritesReadback => write!(
+                f,
+                "{code}: a tape that reads back to the processor is recorded at each image, never kept"
+            ),
+            Self::PoolExhausted { reservoir, size } => write!(
+                f,
+                "{code}: the reservoir {reservoir} of {size} places is empty; the image is skipped, nothing recorded nor submitted"
+            ),
+            Self::KeptTapeNamesUploadRing => write!(
+                f,
+                "{code}: a tape that reads the upload ring is never kept; send the lasting bytes once into a buffer of your own and keep the tape that reads it"
+            ),
+            Self::WaitInFrame { thread } => write!(
+                f,
+                "{code}: a GPU wait asked on {thread}; ask it from a background job or a tool"
+            ),
+            Self::BackgroundInFrame { thread } => write!(
+                f,
+                "{code}: a submission outside an image asked on {thread}; make it from a background job or a tool"
+            ),
+            Self::WaitTimedOut { value, reached } => write!(
+                f,
+                "{code}: the value {value} is not reached at the deadline ({reached} reached); not a hang, which gpu.watch.hang_ms says; wait again, or ask a longer delay, up to gpu.wait.max_ms"
+            ),
+            Self::UnknownQueue { queue } => write!(
+                f,
+                "{code}: the device has no queue of rank {queue}; name a queue of gpu.queue.list"
+            ),
+            Self::WaitNotSubmitted { value, submitted } => write!(
+                f,
+                "{code}: the value {value} is not submitted on its queue (the last is {submitted}); it would never come"
+            ),
+            Self::UploadRegionBusy { regions } => write!(
+                f,
+                "{code}: the {regions} background regions are leased or wait for their value; try again after the next service point, or raise gpu.upload.background_regions"
+            ),
+            Self::NotMainThread { what } => write!(
+                f,
+                "{code}: {what} touches the display layer off the main thread; call it from the main thread"
+            ),
+            Self::SurfaceWindowUnavailable => write!(
+                f,
+                "{code}: the system took the window of the surface back, nothing executed; destroy the surface and make it again when the window comes back"
+            ),
+            Self::SurfaceWindowKindUnsupported { kind } => write!(
+                f,
+                "{code}: a window of kind {kind} is not taken by this realization; give the window of the platform"
+            ),
+            Self::SurfaceCopyUnsupported {
+                reason,
+                direct,
+                compose,
+            } => {
+                write!(f, "{code}: the surface refuses copy ({reason})")?;
+                if let Some(direct) = direct {
+                    write!(f, "; direct tried, refused by {direct}")?;
+                }
+                match compose {
+                    Some(compose) => write!(f, "; compose tried, refused by {compose}")?,
+                    None => write!(f, "; compose not tried")?,
+                }
+                write!(
+                    f,
+                    "; no path left, nothing made; choose a path the surface takes in gpu.surface.final_copy"
+                )
+            }
+            Self::SurfaceImageStale => write!(
+                f,
+                "{code}: the size or the format of the image are no longer those of its chain; it is let go, acquire again"
+            ),
+            Self::SurfaceTargetTimeWithLink => write!(
+                f,
+                "{code}: a target time and a live display link exclude each other; present without a time, or end the link"
+            ),
+            Self::SurfaceLinkEnded => write!(
+                f,
+                "{code}: the display link ended (its surface destroyed or its link replaced); use the control of the live link"
+            ),
+            Self::SurfaceLinkOutOfBounds { what } => {
+                write!(f, "{code}: {what} is outside what the API takes")
+            }
         }
     }
 }
@@ -475,11 +934,63 @@ mod tests {
                 what: "the upload ring",
                 error: AccountsFull,
             },
+            GpuError::ProcessorMemoryRefused {
+                what: "the copy of a buffer of ranges",
+                bytes: 4_096,
+            },
             GpuError::SettingOutOfRange {
                 key: "gpu.retire.capacity",
                 value: 4,
                 lowest: 1_024,
                 highest: 16_777_216,
+            },
+            GpuError::TapeFull {
+                dropped: 3,
+                chunks: 16,
+            },
+            GpuError::QueueBusy,
+            GpuError::WrongDevice { object: "batch" },
+            GpuError::ReadbackFull { slots: 64 },
+            GpuError::ReadbackInUse,
+            GpuError::ReadbackNotRequested,
+            GpuError::ReadbackAbandoned,
+            GpuError::KeptTapeWritesReadback,
+            GpuError::PoolExhausted {
+                reservoir: "image_case",
+                size: 3,
+            },
+            GpuError::KeptTapeNamesUploadRing,
+            GpuError::WaitInFrame {
+                thread: "a frame worker",
+            },
+            GpuError::BackgroundInFrame {
+                thread: "the conductor",
+            },
+            GpuError::WaitTimedOut {
+                value: 4,
+                reached: 3,
+            },
+            GpuError::UnknownQueue { queue: 9 },
+            GpuError::WaitNotSubmitted {
+                value: 5,
+                submitted: 4,
+            },
+            GpuError::UploadRegionBusy { regions: 1 },
+            GpuError::NotMainThread {
+                what: "resize_layer",
+            },
+            GpuError::SurfaceWindowUnavailable,
+            GpuError::SurfaceWindowKindUnsupported { kind: "xlib" },
+            GpuError::SurfaceCopyUnsupported {
+                reason: "the layer is a target of rendering only",
+                direct: None,
+                compose: Some(codes::PATH_BLOCKED),
+            },
+            GpuError::SurfaceImageStale,
+            GpuError::SurfaceTargetTimeWithLink,
+            GpuError::SurfaceLinkEnded,
+            GpuError::SurfaceLinkOutOfBounds {
+                what: "a latency of 4 images (1 to 2)",
             },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());

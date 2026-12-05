@@ -432,7 +432,17 @@ fn all_results() -> Result<Vec<Labelled>, Box<dyn Error>> {
     single_operation_results(&mut r);
     series_results(&mut r)?;
     zero_sign_results(&mut r)?;
+    cross_results(&mut r);
     Ok(r.values)
+}
+
+/// Cross products of the aligned form, which the library fuses on some machines; last, so that
+/// the values before keep their indices.
+fn cross_results(r: &mut Results) {
+    for _ in 0..32 {
+        let (a, b) = (r.draw_vec3(-100.0, 100.0), r.draw_vec3(-100.0, 100.0));
+        r.vec3("cross", a.to_aligned().cross(b.to_aligned()).store());
+    }
 }
 
 /// Zeros from `min`, `max` and the sum of a dot product, which the option brings to +0: a box

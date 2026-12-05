@@ -17,7 +17,7 @@ use crate::commands::catalog::SettingsCatalog;
 use crate::commands::search::SettingsSearch;
 use crate::commands::service::SettingsService;
 use crate::decl::{ReloadTarget, Source, TakesEffect};
-use crate::file::{ValueReader, json_value, read_command_line};
+use crate::file::{ListCapText, ValueReader, json_value, read_command_line};
 use crate::index::{DeclIndex, SettingKey};
 use crate::own::RegistrySettings;
 use crate::registry::SettingsRegistry;
@@ -161,9 +161,7 @@ pub(crate) fn refusal_text(refusal: &Refusal, close: &[&str]) -> String {
         Refusal::TextTooLong { max } => {
             format!("a text past {max} bytes (setting.max_text_bytes)")
         }
-        Refusal::ListTooLong { max } => {
-            format!("a list past {max} items (setting.max_list_items)")
-        }
+        Refusal::ListTooLong { max } => ListCapText { max: *max }.to_string(),
         Refusal::NotPerTrack => String::from("no value per world; write it without `@`"),
         Refusal::UnknownTrack => String::from("no live world of this name or number"),
         Refusal::NotPerOutput => String::from("no value per output stage"),

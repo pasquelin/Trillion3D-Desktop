@@ -858,6 +858,7 @@ fn derive_enum(
     let mut select_arms = Vec::new();
     let mut select_with_arms = Vec::new();
     let mut adopt_arms = Vec::new();
+    let mut chosen_arms = Vec::new();
     for (variant_rank, variant) in data.variants.iter().enumerate() {
         let variant_attrs = VariantAttrs::read(&variant.attrs)?;
         let (name, name_span) = match &variant_attrs.rename {
@@ -931,6 +932,14 @@ fn derive_enum(
             field_start(&r, field, Made::Fallible)
         });
         select_arms.push(quote!(#variant_rank => #built,));
+        if reflected.is_empty() {
+            // A variant without fields, chosen by its name: made without the starting value
+            // of the type.
+            let chosen = build(&path, &fields, |field| {
+                field_start(&r, field, Made::Optional)
+            });
+            chosen_arms.push(quote!(#variant_rank => #some(#chosen),));
+        }
         match reflected.as_slice() {
             // One field without a `default`: made from the value given, so that a field
             // without a starting value (a reference to an entity) is still read.
@@ -1040,6 +1049,21 @@ fn derive_enum(
         }
     };
     let (other, visitor, make) = (local("other"), local("visitor"), local("make"));
+    let (chosen, made) = (local("chosen"), local("made"));
+    // A rank past the variants, or a variant with fields: never made from its name alone.
+    let from_chosen = if chosen_arms.is_empty() {
+        quote! {
+            let _ = #chosen;
+            return #none;
+        }
+    } else {
+        quote! {
+            return match #chosen.rank {
+                #(#chosen_arms)*
+                _ => #none,
+            };
+        }
+    };
     Ok(quote! {
         const _: () = {
             use #r::derive_support::WithoutDefault as _;
@@ -1048,6 +1072,16 @@ fn derive_enum(
                 const TYPE_DESC: &'static #r::TypeDesc = &#type_desc;
                 fn starting() -> ::core::option::Option<Self> {
                     #r::derive_support::DefaultProbe::<Self>::STARTING.map(|#make| #make())
+                }
+                fn from_reflected(
+                    #value: &dyn #r::Reflect,
+                ) -> ::core::option::Option<Self> {
+                    if let #some(#chosen) = #r::value_as::<#r::ChosenVariant>(#value) {
+                        #from_chosen
+                    }
+                    let mut #made = <Self as #r::Reflected>::starting()?;
+                    #r::Reflect::set_from(&mut #made, #value).ok()?;
+                    #some(#made)
                 }
             }
             impl #r::Reflect for #ident {

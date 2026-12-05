@@ -6,9 +6,15 @@
 //! number the process gives each at its opening, which tells the native slots of two devices
 //! apart.
 
+mod execute;
 mod memory;
 mod open;
+mod readback;
 mod retire;
+mod surface;
+
+#[cfg(test)]
+pub(crate) use surface::CopyStep;
 
 use core::any::Any;
 

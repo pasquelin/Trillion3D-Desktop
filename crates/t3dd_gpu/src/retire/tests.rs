@@ -3,18 +3,27 @@
 //! case holds the neutral value of its sort before it is taken again.
 
 use core::any::Any;
-use core::mem::MaybeUninit;
 use core::num::NonZeroU32;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex, OnceLock, PoisonError, Weak};
 
 use t3dd_alloc::{AccountsFull, MemoryAccount, declare_account};
-use t3dd_base::{HasErrorCode, RawHandle};
+use t3dd_base::{FrameIndex, HasErrorCode, NanoDuration, Nanos, RawHandle};
 use t3dd_collections::{NameError, NameId, intern};
 
 use crate::backend::objects::{
     CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet,
     ObjectBackend, RegionOutcome, Released, ResourceDesc,
+};
+use crate::backend::submit::{
+    BatchList, EncodeReport, KeptBatch, KeptStale, NativeBatch, ReadRingId, SlotRead,
+    SubmitBackend, WaitOutcome,
+};
+use crate::backend::surface::{
+    ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,
+    DisplayLinkSink, FinalPath, HdrMetadata, LinkUpdate, PresentMode, PresentedTime,
+    SurfaceBackend, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking, SurfaceTarget,
+    TargetTime, WindowKind,
 };
 use crate::backend::{DeviceBackend, DeviceOptions, GpuBackend};
 use crate::binding::{SamplerDesc, ViewDesc, ViewId, ViewResource};
@@ -22,6 +31,7 @@ use crate::commands::memory::{
     ENTRIES_BUILT, MemoryGroup, MemoryGrouping, ResourceEntry, ResourceSort,
 };
 use crate::device::GpuDevice;
+use crate::handle_table::HandleTable;
 use crate::memory::budget::MemoryPressure;
 use crate::memory::heap::{BLOCK_LOCKS, TrimReport, named_part};
 use crate::memory::kinds::{
@@ -30,9 +40,10 @@ use crate::memory::kinds::{
 };
 use crate::memory::range_buffer::{PENDING_ALIGN, PENDING_BYTES, RangeBuffer, RangeId, SPAN_BYTES};
 use crate::memory::suballoc::SubAllocator;
+use crate::memory::upload_bytes::UploadBytes;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::{GpuError, codes};
-use crate::model::handles::{AdapterId, BindIndex, HeapId};
+use crate::model::handles::{AdapterId, BindIndex, BufferId, HeapId};
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo};
 use crate::queue::timeline::TimelinePoint;
 use crate::queue::{QueueRole, QueueService};
@@ -46,6 +57,8 @@ use crate::settings::memory::{
     RETIRE_CAPACITY_LOWEST,
 };
 use crate::system::GpuSystem;
+use crate::tape::format::EXTENT_AXES;
+use crate::tape::recorder::CommandTape;
 
 /// The reference backend over one simulated adapter of Vulkan's column.
 fn reference_backend() -> ReferenceBackend {
@@ -69,7 +82,7 @@ fn device_on(backend: Box<dyn GpuBackend>, options: &DeviceOptions) -> GpuDevice
 }
 
 /// A device of the reference backend on a simulated adapter of Vulkan's column.
-fn device(options: &DeviceOptions) -> GpuDevice {
+pub(crate) fn device(options: &DeviceOptions) -> GpuDevice {
     device_on(Box::new(reference_backend()), options)
 }
 
@@ -90,7 +103,54 @@ pub(crate) struct Probe {
     stop: Option<&'static CreationStop>,
     /// What notes its drop, when a test reads the ends of its devices and its own.
     ends: Option<EndNote>,
+    /// The step of a change of the upload ring its devices refuse (`RING_*`), when a test sets
+    /// it.
+    rings_refused: Option<&'static AtomicU8>,
+    /// Whether its devices carry no kept form: `encode_kept` refuses, `gpu.path_blocked`.
+    kept_blocked: bool,
+    /// The calls of `encode` its devices received.
+    encodes: Arc<AtomicU32>,
+    /// What its devices change of the surfaces.
+    surfaces: SurfaceProbe,
+    /// The calls of their surfaces its devices received.
+    surface_calls: Arc<AtomicU32>,
+    /// The calls of `completed` its devices received.
+    completed_calls: Arc<AtomicU32>,
 }
+
+/// What a `Probe` changes of the surfaces of its devices.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SurfaceProbe {
+    /// Everything forwarded.
+    Forward,
+    /// Its devices say the current thread is never the main one.
+    OffMain,
+    /// Its devices pose neither a number of images nor a mode at a creation: refused by their
+    /// name.
+    WithoutChoices,
+    /// Its surfaces take no delay of acquisition: the layer of the API bounds the wait.
+    BoundByTheLayer,
+    /// Its surfaces refuse every acquisition: their window became unavailable.
+    AcquireRefused,
+    /// The native call of the first present of each surface fails: its image is lost, never
+    /// at the system again, until a recreation retires it.
+    FirstPresentLost,
+    /// Its surfaces announce `Fifo` alone, yet pass every mode asked to the reference: a
+    /// realization that does not refuse a mode it does not announce.
+    FifoAnnouncedOnly,
+}
+
+/// Fixed (test): the modes a surface of `SurfaceProbe::FifoAnnouncedOnly` announces.
+const FIFO_ONLY: [PresentMode; 1] = [PresentMode::Fifo];
+
+/// Fixed (test): a `Probe` refuses no step of a change of the upload ring.
+pub(crate) const RING_CHANGES: u8 = 0;
+/// Fixed (test): a `Probe` refuses to make a buffer of the upload ring.
+pub(crate) const RING_NOT_MADE: u8 = 1;
+/// Fixed (test): a `Probe` refuses the switch of the upload ring to a new buffer.
+pub(crate) const RING_NOT_SWITCHED: u8 = 2;
+/// Fixed (test): a `Probe` refuses the footprint of a buffer of upload memory.
+pub(crate) const RING_NOT_MEASURED: u8 = 3;
 
 /// Fixed (test): what an `EndLog` says of a device dropped.
 pub(crate) const DEVICE_ENDED: &str = "device";
@@ -99,10 +159,12 @@ pub(crate) const SYSTEM_ENDED: &str = "system";
 
 /// What a test reads of the ends of the devices of a `Probe` and of the `Probe` itself, the
 /// backend its system holds: what dropped, in its order; and the service point of a device that
-/// panics when the test asks it.
+/// panics when the test asks it, and the card that reaches every value once the test says so,
+/// without holding the device. Each end notes the thread it dropped on.
 pub(crate) struct EndLog {
-    ended: Mutex<Vec<&'static str>>,
+    ended: Mutex<Vec<(&'static str, std::thread::ThreadId)>>,
     panic_at_service: AtomicBool,
+    every_value_reached: AtomicBool,
 }
 
 impl EndLog {
@@ -111,12 +173,26 @@ impl EndLog {
         Self {
             ended: Mutex::new(Vec::new()),
             panic_at_service: AtomicBool::new(false),
+            every_value_reached: AtomicBool::new(false),
         }
+    }
+
+    /// The card of the devices of the log reaches every value from now on.
+    pub(crate) fn reach_every_value(&self) {
+        self.every_value_reached.store(true, Ordering::SeqCst);
+    }
+
+    /// What dropped since the last call, in its order, with the thread it dropped on.
+    pub(crate) fn taken_with_threads(&self) -> Vec<(&'static str, std::thread::ThreadId)> {
+        core::mem::take(&mut *self.ended.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// What dropped since the last call, in its order.
     pub(crate) fn taken(&self) -> Vec<&'static str> {
-        core::mem::take(&mut *self.ended.lock().unwrap_or_else(PoisonError::into_inner))
+        self.taken_with_threads()
+            .into_iter()
+            .map(|(what, _)| what)
+            .collect()
     }
 
     /// The next service point of a device panics.
@@ -137,7 +213,7 @@ impl Drop for EndNote {
             .ended
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(self.what);
+            .push((self.what, std::thread::current().id()));
     }
 }
 
@@ -318,6 +394,12 @@ impl GpuBackend for Probe {
                 log: note.log,
                 what: DEVICE_ENDED,
             }),
+            rings_refused: self.rings_refused,
+            kept_blocked: self.kept_blocked,
+            encodes: Arc::clone(&self.encodes),
+            surfaces: self.surfaces,
+            surface_calls: Arc::clone(&self.surface_calls),
+            completed_calls: Arc::clone(&self.completed_calls),
         }))
     }
 
@@ -337,6 +419,255 @@ struct ProbeDevice {
     watch: Option<Arc<Watch>>,
     stop: Option<&'static CreationStop>,
     ends: Option<EndNote>,
+    rings_refused: Option<&'static AtomicU8>,
+    kept_blocked: bool,
+    encodes: Arc<AtomicU32>,
+    surfaces: SurfaceProbe,
+    surface_calls: Arc<AtomicU32>,
+    completed_calls: Arc<AtomicU32>,
+}
+
+impl DeviceSurfaceBackend for ProbeDevice {
+    fn create_surface(
+        &self,
+        target: &SurfaceTarget,
+        desc: &SurfaceDesc,
+        path: FinalPath,
+        making: SurfaceMaking,
+    ) -> Result<Box<dyn SurfaceBackend>, GpuError> {
+        if self.surfaces == SurfaceProbe::WithoutChoices {
+            if desc.images.is_some() {
+                return Err(GpuError::PathBlocked {
+                    capability: "surface_images",
+                    reason: "not_carried",
+                });
+            }
+            if desc.present_mode.is_some() {
+                return Err(GpuError::PathBlocked {
+                    capability: "present_mode_at_creation",
+                    reason: "not_carried",
+                });
+            }
+        }
+        let inner = self.inner.create_surface(target, desc, path, making)?;
+        Ok(Box::new(CountedSurface {
+            inner,
+            calls: Arc::clone(&self.surface_calls),
+            probe: self.surfaces,
+            lost_one: false,
+        }))
+    }
+
+    fn on_main_thread(&self) -> bool {
+        self.surfaces != SurfaceProbe::OffMain && self.inner.on_main_thread()
+    }
+}
+
+/// A surface whose every call is counted, then forwarded.
+struct CountedSurface {
+    inner: Box<dyn SurfaceBackend>,
+    calls: Arc<AtomicU32>,
+    /// What it changes: no delay of acquisition taken, every acquisition refused, or its first
+    /// present lost.
+    probe: SurfaceProbe,
+    /// Whether it lost a present already.
+    lost_one: bool,
+}
+
+impl CountedSurface {
+    /// Counts a call.
+    fn called(&self) {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl Drop for CountedSurface {
+    /// Its end is counted as a call: a test reads when the native surface dropped.
+    fn drop(&mut self) {
+        self.called();
+    }
+}
+
+impl SurfaceBackend for CountedSurface {
+    fn formats(&self) -> &[SurfaceFormat] {
+        self.called();
+        self.inner.formats()
+    }
+    fn present_modes(&self) -> &[PresentMode] {
+        self.called();
+        if self.probe == SurfaceProbe::FifoAnnouncedOnly {
+            return &FIFO_ONLY;
+        }
+        self.inner.present_modes()
+    }
+    fn extent(&self) -> [u32; EXTENT_AXES] {
+        self.called();
+        self.inner.extent()
+    }
+    fn window_kind(&self) -> WindowKind {
+        self.called();
+        self.inner.window_kind()
+    }
+    fn takes_acquire_timeout(&self) -> bool {
+        self.called();
+        self.probe != SurfaceProbe::BoundByTheLayer && self.inner.takes_acquire_timeout()
+    }
+    fn case_bound(&self) -> u32 {
+        self.called();
+        self.inner.case_bound()
+    }
+    fn images(&self) -> u32 {
+        self.called();
+        self.inner.images()
+    }
+    fn present_mode(&self) -> PresentMode {
+        self.called();
+        self.inner.present_mode()
+    }
+    fn acquire(
+        &mut self,
+        lent: &SurfaceTarget,
+        timeout: NanoDuration,
+    ) -> Result<Option<ChainImage>, GpuError> {
+        self.called();
+        if self.probe == SurfaceProbe::AcquireRefused {
+            return Err(GpuError::SurfaceWindowUnavailable);
+        }
+        self.inner.acquire(lent, timeout)
+    }
+    fn abandon(&mut self, image: ChainImage) {
+        self.called();
+        self.inner.abandon(image);
+    }
+    fn present(
+        &mut self,
+        lent: &SurfaceTarget,
+        batch: &mut NativeBatch,
+        frame: FrameIndex,
+        image: ChainImage,
+        output: Option<CopiedOutput>,
+        target: Option<Nanos>,
+    ) -> Result<TargetTime, GpuError> {
+        self.called();
+        if self.probe == SurfaceProbe::FirstPresentLost && !self.lost_one {
+            self.lost_one = true;
+            return Err(GpuError::NativeRefused {
+                object: "the first present of a surface",
+            });
+        }
+        self.inner
+            .present(lent, batch, frame, image, output, target)
+    }
+    fn configure(
+        &mut self,
+        lent: &SurfaceTarget,
+        desc: &SurfaceDesc,
+        path: FinalPath,
+    ) -> Result<(), GpuError> {
+        self.called();
+        self.inner.configure(lent, desc, path)
+    }
+    fn set_hdr_metadata(
+        &mut self,
+        lent: &SurfaceTarget,
+        metadata: &HdrMetadata,
+    ) -> Result<(), GpuError> {
+        self.called();
+        self.inner.set_hdr_metadata(lent, metadata)
+    }
+    fn recreate(
+        &mut self,
+        lent: &SurfaceTarget,
+        extent: [u32; EXTENT_AXES],
+    ) -> Result<(), GpuError> {
+        self.called();
+        self.inner.recreate(lent, extent)
+    }
+    fn resize_layer(
+        &mut self,
+        lent: &SurfaceTarget,
+        extent: [u32; EXTENT_AXES],
+    ) -> Result<(), GpuError> {
+        self.called();
+        self.inner.resize_layer(lent, extent)
+    }
+    fn presented_times(&self) -> &[PresentedTime] {
+        self.called();
+        self.inner.presented_times()
+    }
+    fn counters(&self) -> SurfaceCounters {
+        self.called();
+        self.inner.counters()
+    }
+    fn display_link(
+        &mut self,
+        lent: &SurfaceTarget,
+        desc: &DisplayLinkDesc,
+        sink: DisplayLinkSink,
+    ) -> Result<Box<dyn DisplayLinkBackend>, GpuError> {
+        self.called();
+        self.inner.display_link(lent, desc, sink)
+    }
+    fn link_update(&mut self) -> Option<LinkUpdate> {
+        self.called();
+        self.inner.link_update()
+    }
+    fn wait_frame_latency(
+        &mut self,
+        lent: &SurfaceTarget,
+        timeout: NanoDuration,
+    ) -> Result<bool, GpuError> {
+        self.called();
+        self.inner.wait_frame_latency(lent, timeout)
+    }
+    fn set_present_mode(
+        &mut self,
+        lent: &SurfaceTarget,
+        mode: PresentMode,
+    ) -> Result<(), GpuError> {
+        self.called();
+        self.inner.set_present_mode(lent, mode)
+    }
+}
+
+/// A device of the reference backend opened with `options` whose surfaces are changed as
+/// `surfaces` says, and the count of the calls its surfaces receive.
+pub(crate) fn device_probing_surfaces(
+    surfaces: SurfaceProbe,
+    options: &DeviceOptions,
+) -> (GpuDevice, Arc<AtomicU32>) {
+    let calls = Arc::new(AtomicU32::new(0));
+    let device = device_on(
+        Box::new(Probe {
+            surfaces,
+            surface_calls: Arc::clone(&calls),
+            ..Probe::forwarding()
+        }),
+        options,
+    );
+    (device, calls)
+}
+
+/// A device of the reference backend opened with `options`, and the count of the calls of
+/// `completed` it receives.
+pub(crate) fn device_counting_completed(options: &DeviceOptions) -> (GpuDevice, Arc<AtomicU32>) {
+    let calls = Arc::new(AtomicU32::new(0));
+    let device = device_on(
+        Box::new(Probe {
+            completed_calls: Arc::clone(&calls),
+            ..Probe::forwarding()
+        }),
+        options,
+    );
+    (device, calls)
+}
+
+impl ProbeDevice {
+    /// Whether the test refuses the step `step` of a change of the upload ring now.
+    fn refuses_ring(&self, step: u8) -> bool {
+        self.rings_refused
+            .is_some_and(|refused| refused.load(Ordering::SeqCst) == step)
+    }
 }
 
 impl DeviceBackend for ProbeDevice {
@@ -345,11 +676,101 @@ impl DeviceBackend for ProbeDevice {
     }
 }
 
+impl SubmitBackend for ProbeDevice {
+    fn encode(
+        &self,
+        block: &[&CommandTape],
+        handles: &HandleTable<'_>,
+        part: u32,
+        out: &mut NativeBatch,
+    ) -> EncodeReport {
+        self.encodes.fetch_add(1, Ordering::SeqCst);
+        self.inner.encode(block, handles, part, out)
+    }
+
+    fn encode_kept(
+        &self,
+        tape: &CommandTape,
+        handles: &HandleTable<'_>,
+        queue: NativeQueue,
+    ) -> Result<KeptBatch, GpuError> {
+        if self.kept_blocked {
+            return Err(GpuError::PathBlocked {
+                capability: "kept_forms",
+                reason: "a realization of the tests that carries no kept form",
+            });
+        }
+        self.inner.encode_kept(tape, handles, queue)
+    }
+
+    fn submit(
+        &self,
+        queue: NativeQueue,
+        batches: &mut BatchList,
+        waits: &[NativeWait],
+    ) -> Result<u64, GpuError> {
+        self.inner.submit(queue, batches, waits)
+    }
+
+    fn discard(&self, batches: &mut BatchList) -> Result<(), GpuError> {
+        self.inner.discard(batches)
+    }
+
+    fn verify_kept(&self, queue: NativeQueue, kept: &KeptBatch) -> Result<(), KeptStale> {
+        self.inner.verify_kept(queue, kept)
+    }
+
+    fn wait_any(&self, armed: &[NativeWait], timeout: NanoDuration) -> WaitOutcome {
+        self.inner.wait_any(armed, timeout)
+    }
+
+    fn cut_wait(&self) {
+        self.inner.cut_wait();
+    }
+
+    fn wake_wait(&self) {
+        self.inner.wake_wait();
+    }
+
+    fn create_readback_ring(&self, slots: u32, slot_bytes: u64) -> Result<ReadRingId, GpuError> {
+        self.inner.create_readback_ring(slots, slot_bytes)
+    }
+
+    fn release_readback_ring(&self, ring: ReadRingId) -> Result<(), GpuError> {
+        self.inner.release_readback_ring(ring)
+    }
+
+    fn read_slot(
+        &self,
+        ring: ReadRingId,
+        slot: u32,
+        read: &mut dyn FnMut(&[u8]),
+    ) -> Result<SlotRead, GpuError> {
+        self.inner.read_slot(ring, slot, read)
+    }
+
+    fn abandon_slot(&self, ring: ReadRingId, slot: u32) -> Result<(), GpuError> {
+        self.inner.abandon_slot(ring, slot)
+    }
+}
+
 impl ObjectBackend for ProbeDevice {
     fn create(&self, request: &CreateRequest<'_>) -> Result<NativeSlot, GpuError> {
         if self.stop.is_some_and(|stop| stop.stops(request)) {
             return Err(GpuError::NativeRefused {
                 object: "a creation the test stopped",
+            });
+        }
+        let ring = matches!(
+            request,
+            CreateRequest::Buffer {
+                upload_ring: true,
+                ..
+            }
+        );
+        if ring && self.refuses_ring(RING_NOT_MADE) {
+            return Err(GpuError::NativeRefused {
+                object: "a buffer of the upload ring the test refused",
             });
         }
         let hooked = match (&self.watch, request) {
@@ -448,10 +869,26 @@ impl ObjectBackend for ProbeDevice {
     }
 
     fn completed(&self, queue: NativeQueue) -> u64 {
+        self.completed_calls.fetch_add(1, Ordering::SeqCst);
+        if self
+            .ends
+            .as_ref()
+            .is_some_and(|note| note.log.every_value_reached.load(Ordering::SeqCst))
+        {
+            return u64::MAX;
+        }
         self.inner.completed(queue)
     }
 
     fn footprint(&self, resource: ResourceDesc<'_>) -> Result<Footprint, GpuError> {
+        if let ResourceDesc::Buffer(desc) = resource
+            && desc.kind == MemoryKind::Upload
+            && self.refuses_ring(RING_NOT_MEASURED)
+        {
+            return Err(GpuError::NativeRefused {
+                object: "the footprint of a buffer of upload memory the test refused",
+            });
+        }
         let footprint = self.inner.footprint(resource)?;
         Ok(Footprint {
             bytes: footprint.bytes.next_multiple_of(self.align),
@@ -482,9 +919,22 @@ impl ObjectBackend for ProbeDevice {
         &self,
         region: u32,
         bytes: u64,
-        write: &mut dyn FnMut(&mut [MaybeUninit<u8>]),
+        write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<u64, GpuError> {
         self.inner.upload_write(region, bytes, write)
+    }
+
+    fn upload_taken(&self, region: u32) -> Result<u64, GpuError> {
+        self.inner.upload_taken(region)
+    }
+
+    fn switch_upload_ring(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError> {
+        if self.refuses_ring(RING_NOT_SWITCHED) {
+            return Err(GpuError::NativeRefused {
+                object: "a switch of the upload ring the test refused",
+            });
+        }
+        self.inner.switch_upload_ring(ring)
     }
 }
 
@@ -520,8 +970,61 @@ impl Probe {
             watch: None,
             stop: None,
             ends: None,
+            rings_refused: None,
+            kept_blocked: false,
+            encodes: Arc::default(),
+            surfaces: SurfaceProbe::Forward,
+            surface_calls: Arc::default(),
+            completed_calls: Arc::default(),
         }
     }
+}
+
+/// A device of the reference backend with the default options whose budget is read from
+/// `budget`, which a test moves.
+pub(crate) fn device_with_budget(budget: &'static AtomicU64) -> GpuDevice {
+    // Footprints of one byte pages: those of the bytes asked.
+    device_with_budget_in_pages(budget, 1)
+}
+
+/// A device of the reference backend with the default options whose budget is read from
+/// `budget`, which a test moves, and whose footprints are rounded up to `page` bytes, as a
+/// realization that adds to the bytes of a buffer may.
+pub(crate) fn device_with_budget_in_pages(budget: &'static AtomicU64, page: u64) -> GpuDevice {
+    device_on(
+        Box::new(Probe {
+            align: page,
+            ..budget_read_from(budget)
+        }),
+        &DeviceOptions::default(),
+    )
+}
+
+/// A device of the reference backend opened with `options`, and the count of the calls of
+/// `encode` it receives.
+pub(crate) fn device_counting_encodes(options: &DeviceOptions) -> (GpuDevice, Arc<AtomicU32>) {
+    let encodes = Arc::new(AtomicU32::new(0));
+    let device = device_on(
+        Box::new(Probe {
+            encodes: Arc::clone(&encodes),
+            ..Probe::forwarding()
+        }),
+        options,
+    );
+    (device, encodes)
+}
+
+/// A device of the reference backend that carries no kept form: its `encode_kept` refuses,
+/// `gpu.path_blocked`, as the contract lets a realization do.
+#[cfg(feature = "conformance")]
+pub(crate) fn device_without_kept_forms() -> GpuDevice {
+    device_on(
+        Box::new(Probe {
+            kept_blocked: true,
+            ..Probe::forwarding()
+        }),
+        &DeviceOptions::default(),
+    )
 }
 
 /// The reference backend over one simulated adapter of Vulkan's column, whose devices read
@@ -530,6 +1033,16 @@ impl Probe {
 pub(crate) fn budget_read_from(budget: &'static AtomicU64) -> Probe {
     Probe {
         budget: Some(budget),
+        ..Probe::forwarding()
+    }
+}
+
+/// The reference backend over one simulated adapter of Vulkan's column, whose devices refuse
+/// the step of a change of the upload ring `step` holds (`RING_*`): what a module of the tests
+/// opens, for a test that refuses a change of the ring of a device it cannot reach.
+pub(crate) fn ring_changes_refused_by(step: &'static AtomicU8) -> Probe {
+    Probe {
+        rings_refused: Some(step),
         ..Probe::forwarding()
     }
 }
@@ -572,7 +1085,7 @@ fn watched_device(watch: &Arc<Watch>) -> Arc<GpuDevice> {
 }
 
 /// Options whose compute queue is native: four native queues.
-fn every_queue_native() -> DeviceOptions {
+pub(crate) fn every_queue_native() -> DeviceOptions {
     let queue = GpuQueueSettings {
         compute: QueueChoice::Native,
         ..GpuQueueSettings::default()
@@ -667,8 +1180,21 @@ pub(crate) fn buffer_desc(bytes: u64) -> BufferDesc {
     }
 }
 
+/// A buffer of `bytes` bytes on `device` (`buffer_desc`), a source and a target of copies, of
+/// `usage` too.
+pub(crate) fn buffer_with(device: &GpuDevice, bytes: u64, usage: BufferUsage) -> BufferId {
+    let desc = buffer_desc(bytes);
+    let desc = BufferDesc {
+        usage: desc.usage.with(BufferUsage::COPY_SOURCE).with(usage),
+        ..desc
+    };
+    device
+        .create_buffer(&desc, None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"))
+}
+
 /// A texture of `side` × `side` texels.
-fn texture_desc(side: u32) -> TextureDesc {
+pub(crate) fn texture_desc(side: u32) -> TextureDesc {
     TextureDesc {
         width: side,
         height: side,
@@ -1152,7 +1678,7 @@ fn budget_unread_is_said_unread() {
         .create_buffer(&buffer_desc(4_096), None)
         .unwrap_or_else(|error| panic!("a buffer in a block: {error}"));
     let ring = device.upload_ring();
-    let ring_desc = buffer_desc(ring.region_bytes() * u64::from(ring.regions()));
+    let ring_desc = buffer_desc(ring.region_bytes() * ring.region_count());
     let ring_bytes = footprint(&ring_desc);
     assert_ne!(ring_bytes, ring_desc.bytes, "the probe pads the ring");
     let taken = device.memory_status().taken_bytes;
@@ -1543,6 +2069,80 @@ fn a_full_page_of_resources_builds_no_next_entry() {
 }
 
 #[test]
+fn the_copy_of_a_buffer_of_ranges_is_counted_under_its_account() {
+    /// Fixed (test): the bytes of the buffer of ranges of this test.
+    const BYTES: u64 = 1 << 16;
+    let account = declare_account("test.gpu.ranges_kept").unwrap_or_else(|_| panic!("an account"));
+    let device = device(&DeviceOptions::default());
+    let reserved = || account.stats().reserved_bytes;
+    let before = reserved();
+    let mut ranges = device
+        .create_range_buffer(
+            &BufferDesc {
+                account,
+                ..buffer_desc(BYTES)
+            },
+            4,
+        )
+        .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
+    // Its copy kept on the processor, counted under the account of its description while it
+    // lives, given back at its destruction.
+    assert!(
+        reserved() >= before + BYTES,
+        "{} for {BYTES}",
+        reserved() - before
+    );
+    assert_eq!(ranges.destroy(&device), Ok(()));
+    assert_eq!(reserved(), before);
+}
+
+/// Fixed (test): the bytes of a buffer of ranges whose copy no address space of a program on a
+/// host of 64 bits holds.
+#[cfg(target_pointer_width = "64")]
+const BEYOND_ANY_ADDRESS_SPACE: u64 = 1 << 60;
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_refused_copy_of_a_buffer_of_ranges_names_the_processor_memory() {
+    use crate::module::GPU_CHANNEL;
+    use crate::module::tests::journal_lines_after;
+
+    // Taken straight from the system, the copy is refused; made in the heap, it would stop the
+    // program instead of giving an error.
+    assert!(
+        t3dd_alloc::settings::direct_buffer_policy_in_force()
+            .min_bytes
+            .takes_from_system(BEYOND_ANY_ADDRESS_SPACE),
+        "the rule in force takes the copy from the system"
+    );
+    let device = device(&DeviceOptions::default());
+    let buffers = device.memory_report().buffers;
+    let before = t3dd_journal::newest_sequence();
+    assert_eq!(
+        device
+            .create_range_buffer(&buffer_desc(BEYOND_ANY_ADDRESS_SPACE), 4)
+            .map(|_| ()),
+        Err(GpuError::ProcessorMemoryRefused {
+            what: "the copy of a buffer of ranges kept on the processor",
+            bytes: BEYOND_ANY_ADDRESS_SPACE,
+        })
+    );
+    assert_eq!(
+        device.memory_report().buffers,
+        buffers,
+        "nothing on the card"
+    );
+    let said = format!(
+        "{BEYOND_ANY_ADDRESS_SPACE} bytes, was refused by the system (memory.direct_buffer_failed)"
+    );
+    assert_eq!(
+        journal_lines_after(before, GPU_CHANNEL, &said)
+            .unwrap_or_else(|error| panic!("the journal read: {error}")),
+        1
+    );
+}
+
+#[test]
 fn a_buffer_of_ranges_sends_each_byte_once() {
     let device = device(&DeviceOptions::default());
     assert!(matches!(
@@ -1651,15 +2251,10 @@ fn rewrite_before_submit_refused_after_submission() {
     assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
 }
 
-/// The alignment of the slices of the upload ring of `device`, read on its profile.
-fn upload_align(device: &GpuDevice) -> u64 {
-    u64::from(device.capabilities().profile().limits.upload_align_bytes)
-}
-
 #[test]
 fn small_uploads_take_their_exact_bytes() {
     let device = device(&DeviceOptions::default());
-    let align = upload_align(&device);
+    let align = device.upload_align();
     assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
     let first = device
         .take_upload_chunk(0, 5, &mut no_write)
@@ -1703,13 +2298,26 @@ fn upload_offsets_follow_the_profile_alignment() {
 }
 
 /// A writer that writes nothing: the slice lent is left as it was.
-fn no_write(_: &mut [MaybeUninit<u8>]) {}
+fn no_write(_: &mut UploadBytes<'_>) {}
+
+/// A background region of `device` leased refuses a slice of `past` bytes, for want of room:
+/// the ring wants to grow. Its lease dropped after.
+pub(crate) fn refuse_past(device: &GpuDevice, past: u64) {
+    let lease = device
+        .begin_background_region()
+        .unwrap_or_else(|error| panic!("a background region leased: {error}"));
+    let (index, expected) = lease.pass_region().parts();
+    assert!(matches!(
+        device.take_upload_slice(index, expected, past, past, &mut no_write),
+        Err(GpuError::UploadFull { .. })
+    ));
+}
 
 #[test]
 fn a_full_region_refuses_and_keeps_its_position() {
     let device = device(&DeviceOptions::default());
     let ring = device.upload_ring();
-    let align = upload_align(&device);
+    let align = device.upload_align();
     device
         .begin_upload_region(1)
         .unwrap_or_else(|error| panic!("opened: {error}"));
@@ -1746,6 +2354,86 @@ fn a_full_region_refuses_and_keeps_its_position() {
     );
 }
 
+/// What the journal says of a change of the upload ring the realization refused, before the
+/// size of region the ring keeps.
+const SWITCH_KEPT: &str = "it keeps regions of";
+
+#[test]
+fn a_refused_change_of_the_ring_is_counted_and_said_once() {
+    use crate::commands::memory::memory_status_of;
+    use crate::module::GPU_CHANNEL;
+    use crate::module::tests::journal_lines_after;
+
+    static REFUSED: AtomicU8 = AtomicU8::new(RING_CHANGES);
+    let device = device_on(
+        Box::new(ring_changes_refused_by(&REFUSED)),
+        &DeviceOptions::default(),
+    );
+    let ring = device.upload_ring();
+    device.serve_upload_ring(false);
+    let past = ring.region_bytes().saturating_mul(2);
+    refuse_past(&device, past);
+    // The ring wants to grow; its new buffer refused at two service points in a row: both
+    // counted, said once.
+    REFUSED.store(RING_NOT_MADE, Ordering::SeqCst);
+    let before = t3dd_journal::newest_sequence();
+    let set = ring.region_bytes();
+    device.serve_upload_ring(false);
+    device.serve_upload_ring(false);
+    assert_eq!((ring.switched(), ring.region_bytes()), (0, set));
+    assert_eq!(memory_status_of(&device, None).upload.switch_refused, 2);
+    // The line of this ring: it keeps the size of its setting, which a ring of another test
+    // that refuses its return to it does not.
+    let said = format!("{SWITCH_KEPT} {set} bytes");
+    assert_eq!(
+        journal_lines_after(before, GPU_CHANNEL, &said)
+            .unwrap_or_else(|error| panic!("the journal read: {error}")),
+        1
+    );
+    // Made again, the change keeps the size its refusals wanted.
+    REFUSED.store(RING_CHANGES, Ordering::SeqCst);
+    device.serve_upload_ring(false);
+    assert!(ring.region_bytes() >= past, "the ring grew for the refusal");
+    assert_eq!((ring.switched(), ring.switch_refused()), (1, 2));
+    // The footprint of the new buffer of a growth refused: a refused change, never a growth
+    // held by the budget; its line is that of a refusal. The buffer the growth left given back
+    // first.
+    device.serve_upload_ring(false);
+    let grown = ring.region_bytes();
+    refuse_past(&device, grown.saturating_mul(2));
+    REFUSED.store(RING_NOT_MEASURED, Ordering::SeqCst);
+    let before = t3dd_journal::newest_sequence();
+    device.serve_upload_ring(false);
+    let status = memory_status_of(&device, None).upload;
+    assert_eq!(
+        (
+            ring.region_bytes(),
+            status.switch_refused,
+            status.growth_held
+        ),
+        (grown, 3, 0)
+    );
+    let said = format!("{SWITCH_KEPT} {grown} bytes");
+    let lines = || {
+        journal_lines_after(before, GPU_CHANNEL, &said)
+            .unwrap_or_else(|error| panic!("the journal read: {error}"))
+    };
+    assert_eq!(lines(), 1);
+    // The switch to a new buffer refused: counted, the new buffer left without a byte of the
+    // budget, the background regions put back; the same run of refusals, said once.
+    let taken = device.memory_status().taken_bytes;
+    let ready = ring.background_ready();
+    REFUSED.store(RING_NOT_SWITCHED, Ordering::SeqCst);
+    device.serve_upload_ring(true);
+    assert_eq!(
+        (ring.region_bytes(), ring.switched(), ring.switch_refused()),
+        (grown, 1, 4)
+    );
+    assert_eq!(device.memory_status().taken_bytes, taken, "nothing taken");
+    assert_eq!(ring.background_ready(), ready, "the regions put back");
+    assert_eq!(lines(), 1);
+}
+
 /// Fixed (test): the threads that take slices of one region at once.
 const WRITERS: u32 = 4;
 
@@ -1755,7 +2443,7 @@ fn upload_slices_never_overlap_on_every_backend() {
     let ring = device.upload_ring();
     // Slices of a multiple of the alignment; the last one takes what is left, so that they
     // tile the region exactly whatever its size.
-    let chunk = upload_align(&device) * 4_096;
+    let chunk = device.upload_align() * 4_096;
     let whole = ring.region_bytes();
     let main = device.queues().native(QueueRole::Main);
     assert_eq!(device.begin_upload_region(1), Ok(RegionOutcome::Opened));
@@ -1796,7 +2484,7 @@ fn upload_slices_never_overlap_on_every_backend() {
                         let mut length = 0;
                         let made = device.take_upload_chunk(1, asked, &mut |slice| {
                             length = slice.len();
-                            slice.fill(MaybeUninit::new(mark));
+                            assert!(slice.fill(0, length, mark).is_ok());
                         });
                         match made {
                             Ok(made) => {

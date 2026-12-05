@@ -810,8 +810,8 @@ pub(crate) struct DeviceObjects {
     /// a time.
     held: Mutex<Option<Retired>>,
     /// What asks the service of the module whose device this is: none for a device opened
-    /// outside a module, whose owner serves it itself.
-    requester: Option<ServiceRequester>,
+    /// outside a module, whose owner serves it itself; its watcher holds a copy.
+    pub(crate) requester: Option<ServiceRequester>,
 }
 
 impl DeviceObjects {

@@ -163,6 +163,20 @@ impl MemoryBudget {
         self.taken.fetch_sub(bytes, Ordering::Relaxed);
     }
 
+    /// The bytes that may still be taken before the measure the pressure reads (the bytes in
+    /// use when the system says them, else what the engine took) reaches the critical threshold
+    /// of the budget, `gpu.memory.critical_permille`, as last read: 0 at or past it.
+    pub(crate) fn room_under_critical(&self) -> u64 {
+        let (_, critical) = thresholds_in(self.thresholds.load(Ordering::Relaxed));
+        let budget = self.budget.load(Ordering::Relaxed);
+        let threshold = u128::from(budget) * u128::from(critical) / u128::from(PERMILLE);
+        let used = match self.used.load(Ordering::Relaxed) {
+            UNREAD => self.taken.load(Ordering::Relaxed),
+            used => used,
+        };
+        u64::try_from(threshold.saturating_sub(u128::from(used))).unwrap_or(u64::MAX)
+    }
+
     /// Keeps `reading` and classes it, on what the engine took while the bytes in use are
     /// unread: what changed.
     pub(crate) fn read(&self, reading: MemoryReading) -> BudgetChange {

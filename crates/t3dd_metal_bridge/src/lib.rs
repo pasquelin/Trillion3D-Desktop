@@ -32,7 +32,9 @@
 //! textures, heaps and placement, views and the table of resources, the residency set, command
 //! pools and batches, the clearing pass and the copies, the upload ring, the readback slots, the
 //! submission, and the presentation layer of a window; under macOS, the place of the three buttons
-//! of the system of that window, in a row of its own header (F35).
+//! of the system of that window, in a row of its own header (F35), and, in the full screen of the
+//! system, the head of that window held whole: the detached title bar hidden, three buttons made by
+//! AppKit on the row and their signs, the band of the menu bar read (F36).
 //!
 //! **Every `unsafe` of the crate** is a native call of the audit (its `// SAFETY:` names the line
 //! P of the audit it rests on and what holds it), or a mark `Send` or `Sync` of the `unsafe` of
@@ -54,6 +56,7 @@ mod device;
 mod encode;
 mod epoch;
 mod event;
+mod full_screen_head;
 mod memory;
 mod pool;
 mod queue;
@@ -65,7 +68,7 @@ mod times;
 mod upload;
 mod window_buttons;
 
-// The surface of the crate: the functions of the audit it holds (F1 to F35) and the types
+// The surface of the crate: the functions of the audit it holds (F1 to F36) and the types
 // they take and give; nothing else is public.
 pub use cut::{Cut, PassStages};
 pub use device::{
@@ -77,12 +80,19 @@ pub use encode::{
 };
 pub use epoch::{BatchKind, KeptObjects, KeptStale, KeptVerifyError, ServiceReport};
 pub use event::{WakeOutcome, Watcher};
+pub use full_screen_head::{
+    BarRead, BarState, BarValues, BarWindowSeen, ContentIn, FullScreenHead, GiveBackOrder,
+    GiveBackPlan, GiveBackRead, HeadAnswer, HeadBack, HeadGivenBack, HeadPlan, HeadRead, HeadStep,
+    HeadWrite, HeldBarRead, MenuBand, UnheldWhy, hold_full_screen_head, leave_full_screen,
+    read_menu_band, release_full_screen_head, show_full_screen_signs,
+};
 pub use memory::{
     BufferDesc, BufferUsage, Footprint, HeapCreator, HeapDesc, MemoryKind, NewHeap, ResourceDesc,
     TextureDesc, TextureFormat, TextureUsage, ViewDesc,
 };
 pub use pool::{
-    BackgroundPool, BackgroundRefusal, FramePool, PoolCounts, PoolExhausted, PoolSizes, Reservoir,
+    BackgroundPool, BackgroundRefusal, FramePool, PoolCounts, PoolExhausted, PoolSizes,
+    PresentReserves, Reservoir,
 };
 pub use queue::{ApiPath, NativeQueue, NativeWait};
 pub use readback::{MappedRead, ReadOutcome, ReadRingId, ReadSlot};
@@ -96,7 +106,8 @@ pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
 pub use times::{HISTORY_PARTS, PresentedKind, PresentedTime, PresentedTimesMode};
 pub use upload::{RegionOutcome, UploadFull, UploadRing, UploadSlice, upload_slice_alignment};
 pub use window_buttons::{
-    ButtonRow, ButtonsPlacement, TitleBarPlace, place_system_buttons, restore_system_buttons,
+    ButtonsPlacement, PlaceNumbers, RectPt, TitleBarPlace, TitleBarPlan, TitleBarRead,
+    TitleBarStep, TitleBarWrite, place_system_buttons, restore_system_buttons,
 };
 
 /// Keeps a native object until the end of the process: a count of it is taken and never
@@ -173,6 +184,10 @@ pub enum BridgeError {
     NotResidentYet,
     /// A batch given back to another pool than its own (`gpu.pool_mismatch`).
     PoolMismatch,
+    /// The reserves of presentation a surface brings past the places of the reserves of its queue
+    /// (`gpu.pool_exhausted`, F21 `create_surface`), on both paths; nothing made. The places are
+    /// read by [`BridgeDevice::present_reserve_places`].
+    PoolExhausted,
     /// A call of the presentation layer off the main thread (`gpu.not_main_thread`, P154).
     NotMainThread,
     /// A window handle of a kind the boundary does not attach, or a view of another class than
@@ -187,7 +202,7 @@ pub enum BridgeError {
     /// A latency of the display link other than 1 or 2 images, or a range of rates refused
     /// (`gpu.surface.link_out_of_bounds`, P155).
     LinkOutOfBounds,
-    /// An image of a surface whose size or format no longer matches its layer, made before a
+    /// An image of a surface whose size, format or path no longer matches its layer, made before a
     /// change of the layer and delivered after it, or an image without a texture: let go, never
     /// held (`gpu.surface.image_stale`, P84, P150). An image of another surface, or of a chain
     /// recreated since it was taken, is a stale handle (`gpu.stale_handle`, P87).
@@ -195,9 +210,10 @@ pub enum BridgeError {
     /// A presentation at a time, or after a minimum duration, asked of a surface that has a live
     /// display link (`gpu.surface.target_time_with_link`, P158).
     TargetTimeWithLink,
-    /// A row of the buttons of the system not finite, negative, of no height or lower than a
-    /// button read, or a tolerance of zero or less; refused before anything is written
-    /// (`gpu.surface.button_row_invalid`, F35).
+    /// The row of the buttons of the system refused by the plan of the caller (judged alone, or
+    /// lower than a button read), a value to write that is not finite, or a plan that keeps the
+    /// buttons a call just made; refused before anything is written
+    /// (`gpu.surface.button_row_invalid`, F35 and F36).
     ButtonRowInvalid,
 }
 
@@ -231,6 +247,7 @@ impl BridgeError {
             Self::NotWatchThread => "gpu.not_watch_thread",
             Self::NotResidentYet => "gpu.not_resident_yet",
             Self::PoolMismatch => "gpu.pool_mismatch",
+            Self::PoolExhausted => "gpu.pool_exhausted",
             Self::NotMainThread => "gpu.not_main_thread",
             Self::WindowKindUnsupported => "gpu.surface.window_kind_unsupported",
             Self::WindowUnavailable => "gpu.surface.window_unavailable",

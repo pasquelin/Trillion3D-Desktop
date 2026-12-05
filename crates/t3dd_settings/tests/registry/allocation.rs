@@ -1,15 +1,16 @@
 //! C-2: the settings task allocates nothing in a steady state (scalar writes, a clear, a
 //! switch of profile, a color space a project names, files swapped in), and a world applies
-//! its buffer at step 1c without allocating, a changed list included, with fake worlds.
+//! its buffer at step 1c without allocating, a changed list included, with fake worlds; an
+//! import of lists in the session allocates nothing either.
 
 use t3dd_base::{ColorSpace, HostProfile, ModuleName, TickIndex, TrackId};
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, CombinationError, EntryValue, FileLayer, ImposedValues,
-    ParsedSettingsFile, ProfileDef, PublishTarget, PublishedCopies, SettingRef, SettingSetValue,
-    SettingTarget, SettingType, SettingValue, Settings, SettingsBatch, SettingsEntry,
-    SettingsPublisher, SettingsRegistry, Source, SourceSnapshot, VersionOut, WriteRequest,
-    prepare_source,
+    ParsedSettingsFile, ProfileDef, PublishTarget, PublishedCopies, SettingList, SettingRef,
+    SettingSetValue, SettingTarget, SettingType, SettingValue, Settings, SettingsBatch,
+    SettingsEntry, SettingsPublisher, SettingsRegistry, Source, SourceSnapshot, VersionOut,
+    WriteRequest, prepare_source,
 };
 
 use crate::sets::{FRAME_SET, LEVEL_SET, SHADOW_SET, THROTTLE_SET, key as name_key, name};
@@ -380,6 +381,98 @@ fn settings_task_allocates_nothing_in_steady_state() {
             ]))
         );
     }
+}
+
+/// Four lists the session may pose, beside the steps of the kit: five lists of the session.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "trail.settings", version = 1, default)]
+#[settings(domain = "trail", group = none)]
+pub struct TrailSettings {
+    /// The first marks.
+    #[reflect(range(0..=9), unit = "none")]
+    #[setting(default = SettingList::new(), machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub first: SettingList<u32>,
+    /// The second marks.
+    #[reflect(range(0..=9), unit = "none")]
+    #[setting(default = SettingList::new(), machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub second: SettingList<u32>,
+    /// The third marks.
+    #[reflect(range(0..=9), unit = "none")]
+    #[setting(default = SettingList::new(), machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub third: SettingList<u32>,
+    /// The last marks.
+    #[reflect(range(0..=9), unit = "none")]
+    #[setting(default = SettingList::new(), machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub last: SettingList<u32>,
+}
+
+#[test]
+fn a_session_import_of_a_list_allocates_nothing_in_the_task() {
+    // Two files of the session imported by turns, as `setting.import {path}` swaps them in, each
+    // prepared off the frame against the one before: four lists, the same each time. Each swap
+    // moves the path of its file, prepared with the source, into the table of the files of the
+    // lists of the session; the path it replaces leaves with the source, freed off the frame.
+    // Then a fifth list comes, empty (its resolution copies nothing): its path takes a place the
+    // freeze reserved, past the four a table grown on demand would hold. The first rounds make
+    // the buffers; in the later ones the task allocates and frees nothing.
+    let mut start = builder(HostProfile::Development);
+    if let Err(error) = start.add_set(ModuleName("trail"), TrailSettings::DECL) {
+        panic!("the trail is declared: {error}");
+    }
+    let probe = start.decl_index().clone();
+    let mut registry = freeze(start);
+    let marks = |mark: u64| SettingValue::List(Box::new([SettingValue::Unsigned(mark)]));
+    // A gain beside the four lists: the buffers of a swap, one place per entry, are made for
+    // more entries than four.
+    let first_entries = [
+        ("kit.steps", marks(1)),
+        ("trail.first", marks(2)),
+        ("trail.second", marks(3)),
+        ("trail.third", marks(4)),
+        ("kit.gain", SettingValue::Vector([0.5, 1.0, 1.0, 1.0])),
+    ];
+    let mut with_last = first_entries.to_vec();
+    with_last.push(("trail.last", SettingValue::List(Box::new([]))));
+    let imports = ["imports/first.json", "imports/second.json"];
+    let mut held = SourceSnapshot::default();
+    let mut batch = SettingsBatch::new();
+    let mut out = VersionOut::new();
+    for round in 0..16_u64 {
+        let values = if round < 12 {
+            &first_entries[..]
+        } else {
+            &with_last[..]
+        };
+        let path = imports[usize::from(round % 2 == 1)];
+        let prepared = prepare_source(&held, file(&probe, FileLayer::Session, path, values));
+        held.clone_from(&prepared.snapshot);
+        batch.push(round, SettingsEntry::SwapSource(Box::new(prepared)));
+        let mut version = None;
+        let task = allocation_counter::measure(|| {
+            version = registry.apply_batch(&mut batch, &mut out);
+        });
+        if let Some(version) = version {
+            batch.give_back_version(version);
+        }
+        assert_eq!(out.replies.len(), 1);
+        assert!(all_done(&out), "{:?}", out.replies);
+        out.free_released();
+        if round >= 4 {
+            assert_eq!(
+                (task.count_total, task.count_current),
+                (0, 0),
+                "round {round}: an import of lists allocates and frees nothing in the task"
+            );
+        }
+    }
+    assert_eq!(
+        registry.effective(key(&probe, "trail.third"), Address::Common),
+        Some(&marks(4))
+    );
 }
 
 #[test]

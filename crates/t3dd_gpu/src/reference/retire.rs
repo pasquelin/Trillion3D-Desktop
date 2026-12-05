@@ -8,7 +8,7 @@
 //! Every slot is a few atomics reserved at the opening; nothing allocates afterwards and no
 //! lock is taken.
 
-use core::num::NonZeroUsize;
+use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use t3dd_collections::BoundedQueue;
@@ -51,6 +51,17 @@ enum SlotState {
     Retiring,
     /// A view or a sampler whose case holds the neutral value, its counters read again.
     Nulled,
+}
+
+/// What a slot names in the table of a device.
+#[derive(Clone, Copy, Debug)]
+enum Found {
+    /// Of this device and of its generation, not free: its rank and its word.
+    Here(usize, Word),
+    /// Of another device: never read here.
+    OtherDevice,
+    /// Of this device and of another generation, or free: released already.
+    Gone,
 }
 
 /// The kind of a native object.
@@ -133,8 +144,9 @@ pub enum CaseContent {
     },
 }
 
-/// Fixed (structure): the buffers of the upload ring of a device, one.
-const UPLOAD_RING_BUFFERS: u32 = 1;
+/// Fixed (structure): the buffers of the upload ring of a device: its own, and the one a
+/// change of its size makes while the first still lives.
+const UPLOAD_RING_BUFFERS: u32 = 2;
 
 /// The table of native objects of a device of the reference backend, its counters and its
 /// cases.
@@ -182,11 +194,19 @@ fn atomics32(count: usize) -> Box<[AtomicU32]> {
 }
 
 impl ReferenceObjects {
-    /// The table of device `device`, of `queues` native queues, sized by `sizes`, its budget
-    /// `budget`: every slot and every case reserved now.
-    pub(super) fn new(device: u32, queues: u32, sizes: &ObjectSizes, budget: u64) -> Self {
-        // One slot per object every table of the layer holds, and the one of the buffer of the
-        // upload ring, which no table counts: a table of the layer is full before this one.
+    /// The table of device `device`, of `queues` native queues, sized by `sizes` and by
+    /// `max_rings` rings of reading back, its budget `budget`: every slot and every case
+    /// reserved now.
+    pub(super) fn new(
+        device: u32,
+        queues: u32,
+        sizes: &ObjectSizes,
+        max_rings: NonZeroU32,
+        budget: u64,
+    ) -> Self {
+        // One slot per object every table of the layer holds, and those no table counts: the
+        // buffers of the upload ring and the rings of reading back. A table of the layer is
+        // full before this one.
         let capacity = [
             sizes.max_buffers,
             sizes.max_textures,
@@ -194,6 +214,7 @@ impl ReferenceObjects {
             sizes.resource_slots,
             sizes.sampler_slots,
             UPLOAD_RING_BUFFERS,
+            max_rings.get(),
         ]
         .into_iter()
         .fold(0_u32, u32::saturating_add);
@@ -232,24 +253,37 @@ impl ReferenceObjects {
         }
     }
 
-    /// The rank of `slot` and its word, when the slot is of this device and of its
-    /// generation.
-    fn find(&self, slot: NativeSlot) -> Option<(usize, Word)> {
-        if slot.device() != self.device {
-            return None;
-        }
-        let rank = widen(slot.rank());
-        let word = Word::unpack(self.words.get(rank)?.load(Ordering::SeqCst));
-        (word.generation == slot.generation() && word.state != SlotState::Free)
-            .then_some((rank, word))
+    /// Its slots: the ranks the shapes and the contents of the execution count too.
+    pub(super) fn capacity(&self) -> u32 {
+        u32::try_from(self.words.len()).unwrap_or(u32::MAX)
     }
 
-    /// The live object `slot` and its word, or `gpu.stale_handle`.
+    /// What `slot` names in this table: its rank and its word when it is of this device and
+    /// of its generation; another device's; or gone.
+    fn find(&self, slot: NativeSlot) -> Found {
+        if slot.device() != self.device {
+            return Found::OtherDevice;
+        }
+        let rank = widen(slot.rank());
+        let Some(cell) = self.words.get(rank) else {
+            return Found::Gone;
+        };
+        let word = Word::unpack(cell.load(Ordering::SeqCst));
+        if word.generation == slot.generation() && word.state != SlotState::Free {
+            Found::Here(rank, word)
+        } else {
+            Found::Gone
+        }
+    }
+
+    /// The live object `slot` and its word, or `gpu.wrong_device` for an object of another
+    /// device, `gpu.stale_handle` for one of another generation.
     fn live(&self, slot: NativeSlot, object: &'static str) -> Result<(usize, Word), GpuError> {
         match self.find(slot) {
-            Some((rank, word)) if word.state == SlotState::Live => Ok((rank, word)),
-            Some(_) => Err(GpuError::UseAfterDestroy { object }),
-            None => Err(GpuError::StaleHandle { object }),
+            Found::Here(rank, word) if word.state == SlotState::Live => Ok((rank, word)),
+            Found::Here(..) => Err(GpuError::UseAfterDestroy { object }),
+            Found::OtherDevice => Err(GpuError::WrongDevice { object }),
+            Found::Gone => Err(GpuError::StaleHandle { object }),
         }
     }
 
@@ -451,10 +485,11 @@ impl ReferenceObjects {
 
     /// Marks `slot` retiring, then reads the values each queue submitted.
     pub(super) fn retire(&self, slot: NativeSlot) -> Result<(), GpuError> {
-        let Some((rank, word)) = self.find(slot) else {
-            return Err(GpuError::StaleHandle {
-                object: "native object",
-            });
+        const OBJECT: &str = "native object";
+        let (rank, word) = match self.find(slot) {
+            Found::Here(rank, word) => (rank, word),
+            Found::OtherDevice => return Err(GpuError::WrongDevice { object: OBJECT }),
+            Found::Gone => return Err(GpuError::StaleHandle { object: OBJECT }),
         };
         if word.state != SlotState::Live {
             return Err(GpuError::AlreadyRetiring);
@@ -499,10 +534,13 @@ impl ReferenceObjects {
         })
     }
 
-    /// Releases `slot` when the counters and its dependants let it: what it did.
+    /// Releases `slot` when the counters and its dependants let it: what it did. A slot of
+    /// another device is never touched and gives `Released::Gone`, as one of another
+    /// generation does; the layer never asks it, its `retire` being refused first.
     pub(super) fn release(&self, slot: NativeSlot) -> Result<Released, NotYet> {
-        let Some((rank, word)) = self.find(slot) else {
-            // Of another generation: released already, the rank taken again; nothing to do.
+        let Found::Here(rank, word) = self.find(slot) else {
+            // Of another device, or of another generation (released already, the rank taken
+            // again): nothing to do.
             return Ok(Released::Gone);
         };
         match word.state {

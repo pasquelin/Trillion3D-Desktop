@@ -16,8 +16,12 @@ design = "docs/design/gpu.md"
 # through the interned names of an adapter and of the extensions a runtime asks;
 # t3dd_settings and t3dd_reflect through the set of settings `gpu.*` the module declares;
 # t3dd_module through the definition of the module `gpu`; t3dd_alloc through the account of
-# the module that asks a resource.
-public-deps = ["t3dd_base", "t3dd_collections", "t3dd_settings", "t3dd_reflect", "t3dd_module", "t3dd_alloc"]
+# the module that asks a resource; t3dd_tasks through the nodes of an image, which the graph of
+# the scheduler runs; t3dd_frame through the handle that wakes the conductor, which `arm_wake`
+# takes; t3dd_ecs through the world `module_device` reads the device of the module from;
+# raw-window-handle through the window a surface owns, whose trait `SurfaceWindow` inherits its
+# two traits of handles.
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_settings", "t3dd_reflect", "t3dd_module", "t3dd_alloc", "t3dd_tasks", "t3dd_frame", "t3dd_ecs", "raw-window-handle"]
 
 [features]
 # The reference backend, named by `gpu.backend = reference`: it runs on the processor,
@@ -25,6 +29,11 @@ public-deps = ["t3dd_base", "t3dd_collections", "t3dd_settings", "t3dd_reflect",
 # integration on a machine without a graphics card; a shipped game never takes it, and without
 # this option its code is not compiled.
 reference-backend = []
+# The conformance suite (`t3dd_gpu::conformance`): the same tapes played on a realization and on
+# the reference backend, their results compared by footprint. Only the tests of the
+# realizations turn it on; it takes the reference backend, its point of comparison, and a
+# shipped game never has it, so that it weighs nothing in its binary.
+conformance = ["reference-backend"]
 
 [dependencies]
 # The handles, the codes of the refusals, the profile of the host.
@@ -45,21 +54,45 @@ t3dd_command = { path = "../t3dd_command" }
 t3dd_ecs = { path = "../t3dd_ecs" }
 # The channel `gpu` of the journal: what the preparation says it chose.
 t3dd_journal = { path = "../t3dd_journal" }
+# The lowest bound of `task.max_participants`, read from its declaration by the rule of
+# `gpu.pools.max_per_queue`; the nodes of an image and the output ranged by block their parts
+# write; the tests take from it the scheduler the preparations run on.
+t3dd_tasks = { path = "../t3dd_tasks" }
+# The handle that wakes the conductor, which the watcher of a device wakes once a value armed by
+# `arm_wake` is reached.
+t3dd_frame = { path = "../t3dd_frame" }
+# The class of a thread, which the watcher of a device takes (`gpu.watch.thread_class`); in no
+# public signature.
+t3dd_topology = { path = "../t3dd_topology" }
+# The borrows checked at run time, without waiting, of the work of an image on a device: the
+# tapes lent and the lists of batches, which the nodes of an image change through `&self`.
+atomic_refcell = { workspace = true }
+# The PNG file `gpu.texture.export` writes, off the frame, in the job of the command; in no
+# public signature.
+png = { workspace = true }
+# The handles of a window and of its display, which the window a surface owns gives
+# (`SurfaceWindow`); read by a realization only during the calls the window is lent to.
+raw-window-handle = { workspace = true }
 
-# For the tests only: the scheduler the preparations of the module run on, a machine given
-# rather than read, and the count of the allocations of one thread, for the test that proves
-# the module switched off costs nothing; the allocator that counts every allocation of the
-# process, for the test that proves the objects allocate nothing in their steady state.
+# For the tests only: the count of the allocations of one thread, for the test that proves the
+# module switched off costs nothing; the allocator that counts every allocation of the process,
+# for the test that proves the objects allocate nothing in their steady state.
 [dev-dependencies]
 allocation-counter = { workspace = true }
-t3dd_tasks = { path = "../t3dd_tasks" }
-t3dd_topology = { path = "../t3dd_topology" }
 t3dd_alloc = { path = "../t3dd_alloc", features = ["counting"] }
 
 # Its own program, so that no other test allocates while its window is open; on the reference
 # backend.
 [[test]]
 name = "objects_no_allocation"
+required-features = ["reference-backend"]
+
+[[test]]
+name = "image_no_allocation"
+required-features = ["reference-backend"]
+
+[[test]]
+name = "surface_no_allocation"
 required-features = ["reference-backend"]
 
 [lints]
