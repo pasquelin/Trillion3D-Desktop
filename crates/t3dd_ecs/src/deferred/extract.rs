@@ -1459,18 +1459,25 @@ mod tests {
     #[test]
     fn a_moved_value_finds_its_key_of_arrival_by_the_cursor() -> Result<(), EcsError> {
         // The types of `far` come first here: the keys here differ from those of arrival.
-        let here = [&FAR_TYPES, &PASS_TYPES];
         let arrival = types(&[&PASS_TYPES])?;
-        let frozen_here = types(&here)?;
+        let mut world = world_of(&[&FAR_TYPES, &PASS_TYPES])?;
         for (key_here, key_there) in [
-            (frozen_here.key_of::<Weight>(), arrival.key_of::<Weight>()),
-            (frozen_here.key_of::<Note>(), arrival.key_of::<Note>()),
-            (frozen_here.key_of::<Mark>(), arrival.key_of::<Mark>()),
+            (
+                world.cells.types.key_of_decl(Weight::DECL),
+                arrival.key_of::<Weight>(),
+            ),
+            (
+                world.cells.types.key_of_decl(Note::DECL),
+                arrival.key_of::<Note>(),
+            ),
+            (
+                world.cells.types.key_of_decl(Mark::DECL),
+                arrival.key_of::<Mark>(),
+            ),
         ] {
             assert!(key_here.is_some() && key_there.is_some());
             assert_ne!(key_here, key_there);
         }
-        let mut world = world_of(&here)?;
         let entities = made(&mut world, 20, |_| 0b11_1111)?;
         for (&entity, at) in entities.iter().zip(0_u32..) {
             world.insert_now(entity, Note(at))?;
