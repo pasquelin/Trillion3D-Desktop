@@ -88,7 +88,9 @@ Without the option nothing is written and nothing allocated.
   system, Command-V pastes from it in place of the selection (`src/widgets/clipboard.rs`; a field
   of a number refuses a text that holds no number); in the main window Tab passes from a field
   typed in (a search, an axis of a vector, the value of a colour) to the next in the order of
-  reading, Shift and Tab to the one before, turning round at the ends; the search of each panel keeps what holds its words (the tree, the palette, the lines of
+  reading, Shift and Tab to the one before, turning round at the ends; in the window of settings
+  it passes from the search to the fields of the page in their order, and in the window of a new
+  document between the name and the folders, the field left validated; the search of each panel keeps what holds its words (the tree, the palette, the lines of
   the properties, the folders), through the command `preview.filter.set`.
 - **The panels** (`src/panels.rs`), each a rounded card with its line of title (its fold and its
   close): the palette « Placer des acteurs » (by category, a tile, a title and a line of help per

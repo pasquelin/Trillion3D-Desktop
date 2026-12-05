@@ -1374,6 +1374,12 @@ impl EditorWindow {
                 if !(*walking && typed) && field_takes(event) {
                     name.event(event, (text, look), layout.field, page_of(*kind).extension);
                 }
+                // A project, with no folder, has no other place for the keys: Tab validated its
+                // name, the keys go nowhere.
+                if has_place && matches!(event, Event::Key(Key::Tab, _)) {
+                    tab_to_other_place(walking, &mut name.field);
+                    return None;
+                }
                 if has_place
                     && (*walking || !typed)
                     && let Intent::ChosenIn(column, index) =
@@ -1830,6 +1836,17 @@ fn sort_licences(order: &mut [usize], chosen: &mut Option<usize>, sort: Option<(
     *chosen = licence.and_then(|licence| order.iter().position(|place| *place == licence));
 }
 
+/// Tab in the window of a new document that has folders: the keys pass from the name to the
+/// folders, or back to the name, all its text selected; Shift and Tab the same way, the two being
+/// the only places that take the keys. The name left was validated by the Tab it took
+/// (`docs/specs/editeur.md`, 18.5).
+fn tab_to_other_place(walking: &mut bool, name: &mut TextField) {
+    *walking = !*walking;
+    if !*walking {
+        name.start_selected();
+    }
+}
+
 /// Whether the field typed in of a window takes `event`: all but the loss of the focus of the
 /// window, after which it keeps the keys; the window back, it holds them again, all its text
 /// selected (`docs/specs/editeur.md` 18.15).
@@ -1980,6 +1997,25 @@ mod tests {
         assert_eq!(table.x + look.field_padding, body.x);
         assert_eq!(table.right() - look.field_padding, body.right());
         assert_eq!((table.y, table.bottom()), (200, body.bottom()));
+    }
+
+    /// Tab passes the keys from the name of a new document, validated, to its folders, then back
+    /// to the name, all its text selected.
+    #[test]
+    fn tab_passes_the_keys_between_the_name_of_a_new_document_and_its_folders() {
+        use super::{Event, FieldKind, Key, Look, Rect, TextField, tab_to_other_place};
+        let look = Look::chart(1.0);
+        let text = crate::widgets::test_kit::text(1.0);
+        let rect = Rect::new(0, 0, 300, look.control);
+        let mut name = TextField::new(FieldKind::Text, "Scène", 64);
+        let mut walking = false;
+        name.start_selected();
+        let tab = Event::Key(Key::Tab, crate::widgets::Mods::NONE);
+        let _ = name.event(tab, rect, &look, &text);
+        tab_to_other_place(&mut walking, &mut name);
+        assert!(walking && !name.is_editing(), "the keys to the folders");
+        tab_to_other_place(&mut walking, &mut name);
+        assert!(!walking && name.is_editing(), "the keys back to the name");
     }
 
     #[test]

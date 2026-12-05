@@ -2059,8 +2059,18 @@ impl Config {
         true
     }
 
-    /// A key or a text, to what has the focus; the arrows move along the pages otherwise.
+    /// A key or a text, to what has the focus; the arrows move along the pages otherwise. Tab
+    /// passes from a field typed in to the next one (Shift and Tab, the one before), the field
+    /// left validated as a press away validates it (`docs/specs/editeur.md`, 18.5).
     fn key_event(&mut self, event: Event<'_>, text: &Text, look: &Look) -> ConfigIntent {
+        if let (Event::Key(Key::Tab, mods), Some(from)) = (event, self.focus) {
+            let next = self.field_after(from, mods.shift);
+            self.lose_focus(text, look);
+            if let Some(next) = next {
+                self.start_field(next, text, look);
+            }
+            return ConfigIntent::None;
+        }
         let layout = self.layout;
         match self.focus {
             // A field keeps the keys while it is edited: a search validated by Enter, or emptied
@@ -2121,6 +2131,52 @@ impl Config {
             },
             None => {}
         }
+    }
+
+    /// The field Tab reaches from `from` (`backward`, Shift and Tab: the one before): the search,
+    /// then the fields of the lines the page shows that the window sets, in their order, turning
+    /// round at the ends; none when the window has no other. No allocation.
+    fn field_after(&self, from: Focus, backward: bool) -> Option<Focus> {
+        let fields = std::iter::once(Focus::Search).chain(self.items.iter().filter_map(|item| {
+            match *item {
+                Item::Row(index)
+                    if self.rows.get(index).is_some_and(|row| {
+                        row.settable() && matches!(row.control, Control::Text(_) | Control::Number(..))
+                    }) =>
+                {
+                    Some(Focus::Row(index))
+                }
+                _ => None,
+            }
+        }));
+        let count = fields.clone().count();
+        // A field no longer shown (its page left): the walk starts from the search.
+        let at = fields.clone().position(|field| field == from).unwrap_or(0);
+        let next = if backward {
+            (at + count - 1) % count
+        } else {
+            (at + 1) % count
+        };
+        fields.clone().nth(next).filter(|field| *field != from)
+    }
+
+    /// Gives the keys to the field `focus` reached by Tab, all its text selected; the line comes
+    /// whole into the view first.
+    fn start_field(&mut self, focus: Focus, text: &Text, look: &Look) {
+        match focus {
+            Focus::Search => self.search.start_selected(),
+            Focus::Row(index) => {
+                if self.bring_into_view(index, text, look).is_none() {
+                    return;
+                }
+                match self.rows.get_mut(index).map(|row| &mut row.control) {
+                    Some(Control::Text(field)) => field.start_selected(),
+                    Some(Control::Number(field, spec)) => field.start_typing(spec, look),
+                    _ => return,
+                }
+            }
+        }
+        self.focus = Some(focus);
     }
 
     /// Whether the field of the line `index` is edited.
@@ -3654,6 +3710,63 @@ mod tests {
         }
         let size = row_named(&config, "appearance.font_scale");
         assert!(config.rows[size].settable(), "the size of the text is set");
+    }
+
+    /// Tab passes from a field typed in to the next one of the page, the field left validated
+    /// (what it holds waits for Apply), all the text of the next one selected; Shift and Tab goes
+    /// back; past the last field, the search; a number reached by Tab is typed in too.
+    #[test]
+    fn tab_passes_to_the_next_field_of_the_settings_and_validates_the_one_left() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Project);
+        let tab = Event::Key(Key::Tab, Mods::NONE);
+        let back = Event::Key(Key::Tab, Mods::NONE.with_shift(true));
+        let (title, summary) = (
+            row_named(&config, "project.title"),
+            row_named(&config, "project.summary"),
+        );
+        let is_title = |row: &Row| row.name == "project.title";
+        let (_, field) = shown_line(&mut config, PageId::Project, &is_title, setup);
+        let _ = click(&mut config, Rect::middle(field), setup, &session);
+        let _ = config.event(Event::Text("z"), setup, &session);
+        let _ = config.event(tab, setup, &session);
+        assert!(
+            matches!(&config.rows[title].staged, Some(Value::Text(words)) if words.ends_with('z')),
+            "the field left is validated, its text waiting"
+        );
+        assert_eq!(config.focus, Some(Focus::Row(summary)));
+        assert!(config.row_edited(summary), "the next field is typed in");
+        // What is typed replaces all of its text.
+        let _ = config.event(Event::Text("w"), setup, &session);
+        assert!(matches!(&config.rows[summary].staged, Some(Value::Text(words)) if words == "w"));
+        let _ = config.event(back, setup, &session);
+        assert_eq!(config.focus, Some(Focus::Row(title)));
+        assert!(config.row_edited(title) && !config.row_edited(summary));
+        // On, each field reached typed in, up to the search past the last one.
+        for _ in 0..config.rows.len() {
+            let _ = config.event(tab, setup, &session);
+            match config.focus {
+                Some(Focus::Row(index)) => assert!(config.row_edited(index), "{index} typed in"),
+                Some(Focus::Search) => break,
+                None => panic!("Tab left no field with the keys"),
+            }
+        }
+        assert_eq!(config.focus, Some(Focus::Search), "past the last field, the search");
+        assert!(config.search.is_editing());
+        // A page of numbers: Tab types in the next one.
+        let mut config = window(&session, setup, PageId::Physics);
+        let is_number = |row: &Row| row.settable() && matches!(row.control, Control::Number(..));
+        let (first, field) = shown_line(&mut config, PageId::Physics, &is_number, setup);
+        let _ = click(&mut config, Rect::middle(field), setup, &session);
+        assert_eq!(config.focus, Some(Focus::Row(first)));
+        let _ = config.event(tab, setup, &session);
+        let Some(Focus::Row(next)) = config.focus else {
+            panic!("a field of a number after the first");
+        };
+        assert!(next != first && config.row_edited(next));
     }
 
     #[test]
