@@ -165,4 +165,13 @@ impl Watch {
     pub(crate) fn take_watcher(&self) -> Option<bridge::Watcher> {
         self.watcher.pop()
     }
+
+    /// The lowest value a notification of `queue` is armed at and not yet come, if any: a
+    /// notification armed comes even to a wait entered after it.
+    pub(crate) fn armed_at(&self, queue: t3dd_gpu::NativeQueue) -> Option<u64> {
+        self.armed
+            .get(widen(queue.0))
+            .map(|lowest| lowest.load(Ordering::Acquire))
+            .filter(|value| *value != NOTHING_ARMED)
+    }
 }

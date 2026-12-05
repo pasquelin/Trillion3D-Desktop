@@ -50,9 +50,6 @@ const SLICES_TO_END_A_WAIT: u32 = 20;
 const LONG_PIECE: Duration = Duration::from_secs(10);
 /// The deadline of a wait for a value never submitted: many pieces of a wait long.
 const SHORT_DEADLINE: Duration = Duration::from_millis(20);
-/// How long the watch thread is given to arm and fall asleep before the value it waits for is
-/// submitted.
-const ARMED_BEFORE: Duration = Duration::from_millis(50);
 /// How soon a notification ends a wait, its scheduling included: far before its deadline.
 const WOKEN_WITHIN: Duration = Duration::from_secs(1);
 /// The rounds that warm the pools before the round counted.
@@ -1229,7 +1226,12 @@ fn metal_watch_wakes_on_first_queue() {
             (watch.wait_any(metal, &armed, deadline), Instant::now())
         });
         ready.wait();
-        std::thread::sleep(ARMED_BEFORE);
+        // The value is submitted once the notification of the copy queue is armed.
+        let armed_by = Instant::now() + PATIENCE;
+        while watch.armed_at(copy) != Some(next_copy) {
+            assert!(Instant::now() < armed_by, "the copy queue is armed");
+            std::thread::yield_now();
+        }
         let posed = Instant::now();
         let value = match device.submit_background(QueueRole::Copy, &[], &[], None) {
             Ok(BackgroundSubmit::Submitted(point)) => point.value,
