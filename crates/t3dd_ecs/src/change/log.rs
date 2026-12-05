@@ -504,6 +504,8 @@ impl StructureLog {
         if last.is_some_and(|record| segment.version_of(record) <= since) {
             return high;
         }
+        // The last record is after `since`: the answer is at most its rank, never read again.
+        high -= 1;
         while low < high {
             let middle = low.midpoint(high);
             // Counted for the test of the cost of `read_since`.
@@ -869,6 +871,27 @@ mod tests {
         })
         .count_total;
         assert_eq!(allocations, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_search_that_finds_only_the_last_record_new_never_reads_it_again() -> Outcome {
+        // A step of `older` records at one version, then one record at the next: since the
+        // first version, the last record read, then a search among the records before it.
+        for older in [1_usize, 2, 4, 99, 999] {
+            let mut log = log("test.ecs.log.last_new")?;
+            log.open_step(10, 2, u64::MAX);
+            log.append(10, &vec![record(); older], None);
+            log.append(11, &[record()], None);
+            taken_reads(&log);
+            let (seen, _) = read_all(&log, 10);
+            let versions: Vec<u64> = seen.iter().map(|&(version, _)| version).collect();
+            assert_eq!(versions, [11], "older {older}");
+            assert!(
+                taken_reads(&log) <= 1 + halving_probes(older),
+                "older {older}"
+            );
+        }
         Ok(())
     }
 
