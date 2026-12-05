@@ -466,7 +466,7 @@ impl<'d> PassRecorder<'d> {
             .get(widen(writing.at) + 1..widen(sink.at))
             .unwrap_or(&[]);
         let (serves, owes) = command_kinds(opcode, CommandWords::new(written));
-        self.owes = self.owes.without(serves).with(owes);
+        self.owes = self.owes.followed_by(serves, owes);
         self.serves = self.serves.with(serves);
         writing.at = sink.at;
         self.names_upload_ring |= sink.names_upload_ring;

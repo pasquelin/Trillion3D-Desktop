@@ -1,13 +1,13 @@
 //! The cases of copies, fills, clears and uploads.
 
-use crate::backend::submit::SkipReason;
+use crate::backend::submit::{EncodeReport, SkipReason};
 use crate::conformance::cuts::{AFTER_COLOUR, AFTER_COPY, layout};
 use crate::conformance::{
     CaseFailure, CaseOutcome, Stage, every_word_is, footprint, holds, tight_rows, whole,
 };
 use crate::memory::kinds::{TextureFormat, TextureUsage};
 use crate::memory::range_buffer::RangeBuffer;
-use crate::model::capability::least_common_multiple;
+use crate::model::capability::{least_common_multiple, widen_limit};
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, TextureId};
 use crate::queue::QueueRole;
@@ -531,20 +531,19 @@ pub(super) fn empty_texel_copies(stage: &mut Stage<'_>) -> Result<CaseOutcome, C
 /// `texel` bytes: the least multiple of the texel and of the step of the rows of the device that
 /// holds a row.
 fn texel_rows_step(stage: &Stage<'_>, row: u64, texel: u64) -> u64 {
-    let rows = u64::from(
+    let rows = widen_limit(
         stage
             .device
             .capabilities()
             .profile()
             .limits
-            .copy_row_pitch_align_bytes
-            .max(1),
+            .copy_row_pitch_align_bytes,
     );
     row.next_multiple_of(least_common_multiple(texel, rows))
 }
 
 /// Whether the commands skipped by `report` are `faults` faults of bounds and nothing else.
-fn faults_alone(report: &crate::backend::submit::EncodeReport, faults: u32) -> bool {
+fn faults_alone(report: &EncodeReport, faults: u32) -> bool {
     let faulty = report.skipped[SkipReason::Faulty as usize];
     let skipped: u32 = report.skipped.iter().sum();
     faulty == faults
@@ -583,14 +582,8 @@ pub(super) fn texture_copy_offset_step(stage: &mut Stage<'_>) -> Result<CaseOutc
     let row = u64::from(width) * texel;
     let pitch = texel_rows_step(stage, row, texel);
     let row_bytes = u32::try_from(pitch).unwrap_or(u32::MAX);
-    let from_step = least_common_multiple(
-        u64::from(limits.texture_to_buffer_align_bytes.max(1)),
-        texel,
-    );
-    let to_step = least_common_multiple(
-        u64::from(limits.buffer_to_texture_align_bytes.max(1)),
-        texel,
-    );
+    let from_step = least_common_multiple(widen_limit(limits.texture_to_buffer_align_bytes), texel);
+    let to_step = least_common_multiple(widen_limit(limits.buffer_to_texture_align_bytes), texel);
     let rows_bytes = u64::from(height) * pitch;
     // Where the copies from the texture write in the buffer read whole: at one texel, then two
     // places on the step, apart.
@@ -647,7 +640,7 @@ pub(super) fn texture_copy_offset_step(stage: &mut Stage<'_>) -> Result<CaseOutc
     let to_divides = to_step == texel;
     let tight = u32::try_from(row).unwrap_or(u32::MAX);
     let rows_divide =
-        u64::from(tight).is_multiple_of(u64::from(limits.copy_row_pitch_align_bytes.max(1)));
+        u64::from(tight).is_multiple_of(widen_limit(limits.copy_row_pitch_align_bytes));
     let rows_in = |buffer: BufferId, offset: u64, row_bytes: u32| BufferTexels {
         range: BufferRange {
             buffer: BufferRef::Buffer(buffer),
@@ -706,7 +699,8 @@ pub(super) fn texture_copy_offset_step(stage: &mut Stage<'_>) -> Result<CaseOutc
     // depth, the copy to a texture at one texel, the rows a row of texels apart.
     let faults = [!from_divides, !from_divides, !to_divides, !rows_divide]
         .into_iter()
-        .fold(0, |faults, refused| faults + u32::from(refused));
+        .map(u32::from)
+        .sum();
     holds(
         faults_alone(&report, faults),
         "the copies off the steps of the device are refused by their fault, before any path blocked",

@@ -76,6 +76,14 @@ impl PassKinds {
         Self(self.0 & !other.0)
     }
 
+    /// The sorts still owed once work that serves `serves` and owes `owes` follows: those it
+    /// serves paid, those it owes added.
+    #[must_use]
+    #[inline]
+    pub(crate) const fn followed_by(self, serves: Self, owes: Self) -> Self {
+        self.without(serves).with(owes)
+    }
+
     /// Whether every sort of `other` is in this set.
     #[inline]
     pub const fn contains(self, other: Self) -> bool {
@@ -167,9 +175,9 @@ pub(crate) fn command_kinds(opcode: Opcode, mut words: CommandWords<'_>) -> (Pas
             let (vertices, instances) = (words.word(), words.word());
             touches(PassKinds::RENDER, vertices != 0 && instances != 0)
         }
-        Opcode::DrawMesh => touches(PassKinds::RENDER, every_axis(&mut words)),
+        Opcode::DrawMesh => touches(PassKinds::RENDER, every_word_set(&mut words, GROUP_AXES)),
         Opcode::DrawIndirect | Opcode::DrawMeshIndirect => PassKinds::RENDER,
-        Opcode::Dispatch => touches(PassKinds::COMPUTE, every_axis(&mut words)),
+        Opcode::Dispatch => touches(PassKinds::COMPUTE, every_word_set(&mut words, GROUP_AXES)),
         Opcode::DispatchIndirect | Opcode::BuildAccel => PassKinds::COMPUTE,
         Opcode::CopyBuffer | Opcode::FillBuffer => {
             let bytes = words.range().map_or(0, |(_, _, bytes)| bytes);
@@ -188,7 +196,10 @@ pub(crate) fn command_kinds(opcode: Opcode, mut words: CommandWords<'_>) -> (Pas
                 }
                 None => false,
             };
-            touches(PassKinds::COPY, read && every_extent_axis(&mut words))
+            touches(
+                PassKinds::COPY,
+                read && every_word_set(&mut words, EXTENT_AXES),
+            )
         }
         Opcode::ReadBack => {
             // Its ring, its generation and its case.
@@ -198,7 +209,7 @@ pub(crate) fn command_kinds(opcode: Opcode, mut words: CommandWords<'_>) -> (Pas
             let reads = match ReadKind::of(words.word()) {
                 Some(ReadKind::Buffer) => words.range().is_some_and(|(_, _, bytes)| bytes != 0),
                 Some(ReadKind::Texture) => {
-                    words.region().is_some() && every_extent_axis(&mut words)
+                    words.region().is_some() && every_word_set(&mut words, EXTENT_AXES)
                 }
                 None => false,
             };
@@ -212,14 +223,10 @@ pub(crate) fn command_kinds(opcode: Opcode, mut words: CommandWords<'_>) -> (Pas
 /// generation and its case, the words of its head but its kind.
 const READ_BACK_CASE_WORDS: u32 = READ_BACK_HEAD_WORDS - 1;
 
-/// Whether the next count of groups of `words` has every axis not empty.
-fn every_axis(words: &mut CommandWords<'_>) -> bool {
-    (0..GROUP_AXES).fold(true, |every, _| words.word() != 0 && every)
-}
-
-/// Whether the next extent of `words` has every axis not empty.
-fn every_extent_axis(words: &mut CommandWords<'_>) -> bool {
-    (0..EXTENT_AXES).fold(true, |every, _| words.word() != 0 && every)
+/// Whether the next `axes` words of `words`, a count of groups or an extent, are all not zero;
+/// every word read.
+fn every_word_set(words: &mut CommandWords<'_>, axes: usize) -> bool {
+    (0..axes).fold(true, |every, _| words.word() != 0 && every)
 }
 
 /// Accesses to memory, as a set of bits.

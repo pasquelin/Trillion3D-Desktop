@@ -1361,7 +1361,7 @@ impl GpuDevice {
         // What its tapes leave owed to its queue, lifted once it entered the queue of deposits.
         let leaves = tapes.iter().fold(PassKinds::NONE, |owed, tape| {
             let (serves, owes) = tape.kinds();
-            owed.without(serves).with(owes)
+            owed.followed_by(serves, owes)
         });
         // Counted before it enters the queue: a count never under what the queue holds.
         deposits.pending.fetch_add(1, Ordering::SeqCst);

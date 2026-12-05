@@ -449,10 +449,13 @@ impl HeadCuts {
     /// with none.
     #[inline]
     pub fn after_of(&self, rank: u32) -> Option<PassKinds> {
-        self.ranks()
-            .iter()
-            .position(|marked| *marked == rank)
+        self.place_of(rank)
             .and_then(|place| self.afters.get(place).copied())
+    }
+
+    /// The place of the mark of rank `rank`, if it is marked.
+    fn place_of(&self, rank: u32) -> Option<usize> {
+        self.ranks().iter().position(|marked| *marked == rank)
     }
 
     /// Whether no tape begins with a cut.
@@ -474,7 +477,7 @@ impl HeadCuts {
         if after.is_empty() {
             return true;
         }
-        if let Some(place) = self.ranks().iter().position(|marked| *marked == rank) {
+        if let Some(place) = self.place_of(rank) {
             if let Some(held) = self.afters.get_mut(place) {
                 *held = held.with(after);
             }

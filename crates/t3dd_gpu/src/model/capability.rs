@@ -59,7 +59,7 @@ impl GpuLimits {
 }
 
 /// A limit of bytes as a step, at least 1.
-const fn widen_limit(limit: u32) -> u64 {
+pub(crate) const fn widen_limit(limit: u32) -> u64 {
     if limit == 0 { 1 } else { limit as u64 }
 }
 

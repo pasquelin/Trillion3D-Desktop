@@ -59,6 +59,7 @@ use crate::backend::submit::{
 };
 use crate::handle_table::{HandleTable, Resolved};
 use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
+use crate::model::capability::widen_limit;
 use crate::model::error::GpuError;
 use crate::queue::QueueRole;
 use crate::reference::open::ReferenceDevice;
@@ -1712,10 +1713,10 @@ impl ReferenceDevice {
                 OFF_THE_STEP_FROM_TEXTURE,
             ),
         };
-        if !rows.offset.is_multiple_of(u64::from(offset_step.max(1))) {
+        if !rows.offset.is_multiple_of(widen_limit(offset_step)) {
             return Err(faulty(off_the_step));
         }
-        let pitch = u64::from(limits.copy_row_pitch_align_bytes.max(1));
+        let pitch = widen_limit(limits.copy_row_pitch_align_bytes);
         if !u64::from(rows.row_bytes).is_multiple_of(pitch) {
             return Err(faulty(OFF_THE_PITCH));
         }
@@ -2072,12 +2073,11 @@ impl ReferenceDevice {
                 // The step a multiple of the texel and of the step of the rows of its profile,
                 // with the rows and before the case, as for the copies of rows: a defense the
                 // recording, which computes it, makes unreachable.
-                let pitch = u64::from(
+                let pitch = widen_limit(
                     self.capabilities()
                         .profile()
                         .limits
-                        .copy_row_pitch_align_bytes
-                        .max(1),
+                        .copy_row_pitch_align_bytes,
                 );
                 if row_bytes < row
                     || !row_bytes.is_multiple_of(shape.texel().max(1))

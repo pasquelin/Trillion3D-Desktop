@@ -938,7 +938,7 @@ impl ImageWork {
         let mut folded = [(PassKinds::NONE, PassKinds::NONE); QueueRole::COUNT];
         for (role, (serves, owes)) in tapes.iter().filter_map(entering) {
             if let Some((all_serve, all_owe)) = folded.get_mut(role) {
-                *all_owe = all_owe.without(serves).with(owes);
+                *all_owe = all_owe.followed_by(serves, owes);
                 *all_serve = all_serve.with(serves);
             }
         }
@@ -953,7 +953,7 @@ impl ImageWork {
                         (running.get_mut(role), folded.get(role))
                     {
                         *before = debt;
-                        debt = debt.without(*serves).with(*owes);
+                        debt = debt.followed_by(*serves, *owes);
                     }
                 }
             }
@@ -964,7 +964,7 @@ impl ImageWork {
             let before = entering(tape).map_or(PassKinds::NONE, |(role, (serves, owes))| {
                 running.get_mut(role).map_or(PassKinds::NONE, |debt| {
                     let before = *debt;
-                    *debt = before.without(serves).with(owes);
+                    *debt = before.followed_by(serves, owes);
                     before
                 })
             });
@@ -1504,8 +1504,9 @@ impl ImageWork {
     /// that holds tapes (or, its groups packed, may close the block of the group before it),
     /// then verified, and noted in `notes`; the others are encoded in their block and counted.
     /// The form of a tape that is to begin with a cut is not chosen at this image, by a folded
-    /// wait or by a cut owed before it, which the fold read: a form takes no new cut. The service of the module asked once when a request entered. The words of
-    /// the tapes to encode per logical queue, a form chosen counting for none.
+    /// wait or by a cut owed before it, which the fold read: a form takes no new cut. The service
+    /// of the module asked once when a request entered. The words of the tapes to encode per
+    /// logical queue, a form chosen counting for none.
     fn choose_forms(
         &self,
         device: &GpuDevice,
