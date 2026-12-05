@@ -116,25 +116,12 @@ impl ExclusiveTask for SettingsIntake {
             service.give_back(left.delta);
         }
         service.apply_waiting();
-        let mut started = 0_u32;
-        if let Some(source) = saves.as_mut() {
-            let before = writing(service);
-            service.start_due_saves(&self.commands, source, now);
-            started = writing(service).saturating_sub(before);
-        }
+        let started = saves.as_mut().map_or(0, |source| {
+            service.start_due_saves(&self.commands, source, now)
+        });
         *progress = progress.saturating_add(answered).saturating_add(started);
         Ok(ExclusiveOutcome::Continue)
     }
-}
-
-/// The files of the player being written: one look at a short list.
-fn writing(service: &SettingsService) -> u32 {
-    let count = service
-        .user_saves()
-        .iter()
-        .filter(|save| save.writing)
-        .count();
-    u32::try_from(count).unwrap_or(u32::MAX)
 }
 
 /// Node S2, the global commands, the births and the publication of the settings: the global

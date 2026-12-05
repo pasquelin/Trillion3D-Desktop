@@ -100,21 +100,7 @@ impl ExclusiveTask for ModuleServiceNode {
             &mut ServiceContext { track, world },
             ServeLent { settings, budget },
         );
-        let done = [
-            report.installed,
-            report.stopped,
-            report.failed,
-            report.settings_told,
-            report.facts_told,
-            report.served,
-            report.applied,
-            report.outcomes,
-            report.posted,
-            u32::from(report.recipe_built),
-        ]
-        .into_iter()
-        .fold(0_u32, u32::saturating_add);
-        service.progress = service.progress.saturating_add(done);
+        service.progress = service.progress.saturating_add(report.work());
         if let Some(modules_due) = modules_due {
             *modules_due = host.service_due();
         }

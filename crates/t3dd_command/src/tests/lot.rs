@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use super::global_service::{count_service_wakes, wakes_of};
 use super::*;
 use crate::codes;
 use crate::decl::Effect;
@@ -1630,15 +1631,6 @@ fn calls_waiting_says_a_track_has_calls() -> Outcome {
     Ok(())
 }
 
-/// A waker of the service that counts its wakes.
-struct WakeCount(Arc<core::sync::atomic::AtomicUsize>);
-
-impl crate::registry::ServiceWaker for WakeCount {
-    fn wake(&self) {
-        self.0.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
-    }
-}
-
 /// A registry of the jobs of `gi`, its runner, its main track open, and the count of the wakes
 /// of its service.
 type GlobalMarked = (
@@ -1656,8 +1648,7 @@ fn global_marked() -> Result<GlobalMarked, Box<dyn std::error::Error>> {
     })?;
     let runner = runner_of(&registry);
     let track = Track::open(&registry, MAIN)?;
-    let wakes = Arc::new(core::sync::atomic::AtomicUsize::new(0));
-    registry.set_service_waker(Box::new(WakeCount(Arc::clone(&wakes))));
+    let wakes = count_service_wakes(&registry);
     Ok((registry, runner, track, wakes))
 }
 
@@ -1693,11 +1684,6 @@ fn global_pass(
     );
 }
 
-/// How many times the service was woken.
-fn woken(wakes: &core::sync::atomic::AtomicUsize) -> usize {
-    wakes.load(core::sync::atomic::Ordering::SeqCst)
-}
-
 #[test]
 fn the_global_mark_is_lowered_by_the_service_pass() -> Outcome {
     let (registry, runner, mut track, wakes) = global_marked()?;
@@ -1705,7 +1691,7 @@ fn the_global_mark_is_lowered_by_the_service_pass() -> Outcome {
     // The end of a global job raises the mark of the global work, never the one of the main
     // track: no call waits for its boundary.
     end_a_global_job(&registry, &runner)?;
-    assert_eq!(woken(&wakes), 1);
+    assert_eq!(wakes_of(&wakes), 1);
     assert!(
         registry
             .global_wake_asked
@@ -1726,20 +1712,20 @@ fn the_global_mark_is_lowered_by_the_service_pass() -> Outcome {
             .global_wake_asked
             .load(core::sync::atomic::Ordering::SeqCst)
     );
-    let served = woken(&wakes);
+    let served = wakes_of(&wakes);
     assert_eq!(served, 2, "the end, then its second slice");
     // A second end raises it again, and wakes.
     end_a_global_job(&registry, &runner)?;
-    assert_eq!(woken(&wakes), served + 1);
+    assert_eq!(wakes_of(&wakes), served + 1);
     // After the beginning of a pass, room made for what waits for it raises the mark and
     // wakes.
     registry.global_pass_begins();
-    let before = woken(&wakes);
+    let before = wakes_of(&wakes);
     registry
         .room_wanted
         .store(true, core::sync::atomic::Ordering::SeqCst);
     registry.outbound_room_made();
-    assert_eq!(woken(&wakes), before + 1);
+    assert_eq!(wakes_of(&wakes), before + 1);
     assert!(
         registry
             .global_wake_asked
@@ -1754,7 +1740,7 @@ fn a_global_mark_raised_without_work_is_lowered_by_the_conductor() -> Outcome {
     // The mark raised with no global work (an end deposited and read by a pass before its
     // deposit raised the mark).
     registry.wake_service();
-    assert_eq!(woken(&wakes), 1);
+    assert_eq!(wakes_of(&wakes), 1);
     assert!(!registry.global_work());
     // The conductor finds no work: it lowers the mark.
     assert!(!registry.global_wake_taken());
@@ -1765,7 +1751,7 @@ fn a_global_mark_raised_without_work_is_lowered_by_the_conductor() -> Outcome {
     );
     // The next end wakes again, and the conductor takes it.
     end_a_global_job(&registry, &runner)?;
-    assert_eq!(woken(&wakes), 2);
+    assert_eq!(wakes_of(&wakes), 2);
     assert!(registry.global_wake_taken());
     Ok(())
 }

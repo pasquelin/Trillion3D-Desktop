@@ -550,12 +550,6 @@ impl Bench {
         }
     }
 
-    /// Plays the lots due at `now`, `services` lending to the lots of service, until none is in
-    /// flight.
-    fn settle(&mut self, services: &mut dyn ServiceSource, now: Nanos) {
-        self.rig.settle_with(services, now);
-    }
-
     /// The lots of service of the main track that came back having done nothing.
     fn idle_lots(&self) -> u64 {
         self.rig.conductor.status().service_lots_idle
@@ -732,14 +726,14 @@ fn lot_with_an_entry(bench: &mut Bench, lent: &mut Lent, value: u64) {
     lent.entries.push(page_write(value));
     lent.armed.store(true, Ordering::Release);
     let at = now(bench);
-    bench.settle(lent, at);
+    bench.rig.settle_with(lent, at);
 }
 
 /// `count` lots of service of the main track that do nothing, asked by `lent`.
 fn lots_of_nothing(bench: &mut Bench, lent: &mut Lent, count: u32) {
     lent.asks.store(count, Ordering::Release);
     let at = now(bench);
-    bench.settle(lent, at);
+    bench.rig.settle_with(lent, at);
 }
 
 #[test]
@@ -783,7 +777,7 @@ fn a_new_demand_after_an_idle_lot_is_not_delayed() {
         );
         assert_eq!(report.launched, 1);
         assert_eq!(bench.lots(LotKind::Service), lots + 1);
-        bench.settle(&mut lent, at);
+        bench.rig.settle_with(&mut lent, at);
     });
 }
 
@@ -854,10 +848,10 @@ fn the_service_reasons_allocate_nothing() {
         let mut round = |bench: &mut Bench| {
             lent.asks.store(1, Ordering::Release);
             let at = now(bench);
-            let idle = allocation_counter::measure(|| bench.settle(&mut lent, at));
+            let idle = allocation_counter::measure(|| bench.rig.settle_with(&mut lent, at));
             bench.outside.end_a_job();
             let at = now(bench);
-            let done = allocation_counter::measure(|| bench.settle(&mut lent, at));
+            let done = allocation_counter::measure(|| bench.rig.settle_with(&mut lent, at));
             idle.count_total + done.count_total
         };
         round(&mut bench);
@@ -933,7 +927,7 @@ fn a_lot_that_applies_one_slice_is_not_idle() {
         bench.outside.end_a_job();
         let mut lent = Lent::default();
         let at = now(&bench);
-        bench.settle(&mut lent, at);
+        bench.rig.settle_with(&mut lent, at);
         // A lot for each slice, each doing something; the last ends the call.
         assert_eq!(bench.lots(LotKind::Service), lots + u64::from(slices));
         assert_eq!(bench.idle_lots(), idle);
@@ -960,7 +954,7 @@ fn a_fact_that_matured_is_not_idle() {
         lent.entries.push(SettingsEntry::Facts(more));
         lent.armed.store(true, Ordering::Release);
         let at = now(&bench);
-        bench.settle(&mut lent, at);
+        bench.rig.settle_with(&mut lent, at);
         let Some(due) = bench.service().registry().next_fact_due() else {
             panic!("the fact settles");
         };
@@ -973,7 +967,7 @@ fn a_fact_that_matured_is_not_idle() {
             std::thread::yield_now();
         }
         let at = now(&bench);
-        bench.settle(&mut lent, at);
+        bench.rig.settle_with(&mut lent, at);
         assert!(bench.service().registry().facts_generation() > generation);
         assert_eq!(bench.idle_lots(), idle);
     });

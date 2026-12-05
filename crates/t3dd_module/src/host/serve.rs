@@ -27,7 +27,7 @@ use super::recipe::GraphRecipe;
 use super::switch_outcomes::{Direction, OutcomeHead, SwitchDecision, SwitchRequest};
 use super::switch_queue::{PlaceUse, Taken};
 use super::switch_rules::{Act, Answered, BlockedBy, HostEvent, Start};
-use super::waiting::{Waiting, millis, sweep};
+use super::waiting::{Waiting, micros, millis, sweep};
 use super::{ModuleHost, Phase, SetOwner, SupplierOffer, step_failed};
 use crate::codes;
 use crate::commands::{ChangeSaid, name_head};
@@ -68,6 +68,27 @@ pub struct ServeReport {
     pub left_over: LeftOver,
     /// Whether the share of the lot ran out with work left, which the next service takes.
     pub unfinished: bool,
+}
+
+impl ServeReport {
+    /// What the pass did, each count added once: zero, it did nothing
+    /// (`ServiceLoad::progress`). `overran`, `left_over` and `unfinished` say how, not what.
+    pub(crate) fn work(&self) -> u32 {
+        [
+            self.installed,
+            self.stopped,
+            self.failed,
+            self.settings_told,
+            self.facts_told,
+            self.served,
+            self.applied,
+            self.outcomes,
+            self.posted,
+            u32::from(self.recipe_built),
+        ]
+        .into_iter()
+        .fold(0_u32, u32::saturating_add)
+    }
 }
 
 /// What node S3 is lent besides the world: in the lot of the main track, the settings service
@@ -1805,7 +1826,6 @@ impl ModuleHost {
     fn take_grace(&mut self, values: &dyn t3dd_settings::SettingSetValue) {
         if let Some(own) = t3dd_reflect::value_as::<ModuleStateSettings>(values) {
             self.grace = millis(u64::from(own.thread_stop_grace_ms));
-            let micros = |us: u64| NanoDuration(us.saturating_mul(t3dd_base::NS_PER_US));
             self.min_gap = own.service_min_gap_us.map(micros);
             self.wait_look = own.start_wait_look_us.map(micros);
         }

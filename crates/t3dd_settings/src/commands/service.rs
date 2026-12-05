@@ -519,8 +519,13 @@ impl SettingsService {
     /// Node S1: calls `setting.user.save` for each file of the player that is due and not being
     /// written, through `source`, the local source the facade keeps for the service (the one
     /// whose identity it gave `new`). A call refused at once is tried again
-    /// `setting.user_save_delay_ms` later.
-    pub fn start_due_saves(&mut self, commands: &Registry, source: &mut CallSource, now: Nanos) {
+    /// `setting.user_save_delay_ms` later. The writes started.
+    pub fn start_due_saves(
+        &mut self,
+        commands: &Registry,
+        source: &mut CallSource,
+        now: Nanos,
+    ) -> u32 {
         debug_assert_eq!(
             source.id(),
             self.saves,
@@ -533,6 +538,7 @@ impl SettingsService {
                 .is_none_or(|profile| registry.context_of(Address::User(profile)).is_some())
         });
         let delay = self.save_delay();
+        let mut started = 0_u32;
         for at in 0..self.users.len() {
             let save = self.users[at];
             if save.writing || save.due > now {
@@ -552,9 +558,11 @@ impl SettingsService {
                     held.due = Nanos(now.0.saturating_add(delay));
                 } else {
                     held.writing = true;
+                    started = started.saturating_add(1);
                 }
             }
         }
+        started
     }
 
     /// The files of the player to write, and those being written.

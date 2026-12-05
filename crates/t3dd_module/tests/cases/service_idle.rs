@@ -5,7 +5,7 @@
 //! again at a due of the host (`module.start_wait_look_us`), never by the word of demand at
 //! each pass. Each test has a fixed bound.
 
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -37,7 +37,7 @@ struct DueCount {
     served: AtomicUsize,
     opener: KeptOpener,
     clock: Mutex<Option<MonotonicClock>>,
-    last_due: core::sync::atomic::AtomicU64,
+    last_due: AtomicU64,
 }
 
 impl DueCount {
@@ -46,7 +46,7 @@ impl DueCount {
             served: AtomicUsize::new(0),
             opener: KeptOpener::new(),
             clock: Mutex::new(None),
-            last_due: core::sync::atomic::AtomicU64::new(0),
+            last_due: AtomicU64::new(0),
         }
     }
 

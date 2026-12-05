@@ -3003,11 +3003,10 @@ impl FrameConductor {
                 && self
                     .track_lot(track)
                     .is_some_and(|lot| lot.boundary.global_wake_taken());
-            let demand = if global {
-                services.pending(track).with(ServiceDemand::COMMANDS)
-            } else {
-                services.pending(track)
-            };
+            let mut demand = services.pending(track);
+            if global {
+                demand = demand.with(ServiceDemand::COMMANDS);
+            }
             // A measure of the costs of the propagation its world has not taken yet asks for
             // its lot of service too: one comparison, while a track has not taken it.
             let costs_stale = self.costs_owed != 0

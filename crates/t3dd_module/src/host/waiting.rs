@@ -7,12 +7,17 @@
 //! `module.thread_stop_grace_ms` is counted once, said with its name and how long it ran on,
 //! and leaves. The host never joins a thread and never waits at node S3.
 
-use t3dd_base::{ModuleName, NS_PER_MS, NanoDuration, Nanos};
+use t3dd_base::{ModuleName, NS_PER_MS, NS_PER_US, NanoDuration, Nanos};
 use t3dd_tasks::ThreadWatch;
 
 /// `ms` milliseconds.
 pub(crate) fn millis(ms: u64) -> NanoDuration {
     NanoDuration(ms.saturating_mul(NS_PER_MS))
+}
+
+/// `us` microseconds.
+pub(crate) fn micros(us: u64) -> NanoDuration {
+    NanoDuration(us.saturating_mul(NS_PER_US))
 }
 
 /// A thread of a module stopped that still runs.
