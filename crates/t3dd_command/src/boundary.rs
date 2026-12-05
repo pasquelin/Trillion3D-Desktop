@@ -1754,8 +1754,9 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         budget,
     } = input;
     let mut woke = false;
-    // Room made for what waited for it is taken now: this pass serves it.
-    registry.room_made.store(false, Ordering::Release);
+    // The wake asked for the global work is spent, before any of its sources is read; then room
+    // made for what waited for it is taken: this pass serves it.
+    registry.global_pass_begins();
     // The jobs whose operation of storage ended go on: a service of the lot, never a frame.
     registry.service_storage();
     // `confirmation.max_pending` changed: the table takes its size here, off the frame;
@@ -1866,7 +1867,9 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     }
     report.woke = woke;
     wait_for_room(registry, !waiting.is_empty());
-    registry.service_pass_ended(report.deferred_by_budget > 0);
+    // What the next pass goes on with asks for it now: what the budget cut, and the ends whose
+    // next slice is due (an end applied in several slices goes on once per pass).
+    registry.service_pass_ended(report.deferred_by_budget > 0 || !registry.poses.is_empty());
     report
 }
 

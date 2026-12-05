@@ -2040,13 +2040,14 @@ fn a_track_never_opened_wakes_as_is() -> Outcome {
     let (registry, runner) = ends_registry()?;
     let wakes = count_service_wakes(&registry);
     let mut source = interface();
-    // No place for the main track: each end of a global job wakes the service as it is.
+    // No place for the main track: the ends of global jobs wake the service all the same,
+    // through the mark of the global work, which needs no track: once between two passes.
     for _ in 0..2 {
         start_job(&registry, &mut source, "gi.run")?;
         while runner.run_once(&registry) > 0 {}
     }
     assert_eq!(registry.global_queue.len(), 2);
-    assert_eq!(wakes_of(&wakes), 2);
+    assert_eq!(wakes_of(&wakes), 1);
     Ok(())
 }
 
