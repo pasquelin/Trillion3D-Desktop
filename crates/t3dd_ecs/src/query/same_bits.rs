@@ -7,12 +7,11 @@
 //! `#[derive(Component)]` implements it (unless `no_same_bits`), `#[derive(SameBits)]` for the
 //! types nested in a component; the types the reflection provides have it here.
 
-use core::mem;
 use core::num::NonZeroU32;
 
 use t3dd_base::{
-    AssetId, ColorSpace, NAME_KEY_MAX_BYTES, NameKey, NanoDuration, Nanos, PhotometricUnit, Rate,
-    RawHandle, StableId, TickIndex, Timecode, TimecodeFormat,
+    AssetId, ColorSpace, NameKey, NanoDuration, Nanos, PhotometricUnit, Rate, RawHandle, StableId,
+    TickIndex, Timecode, TimecodeFormat,
 };
 use t3dd_collections::NameId;
 use t3dd_math::{Mat3, Mat4, Quat, Vec3, Vec4, WorldPosition};
@@ -35,7 +34,8 @@ pub trait SameBits {
 }
 
 /// The types of one value whose equality is the equality of their bits: integers, booleans,
-/// characters and texts, compared by the language, never by a derived equality.
+/// characters and owned texts (`String`, `Box<str>`), compared by the language, never by a
+/// derived equality.
 macro_rules! same_bits_by_equality {
     ($($ty:ty),* $(,)?) => {
         $(
@@ -65,7 +65,6 @@ same_bits_by_equality!(
     i128,
     isize,
     NonZeroU32,
-    str,
     String,
     Box<str>,
 );
@@ -133,41 +132,51 @@ impl SameBits for NameKey {
     }
 }
 
-/// The labels of one case each, and the case that names a space: the same case, then the same
-/// bytes of the name, both compared.
+/// The labels of one case each: the same case. The case that names a space: the same name.
+/// Every case written, without a wildcard: a case added, or one that would carry a value,
+/// does not compile until it is compared.
 impl SameBits for ColorSpace {
     #[inline]
     fn same_bits(&self, other: &Self) -> bool {
-        // The name is a block of bytes, not fields: one comparison of its memory.
-        (mem::discriminant(self) == mem::discriminant(other))
-            & (name_bytes(self) == name_bytes(other))
+        use ColorSpace::{
+            Aces20651, AcesCg, CieXyzD65, DisplayP3, LinearDisplayP3, LinearSrgb, Named,
+            Rec2020Linear, Rec2100Hlg, Rec2100Pq, Srgb,
+        };
+        match (self, other) {
+            (Named(left), Named(right)) => left.same_bits(right),
+            (Srgb, Srgb)
+            | (LinearSrgb, LinearSrgb)
+            | (DisplayP3, DisplayP3)
+            | (LinearDisplayP3, LinearDisplayP3)
+            | (Rec2020Linear, Rec2020Linear)
+            | (Rec2100Pq, Rec2100Pq)
+            | (Rec2100Hlg, Rec2100Hlg)
+            | (AcesCg, AcesCg)
+            | (Aces20651, Aces20651)
+            | (CieXyzD65, CieXyzD65) => true,
+            (
+                Srgb | LinearSrgb | DisplayP3 | LinearDisplayP3 | Rec2020Linear | Rec2100Pq
+                | Rec2100Hlg | AcesCg | Aces20651 | CieXyzD65 | Named(_),
+                _,
+            ) => false,
+        }
     }
 }
 
-/// The bytes of the name a space carries, zeros for a space of one case. Every case written:
-/// a case that would carry a value does not compile until it is compared.
-#[inline]
-fn name_bytes(space: &ColorSpace) -> [u8; NAME_KEY_MAX_BYTES] {
-    match space {
-        ColorSpace::Srgb
-        | ColorSpace::LinearSrgb
-        | ColorSpace::DisplayP3
-        | ColorSpace::LinearDisplayP3
-        | ColorSpace::Rec2020Linear
-        | ColorSpace::Rec2100Pq
-        | ColorSpace::Rec2100Hlg
-        | ColorSpace::AcesCg
-        | ColorSpace::Aces20651
-        | ColorSpace::CieXyzD65 => [0; NAME_KEY_MAX_BYTES],
-        ColorSpace::Named(name) => name.padded_bytes(),
-    }
-}
-
-/// A label of one case: the same case.
+/// A label of one case: the same case. Every case written, without a wildcard: a case added,
+/// or one that would carry a value, does not compile until it is compared.
 impl SameBits for PhotometricUnit {
     #[inline]
     fn same_bits(&self, other: &Self) -> bool {
-        mem::discriminant(self) == mem::discriminant(other)
+        use PhotometricUnit::{Exposure, Illuminance, Luminance, LuminousFlux, LuminousIntensity};
+        match (self, other) {
+            (LuminousFlux, LuminousFlux)
+            | (LuminousIntensity, LuminousIntensity)
+            | (Illuminance, Illuminance)
+            | (Luminance, Luminance)
+            | (Exposure, Exposure) => true,
+            (LuminousFlux | LuminousIntensity | Illuminance | Luminance | Exposure, _) => false,
+        }
     }
 }
 
@@ -283,6 +292,8 @@ impl SameBits for WorldPosition {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::NAME_KEY_MAX_BYTES;
+
     use super::*;
 
     #[test]
@@ -353,6 +364,34 @@ mod tests {
         assert!(ColorSpace::Srgb.same_bits(&ColorSpace::Srgb));
         assert!(!ColorSpace::Srgb.same_bits(&ColorSpace::LinearSrgb));
         assert!(!PhotometricUnit::Luminance.same_bits(&PhotometricUnit::Exposure));
+        Ok(())
+    }
+
+    #[test]
+    fn labels_are_the_same_only_for_the_same_case() -> Result<(), t3dd_base::BaseError> {
+        let spaces = [
+            ColorSpace::Srgb,
+            ColorSpace::LinearSrgb,
+            ColorSpace::DisplayP3,
+            ColorSpace::LinearDisplayP3,
+            ColorSpace::Rec2020Linear,
+            ColorSpace::Rec2100Pq,
+            ColorSpace::Rec2100Hlg,
+            ColorSpace::AcesCg,
+            ColorSpace::Aces20651,
+            ColorSpace::CieXyzD65,
+            ColorSpace::Named(NameKey::new("studio")?),
+        ];
+        for (i, left) in spaces.iter().enumerate() {
+            for (j, right) in spaces.iter().enumerate() {
+                assert_eq!(left.same_bits(right), i == j, "{left:?} and {right:?}");
+            }
+        }
+        for (i, left) in PhotometricUnit::ALL.iter().enumerate() {
+            for (j, right) in PhotometricUnit::ALL.iter().enumerate() {
+                assert_eq!(left.same_bits(right), i == j, "{left:?} and {right:?}");
+            }
+        }
         Ok(())
     }
 
