@@ -52,7 +52,7 @@ Le 2026-12-05, pour le chantier P7, la spec `jeu-livre` a été écrite (empaque
 | [`core-taches-threads`](core-taches-threads.md) | P1 | `TSK-F#` | 20 | 6 | 17 | 14 | 2 | 13318 |
 | [`core-boucle-de-frame`](core-boucle-de-frame.md) | P1 | `FRM-F#` | 14 | 3 | 14 | 10 | 3 | 9152 |
 | [`core-modele-objet`](core-modele-objet.md) | P1 | `OBJ-F#` | 37 | 14 | 31 | 22 | 21 | 21649 |
-| [`pilotage-et-automatisation`](pilotage-et-automatisation.md) | P1 | `AUT-F#` | 31 | 13 | 25 | 18 | 9 | 17711 |
+| [`pilotage-et-automatisation`](pilotage-et-automatisation.md) | P1 | `AUT-F#` | 34 | 14 | 28 | 20 | 11 | 19129 |
 | [`rhi`](rhi.md) | P2 | `RHI-F#` | 22 | 4 | 18 | 12 | 24 | 14776 |
 | [`render-graph`](render-graph.md) | P2 | `RDG-F#` | 18 | 6 | 15 | 13 | 5 | 9881 |
 | [`shaders-et-pipelines`](shaders-et-pipelines.md) | P2 | `SHD-F#` | 21 | 6 | 21 | 12 | 11 | 11518 |
@@ -61,7 +61,7 @@ Le 2026-12-05, pour le chantier P7, la spec `jeu-livre` a été écrite (empaque
 | [`renderer-shading-et-eclairage`](renderer-shading-et-eclairage.md) | P3 | `SHG-F#` | 14 | 4 | 14 | 12 | 4 | 10631 |
 | [`upscaling-temporel`](upscaling-temporel.md) | P3 | `TSR-F#` | 11 | 4 | 18 | 12 | 6 | 8185 |
 | [`interface-en-jeu`](interface-en-jeu.md) | P3b | `GUI-F#` | 62 | 12 | 44 | 26 | 72 | 32086 |
-| [`editeur`](editeur.md) | P3b | `EDT-F#` | 68 | 12 | 87 | 57 | 170 | 43371 |
+| [`editeur`](editeur.md) | P3b | `EDT-F#` | 79 | 15 | 104 | 68 | 185 | 51306 |
 | [`ombres-ciel-et-image`](ombres-ciel-et-image.md) | P3c | `IMG-F#` | 18 | 4 | 20 | 14 | 17 | 10573 |
 | [`assets-registre-et-cook`](assets-registre-et-cook.md) | P4 | `AST-F#` | 18 | 6 | 33 | 18 | 25 | 13298 |
 | [`assets-chargement-et-streaming`](assets-chargement-et-streaming.md) | P4 | `STR-F#` | 18 | 7 | 15 | 12 | 7 | 9533 |
@@ -78,7 +78,7 @@ Le 2026-12-05, pour le chantier P7, la spec `jeu-livre` a été écrite (empaque
 | [`ombres-virtuelles`](ombres-virtuelles.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 3 | 8382 |
 | [`illumination-globale`](illumination-globale.md) | P10 | `LUM-F#` | 15 | 6 | 15 | 12 | 7 | 7592 |
 | [`texturing-virtuel`](texturing-virtuel.md) | P10 | `VTX-F#` | 14 | 3 | 14 | 12 | 4 | 8506 |
-| **Total : 31 specs** | | | **646** | **179** | | | | **392708** |
+| **Total : 31 specs** | | | **660** | **183** | | | | **402061** |
 
 `core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux
 specs du chantier et en rassemble les défauts graves.
@@ -90,7 +90,7 @@ concernées. Un défaut de spec peut citer plusieurs références.
 
 | Référence | Défauts de spec | Specs concernées |
 |:---:|:---:|:---:|
-| D1 | 34 | 14 |
+| D1 | 35 | 14 |
 | D2 | 58 | 20 |
 | D3 | 13 | 9 |
 | D4 | 57 | 22 |
@@ -99,14 +99,14 @@ concernées. Un défaut de spec peut citer plusieurs références.
 | D7 | 24 | 11 |
 | D8 | 15 | 4 |
 | D9 | 8 | 4 |
-| D10 | 36 | 13 |
-| D11 | 5 | 2 |
+| D10 | 39 | 13 |
+| D11 | 7 | 2 |
 | D12 | 21 | 4 |
-| D13 | 24 | 12 |
+| D13 | 27 | 12 |
 | D14 | 9 | 4 |
 | D15 | 48 | 13 |
 | D16 | 98 | 28 |
-| hors liste | 251 | |
+| hors liste | 259 | |
 
 Les défauts « hors liste » sont des constats de lecture qui ne relèvent d'aucun des seize
 points du brief. Ils sont légitimes : le design de leur système doit y répondre aussi.
