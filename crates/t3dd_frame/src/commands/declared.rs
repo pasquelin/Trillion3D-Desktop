@@ -9,6 +9,9 @@ pub use set::{
 
 #[t3dd_command::command_set]
 mod set {
+    use core::convert::Infallible;
+    use core::ops::ControlFlow;
+
     use t3dd_base::{Rate, TrackId};
     use t3dd_collections::NameId;
     use t3dd_command::{CommandError, NoArgs, ObserveCtx, published};
@@ -56,14 +59,18 @@ mod set {
             .parse::<u16>()
             .ok()
             .and_then(|raw| reader.track(TrackId::from_raw(raw)));
-        let mut found = by_number;
-        if found.is_none() {
-            reader.tracks(|record| {
-                if found.is_none() && name_of(record.name) == text {
-                    found = Some(record);
-                }
-            });
-        }
+        let found = by_number.or_else(|| {
+            // The walk stops at the track found: the tracks after it are not read.
+            reader
+                .tracks(|record| {
+                    if name_of(record.name) == text {
+                        ControlFlow::Break(record)
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                })
+                .break_value()
+        });
         found.ok_or_else(|| {
             CommandError::new(
                 UNKNOWN_TRACK,
@@ -526,7 +533,12 @@ mod set {
         let mut tracks = Vec::new();
         match args.track.as_deref() {
             Some(text) => tracks.push(TrackEntry::of(&find_track(&reader, text)?, main)),
-            None => reader.tracks(|record| tracks.push(TrackEntry::of(&record, main))),
+            None => {
+                let ControlFlow::<Infallible>::Continue(()) = reader.tracks(|record| {
+                    tracks.push(TrackEntry::of(&record, main));
+                    ControlFlow::Continue(())
+                });
+            }
         }
         let mut outputs = Vec::new();
         reader.outputs(|record| outputs.push(OutputEntry::of(&record)));
@@ -586,7 +598,7 @@ mod set {
         let reader = reader_of(ctx)?;
         conductor_of(&reader)?;
         let mut tracks = Vec::new();
-        reader.tracks(|record| {
+        let ControlFlow::<Infallible>::Continue(()) = reader.tracks(|record| {
             tracks.push(TrackListEntry {
                 track: u32::from(record.track),
                 name: name_of(record.name).to_owned(),
@@ -596,6 +608,7 @@ mod set {
                 next_tick: record.next_tick,
                 rate: rate_text(record.rate_num, record.rate_den),
             });
+            ControlFlow::Continue(())
         });
         Ok(TrackList { tracks })
     }

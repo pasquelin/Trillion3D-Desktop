@@ -1,7 +1,9 @@
 //! The board on its own (its records written and read back) and under a conductor of the
 //! tests, whose cycles are led by hand at instants given: what a cycle builds and writes.
 
+use core::convert::Infallible;
 use core::num::NonZeroUsize;
+use core::ops::ControlFlow;
 use core::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -239,6 +241,40 @@ fn status_board_reads_only_touched_tracks() -> Outcome {
         .track(playing)
         .ok_or("the playing track is written")?;
     assert_eq!(records.steps_played, STEPS + 1);
+    Ok(())
+}
+
+/// Eight tracks: a walk that breaks at the second reads two records, not eight, and gives
+/// the one it broke at; a walk that never breaks reads them all.
+#[test]
+fn track_walk_stops_where_it_breaks() -> Outcome {
+    let mut rig = Rig::new()?;
+    let mut ids = Vec::with_capacity(8);
+    for rank in 0..8 {
+        ids.push(rig.add_track(&format!("board_test.walk_{rank}"), true)?);
+    }
+    rig.step()?;
+    let wanted = *ids.get(1).ok_or("a second track")?;
+    let mut read = 0_usize;
+    let found = rig
+        .reader
+        .tracks(|record| {
+            read += 1;
+            if record.track == wanted.to_raw() {
+                ControlFlow::Break(record.track)
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .break_value();
+    assert_eq!(found, Some(wanted.to_raw()));
+    assert_eq!(read, 2, "the tracks after the one found are not read");
+    let mut every = 0_usize;
+    let ControlFlow::<Infallible>::Continue(()) = rig.reader.tracks(|_| {
+        every += 1;
+        ControlFlow::Continue(())
+    });
+    assert_eq!(every, ids.len());
     Ok(())
 }
 

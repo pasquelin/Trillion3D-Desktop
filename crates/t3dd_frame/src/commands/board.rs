@@ -10,7 +10,9 @@
 //! the steady state; then a cycle allocates nothing. The readers find the rings through a table
 //! set once per number, read without a lock.
 
+use core::convert::Infallible;
 use core::num::NonZeroUsize;
+use core::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -783,15 +785,17 @@ impl<R: FixedRecord> ReaderTable<R> {
         }
     }
 
-    /// The newest record of every number set, in the order of the numbers.
-    fn newest(&self, mut visit: impl FnMut(R)) {
+    /// The newest record of every number set, in the order of the numbers, until `visit`
+    /// breaks: the records after it are not read.
+    fn newest<B>(&self, mut visit: impl FnMut(R) -> ControlFlow<B>) -> ControlFlow<B> {
         for chunk in self.chunks.iter().filter_map(OnceLock::get) {
             for reader in chunk.iter().filter_map(OnceLock::get) {
                 if let Some(record) = newest(reader) {
-                    visit(record);
+                    visit(record)?;
                 }
             }
         }
+        ControlFlow::Continue(())
     }
 }
 
@@ -844,13 +848,19 @@ impl StatusReader {
         self.shared.lateness.get().map(LatenessReader::precision)
     }
 
-    /// The newest record of every track that exists, in the order of their numbers.
-    pub(crate) fn tracks(&self, mut visit: impl FnMut(TrackRecord)) {
+    /// The newest record of every track that exists, in the order of their numbers, until
+    /// `visit` breaks: the tracks after it are not read.
+    pub(crate) fn tracks<B>(
+        &self,
+        mut visit: impl FnMut(TrackRecord) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
         self.shared.tracks.newest(|record| {
             if record.live {
-                visit(record);
+                visit(record)
+            } else {
+                ControlFlow::Continue(())
             }
-        });
+        })
     }
 
     /// The newest record of the track `track`, if it exists.
@@ -864,8 +874,11 @@ impl StatusReader {
     }
 
     /// The newest record of every output stage, in the order of their numbers.
-    pub(crate) fn outputs(&self, visit: impl FnMut(OutputRecord)) {
-        self.shared.outputs.newest(visit);
+    pub(crate) fn outputs(&self, mut visit: impl FnMut(OutputRecord)) {
+        let ControlFlow::<Infallible>::Continue(()) = self.shared.outputs.newest(|record| {
+            visit(record);
+            ControlFlow::Continue(())
+        });
     }
 }
 
