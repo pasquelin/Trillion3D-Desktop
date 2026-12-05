@@ -459,6 +459,7 @@ impl World {
             // moved finds its key of arrival under a cursor, never in a table.
             if mode == ExtractMode::Move {
                 let calls_start = types.calls.len();
+                types.calls.reserve(keyed.len() + described.columns().len());
                 for &key in keyed.iter().chain(described.columns()) {
                     let there = ask(&mut arrival, cells, out.types(), key);
                     types.calls.push((key, there));
