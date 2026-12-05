@@ -1188,7 +1188,8 @@ fn draw_entry(
 ) {
     match entry {
         MenuEntry::Separator => {
-            let width = row.w * 4 / 5;
+            let (part, whole) = crate::theme::MENU_RULE_SHARE;
+            let width = row.w * part / whole.max(1);
             canvas.fill(
                 row.x + (row.w - width) / 2,
                 row.y + look.menu_padding,

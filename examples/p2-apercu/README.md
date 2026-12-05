@@ -118,8 +118,11 @@ command (`+` and `-`, or the menu Acteur).
 
 **What the engine has not yet** (the other things to place, the lights and the camera as objects
 of a renderer, the background and the sky, the rotation and the scale, the steps of the bar of the
-view, play and stop, the settings, the history panel, the AI bridge) is drawn as the style draws
-it, dim, and does nothing; in the menus it says « pas encore dans le moteur ».
+view, play and stop, the AI bridge) is drawn as the style draws it, dim, and does nothing; in the
+menus it says « pas encore dans le moteur ». In the window of settings, the settings of the engine
+are written, while the editor's own preferences (theme, density, accent, reduced motion) are kept
+but change nothing yet. The history goes back to a step at a click, and is forgotten once the
+person agreed.
 
 ## The actions are commands of the engine
 

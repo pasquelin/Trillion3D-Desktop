@@ -7,8 +7,8 @@
 //! button of the mouse is held in the view (the left, or the right alone), the keys of the shortcuts
 //! of the flight fly it, by default W or ↑ forward, S or ↓ back, A or ← left, D or → right, E up,
 //! Q down, Shift held faster (`command.rs`, the page of the shortcuts gives them others); never
-//! with Command or Control held. Out of a flight these letters are the commands' again (S scales,
-//! the tool of a size).
+//! with Command or Control held. Out of a flight these letters are the commands' again, or kept by
+//! a row the engine has not yet (S, kept by « Échelle »).
 //!
 //! Every move plays a command (`preview.camera.*`): one call a move of the pointer, one an image of
 //! a flight, never more. The rectangle that chooses (Control, Option and the left button) and the
@@ -338,8 +338,8 @@ mod tests {
         assert!((right + camera.framed_height()).abs() < 1e-4 && up == 0.0);
     }
 
-    /// The keys fly only while a button holds the flight: out of it they are not taken (S scales
-    /// then); held, they are, each image steps the ways held as far as the speed for the time
+    /// The keys fly only while a button holds the flight: out of it they are not taken (S kept
+    /// then by a row the engine has not yet); held, they are, each image steps the ways held as far as the speed for the time
     /// passed (Shift faster, as held at the image, never more than the longest step); the flight
     /// ends with the button that holds it, not with another.
     #[test]

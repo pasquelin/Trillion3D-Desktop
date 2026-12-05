@@ -2384,7 +2384,7 @@ const FLY_WAYS: [(Way, Action); 6] = [
 /// or ←, D or →, E and Q fly while a button holds the flight). A key and its other forms (the same
 /// key named, or at its place, or on the keypad) fill one place: a place given another combination
 /// drops them all.
-const KEYS: [(KeyMatch, Action, usize); 33] = [
+const KEYS: &[(KeyMatch, Action, usize)] = &[
     (KeyMatch::CommandPlace(KeyCode::KeyQ), Action::Quit, 0),
     (
         KeyMatch::CommandPlace(KeyCode::Comma),
@@ -2432,8 +2432,8 @@ const KEYS: [(KeyMatch, Action, usize); 33] = [
     (KeyMatch::Place(KeyCode::KeyQ), FLY_WAYS[5].1, 0),
 ];
 
-/// How many actions a key plays.
-const BOUND_COUNT: usize = 28;
+/// How many actions a key plays: as many as [`BOUND_LIST`] writes.
+const BOUND_COUNT: usize = BOUND_LIST.len();
 
 /// The last number of an action a key plays, and of a place of its shortcut: the bounds of the
 /// arguments of `preview.shortcut.set`.
@@ -2444,7 +2444,13 @@ const LAST_SLOT: u64 = SLOTS as u64 - 1;
 /// `preview.shortcut.set` and the file of the shortcuts name them by, which never change (an action
 /// added comes last; the steps of the camera keep their numbers, though no key plays them by
 /// default any more).
-pub(crate) const BOUND: [Action; BOUND_COUNT] = [
+pub(crate) const BOUND: [Action; BOUND_COUNT] = match BOUND_LIST.first_chunk() {
+    Some(bound) => *bound,
+    None => panic!("BOUND_LIST holds BOUND_COUNT actions"),
+};
+
+/// The actions of [`BOUND`], written once: their count follows ([`BOUND_COUNT`]).
+const BOUND_LIST: &[Action] = &[
     Action::Quit,
     Action::Settings(true),
     Action::Redo,
@@ -5598,7 +5604,7 @@ mod capture_tests {
             assert_eq!(keyed, !step, "{action:?}");
             assert_eq!(defaults(*action) != [None, None], !step, "{action:?}");
         }
-        for (_, action, _) in &KEYS {
+        for (_, action, _) in KEYS {
             assert!(bound_rank(*action).is_some(), "{action:?}");
         }
     }

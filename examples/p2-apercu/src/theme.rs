@@ -491,6 +491,10 @@ pub(crate) const EDGE: f64 = 1.0;
 /// as the web editor's (`mx-1 h-4 w-px`).
 pub(crate) const PARTING: (f64, f64) = (4.0, 16.0);
 
+/// The share of the width of a list its rule between two groups of lines takes, centred, as a
+/// fraction: as the web editor's (`w-4/5`).
+pub(crate) const MENU_RULE_SHARE: (i64, i64) = (4, 5);
+
 /// The share of the width of a line of property its name takes, and at most, in points.
 pub(crate) const LABEL_SHARE: f64 = 0.3;
 pub(crate) const LABEL_MAX: f64 = 200.0;
