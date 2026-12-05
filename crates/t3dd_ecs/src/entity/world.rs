@@ -315,11 +315,11 @@ pub struct World {
     cascade: Vec<EntityHandle>,
     /// The sources of a target being destroyed, for the cleaning of its links.
     sources: Vec<EntityHandle>,
-    /// The types of link whose store holds something when a destruction starts: the only
-    /// ones it asks about its entities.
-    live_relations: Vec<ComponentKey>,
-    /// The keyed types whose store holds something when a destruction starts.
-    live_keyed: Vec<ComponentKey>,
+    /// The types of link whose store holds something when a destruction or a passage starts:
+    /// the only ones it asks about its entities.
+    pub(crate) live_relations: Vec<ComponentKey>,
+    /// The keyed types whose store holds something when a destruction or a passage starts.
+    pub(crate) live_keyed: Vec<ComponentKey>,
     /// The records of a destruction or of a batch, taken out of the world while the observers
     /// read them.
     pub(crate) records: Vec<StructureRecord>,

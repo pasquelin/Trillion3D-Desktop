@@ -342,6 +342,30 @@ impl World {
         mode: ExtractMode,
         out: &mut CreationBatch,
     ) -> Result<ExtractReport, EcsError> {
+        // The lists of the stores asked as the entities leave, the room of the world's, given
+        // back whatever the outcome.
+        let mut relations = core::mem::take(&mut self.live_relations);
+        let mut keyed = core::mem::take(&mut self.live_keyed);
+        relations.clear();
+        keyed.clear();
+        let outcome = self.extract_listed(selection, mode, out, &mut relations, &mut keyed);
+        relations.clear();
+        keyed.clear();
+        self.live_relations = relations;
+        self.live_keyed = keyed;
+        outcome
+    }
+
+    /// `World::extract`, with the lists of the types of link and of the keyed types whose
+    /// store holds something, empty, filled in `Move` only.
+    fn extract_listed(
+        &mut self,
+        selection: &ExtractSelection<'_>,
+        mode: ExtractMode,
+        out: &mut CreationBatch,
+        live_relations: &mut Vec<ComponentKey>,
+        moved_keyed: &mut Vec<ComponentKey>,
+    ) -> Result<ExtractReport, EcsError> {
         if out.section_count() != 0 {
             return Err(EcsError::WrongType);
         }
@@ -489,14 +513,8 @@ impl World {
         // The links between two entities of the selection; those to the outside are dropped
         // and counted, those from the outside counted.
         let mut dangling = 0_u32;
-        // In `Move`, the types of link whose store holds something: the only ones asked again
-        // about each entity as it leaves.
-        let mut live_relations: Vec<ComponentKey> =
-            Vec::with_capacity(if mode == ExtractMode::Move {
-                cells.relations_by_name.len()
-            } else {
-                0
-            });
+        // In `Move`, the types of link whose store holds something (`live_relations`): the only
+        // ones asked again about each entity as it leaves.
         for &relation in cells.relations_by_name.iter() {
             let pairs = cells.pairs(relation)?.shared()?;
             // An empty store holds no link of any entity.
@@ -586,7 +604,7 @@ impl World {
             ExtractMode::Move => {
                 // The entities leave with their keyed values: their stores are given back, their
                 // keys kept to ask them again.
-                let keyed: Vec<ComponentKey> = live_keyed.iter().map(|(key, _)| *key).collect();
+                moved_keyed.extend(live_keyed.iter().map(|(key, _)| *key));
                 drop(live_keyed);
                 let mut all = MoveAll {
                     placed: &placed,
@@ -604,8 +622,8 @@ impl World {
                 let moved = self.take_out_all(
                     &mut all,
                     &sections.distinct,
-                    &live_relations,
-                    &keyed,
+                    live_relations,
+                    moved_keyed,
                     &mut records,
                 );
                 localized = all.localized;
@@ -1757,6 +1775,46 @@ mod tests {
         assert_eq!(destroy_counts::take(), 20 + 2 * 20);
         // The link left with its entities.
         assert_eq!(world.cells.pairs(tie)?.shared()?.len(), 0);
+        Ok(())
+    }
+
+    /// A passage in `Move` fills the lists of the stores asked as entities leave in the room
+    /// of the world's, and gives them back, as it goes through or refuses: a destruction after
+    /// it finds its room made.
+    #[test]
+    fn a_passage_gives_back_the_lists_of_the_world() -> Result<(), EcsError> {
+        let mut world = world_of(&[&PASS_TYPES, &IDLE_TYPES])?;
+        let room = |world: &World| (world.live_relations.capacity(), world.live_keyed.capacity());
+        let made_room = room(&world);
+        assert!(made_room.0 > 0 && made_room.1 > 0);
+        let tie = world
+            .cells
+            .types
+            .key_of_decl(Tie::DECL)
+            .ok_or(EcsError::UnknownType)?;
+        let arrival = types(&[&PASS_TYPES])?;
+        // Refused once the lists are filled: a store of columns borrowed elsewhere.
+        let entities = made(&mut world, 8, |_| 0b11)?;
+        for &entity in &entities {
+            world.insert_now(entity, Note(1))?;
+        }
+        if let (Some(&source), Some(&target)) = (entities.first(), entities.last()) {
+            world.relate_now(tie, source, target, &Tie)?;
+        }
+        let weight = world
+            .cells
+            .types
+            .key_of_decl(Weight::DECL)
+            .ok_or(EcsError::UnknownType)?;
+        let cells = std::sync::Arc::clone(&world.cells);
+        let borrowed = cells.stores.borrow_store(weight)?;
+        let refused = extract(&mut world, &entities, ExtractMode::Move, &arrival);
+        assert_eq!(refused.err(), Some(EcsError::Busy));
+        assert_eq!(room(&world), made_room);
+        drop(borrowed);
+        drop(cells);
+        extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
+        assert_eq!(room(&world), made_room);
         Ok(())
     }
 
