@@ -181,6 +181,13 @@ struct WatchShared {
     /// For the tests: the watcher stopped there.
     #[cfg(test)]
     held_before_idle: AtomicBool,
+    /// For the tests: the watcher, with a wait armed, stops before it publishes its deadline
+    /// while this is set: between its read of the deadline of service and its publication.
+    #[cfg(test)]
+    hold_before_publish: AtomicBool,
+    /// For the tests: the watcher stopped there.
+    #[cfg(test)]
+    held_before_publish: AtomicBool,
     /// For the tests: the times the watcher found nothing armed and went to sleep without a
     /// deadline; past this count, it reads nothing until a wake.
     #[cfg(test)]
@@ -340,6 +347,13 @@ impl WatchShared {
         hold_while(&self.hold_before_idle, &self.held_before_idle);
     }
 
+    /// For the tests: the watcher with a wait armed stops here, before it publishes its
+    /// deadline, while a test holds it.
+    #[cfg(test)]
+    fn hold_before_publish(&self) {
+        hold_while(&self.hold_before_publish, &self.held_before_publish);
+    }
+
     /// For the tests: the watcher that ends stops here while a test holds it.
     #[cfg(test)]
     fn hold_before_done(&self) {
@@ -453,6 +467,10 @@ impl DeviceWatch {
                 hold_before_idle: AtomicBool::new(false),
                 #[cfg(test)]
                 held_before_idle: AtomicBool::new(false),
+                #[cfg(test)]
+                hold_before_publish: AtomicBool::new(false),
+                #[cfg(test)]
+                held_before_publish: AtomicBool::new(false),
                 #[cfg(test)]
                 idle_parks: AtomicU64::new(0),
                 #[cfg(test)]
@@ -1133,7 +1151,7 @@ fn watch(
                 // Asleep until an arm, or until the deadline of service when one is set: read
                 // again after `idle` (SeqCst both sides), for a deadline asked since `serve_due`
                 // by a caller that found the watcher not idle yet, so did not nudge it.
-                match due_after_idle(shared) {
+                match due_read_again(shared) {
                     Some(due) => {
                         thread::park_timeout(due.saturating_duration_since(Instant::now()))
                     }
@@ -1165,7 +1183,15 @@ fn watch(
         let until = nearest.map_or(deadline, |nearest| nearest.min(deadline));
         // And at most until the deadline of service.
         let until = due.map_or(until, |due| due.min(until));
+        #[cfg(test)]
+        shared.hold_before_publish();
         shared.publish(&armed, until);
+        // A deadline of service asked since `serve_due` by a caller that read the deadline
+        // published before, not later than its own, so did not wake the watcher: read again after
+        // the publication (SeqCst both sides), and taken at once when nearer.
+        if due_read_again(shared).is_some_and(|due| due < until) {
+            continue;
+        }
         // A handle or a tool pushed before the publication, which the watcher has room to take,
         // or a value armed on a queue it does not await: its pusher may have read what was
         // published before, so the watcher takes it now, without waiting.
@@ -1253,10 +1279,11 @@ fn due_instant(shared: &WatchShared, due: u64) -> Option<Instant> {
         .flatten()
 }
 
-/// The deadline of service as an instant, read after the watcher wrote `idle`: never later than
-/// the one `serve_due` left, which it holds or lowered since (`fetch_min`). One atomic load.
-fn due_after_idle(shared: &WatchShared) -> Option<Instant> {
-    // SeqCst: against `ask_service_at`, which sets it then reads `idle`.
+/// The deadline of service as an instant, read again after the watcher wrote `idle` or published
+/// its deadline: never later than the one `serve_due` left, which it holds or lowered since
+/// (`fetch_min`). One atomic load.
+fn due_read_again(shared: &WatchShared) -> Option<Instant> {
+    // SeqCst: against `ask_service_at`, which sets it then reads `idle` and what was published.
     due_instant(shared, shared.service_due.load(Ordering::SeqCst))
 }
 
@@ -2392,6 +2419,64 @@ pub(crate) mod tests {
             until(|| device.watch.service_asks() > asks),
             "the deadline asked as the watcher went idle is served"
         );
+        drop(device);
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// A deadline of service asked while a wait is armed, between the watcher's read of it and its
+    /// publication, by a caller that reads the deadline published the turn before (one passed and
+    /// served, not later than the one asked) so does not wake the watcher, is served at its time:
+    /// the watcher reads it again after its publication. Fault seen failing: no reading again, the
+    /// watcher waits until its deadline of a hang, the service point comes late.
+    #[test]
+    fn a_deadline_asked_as_the_watcher_publishes_is_served() -> Outcome {
+        let scheduler = scheduler()?;
+        let device = watched(&stall_options(STALL_MS), &scheduler)?;
+        let shared = &device.watch.shared;
+        // A value never reached: a wait stays armed.
+        let never = submitted(&device);
+        let asks = device.watch.service_asks();
+        // A first deadline, published, then served after the hold is set: the turn that serves it
+        // stops before it publishes its deadline of a hang.
+        let first = Instant::now() + TURN * 4;
+        device.watch.ask_service_at(first, device.backend_ref());
+        let published = shared.since_origin(first);
+        assert!(
+            until(|| shared.awaited_until.load(Ordering::SeqCst) == published),
+            "the first deadline is published"
+        );
+        // A turn left by the wake of the ask passes first.
+        thread::sleep(TURN);
+        shared.hold_before_publish.store(true, Ordering::SeqCst);
+        assert!(
+            until(|| shared.held_before_publish.load(Ordering::SeqCst)),
+            "the watcher stops before it publishes"
+        );
+        assert_eq!(
+            device.watch.service_asks(),
+            asks + 1,
+            "the hold is at the turn that served the first deadline"
+        );
+        let asked = Instant::now();
+        let second = asked + Duration::from_millis(u64::from(STALL_MS));
+        assert!(
+            shared.since_origin(second) > shared.awaited_until.load(Ordering::SeqCst),
+            "the deadline published before is not later: the ask wakes nothing"
+        );
+        device.watch.ask_service_at(second, device.backend_ref());
+        shared.hold_before_publish.store(false, Ordering::SeqCst);
+        assert!(
+            until(|| device.watch.service_asks() > asks + 1),
+            "the second deadline is served"
+        );
+        let after = asked.elapsed();
+        let latest = Duration::from_millis(u64::from(STALL_MS)) + TURN;
+        assert!(
+            after <= latest,
+            "the service point came {after:?} after the ask"
+        );
+        reach(&device, never);
         drop(device);
         scheduler.stop();
         Ok(())

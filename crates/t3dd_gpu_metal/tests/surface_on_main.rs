@@ -12,8 +12,9 @@
 //! back at its acquisition, the acquisition finds none.
 //!
 //! Without a screen or an adapter at the floor, or without an update of the display link while the
-//! window is hidden (a screen asleep or locked, said by the occlusion of the window), the test says
-//! "skipped", with the reason, and passes; a window visible whose link gives no update fails it.
+//! window is not known visible (hidden by a screen asleep or locked, or no occlusion received yet,
+//! as for a window made on a locked screen), the test says "skipped", with the reason, and passes;
+//! a window said visible by its last occlusion whose link gives no update fails it.
 //! Off the systems of Apple, the binary does nothing.
 
 #[cfg(target_os = "macos")]
@@ -92,9 +93,9 @@ mod apple {
         link: Option<DisplayLinkControl>,
         presenter: Option<JoinHandle<Ran>>,
         stop: Arc<AtomicBool>,
-        /// Whether the window is hidden, as its last occlusion said: the thread of presentation
-        /// reads it when no update comes.
-        hidden: Arc<AtomicBool>,
+        /// Whether the window is known visible, as its last occlusion said; false until one
+        /// comes: the thread of presentation reads it when no update comes.
+        visible: Arc<AtomicBool>,
         began: Option<Instant>,
         ran: Option<Ran>,
     }
@@ -136,22 +137,23 @@ mod apple {
         }
     }
 
-    /// The body of the thread of presentation, on `surface` of `device`; `hidden` says whether the
-    /// window is hidden.
+    /// The body of the thread of presentation, on `surface` of `device`; `visible` says whether the
+    /// window is known visible.
     fn present_thread(
         device: &GpuDevice,
         mut surface: GpuSurface,
         stop: &AtomicBool,
-        hidden: &AtomicBool,
+        visible: &AtomicBool,
     ) -> Ran {
         let now = NanoDuration(0);
         if !next_update(&mut surface, FIRST_UPDATE, stop) {
-            return if hidden.load(Ordering::Acquire) {
-                Ok(Outcome::Skipped(
-                    "no update of the display link: the window hidden, the screen asleep or locked",
-                ))
-            } else {
+            return if visible.load(Ordering::Acquire) {
                 Err("no update of the display link while the window is visible".to_owned())
+            } else {
+                Ok(Outcome::Skipped(
+                    "no update of the display link: the window not known visible (hidden, the \
+                     screen asleep or locked, or no occlusion received)",
+                ))
             };
         }
         let first = surface
@@ -235,14 +237,14 @@ mod apple {
             let (lend, lent) = std::sync::mpsc::channel::<GpuSurface>();
             let shared = Arc::clone(&device);
             let stop = Arc::clone(&self.stop);
-            let hidden = Arc::clone(&self.hidden);
+            let visible = Arc::clone(&self.visible);
             let presenter = std::thread::Builder::new()
                 .name("presentation".into())
                 .spawn(move || {
                     let surface = lent
                         .recv()
                         .map_err(|_| "the surface never came".to_owned())?;
-                    present_thread(&shared, surface, &stop, &hidden)
+                    present_thread(&shared, surface, &stop, &visible)
                 })
                 .map_err(|error| format!("the thread of presentation: {error}"))?;
             let link = surface
@@ -306,7 +308,7 @@ mod apple {
 
         fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
             if let WindowEvent::Occluded(hidden) = event {
-                self.hidden.store(hidden, Ordering::Release);
+                self.visible.store(!hidden, Ordering::Release);
             }
         }
 
@@ -340,6 +342,10 @@ mod apple {
         let mut skips = Vec::new();
         let mut arguments = std::env::args().skip(1);
         while let Some(argument) = arguments.next() {
+            if let Some(skipped) = argument.strip_prefix("--skip=") {
+                skips.push(skipped.to_owned());
+                continue;
+            }
             match argument.as_str() {
                 "--ignored" => ignored = true,
                 "--include-ignored" => include = true,
@@ -411,7 +417,7 @@ mod apple {
             link: None,
             presenter: None,
             stop: Arc::new(AtomicBool::new(false)),
-            hidden: Arc::new(AtomicBool::new(false)),
+            visible: Arc::new(AtomicBool::new(false)),
             began: None,
             ran: None,
         };

@@ -190,8 +190,9 @@ fn the_options_are_read_and_refused_by_name() {
 }
 
 /// A window is asked under Metal only, its making small and how long it stays small with a window
-/// only; the backend is read by its name. Faults posed, seen failing: `--window` taken under the
-/// reference; `--minimized-ms` taken without a window, ignored.
+/// only, and how long it stays small with its making small only; the backend is read by its name.
+/// Faults posed, seen failing: `--window` taken under the reference; `--minimized-ms` taken without
+/// a window, ignored; `--minimized-ms` taken without `--minimize-at-ms`, ignored.
 #[test]
 fn a_window_is_asked_under_metal() {
     let parsed = |line: &[&str]| Options::parse(line.iter().map(|word| (*word).to_owned()));
@@ -222,6 +223,18 @@ fn a_window_is_asked_under_metal() {
     assert!(
         parsed(&["--minimized-ms", "10"]).is_err(),
         "kept small without a window"
+    );
+    assert_eq!(
+        parsed(&[
+            "--backend",
+            "metal",
+            "--window",
+            "3000",
+            "--minimized-ms",
+            "10"
+        ]),
+        Err("--minimized-ms takes --minimize-at-ms".to_owned()),
+        "kept small without being made small"
     );
     assert!(parsed(&["--backend", "vulkan"]).is_err());
 }

@@ -454,6 +454,7 @@ impl HeadCuts {
     }
 
     /// The place of the mark of rank `rank`, if it is marked.
+    #[inline]
     fn place_of(&self, rank: u32) -> Option<usize> {
         self.ranks().iter().position(|marked| *marked == rank)
     }

@@ -366,6 +366,9 @@ impl ApplicationHandler for Shown<'_> {
             // A move or a change of scale may put the window on another screen.
             WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 if let Err(error) = self.follow_the_screen() {
+                    // The thread of presentation, the surface and the session end all the same;
+                    // the first error is the one said.
+                    let _closed = self.close();
                     self.report = Some(Err(error));
                     event_loop.exit();
                 }

@@ -529,16 +529,17 @@ fn epoch_advances_every_service_point_under_load() {
 
 /// The delay of an epoch of an image in `leaked_guard_stalls_and_is_reported`, in milliseconds.
 const LEAK_STALL_MS: u32 = 10;
-/// How long images pass after the guard is forgotten.
+/// How long images still pass once the hold is said: a second saying would show.
 const LEAK_WINDOW: core::time::Duration = core::time::Duration::from_millis(50);
 
 /// `leaked_guard_stalls_and_is_reported` (`docs/design/gpu.md` amendment 10 line 222 (1),
 /// amendment 26 line 2): the layer open under Metal, `gpu.epoch.stall_ms` at 10, a batch of an
 /// image opened and its guard kept out of it (never submitted), no destruction, then images with a
-/// service point after each, for 50 ms at least and until the hold is said (a loaded machine may
-/// run few images in 50 ms), never past the patience of the tests: the layer says the epoch held
-/// once, by one batch, of the delay of an image; then a buffer destroyed is never given back.
-/// Fault seen failing: the note of the realization left empty, nothing said.
+/// service point after each until the hold is said, and still for 50 ms after it (a loaded machine
+/// may run few images in 50 ms, so two images at least), never past the patience of the tests: the
+/// layer says the epoch held once, by one batch, of the delay of an image; then a buffer destroyed
+/// is never given back. Faults seen failing: the note of the realization left empty, nothing said;
+/// the epoch said not kept, the hold said again at each service point.
 #[test]
 fn leaked_guard_stalls_and_is_reported() {
     let mut options = DeviceOptions::default();
@@ -565,12 +566,17 @@ fn leaked_guard_stalls_and_is_reported() {
     let began = Instant::now();
     let mut said = Vec::new();
     let mut image = 0_u32;
-    while (began.elapsed() < LEAK_WINDOW || said.is_empty() || image < 2)
-        && began.elapsed() < PATIENCE
+    // When the hold was first said: the images go on for `LEAK_WINDOW` after it.
+    let mut said_at: Option<Instant> = None;
+    while began.elapsed() < PATIENCE
+        && said_at.is_none_or(|at| at.elapsed() < LEAK_WINDOW || image < 2)
     {
         card.reach((first + u64::from(image) + 1).saturating_sub(KEPT_IN_FLIGHT));
         let _ = card.image(image % regions, 0, false);
         said.extend(card.device.serve_objects().epoch_stalled);
+        if said_at.is_none() && !said.is_empty() {
+            said_at = Some(Instant::now());
+        }
         image += 1;
     }
     assert_eq!(said.len(), 1, "the epoch held said once: {said:?}");

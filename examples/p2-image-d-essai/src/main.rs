@@ -217,7 +217,7 @@ name it can use; each launch writes over it)\n  \
 writing it; the size is the window's, --size its size in pixels\n  \
 --minimize-at-ms <ms>    with --window, makes the window small at that time, then shows it \
 again\n  \
---minimized-ms <ms>      with --window, how long it stays small (default: 1000)";
+--minimized-ms <ms>      with --minimize-at-ms, how long it stays small (default: 1000)";
 
 /// The folder of the project when `--project` is not given: the one of the person who launches
 /// the example, as the system names them.
@@ -317,6 +317,9 @@ impl Options {
                 return Err("--minimized-ms takes --window".into());
             }
             None => {}
+        }
+        if minimized_ms.is_some() && minimize_at_ms.is_none() {
+            return Err("--minimized-ms takes --minimize-at-ms".into());
         }
         if options.lease_attempts == 0 {
             return Err("--lease-attempts takes at least 1: with none, no region is asked".into());
