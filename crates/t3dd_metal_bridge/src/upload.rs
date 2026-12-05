@@ -9,7 +9,9 @@
 //! [`UploadRing::upload_slice`], from any thread, and writes it without sharing anything. The
 //! slices of one turn of a region never overlap, and none outlives the turn: each region holds
 //! one atomic word, its state, its generation and the count of its live slices; a slice counts
-//! itself in it while it lives, and the region opens again only once that count is zero. The
+//! itself in it while it lives, and the region opens again only once that count is zero. The bytes
+//! a region took in its turn are read by [`UploadRing::taken`]; the ring is retired whole, once no
+//! slice of it lives, by [`UploadRing::retire`], and refuses every slice after. The
 //! bytes of a slice are not initialized (a buffer is not cleared, and the page of `contents()`
 //! says nothing of its first content): they are `MaybeUninit<u8>`, which safe Rust never reads
 //! unwritten.
@@ -64,7 +66,7 @@ const LIVE_MASK: u64 = (1 << LIVE_BITS) - 1;
 
 /// Fixed (structure), computed: the bits of the word of a region that hold its state, above its
 /// count: enough for its last state.
-const STATE_BITS: u32 = (RegionState::Reopening as u64).ilog2() + 1;
+const STATE_BITS: u32 = (RegionState::Retired as u64).ilog2() + 1;
 
 /// Fixed (structure): the state of a region, in its word.
 const STATE_MASK: u64 = ((1 << STATE_BITS) - 1) << LIVE_BITS;
@@ -81,9 +83,11 @@ enum RegionState {
     Closed,
     /// Open for its turn: slices are taken.
     Open,
-    /// Being opened again by `begin_region`, its position going back to its start: no slice is
-    /// taken.
+    /// Being opened again by `begin_region`, its position going back to its start, or passed by
+    /// `retire`: no slice is taken.
     Reopening,
+    /// Retired with its ring: no slice is taken, and it never opens again.
+    Retired,
 }
 
 /// The one atomic word of a region (§3.8, F12, P190): its state, its generation, and the count of
@@ -96,20 +100,20 @@ impl RegionWord {
     /// The word of a region never opened: closed, of the first generation, no slice alive.
     const CLOSED: Self = Self((RegionState::Closed as u64) << LIVE_BITS);
 
-    /// Its state. The bits of the state hold one value no state takes, which no word is ever
-    /// given ([`RegionWord::CLOSED`], [`RegionWord::reopening`] and [`RegionWord::opened`] write
-    /// a state, a count moves only the count): a build with debug assertions stops on it; any
-    /// other reads it as closed.
+    /// The word of a region retired: no slice alive.
+    const RETIRED: Self = Self((RegionState::Retired as u64) << LIVE_BITS);
+
+    /// Its state: each value of its bits is a state ([`RegionWord::CLOSED`],
+    /// [`RegionWord::RETIRED`], [`RegionWord::reopening`], [`RegionWord::passed`] and
+    /// [`RegionWord::opened`] write a state, a count moves only the count).
     fn state(self) -> RegionState {
         let state = (self.0 & STATE_MASK) >> LIVE_BITS;
-        debug_assert!(
-            state <= RegionState::Reopening as u64,
-            "a region word of no state: {state}"
-        );
         if state == RegionState::Open as u64 {
             RegionState::Open
         } else if state == RegionState::Reopening as u64 {
             RegionState::Reopening
+        } else if state == RegionState::Retired as u64 {
+            RegionState::Retired
         } else {
             RegionState::Closed
         }
@@ -130,6 +134,12 @@ impl RegionWord {
     fn reopening(self) -> Self {
         let generation = (self.0 >> GENERATION_SHIFT).wrapping_add(1);
         Self((generation << GENERATION_SHIFT) | ((RegionState::Reopening as u64) << LIVE_BITS))
+    }
+
+    /// The same turn, passed by `retire`: no slice taken, `begin_region` says not yet; its
+    /// generation kept, so that the word put back is the word it was.
+    fn passed(self) -> Self {
+        Self((self.0 & !STATE_MASK) | ((RegionState::Reopening as u64) << LIVE_BITS))
     }
 
     /// The same turn, open, no slice alive.
@@ -154,7 +164,7 @@ struct Region {
 pub struct UploadFull {
     /// The bytes asked.
     pub requested: usize,
-    /// The bytes left in the region (none for a region past the ring's, or not open).
+    /// The bytes left in the region.
     pub remaining: usize,
 }
 
@@ -163,6 +173,39 @@ impl UploadFull {
     pub fn code(&self) -> &'static str {
         "gpu.upload_full"
     }
+}
+
+/// Why a slice was not taken (F12; `docs/design/gpu.md` amendment 21 line 3): nothing changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SliceRefused {
+    /// The region is open and has not the room: the bytes it has left.
+    Full(UploadFull),
+    /// The region is not open: closed, being opened again, or retired with its ring
+    /// (`gpu.usage_mismatch`).
+    NotOpen,
+    /// A region past the ring's, a region whose count of live slices is full, or a size whose step
+    /// passes what a count holds (`gpu.out_of_bounds`).
+    OutOfBounds,
+}
+
+impl SliceRefused {
+    /// The stable code of the refusal.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Full(full) => full.code(),
+            Self::NotOpen => BridgeError::UsageMismatch.code(),
+            Self::OutOfBounds => BridgeError::OutOfBounds.code(),
+        }
+    }
+}
+
+/// What [`UploadRing::retire`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetireOutcome {
+    /// Every region is retired: no slice of the ring lives, and none is taken any more.
+    Retired,
+    /// A slice of a region lives, or another call holds a region: nothing changed.
+    NotYet,
 }
 
 /// What [`UploadRing::begin_region`] did.
@@ -221,9 +264,9 @@ impl UploadSlice<'_> {
     }
 }
 
-/// The upload ring of the boundary (F12): its buffer, the pointer to its memory, and the word and
-/// the position of each region. `Send` and `Sync` by its fields: recorders take slices of it from
-/// any thread.
+/// The upload ring of the boundary (F12): its buffer, the pointer to its memory, the word and the
+/// position of each region, and the words a retirement keeps. `Send` and `Sync` by its fields:
+/// recorders take slices of it from any thread.
 #[derive(Debug)]
 pub struct UploadRing {
     device: DeviceId,
@@ -236,6 +279,10 @@ pub struct UploadRing {
     region_bytes: usize,
     /// Each region: its word, and the bytes taken in its turn, on its own line of cache.
     regions: Box<[CachePadded<Region>]>,
+    /// The word each region had before a retirement passed it, put back if the retirement cannot
+    /// end; one word per region, reserved at the making. Written and read only by the call that
+    /// passed the region, while the region says it is passed.
+    before_retire: Box<[AtomicU64]>,
 }
 
 impl BridgeDevice {
@@ -283,6 +330,9 @@ impl BridgeDevice {
                     })
                 })
                 .collect(),
+            before_retire: (0..regions.get())
+                .map(|_| AtomicU64::new(RegionWord::CLOSED.0))
+                .collect(),
         })
     }
 }
@@ -301,9 +351,11 @@ impl UploadRing {
     /// Opens `region` for a new turn (F12, P32), once the GPU reached `after` (the value of the
     /// last submission that read the region's previous turn) and no slice of the region lives:
     /// its position goes back to its start. Not reached, or a slice alive:
-    /// [`RegionOutcome::NotYet`], nothing changed, nothing waited. Refused for a device that is not
-    /// the ring's (`gpu.wrong_device`), a region past the ring's (`gpu.out_of_bounds`), or a wait
-    /// on a value not submitted (`gpu.wait_not_submitted`).
+    /// [`RegionOutcome::NotYet`], nothing changed, nothing waited; so too while a retirement holds
+    /// the region. Refused for a device that is not the ring's (`gpu.wrong_device`), a region past
+    /// the ring's (`gpu.out_of_bounds`), a wait on a value not submitted
+    /// (`gpu.wait_not_submitted`), or a ring retired, which never opens again
+    /// (`gpu.usage_mismatch`).
     ///
     /// No value (`after` is `None`) says the region was never sent: a region already open stays
     /// as it is, its position and its slices kept, and the call gives [`RegionOutcome::Opened`];
@@ -335,6 +387,9 @@ impl UploadRing {
         }
         // `Relaxed`: only the guess of the compare-and-swap, which reads it again.
         let word = RegionWord(region.word.load(Ordering::Relaxed));
+        if word.state() == RegionState::Retired {
+            return Err(BridgeError::UsageMismatch);
+        }
         // No value: the region was never sent; open already, it stays as it is.
         if after.is_none() && word.state() == RegionState::Open {
             return Ok(RegionOutcome::Opened);
@@ -361,24 +416,27 @@ impl UploadRing {
     /// A slice of `bytes` bytes of `region`, from any thread (F12, P190): counted live in the
     /// word of the region by one compare-and-swap, on a region open alone (`Acquire`); then taken
     /// by one compare-and-swap on the region's position, which moves only when the slice fits, so
-    /// that a refusal never moves it (`gpu.upload_full`, with the bytes left; a region not open
-    /// leaves none). Every slice starts at a multiple of the alignment of a copy. Its bytes are
-    /// not initialized. Its end counts it out.
+    /// that a refusal never moves it. Refused ([`SliceRefused`]): a region open without the room,
+    /// with the bytes left (`gpu.upload_full`); a region not open, closed, being opened again or
+    /// retired (`gpu.usage_mismatch`), told by the word the failed compare-and-swap read, without
+    /// a read more; a region past the ring's, a region whose count of live slices is full, or a
+    /// size whose step passes what a count holds (`gpu.out_of_bounds`). Every slice starts at a
+    /// multiple of the alignment of a copy. Its bytes are not initialized. Its end counts it out.
     ///
     /// Cost: one atomic read of the pointer; two compare-and-swaps, each after an atomic read
     /// (more only under contention); a comparison; at its end, one atomic subtraction. No message,
     /// no copy, no allocation.
     #[inline]
-    pub fn upload_slice(&self, region: usize, bytes: usize) -> Result<UploadSlice<'_>, UploadFull> {
-        let full = |remaining| UploadFull {
-            requested: bytes,
-            remaining,
-        };
+    pub fn upload_slice(
+        &self,
+        region: usize,
+        bytes: usize,
+    ) -> Result<UploadSlice<'_>, SliceRefused> {
         let index = region;
-        let region = self.regions.get(index).ok_or(full(0))?;
+        let region = self.regions.get(index).ok_or(SliceRefused::OutOfBounds)?;
         let step = bytes
             .checked_next_multiple_of(UPLOAD_SLICE_ALIGNMENT)
-            .ok_or(full(0))?;
+            .ok_or(SliceRefused::OutOfBounds)?;
         // `Acquire` on success: pairs with the `Release` of the store that opened the region, so
         // the position is read at zero or past it.
         region
@@ -386,7 +444,13 @@ impl UploadRing {
             .try_update(Ordering::Acquire, Ordering::Relaxed, |word| {
                 RegionWord(word).one_more_live().map(|word| word.0)
             })
-            .map_err(|_| full(0))?;
+            .map_err(|word| {
+                if RegionWord(word).state() == RegionState::Open {
+                    SliceRefused::OutOfBounds
+                } else {
+                    SliceRefused::NotOpen
+                }
+            })?;
         let live = LiveSlice(&region.word);
         let region_bytes = self.region_bytes;
         let start = region
@@ -394,7 +458,12 @@ impl UploadRing {
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |taken| {
                 (step <= region_bytes.saturating_sub(taken)).then_some(taken + step)
             })
-            .map_err(|taken| full(region_bytes.saturating_sub(taken)))?;
+            .map_err(|taken| {
+                SliceRefused::Full(UploadFull {
+                    requested: bytes,
+                    remaining: region_bytes.saturating_sub(taken),
+                })
+            })?;
         // Inside the buffer: `index < regions`, `start + bytes <= region_bytes`, and the regions
         // fit in the buffer.
         let offset = index * region_bytes + start;
@@ -414,14 +483,98 @@ impl UploadRing {
         // being opened again, by a compare-and-swap, and before it publishes the word open
         // (`Release`); this slice counted itself live in that word on an open region (`Acquire`)
         // before it read the position, and is counted out only at its end: no slice of a turn
-        // before lives when the position goes back to zero. The bytes may never have been written:
-        // the slice is of `MaybeUninit<u8>`, which has no invalid value.
+        // before lives when the position goes back to zero. `retire` never touches the position:
+        // it passes a word with no live slice to a state that takes none, puts back only the word
+        // it passed, which opens nothing that was not open, and writes a retired word, which
+        // refuses every slice and never opens again. The bytes may never have been written: the
+        // slice is of `MaybeUninit<u8>`, which has no invalid value.
         let slice = unsafe { core::slice::from_raw_parts_mut(at, bytes) };
         Ok(UploadSlice {
             bytes: slice,
             offset: offset as u64,
             _live: live,
         })
+    }
+
+    /// The bytes `region` took in its turn, the padding of each slice to the alignment of a copy
+    /// included (F12; `docs/design/gpu.md` amendment 21 line 3): one atomic read of its position
+    /// (`Acquire`). Refused for a region past the ring's (`gpu.out_of_bounds`). No allocation.
+    #[inline]
+    pub fn taken(&self, region: usize) -> Result<usize, BridgeError> {
+        self.regions
+            .get(region)
+            .map(|region| region.position.load(Ordering::Acquire))
+            .ok_or(BridgeError::OutOfBounds)
+    }
+
+    /// Retires the ring once no slice of it lives (F12; `docs/design/gpu.md` amendment 21 line 3):
+    /// each region passes, by one compare-and-swap, from open or closed with no live slice to a
+    /// state that takes no slice and that `begin_region` does not open ([`RegionOutcome::NotYet`]);
+    /// a region that holds a live slice, or that another call holds (being opened again, or passed
+    /// by another retirement), makes it say [`RetireOutcome::NotYet`], and the regions it passed
+    /// get their word back, kept in a word per region reserved at the making: once it returns,
+    /// each region is as it was. While it runs, a region it passed takes no slice
+    /// ([`SliceRefused::NotOpen`]) and is not opened ([`RegionOutcome::NotYet`]), which a ring
+    /// retired at the service point that switched it out, no recorder writing it any more, never
+    /// meets.
+    /// Once every region is passed, each is written retired (`Release`): no slice is taken any
+    /// more (`gpu.usage_mismatch`), and `begin_region` refuses it. A ring already retired says
+    /// [`RetireOutcome::Retired`]; of two retirements at once, the second says not yet, never
+    /// retired under a region given back. The position is never touched. Refused for a device that
+    /// is not the ring's (`gpu.wrong_device`).
+    ///
+    /// Cost, per region: one atomic read and one compare-and-swap, and one store to write it
+    /// retired or put it back. Off the image: at the service point that switches the rings.
+    pub fn retire(&self, device: &BridgeDevice) -> Result<RetireOutcome, BridgeError> {
+        if device.id() != self.device {
+            return Err(BridgeError::WrongDevice);
+        }
+        let passes = self.regions.iter().zip(self.before_retire.iter());
+        for (index, (region, before)) in passes.enumerate() {
+            // `Relaxed`: only the guess of the compare-and-swap, which reads it again.
+            let word = RegionWord(region.word.load(Ordering::Relaxed));
+            let passed = match word.state() {
+                // Retired by a retirement before: nothing to pass, put back as it is.
+                RegionState::Retired => true,
+                RegionState::Reopening => false,
+                RegionState::Open | RegionState::Closed => {
+                    word.live() == 0
+                        // `Acquire`: the writes of every slice of the turn, whose ends lowered
+                        // the count with `Release`, happen before the ring is retired.
+                        && region
+                            .word
+                            .compare_exchange(
+                                word.0,
+                                word.passed().0,
+                                Ordering::Acquire,
+                                Ordering::Relaxed,
+                            )
+                            .is_ok()
+                }
+            };
+            if !passed {
+                self.put_back(index);
+                return Ok(RetireOutcome::NotYet);
+            }
+            // Read only by this call, while the region says it is passed or retired.
+            before.store(word.0, Ordering::Relaxed);
+        }
+        // Every region is passed: no other call changes a word passed, nor a word retired.
+        for region in self.regions.iter() {
+            region.word.store(RegionWord::RETIRED.0, Ordering::Release);
+        }
+        Ok(RetireOutcome::Retired)
+    }
+
+    /// The words of the regions before `end` put back, as a retirement that cannot end found
+    /// them: the word each had, a region retired staying retired.
+    fn put_back(&self, end: usize) {
+        let passed = self.regions.iter().zip(self.before_retire.iter()).take(end);
+        for (region, before) in passed {
+            region
+                .word
+                .store(before.load(Ordering::Relaxed), Ordering::Release);
+        }
     }
 }
 
@@ -434,6 +587,7 @@ mod tests {
     use crate::epoch::BatchKind;
     use crate::memory::{BufferUsage, TextureDesc, TextureUsage};
     use crate::test_support::{Must, RaiseOnDrop, wait_until};
+    use core::sync::atomic::AtomicBool;
     use objc2_metal::MTLSharedEvent;
 
     /// The regions of the rings of the tests.
@@ -499,10 +653,7 @@ mod tests {
             let ring = device.create_upload_ring(&ring_desc(), REGIONS).must();
             assert_eq!(
                 ring.upload_slice(0, SLICE).err(),
-                Some(UploadFull {
-                    requested: SLICE,
-                    remaining: 0,
-                }),
+                Some(SliceRefused::NotOpen),
                 "{api:?}: a region never opened"
             );
             assert_eq!(
@@ -550,10 +701,10 @@ mod tests {
             drop(whole);
             assert_eq!(
                 ring.upload_slice(0, SLICE).err(),
-                Some(UploadFull {
+                Some(SliceRefused::Full(UploadFull {
                     requested: SLICE,
                     remaining: 0,
-                }),
+                })),
                 "{api:?}: a region full"
             );
             let after = Some(reached_value(device));
@@ -588,7 +739,6 @@ mod tests {
     /// of a fault. On each path.
     #[test]
     fn begin_region_racing_a_slice_never_overlaps() {
-        use core::sync::atomic::AtomicBool;
         for (adapter, api) in paths() {
             let opened = open(adapter, &options(api)).must();
             let device = &opened.device;
@@ -711,12 +861,15 @@ mod tests {
                 "{api:?}"
             );
             let refused = ring.upload_slice(region, ring.region_bytes());
-            let UploadFull { remaining, .. } = refused.err().must();
+            let Some(SliceRefused::Full(UploadFull { remaining, .. })) = refused.err() else {
+                panic!("{api:?}: a region open without the room");
+            };
             assert_eq!(
-                ring.upload_slice(region, ring.region_bytes())
-                    .err()
-                    .map(|full| full.remaining),
-                Some(remaining),
+                ring.upload_slice(region, ring.region_bytes()).err(),
+                Some(SliceRefused::Full(UploadFull {
+                    requested: ring.region_bytes(),
+                    remaining
+                })),
                 "{api:?}: a refusal does not move the position"
             );
             assert!(ring.upload_slice(REGIONS.get(), 1).is_err());
@@ -799,6 +952,8 @@ mod tests {
                 source_offset: slice.offset(),
                 bytes_per_row: texel,
                 destination: texture,
+                origin: [0, 0],
+                extent: [1, 1],
             };
             assert_eq!(
                 batch.copy_buffer_to_texture(device, &copy),
@@ -860,6 +1015,145 @@ mod tests {
                 "{api:?}"
             );
             pool.recycle(spent.pop().must()).must();
+        }
+    }
+
+    /// `a_retired_ring_waits_for_its_slices` (F12, P190; `docs/design/gpu.md` amendment 21 line
+    /// 3): a slice of the last region alive, the retirement says not yet, and a slice of the first
+    /// region is still taken; the slice ended, it says retired; then every slice is refused as not
+    /// open, `begin_region` is refused, and a second retirement says retired. On each path. Faults
+    /// seen failing: the retirement that does not read the count of the live slices (retired under
+    /// a live slice); the regions passed not put back (the slice after the first retirement
+    /// refused).
+    #[test]
+    fn a_retired_ring_waits_for_its_slices() {
+        for (adapter, api) in paths() {
+            let opened = open(adapter, &options(api)).must();
+            let device = &opened.device;
+            let ring = open_ring(device);
+            let last = REGIONS.get() - 1;
+            let live = ring.upload_slice(last, SLICE).must();
+            assert_eq!(ring.retire(device), Ok(RetireOutcome::NotYet), "{api:?}");
+            assert!(
+                ring.upload_slice(0, SLICE).is_ok(),
+                "{api:?}: the region passed is given back"
+            );
+            drop(live);
+            assert_eq!(ring.retire(device), Ok(RetireOutcome::Retired), "{api:?}");
+            for region in 0..REGIONS.get() {
+                assert_eq!(
+                    ring.upload_slice(region, SLICE).err(),
+                    Some(SliceRefused::NotOpen),
+                    "{api:?}"
+                );
+                assert_eq!(
+                    ring.begin_region(device, region, Some(reached_value(device))),
+                    Err(BridgeError::UsageMismatch),
+                    "{api:?}"
+                );
+            }
+            assert_eq!(ring.retire(device), Ok(RetireOutcome::Retired), "{api:?}");
+        }
+    }
+
+    /// `a_failed_retire_never_refuses_a_reopening` (F12; `docs/design/gpu.md` amendment 21 line
+    /// 3): a slice of the last region alive, one thread retires the ring again and again, which
+    /// never ends, while another opens the first region again and again: the opening says opened
+    /// or not yet, never `gpu.usage_mismatch`. On each path. Fault seen failing: the retired state
+    /// written at the first pass, the opening refused while a retirement holds the region.
+    #[test]
+    fn a_failed_retire_never_refuses_a_reopening() {
+        /// The openings tried, at least, while the retirements run.
+        const OPENINGS: usize = 20_000;
+        for (adapter, api) in paths() {
+            let opened = open(adapter, &options(api)).must();
+            let device = &opened.device;
+            let ring = open_ring(device);
+            let live = ring.upload_slice(REGIONS.get() - 1, SLICE).must();
+            let reached = Some(reached_value(device));
+            let done = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let retiring = scope.spawn(|| {
+                    let mut tries = 0_u64;
+                    while !done.load(Ordering::Acquire) {
+                        assert_eq!(ring.retire(device), Ok(RetireOutcome::NotYet), "{api:?}");
+                        tries += 1;
+                    }
+                    tries
+                });
+                let _raise = RaiseOnDrop(&done);
+                for _ in 0..OPENINGS {
+                    let outcome = ring.begin_region(device, 0, reached);
+                    assert!(
+                        matches!(outcome, Ok(RegionOutcome::Opened | RegionOutcome::NotYet)),
+                        "{api:?}: {outcome:?}"
+                    );
+                }
+                drop(_raise);
+                assert!(retiring.join().must() > 0, "{api:?}: no retirement ran");
+            });
+            drop(live);
+        }
+    }
+
+    /// `a_closed_region_is_told_from_a_full_one` (F12; `docs/design/gpu.md` amendment 21 line 3):
+    /// a region never opened refuses a slice as not open (`gpu.usage_mismatch`); a region open
+    /// without the room, as full, with the bytes left (`gpu.upload_full`); a region past the
+    /// ring's, out of bounds. On each path. Fault seen failing: a region not open refused as full.
+    #[test]
+    fn a_closed_region_is_told_from_a_full_one() {
+        for (adapter, api) in paths() {
+            let opened = open(adapter, &options(api)).must();
+            let device = &opened.device;
+            let ring = device.create_upload_ring(&ring_desc(), REGIONS).must();
+            let closed = ring.upload_slice(0, SLICE).err();
+            assert_eq!(closed, Some(SliceRefused::NotOpen), "{api:?}");
+            assert_eq!(
+                closed.map(|refused| refused.code()),
+                Some("gpu.usage_mismatch")
+            );
+            assert_eq!(
+                ring.begin_region(device, 0, None),
+                Ok(RegionOutcome::Opened)
+            );
+            let whole = ring.upload_slice(0, ring.region_bytes()).must();
+            let full = ring.upload_slice(0, SLICE).err();
+            assert_eq!(
+                full,
+                Some(SliceRefused::Full(UploadFull {
+                    requested: SLICE,
+                    remaining: 0,
+                })),
+                "{api:?}"
+            );
+            assert_eq!(full.map(|refused| refused.code()), Some("gpu.upload_full"));
+            drop(whole);
+            assert_eq!(
+                ring.upload_slice(REGIONS.get(), SLICE).err(),
+                Some(SliceRefused::OutOfBounds),
+                "{api:?}"
+            );
+        }
+    }
+
+    /// `taken_counts_the_padded_bytes` (F12; `docs/design/gpu.md` amendment 21 line 3): a slice
+    /// of one byte takes the step of a slice, which the region says taken; a region past the
+    /// ring's is refused. On each path.
+    #[test]
+    fn taken_counts_the_padded_bytes() {
+        for (adapter, api) in paths() {
+            let opened = open(adapter, &options(api)).must();
+            let device = &opened.device;
+            let ring = open_ring(device);
+            assert_eq!(ring.taken(0), Ok(0), "{api:?}");
+            drop(ring.upload_slice(0, 1).must());
+            assert_eq!(ring.taken(0), Ok(UPLOAD_SLICE_ALIGNMENT), "{api:?}");
+            assert_eq!(ring.taken(1), Ok(0), "{api:?}");
+            assert_eq!(
+                ring.taken(REGIONS.get()),
+                Err(BridgeError::OutOfBounds),
+                "{api:?}"
+            );
         }
     }
 }

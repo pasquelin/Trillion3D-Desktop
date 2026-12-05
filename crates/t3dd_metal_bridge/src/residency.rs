@@ -393,7 +393,8 @@ impl ServicePoint {
     /// then to its one placer): it enters the residency set, which is committed, and its
     /// [`HeapCreator`] is given. Refused, nothing changed, the heap given back to the caller with
     /// the refusal (a heap or a service point of another device: `gpu.wrong_device`), so that its
-    /// anchor and its count go back to its own service point.
+    /// anchor and its count go back to its own device, at once, by
+    /// [`BridgeDevice::give_back_new_heap`].
     pub fn make_resident(
         &mut self,
         device: &BridgeDevice,
@@ -644,6 +645,7 @@ impl ServiceCore {
             heap: heap.heap,
             anchor: heap.anchor,
             desc: heap.desc,
+            made_bytes: heap.made_bytes,
             home: Some(heap.home),
             device_home: Arc::clone(device.service_home()),
         })
