@@ -51,6 +51,8 @@ const SHORT_DEADLINE: Duration = Duration::from_millis(20);
 const WOKEN_WITHIN: Duration = Duration::from_secs(1);
 /// The rounds that warm the pools before the round counted.
 const WARM_ROUNDS: usize = 8;
+/// The bytes of a slice of the upload ring written by the test of the allocations.
+const UPLOAD_BYTES: u64 = 64;
 /// How long service points give the pool of a round back.
 const SETTLE: Duration = Duration::from_millis(20);
 
@@ -1583,7 +1585,9 @@ fn metal_watch_wakes_on_first_queue() {
 
 /// A round on the path of an image allocates nothing: a clear by a render pass, a copy between
 /// buffers, a copy of rows into a texture, a read back, each encoded (none skipped, the read
-/// comes back written), their submission, the value read, a wait reached.
+/// comes back written), their submission, the value read, a wait reached; then the reading
+/// taken (`read_slot`), and a region of the upload ring opened again and a slice written into it
+/// (`open_upload_region`, `upload_write`; `docs/design/gpu.md` amendment 21 line 9).
 ///
 /// With debug assertions on, `objc2` checks the signature of every message it sends, and that
 /// check allocates for a message that takes a structure (a size, an origin, a colour): what is
@@ -1683,7 +1687,9 @@ fn a_background_round_allocates_nothing() {
         read(&card, ticket);
         let settled = Instant::now();
         while settled.elapsed() < SETTLE {
-            let _ = card.device.serve_objects();
+            // The service point of the module, played outside it: the upload ring made and its
+            // background regions opened.
+            let _ = t3dd_gpu::conformance::service_point(&card.device);
             std::thread::yield_now();
         }
     }
@@ -1714,8 +1720,40 @@ fn a_background_round_allocates_nothing() {
         assert!(Instant::now() < deadline, "the card reaches its value");
         std::thread::yield_now();
     }
-    read(&card, ticket);
     assert_eq!(counted.count_total, 0, "the allocations of a round");
+    // The reading of the round, its case taken by `read_slot`.
+    let deadline = Instant::now() + PATIENCE;
+    let mut ticket = ticket;
+    let taken = loop {
+        let mut outcome = None;
+        let counted = allocation_counter::measure(|| {
+            outcome = Some(card.ring.try_take(&card.device, ticket, &mut |_| {}));
+        });
+        assert_eq!(counted.count_total, 0, "the allocations of a reading");
+        match outcome {
+            Some(Ok(ReadOutcome::NotYet(again))) if Instant::now() < deadline => ticket = again,
+            other => break other,
+        }
+        std::thread::yield_now();
+    };
+    assert!(matches!(taken, Some(Ok(ReadOutcome::Ready))), "{taken:?}");
+    // A slice of the first background region of the upload ring, open already: its opening
+    // again, and a write.
+    let background = metal.sizes.images_in_flight;
+    let mut opened = None;
+    let mut written = None;
+    let counted = allocation_counter::measure(|| {
+        opened = Some(metal.open_upload_region(background, None));
+        written = Some(metal.upload_write(background, UPLOAD_BYTES, &mut |bytes| {
+            let _ = bytes.fill(0, bytes.len(), FIRST.1[0]);
+        }));
+    });
+    assert_eq!(opened, Some(Ok(RegionOutcome::Opened)), "the region open");
+    assert!(
+        matches!(written, Some(Ok(_))),
+        "a slice written: {written:?}"
+    );
+    assert_eq!(counted.count_total, 0, "the allocations of an upload");
 }
 
 /// `a_test_without_a_card_says_skipped` (`docs/design/gpu.md` amendment 22 line 2 (b)): an
