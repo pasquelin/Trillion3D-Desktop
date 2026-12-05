@@ -46,15 +46,15 @@ sert aussi P8. Le chantier P3c n'a pas encore de spec : `ombres-ciel-et-image` e
 | [`core-boucle-de-frame`](core-boucle-de-frame.md) | P1 | `FRM-F#` | 14 | 3 | 14 | 10 | 3 | 9152 |
 | [`core-modele-objet`](core-modele-objet.md) | P1 | `OBJ-F#` | 37 | 14 | 31 | 22 | 21 | 21649 |
 | [`pilotage-et-automatisation`](pilotage-et-automatisation.md) | P1 | `AUT-F#` | 31 | 13 | 25 | 18 | 9 | 17711 |
-| [`rhi`](rhi.md) | P2 | `RHI-F#` | 22 | 4 | 18 | 12 | 24 | 14356 |
-| [`render-graph`](render-graph.md) | P2 | `RDG-F#` | 18 | 6 | 15 | 13 | 5 | 9518 |
-| [`shaders-et-pipelines`](shaders-et-pipelines.md) | P2 | `SHD-F#` | 19 | 6 | 19 | 10 | 5 | 8863 |
-| [`presentation-et-latence`](presentation-et-latence.md) | P2 | `LAT-F#` | 17 | 3 | 15 | 12 | 0 | 8695 |
-| [`renderer-scene-et-culling`](renderer-scene-et-culling.md) | P3 | `SCN-F#` | 12 | 4 | 13 | 11 | 7 | 7289 |
-| [`renderer-shading-et-eclairage`](renderer-shading-et-eclairage.md) | P3 | `SHG-F#` | 14 | 4 | 14 | 10 | 2 | 8856 |
+| [`rhi`](rhi.md) | P2 | `RHI-F#` | 22 | 4 | 18 | 12 | 24 | 14776 |
+| [`render-graph`](render-graph.md) | P2 | `RDG-F#` | 18 | 6 | 15 | 13 | 5 | 9881 |
+| [`shaders-et-pipelines`](shaders-et-pipelines.md) | P2 | `SHD-F#` | 21 | 6 | 21 | 12 | 11 | 11518 |
+| [`presentation-et-latence`](presentation-et-latence.md) | P2 | `LAT-F#` | 17 | 3 | 15 | 12 | 1 | 9017 |
+| [`renderer-scene-et-culling`](renderer-scene-et-culling.md) | P3 | `SCN-F#` | 12 | 4 | 13 | 11 | 8 | 7715 |
+| [`renderer-shading-et-eclairage`](renderer-shading-et-eclairage.md) | P3 | `SHG-F#` | 14 | 4 | 14 | 12 | 4 | 10593 |
 | [`upscaling-temporel`](upscaling-temporel.md) | P3 | `TSR-F#` | 11 | 4 | 18 | 12 | 7 | 8150 |
-| [`interface-en-jeu`](interface-en-jeu.md) | P3b | `GUI-F#` | 62 | 12 | 44 | 26 | 72 | 32019 |
-| [`editeur`](editeur.md) | P3b | `EDT-F#` | 68 | 12 | 87 | 57 | 170 | 43299 |
+| [`interface-en-jeu`](interface-en-jeu.md) | P3b | `GUI-F#` | 62 | 12 | 44 | 26 | 72 | 32086 |
+| [`editeur`](editeur.md) | P3b | `EDT-F#` | 68 | 12 | 87 | 57 | 170 | 43371 |
 | [`assets-registre-et-cook`](assets-registre-et-cook.md) | P4 | `AST-F#` | 13 | 6 | 22 | 12 | 9 | 8294 |
 | [`assets-chargement-et-streaming`](assets-chargement-et-streaming.md) | P4 | `STR-F#` | 16 | 7 | 12 | 10 | 3 | 8302 |
 | [`physique`](physique.md) | P5 | `PHY-F#` | 16 | 6 | 20 | 14 | 7 | 9062 |
@@ -67,7 +67,7 @@ sert aussi P8. Le chantier P3c n'a pas encore de spec : `ombres-ciel-et-image` e
 | [`ombres-virtuelles`](ombres-virtuelles.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 3 | 8360 |
 | [`illumination-globale`](illumination-globale.md) | P10 | `LUM-F#` | 15 | 6 | 15 | 12 | 7 | 7532 |
 | [`texturing-virtuel`](texturing-virtuel.md) | P10 | `VTX-F#` | 14 | 3 | 14 | 12 | 4 | 8506 |
-| **Total : 27 specs** | | | **527** | **157** | | | | **312614** |
+| **Total : 27 specs** | | | **544** | **158** | | | | **328388** |
 
 `core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux
 specs du chantier et en rassemble les défauts graves.
@@ -84,7 +84,7 @@ concernées. Un défaut de spec peut citer plusieurs références.
 | D3 | 11 | 8 |
 | D4 | 52 | 20 |
 | D5 | 13 | 7 |
-| D6 | 24 | 10 |
+| D6 | 26 | 10 |
 | D7 | 20 | 8 |
 | D8 | 14 | 3 |
 | D9 | 7 | 3 |

@@ -5,7 +5,7 @@
 | **Chantier** | P2 |
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
-| **Date** | 2026-11-16 |
+| **Date** | 2026-11-16 ; § 17 ajoutée le 2026-12-05 (DEC-290) |
 | **Modules UE parcourus** | RenderCore, RHICore (allocateur transitoire), RHI (drapeaux de plateforme, transitions, soumission), D3D12RHI, VulkanRHI, MetalRHI (allocateur transitoire, transitions, indicateurs), Renderer (point d'entrée de rendu de scène, trois passes de post-traitement) |
 | **Design associé** | `docs/design/render-graph.md` |
 
@@ -290,8 +290,8 @@ Reste hors d'atteinte ou non lu :
 - ce que le pilote Apple fait de la mémoire de tuile quand la description de plateforme ne déclare pas un GPU à tuiles : hors du source lu `[à vérifier]` (la déclaration elle-même est établie, voir CL-5 et la spec `rhi`, section 5) ;
 - le sondage du thread de rendu : reste à vérifier qu'aucun chemin de démarrage hors du source lu ne l'active (le constat de lecture est dans la spec `core-taches-threads`, TSK-F16) `[à vérifier]` ;
 - les passes graphiques réelles du renderer au-delà de trois exemples de post-traitement (leur contenu relève de `renderer-*`) ;
-- les tampons uniformes du graphe dans leurs détails de transition en bloc (lus en en-tête et dans leur création) ;
-- la prise en charge de Metal 4 : le backend lu n'en emploie aucune interface (`rhi`, RHI-F22) ; ce qu'elle apporterait n'est pas lu.
+- les tampons uniformes du graphe dans leurs détails de transition en bloc (lus en en-tête et dans leur création) ; la règle de fusion des passes est lue en détail depuis le 5 décembre 2026 (section 17) ;
+- la prise en charge de Metal 4 : le backend lu n'en emploie aucune interface (`rhi`, RHI-F22 ; recherche textuelle confirmée le 5 décembre 2026) ; ce qu'elle apporterait n'est pas lu.
 
 ## 16. Actions et états pilotables
 
@@ -338,3 +338,11 @@ Règle : `docs/regles/09-tout-pilotable.md`. La plupart des leviers d'UE sur ce 
 | Barrières de commande de rendu | action | code seulement | non | |
 
 **Trous à ne pas reproduire :** (1) l'API de construction du graphe n'existe qu'en code : aucune commande, aucun script, aucune API distante ne peut lancer une passe de test ou en lire l'état ; (2) les lectures statistiques passent surtout par des surcouches écran ou des fichiers de trace, sans lecture structurée ; (3) la visualisation de texture s'appuie sur une interface graphique pour une partie de ses usages `[à vérifier]` ; (4) les événements du graphe (début, fin, élimination) n'ont pas de canal d'abonnement pour un client ; (5) les réglages sont nombreux, sans schéma ni découverte.
+
+## 17. Lectures complémentaires du 5 décembre 2026 (DEC-290) : la règle de fusion des passes de rendu
+
+- **Quand la fusion a lieu.** Le réglage est actif par défaut (valeur du code) mais n'a d'effet que si la plateforme est déclarée à tuiles, hors mode immédiat et hors vidage du GPU de débogage. Le compilateur du graphe parcourt les passes de la file graphique dans l'ordre, après élimination des passes inutiles et sans en réordonner aucune.
+- **Ce qui coupe une suite de passes.** Une passe qui gère elle-même sa passe de rendu ou qui porte l'interdiction de fusion ; une passe qui écrit ailleurs que dans ses cibles de rendu (elle introduit des dépendances) ; toute passe non raster de la file graphique (le calcul asynchrone, lui, ne coupe pas, mais il est désactivé quand la fusion est active).
+- **Ce que deux passes voisines doivent partager pour fusionner.** Les mêmes textures de couleur, de résolution, de profondeur ; le même niveau de détail et la même tranche de chaque cible ; aucun effacement au chargement dans la seconde passe (couleur, profondeur et pochoir) ; le même accès profondeur-pochoir ; la même zone de résolution ; le même indice de sous-passe ; le même nombre de vues ; la même texture de taux d'ombrage ; le même nombre de requêtes d'occlusion (ou aucune dans la seconde) ; le même masque de GPU.
+- **Effet sur les barrières.** Dans une suite fusionnée, la première passe ouvre la passe de rendu et prend toutes les barrières d'entrée de la suite, la dernière la ferme et prend toutes les barrières de sortie ; aucune transition n'a lieu à l'intérieur. C'est ce qui rend la fusion incompatible avec une barrière posée entre deux files.
+- **Sur la machine de référence.** Aucune plateforme Mac n'est déclarée à tuiles ; la fusion n'est donc jamais active sur le matériel de mesure, et le calcul asynchrone n'y est pas non plus (section 15 de `rhi`).
