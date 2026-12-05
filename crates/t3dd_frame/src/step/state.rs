@@ -474,8 +474,9 @@ impl FrameConductor {
     /// whose graph of steps plays no command; the refusals of `TrackBoundary::open`.
     pub fn open_boundary(&mut self, track: TrackId) -> Result<(), FrameError> {
         self.tracks().find(track)?;
+        // Opening a boundary touches no list of returns: no recount of them follows.
         let lot = self
-            .track_lot(track)
+            .lot_home(track)
             .ok_or_else(|| errors::lot_not_home(track))?;
         let rate = lot.plan.anchor.rate;
         let crate::conductor::TrackLot {

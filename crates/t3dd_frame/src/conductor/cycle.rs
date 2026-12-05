@@ -360,10 +360,16 @@ struct LotRead {
     wants_service: bool,
     /// Its lot of service is asked again once its retry is due (`TrackLot::wait_retry`).
     wait_retry: bool,
-    /// It asks for its lot of service, for any reason (`TrackLot::asks_service`).
-    asks_service: bool,
     /// Its mailbox holds buffers.
     mail: bool,
+}
+
+impl LotRead {
+    /// It asks for its lot of service, for any reason (`TrackLot::asks_service`).
+    #[inline]
+    fn asks_service(self) -> bool {
+        self.wants_service || self.wait_retry
+    }
 }
 
 /// What paces the phase master's images in a cycle, read once per cycle: the steps of a track
@@ -532,7 +538,7 @@ fn steps_rule(main_held: bool, home: HomeRead) -> StepsRule {
     let Some(lot) = home.lot else {
         return StepsRule::Hold;
     };
-    if !lot.asks_service || (home.served_last && !main_held) {
+    if !lot.asks_service() || (home.served_last && !main_held) {
         StepsRule::Play
     } else if main_held && lot.mail {
         StepsRule::MailOnly
@@ -1008,7 +1014,7 @@ impl FrameConductor {
 
     /// The input of `track`'s lots, when it is home, for the conductor itself: what it does
     /// with it keeps the count of the lists of returns over half full.
-    fn lot_home(&mut self, track: TrackId) -> Option<&mut TrackLot> {
+    pub(crate) fn lot_home(&mut self, track: TrackId) -> Option<&mut TrackLot> {
         track_lot(&mut self.entry_mut(track)?.carrier)
     }
 
@@ -3220,7 +3226,6 @@ impl FrameConductor {
                         lot: lot.map(|lot| LotRead {
                             wants_service: lot.wants_service,
                             wait_retry: lot.wait_retry,
-                            asks_service: lot.asks_service(),
                             mail: !lot.mailbox.is_empty(),
                         }),
                     };
@@ -4514,6 +4519,89 @@ mod tests {
         let mut services = NoServices;
         assert!(conductor.run(&scheduler, &mut services).is_err());
         assert!(!conductor.rest.rests(), "the rest outlived the loop");
+        conductor.close(&scheduler, &mut services)?;
+        Ok(())
+    }
+
+    /// A node that does nothing.
+    struct Idle;
+
+    impl t3dd_tasks::ExclusiveTask for Idle {
+        fn run(
+            &self,
+            _: &t3dd_tasks::TaskContext<'_>,
+            _: &mut dyn RunInput,
+        ) -> Result<t3dd_tasks::ExclusiveOutcome, t3dd_tasks::TaskFault> {
+            Ok(t3dd_tasks::ExclusiveOutcome::Finish)
+        }
+    }
+
+    /// A graph `name` of one node that does nothing, compiled and bound.
+    fn idle_graph(
+        scheduler: &Scheduler,
+        name: &'static str,
+    ) -> crate::step::tests::Outcome<BoundGraph> {
+        let spec = t3dd_tasks::GraphSpec::new(
+            name,
+            vec![t3dd_tasks::NodeSpec::new(
+                name,
+                t3dd_base::ModuleName("frame_test"),
+                t3dd_tasks::NodeKind::Exclusive(Box::new(Idle)),
+            )],
+        );
+        scheduler
+            .compile_graph(spec)?
+            .bind(&mut ())
+            .map_err(|refused| format!("not bound: {}", refused.node).into())
+    }
+
+    /// The host opening the boundary of a track at home touches no list of returns: the next
+    /// cycle does not count them again.
+    #[test]
+    fn opening_a_boundary_asks_no_recount() -> crate::step::tests::Outcome {
+        let (scheduler, attached, _, _) = crate::step::tests::scheduler()?;
+        let waiter = Box::new(ParkWaiter::new(
+            scheduler.clock(),
+            NanoDuration(0),
+            NonZeroUsize::MIN,
+        ));
+        let settings = FrameSettings::default();
+        let mut conductor = FrameConductor::new(
+            &settings,
+            waiter,
+            attached,
+            &scheduler,
+            ConductorDrive::Owned,
+        )?;
+        let graphs = TrackGraphs {
+            step: idle_graph(&scheduler, "frame_test.step")?,
+            service: ServiceGraph {
+                graph: idle_graph(&scheduler, "frame_test.service")?,
+                main: true,
+            },
+            more: Vec::new(),
+        };
+        let spec = TrackSpec {
+            name: t3dd_collections::intern("frame_test.boundary")?,
+            rate: Rate::whole(120),
+            step_mode: StepMode::Fixed,
+            paused: false,
+            role: TrackRole::Authority,
+        };
+        let track = conductor.add_track(&scheduler, spec, crate::step::tests::world(0)?, graphs)?;
+        conductor.returns_recount = false;
+        // Its graph of steps plays no command: the boundary is refused, after its lot is read.
+        let refused = conductor.open_boundary(track);
+        assert!(
+            matches!(&refused, Err(error)
+                if error.code == crate::step::codes::TRACK_WITHOUT_COMMANDS),
+            "{refused:?}"
+        );
+        assert!(
+            !conductor.returns_recount,
+            "opening a boundary asked a recount of the lists of returns"
+        );
+        let mut services = NoServices;
         conductor.close(&scheduler, &mut services)?;
         Ok(())
     }
