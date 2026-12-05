@@ -1530,8 +1530,9 @@ impl Deref for MetaShared<'_> {
 
 #[cfg(test)]
 thread_local! {
-    /// The columns of a store borrowed in shared mode found on this thread (a store resolved
-    /// to its type, or the marks of a column looked up), counted for the tests only.
+    /// The columns looked up on this thread (`DenseStore::column_index`, the one point every
+    /// search of a column passes: its rows, its marks, its version), counted for the tests
+    /// only.
     static RESOLUTIONS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
@@ -1541,7 +1542,7 @@ pub(crate) fn resolutions() -> u64 {
     RESOLUTIONS.with(core::cell::Cell::get)
 }
 
-/// Counts one column found, for the tests only.
+/// Counts one column looked up, for the tests only.
 #[cfg(test)]
 fn count_resolution() {
     RESOLUTIONS.with(|count| count.set(count.get().saturating_add(1)));
@@ -1549,8 +1550,6 @@ fn count_resolution() {
 
 /// The store of `T` behind its erased form.
 fn typed<T: Reflected>(store: &dyn ErasedColumns) -> Result<&DenseStore<T>, EcsError> {
-    #[cfg(test)]
-    count_resolution();
     (store as &dyn Any)
         .downcast_ref::<DenseStore<T>>()
         .ok_or(EcsError::WrongType)
