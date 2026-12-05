@@ -383,35 +383,55 @@ impl ReferenceWalk {
 }
 
 /// Replaces each reference to an entity of `value`, at any depth, by `map` of it: the pending
-/// entities of a value recorded take their handles. A part whose description says it holds no
-/// reference (`without_references`) is not walked: a list of numbers, or of composites of
-/// numbers, costs one look at its description, not one call per item.
+/// entities of a value recorded take their handles. The caller has read that a value of its
+/// type may hold one (`may_hold_references`, judged for each type at the creation of the
+/// world): the type is not judged again. Inside it, a part whose description holds no
+/// reference is not walked: a list of numbers, or of composites of numbers, costs one look at
+/// its description, not one call per item; and each description is judged once for the value.
 pub(crate) fn replace_references(
     value: &mut dyn Reflect,
     map: &dyn Fn(EntityHandle) -> EntityHandle,
 ) {
-    if replaced_handle(value, map) || without_references(value.type_desc()) {
+    if replaced_handle(value, map) {
         return;
     }
-    walk_references(value, map);
+    walk_references(value, map, &mut Judged::new());
 }
 
 /// Walks the parts of `value`, which is no reference and whose description was judged « may
-/// hold one »: the items of a list or of an optional value share the description judged with
-/// it, and are walked without a judgment of their own; each field of a composite is judged on
-/// its own.
-fn walk_references(value: &mut dyn Reflect, map: &dyn Fn(EntityHandle) -> EntityHandle) {
+/// hold one », or is that of an item of a list judged so: the items of a list or of an
+/// optional value share the description judged with it, and are walked without a judgment of
+/// their own; each field of a composite is judged on its own, once for the whole value
+/// (`judged`), on the description its composite names: the one the judgments meet (the
+/// compiler gives a constant no single address, so not the one the field's value gives).
+fn walk_references(
+    value: &mut dyn Reflect,
+    map: &dyn Fn(EntityHandle) -> EntityHandle,
+    judged: &mut Judged,
+) {
     #[cfg(test)]
     VISITED.set(VISITED.get().saturating_add(1));
-    let items = value.type_desc().item().is_some();
+    let desc = value.type_desc();
+    let items = desc.item().is_some();
+    // The fields the description names: those of the current variant of an enumeration.
+    let named: &'static [FieldDesc] = match value.variant_rank() {
+        Some(rank) => desc
+            .variants
+            .get(rank)
+            .map_or(&[], |variant| variant.fields),
+        None => desc.fields,
+    };
     let mut index = 0;
     while let Some(field) = value.field_mut(index) {
-        if items {
-            if !replaced_handle(field, map) {
-                walk_references(field, map);
-            }
-        } else {
-            replace_references(field, map);
+        if !replaced_handle(field, map)
+            && (items
+                || judged.verdict(
+                    named
+                        .get(index)
+                        .map_or_else(|| field.type_desc(), FieldDesc::type_desc),
+                ) != Verdict::No)
+        {
+            walk_references(field, map, judged);
         }
         index += 1;
     }
@@ -458,25 +478,95 @@ fn every_field(desc: &'static TypeDesc) -> impl Iterator<Item = &'static FieldDe
     )
 }
 
-/// Whether no value of `desc` holds a reference to an entity, judged on its description and on
-/// every description under it, through any number of levels of composite and of containers (a
-/// list of points, a list of vertices each holding a point and a colour). A « no » is exact,
-/// every description under `desc` having been looked at; a « may hold one » sends
-/// `replace_references` into the value.
-///
-/// The cost is bounded, without a table and without an allocation: at most `REFERENCE_DEPTH`
-/// composites entered (a composite met twice counted twice, one already on the way of the
-/// judgment not entered again: it adds nothing), each of its fields followed through at most
-/// `REFERENCE_DEPTH` containers and checked against at most `REFERENCE_DEPTH` composites on
-/// the way: `REFERENCE_DEPTH` × the fields of the widest composite × 2 × `REFERENCE_DEPTH`
-/// looks at a description. Past the composites it may enter, or past `REFERENCE_DEPTH`
-/// containers in a row, the judgment answers « may hold one »: a walk more, never a wrong
-/// « no ». The recursion is as deep as the composites entered.
-fn without_references(desc: &'static TypeDesc) -> bool {
-    #[cfg(test)]
-    JUDGED.set(JUDGED.get().saturating_add(1));
-    let mut composites_left = REFERENCE_DEPTH;
-    judged_without_references(desc, None, &mut composites_left)
+/// What a judgment says of a description.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    /// No value of it holds a reference to an entity: exact, every description under it
+    /// looked at.
+    No,
+    /// A reference to an entity is reached: a value of it may hold one, exactly.
+    Yes,
+    /// The judgment stopped at its bounds (the composites it may enter, the containers it
+    /// follows): a value of it may hold one, a walk more, never a wrong « no ».
+    Cut,
+}
+
+/// The room of `Judged`: as many verdicts as the composites a judgment may enter.
+const JUDGED_ROOM: usize = REFERENCE_DEPTH as usize;
+
+/// The verdicts a walk of one value already has, by the address of their description, on the
+/// stack, without an allocation: each description is judged once for the value, and a part
+/// already looked at by a judgment higher up is not looked at again. Kept: the verdict of each
+/// description judged, and « yes » for each composite a judgment entered on its way to a
+/// reference (exact); never the « no » of a composite inside a judgment, which may rest on a
+/// loop still open. A ring: past its room, the oldest verdict gives way (a judgment more, never
+/// a wrong answer).
+struct Judged {
+    /// The address of a description and its verdict, in the order kept.
+    verdicts: [(usize, Verdict); JUDGED_ROOM],
+    /// The count of the verdicts kept, the first ones of `verdicts`.
+    len: usize,
+    /// The rank the next verdict takes.
+    next: usize,
+}
+
+impl Judged {
+    /// No verdict yet.
+    const fn new() -> Self {
+        Self {
+            verdicts: [(0, Verdict::Cut); JUDGED_ROOM],
+            len: 0,
+            next: 0,
+        }
+    }
+
+    /// The verdict kept for the description at `address`.
+    fn known(&self, address: usize) -> Option<Verdict> {
+        self.verdicts
+            .get(..self.len)
+            .unwrap_or_default()
+            .iter()
+            .find(|&&(at, _)| at == address)
+            .map(|&(_, verdict)| verdict)
+    }
+
+    /// Keeps `verdict` for the description at `address`.
+    fn keep(&mut self, address: usize, verdict: Verdict) {
+        let len = self.len;
+        if let Some(kept) = self
+            .verdicts
+            .get_mut(..len)
+            .unwrap_or_default()
+            .iter_mut()
+            .find(|(at, _)| *at == address)
+        {
+            kept.1 = verdict;
+            return;
+        }
+        if let Some(slot) = self.verdicts.get_mut(self.next) {
+            *slot = (address, verdict);
+        }
+        self.next = (self.next + 1) % JUDGED_ROOM;
+        self.len = (self.len + 1).min(JUDGED_ROOM);
+    }
+
+    /// Whether a value of `desc` may hold a reference to an entity, judged on its description
+    /// and on every description under it, through any number of levels of composite and of
+    /// containers (a list of points, a list of vertices each holding a point and a colour),
+    /// or read from the verdicts kept. A « no » is exact; a « may hold one » sends the walk
+    /// into the value.
+    fn verdict(&mut self, desc: &'static TypeDesc) -> Verdict {
+        let address = core::ptr::from_ref(desc).addr();
+        if let Some(known) = self.known(address) {
+            return known;
+        }
+        #[cfg(test)]
+        JUDGED.set(JUDGED.get().saturating_add(1));
+        let mut composites_left = REFERENCE_DEPTH;
+        let verdict = judge(desc, None, &mut composites_left, self);
+        self.keep(address, verdict);
+        verdict
+    }
 }
 
 /// A composite on the way of a judgment, and the one it was entered from.
@@ -499,35 +589,56 @@ impl Way<'_> {
     }
 }
 
-/// Whether no value of `desc`, met on `way`, holds a reference to an entity; each composite
-/// entered takes one of `composites_left`, and none left is « may hold one ».
-fn judged_without_references(
+/// The verdict on `desc`, met on `way`; each composite entered takes one of `composites_left`,
+/// and none left is a cut. A composite whose verdict `judged` keeps is not entered.
+///
+/// The cost is bounded, without a table and without an allocation: at most `REFERENCE_DEPTH`
+/// composites entered (a composite met twice counted twice, one already on the way of the
+/// judgment not entered again: it adds nothing). Each of their fields is followed through at
+/// most `REFERENCE_DEPTH` containers, `REFERENCE_DEPTH` + 1 looks at a description (the last
+/// says whether the chain goes on), then checked against at most `REFERENCE_DEPTH` verdicts
+/// kept and `REFERENCE_DEPTH` composites on the way: `REFERENCE_DEPTH` × the fields of the
+/// widest composite × (3 × `REFERENCE_DEPTH` + 1) looks at most. Past the composites it may
+/// enter, or past `REFERENCE_DEPTH` containers in a row, the verdict is a cut: a walk more,
+/// never a wrong « no ». The recursion is as deep as the composites entered.
+fn judge(
     desc: &'static TypeDesc,
     way: Option<&Way<'_>>,
     composites_left: &mut u32,
-) -> bool {
+    judged: &mut Judged,
+) -> Verdict {
     let Some(end) = past_containers(desc) else {
-        return false;
+        return Verdict::Cut;
     };
     if matches!(end.value_kind, ValueKind::EntityHandle) {
-        return false;
+        return Verdict::Yes;
     }
     if every_field(end).next().is_none() {
-        return true;
+        return Verdict::No;
     }
     let address = core::ptr::from_ref(end).addr();
+    if let Some(known) = judged.known(address) {
+        return known;
+    }
     if way.is_some_and(|way| way.passes(address)) {
-        return true;
+        return Verdict::No;
     }
     let Some(left) = composites_left.checked_sub(1) else {
-        return false;
+        return Verdict::Cut;
     };
     *composites_left = left;
     #[cfg(test)]
     ENTERED.set(ENTERED.get().saturating_add(1));
     let here = Way { address, from: way };
-    every_field(end)
-        .all(|field| judged_without_references(field.type_desc(), Some(&here), composites_left))
+    let verdict = every_field(end)
+        .map(|field| judge(field.type_desc(), Some(&here), composites_left, judged))
+        .find(|&verdict| verdict != Verdict::No)
+        .unwrap_or(Verdict::No);
+    // A reference reached under it: exact, whatever the way, kept for the rest of the walk.
+    if verdict == Verdict::Yes {
+        judged.keep(address, Verdict::Yes);
+    }
+    verdict
 }
 
 #[cfg(test)]
@@ -538,6 +649,11 @@ mod tests {
     /// Whether a value of `desc` may hold a reference, by a walk of its own.
     fn holds_references(desc: &'static TypeDesc) -> bool {
         ReferenceWalk::down_to(REFERENCE_DEPTH).holds_at(desc, 0)
+    }
+
+    /// Whether no value of `desc` holds a reference, by a judgment of its own.
+    fn without_references(desc: &'static TypeDesc) -> bool {
+        Judged::new().verdict(desc) == Verdict::No
     }
 
     /// Where a reference may be held.
@@ -1077,23 +1193,33 @@ mod tests {
         }
     }
 
-    /// The items of a list share their description: the list is judged once, whatever the
-    /// count of its items.
+    /// The items of a list share their description: the list is not judged again, and the
+    /// fields of its items are judged once each, whatever the count of its items.
     #[test]
     fn a_list_is_judged_once() {
+        let outer = |index| Outer {
+            colour: Colour::default(),
+            wrap: Wrap {
+                target: handle(index),
+            },
+        };
         let judged = |count: u32| {
-            let mut aims: Vec<Aim> = (0..count).map(|index| Aim::At(handle(index))).collect();
+            let mut items: Vec<Outer> = (0..count).map(outer).collect();
             let before = JUDGED.get();
-            replace_references(&mut aims, &|held| handle(held.raw().index() + 1));
+            replace_references(&mut items, &|held| handle(held.raw().index() + 1));
             assert!(
-                aims.iter()
+                items
+                    .iter()
                     .zip(1..)
-                    .all(|(aim, index)| *aim == Aim::At(handle(index)))
+                    .all(|(item, index)| *item == outer(index))
             );
             JUDGED.get() - before
         };
-        assert_eq!(judged(1), 1);
-        assert_eq!(judged(100), 1);
+        // The colour and the wrap, kept as soon as the build gives the verdicts room for two.
+        assert_eq!(judged(1), 2);
+        if REFERENCE_DEPTH >= 2 {
+            assert_eq!(judged(100), 2);
+        }
     }
 
     /// A reference two levels of composite down.
@@ -1125,6 +1251,76 @@ mod tests {
         replace_references(&mut items, &|held| handle(held.raw().index() + 10));
         let expected: Vec<Outer> = (10..14).map(outer).collect();
         assert_eq!(items, expected);
+    }
+
+    /// A chain of distinct structures, each but the last holding the next once, the last
+    /// holding a reference.
+    macro_rules! nest {
+        ($last:ident $last_name:tt) => {
+            #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+            #[reflect(name = $last_name)]
+            struct $last {
+                target: EntityHandle,
+            }
+
+            impl $last {
+                /// The chain from here, holding `target` at its end.
+                fn holding(target: EntityHandle) -> Self {
+                    Self { target }
+                }
+
+                /// The reference at the end of the chain.
+                fn target(&self) -> EntityHandle {
+                    self.target
+                }
+            }
+        };
+        ($first:ident $first_name:tt, $next:ident $next_name:tt $(, $rest:ident $rest_name:tt)*) => {
+            #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+            #[reflect(name = $first_name)]
+            struct $first {
+                inner: $next,
+            }
+
+            impl $first {
+                /// The chain from here, holding `target` at its end.
+                fn holding(target: EntityHandle) -> Self {
+                    Self {
+                        inner: $next::holding(target),
+                    }
+                }
+
+                /// The reference at the end of the chain.
+                fn target(&self) -> EntityHandle {
+                    self.inner.target()
+                }
+            }
+
+            nest!($next $next_name $(, $rest $rest_name)*);
+        };
+    }
+
+    nest!(N0 "test.nest_0", N1 "test.nest_1", N2 "test.nest_2", N3 "test.nest_3", N4 "test.nest_4", N5 "test.nest_5", N6 "test.nest_6", N7 "test.nest_7");
+
+    /// A reference at the end of 8 levels of composite is replaced, and the walk judges each
+    /// description once: the composites its judgments enter grow with the levels, not with
+    /// their square (at most one per level when the build lets a judgment enter them all,
+    /// `REFERENCE_DEPTH` per level otherwise).
+    #[test]
+    fn a_walk_judges_each_description_once() {
+        const LEVELS: u64 = 8;
+        let mut value = N0::holding(handle(1));
+        let before = ENTERED.get();
+        replace_references(&mut value, &|held| handle(held.raw().index() + 1));
+        let entered = ENTERED.get() - before;
+        assert_eq!(value.target(), handle(2));
+        let depth = u64::from(REFERENCE_DEPTH);
+        let most = if depth >= LEVELS {
+            LEVELS
+        } else {
+            LEVELS * depth
+        };
+        assert!(entered <= most, "{entered} composites entered");
     }
 
     /// A value that owns memory.
