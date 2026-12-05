@@ -122,21 +122,6 @@ pub struct ChunkWrite<'r, T> {
 }
 
 impl<T> ChunkWrite<'_, T> {
-    /// The rows of the run.
-    pub fn len(&self) -> usize {
-        self.rows.len()
-    }
-
-    /// Whether the run has no row.
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-
-    /// The rows, to read: nothing is marked.
-    pub fn rows(&self) -> &[T] {
-        self.rows
-    }
-
     /// The row `at` of the run, to write it alone: marked only when written.
     pub fn row_mut(&mut self, at: usize) -> Option<TrackedMut<'_, T>> {
         let value = self.rows.get_mut(at)?;

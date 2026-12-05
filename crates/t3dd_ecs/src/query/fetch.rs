@@ -27,12 +27,6 @@ pub struct DataKey {
     pub(crate) keyed: bool,
 }
 
-/// The world a query borrows from.
-#[derive(Clone, Copy)]
-pub struct Source<'w> {
-    pub(crate) cells: &'w WorldCells,
-}
-
 /// One chunk of the walk: its archetype and its slot.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ChunkAt {
@@ -56,20 +50,20 @@ pub struct TypedStore<'w> {
 impl<'w> TypedStore<'w> {
     /// The store of `wanted`, borrowed in shared mode: `Busy` while a change of structure is
     /// being made or the store is held in exclusive mode.
-    pub(crate) fn borrow_data(source: Source<'w>, wanted: &DataKey) -> Result<Self, EcsError> {
+    pub(crate) fn borrow_data(cells: &'w WorldCells, wanted: &DataKey) -> Result<Self, EcsError> {
         if wanted.keyed {
             return Ok(Self {
-                held: TypeHold::Keyed(source.cells.keyed(wanted.key)?.shared()?),
+                held: TypeHold::Keyed(cells.keyed(wanted.key)?.shared()?),
             });
         }
-        Self::borrow(source, wanted.key)
+        Self::borrow(cells, wanted.key)
     }
 
     /// The store of columns of `key`, borrowed in shared mode: `Busy` while a change of
     /// structure is being made or the store is held in exclusive mode.
-    pub(crate) fn borrow(source: Source<'w>, key: ComponentKey) -> Result<Self, EcsError> {
+    pub(crate) fn borrow(cells: &'w WorldCells, key: ComponentKey) -> Result<Self, EcsError> {
         Ok(Self {
-            held: TypeHold::Columns(source.cells.stores.borrow_store(key)?),
+            held: TypeHold::Columns(cells.stores.borrow_store(key)?),
         })
     }
 

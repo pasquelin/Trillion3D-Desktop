@@ -23,7 +23,7 @@ use crate::entity::EntityHandle;
 use crate::entity::table::EntityTable;
 use crate::entity::world::{StorageShare, World, WorldCells};
 use crate::query::access::{RowAccess, absent_as_none};
-use crate::query::fetch::{ChunkAt, MetaView, Source, TypedStore};
+use crate::query::fetch::{ChunkAt, MetaView, TypedStore};
 use crate::query::filter::{RowFilter, TermKind};
 use crate::query::state::{
     DATA_TYPES_MAX, MetaSource, OWN_STORES_MAX, QueryState, Test, TestGroup,
@@ -159,18 +159,17 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     ) -> Result<Self, EcsError> {
         state.check_world(cells)?;
         cells.run_versions.check(run.version, run.since)?;
-        let source = Source { cells };
         let layouts = cells.stores.read_layouts()?;
         // Only the stores of the query written: nothing to fill nor to empty past them.
         let mut stores = InlineVec::default();
         for wanted in &state.data {
             stores
-                .push(TypedStore::borrow_data(source, wanted)?)
+                .push(TypedStore::borrow_data(cells, wanted)?)
                 .map_err(|_| EcsError::Full)?;
         }
         let mut own: [Option<TypedStore<'w>>; OWN_STORES_MAX] = Default::default();
         for (slot, &key) in own.iter_mut().zip(&state.own) {
-            *slot = Some(TypedStore::borrow(source, key)?);
+            *slot = Some(TypedStore::borrow(cells, key)?);
         }
         Ok(Self {
             state,
