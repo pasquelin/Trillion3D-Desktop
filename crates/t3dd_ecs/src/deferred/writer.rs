@@ -160,10 +160,10 @@ impl<'w> ValueCache<'w> {
             }
             self.held = Some((key, queue));
         }
-        match &mut self.held {
-            Some((_, queue)) => queue.as_deref_mut().ok_or(EcsError::UnknownType),
-            None => Err(EcsError::UnknownType),
-        }
+        self.held
+            .as_mut()
+            .and_then(|(_, queue)| queue.as_deref_mut())
+            .ok_or(EcsError::UnknownType)
     }
 }
 

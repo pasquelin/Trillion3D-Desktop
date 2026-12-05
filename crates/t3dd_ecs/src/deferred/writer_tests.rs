@@ -4,7 +4,7 @@
 use core::sync::atomic::Ordering;
 
 use crate::deferred::SystemId;
-use crate::deferred::lanes::{BlockSpan, WriterId};
+use crate::deferred::lanes::{BlockSpan, Writer, WriterId};
 use crate::{
     Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, ReflectedValues,
     TypeRegistry, World,
@@ -83,28 +83,35 @@ pub mod marks {
     }
 }
 
-/// Whether `writer` has sent a command this round.
-fn sent(world: &World, writer: WriterId) -> Result<bool, EcsError> {
+/// Calls `f` with the writer `writer` of `world`, its table borrowed for the call.
+fn with_writer<R>(
+    world: &World,
+    writer: WriterId,
+    f: impl FnOnce(&Writer) -> Result<R, EcsError>,
+) -> Result<R, EcsError> {
     let table = world
         .cells
         .deferred
         .writers
         .try_borrow()
         .map_err(|_| EcsError::Busy)?;
-    Ok(table.live(writer)?.sent.load(Ordering::Relaxed))
+    f(table.live(writer)?)
+}
+
+/// Whether `writer` has sent a command this round.
+fn sent(world: &World, writer: WriterId) -> Result<bool, EcsError> {
+    with_writer(world, writer, |writer| {
+        Ok(writer.sent.load(Ordering::Relaxed))
+    })
 }
 
 /// Lowers the mark of `writer`, as a hand from outside would: what shows whether a command
 /// writes it again.
 fn lower(world: &World, writer: WriterId) -> Result<(), EcsError> {
-    let table = world
-        .cells
-        .deferred
-        .writers
-        .try_borrow()
-        .map_err(|_| EcsError::Busy)?;
-    table.live(writer)?.sent.store(false, Ordering::Relaxed);
-    Ok(())
+    with_writer(world, writer, |writer| {
+        writer.sent.store(false, Ordering::Relaxed);
+        Ok(())
+    })
 }
 
 /// The first command of a task raises the mark of its writer; the next ones of the task, in
@@ -139,26 +146,18 @@ fn a_task_raises_the_sent_mark_once() -> Result<(), EcsError> {
 
 /// The cases of the round of `writer`: (start, end) of each block, in the order of the blocks.
 fn spans(world: &World, writer: WriterId) -> Result<Vec<(u32, u32)>, EcsError> {
-    let table = world
-        .cells
-        .deferred
-        .writers
-        .try_borrow()
-        .map_err(|_| EcsError::Busy)?;
-    let cases = table
-        .live(writer)?
-        .cases
-        .try_borrow()
-        .map_err(|_| EcsError::Busy)?;
-    Ok(cases
-        .read_in_order()
-        .map(|case| {
-            case.value()
-                .map_or((u32::MAX, u32::MAX), |span: &BlockSpan| {
-                    (span.start, span.end)
-                })
-        })
-        .collect())
+    with_writer(world, writer, |writer| {
+        let cases = writer.cases.try_borrow().map_err(|_| EcsError::Busy)?;
+        Ok(cases
+            .read_in_order()
+            .map(|case| {
+                case.value()
+                    .map_or((u32::MAX, u32::MAX), |span: &BlockSpan| {
+                        (span.start, span.end)
+                    })
+            })
+            .collect())
+    })
 }
 
 /// Creates `count` entities of the block `block`.
@@ -241,15 +240,11 @@ fn read<T: Component + t3dd_reflect::Reflect + Copy>(
 /// Whether the queue of the values of `T` in the lane 0 of `writer` is borrowed elsewhere.
 fn queue_held<T: Component>(world: &World, writer: WriterId) -> Result<bool, EcsError> {
     let key = world.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
-    let table = world
-        .cells
-        .deferred
-        .writers
-        .try_borrow()
-        .map_err(|_| EcsError::Busy)?;
-    let lane = table.live(writer)?.lanes.first().ok_or(EcsError::Full)?;
-    let cell = lane.values.get(key.index()).ok_or(EcsError::UnknownType)?;
-    Ok(cell.try_borrow().is_err())
+    with_writer(world, writer, |writer| {
+        let lane = writer.lanes.first().ok_or(EcsError::Full)?;
+        let cell = lane.values.get(key.index()).ok_or(EcsError::UnknownType)?;
+        Ok(cell.try_borrow().is_err())
+    })
 }
 
 /// Values of two types recorded in turn, by single records, by a creation and in bulk, each
