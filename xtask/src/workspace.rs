@@ -364,6 +364,11 @@ impl Workspace {
 /// Reads the description Cargo prints of a workspace.
 pub const METADATA: Shape<'static> = Shape::of(METADATA_ORIGIN);
 
+/// The variables of the environment through which Cargo is told where to put what it builds,
+/// in place of the `target` directory of the workspace root.
+#[cfg(test)]
+pub const TARGET_DIRECTORY_VARIABLES: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"];
+
 /// The description Cargo prints of the workspace that contains `directory`, its members
 /// only.
 ///
@@ -388,11 +393,6 @@ pub fn description(directory: &Path) -> Result<String> {
     }
     process::capture(&mut command)
 }
-
-/// The variables of the environment through which Cargo is told where to put what it builds,
-/// in place of the `target` directory of the workspace root.
-#[cfg(test)]
-pub const TARGET_DIRECTORY_VARIABLES: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"];
 
 /// Directory, in the workspace root and in each directory above it, where Cargo looks
 /// for configuration. In the home directory, it is also the default home of Cargo.
