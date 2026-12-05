@@ -318,6 +318,9 @@ pub struct World {
     /// The types of link whose store holds something when a destruction or a passage starts:
     /// the only ones it asks about its entities.
     pub(crate) live_relations: Vec<ComponentKey>,
+    /// Of `live_relations`, the types of link that destroy their source with their target,
+    /// judged once: the only ones a cascade is found by.
+    live_destroying: Vec<ComponentKey>,
     /// The keyed types whose store holds something when a destruction or a passage starts.
     pub(crate) live_keyed: Vec<ComponentKey>,
     /// The records of a destruction or of a batch, taken out of the world while the observers
@@ -596,6 +599,7 @@ impl World {
             // Of the types of link and the keyed types at most: room made once, made again
             // by `rekey`.
             live_relations: Vec::with_capacity(relation_count),
+            live_destroying: Vec::with_capacity(relation_count),
             live_keyed: Vec::with_capacity(keyed_count),
             records: Vec::new(),
             doomed: BitSet::with_capacity(0),
@@ -1191,6 +1195,7 @@ impl World {
             cells,
             sources,
             live_relations,
+            live_destroying,
             live_keyed,
             doomed,
             version,
@@ -1201,11 +1206,19 @@ impl World {
         let mut change = cells.stores.begin_change(*version)?;
         // The types of link and the keyed types whose store holds something, judged once for
         // the cascade: a destruction never fills an empty store, so an empty one is never
-        // asked about an entity.
+        // asked about an entity. Of the links, those that destroy their source, judged once
+        // as well: the only ones the cascade is found by.
         live_relations.clear();
+        live_destroying.clear();
         for &relation in cells.relations_by_name.iter() {
             if cells.pairs(relation)?.shared()?.len() != 0 {
                 live_relations.push(relation);
+                let rule = cells.types.decl(relation)?.relation;
+                if rule.map(|rule| rule.on_target_destroyed)
+                    == Some(OnTargetDestroyed::DestroySource)
+                {
+                    live_destroying.push(relation);
+                }
             }
         }
         live_keyed.clear();
@@ -1223,13 +1236,9 @@ impl World {
         let mut next = 0;
         while let Some(&source_of_cascade) = cascade.get(next) {
             next += 1;
-            for &relation in live_relations.iter() {
-                let rule = cells.types.decl(relation)?.relation;
-                if rule.map(|rule| rule.on_target_destroyed)
-                    != Some(OnTargetDestroyed::DestroySource)
-                {
-                    continue;
-                }
+            for &relation in live_destroying.iter() {
+                #[cfg(test)]
+                destroy_counts::add_cascade_link();
                 cells
                     .pairs(relation)?
                     .shared()?
@@ -1870,6 +1879,8 @@ pub(crate) mod destroy_counts {
     thread_local! {
         /// The keyed stores and stores of links asked about an entity that leaves.
         static STORES_ASKED: Cell<u64> = const { Cell::new(0) };
+        /// The types of link asked about an entity of a cascade to find the cascade.
+        static CASCADE_LINKS_ASKED: Cell<u64> = const { Cell::new(0) };
     }
 
     /// One more store asked.
@@ -1880,6 +1891,16 @@ pub(crate) mod destroy_counts {
     /// The count of stores asked, set back to zero.
     pub(crate) fn take() -> u64 {
         STORES_ASKED.with(|count| count.replace(0))
+    }
+
+    /// One more type of link asked to find a cascade.
+    pub(super) fn add_cascade_link() {
+        CASCADE_LINKS_ASKED.with(|count| count.set(count.get().saturating_add(1)));
+    }
+
+    /// The count of types of link asked to find a cascade, set back to zero.
+    pub(super) fn take_cascade_links() -> u64 {
+        CASCADE_LINKS_ASKED.with(|count| count.replace(0))
     }
 }
 
@@ -3205,6 +3226,7 @@ struct Rekeyed {
     /// The room of the lists a destruction fills, for the count of the new types of link and
     /// keyed types.
     live_relations: Vec<ComponentKey>,
+    live_destroying: Vec<ComponentKey>,
     live_keyed: Vec<ComponentKey>,
     /// The room of the lists of the plan of application at the new keys, for a world that
     /// applied deferred changes already.
@@ -3246,6 +3268,7 @@ impl Rekeyed {
         )?;
         let tables = TypeTables::of(types)?;
         let live_relations = Vec::with_capacity(tables.relations_by_name.len());
+        let live_destroying = Vec::with_capacity(tables.relations_by_name.len());
         let live_keyed = Vec::with_capacity(tables.keyed_keys.len());
         let page_bytes = world.rules.facts.page_bytes;
         let account = cells.stores.account();
@@ -3273,6 +3296,7 @@ impl Rekeyed {
             wanting: Vec::with_capacity(types.len()),
             inserting: Vec::with_capacity(types.len()),
             live_relations,
+            live_destroying,
             live_keyed,
             apply_room: world.apply.room_for(types.len()),
         })
@@ -3351,6 +3375,7 @@ impl World {
             wanting,
             inserting,
             live_relations,
+            live_destroying,
             live_keyed,
             apply_room,
         } = made;
@@ -3376,6 +3401,7 @@ impl World {
         self.wanting = wanting;
         self.inserting = inserting;
         self.live_relations = live_relations;
+        self.live_destroying = live_destroying;
         self.live_keyed = live_keyed;
         if let Some(room) = apply_room {
             self.apply.rekey(&map, room);
@@ -4227,6 +4253,25 @@ mod tests {
             }
         }
         chain.first().copied().ok_or(EcsError::NoSuchRow)
+    }
+
+    /// A cascade is found by the links that destroy their source alone, their rule judged once
+    /// for the destruction: a link that is only removed with its target, though its store
+    /// holds something, is never asked about an entity to find the cascade.
+    #[test]
+    fn a_cascade_is_found_by_the_links_that_destroy_alone() -> Result<(), EcsError> {
+        let mut world = world_of(&[&MOVE_TYPES, &FALL_TYPES])?;
+        let count = 8_u32;
+        let root = knot(&mut world, count, false)?;
+        super::destroy_counts::take_cascade_links();
+        world.destroy_now(root)?;
+        // The links of holding, asked once about each entity of the cascade; the ties never.
+        assert_eq!(
+            super::destroy_counts::take_cascade_links(),
+            u64::from(count)
+        );
+        assert!(world.cells.entities()?.locate(root).is_err());
+        Ok(())
     }
 
     /// The lists a destruction fills are made again for the types of link and the keyed types
