@@ -3,15 +3,17 @@
 //! a panic, no spare taken in steady state, the cases grown with the workers, and the reserves of
 //! a queue within `gpu.pools.max_per_queue` on both paths.
 
+use core::sync::atomic::Ordering;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Instant;
 
-use t3dd_base::ModuleName;
+use t3dd_base::{HasErrorCode, ModuleName};
 use t3dd_gpu::{
     BufferId, BufferRange, BufferRef, BufferUsage, DeviceObject, DeviceOptions, GpuDevice,
-    ImageTape, MemoryKind, MetalApi, NativeEncodeTask, PassHeader, PassRegion, QueueRole,
-    ReadOutcome, ReadSource, ReadTicket, ReadbackRing, ResourceState, SubmitBackend, SubmitTask,
+    ImageTape, MemoryKind, MetalApi, NativeEncodeTask, ObjectBackend, PassHeader, PassRegion,
+    QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing, ResourceState, ServiceNote,
+    SubmitBackend, SubmitTask,
 };
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, Count, ExclusiveTask, GraphSlot,
@@ -44,6 +46,8 @@ const WAITING_AT_MOST: u32 = 4;
 const FEW_CASES: u32 = 1;
 /// The parts the workers ask when they grow from half as many.
 const GROWN_PARTS: u32 = 4;
+/// The parts the workers ask after a growth refused, then made.
+const MOST_PARTS: u32 = 6;
 
 /// The word whose four bytes are `byte`, as a fill writes it.
 const fn word_of(byte: u8) -> u32 {
@@ -409,6 +413,70 @@ fn image_cases_grow_with_the_workers() {
         Ok(GROWN_PARTS),
         "the parts the workers asked, two images later"
     );
+}
+
+/// `a_refused_growth_is_said_and_not_retried` (`docs/design/gpu.md` amendment 25 line 4): a growth
+/// refused at a service point is returned once, the parts made kept; it is not tried again at the
+/// next service points, until a native object is destroyed or more parts are wanted. Faults seen
+/// failing: the growth tried at each service point; the destruction not followed, the growth never
+/// tried again.
+#[test]
+fn a_refused_growth_is_said_and_not_retried() {
+    let mut options = DeviceOptions::default();
+    let images = options.objects.flight.images_in_flight_capacity;
+    let pools = &mut options.tapes.pools;
+    pools.image_cases = GROWN_PARTS / 2;
+    pools.max_per_queue += MOST_PARTS * images;
+    assert!(
+        options
+            .image_case_bound()
+            .is_ok_and(|bound| bound.get() >= MOST_PARTS),
+        "a bound that holds the parts grown"
+    );
+    let Some(device) = open(&options) else {
+        return;
+    };
+    let metal = metal(&device);
+    let cases = &metal.image_cases;
+    let made = || cases.made.load(Ordering::Relaxed);
+    let _ = metal.reserve_image_pools(0, GROWN_PARTS);
+    cases.refuse_next.store(true, Ordering::Relaxed);
+    let refused = metal.service().growth_refused;
+    assert_eq!(
+        refused.map(|refused| (refused.wanted, refused.error.code().as_str())),
+        Some((GROWN_PARTS, "gpu.table_full")),
+    );
+    assert_eq!(made(), GROWN_PARTS / 2, "the parts made kept");
+    // Nothing changed: never tried again.
+    let counts = metal.bridge.pool_counts();
+    for _ in 0..3 {
+        let _ = metal.reserve_image_pools(0, GROWN_PARTS);
+        assert_eq!(metal.service(), ServiceNote::default());
+        assert_eq!(made(), GROWN_PARTS / 2);
+        assert_eq!(metal.bridge.pool_counts(), counts);
+    }
+    // A native object destroyed: tried again, and made.
+    let buffer = device
+        .create_buffer(
+            &buffer_desc(
+                MARK_BYTES,
+                MemoryKind::Device,
+                BufferUsage::COPY_DESTINATION,
+            ),
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
+    assert_eq!(device.destroy(DeviceObject::Buffer(buffer)), Ok(()));
+    let start = Instant::now();
+    while device.resource(DeviceObject::Buffer(buffer)).is_some() && start.elapsed() < PATIENCE {
+        let _ = device.serve_objects();
+    }
+    assert_eq!(metal.service(), ServiceNote::default());
+    assert_eq!(made(), GROWN_PARTS, "tried again after the destruction");
+    // More parts wanted: made at the next service point.
+    let _ = metal.reserve_image_pools(1, MOST_PARTS);
+    assert_eq!(metal.service(), ServiceNote::default());
+    assert_eq!(made(), MOST_PARTS);
 }
 
 /// `reserves_stay_within_max_per_queue_on_both_paths` (amendment 21 line 8 (e), amendment 23):

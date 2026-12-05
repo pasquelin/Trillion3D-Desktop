@@ -67,6 +67,9 @@ pub(crate) enum Native {
     Heap {
         /// The placer, `None` once the heap is given back.
         creator: Mutex<Option<bridge::HeapCreator>>,
+        /// The bytes Metal made for it, kept once at its making, before its cell is published:
+        /// read without its placer.
+        bytes: u64,
     },
     /// A buffer of the upload ring, with the regions the boundary cuts it in.
     Ring {
@@ -690,6 +693,7 @@ mod tests {
     fn heap() -> Native {
         Native::Heap {
             creator: Mutex::new(None),
+            bytes: 0,
         }
     }
 

@@ -13,12 +13,12 @@ use t3dd_collections::{NameId, intern};
 use t3dd_gpu::{
     AccessMask, AdapterChoice, BackendOptions, BackgroundSubmit, BlockReason, BufferDesc, BufferId,
     BufferRange, BufferRef, BufferTexels, BufferUsage, ColorAttachment, CommandTape, CreateRequest,
-    DeviceOptions, EncodeReport, GpuDevice, GpuError, GpuSystem, HeapDesc, LoadAction, MemoryKind,
-    NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, PassHeader,
-    PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome, ReadSource, ReadTicket,
-    ReadbackRing, RegionOutcome, Released, RenderPassDesc, ResourceDesc, ResourceState, SkipReason,
-    StageMask, StoreAction, SubmitBackend, SyncCut, Technique, TextureCopy, TextureDesc,
-    TextureFormat, TextureId, TextureRegion, TextureUsage, WaitOutcome,
+    DeviceObject, DeviceOptions, EncodeReport, GpuDevice, GpuError, GpuSystem, HeapDesc,
+    LoadAction, MemoryKind, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet,
+    ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome,
+    ReadSource, ReadTicket, ReadbackRing, RegionOutcome, Released, RenderPassDesc, ResourceDesc,
+    ResourceState, SkipReason, StageMask, StoreAction, SubmitBackend, SyncCut, Technique,
+    TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, WaitOutcome,
 };
 
 use t3dd_metal_bridge as bridge;
@@ -292,7 +292,7 @@ impl Card {
             &self.device.handles(),
             self.device.queues().native(QueueRole::Main),
         );
-        metal.service();
+        let _ = metal.service();
         report
     }
 
@@ -834,7 +834,7 @@ fn rings_let_go_keep_their_rank_until_their_buffer_is_given_back() {
     let deadline = Instant::now() + PATIENCE;
     while metal.rings.pending() != 0 {
         assert!(Instant::now() < deadline, "the buffers are given back");
-        metal.service();
+        let _ = metal.service();
         std::thread::yield_now();
     }
     assert!(metal.create_readback_ring(1, READ_SLOT_BYTES).is_ok());
@@ -902,6 +902,78 @@ fn the_upload_ring_switches_only_without_a_live_slice() {
     ));
     assert_eq!(metal.open_upload_region(0, None), Ok(RegionOutcome::Opened));
     assert!(metal.upload_write(0, 1, &mut |_| {}).is_ok());
+}
+
+/// `a_switch_to_the_ring_in_use_is_refused` (`docs/design/gpu.md` amendment 25 line 3): the ring
+/// in use is never switched to, refused by `gpu.usage_mismatch` with nothing changed: a next slice
+/// is still taken from it. Fault seen failing: the refusal taken out, the ring retired and
+/// published retired, the next slice refused.
+#[test]
+fn a_switch_to_the_ring_in_use_is_refused() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let regions = u64::try_from(metal.upload_regions.get()).unwrap_or(u64::MAX);
+    let desc = buffer_desc(
+        regions * READ_SLOT_BYTES,
+        MemoryKind::Upload,
+        BufferUsage::COPY_SOURCE,
+    );
+    let ring = metal
+        .create(&CreateRequest::Buffer {
+            desc: &desc,
+            at: None,
+            upload_ring: true,
+        })
+        .unwrap_or_else(|error| panic!("an upload ring: {error:?}"));
+    assert_eq!(metal.switch_upload_ring(ring), Ok(RegionOutcome::Opened));
+    assert_eq!(metal.open_upload_region(0, None), Ok(RegionOutcome::Opened));
+    assert_eq!(metal.upload_write(0, 16, &mut |_| {}), Ok(0));
+    assert_eq!(
+        metal.switch_upload_ring(ring),
+        Err(GpuError::UsageMismatch {
+            what: "a switch to the upload ring in use"
+        })
+    );
+    let next = metal.upload_write(0, 16, &mut |_| {});
+    assert!(next.is_ok_and(|offset| offset > 0), "{next:?}");
+}
+
+/// `a_heap_footprint_is_what_metal_makes` (`docs/design/gpu.md` amendment 21 line 8 (d), amendment
+/// 25 line 1), through the layer: for heaps of one byte, a page less one, a page more one and
+/// 64 MiB more one, the footprint is the bytes Metal made, the budget takes them and gets them back
+/// at the release, and no heap is made past its footprint. Fault seen failing: the footprint
+/// without its rounding.
+#[test]
+fn a_heap_footprint_is_what_metal_makes() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let page = metal.bridge.heap_round_bytes();
+    for bytes in [1, page - 1, page + 1, (64 << 20) + 1] {
+        let desc = heap_desc(bytes);
+        let footprint = metal
+            .footprint(ResourceDesc::Heap(&desc))
+            .unwrap_or_else(|error| panic!("the footprint of a heap: {error:?}"));
+        let before = device.memory_status().taken_bytes;
+        let heap = device
+            .create_heap(&desc)
+            .unwrap_or_else(|error| panic!("a heap of {bytes} bytes: {error:?}"));
+        let made = device
+            .resource(DeviceObject::Heap(heap))
+            .and_then(|entry| entry.taken_bytes);
+        assert_eq!(made, Some(footprint.bytes), "{bytes} bytes asked");
+        assert_eq!(device.memory_status().taken_bytes, before + footprint.bytes);
+        assert_eq!(device.destroy(DeviceObject::Heap(heap)), Ok(()));
+        let start = Instant::now();
+        while device.resource(DeviceObject::Heap(heap)).is_some() && start.elapsed() < PATIENCE {
+            let _ = device.serve_objects();
+        }
+        assert_eq!(device.memory_status().taken_bytes, before, "given back");
+    }
+    assert_eq!(device.memory_report().heaps_past_footprint, 0);
 }
 
 /// The description of a heap of `bytes`.
@@ -1053,7 +1125,7 @@ fn a_heap_retire_never_waits_for_a_placement() {
     let Found::Live(held) = metal.objects.find(heap) else {
         panic!("the heap is live");
     };
-    let Some(Native::Heap { creator }) = held.as_deref() else {
+    let Some(Native::Heap { creator, .. }) = held.as_deref() else {
         panic!("the object is a heap");
     };
     // A placement in progress, held in the lock of the placer by this thread.
@@ -1076,7 +1148,7 @@ fn a_heap_retire_never_waits_for_a_placement() {
     let deadline = Instant::now() + PATIENCE;
     while metal.release(heap) != Ok(Released::Gone) {
         assert!(Instant::now() < deadline, "the heap is given back");
-        metal.service();
+        let _ = metal.service();
         std::thread::yield_now();
     }
 }
@@ -1137,7 +1209,7 @@ fn a_release_waits_for_the_retirement_the_boundary_took() {
     let deadline = Instant::now() + PATIENCE;
     while metal.release(slot) != Ok(Released::Gone) {
         assert!(Instant::now() < deadline, "the buffer is given back");
-        metal.service();
+        let _ = metal.service();
         std::thread::yield_now();
     }
 }
@@ -1156,7 +1228,7 @@ fn release_to_the_end(metal: &MetalDevice, slot: NativeSlot) -> bridge::NativeSl
     let deadline = Instant::now() + PATIENCE;
     while metal.release(slot) != Ok(Released::Gone) {
         assert!(Instant::now() < deadline, "the object is given back");
-        metal.service();
+        let _ = metal.service();
         std::thread::yield_now();
     }
     native
@@ -1190,7 +1262,7 @@ fn an_object_the_boundary_gave_back_already_is_gone() {
     assert!(matches!(metal.objects.find(stale), Found::Stale));
     // The same for the buffer of a ring let go: its rank is free again.
     assert!(metal.rings.hold_back(given_back));
-    metal.service();
+    let _ = metal.service();
     assert_eq!(metal.rings.pending(), 0);
     // A buffer the boundary did not retire stays held back, its rank with it.
     let live = metal
@@ -1203,14 +1275,14 @@ fn an_object_the_boundary_gave_back_already_is_gone() {
         })
         .unwrap_or_else(|error| panic!("a buffer of the boundary: {error:?}"));
     assert!(metal.rings.hold_back(live));
-    metal.service();
+    let _ = metal.service();
     assert_eq!(metal.rings.pending(), 1);
     // Retired, it is given back at a service point, and nothing is left held back.
     assert_eq!(metal.bridge.retire(live), Ok(()));
     let deadline = Instant::now() + PATIENCE;
     while metal.rings.pending() != 0 {
         assert!(Instant::now() < deadline, "the buffer is given back");
-        metal.service();
+        let _ = metal.service();
         std::thread::yield_now();
     }
 }

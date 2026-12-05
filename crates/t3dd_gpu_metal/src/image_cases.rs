@@ -8,12 +8,13 @@
 //! end, a panic included: no lock, no wait, no allocation once the device is open.
 
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crossbeam_queue::ArrayQueue;
-use t3dd_gpu::GpuError;
+use t3dd_gpu::{GpuError, GrowthRefusal};
 use t3dd_metal_bridge as bridge;
 
+use crate::device::refusal;
 use crate::table::widen;
 
 #[cfg(test)]
@@ -41,6 +42,16 @@ pub(crate) struct ImageCases {
     region: AtomicU32,
     /// The parts that image took.
     taken: AtomicU32,
+    /// The parts a growth refused last wanted; 0: none refused since the last made.
+    refused_wanted: AtomicU32,
+    /// The native objects destroyed since the opening: a growth refused is tried again once one
+    /// is, as a full table or an exhausted memory changes only so.
+    destroyed: AtomicU64,
+    /// `destroyed` when the growth was refused.
+    refused_at: AtomicU64,
+    /// For the tests: the next reserve a growth makes is refused, as by a full table.
+    #[cfg(test)]
+    pub(crate) refuse_next: core::sync::atomic::AtomicBool,
 }
 
 /// A reserve out of its case, put back when this goes, a panic included: its case is never left
@@ -109,6 +120,11 @@ impl ImageCases {
             wanted: AtomicU32::new(made.min(bound)),
             region: AtomicU32::new(0),
             taken: AtomicU32::new(0),
+            refused_wanted: AtomicU32::new(0),
+            destroyed: AtomicU64::new(0),
+            refused_at: AtomicU64::new(0),
+            #[cfg(test)]
+            refuse_next: core::sync::atomic::AtomicBool::new(false),
         };
         cases.make_wanted(device, queues)?;
         Ok(cases)
@@ -220,6 +236,55 @@ impl ImageCases {
         self.wanted.load(Ordering::Relaxed) > self.made.load(Ordering::Relaxed)
     }
 
+    /// Notes a native object of the device destroyed: a growth refused is tried again after it.
+    pub(crate) fn note_destroyed(&self) {
+        // Relaxed: compared by the service point alone, a count of no proof.
+        self.destroyed.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// At the service point, by its one thread: makes the parts wanted and not made, unless the
+    /// same growth was refused and no native object was destroyed since. A refusal keeps the parts
+    /// made, notes what it wanted, and is returned once.
+    pub(crate) fn grow(
+        &self,
+        device: &bridge::BridgeDevice,
+        queues: &[bridge::NativeQueue],
+    ) -> Option<GrowthRefusal> {
+        if !self.wants_more() {
+            return None;
+        }
+        let wanted = self.wanted.load(Ordering::Relaxed);
+        let destroyed = self.destroyed.load(Ordering::Relaxed);
+        let refused = self.refused_wanted.load(Ordering::Relaxed);
+        if refused != 0 && wanted <= refused && destroyed == self.refused_at.load(Ordering::Relaxed)
+        {
+            return None;
+        }
+        match self.make_wanted(device, queues) {
+            Ok(()) => {
+                self.refused_wanted.store(0, Ordering::Relaxed);
+                None
+            }
+            Err(error) => {
+                self.refused_wanted.store(wanted, Ordering::Relaxed);
+                self.refused_at.store(destroyed, Ordering::Relaxed);
+                Some(GrowthRefusal {
+                    wanted,
+                    error: match error {
+                        // The size of the table of the boundary is not known here: the parts
+                        // the cases hold say how far the growth went.
+                        bridge::BridgeError::TableFull => GpuError::TableFull {
+                            table: "reserves of image",
+                            capacity: self.made.load(Ordering::Relaxed),
+                            setting: "gpu.pools.max_per_queue",
+                        },
+                        other => refusal(other),
+                    },
+                })
+            }
+        }
+    }
+
     /// Makes the reserves of the parts wanted and not made, part by part on every queue and every
     /// region, into their empty cells, then publishes the parts made (`Release`). Off the image,
     /// by the one thread of the service point: no image looks at a part not made yet, so a cell
@@ -242,6 +307,10 @@ impl ImageCases {
                     let Some(case) = self.cell(rank, region, widen(made)) else {
                         continue;
                     };
+                    #[cfg(test)]
+                    if self.refuse_next.swap(false, Ordering::Relaxed) {
+                        return Err(bridge::BridgeError::TableFull);
+                    }
                     if case.is_empty() {
                         // Its one place is empty: the push never fails.
                         let _ = case.push(device.create_frame_pool(*queue)?);

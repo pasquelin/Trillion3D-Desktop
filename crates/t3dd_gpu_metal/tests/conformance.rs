@@ -11,7 +11,9 @@
 use core::time::Duration;
 use std::time::Instant;
 
-use t3dd_gpu::conformance::{CaseComparison, CaseOutcome, play, play_against_reference};
+use t3dd_gpu::conformance::{
+    CaseComparison, CaseFailure, CaseOutcome, play, play_against_reference,
+};
 use t3dd_gpu::{AdapterChoice, BackendOptions, DeviceOptions, GpuDevice, GpuError, GpuSystem};
 
 /// How long a case waits for the card.
@@ -48,18 +50,26 @@ const fn refusal(outcome: CaseOutcome) -> Option<GpuError> {
     }
 }
 
-/// Whether `outcome` is a refusal by name, never a wrong result: a path the boundary does not
-/// carry yet, the surface until the realization writes it, and the indirect draws of `metal-L2`
-/// (`docs/design/gpu.md` amendment 20 line 10 (d)). Every other case that does not agree with
-/// the reference is wrong.
-fn refused_by_name(outcome: CaseOutcome) -> bool {
-    matches!(
-        refusal(outcome),
-        Some(GpuError::PathBlocked {
-            capability: "surface" | "draw_indirect",
-            ..
-        })
-    )
+/// The cases admitted refused, each by the one capability it is refused for: the surface until
+/// the realization writes it, and the indirect draws until `metal-L2` (`docs/design/gpu.md`
+/// amendment 20 line 10 (d), amendment 25 line 2).
+const REFUSED_BY_NAME: [(&str, &str); 6] = [
+    ("indirect_batch_count_from_gpu", "draw_indirect"),
+    ("an_offscreen_surface_presents_with_its_times", "surface"),
+    ("an_image_let_go_comes_back", "surface"),
+    ("an_image_of_a_chain_passed_is_refused", "surface"),
+    ("an_output_is_checked_before_its_copy", "surface"),
+    ("images_and_mode_kept_or_refused_by_name", "surface"),
+];
+
+/// Whether the case `name` ended in `outcome` is a refusal by name, never a wrong result: a case
+/// of [`REFUSED_BY_NAME`] blocked on its own capability. Every other case that does not agree with
+/// the reference is wrong, a case of the list refused otherwise too.
+fn refused_by_name(name: &str, outcome: CaseOutcome) -> bool {
+    let Some(GpuError::PathBlocked { capability, .. }) = refusal(outcome) else {
+        return false;
+    };
+    REFUSED_BY_NAME.contains(&(name, capability))
 }
 
 /// `comparison` played again on `device` while the pools of the background run short, each
@@ -101,9 +111,49 @@ fn no_case_gives_a_wrong_result() {
         let name = comparison.case.name();
         let agrees = comparison.agrees();
         eprintln!("{name}: agrees {agrees}: {:?}", comparison.played);
-        if !agrees && !refused_by_name(comparison.played) {
+        if !agrees && !refused_by_name(name, comparison.played) {
             wrong.push((name, comparison.played));
         }
     }
     assert!(wrong.is_empty(), "cases with a wrong result: {wrong:#?}");
+}
+
+/// `refused_by_name_admits_only_its_cases` (`docs/design/gpu.md` amendment 25 line 2), without a
+/// card: a case is admitted refused only by its own capability. Fault seen failing: the admission
+/// by the capability alone.
+#[test]
+fn refused_by_name_admits_only_its_cases() {
+    let refused = |refusal| {
+        CaseOutcome::Failed(CaseFailure {
+            what: "every command is encoded",
+            refusal: Some(refusal),
+        })
+    };
+    let blocked = |capability| {
+        refused(GpuError::PathBlocked {
+            capability,
+            reason: "not carried yet",
+        })
+    };
+    let indirect = "indirect_batch_count_from_gpu";
+    assert!(refused_by_name(indirect, blocked("draw_indirect")));
+    assert!(!refused_by_name(
+        "a_buffer_copy_arrives_whole",
+        blocked("draw_indirect")
+    ));
+    assert!(!refused_by_name(
+        indirect,
+        refused(GpuError::UsageMismatch {
+            what: "a command refused"
+        })
+    ));
+    assert!(!refused_by_name(indirect, blocked("surface")));
+    assert!(refused_by_name(
+        "an_image_let_go_comes_back",
+        blocked("surface")
+    ));
+    assert!(!refused_by_name(
+        "an_image_let_go_comes_back",
+        blocked("draw_indirect")
+    ));
 }

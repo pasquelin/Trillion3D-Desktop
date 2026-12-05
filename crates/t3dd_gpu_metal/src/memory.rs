@@ -9,7 +9,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, TryLockError};
 use t3dd_gpu::{
     BufferDesc, BufferUsage, CreateRequest, Footprint, GpuError, MemoryKind, MemoryReading,
     NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, RegionOutcome,
-    Released, ResourceDesc, TextureDesc, TextureFormat, TextureUsage, UploadBytes, ViewResource,
+    Released, ResourceDesc, ServiceNote, TextureDesc, TextureFormat, TextureUsage, UploadBytes,
+    ViewResource,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -185,7 +186,7 @@ impl MetalDevice {
         place: impl FnOnce(&mut bridge::HeapCreator) -> Result<R, bridge::BridgeError>,
     ) -> Result<R, GpuError> {
         let held = self.objects.live(heap, "a heap")?;
-        let Some(Native::Heap { creator }) = held.as_deref() else {
+        let Some(Native::Heap { creator, .. }) = held.as_deref() else {
             return Err(GpuError::UsageMismatch {
                 what: "a placement into an object that is not a heap",
             });
@@ -307,6 +308,7 @@ impl MetalDevice {
                         kind: kind_of(desc.kind),
                     })
                     .map_err(refused)?;
+                let bytes = made.bytes();
                 let mut held = NewHeapHeld {
                     device: &self.bridge,
                     heap: Some(made),
@@ -328,6 +330,7 @@ impl MetalDevice {
                 let creator = creator.map_err(refusal)?;
                 Ok(Native::Heap {
                     creator: Mutex::new(Some(creator)),
+                    bytes,
                 })
             }
             CreateRequest::Buffer {
@@ -478,7 +481,7 @@ impl ObjectBackend for MetalDevice {
         // The service point held by another thread: the release comes again.
         let outcome = self.try_with_service_point(|service| match held.as_deref() {
             // Never waited for: a placement in progress makes the release come again.
-            Some(Native::Heap { creator }) => match creator.try_lock() {
+            Some(Native::Heap { creator, .. }) => match creator.try_lock() {
                 Ok(mut placer) => release_heap(&self.bridge, service, &mut placer),
                 Err(TryLockError::Poisoned(poisoned)) => {
                     release_heap(&self.bridge, service, &mut poisoned.into_inner())
@@ -511,23 +514,25 @@ impl ObjectBackend for MetalDevice {
         drop(held);
         if outcome == Ok(Released::Gone) {
             self.objects.remove(slot);
+            self.image_cases.note_destroyed();
         }
         outcome
     }
 
-    fn service(&self) {
-        // The service point held by another thread: nothing to do here.
-        let _ = self.try_with_service_point(|service| {
+    fn service(&self) -> ServiceNote {
+        // The service point held by another thread: nothing to do nor to say here.
+        self.try_with_service_point(|service| {
             // A second caller of the epochs returns at once: nothing to say here.
             let _ = service.service(&self.bridge);
             self.rings.release_pending(&self.bridge, service);
-        });
-        // The reserves of image a growth of the workers asked, off the image (`docs/design/
-        // gpu.md` amendment 20 line 1): a queue past the places of its pools keeps the parts
-        // made, and the image the parts it may take, encoded more in series.
-        if self.image_cases.wants_more() {
-            let _ = self.image_cases.make_wanted(&self.bridge, &self.queues);
-        }
+            // The reserves of image a growth of the workers asked, off the image (`docs/design/
+            // gpu.md` amendment 20 line 1, amendment 25 line 4): refused, the parts made are
+            // kept, the image takes those, encoded more in series, and the layer says it.
+            ServiceNote {
+                growth_refused: self.image_cases.grow(&self.bridge, &self.queues),
+            }
+        })
+        .unwrap_or_default()
     }
 
     fn is_ready(&self, slot: NativeSlot) -> bool {
@@ -549,12 +554,36 @@ impl ObjectBackend for MetalDevice {
         let desc = match resource {
             ResourceDesc::Buffer(desc) => bridge::ResourceDesc::Buffer(buffer_of(desc, false)),
             ResourceDesc::Texture(desc) => bridge::ResourceDesc::Texture(texture_of(desc)?),
+            ResourceDesc::Heap(desc) => {
+                // The rule Metal is known to round a heap by: to the page of the system read at
+                // the opening; the layer compares it with the bytes made (`heap_bytes`).
+                let step = self.bridge.heap_round_bytes().max(1);
+                let bytes = desc.bytes.checked_next_multiple_of(step).ok_or(
+                    GpuError::InvalidDescription {
+                        reason: "a heap past the largest size",
+                    },
+                )?;
+                return Ok(Footprint { bytes, align: step });
+            }
         };
         let room = self.bridge.resource_footprint(&desc).map_err(refusal)?;
         Ok(Footprint {
             bytes: room.bytes,
             align: room.align,
         })
+    }
+
+    fn heap_bytes(&self, heap: NativeSlot) -> Result<u64, GpuError> {
+        match self.objects.find(heap) {
+            Found::Live(held) => match held.as_deref() {
+                Some(Native::Heap { bytes, .. }) => Ok(*bytes),
+                _ => Err(GpuError::UsageMismatch {
+                    what: "the bytes of an object that is not a heap",
+                }),
+            },
+            Found::OtherDevice => Err(GpuError::WrongDevice { object: "a heap" }),
+            Found::Stale => Err(GpuError::StaleHandle { object: "a heap" }),
+        }
     }
 
     fn memory(&self) -> MemoryReading {
