@@ -85,7 +85,8 @@ impl GlobalPlacement {
 
     /// The global placement of an entity placed `local` under a parent placed `self` in the
     /// world: `linear = parent.linear · (R · S)`, `position = parent.position + parent.linear ·
-    /// local.position`, the product made in `f64`, the matrix widened for it. The one
+    /// local.position`. The linear part is composed in `f32`; only the position is made in
+    /// `f64`, the parent's matrix widened for it. The one
     /// composition of the engine: the two forms of the propagation and the recursive
     /// computation all call it, so that they agree to the bit.
     #[inline]
