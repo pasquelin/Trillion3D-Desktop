@@ -37,7 +37,8 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = ["
 # Apache-2.0; already taken by the bridge): an image of an update is presented only before its time.
 objc2-quartz-core = { workspace = true }
 # The clipboard of the system, which every field of text copies to and pastes from (MIT,
-# Zlib or Apache-2.0; already taken by `winit`): its general pasteboard alone.
+# Zlib or Apache-2.0; already taken by `winit`): its general pasteboard, and one of their own for
+# the tests.
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSPasteboard"] }
 # The world of the swarm: the engine's ECS, the reflection its components carry, the rate and the
 # steps of a track, and the memory facts of the machine its rules read.

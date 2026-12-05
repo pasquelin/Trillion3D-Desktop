@@ -5906,6 +5906,12 @@ impl App {
         let language = self.options.language.unwrap_or_else(Language::of_system);
         // What the system is, read once and kept for the look of the controls.
         let system = crate::panes::system_look(event_loop);
+        // Every field of text copies to and pastes from the clipboard of the system.
+        let given = crate::clipboard::give();
+        debug_assert!(
+            given,
+            "the clipboard of the system given once, at the opening"
+        );
         // Where the system puts the buttons of a window in its head (macOS: at its start), the
         // header is the bar of the title of the window: its title hidden, the content under it
         // (winit says so without `unsafe`).

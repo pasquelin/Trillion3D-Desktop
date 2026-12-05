@@ -85,7 +85,7 @@ Without the option nothing is written and nothing allocated.
 - **The fields** (`crates/t3dd_controls/src/widgets/`, the controls of the style): the position of the entity chosen
   takes a drag (one step of undo when released), a click and the keys (Enter keeps, Escape puts
   back); in every field of text, Command-C copies and Command-X cuts to the clipboard of the
-  system, Command-V pastes from it in place of the selection (`crates/t3dd_controls/src/widgets/clipboard.rs`; a field
+  system, Command-V pastes from it in place of the selection (`crates/t3dd_controls/src/widgets/clipboard.rs`, given the system's by `src/clipboard.rs`; a field
   of a number refuses a text that holds no number); in the main window Tab passes from a field
   typed in (a search, an axis of a vector, the value of a colour) to the next in the order of
   reading, Shift and Tab to the one before, turning round at the ends; in the window of settings
