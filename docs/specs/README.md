@@ -41,11 +41,13 @@ complétées : leur section 15 ne garde que ce qui reste à lire.
 
 Le 2026-12-05, pour le chantier P6c, la spec `terrain-et-vegetation` a été écrite (terrain, végétation, vent).
 
+Le 2026-12-05, pour le chantier P7, la spec `jeu-livre` a été écrite (empaquetage, signature, symboles, démarrage d'un jeu livré) ; `script-et-code-de-jeu` et `modules-et-build` ont reçu un complément (entrées de jeu, sauvegarde ; rechargement en livraison, descripteurs).
+
 ## Index
 
 | Spec | Chantier | Préfixe | Défauts | dont graves | Exigences | Questions | `[à vérifier]` | Mots |
 |------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| [`modules-et-build`](modules-et-build.md) | P0 | `BLD-F#` | 11 | 4 | 12 | 8 | 7 | 5492 |
+| [`modules-et-build`](modules-et-build.md) | P0 | `BLD-F#` | 11 | 4 | 13 | 9 | 6 | 6100 |
 | [`core-memoire-conteneurs`](core-memoire-conteneurs.md) | P1 | `MEM-F#` | 14 | 2 | 16 | 10 | 2 | 8344 |
 | [`core-taches-threads`](core-taches-threads.md) | P1 | `TSK-F#` | 20 | 6 | 17 | 14 | 2 | 13318 |
 | [`core-boucle-de-frame`](core-boucle-de-frame.md) | P1 | `FRM-F#` | 14 | 3 | 14 | 10 | 3 | 9152 |
@@ -69,13 +71,14 @@ Le 2026-12-05, pour le chantier P6c, la spec `terrain-et-vegetation` a été éc
 | [`audio`](audio.md) | P6b | `AUD-F#` | 22 | 7 | 26 | 19 | 31 | 12391 |
 | [`particules`](particules.md) | P6b | `PTC-F#` | 13 | 4 | 20 | 15 | 27 | 7876 |
 | [`terrain-et-vegetation`](terrain-et-vegetation.md) | P6c | `TVG-F#` | 18 | 5 | 26 | 15 | 12 | 8094 |
-| [`script-et-code-de-jeu`](script-et-code-de-jeu.md) | P7 | `SCR-F#` | 14 | 6 | 22 | 12 | 12 | 8795 |
+| [`script-et-code-de-jeu`](script-et-code-de-jeu.md) | P7 | `SCR-F#` | 17 | 7 | 26 | 14 | 15 | 9805 |
+| [`jeu-livre`](jeu-livre.md) | P7 | `LVR-F#` | 13 | 3 | 12 | 10 | 15 | 6431 |
 | [`reseau`](reseau.md) | P9 | `NET-F#` | 15 | 5 | 28 | 17 | 13 | 10322 |
 | [`geometrie-virtualisee`](geometrie-virtualisee.md) | P10 | `NAN-F#` | 11 | 4 | 15 | 15 | 10 | 8602 |
 | [`ombres-virtuelles`](ombres-virtuelles.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 3 | 8382 |
 | [`illumination-globale`](illumination-globale.md) | P10 | `LUM-F#` | 15 | 6 | 15 | 12 | 7 | 7592 |
 | [`texturing-virtuel`](texturing-virtuel.md) | P10 | `VTX-F#` | 14 | 3 | 14 | 12 | 4 | 8506 |
-| **Total : 30 specs** | | | **630** | **175** | | | | **384659** |
+| **Total : 31 specs** | | | **646** | **179** | | | | **392708** |
 
 `core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux
 specs du chantier et en rassemble les défauts graves.
@@ -96,14 +99,14 @@ concernées. Un défaut de spec peut citer plusieurs références.
 | D7 | 24 | 11 |
 | D8 | 15 | 4 |
 | D9 | 8 | 4 |
-| D10 | 35 | 12 |
+| D10 | 36 | 13 |
 | D11 | 5 | 2 |
 | D12 | 21 | 4 |
-| D13 | 22 | 10 |
-| D14 | 8 | 3 |
+| D13 | 24 | 12 |
+| D14 | 9 | 4 |
 | D15 | 48 | 13 |
 | D16 | 98 | 28 |
-| hors liste | 239 | |
+| hors liste | 251 | |
 
 Les défauts « hors liste » sont des constats de lecture qui ne relèvent d'aucun des seize
 points du brief. Ils sont légitimes : le design de leur système doit y répondre aussi.

@@ -222,10 +222,10 @@ Questions :
 ## 15. Limites de cette spec
 
 - Lu en détail : règles de module (Core, CoreUObject, Engine, Renderer, RenderCore, RHI), types de cible, unity, PCH partagés, exécuteurs, ordre de chargement au démarrage, interface de module et gestionnaire, hot reload et Live Coding (surface).
-- Non lu : internes d'UBA (virtualisation, protocole de cache), de l'outil d'en-têtes, de la résolution transitive des dépendances publiques, de l'éditeur de liens, des chaînes d'outils macOS (PCH Clang, modules C++), du gestionnaire de plugins et du format complet des descripteurs de plugin et de projet. Les champs d'un descripteur de module (nom, type d'hôte, phase de chargement, listes de plateformes autorisées et refusées) ont été lus et sont décrits en section 5 et en EX-3 ; ce qui n'a pas été lu, ce sont les autres champs des descripteurs, leur activation et leur résolution par le gestionnaire de plugins.
+- Non lu : internes d'UBA (virtualisation, protocole de cache), de l'outil d'en-têtes, de la résolution transitive des dépendances publiques, de l'éditeur de liens, des chaînes d'outils macOS (PCH Clang, modules C++), de la logique d'activation du gestionnaire de plugins (les champs des descripteurs de plugin et de projet sont lus, section 17). Les champs d'un descripteur de module (nom, type d'hôte, phase de chargement, listes de plateformes autorisées et refusées) ont été lus et sont décrits en section 5 et en EX-3 ; ce qui n'a pas été lu, ce sont les autres champs des descripteurs, leur activation et leur résolution par le gestionnaire de plugins.
 - Aucune mesure de temps de build ou de démarrage ; tous les coûts sont des constats de mécanisme.
 - Lu pour le démarrage (relecture P1) : l'ordre des phases et l'endroit où chacune est jouée, la manière dont le projet et les plugins chargent leurs modules pour une phase, les champs d'un descripteur de module (y compris les listes de cibles, de configurations et d'architectures, non listées jusque-là), l'absence de tout champ d'ordre ou de dépendance de chargement. Reste non mesuré : le temps réel de démarrage par module (BLD-F10).
-- `[à vérifier]` : propagation exacte de l'invalidation de la génération de code lors d'un changement du socle ; comportement des PCH sous Clang/macOS ; disponibilité de commandes de console de rechargement en configuration livrée.
+- `[à vérifier]` : propagation exacte de l'invalidation de la génération de code lors d'un changement du socle ; comportement des PCH sous Clang/macOS. La disponibilité des commandes de rechargement en configuration livrée est levée par le complément de la section 17.
 - Dépend de : spec `core-modele-objet` (réinstanciation, génération de code), spec `core-boucle-de-frame` (point d'application des patchs).
 
 ## 16. Actions et états pilotables
@@ -236,7 +236,7 @@ Questions :
 | Régler unity, PCH, taille d'unité, exécuteurs, parallélisme | réglage | Ligne de commande, fichier de configuration par utilisateur ou machine, règles C# | oui | Réglages de module : code C# seulement. |
 | Profiler les tailles d'unités, analyser les inclusions, exporter le graphe de cibles en JSON, produire une base de compilation, agréger des traces de temps | action / lecture | Modes de l'outil de build | oui | Sorties de formats hétérogènes. |
 | Lire le contenu d'une cible construite (modules, dépendances d'exécution) | lecture | Reçu de cible (fichier JSON) | oui | |
-| Lister, charger, décharger, recharger un module à l'exécution | action / lecture | Console moteur | oui (si console accessible) | Non présent en livraison [à vérifier]. |
+| Lister, charger, décharger, recharger un module à l'exécution | action / lecture | Console moteur | oui (si console accessible) | Absent de la configuration de livraison : le code des commandes n'y est pas compilé (section 17). |
 | Charger un module par nom depuis du code | action | Code seulement | non | Interface de gestionnaire de modules. |
 | Compiler un module et le recharger à chaud | action | Éditeur (bouton), IDE, console [à vérifier] | partiel | Bouton éditeur et détection de nouvelles bibliothèques par surveillance de dossier. |
 | Lancer une compilation Live Coding (asynchrone ou avec attente) | action | Console, raccourci clavier, fenêtre dédiée | oui pour la console | Windows seulement. |
@@ -247,3 +247,29 @@ Questions :
 | Phase de chargement et hôte d'un module | réglage | Descripteur de plugin ou de projet (fichier) | oui (fichier) | Pas modifiable à chaud. |
 
 Trous à ne pas reproduire : événements de build et de rechargement uniquement en code ; réglages de module uniquement en C# ; formats de sortie hétérogènes pour les modes d'analyse ; Live Coding et hot reload exclusivement pilotés par console, bouton ou raccourci selon le cas, sans API distante lue [à vérifier].
+
+## 17. Complément du 2026-12-05 : la livraison, les descripteurs de plugin et de projet
+
+Ce complément comble deux manques annoncés par la section 15 : ce que le rechargement devient dans un jeu livré, et les champs des descripteurs de plugin et de projet. Ce qu'est un jeu livré (empaquetage, symboles, signature, démarrage) est dans la spec `jeu-livre`.
+
+### 17.1 Rechargement et configurations de build
+
+- **Rechargement de module** : compilé seulement quand la cible est modulaire, hors Shipping, hors Test, hors jeu autonome et hors serveur (valeur du code). Une cible jeu ou serveur, même de développement, n'a donc pas ce rechargement ; il reste à l'éditeur.
+- **Commandes de modules à l'exécution** (lister, charger, décharger, recharger) : le code qui les traite est entièrement exclu de la configuration Shipping (code).
+- **Live Coding** : désactivé par défaut en Shipping et en Test, hors programmes autonomes ; limité à Windows x64 par défaut (code).
+- **Cible monolithique** : le jeu livré est monolithique par défaut (rappel de la section 3) ; les modules y sont liés statiquement et le gestionnaire de modules n'y charge pas de bibliothèque ; ses initialiseurs sont enregistrés au démarrage.
+
+### 17.2 Descripteur de plugin
+
+Un plugin se décrit par : un numéro de version et un nom de version ; un nom et une description lisibles ; une catégorie ; l'auteur et des adresses de documentation, de support et de place de marché ; la version de moteur visée et, le cas échéant, celle au-delà de laquelle il est déprécié ; une liste de plateformes cibles et de programmes pris en charge ; un plugin parent ; la liste de **modules** (voir 5) ; des cibles de localisation ; des interrupteurs : peut contenir du contenu, est bêta, est expérimental, est installé, exige une plateforme de build, est caché, est scellé, n'a pas de code, est chargé explicitement, a des plateformes explicites, est une extension de plugin ; une liste d'autres plugins qu'il emploie, avec pour chacun : actif ou non, facultatif, à activer, listes de plateformes, de configurations, de cibles autorisées ou refusées, cibles qui le chargent explicitement ; une liste de plugins interdits.
+
+### 17.3 Descripteur de projet
+
+Un projet se décrit par : l'association à une version de moteur ; une catégorie et une description ; la liste de **modules** de jeu (mêmes champs qu'un module de plugin : nom, type d'hôte, phase de chargement, listes de plateformes, cibles et configurations autorisées ou refusées) ; la liste de plugins qu'il active ou désactive (mêmes champs de référence que ci-dessus) ; les plateformes cibles ; un interrupteur « projet d'entreprise » ; un interrupteur qui désactive par défaut les plugins du moteur ; des dossiers de plugins et des racines supplémentaires.
+
+### 17.4 Ce que cela apprend
+
+- **BLD-F12** (défaut, complète BLD-F10) : l'ordre dans lequel les plugins chargent leurs modules d'une même phase est celui d'une table de hachage (constat de la relecture de P1, qui précise BLD-F10) ; les descripteurs n'ont **aucun champ d'ordre** ni de dépendance de chargement entre modules ; seules les dépendances entre **plugins** existent et ne servent qu'à l'activation. Gravité moyenne, hors liste.
+- **EX-13** Le descripteur d'un module d'extension du moteur dit explicitement à quelles plateformes, configurations et cibles il appartient ; un jeu livré n'embarque que ceux que son projet choisit (DEC-101).
+- **Q-9** Le descripteur d'un plugin du moteur (écrit en Rust) porte-t-il la même information que celle d'un module de jeu, ou deux formats ?
+

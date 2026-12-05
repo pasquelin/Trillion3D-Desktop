@@ -332,7 +332,7 @@ Chaque exigence est un besoin que Blueprint ou le code de jeu natif couvre aujou
 - **Non lu** : le moteur de machine virtuelle Verse (absent de l'arbre lu ; seul son compilateur est présent) [à vérifier : rôle de Verse par rapport à Blueprint dans 5.8] ; le code généré des souches natives (produit par l'outil d'en-têtes, non présent) ; le détail des nœuds de graphe et des nœuds de message d'interface ; le mécanisme de réinstanciation (coût exact) ; l'animation pilotée par Blueprint et le mécanisme d'exécution hors thread de jeu ; Gameplay Ability System, StateTree, Mass, Enhanced Input ; le plugin d'API distante (existence seulement).
 - **Incertitudes** : valeur par défaut du réglage activant le cadre persistant [à vérifier] ; effet exact de la journalisation d'« accès à rien » dans un build livré [à vérifier] ; fréquence de rejeu du script de construction dans l'éditeur [à vérifier] ; cache des liaisons de propriété d'interface [à vérifier] ; sûreté de l'exécution hors thread de jeu des fonctions déclarées « sûres » [à vérifier].
 - **Dépend d'autres specs** : modèle objet et réflexion (`core-modele-objet`) pour les objets de jeu et le GC, build et rechargement à chaud (`modules-et-build`), tâches et threads (`core-taches-threads`), boucle de frame (`core-boucle-de-frame`), éditeur (`editeur`), pilotage (`pilotage-et-automatisation`).
-- **Deux designs attendus, un seul fondé sur la lecture** : le brief du chantier P7 attend `code-de-jeu.md` et `application-native.md`. Cette spec ne fonde que le premier. Rien n'a été lu sur ce qu'est un jeu livré : empaquetage, cuisson de livraison, signature, retrait des symboles, profils de build et de configuration, démarrage de l'application et réglages d'un jeu livré. `application-native.md` n'a donc aucune base de lecture d'Unreal ; une lecture dédiée est à faire avant ce design.
+- **Trois designs attendus, deux fondés sur la lecture** : le brief du chantier P7 attend `code-de-jeu.md`, `application-native.md` et `mecaniques-de-jeu.md`. Cette spec fonde le premier ; `application-native.md` se fonde sur la spec `jeu-livre` (empaquetage, signature, symboles, démarrage, écrit le 2026-12-05) ; `mecaniques-de-jeu.md` n'a de base de lecture que pour les entrées et la sauvegarde (section 17) ; les capacités et effets de jeu, les dialogues, les quêtes et l'inventaire n'ont pas été lus.
 - **Mods et contenu non fiable** : aucun mécanisme d'isolation n'a été trouvé dans les modules lus ; c'est une absence constatée, pas une affirmation sur tout le moteur [à vérifier pour Verse].
 
 ## 16. Actions et états pilotables
@@ -368,3 +368,41 @@ Règle : `docs/regles/09-tout-pilotable.md`.
 | Événements du script (exception, trace, fin de contexte) | événement | délégués natifs (code) | non | Un seul abonné attendu : l'éditeur ; aucune API distante lue. |
 
 Trous à ne pas reproduire : points d'arrêt, pas à pas, inspection de variables et trace ne sont pas accessibles sans l'interface de l'éditeur ; les minuteries, les actions différées et les sous-systèmes ne sont pas interrogeables par commande ; les événements d'exception de script n'atteignent que le code natif de l'éditeur ; les protections de boucle disparaissent en livraison.
+
+## 17. Complément du 2026-12-05 : les entrées de jeu et la sauvegarde de partie
+
+Ce complément comble en partie ce que la section 15 annonçait pour `mecaniques-de-jeu.md` : les entrées « avancées » et la sauvegarde de partie. Il est fondé sur la lecture du greffon d'entrées et du système de sauvegarde ; les capacités et effets de jeu, StateTree, Mass et Verse restent non lus. Rien n'a été exécuté.
+
+### 17.1 Les entrées de jeu par actions et contextes
+
+- **Actions.** Une action est une intention nommée (sauter, viser), pas une touche. Elle porte un type de valeur parmi quatre : oui ou non, un axe, deux axes, trois axes. Plusieurs touches ou manettes peuvent l'alimenter ; la valeur retenue est par défaut la plus grande en valeur absolue, avec une autre règle d'accumulation en option (code).
+- **Contextes de correspondance.** Un contexte relie des touches à des actions. Un joueur en a plusieurs actifs à la fois, chacun avec une **priorité** : un contexte plus prioritaire s'applique d'abord et, si son action consomme l'entrée, **masque** les contextes moins prioritaires. La consommation est active par défaut pour une action (code). Une option distincte consomme aussi les anciennes correspondances d'actions et d'axes.
+- **Modificateurs.** Une chaîne ordonnée de modificateurs transforme la valeur brute avant les déclencheurs : zone morte, échelle, inversion, lissage, courbe de réponse (exponentielle ou donnée par l'utilisateur), réorganisation des axes, passage au repère du monde, mise à l'échelle par le champ de vision, multiplication par le temps écoulé.
+- **Déclencheurs.** Un déclencheur transforme une valeur en état : aucun, en cours, déclenché. Trois sortes : explicites (n'importe lequel peut déclencher), implicites (tous doivent être vrais, par exemple un accord de touches), bloqueurs (empêchent tout). Les déclencheurs fournis : enfoncé, appuyé, relâché, maintenu, maintenu puis relâché, tapé, tapé plusieurs fois, impulsion, accord de touches.
+- **Événements.** Les changements d'état sont rendus par des événements : démarré, en cours, annulé, déclenché, terminé. Un événement « démarré » est toujours émis avant « déclenché » du même instant. Le jeu s'abonne à une action et à un événement, et reçoit la valeur, le temps écoulé et le temps passé en état déclenché.
+- **Réglages par joueur.** Une action peut déclarer qu'elle se déclenche en pause. Des correspondances peuvent être marquées « modifiables par le joueur » et leur choix est enregistré dans les réglages de l'utilisateur (dossier de réglages du greffon lu comme présent, contenu non lu) [à vérifier].
+- **Accessibilité.** Aucun mécanisme dédié (mains libres, appui prolongé remplacé, retour sonore) n'a été lu dans ces fichiers [à vérifier]. Les déclencheurs de maintien et de tape sont les seules briques d'aide à l'accès.
+
+### 17.2 La sauvegarde de partie
+
+- **Un emplacement nommé, des octets.** La sauvegarde est un tableau d'octets rangé sous un nom et pour un utilisateur ; l'interface du système de sauvegarde sait : tester l'existence, lister les noms, sauver, charger, supprimer, en versions bloquantes et asynchrones avec rappels. Une version de base écrit un fichier par emplacement dans le dossier de données du joueur ; une plateforme peut fournir son propre système (consoles, nuage).
+- **Format.** Le jeu sérialise un objet de sauvegarde dans un tampon, précédé d'un en-tête de version : étiquette de type de fichier, version du format, version du paquet et du moteur qui a écrit, versions personnalisées de chaque système, nom de la classe de sauvegarde. Le commentaire du code dit que cet en-tête sert au moteur et que le jeu doit porter sa **propre** version dans l'objet. La migration d'une ancienne sauvegarde est donc l'affaire du jeu.
+- **Écriture non atomique.** Le chemin lu écrit directement dans le fichier de l'emplacement par un écrivain de fichier standard, sans fichier temporaire ni renommage (aucun n'apparaît dans les fonctions lues ; le comportement de l'écrivain de plus bas niveau n'a pas été lu [à vérifier]). Un arrêt pendant l'écriture peut laisser une sauvegarde tronquée (SCR-F15).
+- **Asynchronisme.** Les versions asynchrones passent par des tâches et des rappels ; la version bloquante du chemin de base reste appelable depuis le thread de jeu.
+- **Emplacement sur Mac.** Dans le dossier de données de l'utilisateur, voir `jeu-livre`, section 7 (nom de société figé dans le chemin).
+
+### 17.3 Défauts et exigences ajoutés
+
+| Id | Défaut | Mécanisme en cause | Conséquence | Réf. D1–D16 | Gravité |
+|----|--------|--------------------|-------------|:---:|:---:|
+| `SCR-F15` | La sauvegarde de partie est écrite en place, sans fichier temporaire ni renommage | L'écrivain de fichier standard est ouvert sur le fichier de l'emplacement | Une panne ou un arrêt en cours d'écriture détruit la partie précédente | D13 | haute |
+| `SCR-F16` | Le format ne porte pas de migration : seule la version du moteur et de ses systèmes est enregistrée ; celle du jeu est l'affaire du jeu | Commentaire du code : le jeu met sa propre version dans l'objet | Chaque jeu réinvente la compatibilité de ses sauvegardes | hors liste | moyenne |
+| `SCR-F17` | Les entrées avancées sont un système de plus à apprendre et à relier à la main (action, contexte, modificateurs, déclencheurs, abonnements) | Assemblage de nombreux objets de données | Mise en place longue pour un contrôleur simple ; erreurs silencieuses d'un contexte oublié | hors liste | basse |
+
+- **EX-23** Une sauvegarde de partie s'écrit de façon à ne jamais détruire la précédente en cas d'arrêt, et se fait en arrière-plan sans bloquer une image.
+- **EX-24** Le format de sauvegarde porte une version du jeu et un chemin de migration déclaré.
+- **EX-25** Les entrées se décrivent par actions nommées, avec des contextes empilés par priorité, une valeur typée, et des états lisibles (démarré, en cours, terminé, annulé), sans que le jeu ne lise jamais une touche.
+- **EX-26** Un joueur peut remapper chaque action, et le choix survit à une mise à jour du jeu.
+- **Q-13** Les entrées de jeu et le remappage forment-ils un seul module ou deux ?
+- **Q-14** La sauvegarde s'étend-elle d'office à tous les composants marqués, ou le jeu choisit-il ce qu'il sauve ?
+

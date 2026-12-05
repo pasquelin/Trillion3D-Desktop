@@ -25,6 +25,7 @@ audio
 particules
 terrain-et-vegetation
 script-et-code-de-jeu
+jeu-livre
 reseau
 geometrie-virtualisee
 ombres-virtuelles
