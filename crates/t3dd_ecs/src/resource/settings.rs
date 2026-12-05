@@ -178,19 +178,11 @@ impl World {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
-        let sets = copies.into_sets();
+        let (sets, ranks) = copies.into_parts();
         let changed = sets
             .iter()
             .map(|set| {
                 FieldBits::for_fields(set.as_ref().map_or(0, |set| set.decl().settings.len()))
-            })
-            .collect();
-        let ranks = sets
-            .iter()
-            .enumerate()
-            .filter_map(|(at, set)| {
-                set.as_ref()
-                    .map(|set| (declaration_address(set.decl()), at))
             })
             .collect();
         *self

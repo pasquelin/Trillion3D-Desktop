@@ -236,6 +236,9 @@ impl SettingsVersion {
     }
 }
 
+/// The rank of the copy of each set, by the address of its declaration.
+pub type CopyRanks = FastMap<usize, usize>;
+
 /// The copies of every set for a world, an output or a user profile that is born, with the
 /// changed fields of each: what an owner that is not a world of the ECS keeps, and what a
 /// world takes its resources from before its step 0.
@@ -247,7 +250,7 @@ pub struct PublishedCopies {
     changed: Vec<FieldBits>,
     /// The rank of the copy of each set, by the address of its declaration, made as the
     /// copies are placed: a reader that names a set finds its copy without a search.
-    ranks: FastMap<usize, usize>,
+    ranks: CopyRanks,
     /// The rank of each set whose changed bits a buffer raised, once each, since the last
     /// `clear_changed`: the next one clears these sets only, never a walk of every set. Room
     /// for every set is reserved as the copies are placed: applying a buffer never grows it.
@@ -301,9 +304,11 @@ impl PublishedCopies {
     /// Takes the copies, to insert them as the resources of a world: indexed by the rank of
     /// their set in the registry, the rank `TrackDelta::set_rank` gives, so that the world
     /// applies its buffers at step 1c by that rank, without a search. A set the context does
-    /// not receive is `None`.
-    pub fn into_sets(self) -> Vec<Option<Box<dyn SettingSetValue>>> {
-        self.sets
+    /// not receive is `None`. With them, the rank of each copy by the address of its
+    /// declaration, the table made as the copies were placed: the world takes it as it is,
+    /// never making it again.
+    pub fn into_parts(self) -> (Vec<Option<Box<dyn SettingSetValue>>>, CopyRanks) {
+        (self.sets, self.ranks)
     }
 
     /// The rank of the copy of `set`: one read of the table, never a walk of the copies.
@@ -473,6 +478,36 @@ mod tests {
         assert_eq!(changed(ProbeSettings::DECL), Some(true));
         assert_eq!(changed(OtherSettings::DECL), Some(false));
         assert_eq!(changed(AbsentSettings::DECL), None);
+    }
+
+    #[test]
+    fn the_table_taken_with_the_copies_gives_the_rank_of_each() {
+        // Two sets at ranks apart, holes between them: the table handed over with the copies
+        // gives each set the rank of its copy, and nothing for a set no copy holds.
+        let mut copies = PublishedCopies::default();
+        copies.push(2, copy_of(ProbeSettings::DECL));
+        copies.push(5, copy_of(OtherSettings::DECL));
+        let (sets, ranks) = copies.into_parts();
+        assert_eq!(sets.len(), 6);
+        assert_eq!(ranks.len(), 2);
+        for (at, copy) in sets.iter().enumerate() {
+            if let Some(copy) = copy {
+                assert_eq!(
+                    ranks.get(&declaration_address(copy.decl())),
+                    Some(&at),
+                    "rank {at}"
+                );
+            }
+        }
+        assert_eq!(
+            ranks.get(&declaration_address(ProbeSettings::DECL)),
+            Some(&2)
+        );
+        assert_eq!(
+            ranks.get(&declaration_address(OtherSettings::DECL)),
+            Some(&5)
+        );
+        assert_eq!(ranks.get(&declaration_address(AbsentSettings::DECL)), None);
     }
 
     #[test]
