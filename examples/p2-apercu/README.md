@@ -135,7 +135,9 @@ key, a button, a row of a menu or a gesture of the mouse calls it by its name
 (`session::Session`, which the registry reads as the world of its track); its answer is written in
 the log. Not every gesture is a command yet: what only changes the editor's own layout (fold a
 section, drag an edge, detach a panel, open or close a document, type a search before it is kept…)
-changes it directly, and only the window plays the commands: no terminal, MCP nor UTCP opens the
+changes it directly; and a gesture left half done when a world starts to be made (a value dragged, a
+handle pulled, a colour picked) is put back on the world without a command (design §9, until step 6
+makes a gesture a transaction the engine cancels). Only the window plays the commands: no terminal, MCP nor UTCP opens the
 registry yet (both are steps of `docs/design/editeur.md` §13.1).
 
 | Command | Plays |

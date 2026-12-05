@@ -10044,8 +10044,8 @@ struct VectorPlayed {
 
 /// Gives `event` to the line of the vector of place `place` in `inputs`, laid where `ui` drew it:
 /// one not drawn (scrolled out of view) is laid nowhere, and so still ends a value typed, as
-/// leaving it does, validated and never lost. A vector the engine does not move only unfolds: a press elsewhere than on its name is taken
-/// and not given to it. Whether it took the event: a key or a text only while a value is typed
+/// leaving it does, validated and never lost. A vector the engine does not move only unfolds: a
+/// press elsewhere than on its name is taken and not given to it. Whether it took the event: a key or a text only while a value is typed
 /// (else it is a shortcut). None for no vector of that place.
 fn play_vector(
     inputs: &mut Inputs,
