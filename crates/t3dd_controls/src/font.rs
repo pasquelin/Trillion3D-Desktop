@@ -24,11 +24,19 @@ const LEFT_BIT: u8 = 1 << (GLYPH_WIDTH - 1);
 /// Fixed (format): the rows of a glyph, top first, as many as its dots down.
 const GLYPH_ROWS: usize = 7;
 
+/// Fixed (format): the sign of times, the one sign of the font outside ASCII.
+const TIMES_SIGN: char = '×';
+
+/// Fixed (format): the glyph of the sign of times, a small cross.
+const TIMES: [u8; GLYPH_ROWS] = [0, 0, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001];
+
+/// Fixed (format): the signs of ASCII, as many as its codes.
+const ASCII_CODES: usize = 128;
+
 /// Fixed (format): the font of dots, data of a drawing as the outlines of the icons are
-/// (docs/design/editeur.md §9, « Constantes gardées en dur »): each sign and its seven rows, top
-/// first; in a row, bit 4 is the leftmost dot.
+/// (docs/design/editeur.md §9, « Constantes gardées en dur »): each sign of ASCII it has and its
+/// seven rows, top first; in a row, bit 4 is the leftmost dot.
 const GLYPHS: &[(char, [u8; GLYPH_ROWS])] = &[
-    ('×', [0, 0, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001]),
     (
         '0',
         [
@@ -294,14 +302,30 @@ const GLYPHS: &[(char, [u8; GLYPH_ROWS])] = &[
 /// Fixed (format): the glyph of a sign the font does not have: `?`.
 const UNKNOWN: [u8; GLYPH_ROWS] = [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0, 0b00100];
 
+/// The glyphs of the font by the code of their sign, made once when compiled: the glyph of `?`
+/// where the font has none. A sign of [`GLYPHS`] outside ASCII does not compile.
+const BY_CODE: [[u8; GLYPH_ROWS]; ASCII_CODES] = {
+    let mut table = [UNKNOWN; ASCII_CODES];
+    let mut index = 0;
+    while index < GLYPHS.len() {
+        let (sign, rows) = GLYPHS[index];
+        assert!(sign.is_ascii(), "the font of dots holds signs of ASCII");
+        table[sign as usize] = rows;
+        index += 1;
+    }
+    table
+};
+
 /// The glyph of `character`: a small letter drawn as its capital, `?` for a sign the font does
-/// not have.
+/// not have. Read in a table by its code, never searched.
 fn glyph(character: char) -> [u8; GLYPH_ROWS] {
-    let character = character.to_ascii_uppercase();
-    GLYPHS
-        .iter()
-        .find(|(sign, _)| *sign == character)
-        .map_or(UNKNOWN, |(_, rows)| *rows)
+    if character == TIMES_SIGN {
+        return TIMES;
+    }
+    if !character.is_ascii() {
+        return UNKNOWN;
+    }
+    BY_CODE[usize::from(character.to_ascii_uppercase() as u8)]
 }
 
 /// The width of `text`, in dots.
@@ -347,6 +371,17 @@ mod tests {
     fn every_glyph_fits_its_width() {
         for character in "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ× .,:-+=/|()%?".chars() {
             assert!(glyph(character).iter().all(|row| *row < 1 << GLYPH_WIDTH));
+        }
+    }
+
+    #[test]
+    fn every_sign_of_the_font_is_read_by_its_code() {
+        for (sign, rows) in GLYPHS {
+            assert_eq!(glyph(*sign), *rows, "{sign}");
+        }
+        assert_eq!(glyph('×'), TIMES);
+        for other in ['é', '\u{7f}', '\0', '\u{10ffff}'] {
+            assert_eq!(glyph(other), UNKNOWN, "{other:?}");
         }
     }
 

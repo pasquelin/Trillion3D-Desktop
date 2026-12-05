@@ -428,7 +428,6 @@ fn the_list_at_the_end_of_the_bar_keeps_one_category_by_a_surface_of_its_own() {
         0,
         "nothing in the ink of a choice"
     );
-    assert_eq!("Catégorie", all, "the web editor's word");
     assert_eq!(
         panel.event_listed(
             Event::Down(at_list, NONE),

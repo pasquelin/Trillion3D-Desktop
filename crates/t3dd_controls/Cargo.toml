@@ -21,8 +21,9 @@ public-deps = ["t3dd_settings", "t3dd_reflect"]
 
 # The module "controls" (docs/design/editeur.md §3.2, « Ce que déclarent les crates »): on the
 # hosts « game » and « editor »; a new project does not take it while `t3dd_ui` does not serve it
-# (§3.14). Taken, it is on: it costs nothing while no control is shown (no thread, no memory but
-# that of the controls made), which the test `controls_taken_and_unused_cost_nothing` proves.
+# (§3.14). Taken, it is on: while no control is shown it costs its settings in the registry, as any
+# module does, and nothing else (no thread, no memory but that of the controls made), which the
+# test `controls_taken_and_unused_cost_nothing` proves.
 [package.metadata.t3dd.module]
 name = "controls"
 hosts = ["game", "editor"]
@@ -41,7 +42,8 @@ t3dd_settings = { path = "../t3dd_settings" }
 # drawn are drawn again with no allocation.
 [dev-dependencies]
 allocation-counter = { workspace = true }
-# For the tests of the settings only: the kinds and profiles of the hosts a registry is built for.
+# For the tests of the settings and of the module only: the kinds and profiles of the hosts a
+# registry is built for.
 t3dd_base = { path = "../t3dd_base" }
 
 [lints]
