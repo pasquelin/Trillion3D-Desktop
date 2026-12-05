@@ -123,6 +123,17 @@ impl WorkerArena {
     /// unused tail of an earlier chunk of the same stage counts as used. A stage that
     /// outgrows its chunk thus reads a little high, once; the reset that follows keeps the
     /// largest chunk only, and the next stages read exactly.
+    ///
+    /// No reset while a task still holds what it placed: the compiler refuses it.
+    ///
+    /// ```compile_fail,E0502
+    /// let mut arena = t3dd_alloc::WorkerArena::new(t3dd_alloc::declare_account("doc.reset")?, 4096);
+    /// let scratch = arena.lend();
+    /// let kept = scratch.alloc(1_u32);
+    /// let _ = arena.end_stage(None);
+    /// *kept = 2;
+    /// # Ok::<(), t3dd_alloc::AccountsFull>(())
+    /// ```
     pub fn end_stage(&mut self, trim: Option<TrimScope>) -> ArenaStageReport {
         let capacity = self.bump.allocated_bytes();
         let used = capacity.saturating_sub(self.bump.chunk_capacity());
@@ -257,6 +268,26 @@ pub struct ArenaStats {
 
 /// The arena of a worker, lent to one task for the time it runs (`'t`). Neither `Send`
 /// nor `Sync`: it never leaves the worker's thread.
+///
+/// ```compile_fail,E0277
+/// fn to_another_thread(_: impl Send) {}
+/// let arena = t3dd_alloc::WorkerArena::new(t3dd_alloc::declare_account("doc.send")?, 4096);
+/// to_another_thread(arena.lend());
+/// # Ok::<(), t3dd_alloc::AccountsFull>(())
+/// ```
+///
+/// ```compile_fail,E0277
+/// fn shared_between_threads(_: &impl Sync) {}
+/// let arena = t3dd_alloc::WorkerArena::new(t3dd_alloc::declare_account("doc.sync")?, 4096);
+/// shared_between_threads(&arena.lend());
+/// # Ok::<(), t3dd_alloc::AccountsFull>(())
+/// ```
+///
+/// # Panics
+///
+/// Each placement, and each growth of a [`ScratchVec`], panics when the size asked
+/// overflows what an allocation can name or the system refuses the memory, as the global
+/// heap's collections do.
 pub struct TaskScratch<'t> {
     bump: &'t Bump,
 }
@@ -313,8 +344,10 @@ impl<'t> TaskScratch<'t> {
     }
 }
 
-/// A growable vector in a task's arena. Growing copies into a larger place of the same
-/// arena; the old place is reclaimed at the reset, with the rest.
+/// A growable vector in a task's arena. Each growth at least doubles its capacity and copies
+/// its values, reusing their place while it is the last allocation of its chunk and the
+/// chunk has room. Else the place it leaves is reclaimed only at the reset: a capacity asked
+/// up front (`TaskScratch::vec_with_capacity`) spares the copies and the leftovers.
 pub struct ScratchVec<'t, T> {
     inner: bumpalo::collections::Vec<'t, T>,
 }
@@ -332,7 +365,7 @@ impl<'t, T> ScratchVec<'t, T> {
         self.inner.pop()
     }
 
-    /// Empties the vector, keeping its room.
+    /// Empties the vector, keeping its room; the destructor of each value runs.
     #[inline]
     pub fn clear(&mut self) {
         self.inner.clear();
@@ -388,7 +421,7 @@ impl<T> DerefMut for ScratchVec<'_, T> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::account::{AccountsFull, declare_account};
     use t3dd_base::{KIB, NanoDuration};
@@ -667,5 +700,43 @@ mod tests {
             (0, 0)
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_scratch_vector_pops_the_last_and_clears_all() -> Result<(), AccountsFull> {
+        let arena = WorkerArena::with_policy(
+            declare_account("test.arena.pop_clear")?,
+            4096,
+            keep(NanoDuration(u64::MAX)),
+        );
+        let scratch = arena.lend();
+        let mut values = scratch.vec_with_capacity(4);
+        for value in 1..=4_u32 {
+            values.push(value);
+        }
+        assert_eq!(values.pop(), Some(4));
+        assert_eq!(&*values, [1, 2, 3]);
+        values.clear();
+        assert!(values.is_empty());
+        assert_eq!(values.pop(), None);
+        values.push(9);
+        assert_eq!(values.into_slice(), [9]);
+        // Emptied, its values are dropped.
+        let drops = core::cell::Cell::new(0_u32);
+        let mut counted = scratch.vec();
+        counted.push(Dropped(&drops));
+        counted.push(Dropped(&drops));
+        counted.clear();
+        assert_eq!(drops.get(), 2);
+        Ok(())
+    }
+
+    /// A value that counts its drops; the pools' tests use it too.
+    pub(crate) struct Dropped<'a>(pub(crate) &'a core::cell::Cell<u32>);
+
+    impl Drop for Dropped<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
     }
 }

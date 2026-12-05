@@ -576,11 +576,17 @@ fn a_read_in_pause_is_answered() {
         let mut bench = Bench::new(2);
         let track = bench.track("l3b.paused_read", &[], true, Some(TALLY_READER));
         bench.step();
+        // No read ranged yet: no deadline written.
+        assert_eq!(bench.deadline(track), BoundaryDeadline::default());
         // A write and a read for the paused track: its lot of no step plays both, the read
         // after the write, though no node 2 runs.
         bench.call(track, "tally.digit.add", r#"{"digit": 6}"#);
         let read = bench.call(track, "tally.total.get", "{}");
         bench.step();
+        // The lot of no step wrote the deadline of the read it ranged: the end of a budget
+        // with a limit, on the clock of the registry.
+        assert_ne!(bench.deadline(track), BoundaryDeadline::default());
+        assert_ne!(bench.deadline(track).at(), Nanos(u64::MAX));
         let answer = bench.answer(read);
         assert_eq!(answer.status, Status::Done);
         assert_eq!(

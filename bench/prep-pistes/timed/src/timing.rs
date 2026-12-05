@@ -3,7 +3,7 @@
 //! out of the time, the case is told the sample starts, then runs one untimed pass. A pass is one
 //! image: every curve evaluated once.
 
-use crate::curves::Rng;
+use bench_runner::SplitMix64;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -73,14 +73,6 @@ fn calibrate(case: &mut Timed, warmup: Duration, sample: Duration) -> (u64, f64)
     )
 }
 
-/// A Fisher-Yates shuffle of `order` in place.
-fn draw_order(order: &mut [usize], rng: &mut Rng) {
-    for k in (1..order.len()).rev() {
-        // `k + 1` fits a u64, and the draw is at most `k`: no loss either way.
-        order.swap(k, rng.below(k as u64 + 1) as usize);
-    }
-}
-
 /// The samples of `cases`, in nanoseconds per pass, one entry per case in the order given.
 pub fn measure(cases: &mut [Timed], p: Protocol, label: &str) -> Vec<Value> {
     let mut passes = Vec::with_capacity(cases.len());
@@ -93,9 +85,9 @@ pub fn measure(cases: &mut [Timed], p: Protocol, label: &str) -> Vec<Value> {
         .map(|_| Vec::with_capacity(p.samples))
         .collect();
     let mut order: Vec<usize> = (0..cases.len()).collect();
-    let mut shuffle = Rng::new(p.order_seed, &format!("order {label}"));
+    let mut shuffle = SplitMix64::labelled(p.order_seed, &format!("order {label}"));
     for sample in 0..p.samples {
-        draw_order(&mut order, &mut shuffle);
+        shuffle.shuffle(&mut order);
         for &k in &order {
             let case = &mut cases[k];
             let count = passes[k].0;
@@ -132,7 +124,7 @@ mod tests {
     #[test]
     fn every_case_gets_its_samples_and_a_shuffle_keeps_every_case() {
         let mut order: Vec<usize> = (0..6).collect();
-        draw_order(&mut order, &mut Rng::new(1, "t"));
+        SplitMix64::labelled(1, "t").shuffle(&mut order);
         let mut sorted = order.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, (0..6).collect::<Vec<_>>());

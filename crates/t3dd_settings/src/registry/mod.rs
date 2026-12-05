@@ -443,13 +443,14 @@ impl SettingsRegistry {
     }
 
     /// The sets whose common values the last batch changed: for `settings_changed` of their
-    /// modules, with the changed fields and the running values.
+    /// modules, with the changed fields and the running values, in the order of their ranks.
+    /// Read from the list the pass kept of the sets it marked: never a walk of every set.
     pub fn changed_sets(
         &self,
     ) -> impl Iterator<Item = (&'static SettingSetDecl, &FieldBits, &dyn SettingSetValue)> {
-        self.sets
+        self.marked_sets()
             .iter()
-            .filter(|state| !state.changed.is_clear())
+            .filter_map(|&rank| self.sets.get(rank))
             .map(|state| (state.decl, &state.changed, &*state.reference))
     }
 

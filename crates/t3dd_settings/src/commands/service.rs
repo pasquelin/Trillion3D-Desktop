@@ -492,6 +492,13 @@ impl SettingsService {
 
     /// When the service next has work: entries waiting in its queue, or values an authority
     /// imposed or released (now); a fact that settles; a file of the player to write.
+    ///
+    /// A deadline equal to the instant of the lot (`begin_lot`) does not name an instant of the
+    /// clock: it says « the next lot has work », and is served by the next lot, whose node S1
+    /// applies what waited (a lot that then applies nothing is counted idle by the conductor,
+    /// `service_lots_idle`). Any other deadline is the instant of the clock at which a fact
+    /// settles or a file of the player is to be written. Once a lot applied what waited, and
+    /// with no fact nor file due, `None`.
     pub fn next_due(&self) -> Option<Nanos> {
         if !self.batch.entries.is_empty() || self.registry.has_imposed_work() {
             return Some(self.now);
@@ -512,8 +519,13 @@ impl SettingsService {
     /// Node S1: calls `setting.user.save` for each file of the player that is due and not being
     /// written, through `source`, the local source the facade keeps for the service (the one
     /// whose identity it gave `new`). A call refused at once is tried again
-    /// `setting.user_save_delay_ms` later.
-    pub fn start_due_saves(&mut self, commands: &Registry, source: &mut CallSource, now: Nanos) {
+    /// `setting.user_save_delay_ms` later. The writes started.
+    pub fn start_due_saves(
+        &mut self,
+        commands: &Registry,
+        source: &mut CallSource,
+        now: Nanos,
+    ) -> u32 {
         debug_assert_eq!(
             source.id(),
             self.saves,
@@ -526,6 +538,7 @@ impl SettingsService {
                 .is_none_or(|profile| registry.context_of(Address::User(profile)).is_some())
         });
         let delay = self.save_delay();
+        let mut started = 0_u32;
         for at in 0..self.users.len() {
             let save = self.users[at];
             if save.writing || save.due > now {
@@ -545,9 +558,11 @@ impl SettingsService {
                     held.due = Nanos(now.0.saturating_add(delay));
                 } else {
                     held.writing = true;
+                    started = started.saturating_add(1);
                 }
             }
         }
+        started
     }
 
     /// The files of the player to write, and those being written.
@@ -1223,5 +1238,25 @@ mod tests {
         // A lot without a write of it says nothing of it.
         series(&mut service, &[("probe.steps@two", 4)]);
         assert!(waits_of(&service, RING).is_empty());
+    }
+
+    #[test]
+    fn next_due_is_none_once_a_lot_applied_what_waited() {
+        let mut service = probe_service();
+        assert!(service.push(session("probe.ring@one", 5)).is_ok());
+        // Entries waiting: the next lot has work, said by the instant of the lot.
+        assert_eq!(service.next_due(), Some(service.now));
+        service.apply_waiting();
+        // Applied: nothing more is due, no fact settling and no file to write.
+        assert_eq!(service.next_due(), None);
+        let _ = service.registry.close_pass(&mut service.out);
+        service.open = false;
+        // A file of the player to write: its instant, once what waited is applied.
+        service.mark_user_changed(None);
+        let save = service.user_saves().first().map(|save| save.due);
+        assert!(save.is_some_and(|due| due > service.now));
+        assert!(service.push(session("probe.ring@one", 6)).is_ok());
+        service.apply_waiting();
+        assert_eq!(service.next_due(), save);
     }
 }

@@ -88,4 +88,17 @@ impl<T> FlatStore<T> {
     pub(super) fn give_back_all(&self, account: MemoryAccount) {
         account.block_given_back(self.slots.len().saturating_mul(size_of::<Slot<T>>()));
     }
+
+    /// Brings the occupant of `handle` to the last generation and returns its new handle,
+    /// for the test of retired slots: two billion insertions would take too long.
+    #[cfg(test)]
+    pub(super) fn spend_generation_for_test(&mut self, handle: RawHandle) -> Option<RawHandle> {
+        let last = core::num::NonZeroU32::new(u32::MAX)?;
+        let slot = self.slots.get_mut(usize::try_from(handle.index()).ok()?)?;
+        let Slot::Occupied { generation, .. } = slot else {
+            return None;
+        };
+        *generation = last;
+        Some(RawHandle::new(handle.index(), last))
+    }
 }

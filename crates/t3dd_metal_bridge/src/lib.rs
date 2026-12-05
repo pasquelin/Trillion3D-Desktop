@@ -76,10 +76,11 @@ pub use device::{
     adapters, kept_at_close, open,
 };
 pub use encode::{
-    BufferCopy, BufferToTexture, ClearColor, CommandPool, NativeBatch, ReadSource, SpentBatch,
+    APPLE_COLOR_TARGETS_PER_PASS, BufferCopy, BufferFill, BufferToTexture, ClearColor, CommandPool,
+    NativeBatch, ReadSource, SpentBatch, TextureCopy, TextureToBuffer,
 };
 pub use epoch::{BatchKind, KeptObjects, KeptStale, KeptVerifyError, ServiceReport};
-pub use event::{WakeOutcome, Watcher};
+pub use event::{WakeOutcome, WatchBell, Watcher};
 pub use full_screen_head::{
     BarRead, BarState, BarValues, BarWindowSeen, ContentIn, FullScreenHead, GiveBackOrder,
     GiveBackPlan, GiveBackRead, HeadAnswer, HeadBack, HeadGivenBack, HeadPlan, HeadRead, HeadStep,
@@ -104,7 +105,10 @@ pub use surface::{
 };
 pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
 pub use times::{HISTORY_PARTS, PresentedKind, PresentedTime, PresentedTimesMode};
-pub use upload::{RegionOutcome, UploadFull, UploadRing, UploadSlice, upload_slice_alignment};
+pub use upload::{
+    RegionOutcome, RetireOutcome, SliceRefused, UploadFull, UploadRing, UploadSlice,
+    upload_slice_alignment,
+};
 pub use window_buttons::{
     ButtonsPlacement, PlaceNumbers, RectPt, TitleBarPlace, TitleBarPlan, TitleBarRead,
     TitleBarStep, TitleBarWrite, place_system_buttons, restore_system_buttons,

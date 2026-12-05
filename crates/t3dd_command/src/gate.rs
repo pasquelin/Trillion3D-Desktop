@@ -1203,6 +1203,7 @@ impl Registry {
                 source.next_play_seq(),
             ),
         };
+        source.stamped_play = true;
         Ok(PlayStamp {
             player,
             source: stamp_source,

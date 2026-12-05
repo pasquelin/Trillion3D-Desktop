@@ -1341,12 +1341,14 @@ traite selon sa nature :
   du moteur que le début de la fabrication annule par le moteur lui-même. Les autres remises en place
   (Échap, perte du focus pendant un geste) restent des commandes ;
 - (b) **un texte en cours de frappe** — le nom dans les Détails, le renommage d'une ligne de l'arbre, la
-  position tapée, la saisie hexadécimale ou par canal de la couleur — **n'est pas jeté** : le champ garde
-  son texte, grisé, sa validation refusée par la même règle (`Editor::edits_refused`), et il est rendu à
-  la personne à la fin de la fabrication, où quitter le champ le valide (spec §18.5, « quitter un champ le
-  valide, il ne l'abandonne pas » ; la perte d'activation de la fenêtre laisse le champ en saisie).
-  Décision du conducteur, en cours de code sur la branche de la finition (M1 de la conformité). Le
-  passage de la tête `90e4c6d5e`, qui abandonne aussi le texte, n'est pas conforme à ce point ;
+  position tapée, la saisie hexadécimale ou par canal de la couleur — **n'est pas jeté** : il est validé au
+  moment où la fenêtre appelle la demande du monde, comme quand on quitte le champ (spec §18.5), chacun par
+  sa commande ordinaire et pour l'entité pour laquelle il a été tapé, appliqué avant le monde par la même
+  frontière ; aucun champ ne reste grisé en saisie. Un sélecteur de couleur où l'on tape se ferme en gardant
+  sa couleur. Un texte commencé après cet appel, dans la même image, est abandonné comme un geste. Le
+  terminal (pas 3) passera par le même point. Décision du conducteur (DEC-090), précisée le 2026-12-05
+  après la relecture de la voie grise, qui perdait ou détournait le texte ; codée sur la branche de la
+  finition (`Running::leave_typed_edits`, `Action::asks_world`) ;
 - (c) **une touche qui modifie le monde ne fait rien pendant une fabrication** (décision du conducteur,
   DEC-090) : sa commande, refusée, laisse remonter la touche (EX-42) ; la ligne du menu qui la porte est grisée et dit pourquoi
   (« monde en fabrication »), comme les contrôles de la vue, la palette, l'Historique et les champs ;
@@ -1431,6 +1433,6 @@ et le bloc « Validation » ne changent pas.
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
 
-- Statut :
-- Date :
-- Décision et remarques :
+- Statut : VALIDÉ
+- Date : 2026-12-05
+- Décision et remarques : validé par le mainteneur, questionnaire du 2026-12-05 (DEC-289) ; lignes écrites à sa demande par l'agent qui conduit, comme pour les designs de P1 (DEC-225).

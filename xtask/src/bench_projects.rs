@@ -26,7 +26,7 @@ use conformity_check::toml_document::{Document, Value};
 use crate::crate_graph::maintainer_rules::BENCH_LICENCE_EXCLUSIONS;
 use crate::error::{Error, Result};
 use crate::process::{self, say};
-use crate::workspace::MANIFEST;
+use crate::workspace::{MANIFEST, METADATA_FORMAT_VERSION};
 
 /// The folder of the projects, relative to the root of the repository.
 const BENCH: &str = "bench";
@@ -219,7 +219,8 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
         return Ok(Outcome::Failed(failed));
     }
     let reading = process::cargo()
-        .args(["metadata", "--locked", "--format-version", "1"])
+        .args(["metadata", "--locked", "--format-version"])
+        .arg(METADATA_FORMAT_VERSION)
         .current_dir(&folder)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

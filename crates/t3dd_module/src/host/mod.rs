@@ -153,6 +153,8 @@ struct Hosted {
     /// `serve` gave it (`RunningModule::service_due`): cleared at node S3 once passed, before
     /// the `serve` it causes, and when the value of its life running falls.
     due: Option<Nanos>,
+    /// The life whose due given already passed was said in the journal: once per life.
+    past_due_said: u32,
 }
 
 /// An offer a module takes: the place of the module that makes it, and the rank of the offer
@@ -251,6 +253,17 @@ pub struct ModuleHost {
     nearest_due: Option<Nanos>,
     /// Whether a due of a module changed since the nearest was made.
     dues_changed: bool,
+    /// The instant a switch-on that waits for a thread of an earlier life or for an offer held
+    /// is looked at again (`module.start_wait_look_us`, or sooner when the thread or the offer
+    /// passes its time): part of `service_due`; `None` while no switch-on waits so.
+    wait_due: Option<Nanos>,
+    /// The nominal step of the main track, given by node S3 before each pass
+    /// (`set_main_step`): the default of the gap of a due passed and of the look at a wait.
+    main_step: Option<NanoDuration>,
+    /// `module.service_min_gap_us` in force; `None`: one nominal step of the main track.
+    min_gap: Option<NanoDuration>,
+    /// `module.start_wait_look_us` in force; `None`: one nominal step of the main track.
+    wait_look: Option<NanoDuration>,
 }
 
 impl core::fmt::Debug for ModuleHost {
@@ -331,6 +344,7 @@ impl ModuleHost {
                 suppliers: Vec::new(),
                 offer_list: None,
                 due: None,
+                past_due_said: 0,
             });
         }
         check_names(&modules)?;
@@ -494,14 +508,37 @@ impl ModuleHost {
             settings_owed: false,
             nearest_due: None,
             dues_changed: false,
+            wait_due: None,
+            main_step: None,
+            min_gap: None,
+            wait_look: None,
         })
     }
 
-    /// The nearest of the dues of the modules running: the instant, on the clock of the engine,
-    /// at which node S3 serves a module again without a request; `None` for none. Node S3 writes
-    /// it in the load of the main track at the end of each pass (`MainServiceLoad::modules_due`).
+    /// The nearest of the dues of the modules running and of the look at a switch-on that
+    /// waits: the instant, on the clock of the engine, at which node S3 serves again without a
+    /// request; `None` for none. Node S3 writes it in the load of the main track at the end of
+    /// each pass (`MainServiceLoad::modules_due`).
     pub fn service_due(&self) -> Option<Nanos> {
-        self.nearest_due
+        match (self.nearest_due, self.wait_due) {
+            (Some(due), Some(wait)) => Some(due.min(wait)),
+            (due, wait) => due.or(wait),
+        }
+    }
+
+    /// The nominal step of the main track, `step`: the default of the gap after the service of
+    /// a module whose due had passed (`module.service_min_gap_us`) and of the look at a
+    /// switch-on that waits (`module.start_wait_look_us`). Given by node S3 before each pass:
+    /// one store.
+    pub fn set_main_step(&mut self, step: NanoDuration) {
+        self.main_step = Some(step);
+    }
+
+    /// The gap of `own`, the value of its setting, or else one nominal step of the main track,
+    /// or else, before node S3 gave one, the least the setting admits.
+    fn gap_or_step(&self, own: Option<NanoDuration>) -> NanoDuration {
+        own.or(self.main_step)
+            .unwrap_or(crate::settings::SERVICE_GAP_LEAST)
     }
 
     /// Writes `due` in the case of the module at `place`: at a change only, the board told and

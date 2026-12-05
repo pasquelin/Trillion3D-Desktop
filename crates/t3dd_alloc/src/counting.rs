@@ -1,8 +1,8 @@
 //! The allocator that counts every allocation of the process, for the blocking test of
 //! criterion C-2: no allocation of the global heap in a frame in steady state. Tests only,
-//! behind the option `counting`; it wraps mimalloc, so the counted program runs on the
-//! allocator it ships with (in WebAssembly, the target's own allocator, mimalloc having
-//! no build there).
+//! behind the option `counting`. It wraps mimalloc (in WebAssembly, the target's own
+//! allocator, mimalloc having no build there): the allocator a program ships with, except
+//! on iOS, iPadOS and Android, where `memory.allocator = auto` ships the system's.
 //!
 //! The library (`cap`) writes the `unsafe` of the allocator trait; our code writes only the
 //! declaration, in the test program:
@@ -24,7 +24,8 @@ use mimalloc::MiMalloc as CountedAllocator;
 #[cfg(target_family = "wasm")]
 use std::alloc::System as CountedAllocator;
 
-/// The counting allocator: the engine's allocator wrapped by `cap`, with no limit.
+/// The counting allocator: mimalloc, or the target's own in WebAssembly, wrapped by `cap`,
+/// with no limit.
 pub type CountingAllocator = cap::Cap<CountedAllocator>;
 
 /// A counting allocator, for `install_counting_allocator!`.

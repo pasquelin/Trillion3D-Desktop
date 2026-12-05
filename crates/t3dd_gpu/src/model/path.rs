@@ -132,6 +132,8 @@ path_names! {
     ATOMIC64 = "atomic64",
     SHADER_INT64 = "shader_int64",
     TWO_WRITES = "two_writes",
+    DEPTH_COPY = "depth_copy",
+    WHOLE_SUBRESOURCE_COPY = "whole_subresource_copy",
     FORWARD_PROGRESS = "forward_progress",
     LOCK_FREE = "lock_free",
     EXTENDED_RANGE = "extended_range",
@@ -470,6 +472,11 @@ pub enum Technique {
     HdrOutput,
     /// The session of a headset.
     XrSession,
+    /// The copy of rows into a texture of depth.
+    DepthTextureCopy,
+    /// The copies out of a texture of depth: its reading into a buffer or a case, its copy
+    /// into another texture of depth of its format.
+    DepthTextureRead,
 }
 
 /// A link every generation speaks.
@@ -933,6 +940,31 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
         ],
         None,
     ),
+    // WebGPU writes no rows of a buffer into a texture of `depth32float`: a copy into one comes
+    // only from another texture of its format, which `depth_texture_read` carries.
+    unforced(
+        "depth_texture_copy",
+        [
+            &[link(PathId::DEPTH_COPY)],
+            &[link(PathId::DEPTH_COPY)],
+            &[link(PathId::WHOLE_SUBRESOURCE_COPY)],
+            KIT,
+            NONE,
+        ],
+        None,
+    ),
+    // WebGPU reads the aspect of depth of a texture into a buffer, and copies between two.
+    unforced(
+        "depth_texture_read",
+        [
+            &[link(PathId::DEPTH_COPY)],
+            &[link(PathId::DEPTH_COPY)],
+            &[link(PathId::WHOLE_SUBRESOURCE_COPY)],
+            KIT,
+            &[link(PathId::DEPTH_COPY)],
+        ],
+        None,
+    ),
 ];
 
 const _: () = {
@@ -972,7 +1004,7 @@ impl Technique {
     pub const COUNT: usize = Self::ALL.len();
 
     /// Fixed (structure): every capability, in the order of the table.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 30] = [
         Self::Binding,
         Self::QueueSync,
         Self::Cuts,
@@ -1001,6 +1033,8 @@ impl Technique {
         Self::ForwardProgress,
         Self::HdrOutput,
         Self::XrSession,
+        Self::DepthTextureCopy,
+        Self::DepthTextureRead,
     ];
 
     /// Its rank in the table.
@@ -1423,7 +1457,52 @@ mod tests {
             ],
             "-",
         ),
+        (
+            "depth_texture_copy",
+            [
+                "depth_copy",
+                "depth_copy",
+                "whole_subresource_copy",
+                "kit",
+                "-",
+            ],
+            "-",
+        ),
+        (
+            "depth_texture_read",
+            [
+                "depth_copy",
+                "depth_copy",
+                "whole_subresource_copy",
+                "kit",
+                "depth_copy",
+            ],
+            "-",
+        ),
     ];
+
+    #[test]
+    fn depth_copies_have_their_rows() {
+        let copy = Technique::named("depth_texture_copy");
+        let read = Technique::named("depth_texture_read");
+        assert_eq!(copy, Some(Technique::DepthTextureCopy));
+        assert_eq!(read, Some(Technique::DepthTextureRead));
+        for technique in [Technique::DepthTextureCopy, Technique::DepthTextureRead] {
+            let row = technique.row();
+            for family in [ApiFamily::Metal, ApiFamily::Vulkan, ApiFamily::D3d12] {
+                assert!(
+                    !row.cell(family).is_empty(),
+                    "{} has a link under {family:?}",
+                    row.capability
+                );
+            }
+            assert_eq!(row.fallback, None, "one path per API, no fallback");
+        }
+        // WebGPU reads a texture of depth and copies between two, but writes no rows into one.
+        let web = |technique: Technique| technique.row().cell(ApiFamily::WebGpu).len();
+        assert_eq!(web(Technique::DepthTextureRead), 1);
+        assert_eq!(web(Technique::DepthTextureCopy), 0);
+    }
 
     #[test]
     fn the_table_is_the_one_of_the_design() {

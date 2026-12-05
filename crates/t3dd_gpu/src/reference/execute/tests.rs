@@ -6,7 +6,7 @@ use crate::backend::objects::{NativePlacement, ObjectBackend};
 use crate::binding::{ViewDesc, ViewResource};
 use crate::device::GpuDevice;
 use crate::encode::ImageTape;
-use crate::encode::tests::Images;
+use crate::encode::tests::{Images, at_the_case_floor};
 use crate::memory::kinds::{BufferDesc, DeviceObject, MemoryKind, TextureDesc};
 use crate::model::handles::{BindIndex, BufferId, TextureId};
 use crate::queue::QueueRole;
@@ -515,9 +515,8 @@ fn a_clear_of_half_floats_writes_each_channel_on_sixteen_bits() {
 
 #[test]
 fn the_cases_of_the_images_refused_say_their_own_capacity() {
-    let mut options = DeviceOptions::default();
-    options.tapes.pools.max_per_queue = 1;
-    let device = device(&options);
+    // The fewest cases a device opens with: the places of one part beside the reservoirs.
+    let device = device(&at_the_case_floor(DeviceOptions::default(), 1));
     let target = buffer(&device, 16);
     let fill = tape(&device, |pass| pass.fill_buffer(whole(target, 16), 7));
     let mut held = Vec::new();
@@ -547,21 +546,38 @@ fn the_cases_of_the_images_refused_say_their_own_capacity() {
 
 #[test]
 fn a_discarded_batch_frees_its_case() {
-    let mut options = DeviceOptions::default();
-    options.tapes.pools.max_per_queue = 1;
+    let options = at_the_case_floor(DeviceOptions::default(), 1);
+    let cases = options.tapes.pools.max_per_queue;
     let device = device(&options);
     let target = buffer(&device, 16);
     let fill = tape(&device, |pass| pass.fill_buffer(whole(target, 16), 7));
     let (batch, report) = encoded(&device, &[&fill], BatchKind::Background);
     assert_eq!(report.refused, None);
-    // Its one case is held: a second batch is refused.
+    // Its background reserve, the one of the reservoir at its floor, is held: a second batch
+    // is refused before it takes a case.
     let (mut second, refused) = encoded(&device, &[&fill], BatchKind::Background);
-    assert!(matches!(refused.refused, Some(GpuError::TableFull { .. })));
+    assert!(matches!(
+        refused.refused,
+        Some(GpuError::PoolExhausted {
+            reservoir: "background",
+            ..
+        })
+    ));
     assert!(second.is_empty());
     let mut list = BatchList::with_capacity(1);
     assert!(list.push(batch).is_ok());
     assert_eq!(reference(&device).discard(&mut list), Ok(()));
     // Never executed; its case encodes the next one.
+    assert!(content(&device, target).iter().all(|byte| *byte == 0));
+    // Past the cases of the queue, each batch encoded then discarded: a case lost by a discard
+    // would refuse one of them.
+    for turn in 0..=cases {
+        let (batch, report) = encoded(&device, &[&fill], BatchKind::Background);
+        assert_eq!(report.refused, None, "turn {turn} of {cases} cases");
+        let mut list = BatchList::with_capacity(1);
+        assert!(list.push(batch).is_ok());
+        assert_eq!(reference(&device).discard(&mut list), Ok(()));
+    }
     assert!(content(&device, target).iter().all(|byte| *byte == 0));
     let report = reference(&device).encode(&[&fill], &device.handles(), 0, &mut second);
     assert_eq!(report.refused, None);
@@ -574,9 +590,9 @@ fn a_discarded_batch_frees_its_case() {
 
 #[test]
 fn a_batch_of_another_generation_is_refused() {
-    // One background case per queue: the batch after the discard takes the same case.
-    let mut options = DeviceOptions::default();
-    options.tapes.pools.max_per_queue = 1;
+    // The batches after the discard, each discarded in turn, come back to the same case.
+    let options = at_the_case_floor(DeviceOptions::default(), 1);
+    let cases = options.tapes.pools.max_per_queue;
     let device = device(&options);
     let target = buffer(&device, 16);
     let fill = tape(&device, |pass| pass.fill_buffer(whole(target, 16), 9));
@@ -588,9 +604,22 @@ fn a_batch_of_another_generation_is_refused() {
     let mut list = BatchList::with_capacity(1);
     assert!(list.push(batch).is_ok());
     assert_eq!(reference(&device).discard(&mut list), Ok(()));
-    let (next, report) = encoded(&device, &[&fill], BatchKind::Background);
-    assert_eq!(report.refused, None);
-    assert_eq!(next.named().map(|(at, ..)| at), Some(case));
+    let mut turns = 0;
+    let next = loop {
+        let (next, report) = encoded(&device, &[&fill], BatchKind::Background);
+        assert_eq!(report.refused, None);
+        if next.named().map(|(at, ..)| at) == Some(case) {
+            break next;
+        }
+        turns += 1;
+        assert!(
+            turns < cases,
+            "every case comes back within the cases of the queue"
+        );
+        let mut list = BatchList::with_capacity(1);
+        assert!(list.push(next).is_ok());
+        assert_eq!(reference(&device).discard(&mut list), Ok(()));
+    };
     // A copy of the old handle, after the discard: refused before anything, nothing executed,
     // the batch of the case left whole.
     let mut copy = NativeBatch::empty(BatchKind::Background, MAIN);

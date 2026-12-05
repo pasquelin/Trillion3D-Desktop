@@ -4,12 +4,15 @@
 //! the next step, `World::drain_sent_commands` walks the systems by rank, then their blocks in
 //! order, and for each command calls its drain function, monomorphized for its type, with
 //! `&C::Args`: it runs the command on `&mut World`, without serialization and without erasing
-//! the type of a value. Then the queues empty without giving back their capacity.
+//! the type of a value. Then the queues of the writers whose changes are applied empty without
+//! giving back their capacity.
 
 use core::any::{Any, TypeId};
 use core::marker::PhantomData;
 use core::sync::atomic::Ordering;
+use std::sync::Arc;
 
+use atomic_refcell::AtomicRefMut;
 use t3dd_command::{SentCommandSink, SystemSendable, run_sent};
 
 use crate::deferred::lanes::{Op, WriterTable, round};
@@ -126,60 +129,66 @@ impl World {
     /// Whether it ran one. When no system sent any, the borrow of the table and one read of the
     /// mark of each writer: the point of application already put those writers at rest.
     /// Allocates nothing of its own.
+    ///
+    /// The table of the writers stays in the world, borrowed for writing, while the commands
+    /// run. A command that reaches the table again finds it lent: a call that needs it is
+    /// refused as `Busy` (a rekey is refused before reaching it, by a graph bound or by the
+    /// second handle of the cells); a call that only reports on it or tidies it passes it by
+    /// (`sent_commands_pending` says none waits; the bytes held count none of the lanes, and a
+    /// trim gives none back).
+    /// Whatever way the drain ends, a command that panics included, the mark `sent` of every
+    /// writer is cleared, and each writer whose changes are applied has its lanes emptied and
+    /// is at rest; a writer whose changes still wait keeps its lanes for its point of
+    /// application. The commands not run yet are dropped, and none runs twice.
     pub fn drain_sent_commands(
         &mut self,
         sink: &mut dyn SentCommandSink,
     ) -> Result<bool, EcsError> {
-        // One borrow of the table, an atomic exchange no one contends: the table is shared with
-        // the nodes bound to the world, so `&mut self` does not reach it without one. Read, and
-        // taken out only when a system sent a command.
-        let mut table: WriterTable = {
-            let mut held = self
-                .cells
+        // The table is shared with the nodes bound to the world, so `&mut self` does not reach
+        // it without a borrow. A shared borrow reads the marks first: a step without a command
+        // sent ends there, without the second handle of the cells below and its count.
+        match self.cells.deferred.writers.try_borrow() {
+            Ok(table) if !any_sent(&table) => return Ok(false),
+            Ok(_) => {}
+            Err(_) => return Err(EcsError::Busy),
+        }
+        // A command reaches the whole world: the table, left in place, is borrowed through a
+        // second handle of the cells, which leaves `&mut self` to the commands; the round ends
+        // when the guard drops.
+        let cells = Arc::clone(&self.cells);
+        let mut held = SentRound(
+            cells
                 .deferred
                 .writers
                 .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?;
-            if !any_sent(&held) {
-                return Ok(false);
-            }
-            // The table leaves the world while its commands run on it: a command reaches the
-            // whole world, and the lanes are read meanwhile.
-            core::mem::take(&mut *held)
-        };
-        let outcome = self.run_sent_commands(&table, sink);
-        for writer in &mut table.writers {
-            writer.sent.store(false, Ordering::Release);
-            if writer.state.load(Ordering::Acquire) == round::APPLIED {
-                for lane in &mut writer.lanes {
-                    lane.log.get_mut().clear();
-                }
-                writer.state.store(round::IDLE, Ordering::Release);
-            }
-        }
-        match self.cells.deferred.writers.try_borrow_mut() {
-            Ok(mut cell) => *cell = table,
-            Err(_) => return Err(EcsError::Busy),
-        }
-        outcome.map(|()| true)
+                .map_err(|_| EcsError::Busy)?,
+        );
+        self.run_sent_commands(&mut held.0, sink).map(|()| true)
     }
 
-    /// Runs the commands of `table` in the order of the key.
+    /// Runs the commands of `table` in the order of the key. The drain holds the table alone:
+    /// its writers, their output by block and the records of their lanes are reached
+    /// without a borrow of their own; only the output still borrows each case it reads.
     fn run_sent_commands(
         &mut self,
-        table: &WriterTable,
+        table: &mut WriterTable,
         sink: &mut dyn SentCommandSink,
     ) -> Result<(), EcsError> {
         for &id in &table.order {
-            let Some(writer) = table.writers.get(usize::try_from(id).unwrap_or(usize::MAX)) else {
+            let Some(writer) = table
+                .writers
+                .get_mut(usize::try_from(id).unwrap_or(usize::MAX))
+            else {
                 continue;
             };
-            if !writer.sent.load(Ordering::Acquire) {
+            if !*writer.sent.get_mut() {
                 continue;
             }
-            let current = writer.round.load(Ordering::Acquire);
-            let cases = writer.cases.try_borrow().map_err(|_| EcsError::Busy)?;
-            for case in cases.read_in_order() {
+            let current = *writer.round.get_mut();
+            // `read_in_order` still borrows each case on its own and gives no value for a case
+            // lent; none can be while the drain holds the table. Were one met all the same, a
+            // fault of construction, it is refused as `Busy`, what this read has always given.
+            for case in writer.cases.get_mut().read_in_order() {
                 if !case.written {
                     continue;
                 }
@@ -189,11 +198,12 @@ impl World {
                 if span.round != current {
                     continue;
                 }
-                let lane = writer
+                let log = writer
                     .lanes
-                    .get(usize::try_from(span.participant).unwrap_or(usize::MAX))
-                    .ok_or(EcsError::NoSuchRow)?;
-                let log = lane.log.try_borrow().map_err(|_| EcsError::Busy)?;
+                    .get_mut(usize::try_from(span.participant).unwrap_or(usize::MAX))
+                    .ok_or(EcsError::NoSuchRow)?
+                    .log
+                    .get_mut();
                 let start = usize::try_from(span.start).map_err(|_| EcsError::Full)?;
                 let end = usize::try_from(span.end).map_err(|_| EcsError::Full)?;
                 for record in log.records.get(start..end).unwrap_or(&[]) {
@@ -211,11 +221,36 @@ impl World {
     }
 }
 
+/// The table of the writers held while their commands run. Dropped on every way out of the
+/// drain, an unwinding panic included: it leaves the writers as `World::drain_sent_commands`
+/// says, their lanes' capacity kept, then gives the table back.
+struct SentRound<'t>(AtomicRefMut<'t, WriterTable>);
+
+impl Drop for SentRound<'_> {
+    fn drop(&mut self) {
+        for writer in &mut self.0.writers {
+            // Written only where set: a writer that sent nothing keeps its cache line clean.
+            let sent = writer.sent.get_mut();
+            if *sent {
+                *sent = false;
+            }
+            let state = writer.state.get_mut();
+            if *state == round::APPLIED {
+                for lane in &mut writer.lanes {
+                    lane.log.get_mut().clear();
+                }
+                *state = round::IDLE;
+            }
+        }
+    }
+}
+
 /// Whether a writer of `table` sent a command the boundary has not run yet: one read of the
-/// mark of each writer.
+/// mark of each writer. Relaxed: the order comes from the borrow of the table, taken with
+/// acquire after the tasks that set the marks gave their own borrows back with release.
 fn any_sent(table: &WriterTable) -> bool {
     table
         .writers
         .iter()
-        .any(|writer| writer.sent.load(Ordering::Acquire))
+        .any(|writer| writer.sent.load(Ordering::Relaxed))
 }
