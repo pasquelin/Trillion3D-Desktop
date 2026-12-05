@@ -97,6 +97,10 @@ const _: () = assert!(
         && OBJECTS_HIGHEST as u64 + OBJECTS_HIGHEST as u64 <= COUNT_MAX
 );
 
+/// Fixed (format): the readings of the epochs `gpu.status` says: the time held, the batches
+/// open, those of the background, and the epochs said.
+pub(crate) const EPOCH_READINGS: usize = 4;
+
 /// Fixed (format): the account of the upload ring, and the name of its buffer.
 const UPLOAD_ACCOUNT: &str = "gpu.upload_ring";
 
@@ -1084,7 +1088,7 @@ impl GpuDevice {
     /// they had been held, in milliseconds (0 when they advanced or nothing was read), the
     /// batches open that held them, those of the background, and the epochs said by
     /// `gpu.epoch_stalled` since the opening. Four atomic loads.
-    pub fn epoch_reading(&self) -> [u64; 4] {
+    pub(crate) fn epoch_reading(&self) -> [u64; EPOCH_READINGS] {
         let objects = &self.objects;
         // Relaxed: counts shown, never a proof.
         [

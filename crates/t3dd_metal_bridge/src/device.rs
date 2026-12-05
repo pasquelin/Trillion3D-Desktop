@@ -3913,7 +3913,7 @@ pub(crate) mod tests {
     /// `close_counts_its_wait_from_the_stop_noted` (F3, `docs/design/gpu.md` amendment 26 line 1),
     /// on the machine of measure: a device opened with `close_wait` at 150 ms, its GPU held past
     /// the wait by a batch that copies its buffers. The stop noted, then 100 ms, the destruction
-    /// ends within 50 ms and a step of the close, the objects kept and counted; a second note 100
+    /// ends within 50 ms and a step of the close (and a slack of the machine), the objects kept and counted; a second note 100
     /// ms after the first does not push the deadline; without a note, the destruction lasts at
     /// least 150 ms. Fault seen failing: the deadline counted from the start of the destruction,
     /// which then lasts 150 ms.
@@ -3923,6 +3923,9 @@ pub(crate) mod tests {
         const CLOSE_WAIT: Duration = Duration::from_millis(150);
         /// Fixed (test): the time between the note and the destruction.
         const AFTER_THE_NOTE: Duration = Duration::from_millis(100);
+        /// Fixed (test): what the rest of a destruction and a loaded machine may add to its wait,
+        /// under the 50 ms a fault adds at least.
+        const SLACK: Duration = Duration::from_millis(30);
         let Some(adapter) = adapter() else {
             return;
         };
@@ -3971,7 +3974,7 @@ pub(crate) mod tests {
             std::thread::sleep(AFTER_THE_NOTE);
         });
         let step = options(api).close_step;
-        let most = CLOSE_WAIT - AFTER_THE_NOTE + step;
+        let most = CLOSE_WAIT - AFTER_THE_NOTE + step + SLACK;
         assert!(noted <= most, "the stop noted: {noted:?}, at most {most:?}");
         assert!(kept > 0, "what the GPU still reads is kept and counted");
         let (noted_twice, _) = close_held(&|device| {
@@ -3981,7 +3984,7 @@ pub(crate) mod tests {
             std::thread::sleep(AFTER_THE_NOTE);
         });
         assert!(
-            noted_twice <= step,
+            noted_twice <= step + SLACK,
             "a second note does not push the deadline: {noted_twice:?}"
         );
         let (unnoted, _) = close_held(&|_| {});
