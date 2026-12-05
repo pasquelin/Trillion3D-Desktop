@@ -1,21 +1,28 @@
 //! The cases of copies, fills, clears and uploads.
 
+use crate::backend::submit::SkipReason;
 use crate::conformance::cuts::{AFTER_COLOUR, AFTER_COPY, layout};
 use crate::conformance::{CaseFailure, CaseOutcome, Stage, every_word_is, footprint, holds, whole};
 use crate::memory::kinds::{TextureFormat, TextureUsage};
+use crate::memory::range_buffer::RangeBuffer;
+use crate::model::error::GpuError;
 use crate::queue::QueueRole;
 use crate::readback::ReadSource;
 use crate::tape::cut::Layout;
 use crate::tape::format::{
-    BufferCopy, BufferRange, BufferTexels, ColorAttachment, LoadAction, RenderPassDesc,
+    BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, LoadAction, RenderPassDesc,
     StoreAction, TextureCopy, TextureRegion,
 };
 use crate::tape::recorder::PassRecorder;
 
 /// Fixed (format): the bytes of the buffers of the cases of copies and fills.
 const BUFFER_BYTES: u64 = 64;
-/// Fixed (format): the word a buffer is filled with first.
+/// Fixed (format): the word a buffer is filled with first, by the case of fills.
 const FIRST_WORD: u32 = 0x5A5A_C3C3;
+/// Fixed (format): the word the case of copies fills its buffer with before them, its four
+/// bytes alike, which a realization that fills by bytes writes too: only the case of fills
+/// waits for a fill of words.
+const COPIED_OVER_WORD: u32 = 0x5A5A_5A5A;
 /// Fixed (format): the word a range of it is filled with next.
 const SECOND_WORD: u32 = 0x0F1E_2D3C;
 /// Fixed (format): where the range filled or copied over starts, and its bytes.
@@ -30,6 +37,18 @@ const CLEARED_EXTENT: [u32; 2] = [4, 4];
 const CLEAR_COLOUR: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
 /// Fixed (format): that colour as texels of `rgba8_unorm`.
 const CLEARED_TEXEL: [u8; 4] = [255, 0, 255, 255];
+/// Fixed (format): the word of the fill of one byte value, its four bytes alike, which a fill
+/// of bytes writes as a fill of words does.
+const ONE_BYTE_WORD: u32 = 0xA5A5_A5A5;
+/// Fixed (format): the texels of the narrow texture read back whole, a row of three texels of
+/// four bytes that no copy step of an API divides.
+const NARROW_EXTENT: [u32; 2] = [3, 3];
+/// Fixed (format): the bytes of the range of the case of the copy step, and where in it the
+/// bytes written off the step lie.
+const STEP_RANGE: (u64, u64, u64) = (32, 3, 3);
+/// Fixed (format): the bytes of the buffer of ranges of that case, room enough that the
+/// sub-allocator finds the range in its classes.
+const STEP_BUFFER_BYTES: u64 = 256;
 /// Fixed (format): the uploads of the case of the slices, each in steps of the alignment
 /// of the slices of the ring, so that each slice ends where the next begins: an overlap of a
 /// single byte shows.
@@ -74,7 +93,7 @@ pub(super) fn buffer_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFail
     let sent = pattern(bytes);
     let source = ReadSource::Buffer(whole(second, BUFFER_BYTES));
     let (tape, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
-        pass.fill_buffer(whole(first, BUFFER_BYTES), FIRST_WORD);
+        pass.fill_buffer(whole(first, BUFFER_BYTES), COPIED_OVER_WORD);
         pass.cuts(&[AFTER_COPY]);
         let from = upload(pass, &sent)?;
         pass.copy_buffer(&BufferCopy {
@@ -96,7 +115,7 @@ pub(super) fn buffer_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFail
     let read = stage.read(ticket, BUFFER_BYTES)?;
     let (head, middle, tail) = around_middle(&read);
     holds(
-        every_word_is(head, FIRST_WORD),
+        every_word_is(head, COPIED_OVER_WORD),
         "the fill stays before the copy",
     )?;
     holds(
@@ -104,7 +123,7 @@ pub(super) fn buffer_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFail
         "the bytes uploaded arrive at their offset",
     )?;
     holds(
-        every_word_is(tail, FIRST_WORD),
+        every_word_is(tail, COPIED_OVER_WORD),
         "the fill stays after the copy",
     )?;
     Ok(CaseOutcome::Played {
@@ -195,9 +214,25 @@ pub(super) fn buffer_fill(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFail
         pass.cuts(&[AFTER_COPY]);
         Ok(())
     })?;
-    let value = stage.run(QueueRole::Main, &[&tape])?;
+    let (batch, report) = stage.encode(QueueRole::Main, &[&tape])?;
+    let value = stage.submit(QueueRole::Main, batch, &[])?;
     stage.reach(QueueRole::Main, value)?;
     let read = stage.read(ticket, BUFFER_BYTES)?;
+    // A fill of a word whose bytes differ, skipped by its path where the API fills by bytes
+    // until the kernel that writes it: said, and nothing else skipped.
+    if let Some(skipped) = report.first_skip {
+        let blocked = report.skipped[SkipReason::PathBlocked as usize];
+        return if matches!(skipped, GpuError::PathBlocked { .. })
+            && blocked > 0
+            && report.skipped.iter().sum::<u32>() == blocked
+        {
+            Ok(CaseOutcome::SkippedAndCounted {
+                reason: SkipReason::PathBlocked,
+            })
+        } else {
+            Err(CaseFailure::refused("every fill is encoded", skipped))
+        };
+    }
     let (head, middle, tail) = around_middle(&read);
     holds(
         every_word_is(head, FIRST_WORD),
@@ -214,6 +249,240 @@ pub(super) fn buffer_fill(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFail
     Ok(CaseOutcome::Played {
         footprint: footprint(&read),
     })
+}
+
+/// A buffer filled whole with a word of one byte value: every word holds it.
+pub(super) fn one_byte_fill(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+    let filled = stage.copy_buffer(BUFFER_BYTES)?;
+    let source = ReadSource::Buffer(whole(filled, BUFFER_BYTES));
+    let (tape, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
+        pass.fill_buffer(whole(filled, BUFFER_BYTES), ONE_BYTE_WORD);
+        pass.cuts(&[AFTER_COPY]);
+        Ok(())
+    })?;
+    let value = stage.run(QueueRole::Main, &[&tape])?;
+    stage.reach(QueueRole::Main, value)?;
+    let read = stage.read(ticket, BUFFER_BYTES)?;
+    holds(
+        every_word_is(&read, ONE_BYTE_WORD),
+        "a fill of one byte value writes every word",
+    )?;
+    Ok(CaseOutcome::Played {
+        footprint: footprint(&read),
+    })
+}
+
+/// Fixed (format): what a case says when the rows it lays do not fit in the memory of the
+/// process, or a row is empty or wider than its step.
+const ROWS_UNLAID: &str = "the rows of the case are laid in the memory of the process";
+
+/// The rows of `texels`, `row` bytes each, laid every `pitch` bytes: the bytes between two rows
+/// left 0. A row empty or wider than its step, or rows past the memory of the process, fail the
+/// case.
+fn spaced(texels: &[u8], row: u64, pitch: u64, rows: u64) -> Result<Vec<u8>, CaseFailure> {
+    let unlaid = || CaseFailure::because(ROWS_UNLAID);
+    let laid_bytes = pitch
+        .checked_mul(rows)
+        .and_then(|bytes| usize::try_from(bytes).ok())
+        .ok_or_else(unlaid)?;
+    let row = usize::try_from(row).map_err(|_| unlaid())?;
+    let pitch = usize::try_from(pitch).map_err(|_| unlaid())?;
+    holds(row > 0 && row <= pitch, ROWS_UNLAID)?;
+    let mut laid = vec![0; laid_bytes];
+    for (place, each) in laid.chunks_mut(pitch).zip(texels.chunks(row)) {
+        place
+            .get_mut(..each.len())
+            .ok_or_else(unlaid)?
+            .copy_from_slice(each);
+    }
+    Ok(laid)
+}
+
+/// Texels of a narrow texture written by a copy of rows, then the texture read back whole: the
+/// step of the rows of the ticket is a row rounded up to the copy step of the device, and the
+/// row i lies at i × that step, its texels right.
+pub(super) fn narrow_texture_read_whole(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+    stage.open_uploads()?;
+    let format = TextureFormat::Rgba8Unorm;
+    let usage = TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION);
+    let texture = stage.texture(NARROW_EXTENT, format, usage)?;
+    let [width, height] = NARROW_EXTENT;
+    let row = u64::from(width) * format.texel_bytes();
+    let pitch = row.next_multiple_of(stage.device.upload_align());
+    let texels = pattern(row * u64::from(height));
+    let sent = spaced(&texels, row, pitch, u64::from(height))?;
+    let source = ReadSource::Texture {
+        from: TextureRegion::corner(texture),
+        extent: NARROW_EXTENT,
+        format,
+    };
+    let (tape, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
+        pass.cuts(&[layout(texture, Layout::Undefined, Layout::CopyDestination)]);
+        let range = upload(pass, &sent)?;
+        pass.copy_texture(&TextureCopy::BufferToTexture {
+            from: BufferTexels {
+                range,
+                row_bytes: u32::try_from(pitch).unwrap_or(u32::MAX),
+            },
+            to: TextureRegion::corner(texture),
+            extent: NARROW_EXTENT,
+        });
+        pass.cuts(&[
+            AFTER_COPY,
+            layout(texture, Layout::CopyDestination, Layout::CopySource),
+        ]);
+        Ok(())
+    })?;
+    holds(
+        ticket.row_bytes() == pitch,
+        "a row of the ticket lies at the copy step of the device past the texels of a row",
+    )?;
+    let value = stage.run(QueueRole::Main, &[&tape])?;
+    stage.reach(QueueRole::Main, value)?;
+    let read = stage.read(ticket, row)?;
+    holds(
+        read == texels,
+        "each row read back lies at its step, its texels right",
+    )?;
+    Ok(CaseOutcome::Played {
+        footprint: footprint(&read),
+    })
+}
+
+/// A buffer of exactly (h − 1) × the step of its rows + one row of texels, the step past the
+/// row, copied into a texture then read back through a case of h × the step: the texels arrive.
+/// A buffer of one byte less: the copy is skipped, `gpu.out_of_bounds`.
+pub(super) fn packed_last_row(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+    stage.open_uploads()?;
+    let format = TextureFormat::Rgba8Unorm;
+    let usage = TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION);
+    let texture = stage.texture(TEXTURE_EXTENT, format, usage)?;
+    let [width, height] = TEXTURE_EXTENT;
+    let row = u64::from(width) * format.texel_bytes();
+    // A step past the row: the last row ends before a whole step.
+    let pitch = (row + format.texel_bytes()).next_multiple_of(stage.device.upload_align());
+    let rows = u64::from(height);
+    let packed = (rows - 1) * pitch + row;
+    let texels = pattern(row * rows);
+    let laid = spaced(&texels, row, pitch, rows)?;
+    let sent = usize::try_from(packed)
+        .ok()
+        .and_then(|packed| laid.get(..packed))
+        .ok_or(CaseFailure::because(ROWS_UNLAID))?;
+    let exact = stage.copy_buffer(packed)?;
+    let short = stage.copy_buffer(packed - 1)?;
+    let source = ReadSource::Texture {
+        from: TextureRegion::corner(texture),
+        extent: TEXTURE_EXTENT,
+        format,
+    };
+    let rows_of = |buffer, bytes| BufferTexels {
+        range: whole(buffer, bytes),
+        row_bytes: u32::try_from(pitch).unwrap_or(u32::MAX),
+    };
+    let (tape, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
+        pass.cuts(&[layout(texture, Layout::Undefined, Layout::CopyDestination)]);
+        let from = upload(pass, sent)?;
+        pass.copy_buffer(&BufferCopy {
+            from,
+            to: exact,
+            to_offset: 0,
+        });
+        pass.cuts(&[AFTER_COPY]);
+        pass.copy_texture(&TextureCopy::BufferToTexture {
+            from: rows_of(exact, packed),
+            to: TextureRegion::corner(texture),
+            extent: TEXTURE_EXTENT,
+        });
+        pass.cuts(&[
+            AFTER_COPY,
+            layout(texture, Layout::CopyDestination, Layout::CopySource),
+        ]);
+        Ok(())
+    })?;
+    holds(
+        ticket.row_bytes() * rows <= stage.ring.slot_bytes(),
+        "the case of the reading holds h × the step",
+    )?;
+    let value = stage.run(QueueRole::Main, &[&tape])?;
+    stage.reach(QueueRole::Main, value)?;
+    let read = stage.read(ticket, row)?;
+    holds(read == texels, "the packed last row reaches the texture")?;
+    // One byte less: the last row passes the buffer.
+    let past = stage.copies(QueueRole::Main, |pass| {
+        pass.cuts(&[layout(texture, Layout::CopySource, Layout::CopyDestination)]);
+        pass.copy_texture(&TextureCopy::BufferToTexture {
+            from: rows_of(short, packed - 1),
+            to: TextureRegion::corner(texture),
+            extent: TEXTURE_EXTENT,
+        });
+        Ok(())
+    })?;
+    let (batch, report) = stage.encode(QueueRole::Main, &[&past])?;
+    let value = stage.submit(QueueRole::Main, batch, &[])?;
+    stage.reach(QueueRole::Main, value)?;
+    holds(
+        matches!(report.first_skip, Some(GpuError::OutOfBounds { .. })),
+        "a last row past its buffer is refused, gpu.out_of_bounds",
+    )?;
+    Ok(CaseOutcome::Played {
+        footprint: footprint(&read),
+    })
+}
+
+/// A range of a buffer of ranges written off the copy step, sent through the upload ring by
+/// copies between buffers, then read back: the range arrives whole.
+pub(super) fn range_off_the_copy_step(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+    stage.open_uploads()?;
+    let mut ranges = stage.range_buffer(STEP_BUFFER_BYTES)?;
+    let played = send_off_the_step(stage, &mut ranges);
+    let destroyed = ranges
+        .destroy(stage.device)
+        .map_err(|error| CaseFailure::refused("a buffer of ranges is destroyed", error));
+    let read = played?;
+    destroyed?;
+    Ok(CaseOutcome::Played {
+        footprint: footprint(&read),
+    })
+}
+
+/// The body of `range_off_the_copy_step`: what it read back.
+fn send_off_the_step(stage: &Stage<'_>, ranges: &mut RangeBuffer) -> Result<Vec<u8>, CaseFailure> {
+    let (bytes, at, written) = STEP_RANGE;
+    let range = ranges.take_range(bytes, 1).ok_or(CaseFailure::because(
+        "a range of a buffer of ranges is taken",
+    ))?;
+    let target = ranges.buffer();
+    let send = |stage: &Stage<'_>, ranges: &mut RangeBuffer| {
+        let tape = stage.copies(QueueRole::Main, |pass| {
+            pass.send_ranges(ranges)
+                .map_err(|error| CaseFailure::refused("the ranges are sent", error))?;
+            pass.cuts(&[AFTER_COPY]);
+            Ok(())
+        })?;
+        let value = stage.run(QueueRole::Main, &[&tape])?;
+        stage.reach(QueueRole::Main, value)
+    };
+    // Sent whole once, then bytes written off the step.
+    send(stage, ranges)?;
+    let marked = pattern(written);
+    ranges
+        .write(range, at, &marked)
+        .map_err(|error| CaseFailure::refused("a range is written", error))?;
+    send(stage, ranges)?;
+    let read = stage.read_buffer(BufferRange {
+        buffer: BufferRef::Buffer(target),
+        offset: range.offset(),
+        bytes,
+    })?;
+    let mut expected = vec![0; usize::try_from(bytes).unwrap_or(0)];
+    let start = usize::try_from(at).unwrap_or(0);
+    expected[start..start + marked.len()].copy_from_slice(&marked);
+    holds(
+        read == expected,
+        "a range written off the copy step arrives whole",
+    )?;
+    Ok(read)
 }
 
 /// A colour attachment cleared by its render pass, then read back.
@@ -344,5 +613,39 @@ mod tests {
     #[test]
     fn upload_slices_never_overlap_on_every_backend() {
         played_on_the_reference(ConformanceCase::UploadSlices);
+    }
+
+    #[test]
+    fn a_fill_of_one_byte_value_writes_every_word() {
+        played_on_the_reference(ConformanceCase::OneByteFill);
+    }
+
+    #[test]
+    fn a_narrow_texture_is_read_back_whole() {
+        played_on_the_reference(ConformanceCase::NarrowTextureReadWhole);
+    }
+
+    #[test]
+    fn a_packed_last_row_reaches_the_texture() {
+        played_on_the_reference(ConformanceCase::PackedLastRow);
+    }
+
+    #[test]
+    fn a_range_off_the_copy_step_arrives_whole() {
+        played_on_the_reference(ConformanceCase::RangeOffCopyStep);
+    }
+
+    #[test]
+    fn a_narrow_texture_is_read_back_whole_at_a_packed_step() {
+        use crate::backend::DeviceOptions;
+        use crate::conformance::tests::PATIENCE;
+        use crate::conformance::{CaseOutcome, play};
+        use crate::retire::tests::device_at_step;
+
+        // The reference opened at a copy step of one byte: its rows packed, 12 bytes apart,
+        // where its own step of 16 spaces them as a realization that pads its rows does.
+        let device = device_at_step(1, &DeviceOptions::default());
+        let outcome = play(&device, ConformanceCase::NarrowTextureReadWhole, PATIENCE);
+        assert!(matches!(outcome, CaseOutcome::Played { .. }), "{outcome:?}");
     }
 }

@@ -699,6 +699,17 @@ pub(super) struct ReferenceExecution {
     /// For the tests: per native queue, whether `submit` refuses its next submission.
     #[cfg(test)]
     refused_next: Box<[AtomicBool]>,
+    /// For the tests: what `reserve_image_pools` gives, `RESERVE_ALL` (what it is asked),
+    /// `RESERVE_REFUSED` (`gpu.pool_exhausted`), or the most parts it takes.
+    #[cfg(test)]
+    reserved_at_most: AtomicU32,
+    /// For the tests: the parts the last `reserve_image_pools` was asked.
+    #[cfg(test)]
+    parts_asked: AtomicU32,
+    /// For the tests: whether a fill of a word whose four bytes differ is skipped by its path,
+    /// as a realization that fills by bytes does until the kernel that writes it.
+    #[cfg(test)]
+    fills_by_bytes: AtomicBool,
     /// For the tests: the steps the last present submitted noted in the case of its batch.
     #[cfg(test)]
     last_copy: Mutex<Option<[CopyStep; COPY_STEPS]>>,
@@ -838,6 +849,12 @@ impl ReferenceExecution {
             held_tokens: (0..queues).map(|_| AtomicBool::new(false)).collect(),
             #[cfg(test)]
             refused_next: (0..queues).map(|_| AtomicBool::new(false)).collect(),
+            #[cfg(test)]
+            reserved_at_most: AtomicU32::new(ReferenceDevice::RESERVE_ALL),
+            #[cfg(test)]
+            parts_asked: AtomicU32::new(0),
+            #[cfg(test)]
+            fills_by_bytes: AtomicBool::new(false),
             #[cfg(test)]
             last_copy: Mutex::new(None),
             kept: (0..kept_tapes)
@@ -1383,6 +1400,40 @@ impl ReferenceDevice {
         }
     }
 
+    /// For the tests: `reserve_image_pools` takes the parts it is asked.
+    #[cfg(test)]
+    pub(crate) const RESERVE_ALL: u32 = u32::MAX;
+    /// For the tests: `reserve_image_pools` refuses, `gpu.pool_exhausted`. Not a count a test
+    /// gives otherwise, so that 0 stays one: a realization that takes no part.
+    #[cfg(test)]
+    pub(crate) const RESERVE_REFUSED: u32 = u32::MAX - 1;
+
+    /// For the tests: what `reserve_image_pools` gives from now on: `RESERVE_ALL`, the parts it
+    /// is asked; `RESERVE_REFUSED`, `gpu.pool_exhausted`; any other count, at most that many
+    /// parts, as a realization whose cases are not all made yet.
+    #[cfg(test)]
+    pub(crate) fn reserve_at_most(&self, parts: u32) {
+        self.execution
+            .reserved_at_most
+            .store(parts, Ordering::SeqCst);
+    }
+
+    /// For the tests: from now on, a fill of a word whose four bytes differ is skipped by its
+    /// path (`gpu.path_blocked`) when `by_bytes` says so, as a realization that fills by bytes
+    /// does; executed otherwise.
+    #[cfg(test)]
+    pub(crate) fn fill_by_bytes(&self, by_bytes: bool) {
+        self.execution
+            .fills_by_bytes
+            .store(by_bytes, Ordering::SeqCst);
+    }
+
+    /// For the tests: the parts the last `reserve_image_pools` was asked; 0 before any.
+    #[cfg(test)]
+    pub(crate) fn parts_asked(&self) -> u32 {
+        self.execution.parts_asked.load(Ordering::SeqCst)
+    }
+
     /// For the tests: the places of the background reservoir of the main queue, the reserves
     /// of its surfaces included.
     #[cfg(test)]
@@ -1543,7 +1594,11 @@ impl ReferenceDevice {
         let (native, shape) = self.native_range(handles, (rows.buffer, rows.offset, rows.bytes))?;
         let row = u64::from(extent[0]) * texel;
         let needed = u64::from(extent[1].saturating_sub(1)) * u64::from(rows.row_bytes) + row;
-        if u64::from(rows.row_bytes) < row || rows.bytes < needed {
+        // The step of the rows a multiple of the texel, as a realization asks: a defense, which
+        // a tape recorded never reaches while the copy step of the layer and every texel are
+        // one a multiple of the other; the same fault on every encoding of one tape.
+        let off_the_texel = !u64::from(rows.row_bytes).is_multiple_of(texel.max(1));
+        if u64::from(rows.row_bytes) < row || off_the_texel || rows.bytes < needed {
             return Err(faulty(OUTSIDE));
         }
         Ok((native, shape))
@@ -1612,6 +1667,18 @@ impl ReferenceDevice {
                     return Err(faulty(GpuError::UsageMismatch {
                         what: "a fill into a buffer without copy_destination",
                     }));
+                }
+                #[cfg(test)]
+                if self.execution.fills_by_bytes.load(Ordering::SeqCst)
+                    && value.rotate_left(u8::BITS) != value
+                {
+                    return Err((
+                        SkipReason::PathBlocked,
+                        GpuError::PathBlocked {
+                            capability: opcode.as_str(),
+                            reason: "a fill of a word whose bytes differ, under a test that fills by bytes",
+                        },
+                    ));
                 }
                 let mut sink = Recorded(out);
                 sink.word(header(opcode, length));
@@ -1874,7 +1941,9 @@ impl ReferenceDevice {
                     }));
                 }
                 let row = u64::from(extent[0]) * shape.texel();
-                if row_bytes < row {
+                // The step a multiple of the texel, with the rows and before the case, as for the
+                // copies of rows: a defense the recording makes unreachable.
+                if row_bytes < row || !row_bytes.is_multiple_of(shape.texel().max(1)) {
                     return Err(faulty(OUTSIDE));
                 }
                 let bytes = u64::from(extent[1]).saturating_mul(row_bytes);
@@ -2532,6 +2601,25 @@ impl SubmitBackend for ReferenceDevice {
             self.execution
                 .sleep(left, || cut() || woken() || self.any_reached(armed));
         }
+    }
+
+    fn reserve_image_pools(&self, _region: u32, parts: u32) -> Result<u32, GpuError> {
+        // The reference has no reserve of its own: it takes what it is asked, and keeps
+        // nothing; a test may make it take fewer, or refuse, as a realization does.
+        #[cfg(test)]
+        self.execution.parts_asked.store(parts, Ordering::SeqCst);
+        #[cfg(test)]
+        match self.execution.reserved_at_most.load(Ordering::SeqCst) {
+            Self::RESERVE_ALL => {}
+            Self::RESERVE_REFUSED => {
+                return Err(GpuError::PoolExhausted {
+                    reservoir: "spare",
+                    size: 0,
+                });
+            }
+            most => return Ok(parts.min(most)),
+        }
+        Ok(parts)
     }
 
     fn cut_wait(&self) {

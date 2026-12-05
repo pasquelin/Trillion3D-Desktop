@@ -41,7 +41,7 @@ use crate::memory::kinds::{
 use crate::memory::range_buffer::{PENDING_ALIGN, PENDING_BYTES, RangeBuffer, RangeId, SPAN_BYTES};
 use crate::memory::suballoc::SubAllocator;
 use crate::memory::upload_bytes::UploadBytes;
-use crate::model::capability::GpuCapabilities;
+use crate::model::capability::{CapabilityProfile, GpuCapabilities};
 use crate::model::error::{GpuError, codes};
 use crate::model::handles::{AdapterId, BindIndex, BufferId, HeapId};
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo};
@@ -62,11 +62,16 @@ use crate::tape::recorder::CommandTape;
 
 /// The reference backend over one simulated adapter of Vulkan's column.
 fn reference_backend() -> ReferenceBackend {
+    reference_backend_on(simulated_profile(ApiFamily::Vulkan, ALL_LINKS))
+}
+
+/// The reference backend over one simulated adapter of `profile`.
+fn reference_backend_on(profile: CapabilityProfile) -> ReferenceBackend {
     let adapter = simulated_adapter(
         AdapterId(1),
         AdapterKind::Discrete,
         FloorVerdict::Meets,
-        simulated_profile(ApiFamily::Vulkan, ALL_LINKS),
+        profile,
     )
     .unwrap_or_else(|error| panic!("the name of an adapter is interned: {error:?}"));
     ReferenceBackend::new(vec![adapter])
@@ -79,6 +84,14 @@ fn device_on(backend: Box<dyn GpuBackend>, options: &DeviceOptions) -> GpuDevice
     system
         .open(AdapterId(1), options)
         .unwrap_or_else(|error| panic!("the device opens: {error}"))
+}
+
+/// A device of the reference backend on a simulated adapter of Vulkan's column whose copy step
+/// is `step`: a buffer of ranges at the step 1 sends exactly the bytes marked.
+pub(crate) fn device_at_step(step: u32, options: &DeviceOptions) -> GpuDevice {
+    let mut profile = simulated_profile(ApiFamily::Vulkan, ALL_LINKS);
+    profile.limits.upload_align_bytes = step;
+    device_on(Box::new(reference_backend_on(profile)), options)
 }
 
 /// A device of the reference backend on a simulated adapter of Vulkan's column.
@@ -674,6 +687,10 @@ impl DeviceBackend for ProbeDevice {
     fn as_any(&self) -> &dyn Any {
         self.inner.as_any()
     }
+
+    fn set_watch_slice(&self, slice_us: u32) {
+        self.inner.set_watch_slice(slice_us);
+    }
 }
 
 impl SubmitBackend for ProbeDevice {
@@ -686,6 +703,10 @@ impl SubmitBackend for ProbeDevice {
     ) -> EncodeReport {
         self.encodes.fetch_add(1, Ordering::SeqCst);
         self.inner.encode(block, handles, part, out)
+    }
+
+    fn reserve_image_pools(&self, region: u32, parts: u32) -> Result<u32, GpuError> {
+        self.inner.reserve_image_pools(region, parts)
     }
 
     fn encode_kept(
@@ -1016,7 +1037,6 @@ pub(crate) fn device_counting_encodes(options: &DeviceOptions) -> (GpuDevice, Ar
 
 /// A device of the reference backend that carries no kept form: its `encode_kept` refuses,
 /// `gpu.path_blocked`, as the contract lets a realization do.
-#[cfg(feature = "conformance")]
 pub(crate) fn device_without_kept_forms() -> GpuDevice {
     device_on(
         Box::new(Probe {
@@ -2144,7 +2164,7 @@ fn a_refused_copy_of_a_buffer_of_ranges_names_the_processor_memory() {
 
 #[test]
 fn a_buffer_of_ranges_sends_each_byte_once() {
-    let device = device(&DeviceOptions::default());
+    let device = device_at_step(1, &DeviceOptions::default());
     assert!(matches!(
         device.create_range_buffer(&buffer_desc(4_096), 0),
         Err(GpuError::InvalidDescription { .. })
@@ -2269,19 +2289,7 @@ fn small_uploads_take_their_exact_bytes() {
 #[test]
 fn upload_offsets_follow_the_profile_alignment() {
     // A profile whose step is no power of two.
-    let mut profile = simulated_profile(ApiFamily::Vulkan, ALL_LINKS);
-    profile.limits.upload_align_bytes = 12;
-    let adapter = simulated_adapter(
-        AdapterId(1),
-        AdapterKind::Discrete,
-        FloorVerdict::Meets,
-        profile,
-    )
-    .unwrap_or_else(|error| panic!("the name of an adapter is interned: {error:?}"));
-    let device = device_on(
-        Box::new(ReferenceBackend::new(vec![adapter])),
-        &DeviceOptions::default(),
-    );
+    let device = device_at_step(12, &DeviceOptions::default());
     for region in [0, 1] {
         assert_eq!(
             device.begin_upload_region(region),
@@ -2572,7 +2580,7 @@ fn an_open_region_opens_again_without_moving() {
 
 #[test]
 fn range_buffer_sends_only_changes() {
-    let device = device(&DeviceOptions::default());
+    let device = device_at_step(1, &DeviceOptions::default());
     let mut ranges = device
         .create_range_buffer(&buffer_desc(4_096), 8)
         .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
@@ -2728,7 +2736,7 @@ fn ranges_taken(device: &GpuDevice) -> (RangeBuffer, Vec<RangeId>) {
 
 #[test]
 fn a_refused_send_keeps_what_it_did_not_send() {
-    let device = device(&DeviceOptions::default());
+    let device = device_at_step(1, &DeviceOptions::default());
     let (mut ranges, taken) = ranges_taken(&device);
     for (rank, range) in taken.iter().enumerate() {
         let byte = u8::try_from(rank + 1).unwrap_or(u8::MAX);
@@ -2932,7 +2940,7 @@ const REWRITTEN_RANGES: u64 = 2;
 
 #[test]
 fn a_range_rewritten_every_image_arrives_whole() {
-    let device = device(&DeviceOptions::default());
+    let device = device_at_step(1, &DeviceOptions::default());
     let (mut ranges, [(large, _), (small, _)]) = large_then_small(&device);
     // The bound, in sends: (k + 1) × ⌈L ÷ R⌉, k the other ranges listed, R the room a send
     // gives the large range at its head, a room of an image.
@@ -3123,7 +3131,7 @@ fn the_pending_spans_of_a_node_are_aligned_on_their_size() {
 
 #[test]
 fn the_memory_of_a_range_is_what_its_doc_says() {
-    let device = device(&DeviceOptions::default());
+    let device = device_at_step(1, &DeviceOptions::default());
     let (ranges, _) = ranges_taken(&device);
     // A span in 16 bytes; two per node, the one leaving and the fresh one.
     assert_eq!(SPAN_BYTES, SPAN_BYTES_SAID);
@@ -3184,7 +3192,7 @@ fn the_memory_of_a_range_is_what_its_doc_says() {
 
 #[test]
 fn a_span_just_sent_is_not_sent_again_with_the_fresh_one() {
-    let device = device(&DeviceOptions::default());
+    let device = device_at_step(1, &DeviceOptions::default());
     let mut ranges = device
         .create_range_buffer(&buffer_desc(RANGE_BYTES), 1)
         .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
@@ -3244,7 +3252,7 @@ fn rest_inside_the_fresh_span(device: &GpuDevice) -> (RangeBuffer, RangeId, Vec<
 
 #[test]
 fn a_span_sent_inside_the_fresh_one_is_not_sent_again() {
-    let device = device(&DeviceOptions::default());
+    let device = device_at_step(1, &DeviceOptions::default());
     let rest = MIDDLE_AT + SENT_IN_PART;
     let end = MIDDLE_AT + MIDDLE_BYTES;
     let after = RANGE_BYTES - end;
@@ -3277,7 +3285,7 @@ fn a_span_sent_inside_the_fresh_one_is_not_sent_again() {
 fn a_refused_range_buffer_destruction_can_be_tried_again() {
     let mut options = DeviceOptions::default();
     options.objects.retire.capacity = RETIRE_CAPACITY_LOWEST;
-    let device = device(&options);
+    let device = device_at_step(1, &options);
     let mut ranges = device
         .create_range_buffer(&buffer_desc(RANGE_BYTES), 1)
         .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
@@ -3322,7 +3330,7 @@ fn a_refused_range_buffer_destruction_can_be_tried_again() {
 
 #[test]
 fn a_range_given_back_is_refused_by_its_generation() {
-    let device = device(&DeviceOptions::default());
+    let device = device_at_step(1, &DeviceOptions::default());
     let mut ranges = device
         .create_range_buffer(&buffer_desc(RANGE_BYTES), 1)
         .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
@@ -3356,7 +3364,7 @@ fn a_range_given_back_is_refused_by_its_generation() {
 
 #[test]
 fn the_marks_of_many_ranges_stay_one_per_range() {
-    let device = device(&DeviceOptions::default());
+    let device = device_at_step(1, &DeviceOptions::default());
     let (mut ranges, taken) = ranges_taken(&device);
     // Two fields apart in each range, in every range: one span per range, from the first to
     // the last byte changed of the range, never one across the buffer.

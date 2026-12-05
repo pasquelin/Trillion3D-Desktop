@@ -9,8 +9,9 @@ use crate::tape::format::{BufferRange, BufferRef};
 
 /// Fixed (format): the bytes of the buffer the case fills and reads, at its start.
 const FILLED_BYTES: u64 = 16;
-/// Fixed (format): the word it fills them with.
-const WRITTEN: u32 = 0x0DED_1CA7;
+/// Fixed (format): the word it fills them with, its four bytes alike, which a realization that
+/// fills by bytes writes too.
+const WRITTEN: u32 = 0x1C1C_1C1C;
 
 /// A buffer of the size from which a resource has an allocation of its own, filled in the
 /// batch of its creation, no service point between: the fill executed, then read back as
@@ -27,7 +28,7 @@ pub(super) fn own_allocation(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseF
         pass.fill_buffer(start, WRITTEN);
         Ok(())
     })?;
-    let (batch, report) = stage.encode(QueueRole::Main, &[&fill])?;
+    let (batch, report) = stage.encode_unserved(QueueRole::Main, &[&fill])?;
     let value = stage.submit(QueueRole::Main, batch, &[])?;
     stage.reach(QueueRole::Main, value)?;
     if report.skipped[SkipReason::NotResidentYet as usize] == 1 && report.commands == 0 {
