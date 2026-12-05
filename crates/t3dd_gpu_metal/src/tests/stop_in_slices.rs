@@ -21,6 +21,9 @@ const LONG_SLICE_US: u32 = 100_000;
 const CLOSE_WAIT_MS: u32 = 150;
 /// Fixed (test): how far into its slice the watcher is when the stop is posed: the middle.
 const INTO_THE_SLICE: Duration = Duration::from_millis(50);
+/// Fixed (test): how far into its slice of 100 ms the watcher is when the stop is posed, in the
+/// test of the cap of the slice: early, so that a slice not capped leaves 90 ms to wait.
+const EARLY_IN_THE_SLICE: Duration = Duration::from_millis(10);
 /// Fixed (test): what the rest of a closing and a loaded machine may add to its wait, under the
 /// 50 ms (the rest of the slice) that each fault adds at least.
 const SLACK: Duration = Duration::from_millis(30);
@@ -140,5 +143,41 @@ fn a_slice_never_spins() {
     assert!(
         outcome == WaitOutcome::Cut && stop.is_some_and(|stop| stop <= STOP_WITHIN),
         "the stop ends the wait within a slice: {outcome:?} after {stop:?}"
+    );
+}
+
+/// `a_slice_never_outlasts_close_wait` (amendment 10 line 221: no slice longer than
+/// `gpu.device.close_wait_ms`): the watcher in slices of 100 ms asked, the closing waiting 1 ms;
+/// a value never reached awaited from another thread, the stop posed 10 ms into the wait, then the
+/// device let go by the layer: the wait ended and the device closed within 1 ms counted from the
+/// stop, a step of the closing and the slack. Fault seen failing: the slice not capped by the wait
+/// of the closing, the stop waits for the rest of a slice of 100 ms.
+#[test]
+#[ignore = "run by the step bridge-alloc of tools/check.sh: a bound of time, one test at a time, off load"]
+fn a_slice_never_outlasts_close_wait() {
+    let mut options = DeviceOptions::default();
+    options.watch.watch.metal_mode = MetalWatchMode::Slices;
+    options.watch.watch.metal_slice_us = LONG_SLICE_US;
+    options.watch.device.close_wait_ms = SHORT_CLOSE_WAIT_MS;
+    let step = Duration::from_micros(u64::from(options.watch.device.metal_close_step_us));
+    let Some(device) = open(&options) else {
+        return;
+    };
+    let realization = metal(&device);
+    let armed = never_reached(&device);
+    let stopped = OnceLock::new();
+    let (outcome, _) = posed_from_another_thread(realization, &armed, &|| {
+        std::thread::sleep(EARLY_IN_THE_SLICE);
+        let _ = stopped.set(Instant::now());
+        realization.cut_wait();
+    });
+    assert_eq!(outcome, WaitOutcome::Cut, "the stop ends the wait");
+    let stopped = *stopped.get().unwrap_or_else(|| panic!("the stop is posed"));
+    drop(device);
+    let closed = stopped.elapsed();
+    let most = Duration::from_millis(u64::from(SHORT_CLOSE_WAIT_MS)) + step + SLACK;
+    assert!(
+        closed <= most,
+        "closed {closed:?} after the stop, at most {most:?}"
     );
 }

@@ -41,6 +41,10 @@ pub(crate) struct Watch {
     /// The slice of a wait in the fallback by slices, in microseconds:
     /// `gpu.watch.metal_slice_us`, changed at a service point (`set_slice`).
     slice_us: AtomicU64,
+    /// The wait of the closing, `gpu.device.close_wait_ms`, in microseconds, read at the opening
+    /// (it takes effect at the next opening): no slice is longer, so that the slice in progress at
+    /// a stop ends before the deadline of the closing (`docs/design/gpu.md` amendment 10 line 221).
+    close_wait_us: u64,
     /// The turns of the loops of the waits, for the tests.
     #[cfg(test)]
     pub(crate) turns: AtomicU64,
@@ -56,12 +60,13 @@ pub(crate) struct Watch {
 
 impl Watch {
     /// The watch of `queues` queues by `watcher`, waiting in `mode`, its slices of `slice_us`
-    /// microseconds in the fallback by slices.
+    /// microseconds in the fallback by slices, none longer than `close_wait_ms`.
     pub(crate) fn new(
         watcher: bridge::Watcher,
         queues: u32,
         mode: MetalWatchMode,
         slice_us: u32,
+        close_wait_ms: u32,
     ) -> Self {
         let bell = watcher.bell();
         let cell = ArrayQueue::new(1);
@@ -75,6 +80,10 @@ impl Watch {
             woken: AtomicBool::new(false),
             mode,
             slice_us: AtomicU64::new(u64::from(slice_us)),
+            close_wait_us: u64::try_from(
+                Duration::from_millis(u64::from(close_wait_ms)).as_micros(),
+            )
+            .unwrap_or(u64::MAX),
             #[cfg(test)]
             turns: AtomicU64::new(0),
             #[cfg(test)]
@@ -285,7 +294,9 @@ impl Watch {
         oldest: Option<(bridge::NativeQueue, u64)>,
         left: Duration,
     ) -> Result<(), bridge::BridgeError> {
-        let slice = Duration::from_micros(self.slice_us()).min(left);
+        // Never longer than the wait of the closing: the slice in progress at a stop ends before
+        // its deadline (`docs/design/gpu.md` amendment 10 line 221).
+        let slice = Duration::from_micros(self.slice_us().min(self.close_wait_us)).min(left);
         match oldest {
             Some((queue, value)) => watcher.wait_slice(queue, value, slice).map(|_| ()),
             None => watcher.wait(left).map(|_| ()),

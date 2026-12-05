@@ -248,6 +248,7 @@ pub(crate) fn open(
             natives,
             options.watch.metal_mode(),
             slice_us,
+            options.watch.close_wait_ms()?,
         ),
         surface_shared: Arc::new(SurfaceShared {
             batches: Batches::new(tag, natives, pools.max_per_queue),
