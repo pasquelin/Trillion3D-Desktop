@@ -7,7 +7,7 @@
 //! task wrote them: nothing to sort nor to merge (a block written out of the order of its rows
 //! is sorted alone, on its rows).
 
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use atomic_refcell::AtomicRefCell;
 use t3dd_base::{FieldPath, RawHandle};
@@ -212,10 +212,50 @@ pub(crate) struct LaneLog {
     pub(crate) refused: u32,
     /// The queue of the last command sent: tried first by the next.
     pub(crate) last_command: usize,
+    /// The types whose queue of values in the lane took its first value since the lane's
+    /// queues were last emptied (`Lane::clear_filled`): the queues to empty, and only they.
+    pub(crate) filled_values: Vec<ComponentKey>,
+    /// The same, for the queues of events.
+    pub(crate) filled_events: Vec<EventKey>,
+    /// The queues of values made in the lane, kept by a trim, counted again at a rekey: the
+    /// list `filled_values` always has a place for each.
+    made_values: usize,
+    /// The same, for the queues of events and `filled_events`.
+    made_events: usize,
 }
 
 impl LaneLog {
-    /// Empties the lane, its capacities kept.
+    /// Notes that the queue of values of `key` took the value of rank `index`: its first,
+    /// since the queue was emptied, when the rank is zero.
+    pub(crate) fn filled_value(&mut self, key: ComponentKey, index: u32) {
+        if index == 0 {
+            self.filled_values.push(key);
+        }
+    }
+
+    /// The same, for the queue of events of `event`.
+    pub(crate) fn filled_event(&mut self, event: EventKey, index: u32) {
+        if index == 0 {
+            self.filled_events.push(event);
+        }
+    }
+
+    /// Notes `made` queues of values just made in the lane, where the queue itself allocates:
+    /// its list of the queues filled has room for every queue made, grown as the other lists
+    /// of the lane grow (by doubling, a few times for many queues). A list names a queue made
+    /// once at most, so its room is never short: naming a queue filled never allocates in the
+    /// task of a system.
+    pub(crate) fn made_value_queues(&mut self, made: usize) {
+        note_made(&mut self.filled_values, &mut self.made_values, made);
+    }
+
+    /// The same, for a queue of events just made.
+    pub(crate) fn made_event_queue(&mut self) {
+        note_made(&mut self.filled_events, &mut self.made_events, 1);
+    }
+
+    /// Empties the lane but its queues of values and of events (`Lane::clear_filled`), its
+    /// capacities kept.
     pub(crate) fn clear(&mut self) {
         self.records.clear();
         self.items.clear();
@@ -239,6 +279,16 @@ impl LaneLog {
                 self.commands
                     .capacity()
                     .saturating_mul(size_of::<SentQueue>()),
+            )
+            .saturating_add(
+                self.filled_values
+                    .capacity()
+                    .saturating_mul(size_of::<ComponentKey>()),
+            )
+            .saturating_add(
+                self.filled_events
+                    .capacity()
+                    .saturating_mul(size_of::<EventKey>()),
             );
         self.commands.iter().map(SentQueue::held).fold(
             u64::try_from(bytes).unwrap_or(u64::MAX),
@@ -247,8 +297,9 @@ impl LaneLog {
     }
 
     /// Gives back the room of the records, the items, the paths and the arguments of the
-    /// commands; the list of the queues of commands stays. Returns the bytes given back: what
-    /// it held before less what it holds after, never what it keeps.
+    /// commands, and that of the lists of the queues filled past a place per queue made; the
+    /// list of the queues of commands stays. Returns the bytes given back: what it held before
+    /// less what it holds after, never what it keeps.
     fn trim(&mut self) -> u64 {
         let before = self.held();
         self.records = Vec::new();
@@ -257,8 +308,28 @@ impl LaneLog {
         for queue in &mut self.commands {
             queue.trim();
         }
+        // The lists of the queues filled keep a place per queue made, as the cells keep the
+        // queues made (`DeferredCells::trim`), and never less than their length; the room past
+        // it is given back.
+        self.filled_values.shrink_to(self.made_values);
+        self.filled_events.shrink_to(self.made_events);
         before.saturating_sub(self.held())
     }
+}
+
+/// Counts `more` queues made into `made`, and gives `list` room for that count, growing it as
+/// `Vec::reserve` does: nothing when it has that room.
+fn note_made<T>(list: &mut Vec<T>, made: &mut usize, more: usize) {
+    *made = made.saturating_add(more);
+    list.reserve(made.saturating_sub(list.len()));
+}
+
+/// The queues made in `cells`: the cells that hold one.
+fn queues_made<T>(cells: &mut [AtomicRefCell<Option<T>>]) -> usize {
+    cells
+        .iter_mut()
+        .filter_map(|cell| cell.get_mut().as_ref())
+        .count()
 }
 
 /// The queue of the values of one type in a lane, made at its first use.
@@ -278,33 +349,50 @@ pub(crate) struct Lane {
 }
 
 impl Lane {
-    /// An empty lane for `types` types of components and `events` types of events.
+    /// An empty lane for `types` types of components and `events` types of events. Its lists
+    /// of the queues filled have no room yet: they take it as queues are made
+    /// (`LaneLog::made_value_queues`), two bytes per queue made and the slack of a growing
+    /// list, none per type left unused.
     fn new(types: usize, events: usize) -> Self {
+        let LaneCells { values, events } = LaneCells::new(types, events);
         Self {
             log: AtomicRefCell::new(LaneLog::default()),
-            values: (0..types).map(|_| AtomicRefCell::new(None)).collect(),
-            events: (0..events).map(|_| AtomicRefCell::new(None)).collect(),
+            values,
+            events,
             pending: AtomicRefCell::new(Vec::new()),
         }
     }
 
-    /// Empties the queues of values and of events, their capacities kept: what the
-    /// application took is gone.
-    pub(crate) fn clear_values(&self) {
-        for cell in self.values.iter() {
-            if let Ok(mut queue) = cell.try_borrow_mut()
-                && let Some(queue) = queue.as_mut()
-            {
+    /// Empties the queues of values and of events that took a value since they were last
+    /// emptied, those `log` names, their capacities kept: what the application took is gone.
+    /// The queues of the other types are not borrowed: a lane that wrote nothing costs the
+    /// test of two empty lists. A queue borrowed elsewhere, which an exclusive node never
+    /// meets, stays named, for the next call.
+    pub(crate) fn clear_filled(&self, log: &mut LaneLog) {
+        log.filled_values.retain(|key| {
+            let Some(cell) = self.values.get(key.index()) else {
+                return false;
+            };
+            let Ok(mut queue) = cell.try_borrow_mut() else {
+                return true;
+            };
+            if let Some(queue) = queue.as_mut() {
                 queue.clear();
             }
-        }
-        for cell in self.events.iter() {
-            if let Ok(mut queue) = cell.try_borrow_mut()
-                && let Some(queue) = queue.as_mut()
-            {
+            false
+        });
+        log.filled_events.retain(|event| {
+            let Some(cell) = self.events.get(event.index()) else {
+                return false;
+            };
+            let Ok(mut queue) = cell.try_borrow_mut() else {
+                return true;
+            };
+            if let Some(queue) = queue.as_mut() {
                 queue.clear();
             }
-        }
+            false
+        });
     }
 
     /// The bytes the lane holds.
@@ -351,13 +439,18 @@ pub(crate) struct BlockSpan {
 
 /// The state of the round of a writer.
 pub(crate) mod round {
-    /// Fixed (structure): no record waits, the state a round starts in.
+    /// Fixed (structure): no record waits, the state a writer starts in.
     pub(crate) const IDLE: u32 = 0;
     /// Fixed (structure): its records wait for the next point of application.
     pub(crate) const WRITTEN: u32 = 1;
     /// Fixed (structure): its records are applied; the commands it sent wait for the boundary.
-    /// The third of the three states of a round, after `IDLE` and `WRITTEN`.
     pub(crate) const APPLIED: u32 = 2;
+    /// Fixed (structure): a round begun, nothing recorded in it yet. Open until the next point
+    /// of application that is quiet or whose plan reaches every writer; past it, at rest, as
+    /// `IDLE` (`Writer::in_round`), without the point walking it. A plan stopped on its way
+    /// closes, one by one, those before the writer it stopped at, and leaves open those after.
+    /// The fourth state, after `IDLE`, `WRITTEN` and `APPLIED`.
+    pub(crate) const OPEN: u32 = 3;
 }
 
 /// A system that writes deferred changes: its lanes, its cases, its round. A writer is the
@@ -373,10 +466,47 @@ pub(crate) struct Writer {
     pub(crate) cases: AtomicRefCell<BlockOutput<BlockSpan>>,
     /// The number of the round, one more at each `begin_writes`.
     pub(crate) round: AtomicU32,
-    /// `round::IDLE`, `WRITTEN` or `APPLIED`.
+    /// `round::IDLE`, `OPEN`, `WRITTEN` or `APPLIED`.
     pub(crate) state: AtomicU32,
+    /// The count of the points of application passed (`DeferredCells::points_passed`) when
+    /// its round was begun: a round left `OPEN` is open only while no point passed since (and
+    /// no plan stopped past it, which closes it itself, `round::OPEN`).
+    pub(crate) opened: AtomicU64,
     /// Whether a command was sent this round: its lanes wait for the boundary.
     pub(crate) sent: AtomicBool,
+}
+
+impl Writer {
+    /// Its state, read once: a round left `OPEN` that a point closed reads `IDLE`. `points` is
+    /// the count of the points passed (`DeferredCells::points_passed`).
+    fn state_at(&self, points: u64) -> u32 {
+        match self.state.load(Ordering::Acquire) {
+            round::OPEN if self.opened.load(Ordering::Acquire) != points => round::IDLE,
+            state => state,
+        }
+    }
+
+    /// Whether its round is open: records that wait for a point of application, or a round
+    /// begun since the last point with nothing recorded yet.
+    pub(crate) fn in_round(&self, points: u64) -> bool {
+        matches!(self.state_at(points), round::WRITTEN | round::OPEN)
+    }
+
+    /// Whether it waits for something: its round open (`in_round`), or the boundary for the
+    /// commands it sent.
+    pub(crate) fn waits(&self, points: u64) -> bool {
+        match self.state_at(points) {
+            round::WRITTEN | round::OPEN => true,
+            round::APPLIED => self.sent.load(Ordering::Acquire),
+            _ => false,
+        }
+    }
+
+    /// Whether it is at rest, with nothing in its lanes: `IDLE`, or a round left empty that a
+    /// point closed.
+    fn at_rest(&self, points: u64) -> bool {
+        self.state_at(points) == round::IDLE
+    }
 }
 
 /// The table of the writers of a world, and their order by system.
@@ -430,6 +560,19 @@ pub(crate) struct DeferredCells {
     /// The references to set the nodes of store left since the last end of an application:
     /// the value had no such field (an enumeration in another variant, a list too short).
     pub(crate) refs_skipped: core::sync::atomic::AtomicU64,
+    /// Whether something waits for the next point of application: raised by a block that left
+    /// a record or a refusal in its lane (`write_deferred`), taken down by the plan that reads
+    /// it, raised again by a plan stopped on its way, and taken down by a step abandoned that
+    /// emptied every lane (`World::drop_deferred`). Down, the point has nothing to apply: it
+    /// reads this mark, counts itself among the points passed, marks where the step is when
+    /// one is open, and gives the observers the moves an earlier change left them, without a
+    /// plan (docs/design/ecs.md §5).
+    pub(crate) waiting: AtomicBool,
+    /// The count of the points of application passed: a quiet point, or a plan that reached
+    /// every writer. Each closes the rounds begun before it and left empty
+    /// (`Writer::in_round`), without a walk of them. Written by the plan alone, in its
+    /// exclusive node.
+    pub(crate) points_passed: AtomicU64,
 }
 
 impl DeferredCells {
@@ -446,7 +589,22 @@ impl DeferredCells {
             any_references,
             version: core::sync::atomic::AtomicU64::new(0),
             refs_skipped: core::sync::atomic::AtomicU64::new(0),
+            waiting: AtomicBool::new(false),
+            points_passed: AtomicU64::new(0),
         }
+    }
+
+    /// The count of the points of application passed (`points_passed`).
+    pub(crate) fn points(&self) -> u64 {
+        self.points_passed.load(Ordering::Acquire)
+    }
+
+    /// Counts one more point passed: the rounds left `OPEN` before it close. By the plan
+    /// alone, in its exclusive node: a load and a store.
+    pub(crate) fn pass_point(&self) {
+        let points = self.points();
+        self.points_passed
+            .store(points.wrapping_add(1), Ordering::Release);
     }
 
     /// Whether the values of the type `key` may hold a reference to an entity.
@@ -479,8 +637,9 @@ impl DeferredCells {
             return 0;
         };
         let mut given_back = 0_u64;
+        let points = self.points();
         for writer in &table.writers {
-            if writer.state.load(Ordering::Acquire) != round::IDLE {
+            if !writer.at_rest(points) {
                 continue;
             }
             for lane in &writer.lanes {
@@ -527,9 +686,25 @@ pub(crate) struct RekeyedDeferred {
     store_ops: Box<[AtomicRefCell<Vec<StoreOp>>]>,
     sinks: Box<[AtomicRefCell<Option<crate::storage::SinkSlot>>]>,
     references: Box<[bool]>,
-    /// An empty lane for each lane of each writer, in the order of the table and of the lanes:
-    /// its cells of the values and of the events take the queues of that lane.
-    lanes: Vec<Lane>,
+    /// The empty cells of the values and of the events of each lane of each writer, in the
+    /// order of the table and of the lanes: they take the queues of that lane.
+    lanes: Vec<LaneCells>,
+}
+
+/// The cells of the values and of the events of a lane, one per type, empty.
+struct LaneCells {
+    values: Box<[ValueCell]>,
+    events: Box<[EventCell]>,
+}
+
+impl LaneCells {
+    /// The cells of a lane for `types` types of components and `events` types of events.
+    fn new(types: usize, events: usize) -> Self {
+        Self {
+            values: (0..types).map(|_| AtomicRefCell::new(None)).collect(),
+            events: (0..events).map(|_| AtomicRefCell::new(None)).collect(),
+        }
+    }
 }
 
 impl DeferredCells {
@@ -541,11 +716,8 @@ impl DeferredCells {
         let Ok(table) = self.writers.try_borrow() else {
             return true;
         };
-        let waits = table.writers.iter().any(|writer| {
-            let state = writer.state.load(Ordering::Acquire);
-            state == round::WRITTEN
-                || (state == round::APPLIED && writer.sent.load(Ordering::Acquire))
-        });
+        let points = self.points();
+        let waits = table.writers.iter().any(|writer| writer.waits(points));
         waits
             || self
                 .store_ops
@@ -556,7 +728,7 @@ impl DeferredCells {
     /// The tables by key of `types` (the steps of the stores, the sinks, whether a value holds
     /// a reference) and the cells of the values and of the events of each lane, empty, made
     /// beside the world for its types given new keys (`World::rekey`): its first phase, which
-    /// changes nothing. Out of a frame: one allocation per table and per lane.
+    /// changes nothing. Out of a frame: one allocation per table, and a fixed few per lane.
     pub(crate) fn rekeyed(&self, types: &FrozenTypes) -> Result<RekeyedDeferred, EcsError> {
         let components = types.len();
         let events = types.events().len();
@@ -565,7 +737,7 @@ impl DeferredCells {
             .writers
             .iter()
             .flat_map(|writer| writer.lanes.iter())
-            .map(|_| Lane::new(components, events))
+            .map(|_| LaneCells::new(components, events))
             .collect();
         Ok(RekeyedDeferred {
             store_ops: (0..components)
@@ -602,6 +774,29 @@ impl DeferredCells {
         for (lane, made) in old_lanes.zip(lanes) {
             map.take_components(&mut lane.values, made.values);
             map.take_events(&mut lane.events, made.events);
+            // The lists of the queues filled name the queues they still name at their new keys,
+            // in place. Their room stays: a rekey keeps or forgets the queues made, never
+            // makes one, so it stays at least their count, counted again here, so that the
+            // queues made after it take the places of those forgotten.
+            let log = lane.log.get_mut();
+            log.made_values = queues_made(&mut lane.values);
+            log.made_events = queues_made(&mut lane.events);
+            log.filled_values
+                .retain_mut(|key| match map.component(*key) {
+                    Some(new) => {
+                        *key = new;
+                        true
+                    }
+                    None => false,
+                });
+            log.filled_events
+                .retain_mut(|event| match map.event(*event) {
+                    Some(new) => {
+                        *event = new;
+                        true
+                    }
+                    None => false,
+                });
         }
     }
 
@@ -633,15 +828,15 @@ impl DeferredCells {
 
     /// Drops the round of `writer` alone: what it recorded since its `begin_writes`, the other
     /// writers untouched (a system run alone that failed, lot L6a). Out of an application.
+    /// The mark of what waits (`waiting`) stays as it is: another writer may wait still, and
+    /// a mark left raised costs the next point a plan, never a change.
     pub(crate) fn drop_round(&self, writer: WriterId) -> Result<(), EcsError> {
         let table = self.writers.try_borrow().map_err(|_| EcsError::Busy)?;
         let writer = table.live(writer)?;
         for lane in &writer.lanes {
-            lane.log
-                .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?
-                .clear();
-            lane.clear_values();
+            let mut log = lane.log.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+            log.clear();
+            lane.clear_filled(&mut log);
         }
         writer.sent.store(false, Ordering::Release);
         writer.state.store(round::IDLE, Ordering::Release);
@@ -692,6 +887,7 @@ impl World {
             cases: AtomicRefCell::new(BlockOutput::with_capacity(0, BlockSpan::default)),
             round: AtomicU32::new(0),
             state: AtomicU32::new(round::IDLE),
+            opened: AtomicU64::new(0),
             sent: AtomicBool::new(false),
         };
         // The place of a writer retired is taken first: the table never grows past the writers
@@ -750,12 +946,14 @@ impl World {
             .writers
             .try_borrow_mut()
             .map_err(|_| EcsError::Busy)?;
+        let points = self.cells.deferred.points();
         let WriterTable { writers, order, .. } = &mut *table;
         for (at, writer) in writers.iter_mut().enumerate() {
-            let state = writer.state.load(Ordering::Acquire);
-            let idle = state == round::IDLE
-                || (state == round::APPLIED && !writer.sent.load(Ordering::Acquire));
-            if writer.system == RETIRED || writer.graph != graph || keep(writer.system) || !idle {
+            if writer.system == RETIRED
+                || writer.graph != graph
+                || keep(writer.system)
+                || writer.waits(points)
+            {
                 continue;
             }
             writer.system = RETIRED;
@@ -812,17 +1010,27 @@ impl World {
                 "world.apply_unfinished: the application a failed step had planned could not end"
             );
         }
+        // Whether every lane was emptied: then nothing waits for a point of application, no
+        // record, no refusal to count, no round written.
+        let mut emptied = false;
         if let Ok(table) = self.cells.deferred.writers.try_borrow() {
+            emptied = true;
             for writer in &table.writers {
                 for lane in &writer.lanes {
                     if let Ok(mut log) = lane.log.try_borrow_mut() {
                         log.clear();
+                        lane.clear_filled(&mut log);
+                    } else {
+                        emptied = false;
                     }
-                    lane.clear_values();
                 }
                 writer.state.store(round::IDLE, Ordering::Release);
                 writer.sent.store(false, Ordering::Release);
             }
+        }
+        if emptied {
+            // The next point is quiet: it plans nothing for the lanes emptied here.
+            self.cells.deferred.waiting.store(false, Ordering::Release);
         }
         for ops in self.cells.deferred.store_ops.iter() {
             if let Ok(mut ops) = ops.try_borrow_mut() {

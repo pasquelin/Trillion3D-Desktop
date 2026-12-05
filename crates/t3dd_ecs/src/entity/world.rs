@@ -154,6 +154,10 @@ pub(crate) struct WorldCells {
     /// The same, with the authority and the switch of the predicted entities, which a world in
     /// `remote` reads in its plan too.
     pub(crate) replayed_remote: BitSet,
+    /// The keys of `Authority` and of `Predicted` in this build: what the plan of a world in
+    /// `remote` reads, found once.
+    pub(crate) authority_key: Option<ComponentKey>,
+    pub(crate) predicted_key: Option<ComponentKey>,
     /// The key of the companion of each type, by key (docs/design/ecs.md amendment 27 point
     /// 15): `None` for a type without one, read only for a type whose declaration has one.
     pub(crate) companions: Box<[Option<ComponentKey>]>,
@@ -541,6 +545,8 @@ impl World {
             keyed_keys: tables.keyed_keys,
             replayed_remote: tables.replayed_remote,
             replayed: tables.replayed,
+            authority_key: tables.authority_key,
+            predicted_key: tables.predicted_key,
             companions: tables.companions,
             outside_by_name: tables.outside_by_name,
             identity_order: AtomicRefCell::new(Vec::new()),
@@ -2995,12 +3001,13 @@ fn unstage_all(cells: &WorldCells, change: &mut Change<'_>, staged: &[ComponentK
 
 /// The types a world in `remote` replays at once (`WorldCells::replayed_remote`): those of
 /// `replayed`, the authority and the switch of the predicted entities.
-fn replayed_remote(replayed: &BitSet, types: &FrozenTypes) -> BitSet {
+fn replayed_remote(
+    replayed: &BitSet,
+    authority: Option<ComponentKey>,
+    predicted: Option<ComponentKey>,
+) -> BitSet {
     let mut remote = replayed.clone();
-    for key in [types.key_of::<Authority>(), types.key_of::<Predicted>()]
-        .into_iter()
-        .flatten()
-    {
+    for key in authority.into_iter().chain(predicted) {
         remote.insert(key.index());
     }
     remote
@@ -3015,6 +3022,8 @@ struct TypeTables {
     keyed_keys: Box<[ComponentKey]>,
     replayed: BitSet,
     replayed_remote: BitSet,
+    authority_key: Option<ComponentKey>,
+    predicted_key: Option<ComponentKey>,
     companions: Box<[Option<ComponentKey>]>,
     outside_by_name: Box<[ComponentKey]>,
 }
@@ -3062,12 +3071,16 @@ impl TypeTables {
         relations.sort_unstable_by_key(|key| types.name_of(*key));
         let mut outside: Vec<ComponentKey> = keyed_keys.iter().chain(&relations).copied().collect();
         outside.sort_unstable_by_key(|key| types.name_of(*key));
+        let authority_key = types.key_of::<Authority>();
+        let predicted_key = types.key_of::<Predicted>();
         Ok(Self {
             stable_key,
             relations_by_name: relations.into_boxed_slice(),
             keyed_keys: keyed_keys.into_boxed_slice(),
-            replayed_remote: replayed_remote(&replayed, types),
+            replayed_remote: replayed_remote(&replayed, authority_key, predicted_key),
             replayed,
+            authority_key,
+            predicted_key,
             companions: companions.into_boxed_slice(),
             outside_by_name: outside.into_boxed_slice(),
         })
@@ -3080,6 +3093,8 @@ impl TypeTables {
         cells.keyed_keys = self.keyed_keys;
         cells.replayed = self.replayed;
         cells.replayed_remote = self.replayed_remote;
+        cells.authority_key = self.authority_key;
+        cells.predicted_key = self.predicted_key;
         cells.companions = self.companions;
         cells.outside_by_name = self.outside_by_name;
     }
@@ -3957,13 +3972,21 @@ mod tests {
     }
 
     /// An application begun waits for its end before new keys: refused `DeferredPending`
-    /// while its plan waits for its node "entities and log", whatever the lanes hold.
+    /// while its plan waits for its node "entities and log", whatever the lanes hold. The
+    /// record planned leaves nothing in the lanes nor in the stores: the destruction of an
+    /// entity already gone (a point with nothing recorded has no plan, and begins nothing).
     #[test]
     fn a_rekey_waits_for_an_application_begun() -> Result<(), EcsError> {
         let mut world = move_world()?;
         let mut registry = TypeRegistry::new();
         registry.declare(&MOVE_TYPES);
         let types = registry.freeze()?;
+        world.set_lanes(1)?;
+        let writer = world.add_writer(crate::deferred::SystemId(t3dd_tasks::NodeRank(1)))?;
+        let gone = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(1.0))]))?;
+        world.destroy_now(gone)?;
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| deferred.destroy(gone))?;
         world.plan_application()?;
         assert!(!world.cells.deferred.pending());
         assert_eq!(

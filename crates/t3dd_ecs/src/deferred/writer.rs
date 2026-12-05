@@ -145,26 +145,35 @@ impl<'w> DeferredWriter<'w> {
         pending.rank() >= self.pending_start && pending.rank() < self.log.next_pending
     }
 
-    /// The queue of the values of `key` in the lane, made at its first use.
-    fn with_queue<R>(
+    /// The queue of the values of `key` in the lane, made at its first use, given to `f`,
+    /// which pushes a value and returns its rank; a first value is noted in `log`, whose
+    /// queues the application empties.
+    fn with_queue(
         lane: &Lane,
+        log: &mut LaneLog,
         types: &FrozenTypes,
         key: ComponentKey,
-        f: impl FnOnce(&mut dyn crate::deferred::values::ValueQueue) -> Result<R, EcsError>,
-    ) -> Result<R, EcsError> {
+        f: impl FnOnce(&mut dyn crate::deferred::values::ValueQueue) -> Result<u32, EcsError>,
+    ) -> Result<u32, EcsError> {
         let cell = lane.values.get(key.index()).ok_or(EcsError::UnknownType)?;
         let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
         let queue = match &mut *queue {
             Some(queue) => queue,
-            empty => empty.insert((types.decl(key)?.ops().queue)()),
+            empty => {
+                let made = empty.insert((types.decl(key)?.ops().queue)());
+                log.made_value_queues(1);
+                made
+            }
         };
-        f(&mut **queue)
+        let index = f(&mut **queue)?;
+        log.filled_value(key, index);
+        Ok(index)
     }
 
     /// Pushes `value` in the queue of `T`; returns its key and its rank.
     fn push_value<T: Component>(&mut self, value: T) -> Result<(ComponentKey, u32), EcsError> {
         let key = self.types.key_of::<T>().ok_or(EcsError::UnknownType)?;
-        let index = Self::with_queue(self.lane, self.types, key, |queue| {
+        let index = Self::with_queue(self.lane, self.log, self.types, key, |queue| {
             (queue as &mut dyn Any)
                 .downcast_mut::<Values<T>>()
                 .ok_or(EcsError::WrongType)?
@@ -229,7 +238,7 @@ impl<'w> DeferredWriter<'w> {
         let mut stage = Stage {
             lane: self.lane,
             types: self.types,
-            items: &mut self.log.items,
+            log: self.log,
             copied,
             valid: true,
         };
@@ -330,7 +339,7 @@ impl<'w> DeferredWriter<'w> {
             self.refuse();
             return;
         };
-        let pushed = Self::with_queue(self.lane, self.types, key, |queue| {
+        let pushed = Self::with_queue(self.lane, self.log, self.types, key, |queue| {
             let values = (queue as &mut dyn Any)
                 .downcast_mut::<Values<T>>()
                 .ok_or(EcsError::WrongType)?;
@@ -441,6 +450,7 @@ impl<'w> DeferredWriter<'w> {
             self.refuse();
             return;
         };
+        let log = &mut *self.log;
         let pushed = self
             .lane
             .events
@@ -448,14 +458,24 @@ impl<'w> DeferredWriter<'w> {
             .ok_or(EcsError::UnknownType)
             .and_then(|cell| cell.try_borrow_mut().map_err(|_| EcsError::Busy))
             .and_then(|mut queue| {
-                let queue = queue.get_or_insert_with(EventQueue::<E>::boxed);
+                let queue = match &mut *queue {
+                    Some(queue) => queue,
+                    empty => {
+                        let made = empty.insert(EventQueue::<E>::boxed());
+                        log.made_event_queue();
+                        made
+                    }
+                };
                 (&mut **queue as &mut dyn Any)
                     .downcast_mut::<EventQueue<E>>()
                     .ok_or(EcsError::WrongType)?
                     .push(value)
             });
         match pushed {
-            Ok(index) => self.push(Op::Emit { event, index }),
+            Ok(index) => {
+                self.log.filled_event(event, index);
+                self.push(Op::Emit { event, index });
+            }
             Err(_) => self.refuse(),
         }
     }
@@ -470,7 +490,8 @@ fn copy_of<T: Copy>(value: &T) -> T {
 struct Stage<'a> {
     lane: &'a Lane,
     types: &'a FrozenTypes,
-    items: &'a mut Vec<Item>,
+    /// The log of the lane: the items of the creation, and the queues filled.
+    log: &'a mut LaneLog,
     /// Whether each value is copied at the application: a creation of many.
     copied: bool,
     valid: bool,
@@ -486,14 +507,14 @@ impl BundleVisitor for Stage<'_> {
             return;
         };
         let copied = self.copied;
-        let pushed = DeferredWriter::with_queue(self.lane, self.types, key, |queue| {
+        let pushed = DeferredWriter::with_queue(self.lane, self.log, self.types, key, |queue| {
             if copied && !queue.copies() {
                 return Err(EcsError::NotCopyable);
             }
             queue.push_source(value)
         });
         match pushed {
-            Ok(index) => self.items.push(Item { key, index }),
+            Ok(index) => self.log.items.push(Item { key, index }),
             Err(_) => self.valid = false,
         }
     }
@@ -511,10 +532,8 @@ impl WorldCells {
             .map_err(|_| EcsError::Busy)?;
         // A writer retired, or its place given to another: `Stale`, never another's writer.
         let writer = table.live(writer)?;
-        let state = writer.state.load(Ordering::Acquire);
-        if state == round::WRITTEN
-            || (state == round::APPLIED && writer.sent.load(Ordering::Acquire))
-        {
+        let points = self.deferred.points();
+        if writer.waits(points) {
             return Err(EcsError::Busy);
         }
         let mut cases = writer.cases.try_borrow_mut().map_err(|_| EcsError::Busy)?;
@@ -523,7 +542,11 @@ impl WorldCells {
         }
         cases.begin(blocks).map_err(|_| EcsError::Busy)?;
         writer.round.fetch_add(1, Ordering::AcqRel);
-        writer.state.store(round::WRITTEN, Ordering::Release);
+        // Open, not written: a round that records nothing makes no work for the point of
+        // application. A quiet point reads only `DeferredCells::waiting`; a point where
+        // something waits passes this writer after one read of its state.
+        writer.opened.store(points, Ordering::Release);
+        writer.state.store(round::OPEN, Ordering::Release);
         Ok(())
     }
 
@@ -546,7 +569,7 @@ impl WorldCells {
             .map_err(|_| EcsError::Busy)?;
         // A writer retired, or its place given to another: `Stale`, never another's writer.
         let writer = table.live(writer)?;
-        if writer.state.load(Ordering::Acquire) != round::WRITTEN {
+        if !writer.in_round(self.deferred.points()) {
             return Err(EcsError::Busy);
         }
         let lane = writer
@@ -587,6 +610,7 @@ impl WorldCells {
         let Some(taken) = taken else {
             return Err(EcsError::Busy);
         };
+        let refused = log.refused;
         let mut deferred = DeferredWriter {
             log: &mut log,
             lane,
@@ -600,6 +624,19 @@ impl WorldCells {
         f(&mut deferred);
         let (unsorted, row, seq) = (deferred.unsorted, deferred.row, deferred.seq);
         let end_at = log.records.len();
+        // A value, an argument or an event is queued only with its record, or counted refused:
+        // a block that left neither left nothing. What it left waits for the next point of
+        // application, said before anything below can fail: the writer is written, and the
+        // world told. Each mark read before it is written: the tasks of a step share its line
+        // without writing it more than once.
+        if u32::try_from(end_at).map_or(true, |end| end > start) || log.refused != refused {
+            if writer.state.load(Ordering::Acquire) != round::WRITTEN {
+                writer.state.store(round::WRITTEN, Ordering::Release);
+            }
+            if !self.deferred.waiting.load(Ordering::Relaxed) {
+                self.deferred.waiting.store(true, Ordering::Release);
+            }
+        }
         let end = u32::try_from(end_at).map_err(|_| EcsError::Full)?;
         // A block written out of the order of its rows is sorted once, here, for its two
         // readers: the node of plan and the drain of its commands (amendment 23 point 6); the
