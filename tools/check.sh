@@ -342,8 +342,8 @@ step() {
             # The boundary crates that exist; each chooses its platform by `cfg`, and says
             # "skipped" on a machine without a GPU at the floor (docs/design/gpu.md, amendment 2,
             # line 23).
-            description="the boundary crates allocate nothing on the path of an image, without debug assertions; and their medians of time, off the load of the whole suite"
-            set -- cargo test --profile bridge-alloc -p t3dd_metal_bridge -- --ignored ;;
+            description="the boundary crates allocate nothing on the path of an image, without debug assertions; and their medians of time, one test at a time, off the load of the whole suite"
+            set -- cargo test --profile bridge-alloc -p t3dd_metal_bridge -- --ignored --test-threads=1 ;;
         release)
             description="the release profile compiles"
             set -- cargo build --workspace --release ;;

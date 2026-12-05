@@ -4,12 +4,15 @@
 //!
 //! The slots are made by chunks of `gpu.objects.table_chunk_slots`: the directory of the chunks,
 //! one pointer each, and the first chunk at the opening. A creation that finds no free slot takes
-//! the next fresh rank, off the image, by one atomic update bounded at the capacity (each taker
-//! its own, `gpu.table_full` past the last), and makes the chunk of that rank if it is not made,
-//! published by "the first wins" (`OnceBox` of `once_cell`): no thread waits for another, and no
-//! creation is refused while a rank is left, even while another makes a chunk. A rank exists once
-//! its chunk is published; the encoding reads a slot by one multiplication, no division, two
-//! indexed reads, one `OnceBox::get`, one atomic read, and the read of the chunk it points to,
+//! the next fresh rank, off the image, by one atomic update bounded at the ranks of the chunks
+//! published (each taker its own, `gpu.table_full` past the last). The creation that takes the
+//! first rank of a chunk makes the next chunk ahead and publishes it (`OnceLock::set`, never
+//! contended: that rank is given once): no thread waits for another, and the next chunk is made
+//! while the creations still take the slots of this one. A creation is refused while a slot is
+//! left only if every slot of a chunk but one is taken during the making of the next, a single
+//! allocation; then the creation is refused (`gpu.table_full`) and the next one finds the chunk
+//! made. A rank exists once its chunk is published; the encoding reads a slot by one
+//! multiplication, no division, two indexed reads and one `OnceLock::get`, one atomic read,
 //! without a lock, a wait or an allocation. The closing lets go of the chunks made.
 //!
 //! The caller never holds a native object: it holds a [`NativeSlot`] (rank, generation, device
@@ -49,10 +52,9 @@ use core::marker::PhantomData;
 use core::num::NonZeroUsize;
 use core::ops::Deref;
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use arc_swap::{ArcSwapOption, Guard};
-use once_cell::race::OnceBox;
 
 use crate::BridgeError;
 use crate::device::{DeviceId, DeviceTag};
@@ -201,7 +203,8 @@ pub(crate) fn halves_of(word: u64) -> (u32, u32) {
     ((word >> HIGH_HALF) as u32, word as u32)
 }
 
-/// The rank of `index`, which the capacity keeps below [`NO_RANK`].
+/// The rank of `index`, which the capacity keeps below [`NO_RANK`]; [`NO_RANK`], past every
+/// table, for an index past what a rank counts.
 #[inline]
 fn rank_of(index: usize) -> u32 {
     u32::try_from(index).unwrap_or(NO_RANK)
@@ -308,17 +311,17 @@ impl ChunkSplit {
         }
     }
 
-    /// The chunk of `rank` and its place in it, `rank` below 2^32: one multiplication of 64 bits
-    /// by 65, one multiplication and one subtraction.
+    /// The chunk of `rank` and its place in it: one multiplication of 64 bits by 65, one
+    /// multiplication and one subtraction.
     #[inline]
-    fn split(self, rank: usize) -> (usize, usize) {
-        let chunk = ((rank as u128 * self.inverse) >> u64::BITS) as usize;
-        (chunk, rank - chunk * self.slots)
+    fn split(self, rank: u32) -> (usize, usize) {
+        let chunk = ((u128::from(rank) * self.inverse) >> u64::BITS) as usize;
+        (chunk, rank as usize - chunk * self.slots)
     }
 }
 
 /// The place of a chunk of slots in the directory of a table: empty until the chunk is made.
-type ChunkPlace<T> = OnceBox<Box<[Slot<T>]>>;
+type ChunkPlace<T> = OnceLock<Box<[Slot<T>]>>;
 
 /// The table of the native objects of one device: the metadata of each slot, and the object it
 /// holds, by chunks.
@@ -336,6 +339,9 @@ pub(crate) struct NativeTable<T> {
     chunks: Box<[ChunkPlace<T>]>,
     /// The ranks given fresh, never taken before: the next one is the next fresh rank.
     given: AtomicUsize,
+    /// The ranks of the chunks published, which come in their order: a fresh rank below it has
+    /// its chunk made.
+    ready: AtomicUsize,
     /// The top of the stack of the slots published since the service point last took them,
     /// linked by `Slot::pending_next`, or [`NO_RANK`].
     pending: AtomicU32,
@@ -397,9 +403,10 @@ impl<T> NativeTable<T> {
             capacity,
             split: ChunkSplit::new(chunk_slots),
             chunks: (0..capacity.div_ceil(chunk_slots))
-                .map(|_| OnceBox::new())
+                .map(|_| OnceLock::new())
                 .collect(),
             given: AtomicUsize::new(0),
+            ready: AtomicUsize::new(0),
             pending: AtomicU32::new(NO_RANK),
             free: AtomicU64::new(two_halves(0, NO_RANK)),
             exhausted: AtomicU64::new(0),
@@ -409,44 +416,52 @@ impl<T> NativeTable<T> {
         Ok(table)
     }
 
-    /// The next rank never given, if one is left (`try_update` on the ranks given, bounded at
-    /// the capacity: each taker its own), its chunk made if it was not. Off the image. No thread
-    /// waits for another.
+    /// The next rank never given, if its chunk is published (`try_update` on the ranks given,
+    /// bounded at the ranks of the chunks published: each taker its own). The taker of the first
+    /// rank of a chunk makes the next chunk ahead ([`NativeTable::make_chunk`]). Off the image. No
+    /// thread waits for another.
     fn fresh_rank(&self) -> Option<u32> {
-        let capacity = self.capacity;
+        // `Acquire` on the ranks published: pairs with the `Release` of the publication, so the
+        // chunk of the rank is seen.
         let rank = self
             .given
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |given| {
-                (given < capacity).then_some(given + 1)
+                (given < self.ready.load(Ordering::Acquire)).then_some(given + 1)
             })
             .ok()?;
-        self.make_chunk(self.split.split(rank).0);
-        Some(rank_of(rank))
+        let rank = rank_of(rank);
+        let (chunk, within) = self.split.split(rank);
+        if within == 0 {
+            self.make_chunk(chunk + 1);
+        }
+        Some(rank)
     }
 
-    /// Makes the chunk of index `index`, below the count of chunks, if it was not: by "the first
-    /// wins" (`OnceBox::get_or_init`, one compare-and-swap that publishes it with `Release`), so
-    /// that a creation never waits for another that makes the same chunk. Of two that make it at
-    /// once, the second gives its own back, unused: an allocation lost, rare (two creations at
-    /// the first fresh ranks of one chunk), off the image.
+    /// Makes the chunk of index `index` and publishes it, if the table has one of that index:
+    /// by the opening for the first, then by the taker of the first rank of the chunk before, a
+    /// rank given once, so never two on one chunk and `OnceLock::set` never contended. The chunks
+    /// are so made in their order, each once the one before is published. Off the image: one
+    /// allocation, of a chunk.
     fn make_chunk(&self, index: usize) {
-        if let Some(place) = self.chunks.get(index) {
-            place.get_or_init(|| {
-                let first = index * self.split.slots;
-                let length = self.split.slots.min(self.capacity - first);
-                Box::new((0..length).map(|_| Slot::vacant()).collect())
-            });
+        let Some(place) = self.chunks.get(index) else {
+            return;
+        };
+        let first = index * self.split.slots;
+        let length = self.split.slots.min(self.capacity - first);
+        if place
+            .set((0..length).map(|_| Slot::vacant()).collect())
+            .is_ok()
+        {
+            // `Release`: the chunk is seen by the taker of any of its ranks.
+            self.ready.fetch_add(length, Ordering::Release);
         }
     }
 
-    /// The slot of rank `rank`, once its chunk is made: one comparison, the chunk and the place
-    /// in it by a multiplication ([`ChunkSplit::split`], no division), two indexed reads and one
-    /// atomic read.
+    /// The slot of rank `rank`, once its chunk is made: the chunk and the place in it by a
+    /// multiplication ([`ChunkSplit::split`], no division), two indexed reads and one atomic
+    /// read; none past the table, whose last chunk holds only the slots left of its capacity.
     #[inline]
-    fn slot(&self, rank: usize) -> Option<&Slot<T>> {
-        if rank >= self.capacity {
-            return None;
-        }
+    fn slot(&self, rank: u32) -> Option<&Slot<T>> {
         let (chunk, within) = self.split.split(rank);
         self.chunks.get(chunk)?.get()?.get(within)
     }
@@ -454,7 +469,7 @@ impl<T> NativeTable<T> {
     /// The slot of rank `rank`, a rank this table gave: on the free stack, reserved, published or
     /// named by a slot it gave, so of a chunk made.
     #[inline]
-    fn at(&self, rank: usize) -> &Slot<T> {
+    fn at(&self, rank: u32) -> &Slot<T> {
         match self.slot(rank) {
             Some(slot) => slot,
             None => unreachable!("a rank the table gave is in a chunk made"),
@@ -493,7 +508,7 @@ impl<T> NativeTable<T> {
     /// GPU works (P4); never on the path of an image.
     pub(crate) fn keep_all(&self, counts: impl Fn(&T) -> bool) -> usize {
         let mut kept = 0;
-        let made = self.chunks.iter().filter_map(OnceBox::get);
+        let made = self.chunks.iter().filter_map(OnceLock::get);
         for slot in made.flat_map(|chunk| chunk.iter()) {
             if let Some(object) = slot.object.load_full() {
                 if counts(&object) {
@@ -514,7 +529,8 @@ impl<T> NativeTable<T> {
     /// placed in a heap, a view of a resource), `holds` is that object: it is held from now on,
     /// so that it cannot be given back while the creation reads it, and refused if it is not
     /// live (P11, P13). Refused when every slot is taken (`gpu.table_full`): every rank given
-    /// and the free stack empty, never while a rank is left; no creation waits for another.
+    /// and the free stack empty; or, while a slot is left, when every slot of a chunk was taken
+    /// during the making of the next (see the module): no creation waits for another.
     pub(crate) fn reserve(
         &self,
         holds: Option<NativeSlot>,
@@ -527,7 +543,7 @@ impl<T> NativeTable<T> {
             return Err(BridgeError::TableFull);
         };
         // The slot is this caller's alone until it is published: `Relaxed`.
-        let slot = self.at(rank as usize);
+        let slot = self.at(rank);
         let generation = generation_of(slot.state.load(Ordering::Relaxed));
         slot.state
             .store(word(generation, Status::Reserved, false), Ordering::Relaxed);
@@ -556,9 +572,7 @@ impl<T> NativeTable<T> {
     /// Counts one dependant less on the slot of rank `rank`. `Release`: what the dependant did
     /// with the object it named happens before a release that reads the count.
     fn let_go(&self, rank: u32) {
-        self.at(rank as usize)
-            .dependants
-            .fetch_sub(1, Ordering::Release);
+        self.at(rank).dependants.fetch_sub(1, Ordering::Release);
     }
 
     /// The metadata of `slot`, once its device is this table's.
@@ -567,8 +581,7 @@ impl<T> NativeTable<T> {
         if slot.device != self.device.tag() {
             return Err(BridgeError::WrongDevice);
         }
-        self.slot(slot.rank as usize)
-            .ok_or(BridgeError::StaleHandle)
+        self.slot(slot.rank).ok_or(BridgeError::StaleHandle)
     }
 
     /// Resolves a slot named by a batch, in the batch's open guard (P68): of this device, of
@@ -582,28 +595,29 @@ impl<T> NativeTable<T> {
         guard: &EpochGuard,
         slot: NativeSlot,
     ) -> Result<usize, BridgeError> {
-        self.resolve_word(guard, slot).map(|(rank, _)| rank)
+        self.resolve_word(guard, slot).map(|_| slot.rank())
     }
 
-    /// [`NativeTable::resolve`], with the word read.
+    /// [`NativeTable::resolve`], with the slot found and its word read.
     #[inline]
     fn resolve_word(
         &self,
         guard: &EpochGuard,
         slot: NativeSlot,
-    ) -> Result<(usize, u64), BridgeError> {
+    ) -> Result<(&Slot<T>, u64), BridgeError> {
         if guard.device() != self.device {
             return Err(BridgeError::WrongDevice);
         }
-        let word = self.slot_of(slot)?.state.load(Ordering::SeqCst);
+        let target = self.slot_of(slot)?;
+        let word = target.state.load(Ordering::SeqCst);
         check_live(word, slot.generation)?;
-        Ok((slot.rank(), word))
+        Ok((target, word))
     }
 
     /// The slot of this table packed by [`NativeSlot::packed`], if its rank is inside the table.
     pub(crate) fn slot_of_packed(&self, packed: u64) -> Option<NativeSlot> {
         let (generation, rank) = halves_of(packed);
-        self.slot(rank as usize).map(|_| NativeSlot {
+        self.slot(rank).map(|_| NativeSlot {
             rank,
             generation,
             device: self.device.tag(),
@@ -616,7 +630,7 @@ impl<T> NativeTable<T> {
     /// `Release` of the publication (and so of the slot it names) and of `mark_ready`.
     pub(crate) fn view_wait(&self, view: u64) -> ViewWait {
         let (generation, rank) = halves_of(view);
-        let Some(slot) = self.slot(rank as usize) else {
+        let Some(slot) = self.slot(rank) else {
             return ViewWait::Gone;
         };
         let word = slot.state.load(Ordering::SeqCst);
@@ -628,7 +642,7 @@ impl<T> NativeTable<T> {
             Status::Live => {
                 let resource = slot.holds.load(Ordering::Relaxed);
                 let resident = self
-                    .slot(resource as usize)
+                    .slot(resource)
                     .is_some_and(|named| named.state.load(Ordering::SeqCst) & READY_BIT != 0);
                 if resident {
                     ViewWait::Ready
@@ -660,11 +674,11 @@ impl<T> NativeTable<T> {
     ) -> Result<NativeRead<'g, T>, BridgeError> {
         // The word is read `SeqCst`, which orders after the `Release` of `mark_ready`, after the
         // commit of the residency set that holds the object (P180): no read of more.
-        let (rank, word) = self.resolve_word(guard, slot)?;
+        let (target, word) = self.resolve_word(guard, slot)?;
         if word & READY_BIT == 0 {
             return Err(BridgeError::NotResidentYet);
         }
-        let read = self.at(rank).object.load();
+        let read = target.object.load();
         // A live slot holds its object: it is stored before the publication and taken out only
         // by an accepted release, after the slot stopped being live.
         if read.is_none() {
@@ -679,7 +693,7 @@ impl<T> NativeTable<T> {
     /// The object of the slot of rank `rank`, for the service point alone, which is the one
     /// caller that takes objects out: a read held for the time of `act`; none past the table.
     pub(crate) fn with_object<R>(&self, rank: usize, act: impl FnOnce(Option<&T>) -> R) -> R {
-        match self.slot(rank) {
+        match self.slot(rank_of(rank)) {
             Some(slot) => act(slot.object.load().as_deref()),
             None => act(None),
         }
@@ -698,7 +712,7 @@ impl<T> NativeTable<T> {
     pub(crate) fn walk(&self, published: Published, act: &mut dyn FnMut(usize)) {
         let mut rank = published.0;
         while rank != NO_RANK {
-            let next = self.at(rank as usize).pending_next.load(Ordering::Relaxed);
+            let next = self.at(rank).pending_next.load(Ordering::Relaxed);
             act(rank as usize);
             rank = next;
         }
@@ -709,7 +723,7 @@ impl<T> NativeTable<T> {
     /// `Release`: pairs with the read of the word. A slot retired keeps the bit until its release
     /// writes its next word (once no view names it), and no batch names a retired slot.
     pub(crate) fn mark_ready(&self, rank: usize) {
-        if let Some(slot) = self.slot(rank) {
+        if let Some(slot) = self.slot(rank_of(rank)) {
             slot.state.fetch_or(READY_BIT, Ordering::Release);
         }
     }
@@ -719,9 +733,7 @@ impl<T> NativeTable<T> {
     fn push_published(&self, rank: u32) {
         let mut top = self.pending.load(Ordering::Relaxed);
         loop {
-            self.at(rank as usize)
-                .pending_next
-                .store(top, Ordering::Relaxed);
+            self.at(rank).pending_next.store(top, Ordering::Relaxed);
             match self.pending.compare_exchange_weak(
                 top,
                 rank,
@@ -779,7 +791,7 @@ impl<T> NativeTable<T> {
     /// of `E`, which is sequentially consistent.
     pub(crate) fn retire_note(&self, slot: NativeSlot) {
         let epoch = self.epochs.current();
-        self.at(slot.rank())
+        self.at(slot.rank)
             .retired_at
             .store(epoch, Ordering::Release);
     }
@@ -905,7 +917,7 @@ impl<T> NativeTable<T> {
     /// Frees the slot of a released object: lets go of the object it named, moves its
     /// generation, and puts it back on the stack, unless its generations are spent.
     fn free_slot(&self, slot: NativeSlot) {
-        let target = self.at(slot.rank());
+        let target = self.at(slot.rank);
         // The slot is held by this release: `Relaxed` reads what this table wrote under it.
         let held = target.holds.swap(NO_RANK, Ordering::Relaxed);
         if held != NO_RANK {
@@ -943,7 +955,7 @@ impl<T> NativeTable<T> {
             if rank == NO_RANK {
                 return self.fresh_rank();
             }
-            let next = self.at(rank as usize).next_free.load(Ordering::Relaxed);
+            let next = self.at(rank).next_free.load(Ordering::Relaxed);
             match self.free.compare_exchange_weak(
                 top,
                 two_halves(tag.wrapping_add(1), next),
@@ -960,7 +972,7 @@ impl<T> NativeTable<T> {
     /// link written before is seen by the next taker; `Relaxed` on the reading, which only builds
     /// the link.
     fn push(&self, rank: u32) {
-        let slot = self.at(rank as usize);
+        let slot = self.at(rank);
         let mut top = self.free.load(Ordering::Relaxed);
         loop {
             let (tag, below) = halves_of(top);
@@ -1015,7 +1027,7 @@ impl<T> Reservation<'_, T> {
     /// The object is stored first, then the word is written with `Release`: the store happens
     /// before any reading of the word that sees the slot live (invariant 5).
     pub(crate) fn publish(mut self, object: Arc<T>, two_steps: bool, resident: bool) -> NativeSlot {
-        let slot = self.table.at(self.rank as usize);
+        let slot = self.table.at(self.rank);
         slot.object.store(Some(object));
         slot.holds
             .store(self.held.unwrap_or(NO_RANK), Ordering::Relaxed);
@@ -1041,7 +1053,7 @@ impl<T> Drop for Reservation<'_, T> {
         if let Some(held) = self.held {
             self.table.let_go(held);
         }
-        let slot = self.table.at(self.rank as usize);
+        let slot = self.table.at(self.rank);
         slot.state.store(
             word(self.generation, Status::Vacant, false),
             Ordering::Relaxed,
@@ -1157,7 +1169,7 @@ mod tests {
             .collect();
         assert_eq!(table.keep_all(|probe| probe.packed != 0), 2);
         for slot in kept {
-            let object = table.at(slot.rank as usize).object.load_full().must();
+            let object = table.at(slot.rank).object.load_full().must();
             assert_eq!(
                 Arc::strong_count(&object),
                 3,
@@ -1396,8 +1408,8 @@ mod tests {
     /// `a_rank_finds_its_chunk_without_a_division`: for chunks of one slot, of a few, of the
     /// default, of a count that is no power of two, and of the largest a table holds, the chunk
     /// and the place [`ChunkSplit::split`] gives are those of a division, at the first ranks, on
-    /// each side of a bound of a chunk, at the last ranks a table names, and at a million ranks
-    /// spread over the whole range. Fault seen failing: the inverse rounded down, a rank at the
+    /// each side of a bound of a chunk, at the last ranks a table names and at [`NO_RANK`], the
+    /// rank past every table, and at a million ranks spread over the whole range. Fault seen failing: the inverse rounded down, a rank at the
     /// bound of a chunk falls in the chunk before.
     #[test]
     fn a_rank_finds_its_chunk_without_a_division() {
@@ -1409,7 +1421,7 @@ mod tests {
             let split = ChunkSplit::new(slots);
             let check = |rank: usize| {
                 assert_eq!(
-                    split.split(rank),
+                    split.split(rank_of(rank)),
                     (rank / slots, rank % slots),
                     "rank {rank}, chunks of {slots}"
                 );
@@ -1421,70 +1433,122 @@ mod tests {
             let spread = (0..SPREAD).map(|step| step * STRIDE + step % slots.min(STRIDE));
             (0..4_096)
                 .chain(bounds)
-                .chain(largest - 4_096..=largest)
+                .chain(largest - 4_096..=NO_RANK as usize)
                 .chain(spread)
                 .for_each(check);
         }
     }
 
+    /// Creations by `threads` threads together, `count` in all, in steps: in each step every
+    /// thread creates once (until `count`), then waits for the others at a barrier. A step waits
+    /// for the creation that makes a chunk ahead, so that at most `threads - 1` creations pass
+    /// during the making: with `threads` no more than the slots of a chunk, the table refuses
+    /// none while a slot is left (see the module). Gives each rank taken, or the refusal.
+    fn create_in_steps(
+        table: &TestTable,
+        threads: usize,
+        count: usize,
+    ) -> Vec<Result<usize, BridgeError>> {
+        let steps = count.div_ceil(threads);
+        let step = Barrier::new(threads);
+        std::thread::scope(|scope| {
+            let made: Vec<_> = (0..threads)
+                .map(|thread| {
+                    let step = &step;
+                    scope.spawn(move || {
+                        (0..steps)
+                            .filter_map(|index| {
+                                step.wait();
+                                (index * threads + thread < count).then(|| {
+                                    table.reserve(None).map(|reservation| {
+                                        reservation.publish(probe(0), false, false).rank()
+                                    })
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            made.into_iter()
+                .flat_map(|thread| thread.join().must())
+                .collect()
+        })
+    }
+
     /// `the_table_makes_its_chunks_on_demand` (§6, §10 invariant 5; `docs/design/gpu.md`
     /// amendment 20 line 9 (b)): a table of four chunks and two slots more makes one chunk at its
-    /// opening, a second at the creation past the first; four threads that create together across
+    /// opening, the second ahead at its first creation, none more while the first holds slots,
+    /// the third at the first creation in the second; four threads that create together across
     /// the bounds of the chunks left take every rank once; a creation past the last chunk is
     /// refused (`gpu.table_full`), every chunk made. Fault seen failing: every chunk made at the
     /// opening.
     #[test]
     fn the_table_makes_its_chunks_on_demand() {
-        /// The threads that create together.
+        /// The threads that create together: no more than the slots of a chunk.
         const THREADS: usize = 4;
         let capacity = 4 * CHUNK.get() + 2;
         let (_epochs, table) = table(capacity);
         assert_eq!(table.chunks_made(), 1, "one chunk at the opening");
-        let mut ranks: Vec<usize> = (0..CHUNK.get()).map(|_| create(&table).rank()).collect();
-        assert_eq!(table.chunks_made(), 1, "the first chunk holds its slots");
-        ranks.push(create(&table).rank());
+        let mut ranks = vec![create(&table).rank()];
         assert_eq!(
             table.chunks_made(),
             2,
-            "a creation past it makes the second"
+            "the first creation makes the second"
         );
-        let left = capacity - ranks.len();
-        let start = Barrier::new(THREADS);
-        let taken: Vec<Vec<usize>> = std::thread::scope(|scope| {
-            let threads: Vec<_> = (0..THREADS)
-                .map(|thread| {
-                    let (table, start) = (&table, &start);
-                    scope.spawn(move || {
-                        start.wait();
-                        (thread..left)
-                            .step_by(THREADS)
-                            .map(|_| create(table).rank())
-                            .collect()
-                    })
-                })
-                .collect();
-            threads
-                .into_iter()
-                .map(|thread| thread.join().must())
-                .collect()
-        });
-        ranks.extend(taken.into_iter().flatten());
+        ranks.extend((1..CHUNK.get()).map(|_| create(&table).rank()));
+        assert_eq!(table.chunks_made(), 2, "the first chunk holds its slots");
+        ranks.push(create(&table).rank());
+        assert_eq!(
+            table.chunks_made(),
+            3,
+            "the first creation in the second makes the third"
+        );
+        let together = create_in_steps(&table, THREADS, capacity - ranks.len());
+        ranks.extend(together.into_iter().map(|rank| rank.must()));
         ranks.sort_unstable();
         assert_eq!(ranks, (0..capacity).collect::<Vec<_>>(), "every rank once");
         assert_eq!(table.chunks_made(), capacity.div_ceil(CHUNK.get()));
         assert_eq!(table.reserve(None).err(), Some(BridgeError::TableFull));
     }
 
+    /// `the_next_chunk_is_ready_before_it_is_asked` (`docs/design/gpu.md` amendment 20 line 9
+    /// (b)): in a table of chunks of a few slots and a last one of two, filled to its last slot,
+    /// the chunk of every rank is made and published before the creation that takes the rank
+    /// asks it, so that no creation waits for a making nor makes the chunk it takes. Fault seen
+    /// failing: the next chunk not made ahead by the taker of the first rank of a chunk.
+    #[test]
+    fn the_next_chunk_is_ready_before_it_is_asked() {
+        let capacity = 3 * CHUNK.get() + 2;
+        let (_epochs, table) = table(capacity);
+        for rank in 0..capacity {
+            assert!(
+                table.slot(rank_of(rank)).is_some(),
+                "the chunk of rank {rank} made before it is asked"
+            );
+            assert!(
+                table.ready.load(Ordering::Acquire) > rank,
+                "rank {rank} published before it is asked"
+            );
+            assert_eq!(create(&table).rank(), rank);
+        }
+        assert_eq!(table.reserve(None).err(), Some(BridgeError::TableFull));
+    }
+
     /// `a_nearly_full_table_refuses_no_creation_it_can_hold` (`docs/design/gpu.md` amendment 20
-    /// line 9 (b)): tables of a few chunks of a few slots, filled by eight threads together to
-    /// their last slot, two thousand times: no creation is refused (`gpu.table_full`) while a slot
-    /// is left, every rank is given once, and the creation past the last is refused. Fault seen
-    /// failing: a creation that finds the free stack empty and every chunk taken refused while
-    /// another creation still makes its chunk.
+    /// line 9 (b)): tables of a few chunks, filled by eight threads together to their last slot,
+    /// in steps that let at most seven creations pass during the making of a chunk of eight, two
+    /// thousand times: no creation is refused (`gpu.table_full`) while a slot is left, every rank
+    /// is given once, and the creation past the last is refused. Fault seen failing: the next
+    /// chunk not made ahead, a creation refused at the bound of the first chunk.
     #[test]
     fn a_nearly_full_table_refuses_no_creation_it_can_hold() {
         /// The threads that create together.
         const THREADS: usize = 8;
+        /// The slots of a chunk: no fewer than the threads.
+        const SLOTS: NonZeroUsize = match NonZeroUsize::new(THREADS) {
+            Some(slots) => slots,
+            None => NonZeroUsize::MIN,
+        };
         /// The creations of each thread, per table.
         const EACH: usize = 8;
         /// The tables filled: enough for the race to be met.
@@ -1492,30 +1556,11 @@ mod tests {
         let capacity = THREADS * EACH;
         for round in 0..ROUNDS {
             let epochs = epochs(1, 8);
-            let table: TestTable = NativeTable::new(Arc::clone(&epochs), capacity, CHUNK).must();
-            let start = Barrier::new(THREADS);
-            let mut ranks: Vec<usize> = std::thread::scope(|scope| {
-                let threads: Vec<_> = (0..THREADS)
-                    .map(|_| {
-                        let (table, start) = (&table, &start);
-                        scope.spawn(move || {
-                            start.wait();
-                            (0..EACH)
-                                .map(|_| match table.reserve(None) {
-                                    Ok(reservation) => {
-                                        reservation.publish(probe(0), false, false).rank()
-                                    }
-                                    Err(refusal) => panic!("round {round}: {refusal:?}"),
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                    })
-                    .collect();
-                threads
-                    .into_iter()
-                    .flat_map(|thread| thread.join().must())
-                    .collect()
-            });
+            let table: TestTable = NativeTable::new(Arc::clone(&epochs), capacity, SLOTS).must();
+            let mut ranks: Vec<usize> = create_in_steps(&table, THREADS, capacity)
+                .into_iter()
+                .map(|rank| rank.unwrap_or_else(|refusal| panic!("round {round}: {refusal:?}")))
+                .collect();
             ranks.sort_unstable();
             assert_eq!(ranks, (0..capacity).collect::<Vec<_>>(), "round {round}");
             assert_eq!(table.reserve(None).err(), Some(BridgeError::TableFull));
@@ -1791,7 +1836,8 @@ mod tests {
             for round in 0..ROUNDS {
                 if let Ok(reservation) = table.reserve(None) {
                     let rank = reservation.rank();
-                    let generation = generation_of(table.at(rank).state.load(Ordering::Relaxed));
+                    let generation =
+                        generation_of(table.at(rank_of(rank)).state.load(Ordering::Relaxed));
                     let packed = two_halves(generation, rank_of(rank));
                     let slot = reservation.publish(probe(packed), false, false);
                     assert_eq!(slot.packed(), packed);

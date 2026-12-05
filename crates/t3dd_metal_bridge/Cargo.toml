@@ -30,10 +30,6 @@ design = "docs/design/gpu.md"
 objc2 = { workspace = true }
 block2 = { workspace = true }
 arc-swap = { workspace = true }
-# The chunks of the table of the native objects, published by "the first wins", without a wait
-# (`race::OnceBox`, docs/design/gpu.md amendment 20 line 9 (b)): `alloc` alone, the feature of
-# `OnceBox`; nothing of `std`.
-once_cell = { version = "1.21.4", default-features = false, features = ["alloc"] }
 # The bounded queues without a lock of the boundary (docs/design/gpu.md §10):
 # the reservoirs of command pools and the way back of a service point let go (P183). Its default
 # features are `std` alone, the one it needs.
