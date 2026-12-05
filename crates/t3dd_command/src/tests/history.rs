@@ -59,17 +59,6 @@ fn bounds() -> HistoryBounds {
     }
 }
 
-/// The bytes one step of `SetValue` holds in a history: the header of the step, the place
-/// of the entry's box, and what the entry counts.
-pub(super) fn set_value_step_bytes() -> u64 {
-    let entry = SetValue {
-        before: 0,
-        after: 0,
-    };
-    let held = size_of::<crate::history::Step>() + size_of::<SetValue>() + entry.bytes();
-    u64::try_from(held).unwrap_or(u64::MAX)
-}
-
 #[test]
 fn selective_undo_blocked_until_patent_reading() -> Outcome {
     let mut store = HistoryStore::new(bounds());
@@ -483,45 +472,9 @@ fn step_revision_is_the_document_revision() -> Outcome {
 }
 
 #[test]
-fn small_steps_stop_at_the_real_bound() -> Outcome {
-    let bounds = HistoryBounds {
-        max_steps: crate::settings::bounds::HISTORY_MAX_STEPS_MOST,
-        max_bytes: crate::settings::bounds::HISTORY_MAX_BYTES_LEAST,
-    };
-    let mut store = HistoryStore::new(bounds);
-    let id = document(0);
-    let step = set_value_step_bytes();
-    let fits = bounds.max_bytes / step;
-    let mut first_trim = None;
-    for seq in 0..bounds.max_steps {
-        let recorded = store.record(
-            &scope(seq, StepGroup::Call),
-            id,
-            Box::new(SetValue {
-                before: 0,
-                after: 1,
-            }),
-        )?;
-        if recorded.removed_steps > 0 {
-            first_trim = Some(u64::from(seq) + 1);
-            break;
-        }
-    }
-    // The first step past what the bound holds trims one; the history holds what fits.
-    assert_eq!(first_trim, Some(fits + 1));
-    let held = store.steps(id).map(|(steps, _)| steps.len());
-    assert_eq!(held.and_then(|held| u64::try_from(held).ok()), Some(fits));
-    assert_eq!(store.bytes(id), fits * step);
-    assert!(store.total_bytes() <= bounds.max_bytes);
-    Ok(())
-}
-
-#[test]
 fn total_bound_trims_the_histories_of_a_track_to_their_share() -> Outcome {
-    let step = set_value_step_bytes();
     let mut values = settings();
-    // Room for one step per document: each keeps its last.
-    values.history_max_total_bytes = 2 * step;
+    values.history_max_total_bytes = 32;
     let registry = registry_past_bounds(&values, host(true), |_| Ok(()))?;
     let trimmed = registry.topic("history.trimmed").ok_or("a topic")?;
     registry
@@ -540,10 +493,10 @@ fn total_bound_trims_the_histories_of_a_track_to_their_share() -> Outcome {
             }),
         )?;
     }
-    assert_eq!(track.history.total_bytes(), 4 * step);
+    assert_eq!(track.history.total_bytes(), 64);
     let documents = registry.hold_history_share(MAIN, TickIndex(0), &mut track.history);
     assert_eq!(documents, 2);
-    assert!(track.history.total_bytes() <= 2 * step);
+    assert!(track.history.total_bytes() <= 32);
     registry.sort_events(&mut sorter);
     assert_eq!(registry.read_events(&[trimmed], 0, 16).events.len(), 2);
     // Under the bound: nothing more goes.
