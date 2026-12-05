@@ -72,15 +72,29 @@ const AFTER_COPY: SyncCut = SyncCut::Stages {
     after_access: AccessMask(AccessMask::COPY_READ.0 | AccessMask::COPY_WRITE.0),
 };
 
-/// A device of Metal on the adapter `auto` chooses, opened with `options`.
-fn open(options: &DeviceOptions) -> GpuDevice {
-    let opened = (crate::REALIZATION.make)(&BackendOptions::default())
+/// `chosen`, the adapter `auto` chose, or `None` when no adapter of this machine meets the floor,
+/// said on the error output as the tests of the boundary say it: a test of the card is then
+/// skipped, never failed (`docs/design/gpu.md` amendment 22 line 2 (b)).
+fn skipped_without_card<T>(chosen: Result<T, GpuError>) -> Option<T> {
+    match chosen {
+        Ok(chosen) => Some(chosen),
+        Err(GpuError::NoUsableAdapter { .. }) => {
+            eprintln!("skipped: no adapter of this machine meets the floor");
+            None
+        }
+        Err(error) => panic!("an adapter of Metal is chosen: {error:?}"),
+    }
+}
+
+/// A device of Metal on the adapter `auto` chooses, opened with `options`; `None`, said
+/// "skipped", on a machine without an adapter at the floor.
+fn open(options: &DeviceOptions) -> Option<GpuDevice> {
+    let mut system = (crate::REALIZATION.make)(&BackendOptions::default())
         .and_then(|backend| GpuSystem::new(backend, None))
-        .and_then(|mut system| {
-            let adapter = system.choose(AdapterChoice::Auto, false, None)?;
-            system.open(adapter, options)
-        });
-    opened.unwrap_or_else(|error| panic!("a device of Metal opens: {error:?}"))
+        .unwrap_or_else(|error| panic!("the adapters of Metal are listed: {error:?}"));
+    let adapter = skipped_without_card(system.choose(AdapterChoice::Auto, false, None))?;
+    let opened = system.open(adapter, options);
+    Some(opened.unwrap_or_else(|error| panic!("a device of Metal opens: {error:?}")))
 }
 
 /// The realization under `device`.
@@ -159,17 +173,18 @@ struct Card {
 }
 
 impl Card {
-    fn open() -> Self {
-        let device = open(&DeviceOptions::default());
+    /// `None`, said "skipped", on a machine without an adapter at the floor.
+    fn open() -> Option<Self> {
+        let device = open(&DeviceOptions::default())?;
         let ring = device
             .create_readback_ring(READ_SLOTS, READ_SLOT_BYTES)
             .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
-        Self {
+        Some(Self {
             device,
             ring,
             textures: Vec::new(),
             buffers: Vec::new(),
-        }
+        })
     }
 
     fn texture(&mut self, format: TextureFormat, usage: TextureUsage) -> TextureId {
@@ -333,7 +348,9 @@ fn all_texels(read: &[u8], texel: [u8; 4]) -> bool {
 
 #[test]
 fn a_read_back_skipped_reads_unwritten() {
-    let mut card = Card::open();
+    let Some(mut card) = Card::open() else {
+        return;
+    };
     let bgra = card.texture(
         TextureFormat::Bgra8Unorm,
         TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
@@ -360,7 +377,9 @@ fn a_read_back_skipped_reads_unwritten() {
 /// A pass that clears a target already cleared, then names `refused`, which refuses the whole
 /// pass: the target keeps its first clear.
 fn a_refused_pass_clears_nothing(refused_format: TextureFormat, refused_usage: TextureUsage) {
-    let mut card = Card::open();
+    let Some(mut card) = Card::open() else {
+        return;
+    };
     let cleared = card.texture(
         TextureFormat::Rgba8Unorm,
         TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
@@ -408,7 +427,9 @@ fn a_colour_attachment_of_a_depth_format_clears_nothing() {
 
 #[test]
 fn a_copy_into_a_texture_reads_only_its_declared_rows() {
-    let mut card = Card::open();
+    let Some(mut card) = Card::open() else {
+        return;
+    };
     let texture = card.texture(
         TextureFormat::Rgba8Unorm,
         TextureUsage::RENDER_TARGET
@@ -450,7 +471,9 @@ fn a_copy_into_a_texture_reads_only_its_declared_rows() {
 
 #[test]
 fn a_copy_into_a_part_of_a_texture_checks_its_rows_first() {
-    let mut card = Card::open();
+    let Some(mut card) = Card::open() else {
+        return;
+    };
     let texture = card.texture(TextureFormat::Rgba8Unorm, TextureUsage::COPY_DESTINATION);
     let unwritable = card.texture(TextureFormat::Rgba8Unorm, TextureUsage::COPY_SOURCE);
     let mut shared = texture_desc(TextureFormat::Rgba8Unorm, TextureUsage::COPY_DESTINATION);
@@ -522,7 +545,9 @@ fn a_copy_into_a_part_of_a_texture_checks_its_rows_first() {
 
 #[test]
 fn a_copy_of_rows_into_a_depth_texture_is_a_blocked_path() {
-    let mut card = Card::open();
+    let Some(mut card) = Card::open() else {
+        return;
+    };
     // A texture of depth is made as a target, as the boundary takes it.
     let target = TextureUsage::RENDER_TARGET;
     let both = target
@@ -603,7 +628,9 @@ fn a_copy_of_rows_into_a_depth_texture_is_a_blocked_path() {
 /// falls.
 #[test]
 fn a_read_of_a_texture_says_its_faults_in_the_order_of_the_reference() {
-    let mut card = Card::open();
+    let Some(mut card) = Card::open() else {
+        return;
+    };
     let unreadable = card.texture(TextureFormat::Rgba8Unorm, TextureUsage::RENDER_TARGET);
     let readable = card.texture(
         TextureFormat::Rgba8Unorm,
@@ -651,7 +678,9 @@ fn a_read_of_a_texture_says_its_faults_in_the_order_of_the_reference() {
 
 #[test]
 fn rings_let_go_keep_their_rank_until_their_buffer_is_given_back() {
-    let device = open(&DeviceOptions::default());
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
     let metal = metal(&device);
     let mut released = 0_usize;
     for _ in 0..2 {
@@ -691,7 +720,9 @@ fn native_buffer(metal: &MetalDevice, bytes: u64, usage: BufferUsage) -> NativeS
 
 #[test]
 fn the_upload_ring_switches_only_without_a_live_slice() {
-    let device = open(&DeviceOptions::default());
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
     let metal = metal(&device);
     let regions = u64::try_from(metal.upload_regions.len()).unwrap_or(u64::MAX);
     let desc = buffer_desc(
@@ -751,7 +782,9 @@ fn heap_desc(bytes: u64) -> HeapDesc {
 
 #[test]
 fn a_heap_made_while_the_service_point_is_held_waits_for_it() {
-    let device = open(&DeviceOptions::default());
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
     let metal = metal(&device);
     let desc = heap_desc(BUFFER_BYTES * 256);
     let Some(held) = metal.service.pop() else {
@@ -771,7 +804,9 @@ fn a_heap_made_while_the_service_point_is_held_waits_for_it() {
 
 #[test]
 fn the_service_point_comes_back_after_a_panic_that_held_it() {
-    let device = open(&DeviceOptions::default());
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
     let metal = metal(&device);
     let held = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         metal.wait_with_service_point(|_| panic!("a panic while the service point is held"));
@@ -785,7 +820,9 @@ fn the_service_point_comes_back_after_a_panic_that_held_it() {
 #[test]
 fn two_placements_into_one_heap_both_land() {
     const PER_THREAD: u64 = 100;
-    let device = open(&DeviceOptions::default());
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
     let metal = metal(&device);
     let desc = buffer_desc(BUFFER_BYTES, MemoryKind::Device, BufferUsage::COPY_SOURCE);
     let room = metal
@@ -822,7 +859,9 @@ fn two_placements_into_one_heap_both_land() {
 /// `try_lock`; the release waits for the placement, past its deadline, and the test falls.
 #[test]
 fn a_heap_retire_never_waits_for_a_placement() {
-    let device = open(&DeviceOptions::default());
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
     let metal = metal(&device);
     let heap = metal
         .create(&CreateRequest::Heap(&heap_desc(BUFFER_BYTES * 256)))
@@ -864,7 +903,9 @@ fn a_placement_into_a_full_table_names_its_kind() {
     let mut options = DeviceOptions::default();
     let buffers = 64;
     options.objects.objects.max_buffers = Some(buffers);
-    let device = open(&options);
+    let Some(device) = open(&options) else {
+        return;
+    };
     let metal = metal(&device);
     let desc = buffer_desc(BUFFER_BYTES, MemoryKind::Device, BufferUsage::COPY_SOURCE);
     let room = metal
@@ -899,7 +940,9 @@ fn a_placement_into_a_full_table_names_its_kind() {
 
 #[test]
 fn a_release_waits_for_the_retirement_the_boundary_took() {
-    let device = open(&DeviceOptions::default());
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
     let metal = metal(&device);
     let slot = native_buffer(metal, BUFFER_BYTES, BufferUsage::COPY_SOURCE);
     // The retirement is being marked: the boundary is not asked yet.
@@ -938,7 +981,9 @@ fn release_to_the_end(metal: &MetalDevice, slot: NativeSlot) -> bridge::NativeSl
 
 #[test]
 fn an_object_the_boundary_gave_back_already_is_gone() {
-    let device = open(&DeviceOptions::default());
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
     let metal = metal(&device);
     let first = native_buffer(metal, BUFFER_BYTES, BufferUsage::COPY_SOURCE);
     let given_back = release_to_the_end(metal, first);
@@ -992,7 +1037,9 @@ fn refusals_say_what_only_their_caller_knows() {
     let mut options = DeviceOptions::default();
     let textures = 64;
     options.objects.objects.max_textures = Some(textures);
-    let device = open(&options);
+    let Some(device) = open(&options) else {
+        return;
+    };
     let metal = metal(&device);
     // A queue the device has not.
     let unknown = NativeWait {
@@ -1055,7 +1102,9 @@ fn a_refusal_without_its_caller_names_no_value() {
         );
     }
     // The pools of a queue say them, as they know them.
-    let device = open(&DeviceOptions::default());
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
     let metal = metal(&device);
     let queue = device.queues().native(QueueRole::Main);
     assert_eq!(
@@ -1074,7 +1123,9 @@ fn a_refusal_without_its_caller_names_no_value() {
 
 #[test]
 fn a_wait_refused_names_the_one_furthest_past_its_queue_or_none() {
-    let card = Card::open();
+    let Some(card) = Card::open() else {
+        return;
+    };
     let empty = card
         .device
         .begin_copy(&header(2))
@@ -1131,7 +1182,9 @@ fn a_wait_refused_names_the_one_furthest_past_its_queue_or_none() {
 /// falls.
 #[test]
 fn a_wait_is_reached_at_once_and_times_out_never_before_its_deadline() {
-    let device = open(&DeviceOptions::default());
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
     let metal = metal(&device);
     let queue = device.queues().native(QueueRole::Main);
     let value = match device.submit_background(QueueRole::Main, &[], &[], None) {
@@ -1171,7 +1224,9 @@ fn a_wait_is_reached_at_once_and_times_out_never_before_its_deadline() {
 
 #[test]
 fn a_cut_or_a_wake_from_another_thread_ends_the_wait_within_its_slices() {
-    let device = open(&DeviceOptions::default());
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
     let metal = metal(&device);
     let armed = [NativeWait {
         queue: device.queues().native(QueueRole::Main),
@@ -1231,7 +1286,9 @@ fn a_cut_or_a_wake_from_another_thread_ends_the_wait_within_its_slices() {
 /// the list armed; the wait sleeps to its deadline, and the test falls.
 #[test]
 fn metal_watch_wakes_on_first_queue() {
-    let device = open(&DeviceOptions::default());
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
     let metal = metal(&device);
     let queues = device.queues();
     let (main, copy) = (
@@ -1323,7 +1380,9 @@ fn a_background_round_allocates_nothing() {
             "objc2 checks every message under debug assertions, which allocates: run under the profile bridge-alloc"
         );
     }
-    let mut card = Card::open();
+    let Some(mut card) = Card::open() else {
+        return;
+    };
     let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
     let (first, second) = (card.buffer(both), card.buffer(both));
     let texture = card.texture(
@@ -1438,4 +1497,17 @@ fn a_background_round_allocates_nothing() {
     }
     read(&card, ticket);
     assert_eq!(counted.count_total, 0, "the allocations of a round");
+}
+
+/// `a_test_without_a_card_says_skipped` (`docs/design/gpu.md` amendment 22 line 2 (b)): an
+/// adapter absent, as `auto` finds it on a machine without a card at the floor, gives `None` and
+/// the line "skipped", never a panic.
+#[test]
+fn a_test_without_a_card_says_skipped() {
+    let absent: Result<(), GpuError> = Err(GpuError::NoUsableAdapter {
+        listed: 0,
+        below_floor: 0,
+        software_refused: 0,
+    });
+    assert_eq!(skipped_without_card(absent), None);
 }

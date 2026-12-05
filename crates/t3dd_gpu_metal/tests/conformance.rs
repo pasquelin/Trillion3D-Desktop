@@ -21,12 +21,25 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// How long service points run before a case is played again.
 const SETTLE: Duration = Duration::from_millis(50);
 
-/// A device of Metal on the adapter `auto` chooses.
-fn metal_device() -> Result<GpuDevice, GpuError> {
-    let backend = (t3dd_gpu_metal::REALIZATION.make)(&BackendOptions::default())?;
-    let mut system = GpuSystem::new(backend, None)?;
-    let adapter = system.choose(AdapterChoice::Auto, false, None)?;
-    system.open(adapter, &DeviceOptions::default())
+/// A device of Metal on the adapter `auto` chooses; `None`, said "skipped", on a machine without
+/// an adapter at the floor: the case is then skipped, never failed (`docs/design/gpu.md`
+/// amendment 22 line 2 (b)).
+fn metal_device() -> Option<Result<GpuDevice, GpuError>> {
+    let opened = (t3dd_gpu_metal::REALIZATION.make)(&BackendOptions::default())
+        .and_then(|backend| GpuSystem::new(backend, None))
+        .and_then(|system| {
+            system
+                .choose(AdapterChoice::Auto, false, None)
+                .map(|adapter| (system, adapter))
+        });
+    match opened {
+        Ok((mut system, adapter)) => Some(system.open(adapter, &DeviceOptions::default())),
+        Err(GpuError::NoUsableAdapter { .. }) => {
+            eprintln!("skipped: no adapter of this machine meets the floor");
+            None
+        }
+        Err(error) => Some(Err(error)),
+    }
 }
 
 /// The refusal a case failed with, if any.
@@ -77,7 +90,9 @@ fn played_with_pools(device: &GpuDevice, mut comparison: CaseComparison) -> Case
 
 #[test]
 fn no_case_gives_a_wrong_result() {
-    let device = metal_device();
+    let Some(device) = metal_device() else {
+        return;
+    };
     let Ok(device) = device else {
         panic!("a device of Metal opens: {device:?}");
     };

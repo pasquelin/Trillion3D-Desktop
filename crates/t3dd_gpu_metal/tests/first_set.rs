@@ -65,16 +65,24 @@ fn failed(what: &'static str) -> impl FnOnce(GpuError) -> String {
     move |error| format!("{what}: {error:?}")
 }
 
-/// A device of Metal on the adapter `auto` chooses.
-fn metal_device() -> Outcome<GpuDevice> {
+/// A device of Metal on the adapter `auto` chooses; `None`, said "skipped", on a machine without
+/// an adapter at the floor: the test is then skipped, never failed (`docs/design/gpu.md`
+/// amendment 22 line 2 (b)).
+fn metal_device() -> Outcome<Option<GpuDevice>> {
     let backend = (t3dd_gpu_metal::REALIZATION.make)(&BackendOptions::default())
         .map_err(failed("the realization is made"))?;
     let mut system = GpuSystem::new(backend, None).map_err(failed("the system lists"))?;
-    let adapter = system
-        .choose(AdapterChoice::Auto, false, None)
-        .map_err(failed("an adapter is chosen"))?;
+    let adapter = match system.choose(AdapterChoice::Auto, false, None) {
+        Ok(adapter) => adapter,
+        Err(GpuError::NoUsableAdapter { .. }) => {
+            eprintln!("skipped: no adapter of this machine meets the floor");
+            return Ok(None);
+        }
+        Err(error) => return Err(failed("an adapter is chosen")(error)),
+    };
     system
         .open(adapter, &DeviceOptions::default())
+        .map(Some)
         .map_err(failed("the device opens"))
 }
 
@@ -116,16 +124,19 @@ struct Bench {
 }
 
 impl Bench {
-    fn open() -> Outcome<Self> {
-        let device = metal_device()?;
+    /// `None` on a machine without an adapter at the floor.
+    fn open() -> Outcome<Option<Self>> {
+        let Some(device) = metal_device()? else {
+            return Ok(None);
+        };
         let ring = device
             .create_readback_ring(READ_SLOTS, READ_SLOT_BYTES)
             .map_err(failed("a ring of reading back is made"))?;
-        Ok(Self {
+        Ok(Some(Self {
             device,
             ring,
             made: Vec::new(),
-        })
+        }))
     }
 
     fn buffer(&mut self) -> Outcome<BufferId> {
@@ -334,7 +345,10 @@ fn texture_cleared(bench: &mut Bench) -> Outcome {
 
 #[test]
 fn a_copy_and_a_clear_arrive_whole() {
-    let played = Bench::open().and_then(|mut bench| {
+    let played = Bench::open().and_then(|bench| {
+        let Some(mut bench) = bench else {
+            return Ok(());
+        };
         buffers_round_trip(&mut bench)?;
         texture_cleared(&mut bench)?;
         bench.close()
@@ -345,6 +359,9 @@ fn a_copy_and_a_clear_arrive_whole() {
 #[test]
 fn queue_values_follow_their_submissions() {
     let played = Bench::open().and_then(|bench| {
+        let Some(bench) = bench else {
+            return Ok(());
+        };
         let before = bench.device.completed(QueueRole::Main);
         let first = bench.run(&[])?;
         let second = bench.run(&[])?;
