@@ -234,6 +234,21 @@ mod tests {
                 second: "four",
             })
         );
+        // The type of one declaration under the name of another: the type is found before
+        // the name, so the first is the module of the same type.
+        let refused = FrozenTable::new(vec![
+            (&FIRST, "one"),
+            (&SECOND, "two"),
+            (&SECOND_TYPE_AGAIN, "three"),
+        ]);
+        assert_eq!(
+            refused.err(),
+            Some(EcsError::DuplicateType {
+                name: "test.first",
+                first: "two",
+                second: "three",
+            })
+        );
         Ok(())
     }
 }
