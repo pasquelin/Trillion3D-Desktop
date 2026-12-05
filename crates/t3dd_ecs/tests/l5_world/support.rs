@@ -2,9 +2,15 @@
 //! derived, their declarations written by hand, as the derivation of `Component` will write
 //! them.
 
+#[path = "../common/mix.rs"]
+mod mix;
+#[path = "../common/read_value.rs"]
+mod read_value;
 #[path = "../common/type_key.rs"]
 mod type_key;
 
+pub use mix::mix;
+pub use read_value::read;
 pub use type_key::key;
 
 use t3dd_ecs::{
@@ -391,17 +397,6 @@ impl ComponentBundle for Bundle {
     }
 }
 
-/// A value read through the reflection, as a `T`.
-pub fn read<T: Component + Reflect + Copy>(
-    world: &World,
-    entity: EntityHandle,
-) -> Result<T, EcsError> {
-    let value = world.read_reflected(entity, key::<T>(world)?)?;
-    t3dd_reflect::value_as::<T>(&*value)
-        .copied()
-        .ok_or(EcsError::WrongType)
-}
-
 /// The rounds a world plays before its allocations are counted: enough for every list it keeps
 /// to reach the room the round needs.
 pub const WARM_ROUNDS: u32 = 50;
@@ -419,15 +414,6 @@ pub fn steady_allocations(
     let allocations = allocation_counter::measure(|| outcome = round(world)).count_total;
     outcome?;
     Ok(allocations)
-}
-
-/// A mix of 32 bits, the same on every machine: what the scripts decide by.
-pub fn mix(value: u64) -> u32 {
-    let mut x = value.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    x ^= x >> 29;
-    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    x ^= x >> 32;
-    u32::try_from(x & u64::from(u32::MAX)).unwrap_or(0)
 }
 
 /// What an observer of the structure keeps, shared with the test that reads it: a value
