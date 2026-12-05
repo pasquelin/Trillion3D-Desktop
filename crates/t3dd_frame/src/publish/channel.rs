@@ -85,6 +85,9 @@ trait ChannelLane: Any + Send {
     fn written(&self) -> usize;
     /// Empties it, its capacity kept.
     fn recycle(&mut self);
+    /// Empties it and gives back its capacity above `keep` values; returns the bytes given
+    /// back. Off the frame.
+    fn release_capacity(&mut self, keep: usize) -> usize;
 }
 
 impl<T: Send + 'static> ChannelLane for FrameBuffer<T> {
@@ -94,6 +97,11 @@ impl<T: Send + 'static> ChannelLane for FrameBuffer<T> {
 
     fn recycle(&mut self) {
         FrameBuffer::recycle(self);
+    }
+
+    fn release_capacity(&mut self, keep: usize) -> usize {
+        FrameBuffer::recycle(self);
+        FrameBuffer::release_capacity(self, keep)
     }
 }
 
@@ -216,6 +224,19 @@ impl SlotChannels {
             kept.values.recycle();
             kept.ends.clear();
         }
+    }
+
+    /// Empties every lane and gives back its capacity above `keep` values; returns the bytes
+    /// given back. Off the frame (node S5), on a slot at rest: the lanes stay, with the room
+    /// of their index, for the next lot.
+    pub(crate) fn release_capacity(&mut self, keep: usize) -> usize {
+        self.closed = 0;
+        let mut given = 0;
+        for kept in self.lanes.iter_mut().flatten() {
+            given += kept.values.release_capacity(keep);
+            kept.ends.clear();
+        }
+        given
     }
 }
 

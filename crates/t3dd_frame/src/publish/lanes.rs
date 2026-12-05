@@ -327,11 +327,49 @@ impl SlotPublication {
         }
     }
 
-    /// Empties the publication and gives back the capacity of each lane above `keep` records;
-    /// returns the bytes given back. Off the frame, on a slot at rest (node S5): its lanes stay.
+    /// Empties the publication and gives back the capacity of each lane above `keep` records,
+    /// and of each lane of a channel above `keep` values; returns the bytes given back. Off
+    /// the frame, on a slot at rest (node S5): its lanes stay.
     pub(crate) fn release_capacity(&mut self, keep: usize) -> usize {
-        let given = self.transforms.release_capacity(keep) + self.sets.release_capacity(keep);
+        let given = self.transforms.release_capacity(keep)
+            + self.sets.release_capacity(keep)
+            + self.channels.release_capacity(keep);
         self.restart(false);
         given
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_alloc::declare_account;
+
+    use super::super::channel::ChannelDecls;
+    use super::*;
+
+    #[test]
+    fn a_channel_swollen_by_a_peak_gives_its_capacity_back() {
+        let Ok(account) = declare_account("test.frame.channel_release") else {
+            panic!("an account");
+        };
+        let Ok(bones) = ChannelDecls::new().declare::<u32>(account) else {
+            panic!("a channel");
+        };
+        let mut publication = SlotPublication::new(2);
+        let Some(lane) = publication.channels_mut().lane_mut(bones) else {
+            panic!("the lane of the channel");
+        };
+        for value in 0..4_096_u32 {
+            lane.push(value);
+        }
+        let peak = lane.capacity();
+        assert!(peak >= 4_096);
+        assert!(publication.release_capacity(16) > 0);
+        let Some(lane) = publication.channels_mut().lane_mut(bones) else {
+            panic!("the lane stays");
+        };
+        assert!(lane.is_empty());
+        assert!(lane.capacity() < peak, "the room of the peak goes back");
+        assert!(lane.capacity() >= 16, "what is kept stays");
+        assert_eq!(publication.release_capacity(16), 0);
     }
 }
