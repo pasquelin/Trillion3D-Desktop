@@ -2921,8 +2921,6 @@ version = "0.0.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "allocation-counter",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
  "parley",
  "skrifa",
  "t3dd_base",

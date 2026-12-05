@@ -7,9 +7,6 @@ use super::{Event, Mods};
 use crate::canvas::Canvas;
 use crate::text::Text;
 
-/// The font of the system the preview reads by default.
-const SYSTEM_FONT: &str = "/System/Library/Fonts/SFNS.ttf";
-
 /// No key held.
 pub(super) const NONE: Mods = Mods::NONE;
 
@@ -27,7 +24,7 @@ pub fn text(scale: f64) -> Text {
 
 /// The text at `scale` made with `values`.
 pub fn text_with(scale: f64, values: &crate::settings::TextValues) -> Text {
-    let mut text = Text::load(Path::new(SYSTEM_FONT), values);
+    let mut text = Text::load(None, values);
     text.prepare(scale);
     text
 }

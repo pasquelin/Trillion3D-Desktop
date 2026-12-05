@@ -1,7 +1,10 @@
 //! The text of the window: smoothed, in the sizes and weights of the style of the editor
 //! (`theme.rs`, and `docs/references/trillion3d-interface.md` §2.6), drawn from the vector fonts
-//! of the system: the sans-serif for the text (its path is an argument, `--font`), the monospace
-//! for the values. A font that cannot be read leaves the small font of dots (`font.rs`) in its
+//! of the system: the sans-serif for the text (the sans-serif of the interface of the system,
+//! asked by its generic family, or a file the host gives), the monospace for the values (the
+//! family `controls.text.mono_family` names, else the monospace of the system). No path of a font
+//! is written: the fonts of the system are found on every system (Core Text, DirectWrite,
+//! Fontconfig). A font that cannot be read leaves the small font of dots (`font.rs`) in its
 //! place, said once on the error output.
 //!
 //! The pile of text: Fontique finds the fonts of the system and
@@ -352,11 +355,17 @@ fn size_of(values: &TextValues, style: Style) -> f32 {
     }
 }
 
-/// Default (setting): the monospace fonts tried in order: the monospace of the system, then the
-/// older one every macOS carries.
-pub const DEFAULT_MONO_FONTS: [&str; 2] = [
-    "/System/Library/Fonts/SFNSMono.ttf",
-    "/System/Library/Fonts/Menlo.ttc",
+/// Fixed (standard): the monospace families of the interface the systems carry, tried in this
+/// order where the fonts of the system name none for the generic monospace of the interface (as
+/// on macOS): the system's own, then the older ones. Names of families, never paths: a system
+/// lacking one passes it.
+const UI_MONOSPACES: &[&str] = &[
+    ".SF NS Mono",
+    "Menlo",
+    "Cascadia Mono",
+    "Consolas",
+    "DejaVu Sans Mono",
+    "Noto Sans Mono",
 ];
 
 /// Setting default (controls.text.scale): the scale of the text, from [`TEXT_SCALE_MIN`] to
@@ -417,12 +426,16 @@ pub struct TextError {
 
 impl fmt::Display for TextError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "the font {}: {}",
-            self.path.display(),
-            self.reason
-        )
+        if self.path.as_os_str().is_empty() {
+            write!(formatter, "the sans-serif of the system: {}", self.reason)
+        } else {
+            write!(
+                formatter,
+                "the font {}: {}",
+                self.path.display(),
+                self.reason
+            )
+        }
     }
 }
 
@@ -558,12 +571,12 @@ pub struct Text {
 }
 
 impl Text {
-    /// The text of the sans-serif at `path` and of the monospace of the system, read now (at the
-    /// opening, off the images), made with `values`; the font of dots if the sans-serif cannot be
-    /// read, the sans-serif for the values if the monospace cannot.
-    pub fn load(path: &Path, values: &TextValues) -> Self {
-        let mono = DEFAULT_MONO_FONTS.map(Path::new);
-        match Self::try_load(path, &mono, values) {
+    /// The text of the sans-serif at `path` (the sans-serif of the system, asked of the fonts of
+    /// the system by its generic family, without one) and of the monospace of `values`, read now
+    /// (at the opening, off the images), made with `values`; the font of dots if the sans-serif
+    /// cannot be read, the sans-serif for the values if no monospace is found.
+    pub fn load(path: Option<&Path>, values: &TextValues) -> Self {
+        match Self::try_load(path, values) {
             Ok(text) => {
                 if !text.has_mono() {
                     eprintln!("p2-apercu: no monospace font read; the sans-serif instead");
@@ -577,14 +590,23 @@ impl Text {
         }
     }
 
-    /// The text of the sans-serif at `sans` and of the first monospace of `mono` that reads, or
-    /// the error of the sans-serif, made with `values`. The fonts of the system are found now, for
-    /// the letters the two lack. Off the images.
-    pub fn try_load(sans: &Path, mono: &[&Path], values: &TextValues) -> Result<Self, TextError> {
+    /// The text of the sans-serif at `sans` (the sans-serif of the system without one) and of the
+    /// monospace of `values` ([`TextValues::mono_family`]; the monospace of the system when it is
+    /// empty), or the error of the sans-serif, made with `values`. The fonts of the system are
+    /// found now, for the letters the two lack. Off the images.
+    pub fn try_load(sans: Option<&Path>, values: &TextValues) -> Result<Self, TextError> {
         let mut fonts = FontContext::new();
-        let sans = register(&mut fonts, sans)?;
+        let sans = match sans {
+            Some(path) => register(&mut fonts, path)?,
+            None => {
+                system_family(&mut fonts, GenericFamily::SystemUi).ok_or_else(|| TextError {
+                    path: PathBuf::new(),
+                    reason: String::from("the system names no sans-serif of its interface"),
+                })?
+            }
+        };
         prefer_fallbacks(&mut fonts, &values.han_families());
-        let mono = mono.iter().find_map(|path| register(&mut fonts, path).ok());
+        let mono = monospace(&mut fonts, &values.mono_family);
         Ok(Self {
             smooth: Some(RefCell::new(Smooth::new(fonts, sans, mono, values))),
             ..Self::dots(values)
@@ -1431,6 +1453,27 @@ fn prefer_fallbacks(fonts: &mut FontContext, families: &[&str]) {
             .collection
             .set_fallbacks(script, chosen.iter().copied().chain(rest));
     }
+}
+
+/// The first family the fonts of the system give for the generic family `generic`, if any.
+fn system_family(fonts: &mut FontContext, generic: GenericFamily) -> Option<String> {
+    let first = fonts.collection.generic_families(generic).next()?;
+    fonts.collection.family_name(first).map(str::to_owned)
+}
+
+/// The monospace family the text takes: `named` when the system has it; else the generic
+/// monospace of the interface of the system; else the first of [`UI_MONOSPACES`] the system has.
+/// None when the system has none of them.
+fn monospace(fonts: &mut FontContext, named: &str) -> Option<String> {
+    if !named.is_empty() && fonts.collection.family_id(named).is_some() {
+        return Some(named.to_owned());
+    }
+    system_family(fonts, GenericFamily::UiMonospace).or_else(|| {
+        UI_MONOSPACES
+            .iter()
+            .find(|family| fonts.collection.family_id(family).is_some())
+            .map(|family| (*family).to_owned())
+    })
 }
 
 /// Reads the font at `path` into `fonts`: its family.

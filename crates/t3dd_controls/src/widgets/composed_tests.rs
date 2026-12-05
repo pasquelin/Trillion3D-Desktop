@@ -2876,8 +2876,10 @@ fn a_legend_of_a_page_wraps_on_its_lines_within_the_widest_it_runs() {
 fn a_window_other_than_the_main_one_is_headed_by_the_bar_of_the_system_over_the_one_ground() {
     let text = text(1.0);
     let mut look = Look::chart(&crate::settings::LookValues::default(), 1.0);
-    // The bar of the system as the editor read it at its opening.
+    // The bar of the system as the editor read it at its opening, the system drawing its buttons
+    // in it (as macOS does; the host says so).
     look.window_bar = look.title_bar - 3 * look.gap;
+    look.system_buttons = true;
     let size = (600, 400);
     let (main, other) = (WindowHead::MAIN, WindowHead::WINDOW);
     assert_eq!(main.height(&look), look.title_bar, "the editor's band");
@@ -2887,7 +2889,7 @@ fn a_window_other_than_the_main_one_is_headed_by_the_bar_of_the_system_over_the_
     other.draw(&mut canvas, (&text, &look), size.0, "Licences");
     let height = other.height(&look);
     let row = |y: i64| (0..size.0).map(move |x| (x, y));
-    if SYSTEM_BUTTONS {
+    if look.system_buttons {
         assert_eq!(height, look.window_bar, "as high as the system's bar");
     } else {
         assert_eq!(height, look.title_bar);
@@ -2914,10 +2916,10 @@ fn a_window_other_than_the_main_one_is_headed_by_the_bar_of_the_system_over_the_
         .iter()
         .fold((height, 0), |(t, b), (_, y)| (t.min(*y), b.max(*y)));
     assert!(
-        !SYSTEM_BUTTONS || left > look.window_title_room,
+        !look.system_buttons || left > look.window_title_room,
         "clear of the buttons: {left}"
     );
-    if SYSTEM_BUTTONS {
+    if look.system_buttons {
         assert!(
             (left + right - size.0).abs() <= 2,
             "centred on the width: {left}..{right}"
@@ -2945,7 +2947,7 @@ fn a_window_other_than_the_main_one_is_headed_by_the_bar_of_the_system_over_the_
         "cut within the room"
     );
     // The main window's head draws neither title nor rule: its band is the editor's.
-    if SYSTEM_BUTTONS {
+    if look.system_buttons {
         canvas.fill(0, 0, 600, 400, [1, 2, 3, 255]);
         main.draw(&mut canvas, (&text, &look), size.0, "Licences");
         let main_height = main.height(&look);

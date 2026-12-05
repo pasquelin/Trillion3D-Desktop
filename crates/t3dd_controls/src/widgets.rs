@@ -168,6 +168,7 @@ pub use category::{Catalog, ShelfIntent, Shelves};
 pub use category::{ShelfPart, WALKS};
 pub use chip::Chip;
 pub use choice::{Answer, RadioList, Round};
+pub use clipboard::{SystemClipboard, kept_units, use_system_clipboard};
 pub use color::{ColorField, ColorIntent};
 pub use crumbs::Crumbs;
 pub use dialog::DialogWords;
@@ -213,7 +214,7 @@ pub use toolbar::{Lay, Tool, ToolIntent, ToolItem, ToolList, Toolbar};
 pub use tooltip::{Placement, Tip, Tooltip};
 pub use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, TreeSpec};
 pub use vector::{VectorField, VectorIntent};
-pub use window::{SYSTEM_BUTTONS, WindowButton, WindowHead, WindowPart};
+pub use window::{WindowButton, WindowHead, WindowPart};
 
 use crate::canvas::{Pixel, rgb, rgb_word, with_alpha};
 use crate::numbers::{AXES, HALVES, PERMILLE_F64};
@@ -810,6 +811,11 @@ pub struct Look {
     /// The height of the bar of title the system draws over a window other than the main one,
     /// read from the system when the editor opens: none until then, and where it draws none.
     pub window_bar: i64,
+    /// Whether the system puts the buttons of a window in its head (macOS: at its start, with its
+    /// own bar of title over every window but the main one), as the host reads it from the system;
+    /// where it does not, the head draws its own, at its end. The controls name no system: the
+    /// host says it (docs/design/editeur.md §3.2, « Sur toutes les plateformes »).
+    pub system_buttons: bool,
     /// The width of the list of categories of a window, the space inside it, and the space a line
     /// of a list of wide lines keeps before its words (the pages of the settings).
     pub nav: (i64, i64, i64),
@@ -1042,6 +1048,7 @@ impl Look {
             title_bar: px(v.title_bar),
             window_title_room: px(v.window_title_room),
             window_bar: 0,
+            system_buttons: false,
             nav: (px(v.nav_width), px(v.nav_padding), px(v.nav_line_inset)),
             nav_rule: color(v.elevated),
             setting_padding: px(v.setting_padding),

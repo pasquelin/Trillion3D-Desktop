@@ -14,10 +14,6 @@ use crate::icons::Icon;
 use crate::numbers::{HALVES, TWICE};
 use crate::text::{Cut, Style, Text};
 
-/// Whether the system puts the buttons of a window in its head (macOS: at its start, with its own
-/// bar of title over every window but the main one); elsewhere the head draws its own, at its end.
-pub const SYSTEM_BUTTONS: bool = cfg!(target_os = "macos");
-
 /// A button of a window that the head draws where the system draws none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowButton {
@@ -107,15 +103,16 @@ impl WindowHead {
         ..Self::WINDOW
     };
 
-    /// Whether it draws the buttons of the window: where the system draws no bar of title over it.
-    const fn draws_buttons(&self) -> bool {
-        !SYSTEM_BUTTONS
+    /// Whether it draws the buttons of the window: where the system draws no bar of title over it
+    /// ([`Look::system_buttons`]).
+    const fn draws_buttons(&self, look: &Look) -> bool {
+        !look.system_buttons
     }
 
     /// Its height: the editor's band over the main window, and over any other the bar of title of
     /// the system where it draws one (read from the system), the editor's band elsewhere.
     pub fn height(&self, look: &Look) -> i64 {
-        if self.main || self.draws_buttons() {
+        if self.main || self.draws_buttons(look) {
             look.title_bar
         } else {
             look.window_bar
@@ -124,7 +121,7 @@ impl WindowHead {
 
     /// The button `index` of [`BUTTONS`] of a head `width` wide, where the system draws none.
     fn button_rect(&self, look: &Look, width: i64, index: usize) -> Option<Rect> {
-        if !self.draws_buttons() || index >= self.count {
+        if !self.draws_buttons(look) || index >= self.count {
             return None;
         }
         let (side, _) = ToolButton::sizes(look, ToolHost::Header);
@@ -145,7 +142,7 @@ impl WindowHead {
         point: (f32, f32),
     ) -> WindowPart {
         let (x, y) = (point.0 as i64, point.1 as i64);
-        if resizable && self.draws_buttons() {
+        if resizable && self.draws_buttons(look) {
             let grab = look.window_grip;
             let (west, east) = (x < grab, x >= size.0 - grab);
             let (north, south) = (y < grab, y >= size.1 - grab);

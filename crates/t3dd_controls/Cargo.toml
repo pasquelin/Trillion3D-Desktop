@@ -20,11 +20,6 @@ ab_glyph_rasterizer = { workspace = true }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }
 
-# The clipboard of the system, as the editor's branch reads it.
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2-foundation = { workspace = true, features = ["NSString"] }
-objc2-app-kit = { workspace = true, features = ["NSPasteboard"] }
-
 # For the tests only: counts the allocations of a thread, to prove that a text and an icon already
 # drawn are drawn again with no allocation.
 [dev-dependencies]

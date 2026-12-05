@@ -1,12 +1,9 @@
-//! The tests of the text. Those that read the fonts of the system skip, said, where they are
-//! missing (they are the fonts of macOS).
+//! The tests of the text. They ask the fonts of the system by their generic family, as the text
+//! does; those that find none skip, said.
 
 use super::*;
 use crate::canvas::rgb;
 use crate::settings::TextValues;
-
-/// The font of the system the preview reads by default.
-const SYSTEM_FONT: &str = "/System/Library/Fonts/SFNS.ttf";
 
 const WHITE: Pixel = rgb(255, 255, 255);
 const BLACK: Pixel = rgb(0, 0, 0);
@@ -14,8 +11,7 @@ const BLACK: Pixel = rgb(0, 0, 0);
 /// The text of the fonts of the system at `scale` pixels to the point; `None`, said, where they
 /// are missing.
 fn system_text(scale: f64) -> Option<Text> {
-    let mono = DEFAULT_MONO_FONTS.map(Path::new);
-    match Text::try_load(Path::new(SYSTEM_FONT), &mono, &TextValues::default()) {
+    match Text::try_load(None, &TextValues::default()) {
         Ok(mut text) => {
             text.prepare(scale);
             Some(text)
@@ -70,7 +66,7 @@ fn ink(canvas: &Canvas) -> u64 {
 
 #[test]
 fn a_text_is_measured_cut_and_drawn_smoothed() {
-    let mut text = Text::load(Path::new(SYSTEM_FONT), &TextValues::default());
+    let mut text = Text::load(None, &TextValues::default());
     text.prepare(2.0);
     let wide = text.width(Style::Body, "Entity 12");
     assert!(wide > text.width(Style::Body, "Entity"));
@@ -94,7 +90,7 @@ fn a_text_is_measured_cut_and_drawn_smoothed() {
 
 #[test]
 fn a_font_that_cannot_be_read_leaves_the_dots() {
-    let mut text = Text::load(Path::new("/no/such/font.ttf"), &TextValues::default());
+    let mut text = Text::load(Some(Path::new("/no/such/font.ttf")), &TextValues::default());
     text.prepare(2.0);
     assert!(!text.smooth());
     assert!(text.width(Style::Label, "OK") > 0);
@@ -104,7 +100,7 @@ fn a_font_that_cannot_be_read_leaves_the_dots() {
     text.draw_fitted(&mut canvas, (0, 0), Style::Label, WHITE, fitted);
     let not_a_font = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
     for path in [Path::new("/no/such/font.ttf"), not_a_font.as_path()] {
-        let Err(error) = Text::try_load(path, &[], &TextValues::default()) else {
+        let Err(error) = Text::try_load(Some(path), &TextValues::default()) else {
             panic!("{} read as a font", path.display());
         };
         assert_eq!(error.path, path);
@@ -244,9 +240,15 @@ fn a_separator_of_lines_takes_no_room_and_breaks_no_line() {
     }
 }
 
+/// Tied to macOS: it reads a collection of fonts by its path, one every macOS carries at this
+/// place; the other systems keep theirs elsewhere.
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "reads a collection of fonts of macOS by its path"
+)]
 #[test]
 fn a_font_in_a_collection_is_read() {
-    let collection = Path::new(DEFAULT_MONO_FONTS[1]);
+    let collection = Path::new("/System/Library/Fonts/Menlo.ttc");
     if !collection.exists() {
         eprintln!(
             "skipped: no collection of fonts at {}",
@@ -327,6 +329,13 @@ fn a_text_too_wide_is_cut_with_an_ellipsis_at_its_end_or_its_start() {
     assert!(path.starts_with(start) && text.width(style, start) <= 120);
 }
 
+/// Tied to macOS: the medium and the semibold of the chart are drawn by the axis of weight of the
+/// sans-serif of the interface of macOS, a variable font; the sans-serif of another system may
+/// hold one weight alone, and then draw them alike.
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "the weights are drawn by the axis of weight of the sans-serif of macOS"
+)]
 #[test]
 fn each_weight_has_its_design_and_sections_are_in_capitals() {
     let Some(text) = system_text(2.0) else {

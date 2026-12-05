@@ -1426,6 +1426,16 @@ pub struct TextValues {
               origin = "reasoning: the families of the four systems that hold a regular face and a bold one apart",
               scope = user, sources = "user, session", writer = player)]
     pub han_fallbacks: SettingList<String>,
+
+    /// The family of the monospace the values, the readouts and the shortcuts are written in;
+    /// empty, the monospace of the system, asked of the fonts of the system (no path of a font is
+    /// written, docs/design/editeur.md §9).
+    #[reflect(editor(title = "Monospace family", category = "appearance"))]
+    #[setting(default = String::new(), machine = none,
+              origin = "reasoning: the monospace of the interface of the system, as the editor drew with it",
+              scope = user, sources = "user, session", writer = player,
+              takes_effect = reload(host, reason = "the fonts are read when the text is made"))]
+    pub mono_family: String,
 }
 
 impl TextValues {

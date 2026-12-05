@@ -8,8 +8,8 @@ use super::window::Grip;
 use super::{
     AssetField, AssetIntent, AssetSpec, BarIntent, BarLay, BarView, BarWords, BrowserBar,
     ChooserColumns, ColorField, ColorIntent, Cursor, Event, Intent, Key, Level, Look, MenuButton,
-    MenuEntry, MenuItem, Rect, SYSTEM_BUTTONS, Select, StatusFlyout, StatusLine, WindowButton,
-    WindowHead, WindowPart, draw_status_task, status_task_width,
+    MenuEntry, MenuItem, Rect, Select, StatusFlyout, StatusLine, WindowButton, WindowHead,
+    WindowPart, draw_status_task, status_task_width,
 };
 use super::{Entries, ModelChoice, ModelIntent, Models, TileSpec};
 use crate::canvas::Canvas;
@@ -735,7 +735,7 @@ fn the_head_of_a_window_says_what_lies_under_a_point() {
     assert_eq!(part(title), WindowPart::Drag);
     let side = (2.0, 300.0);
     let close = ((size.0 - look.gap / 2 - look.control / 2) as f32, title.1);
-    if SYSTEM_BUTTONS {
+    if look.system_buttons {
         assert_eq!(part(side), WindowPart::Content, "the system resizes it");
     } else {
         assert_eq!(part(side), WindowPart::Edge(Grip::West));
@@ -750,7 +750,7 @@ fn the_head_of_a_window_says_what_lies_under_a_point() {
     };
     let inside = ((2 * look.gap) as f32, 300.0);
     let at = head.part_at(&wide, (size, true), inside);
-    if SYSTEM_BUTTONS {
+    if look.system_buttons {
         assert_eq!(at, WindowPart::Content, "the system resizes it");
     } else {
         assert_eq!(at, WindowPart::Edge(Grip::West));
