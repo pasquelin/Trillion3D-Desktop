@@ -27,9 +27,17 @@ type SocleRules = fn(&mut World) -> Result<(), EcsError>;
 
 /// The sets of settings of the modules of the socle a world reads besides its own (`ecs.*`),
 /// each with what takes its rules (docs/design/ecs.md amendment 27 point 8). Compared by the
-/// identity of the set (`SettingSetDecl::identity`), once per set applied: nothing when the
-/// list is empty, as in this build.
+/// address of the declaration of the set (`declaration_address`), once per set applied:
+/// nothing when the list is empty, as in this build.
 const SOCLE_SETTINGS: [(&SettingSetDecl, SocleRules); 0] = [];
+
+/// The address of a declaration of a set: what tells two sets apart, the key of the table of
+/// the copies of a world and of its comparisons to its own sets. It must stay the same rule as
+/// the one the published copies use for their table (`declaration_address` in
+/// `t3dd_settings`).
+fn declaration_address(set: &'static SettingSetDecl) -> usize {
+    core::ptr::from_ref(set).addr()
+}
 
 /// The copies of the settings of a world, by the rank of their set in the registry, with the
 /// fields the last version applied changed and the version of each copy: changing one set
@@ -64,7 +72,7 @@ impl SettingsCopies {
         let ranks = sets
             .iter()
             .enumerate()
-            .filter_map(|(at, copy)| Some((copy.as_ref()?.decl().identity(), at)))
+            .filter_map(|(at, copy)| Some((declaration_address(copy.as_ref()?.decl()), at)))
             .collect();
         Self {
             versions: vec![version; sets.len()],
@@ -77,7 +85,7 @@ impl SettingsCopies {
 
     /// The rank of the copy of `set`, if the world reads it.
     fn rank_of(&self, set: &'static SettingSetDecl) -> Option<usize> {
-        self.ranks.get(&set.identity()).copied()
+        self.ranks.get(&declaration_address(set)).copied()
     }
 
     /// Clears the changed fields of the sets a version changed since the last call, and only
@@ -186,12 +194,12 @@ impl World {
                 None => {}
                 Some(Ok(decl)) => {
                     applied = true;
-                    let identity = decl.identity();
+                    let address = declaration_address(decl);
                     own_changed |= EcsSettings::SETS
                         .iter()
-                        .any(|own| own.identity() == identity);
+                        .any(|&own| declaration_address(own) == address);
                     for (&(socle, _), changed) in SOCLE_SETTINGS.iter().zip(&mut *socle_changed) {
-                        *changed |= socle.identity() == identity;
+                        *changed |= declaration_address(socle) == address;
                     }
                 }
                 // A set refused (a value out of the bounds of this build): said, never lost
