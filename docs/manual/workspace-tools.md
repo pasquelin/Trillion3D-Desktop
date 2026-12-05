@@ -1595,7 +1595,7 @@ Without an argument, the script runs these steps in this order:
 | `deny` | licences, sources and bans of the dependencies | `cargo deny check bans licenses sources` |
 | `crate-graph` | the rules of the crate graph | `cargo xtask call dev.crate_graph.check` |
 | `math-api` | no public signature of the maths crate names a library it wraps | `cargo xtask call dev.math_api.check` |
-| `bridge-alloc` | the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions | `cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1` |
+| `bridge-alloc` | the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line `host:` of `rustc -vV` names `apple`), none elsewhere, where the library of the realization of Metal is empty | `cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1`; then `cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::`, which must say "3 passed" on a host of Apple's systems and "0 passed" elsewhere |
 | `hardcoded` | no value of behaviour written as a literal in the code of the engine, of the tooling and of the machine side of the benches, blocking | `cargo xtask call dev.hardcoded.check` |
 | `release` | the release profile compiles | `cargo build --workspace --release` |
 
@@ -1655,7 +1655,7 @@ runs on a push to `main` and on a pull request.
 | `mobile-targets` | macOS |
 | `build-settings` | macOS, Linux and Windows, in a job of its own |
 
-`bridge-alloc` says "skipped" and passes on the machines of the CI, which have no graphics card; the proof is held by the full check before a merge, on a machine that has one.
+`bridge-alloc` says "skipped" and passes on the machines of the CI, which have no graphics card; the proof is held by the full check before a merge, on a machine that has one. On Linux and Windows its second command runs no test and must say "0 passed".
 `advisories` runs in a job of its own, so a new advisory does not block the other steps.
 `bench` does not run in the CI: it needs the machine of the maintainer. `profiler-capture` does
 not run in the CI either: it needs the capture tools of Tracy. Nor does `frame-realtime`: the
