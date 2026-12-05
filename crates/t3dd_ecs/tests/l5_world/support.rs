@@ -10,8 +10,8 @@ pub use type_key::key;
 use t3dd_ecs::{
     BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
     EcsRules, EntityHandle, Event, EventDecl, FingerprintForm, FrozenTypes, GroupKey,
-    OnTargetDestroyed, RelationDecl, RelationOrder, RelationTargets, Resource, ResourceDecl,
-    ResourceSet, Role, StableIdentity, Storage, Tracking, TypeRegistry, World,
+    OnTargetDestroyed, QueryFilter, RelationDecl, RelationOrder, RelationTargets, Resource,
+    ResourceDecl, ResourceSet, Role, StableIdentity, Storage, Tracking, TypeRegistry, World,
 };
 use t3dd_reflect::Reflect;
 
@@ -198,6 +198,9 @@ pub static GAME_TYPES: ComponentSet = ComponentSet {
         ChildOf::DECL,
     ],
 };
+
+/// The entities with a mood, kept by key.
+pub static MOODY: QueryFilter = QueryFilter::new(&[Mood::DECL], &[]);
 
 /// An event of the game.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
@@ -397,6 +400,25 @@ pub fn read<T: Component + Reflect + Copy>(
     t3dd_reflect::value_as::<T>(&*value)
         .copied()
         .ok_or(EcsError::WrongType)
+}
+
+/// The rounds a world plays before its allocations are counted: enough for every list it keeps
+/// to reach the room the round needs.
+pub const WARM_ROUNDS: u32 = 50;
+
+/// The allocations of one `round` of `world`, played once it is warm (`WARM_ROUNDS` rounds
+/// before): what a test of a hot path asks to be zero.
+pub fn steady_allocations(
+    world: &mut World,
+    round: &mut dyn FnMut(&mut World) -> Result<(), EcsError>,
+) -> Result<u64, EcsError> {
+    for _ in 0..WARM_ROUNDS {
+        round(world)?;
+    }
+    let mut outcome = Ok(());
+    let allocations = allocation_counter::measure(|| outcome = round(world)).count_total;
+    outcome?;
+    Ok(allocations)
 }
 
 /// A mix of 32 bits, the same on every machine: what the scripts decide by.

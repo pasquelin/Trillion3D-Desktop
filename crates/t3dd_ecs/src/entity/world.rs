@@ -317,8 +317,6 @@ pub struct World {
     /// an observer that destroys works on its own list. One destroyed is no longer live, so
     /// that a second mention of it is skipped.
     cascade: Vec<EntityHandle>,
-    /// The sources of a target being destroyed, for the cleaning of its links.
-    sources: Vec<EntityHandle>,
     /// The records of a destruction or of a batch, taken out of the world while the observers
     /// read them.
     pub(crate) records: Vec<StructureRecord>,
@@ -591,7 +589,6 @@ impl World {
             wanting: Vec::with_capacity(types.len()),
             inserting: Vec::with_capacity(types.len()),
             cascade: Vec::new(),
-            sources: Vec::new(),
             records: Vec::new(),
             doomed: BitSet::with_capacity(0),
             apply: ApplyState::default(),
@@ -1184,7 +1181,6 @@ impl World {
     ) -> Result<(), EcsError> {
         let Self {
             cells,
-            sources,
             doomed,
             version,
             apply,
@@ -1225,7 +1221,6 @@ impl World {
             change.hold(archetypes.get(location.archetype)?.columns())?;
         }
         let mut lists = Leaving {
-            sources,
             records,
             moved: &mut apply.moved,
         };
@@ -1247,7 +1242,6 @@ impl World {
     ) -> Result<(), EcsError> {
         let Self {
             cells,
-            sources,
             version,
             apply,
             ..
@@ -1256,7 +1250,6 @@ impl World {
         let mut change = cells.stores.begin_change(*version)?;
         let archetypes = cells.archetypes()?;
         let mut lists = Leaving {
-            sources,
             records,
             moved: &mut apply.moved,
         };
@@ -1567,14 +1560,10 @@ impl World {
     /// creation, sized once by the count of types, stays: a creation never allocates it.
     fn trim_buffers(&mut self) -> Result<u64, EcsError> {
         let handle = size_of::<EntityHandle>();
-        let mut given_back = capacity_bytes(self.cascade.capacity(), handle)
-            .saturating_add(capacity_bytes(self.sources.capacity(), handle))
-            .saturating_add(capacity_bytes(
-                self.records.capacity(),
-                size_of::<StructureRecord>(),
-            ));
+        let mut given_back = capacity_bytes(self.cascade.capacity(), handle).saturating_add(
+            capacity_bytes(self.records.capacity(), size_of::<StructureRecord>()),
+        );
         self.cascade = Vec::new();
-        self.sources = Vec::new();
         self.records = Vec::new();
         let mut order = self.cells.identity_order.exclusive()?;
         given_back = given_back.saturating_add(capacity_bytes(
@@ -1804,10 +1793,8 @@ impl World {
     }
 }
 
-/// The lists a destruction writes: the sources of a target (kept between two), the records,
-/// and the entities that changed place.
+/// The lists a destruction writes: the records, and the entities that changed place.
 struct Leaving<'a> {
-    sources: &'a mut Vec<EntityHandle>,
     records: &'a mut Vec<StructureRecord>,
     moved: &'a mut MovedEntities,
 }
@@ -1825,7 +1812,6 @@ fn destroy_one(
     mut target: Option<&mut dyn RowTarget>,
 ) -> Result<(), EcsError> {
     let Leaving {
-        sources,
         records,
         moved: moved_list,
     } = lists;
@@ -1862,9 +1848,6 @@ fn destroy_one(
         if !cell.shared()?.has_sources(entity) {
             continue;
         }
-        let mut pairs = cell.exclusive()?;
-        sources.clear();
-        pairs.sources_of(entity, &mut |source, _| sources.push(source));
         let rule = cells
             .types
             .decl(relation)?
@@ -1872,22 +1855,16 @@ fn destroy_one(
             .map_or(OnTargetDestroyed::Remove, |relation| {
                 relation.on_target_destroyed
             });
-        for &source in sources.iter() {
-            match rule {
-                OnTargetDestroyed::Remove | OnTargetDestroyed::DestroySource => {
-                    pairs.unlink(source, entity);
-                }
-                OnTargetDestroyed::KeepDangling => {
-                    pairs.dangle(source, entity);
-                }
-            }
-            records.extend(link_records(
-                source,
-                entity,
-                relation,
-                StructureKind::Unrelate,
-            ));
-        }
+        // Each pair taken out of the ring of the target, in its order.
+        cell.exclusive()?
+            .release_target(entity, rule, &mut |source| {
+                records.extend(link_records(
+                    source,
+                    entity,
+                    relation,
+                    StructureKind::Unrelate,
+                ));
+            });
         change.touch(&[relation]);
     }
     // The keyed stores: an empty one is skipped, the others read in shared mode first.

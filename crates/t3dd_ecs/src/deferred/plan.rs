@@ -204,11 +204,26 @@ pub(crate) struct ApplyState {
     list: Vec<EntityHandle>,
     /// The archetypes of the list, with the end of their entities in it.
     spans: Vec<(ArchetypeId, usize, bool)>,
+    /// The types of the filter of an operation in bulk, resolved once.
+    terms: Vec<FilterTerm>,
     cascade: Vec<EntityHandle>,
     /// The entities of a cascade of another machine, left as they are in `remote`.
     spared: Vec<EntityHandle>,
-    sources: Vec<EntityHandle>,
     doomed: BitSet,
+    /// The types of links that hold a pair, in the order of their stable names, with the rule
+    /// of each: found once per application, so that a destruction walks no type nothing links
+    /// (docs/design/ecs.md §3.18).
+    occupied_links: Vec<(ComponentKey, OnTargetDestroyed)>,
+    /// The keyed types that hold a value, found with them.
+    occupied_keyed: Vec<ComponentKey>,
+    /// The searches of the stores a destruction walks (`find_occupied_stores` past its first
+    /// read), counted for the tests only.
+    #[cfg(test)]
+    store_finds: u64,
+    /// The turns of the destructions over the stores of links and of keyed values, counted
+    /// for the tests only.
+    #[cfg(test)]
+    store_turns: u64,
     /// The columns of the archetypes of a move, copied out of the graph.
     from_columns: Vec<ComponentKey>,
     to_columns: Vec<ComponentKey>,
@@ -306,9 +321,11 @@ impl ApplyState {
             bytes(&self.moved.entities),
             bytes(&self.list),
             bytes(&self.spans),
+            bytes(&self.terms),
             bytes(&self.cascade),
             bytes(&self.spared),
-            bytes(&self.sources),
+            bytes(&self.occupied_links),
+            bytes(&self.occupied_keyed),
             bytes(&self.from_columns),
             bytes(&self.to_columns),
             bytes(&self.asking),
@@ -340,9 +357,11 @@ impl ApplyState {
         self.moved.entities = Vec::new();
         self.list = Vec::new();
         self.spans = Vec::new();
+        self.terms = Vec::new();
         self.cascade = Vec::new();
         self.spared = Vec::new();
-        self.sources = Vec::new();
+        self.occupied_links = Vec::new();
+        self.occupied_keyed = Vec::new();
         self.doomed = BitSet::default();
         self.from_columns = Vec::new();
         self.to_columns = Vec::new();
@@ -539,6 +558,11 @@ struct Planner<'a> {
     first_not_reached: Option<SystemId>,
     /// The archetype a destruction in bulk empties at once: its rows are not taken one by one.
     clearing: Option<ArchetypeId>,
+    /// Whether the stores of links and of keyed values that hold something are found for this
+    /// application (`find_occupied_stores`): false at its start, and again when the plan fills an
+    /// empty one. Never kept from one application to the next, which immediate changes, a
+    /// change of keys or a trim may come between.
+    stores_found: bool,
 }
 
 impl World {
@@ -641,6 +665,7 @@ impl World {
             check,
             first_not_reached: None,
             clearing: None,
+            stores_found: false,
         };
         let planned = planner.plan_writers(&table);
         let first_not_reached = planner.first_not_reached;
@@ -1726,13 +1751,18 @@ impl Planner<'_> {
         copy: bool,
     ) -> Result<bool, EcsError> {
         let cells = self.cells;
-        let replaced = lane_slot(cx, key, index, copy, |slot| {
-            cells
+        let (replaced, values) = lane_slot(cx, key, index, copy, |slot| {
+            let mut store = cells
                 .keyed(key)?
                 .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?
-                .insert(entity, BundleValue::Moved(slot))
+                .map_err(|_| EcsError::Busy)?;
+            Ok((store.insert(entity, BundleValue::Moved(slot))?, store.len()))
         })?;
+        // A value added to a store empty until now, and missing from the stores found: they
+        // are found again.
+        if self.stores_found && !replaced && values == 1 {
+            self.stores_found = self.st.occupied_keyed.contains(&key);
+        }
         self.change.touch(&[key]);
         Ok(!replaced)
     }
@@ -2225,19 +2255,29 @@ impl Planner<'_> {
             return Ok(());
         };
         let cells = self.cells;
-        let linked = lane_slot(cx, key, index, false, |slot| {
-            cells
+        let (linked, pairs) = lane_slot(cx, key, index, false, |slot| {
+            let mut store = cells
                 .pairs(key)?
                 .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?
-                .link(
-                    source,
-                    target,
-                    BundleValue::Moved(slot),
-                    link.targets,
-                    decl.ops().order_of,
-                )
+                .map_err(|_| EcsError::Busy)?;
+            let linked = store.link(
+                source,
+                target,
+                BundleValue::Moved(slot),
+                link.targets,
+                decl.ops().order_of,
+            )?;
+            Ok((linked, store.len()))
         })?;
+        // A pair added to a store empty until now, and missing from the stores found: they are
+        // found again.
+        if self.stores_found && linked == Linked::New && pairs == 1 {
+            self.stores_found = self
+                .st
+                .occupied_links
+                .iter()
+                .any(|&(listed, _)| listed == key);
+        }
         self.change.touch(&[key]);
         if let Linked::ReplacedTarget(old) = linked {
             self.st.records.extend(
@@ -2293,12 +2333,74 @@ impl Planner<'_> {
 
     /// Destroys `entity` and the cascade it causes: first the cascade found (the sources of
     /// the links that destroy their source, each entity once), then each destroyed in that
-    /// order.
+    /// order; the stores of links and of keyed values it can change found before, once per
+    /// application.
     fn destroy(&mut self, cx: &LaneCx<'_>, entity: EntityHandle) -> Result<(), EcsError> {
-        // Gone already (an earlier cascade, a bulk list taken before): nothing to find.
+        // Gone already (an earlier cascade): nothing to find.
         if self.live(entity).is_none() {
             return Ok(());
         }
+        self.find_occupied_stores()?;
+        self.destroy_found(cx, entity)
+    }
+
+    /// Finds the stores a destruction can change, once per application: the types of links
+    /// that hold a pair, in the order of their stable names, with their rule, and the keyed
+    /// types that hold a value. Every store of links and of keyed values is taken once, in
+    /// exclusive mode, before anything changes: one borrowed elsewhere refuses the first
+    /// destruction before it begins. The plan, exclusive for the whole application, holds no
+    /// other borrow of them, so none refuses a later destruction or a cascade half-way
+    /// (docs/design/ecs.md §3.18). Only the plan fills a store meanwhile, by `relate` and
+    /// `keyed_insert`, which call for the stores to be found again (all of them checked again)
+    /// when one was empty and is missing from the lists; a store emptied meanwhile stays in
+    /// the lists, a walk for nothing, and filled again needs no new search.
+    fn find_occupied_stores(&mut self) -> Result<(), EcsError> {
+        if self.stores_found {
+            return Ok(());
+        }
+        #[cfg(test)]
+        {
+            self.st.store_finds += 1;
+        }
+        let cells = self.cells;
+        let ApplyState {
+            occupied_links,
+            occupied_keyed,
+            ..
+        } = &mut *self.st;
+        occupied_links.clear();
+        occupied_keyed.clear();
+        for &relation in cells.relations_by_name.iter() {
+            let pairs = cells
+                .pairs(relation)?
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?;
+            if pairs.len() != 0 {
+                let rule = cells
+                    .types
+                    .decl(relation)?
+                    .relation
+                    .map_or(OnTargetDestroyed::Remove, |relation| {
+                        relation.on_target_destroyed
+                    });
+                occupied_links.push((relation, rule));
+            }
+        }
+        for &key in cells.keyed_keys.iter() {
+            let values = cells
+                .keyed(key)?
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?;
+            if values.len() != 0 {
+                occupied_keyed.push(key);
+            }
+        }
+        self.stores_found = true;
+        Ok(())
+    }
+
+    /// `destroy` of the live `entity`, the stores it can change found.
+    fn destroy_found(&mut self, cx: &LaneCx<'_>, entity: EntityHandle) -> Result<(), EcsError> {
         let end = usize::try_from(self.entities.end()).unwrap_or(usize::MAX);
         if self.st.doomed.capacity() < end {
             self.st.doomed = BitSet::with_capacity(end.next_power_of_two());
@@ -2342,16 +2444,22 @@ impl Planner<'_> {
                 }
                 continue;
             }
-            for &relation in cells.relations_by_name.iter() {
-                let rule = cells.types.decl(relation)?.relation;
-                if rule.map(|rule| rule.on_target_destroyed)
-                    != Some(OnTargetDestroyed::DestroySource)
+            let ApplyState {
+                cascade,
+                doomed,
+                occupied_links,
+                #[cfg(test)]
+                store_turns,
+                ..
+            } = &mut *self.st;
+            for &(relation, rule) in occupied_links.iter() {
+                #[cfg(test)]
                 {
+                    *store_turns += 1;
+                }
+                if rule != OnTargetDestroyed::DestroySource {
                     continue;
                 }
-                let ApplyState {
-                    cascade, doomed, ..
-                } = &mut *self.st;
                 cells
                     .pairs(relation)?
                     .try_borrow()
@@ -2375,67 +2483,59 @@ impl Planner<'_> {
             return Ok(());
         };
         self.record(entity, None, StructureKind::Destroy);
-        for &relation in cells.relations_by_name.iter() {
-            let cell = cells.pairs(relation)?;
-            if !cell
-                .try_borrow()
-                .map_err(|_| EcsError::Busy)?
-                .has_targets(entity)
+        let node = self.node;
+        // Only the stores that hold a pair or a value (`find_occupied_stores`).
+        let ApplyState {
+            records,
+            occupied_links,
+            occupied_keyed,
+            #[cfg(test)]
+            store_turns,
+            ..
+        } = &mut *self.st;
+        // First every pair the entity is the source of, type by type in the order of the names.
+        for &(relation, _) in occupied_links.iter() {
+            #[cfg(test)]
             {
+                *store_turns += 1;
+            }
+            let mut pairs = cells
+                .pairs(relation)?
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?;
+            if !pairs.has_targets(entity) {
                 continue;
             }
-            let ApplyState { records, .. } = &mut *self.st;
-            let node = self.node;
-            cell.try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?
-                .unlink_source(entity, &mut |target| {
-                    records.extend(
-                        link_records(entity, target, relation, StructureKind::Unrelate)
-                            .map(|record| record.at_node(node)),
-                    );
-                });
+            pairs.unlink_source(entity, &mut |target| {
+                push_unlinked(records, node, entity, target, relation);
+            });
             self.change.touch(&[relation]);
         }
-        for &relation in cells.relations_by_name.iter() {
-            let cell = cells.pairs(relation)?;
-            if !cell
-                .try_borrow()
-                .map_err(|_| EcsError::Busy)?
-                .has_sources(entity)
+        // Then, type by type in the same order, the pairs that target it, in the order of the
+        // ring of the target: the rule of the type applies (a source to destroy is in the
+        // cascade already).
+        for &(relation, rule) in occupied_links.iter() {
+            #[cfg(test)]
             {
+                *store_turns += 1;
+            }
+            let mut pairs = cells
+                .pairs(relation)?
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?;
+            if !pairs.has_sources(entity) {
                 continue;
             }
-            let rule = cells
-                .types
-                .decl(relation)?
-                .relation
-                .map_or(OnTargetDestroyed::Remove, |relation| {
-                    relation.on_target_destroyed
-                });
-            let ApplyState {
-                records, sources, ..
-            } = &mut *self.st;
-            let node = self.node;
-            let mut pairs = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-            sources.clear();
-            pairs.sources_of(entity, &mut |source, _| sources.push(source));
-            for &source in sources.iter() {
-                match rule {
-                    OnTargetDestroyed::Remove | OnTargetDestroyed::DestroySource => {
-                        pairs.unlink(source, entity);
-                    }
-                    OnTargetDestroyed::KeepDangling => {
-                        pairs.dangle(source, entity);
-                    }
-                }
-                records.extend(
-                    link_records(source, entity, relation, StructureKind::Unrelate)
-                        .map(|record| record.at_node(node)),
-                );
-            }
+            pairs.release_target(entity, rule, &mut |source| {
+                push_unlinked(records, node, source, entity, relation);
+            });
             self.change.touch(&[relation]);
         }
-        for &key in cells.keyed_keys.iter() {
+        for &key in occupied_keyed.iter() {
+            #[cfg(test)]
+            {
+                *store_turns += 1;
+            }
             let removed = cells
                 .keyed(key)?
                 .try_borrow_mut()
@@ -2450,22 +2550,18 @@ impl Planner<'_> {
         }
         let archetype = location.archetype;
         if self.clearing != Some(archetype) {
-            self.copy_columns(archetype, false)?;
             let last = self.change.last_of(archetype, location.row)?;
-            for at in 0..self.st.from_columns.len() {
-                let key = self.st.from_columns[at];
-                self.op(
-                    cx,
-                    key,
-                    StoreOp::Take {
-                        from: archetype,
-                        hole: location.row,
-                        last,
-                        to: None,
-                        entity,
-                    },
-                )?;
-            }
+            self.op_per_column(
+                cx,
+                archetype,
+                StoreOp::Take {
+                    from: archetype,
+                    hole: location.row,
+                    last,
+                    to: None,
+                    entity,
+                },
+            )?;
             let moved = self.change.free_row(archetype, location.row, last)?;
             self.moved_one();
             if let Some(moved) = moved {
@@ -2486,6 +2582,22 @@ impl Planner<'_> {
             IndexFate::Hold => self.entities.hold(entity)?,
         }
         self.st.report.destroyed = self.st.report.destroyed.saturating_add(1);
+        Ok(())
+    }
+
+    /// Adds the step `step` to the store of each column of `archetype`, in the order of its
+    /// columns: the columns read in the graph one by one, never copied out of it.
+    fn op_per_column(
+        &mut self,
+        cx: &LaneCx<'_>,
+        archetype: ArchetypeId,
+        step: StoreOp,
+    ) -> Result<(), EcsError> {
+        let mut at = 0;
+        while let Some(&key) = self.graph.get(archetype)?.columns().get(at) {
+            self.op(cx, key, step)?;
+            at += 1;
+        }
         Ok(())
     }
 
@@ -2519,53 +2631,49 @@ impl Planner<'_> {
     /// every row matches by its types alone is marked whole.
     fn matching(&mut self, filter: &'static QueryFilter) -> Result<(), EcsError> {
         let cells = self.cells;
-        self.st.list.clear();
-        self.st.spans.clear();
-        let mut archetype_only = true;
-        for decl in filter.with {
-            match cells.types.key_of_decl(decl) {
-                Some(key) if cells.types.decl(key)?.in_archetype() => {}
-                Some(_) => archetype_only = false,
-                // A type of another build: no entity has it.
-                None => return Ok(()),
+        let ApplyState {
+            list, spans, terms, ..
+        } = &mut *self.st;
+        list.clear();
+        spans.clear();
+        terms.clear();
+        // The filter resolved once: the key of each of its types, and where its values are.
+        for (decls, with) in [(filter.with, true), (filter.without, false)] {
+            for decl in decls {
+                let Some(key) = cells.types.key_of_decl(decl) else {
+                    // A type of another build: no entity has it.
+                    if with {
+                        return Ok(());
+                    }
+                    continue;
+                };
+                let decl = cells.types.decl(key)?;
+                let place = if decl.in_archetype() {
+                    TermPlace::Archetype
+                } else if decl.relation.is_some() {
+                    TermPlace::Links
+                } else {
+                    TermPlace::Keyed
+                };
+                terms.push(FilterTerm { key, with, place });
             }
         }
-        for decl in filter.without {
-            if let Some(key) = cells.types.key_of_decl(decl)
-                && !cells.types.decl(key)?.in_archetype()
-            {
-                archetype_only = false;
-            }
-        }
-        let ApplyState { list, spans, .. } = &mut *self.st;
+        let archetype_only = terms.iter().all(|term| term.place == TermPlace::Archetype);
         for (id, archetype) in self.graph.iter() {
-            let matches_types = filter.with.iter().all(|decl| {
-                cells.types.key_of_decl(decl).is_some_and(|key| {
-                    !cells.types.decl(key).is_ok_and(|decl| decl.in_archetype())
-                        || archetype.has(key)
+            // An archetype without a row is passed first, its types unread.
+            if self.change.rows_of(id)? == 0
+                || !terms.iter().all(|term| {
+                    term.place != TermPlace::Archetype || archetype.has(term.key) == term.with
                 })
-            }) && filter.without.iter().all(|decl| {
-                cells.types.key_of_decl(decl).is_none_or(|key| {
-                    !cells.types.decl(key).is_ok_and(|decl| decl.in_archetype())
-                        || !archetype.has(key)
-                })
-            });
-            if !matches_types || self.change.rows_of(id)? == 0 {
+            {
                 continue;
             }
-            let mut result = Ok(());
-            self.change.rows_in_order(id, &mut |entity, _| {
-                if archetype_only {
-                    list.push(entity);
-                    return;
-                }
-                match entity_matches(cells, filter, entity) {
-                    Ok(true) => list.push(entity),
-                    Ok(false) => {}
-                    Err(error) => result = Err(error),
-                }
-            })?;
-            result?;
+            let start = list.len();
+            self.change
+                .rows_in_order(id, &mut |entity, _| list.push(entity))?;
+            if !archetype_only {
+                keep_outside_matches(cells, terms, list, start)?;
+            }
             spans.push((id, list.len(), archetype_only));
         }
         Ok(())
@@ -2580,8 +2688,13 @@ impl Planner<'_> {
         filter: &'static QueryFilter,
     ) -> Result<(), EcsError> {
         self.matching(filter)?;
+        if self.st.list.is_empty() {
+            return Ok(());
+        }
         let fast =
             !self.hooks.any_sink && matches!(self.rules.authority_check, AuthorityCheck::Off);
+        // The stores of links and of keyed values found, if not yet, for the whole list.
+        self.find_occupied_stores()?;
         let list = core::mem::take(&mut self.st.list);
         let spans = core::mem::take(&mut self.st.spans);
         let mut start = 0;
@@ -2592,11 +2705,15 @@ impl Planner<'_> {
                 self.clearing = Some(archetype);
             }
             for &entity in list.get(start..end).unwrap_or(&[]) {
-                let step = self.foreign_entity(entity).and_then(|foreign| {
+                // Gone already (an earlier cascade), or of another machine in `remote`.
+                let Some(location) = self.live(entity) else {
+                    continue;
+                };
+                let step = self.foreign(location).and_then(|foreign| {
                     if foreign {
                         Ok(())
                     } else {
-                        self.destroy(cx, entity)
+                        self.destroy_found(cx, entity)
                     }
                 });
                 if let Err(error) = step {
@@ -2623,11 +2740,7 @@ impl Planner<'_> {
 
     /// Empties `archetype` at once: its layout and every column, without a move.
     fn clear_archetype(&mut self, cx: &LaneCx<'_>, archetype: ArchetypeId) -> Result<(), EcsError> {
-        self.copy_columns(archetype, false)?;
-        for at in 0..self.st.from_columns.len() {
-            let key = self.st.from_columns[at];
-            self.op(cx, key, StoreOp::Clear { archetype })?;
-        }
+        self.op_per_column(cx, archetype, StoreOp::Clear { archetype })?;
         self.change.clear_layout(archetype)?;
         self.st.report.cleared_archetypes = self.st.report.cleared_archetypes.saturating_add(1);
         Ok(())
@@ -2732,18 +2845,14 @@ impl Planner<'_> {
             return Ok(false);
         }
         self.change.swap_layouts(archetype, to)?;
-        self.copy_columns(archetype, false)?;
-        for at in 0..self.st.from_columns.len() {
-            let column = self.st.from_columns[at];
-            self.op(
-                cx,
-                column,
-                StoreOp::Swap {
-                    a: archetype,
-                    b: to,
-                },
-            )?;
-        }
+        self.op_per_column(
+            cx,
+            archetype,
+            StoreOp::Swap {
+                a: archetype,
+                b: to,
+            },
+        )?;
         let entities_table = &mut self.entities;
         let moved_list = &mut self.st.moved;
         let mut result = Ok(());
@@ -2794,51 +2903,88 @@ impl Planner<'_> {
     }
 }
 
-/// Whether `entity` matches the parts of `filter` that are not of its archetype: keyed types,
-/// and links it is the source of.
-fn entity_matches(
-    cells: &WorldCells,
-    filter: &QueryFilter,
-    entity: EntityHandle,
-) -> Result<bool, EcsError> {
-    for decl in filter.with {
-        let Some(key) = cells.types.key_of_decl(decl) else {
-            return Ok(false);
-        };
-        if !cells.types.decl(key)?.in_archetype() && !outside_has(cells, key, entity)? {
-            return Ok(false);
-        }
-    }
-    for decl in filter.without {
-        if let Some(key) = cells.types.key_of_decl(decl)
-            && !cells.types.decl(key)?.in_archetype()
-            && outside_has(cells, key, entity)?
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+/// Writes into `records` the two records of the pair of `source` to `target` of the link
+/// `relation` unlinked, at the node `node`.
+fn push_unlinked(
+    records: &mut Vec<StructureRecord>,
+    node: u32,
+    source: EntityHandle,
+    target: EntityHandle,
+    relation: ComponentKey,
+) {
+    records.extend(
+        link_records(source, target, relation, StructureKind::Unrelate)
+            .map(|record| record.at_node(node)),
+    );
 }
 
-/// Whether `entity` has the keyed type `key`, or is the source of a link of the type `key`.
-fn outside_has(
-    cells: &WorldCells,
+/// Where the values of a type of a filter are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TermPlace {
+    /// In the archetypes: one test of a bit per archetype.
+    Archetype,
+    /// A link: the entity is the source of a pair.
+    Links,
+    /// A keyed store.
+    Keyed,
+}
+
+/// One type of a filter, resolved once per operation in bulk: its key, whether the entities
+/// must have it (`with`) or lack it, and where its values are.
+#[derive(Clone, Copy)]
+struct FilterTerm {
     key: ComponentKey,
-    entity: EntityHandle,
-) -> Result<bool, EcsError> {
-    if cells.types.decl(key)?.relation.is_some() {
-        return Ok(cells
-            .pairs(key)?
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?
-            .has_targets(entity));
+    with: bool,
+    place: TermPlace,
+}
+
+/// Keeps, of the entities `list[start..]`, in their order, those that match the terms of
+/// `terms` outside the archetypes (keyed types, links the entity is the source of): each
+/// store borrowed once for the whole list, never once per entity.
+fn keep_outside_matches(
+    cells: &WorldCells,
+    terms: &[FilterTerm],
+    list: &mut Vec<EntityHandle>,
+    start: usize,
+) -> Result<(), EcsError> {
+    for term in terms {
+        if list.len() == start {
+            break;
+        }
+        match term.place {
+            TermPlace::Archetype => {}
+            TermPlace::Links => {
+                let pairs = cells
+                    .pairs(term.key)?
+                    .try_borrow()
+                    .map_err(|_| EcsError::Busy)?;
+                retain_from(list, start, |entity| pairs.has_targets(entity) == term.with);
+            }
+            TermPlace::Keyed => {
+                let values = cells
+                    .keyed(term.key)?
+                    .try_borrow()
+                    .map_err(|_| EcsError::Busy)?;
+                retain_from(list, start, |entity| {
+                    values.value(entity).is_some() == term.with
+                });
+            }
+        }
     }
-    Ok(cells
-        .keyed(key)?
-        .try_borrow()
-        .map_err(|_| EcsError::Busy)?
-        .value(entity)
-        .is_some())
+    Ok(())
+}
+
+/// Keeps, of the entities `list[start..]`, in their order, those `keeps` says, in place.
+fn retain_from(list: &mut Vec<EntityHandle>, start: usize, keeps: impl Fn(EntityHandle) -> bool) {
+    let mut kept = start;
+    for at in start..list.len() {
+        let entity = list[at];
+        if keeps(entity) {
+            list[kept] = entity;
+            kept += 1;
+        }
+    }
+    list.truncate(kept);
 }
 
 /// The value at `index` of the queue of `key` in the lane of `cx` (a copy of it when `copy`),
@@ -2892,6 +3038,217 @@ fn item_range(items: &[Item], start: u32, count: u32) -> Result<&[Item], EcsErro
 /// The index of `entity`, as a rank of a set of bits.
 fn index_of(entity: EntityHandle) -> usize {
     usize::try_from(entity.raw().index()).unwrap_or(usize::MAX)
+}
+
+#[cfg(test)]
+mod store_walk_tests {
+    use t3dd_tasks::NodeRank;
+
+    use crate::deferred::{DeferredWriter, SystemId};
+    use crate::entity::EntityHandle;
+    use crate::registry::ComponentKey;
+    use crate::{
+        Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, OnTargetDestroyed,
+        ReflectedValues, RelationDecl, RelationTargets, Storage, TypeRegistry, World,
+    };
+
+    /// A place: what every entity of the tests holds.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "walk.spot")]
+    struct Spot(f32);
+
+    impl Component for Spot {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Spot>();
+    }
+
+    /// Declares a link `$name` of the rule `$rule`.
+    macro_rules! link {
+        ($name:ident, $stable:literal, $rule:expr) => {
+            #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+            #[reflect(name = $stable)]
+            struct $name;
+
+            impl Component for $name {
+                const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<$name>()
+                    .with_relation(RelationDecl {
+                        targets: RelationTargets::Many,
+                        on_target_destroyed: $rule,
+                        ordered: false,
+                    });
+            }
+        };
+    }
+
+    link!(Ties, "walk.ties", OnTargetDestroyed::Remove);
+    link!(Binds, "walk.binds", OnTargetDestroyed::DestroySource);
+    link!(Grips, "walk.grips", OnTargetDestroyed::KeepDangling);
+
+    /// Declares a keyed type `$name`.
+    macro_rules! keyed {
+        ($name:ident, $stable:literal) => {
+            #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+            #[reflect(name = $stable)]
+            struct $name(u32);
+
+            impl Component for $name {
+                const DECL: &'static ComponentDecl =
+                    &ComponentDecl::of_cloneable::<$name>().with_storage(Storage::Keyed);
+            }
+        };
+    }
+
+    keyed!(Note, "walk.note");
+    keyed!(Badge, "walk.badge");
+
+    /// One type of link, the one the tests fill.
+    static FEW: ComponentSet = ComponentSet {
+        module: "walk",
+        components: &[Spot::DECL, Ties::DECL],
+    };
+
+    /// The same, with two more types of links and two keyed types, all left empty.
+    static MANY: ComponentSet = ComponentSet {
+        module: "walk",
+        components: &[
+            Spot::DECL,
+            Ties::DECL,
+            Binds::DECL,
+            Grips::DECL,
+            Note::DECL,
+            Badge::DECL,
+        ],
+    };
+
+    /// The targets a source ties, each then destroyed by a record of its own.
+    const TARGETS: usize = 8;
+
+    /// A world of the types of `set`, on a machine of a cache of 128 KiB, with the key of
+    /// `Ties`.
+    fn world_of(set: &'static ComponentSet) -> Result<(World, ComponentKey), EcsError> {
+        let mut registry = TypeRegistry::new();
+        registry.declare(set);
+        let facts = EcsFacts {
+            l1d_bytes: Some(128 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 16 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 8 << 30,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        };
+        let world = World::new(&registry.freeze()?, &EcsRules::with_rules(facts))?;
+        let ties = world
+            .types()
+            .key_of_decl(Ties::DECL)
+            .ok_or(EcsError::UnknownType)?;
+        Ok((world, ties))
+    }
+
+    /// The searches of the stores of one application that destroys an entity, makes `write`
+    /// on the only entity with a keyed value `Note` (whose key it is given) and its only pair,
+    /// then destroys another one.
+    fn finds_around(
+        write: &mut dyn FnMut(&mut DeferredWriter<'_>, EntityHandle, EntityHandle, ComponentKey),
+    ) -> Result<u64, EcsError> {
+        let (mut world, ties) = world_of(&MANY)?;
+        let holder = world.create_now(&mut ReflectedValues(&[
+            (Spot::DECL, &Spot(0.0)),
+            (Note::DECL, &Note(1)),
+        ]))?;
+        let mut made = [EntityHandle::DANGLING; 3];
+        for entity in &mut made {
+            *entity = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(1.0))]))?;
+        }
+        let [target, first, second] = made;
+        world.relate_now(ties, holder, target, &Ties)?;
+        let note = world
+            .types()
+            .key_of_decl(Note::DECL)
+            .ok_or(EcsError::UnknownType)?;
+        let writer = world.add_writer(SystemId(NodeRank(1)))?;
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            deferred.destroy(first);
+            write(deferred, holder, target, note);
+            deferred.destroy(second);
+        })?;
+        let finds = world.apply.store_finds;
+        let report = world.write_queued_now()?;
+        assert_eq!(report.destroyed, 2);
+        Ok(world.apply.store_finds - finds)
+    }
+
+    /// A write that replaces the only value of a keyed store, or the only pair of a store of
+    /// links, between two destructions, fills no empty store: the stores are searched once.
+    #[test]
+    fn a_replacement_between_two_destructions_searches_the_stores_once() -> Result<(), EcsError> {
+        let replace_value = finds_around(&mut |deferred, holder, _, _| {
+            deferred.insert(holder, Note(2));
+        })?;
+        assert_eq!(replace_value, 1);
+        let replace_pair = finds_around(&mut |deferred, holder, target, _| {
+            deferred.relate(holder, target, Ties);
+        })?;
+        assert_eq!(replace_pair, 1);
+        Ok(())
+    }
+
+    /// A store found holding something, emptied then filled again between two destructions,
+    /// is in the stores found already: they are searched once.
+    #[test]
+    fn a_store_found_emptied_and_filled_again_searches_the_stores_once() -> Result<(), EcsError> {
+        let value_again = finds_around(&mut |deferred, holder, _, note| {
+            deferred.remove(holder, note);
+            deferred.insert(holder, Note(2));
+        })?;
+        assert_eq!(value_again, 1);
+        let pair_again = finds_around(&mut |deferred, holder, target, _| {
+            deferred.unrelate::<Ties>(holder, target);
+            deferred.relate(holder, target, Ties);
+        })?;
+        assert_eq!(pair_again, 1);
+        Ok(())
+    }
+
+    /// The searches of the stores and the turns over them of one application that destroys,
+    /// one by one, the `TARGETS` targets a source ties, in a world of the types of `set`.
+    fn walks_of(set: &'static ComponentSet) -> Result<(u64, u64), EcsError> {
+        let (mut world, ties) = world_of(set)?;
+        let source = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(0.0))]))?;
+        let mut targets = [EntityHandle::DANGLING; TARGETS];
+        for target in &mut targets {
+            *target = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(1.0))]))?;
+            world.relate_now(ties, source, *target, &Ties)?;
+        }
+        let writer = world.add_writer(SystemId(NodeRank(1)))?;
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            for &target in &targets {
+                deferred.destroy(target);
+            }
+        })?;
+        let (finds, turns) = (world.apply.store_finds, world.apply.store_turns);
+        let report = world.write_queued_now()?;
+        assert_eq!(report.destroyed, u32::try_from(TARGETS).unwrap_or(u32::MAX));
+        Ok((
+            world.apply.store_finds - finds,
+            world.apply.store_turns - turns,
+        ))
+    }
+
+    /// N destructions of one application search the stores once, and walk only the one
+    /// that holds something: as many turns whatever the count of types declared
+    /// (docs/design/ecs.md §3.18).
+    #[test]
+    fn destructions_walk_only_the_stores_that_hold_something() -> Result<(), EcsError> {
+        let few = walks_of(&FEW)?;
+        let many = walks_of(&MANY)?;
+        assert_eq!(few.0, 1);
+        assert_eq!(many, few);
+        // Per target: the cascade looks at the one link, and the two walks of its pairs.
+        assert_eq!(few.1, u64::try_from(3 * TARGETS).unwrap_or(u64::MAX));
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -3405,9 +3762,11 @@ mod tests {
         state.moved.entities.reserve(N);
         state.list.reserve(N);
         state.spans.reserve(N);
+        state.terms.reserve(N);
         state.cascade.reserve(N);
         state.spared.reserve(N);
-        state.sources.reserve(N);
+        state.occupied_links.reserve(N);
+        state.occupied_keyed.reserve(N);
         state.from_columns.reserve(N);
         state.to_columns.reserve(N);
         state.asking.reserve(N);
@@ -3424,8 +3783,11 @@ mod tests {
                 + key
                 + size_of::<StructureRecord>()
                 + 2 * handle
+                + size_of::<(ComponentKey, OnTargetDestroyed)>()
+                + key
                 + size_of::<(ArchetypeId, usize, bool)>()
-                + 3 * handle
+                + size_of::<FilterTerm>()
+                + 2 * handle
                 + 2 * key
                 + size_of::<(ComponentKey, &ComponentDecl)>()
                 + size_of::<(&ComponentDecl, ComponentKey)>()
