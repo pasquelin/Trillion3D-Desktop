@@ -467,12 +467,40 @@ fn measured_step(
     Ok((allocations, blocks))
 }
 
+/// The chunks holding rows and the archetypes of each path of the plan in `world`: those of
+/// the entities alone (`Placement` and `GlobalPlacement`, no `HierarchyLinks`), then those of
+/// the nodes of trees (`GlobalPlacement`, `HierarchyLinks` and `HierarchyDepth`).
+fn chunks_by_path(world: &World) -> Result<[(u32, u32); 2], EcsError> {
+    let keys = keys(world)?;
+    let layouts = world.cells.stores.read_layouts()?;
+    let archetypes = world.cells.archetypes()?;
+    let mut paths = [(0_u32, 0_u32); 2];
+    for (id, archetype) in archetypes.iter() {
+        let global = archetype.has(keys.global);
+        let links = archetype.has(keys.links);
+        let path = if global && links && archetype.has(keys.depth) {
+            1
+        } else if global && !links && archetype.has(keys.placement) {
+            0
+        } else {
+            continue;
+        };
+        let Some((chunks, kinds)) = paths.get_mut(path) else {
+            return Err(EcsError::NoComponent);
+        };
+        *kinds += 1;
+        layouts.chunks_in_order(id, &mut |_, rows| *chunks += u32::from(rows > 0))?;
+    }
+    Ok(paths)
+}
+
 /// The plan looks up each column of an archetype once, never once per chunk: in a forest four
 /// times larger, every row moved, the chunks of entities alone compared and the dirty nodes
-/// marked look up as many columns, though the chunks are more.
+/// marked look up as many columns, though the chunks are more, on each of the two paths.
 #[test]
 fn the_plan_looks_up_its_columns_once_per_archetype() -> Result<(), EcsError> {
     let mut seen = Vec::new();
+    let mut paths = Vec::new();
     for nodes in [880, 4 * 880] {
         let mut world = world()?;
         world.set_propagation_costs(DIRTY_TREES)?;
@@ -487,11 +515,27 @@ fn the_plan_looks_up_its_columns_once_per_archetype() -> Result<(), EcsError> {
         let looked_up = crate::storage::resolutions() - before;
         world.abandon_step();
         seen.push((planned?, looked_up));
+        paths.push(chunks_by_path(&world)?);
     }
     let [(small_blocks, small), (large_blocks, large)] = seen[..] else {
         return Err(EcsError::NoComponent);
     };
     assert!(large_blocks > small_blocks, "{seen:?}");
+    let [small_paths, large_paths] = paths[..] else {
+        return Err(EcsError::NoComponent);
+    };
+    // Each path, the entities alone and the trees, walks more chunks per archetype in the larger
+    // forest: a lookup per chunk on either one would raise its count.
+    for (&(small_chunks, small_kinds), &(large_chunks, large_kinds)) in
+        small_paths.iter().zip(&large_paths)
+    {
+        assert!(small_kinds > 0, "chunks, then archetypes: {paths:?}");
+        assert!(
+            u64::from(large_chunks) * u64::from(small_kinds)
+                > u64::from(small_chunks) * u64::from(large_kinds),
+            "chunks, then archetypes: {paths:?}"
+        );
+    }
     assert_eq!(
         large, small,
         "chunks of entities alone, then lookups: {seen:?}"
