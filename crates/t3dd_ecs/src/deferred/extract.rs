@@ -669,7 +669,11 @@ impl World {
         // The types of link that close the selection, each with whether it closes it only for
         // `Move` (a link that destroys its source, not followed): those followed, then in
         // `Move` those that destroy their source. Of them, only those whose store holds
-        // something, judged once: an empty one holds no source of any entity.
+        // something, judged once: an empty one holds no source of any entity. An empty
+        // selection has nothing to close: no store is borrowed, no key judged.
+        if chosen.is_empty() {
+            return Ok((chosen, 0));
+        }
         let mut closing: Vec<(ComponentKey, bool)> = Vec::new();
         for &relation in selection.follow {
             if cells.pairs(relation)?.shared()?.len() != 0 {
@@ -1804,6 +1808,43 @@ mod tests {
         let (chosen, closed) = world.selection(&selection, ExtractMode::Move)?;
         assert_eq!((chosen.len(), closed), (11, 1));
         assert_eq!(counts::take(&counts::CLOSING_LINKS_ASKED), 11);
+        Ok(())
+    }
+
+    /// An empty selection is closed by nothing: a key followed that is not a link, or a store
+    /// of links held elsewhere, is never judged, and the answer is empty, as before any store
+    /// was looked at.
+    #[test]
+    fn an_empty_selection_judges_no_key_followed() -> Result<(), EcsError> {
+        let mut world = world_of(&[&PASS_TYPES, &IDLE_TYPES, &CLING_TYPES])?;
+        let weight = world
+            .cells
+            .types
+            .key_of_decl(Weight::DECL)
+            .ok_or(EcsError::UnknownType)?;
+        let tie = world
+            .cells
+            .types
+            .key_of_decl(Tie::DECL)
+            .ok_or(EcsError::UnknownType)?;
+        for mode in [ExtractMode::Copy, ExtractMode::Move] {
+            let not_a_link = [weight];
+            let selection = ExtractSelection::entities(&[], &not_a_link);
+            assert_eq!(world.selection(&selection, mode)?, (Vec::new(), 0));
+        }
+        let cells = std::sync::Arc::clone(&world.cells);
+        let held = cells.pairs(tie)?.exclusive()?;
+        let follow = [tie];
+        let selection = ExtractSelection::entities(&[], &follow);
+        for mode in [ExtractMode::Copy, ExtractMode::Move] {
+            assert_eq!(world.selection(&selection, mode)?, (Vec::new(), 0));
+        }
+        drop(held);
+        // The whole passage of an empty selection goes through as well.
+        let arrival = types(&[&PASS_TYPES])?;
+        let mut batch = CreationBatch::new(&arrival);
+        world.extract(&selection, ExtractMode::Move, &mut batch)?;
+        assert_eq!(batch.section_count(), 0);
         Ok(())
     }
 }
