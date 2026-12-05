@@ -535,7 +535,8 @@ pub(crate) struct RekeyedDeferred {
 impl DeferredCells {
     /// Whether a deferred change waits: a writer whose records wait for an application, or
     /// whose commands wait for the boundary, or a store with steps a plan left it. A table
-    /// borrowed elsewhere, which an exclusive call never meets, counts as waiting.
+    /// borrowed elsewhere counts as waiting: an exclusive call meets one only from a command
+    /// the drain of the sent commands runs, which holds the table (`World::drain_sent_commands`).
     pub(crate) fn pending(&self) -> bool {
         let Ok(table) = self.writers.try_borrow() else {
             return true;
