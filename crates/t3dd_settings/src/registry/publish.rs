@@ -4,6 +4,7 @@
 //! (`docs/design/reglages.md` §3.9, §3.10).
 
 use t3dd_base::{NameKey, TickIndex, TrackId};
+use t3dd_collections::FastMap;
 
 use crate::address::UserProfileId;
 use crate::decl::{FieldBits, FieldIndex, SettingSetDecl, SettingSetValue};
@@ -244,6 +245,9 @@ pub struct PublishedCopies {
     /// that rank, without a search. A set the context does not receive has no copy.
     sets: Vec<Option<Box<dyn SettingSetValue>>>,
     changed: Vec<FieldBits>,
+    /// The rank of the copy of each set, by the address of its declaration, made as the
+    /// copies are placed: a reader that names a set finds its copy without a search.
+    ranks: FastMap<usize, usize>,
     /// The rank of each set whose changed bits a buffer raised, once each, since the last
     /// `clear_changed`: the next one clears these sets only, never a walk of every set. Room
     /// for every set is reserved as the copies are placed: applying a buffer never grows it.
@@ -282,6 +286,7 @@ impl PublishedCopies {
         }
         if let (Some(slot), Some(changed)) = (self.sets.get_mut(rank), self.changed.get_mut(rank)) {
             *changed = FieldBits::for_fields(copy.decl().settings.len());
+            self.ranks.insert(declaration_address(copy.decl()), rank);
             *slot = Some(copy);
         }
         self.touched
@@ -301,12 +306,9 @@ impl PublishedCopies {
         self.sets
     }
 
-    /// The rank of the copy of `set`.
+    /// The rank of the copy of `set`: one read of the table, never a walk of the copies.
     fn rank_of(&self, set: &'static SettingSetDecl) -> Option<usize> {
-        self.sets.iter().position(|copy| {
-            copy.as_ref()
-                .is_some_and(|copy| core::ptr::eq(copy.decl(), set))
-        })
+        self.ranks.get(&declaration_address(set)).copied()
     }
 
     /// The copy of `set`.
@@ -341,6 +343,11 @@ impl PublishedCopies {
         self.touched.clear();
         cleared
     }
+}
+
+/// The address of a declaration of a set: what tells two sets apart.
+fn declaration_address(set: &'static SettingSetDecl) -> usize {
+    core::ptr::from_ref(set).addr()
 }
 
 impl SettingsPublisher for PublishedCopies {
@@ -392,33 +399,90 @@ mod tests {
         count: u32,
     }
 
-    /// `count` copies of the probe set, one at each rank: they stand for as many sets.
-    fn copies(count: usize) -> PublishedCopies {
-        let context = DefaultContext {
+    /// A second set of one field.
+    #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+    #[reflect(name = "copies.other", version = 1, default)]
+    #[settings(domain = "copies", group = none)]
+    struct OtherSettings {
+        /// A size.
+        #[reflect(range(0..=100), unit = "count(items)")]
+        #[setting(default = 2, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = author)]
+        size: u32,
+    }
+
+    /// A third set, which no copy holds.
+    #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+    #[reflect(name = "copies.absent", version = 1, default)]
+    #[settings(domain = "copies", group = none)]
+    struct AbsentSettings {
+        /// A depth.
+        #[reflect(range(0..=100), unit = "count(items)")]
+        #[setting(default = 3, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = author)]
+        depth: u32,
+    }
+
+    /// The default copy of `set`.
+    fn copy_of(set: &'static SettingSetDecl) -> Box<dyn SettingSetValue> {
+        (set.new_default)(&DefaultContext {
             host: HostKind::Game,
             profile: HostProfile::Development,
-        };
+        })
+    }
+
+    /// `count` copies of the probe set, one at each rank: they stand for as many sets.
+    fn copies(count: usize) -> PublishedCopies {
         let mut copies = PublishedCopies::default();
         for rank in 0..count {
-            copies.push(rank, (ProbeSettings::DECL.new_default)(&context));
+            copies.push(rank, copy_of(ProbeSettings::DECL));
         }
         copies
     }
 
-    /// A buffer that changes the field of the set at each of `ranks`.
-    fn delta(ranks: &[usize], value: u64) -> TrackDelta {
+    /// A buffer that changes the field of `set`, at each of `ranks`, to `value`.
+    fn delta_of(set: &'static SettingSetDecl, ranks: &[usize], value: u64) -> TrackDelta {
         let mut delta = TrackDelta::with_capacity(ranks.len());
         delta.reset(PublishTarget::Track(TrackId::from_raw(0)), 1);
         for &rank in ranks {
             delta.push(
                 rank,
-                ProbeSettings::DECL,
+                set,
                 (FieldIndex(0), None),
                 SettingValue::Unsigned(value),
             );
         }
         delta.finish();
         delta
+    }
+
+    /// A buffer that changes the field of the probe set at each of `ranks`.
+    fn delta(ranks: &[usize], value: u64) -> TrackDelta {
+        delta_of(ProbeSettings::DECL, ranks, value)
+    }
+
+    #[test]
+    fn a_set_named_finds_its_copy_and_its_changed_fields_by_its_rank() {
+        // Two sets at ranks apart, holes between them: each named finds its own copy and its
+        // own changed fields; a set no copy holds finds nothing.
+        let mut copies = PublishedCopies::default();
+        copies.push(2, copy_of(ProbeSettings::DECL));
+        copies.push(5, copy_of(OtherSettings::DECL));
+        copies.apply_delta(&mut delta_of(OtherSettings::DECL, &[5], 9));
+        let read = |set| copies.get(set).map(|copy| copy.read(FieldIndex(0)));
+        assert!(matches!(
+            read(ProbeSettings::DECL),
+            Some(SettingValue::Unsigned(1))
+        ));
+        assert!(matches!(
+            read(OtherSettings::DECL),
+            Some(SettingValue::Unsigned(9))
+        ));
+        assert!(read(AbsentSettings::DECL).is_none());
+        let changed = |set| copies.changed(set).map(FieldBits::is_clear);
+        assert_eq!(changed(ProbeSettings::DECL), Some(true));
+        assert_eq!(changed(OtherSettings::DECL), Some(false));
+        assert_eq!(changed(AbsentSettings::DECL), None);
     }
 
     #[test]
