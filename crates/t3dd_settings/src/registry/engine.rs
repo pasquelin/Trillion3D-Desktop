@@ -319,8 +319,7 @@ impl SettingsRegistry {
     /// Reserves, once every set is declared, room for each in the list of the sets a pass
     /// marked: a pass then never grows it.
     pub(crate) fn reserve_marked_sets(&mut self) {
-        let room = self.sets.len().saturating_sub(self.pass.marked_sets.len());
-        self.pass.marked_sets.reserve_exact(room);
+        self.pass.marked_sets.reserve_exact(self.sets.len());
     }
 
     /// Takes the sets of `from` and the list of those whose changed bits are raised: a copy
