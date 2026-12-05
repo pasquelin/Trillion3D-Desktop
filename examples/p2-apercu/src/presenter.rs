@@ -51,8 +51,10 @@ pub(crate) const fn layer(opaque: bool) -> LayerDesc {
         extended_range: false,
         color_space: LayerColorSpace::Srgb,
         opaque,
-        // The layer's own number of images, and its wait for the display to show an image.
+        // Fixed (count): the layer's own number of images, none asked of it.
         images: None,
+        // Fixed (mode): the wait for the display to show an image, the one mode of presentation
+        // every system gives at the start.
         display_sync: true,
     }
 }
@@ -125,7 +127,7 @@ const MAX_TEXTURES: usize = 256;
 /// The heaps: none used, one reserved.
 const MAX_HEAPS: usize = 1;
 
-/// The slots of a chunk of the table of the native objects: the default of the bridge's setting
+/// Fixed (count): the slots of a chunk of the table of the native objects: the default of the bridge's setting
 /// (1 024), more than the objects of the preview, so that the table makes one chunk only.
 const TABLE_CHUNK_SLOTS: NonZeroUsize = match NonZeroUsize::new(1024) {
     Some(slots) => slots,
