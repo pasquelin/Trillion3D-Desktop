@@ -2800,8 +2800,10 @@ pub(crate) mod tests {
     /// `images_bring_a_service_point_every_stall_delay` (`docs/design/gpu.md` amendment 26 line 2
     /// (e)): the reference and its watcher, `gpu.epoch.stall_ms` at 20, a deadline of a minute set
     /// first: images submitted and reached for 200 ms, without a destruction, bring 8 to 11
-    /// service points; the last image is followed by one, within 20 ms; then none at rest. Faults
-    /// seen failing: the watcher sets nothing, no service point; it sets a deadline only when none
+    /// service points; the last image is followed by one, within 20 ms (the count sees at most two
+    /// after the window, a deadline set by an image before the last one passing just after the
+    /// count of the window, and adding itself to the one that follows the last image); then none at
+    /// rest. Faults seen failing: the watcher sets nothing, no service point; it sets a deadline only when none
     /// is set, one service point.
     #[test]
     fn images_bring_a_service_point_every_stall_delay() -> Outcome {
@@ -2828,10 +2830,11 @@ pub(crate) mod tests {
             "{during} service points while images passed"
         );
         // The service point that follows the last image comes within `stall_ms` of it: before
-        // the count of the window, when a deadline set by an image before passed just after it,
-        // or after.
+        // the count of the window, or after. A deadline set by an image before the last one may
+        // pass just after the count of the window and add itself to the one that follows the last
+        // image: at most two after.
         assert!(
-            after <= 1 && (9..=12).contains(&(during + after)),
+            after <= 2 && (9..=12).contains(&(during + after)),
             "{during} service points while images passed, {after} after"
         );
         assert_eq!(at_rest, 0, "none at rest");
