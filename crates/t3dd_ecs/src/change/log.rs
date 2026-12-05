@@ -869,10 +869,10 @@ mod tests {
         assert_eq!(versions, expected);
         assert_eq!(read.records, 103);
         // The records given, each read once, and the probes of the search: its last record,
-        // then a search among the records before it.
-        let reads = taken_reads(&log);
-        assert!(reads >= read.records);
-        assert!(reads <= read.records + 1 + halving_probes(big - 1));
+        // then a search among the records before it. This bound keeps the cost of the search
+        // logarithmic; that the last record is never read again is kept by the exact counts of
+        // `a_search_that_finds_only_the_last_record_new_never_reads_it_again`.
+        assert!(taken_reads(&log) <= read.records + 1 + halving_probes(big - 1));
         // After every version: nothing given, the last record read and no more.
         let read = log.read_since(WorldVersion(2001), &mut |_, _| {});
         assert_eq!(read.records, 0);
@@ -891,11 +891,23 @@ mod tests {
         Ok(())
     }
 
+    /// The probes a search by halves makes in `len` records all at or before the version it
+    /// looks past: each probe moves its low end past the middle.
+    fn probes_among_older(len: usize) -> u64 {
+        let (mut low, mut probes) = (0_usize, 0_u64);
+        while low < len {
+            low = low.midpoint(len) + 1;
+            probes += 1;
+        }
+        probes
+    }
+
     #[test]
     fn a_search_that_finds_only_the_last_record_new_never_reads_it_again() -> Outcome {
         // A step of `older` records at one version, then one record at the next: since the
-        // first version, the last record read, then a search among the records before it.
-        for older in [1_usize, 2, 4, 99, 999] {
+        // first version, the last record read, then a search among the records before it. At
+        // each size, a search that took the last record in would make one probe more.
+        for older in [1_usize, 2, 4, 99, 999, 100_000] {
             let mut log = log("test.ecs.log.last_new")?;
             log.open_step(10, 2, u64::MAX);
             log.append(10, &vec![record(); older], None);
@@ -904,9 +916,11 @@ mod tests {
             let (seen, read) = read_all(&log, 10);
             let versions: Vec<u64> = seen.iter().map(|&(version, _)| version).collect();
             assert_eq!(versions, [11], "older {older}");
-            // The record given, the last record, the search among those before it.
-            assert!(
-                taken_reads(&log) <= read.records + 1 + halving_probes(older),
+            // The record given, the last record, the search among those before it: exactly.
+            assert_eq!(read.records, 1, "older {older}");
+            assert_eq!(
+                taken_reads(&log),
+                1 + 1 + probes_among_older(older),
                 "older {older}"
             );
         }
