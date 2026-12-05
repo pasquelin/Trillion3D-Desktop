@@ -144,6 +144,9 @@ struct Sections {
     counts: Vec<u32>,
     /// The archetypes of the sections, each once, in the order of their first section.
     distinct: Vec<ArchetypeId>,
+    /// The archetype of the last entity placed and its first section: the entities of a
+    /// selection come mostly by archetype, and `first` is looked in only when it changes.
+    recent: Option<(ArchetypeId, u32)>,
 }
 
 impl Sections {
@@ -154,7 +157,18 @@ impl Sections {
         archetype: ArchetypeId,
         keyed: &[ComponentKey],
     ) -> Result<(usize, u32), EcsError> {
-        let mut at = self.first.get(&archetype).copied().unwrap_or(NO_SECTION);
+        let mut at = match self.recent {
+            Some((held, first)) if held == archetype => first,
+            _ => {
+                #[cfg(test)]
+                counts::add(&counts::FIRST_LOOKS);
+                let first = self.first.get(&archetype).copied().unwrap_or(NO_SECTION);
+                if first != NO_SECTION {
+                    self.recent = Some((archetype, first));
+                }
+                first
+            }
+        };
         let mut last = NO_SECTION;
         while at != NO_SECTION {
             #[cfg(test)]
@@ -178,6 +192,7 @@ impl Sections {
         if last == NO_SECTION {
             self.distinct.push(archetype);
             self.first.insert(archetype, made);
+            self.recent = Some((archetype, made));
         } else {
             *usize::try_from(last)
                 .ok()
@@ -270,9 +285,29 @@ struct SectionTypes {
     markers_of: Vec<Range<usize>>,
     /// The markers of every section, one after the other.
     markers: Vec<Marker>,
+    /// The types whose values a row of each section hands over in `Move`: a range of `calls`.
+    calls_of: Vec<Range<usize>>,
+    /// The types a row of every section hands over, one after the other, each with its key in
+    /// the world of arrival, in the order the world asks for their columns: its keyed types
+    /// holding a value, in the order of the keyed types of the world, then the types of the
+    /// columns of its archetype, in their order.
+    calls: Vec<Call>,
 }
 
+/// A type whose value a row hands over in `Move`: its key here, and its key in the world of
+/// arrival (`None` for a type the world of arrival lacks: its value is dropped).
+type Call = (ComponentKey, Option<ComponentKey>);
+
 impl SectionTypes {
+    /// The types the rows of the section of rank `rank` hand over in `Move`, in the order the
+    /// world asks for their columns.
+    fn calls(&self, rank: usize) -> Result<&[Call], EcsError> {
+        self.calls_of
+            .get(rank)
+            .and_then(|range| self.calls.get(range.clone()))
+            .ok_or(EcsError::NoSuchRow)
+    }
+
     /// The section in the batch of the section of rank `rank`, its types and its markers.
     fn of(&self, rank: usize) -> Result<(SectionId, &[SectionType], &[Marker]), EcsError> {
         let id = self.ids.get(rank).copied().ok_or(EcsError::NoSuchRow)?;
@@ -361,6 +396,8 @@ impl World {
             entries: Vec::new(),
             markers_of: Vec::with_capacity(sections.len()),
             markers: Vec::new(),
+            calls_of: Vec::with_capacity(sections.len()),
+            calls: Vec::new(),
         };
         let mut keys_there: Vec<ComponentKey> = Vec::new();
         for ((&archetype, keyed), &count) in sections
@@ -413,6 +450,16 @@ impl World {
             types.ids.push(section);
             types.entries_of.push(start..types.entries.len());
             types.markers_of.push(markers_start..types.markers.len());
+            // In `Move`, the order the world asks for the columns of a row in: so that a value
+            // moved finds its key of arrival under a cursor, never in a table.
+            if mode == ExtractMode::Move {
+                let calls_start = types.calls.len();
+                for &key in keyed.iter().chain(described.columns()) {
+                    let there = ask(&mut arrival, cells, out.types(), key);
+                    types.calls.push((key, there));
+                }
+                types.calls_of.push(calls_start..types.calls.len());
+            }
         }
         drop(graph);
         // Where each entity of the selection goes: its section and its row, the one numbering
@@ -525,6 +572,8 @@ impl World {
                     dangling: &mut dangling,
                     localized: false,
                     current: None,
+                    calls: &[],
+                    cursor: 0,
                 };
                 // Each archetype held once, before the first entity leaves.
                 let moved = self.take_out_all(&mut all, &sections.distinct, &mut records);
@@ -804,7 +853,8 @@ fn push_markers(
 struct MoveAll<'a> {
     placed: &'a [Placed],
     types: &'a SectionTypes,
-    /// The key in the world of arrival of each type of the extraction, by its key here.
+    /// The key in the world of arrival of each type of the extraction, by its key here: looked
+    /// in only for a column asked out of the order of `calls`.
     arrival: &'a Arrivals,
     out: &'a mut CreationBatch,
     local: &'a dyn Fn(EntityHandle) -> Option<(SectionId, u32)>,
@@ -813,9 +863,13 @@ struct MoveAll<'a> {
     localized: bool,
     /// The section of the entity leaving, and its rank.
     current: Option<(SectionId, usize)>,
+    /// The types the entity leaving hands over, in the order the world asks for them.
+    calls: &'a [Call],
+    /// The next of `calls` the world asks for.
+    cursor: usize,
 }
 
-impl TakeOutAll for MoveAll<'_> {
+impl<'a> TakeOutAll for MoveAll<'a> {
     fn count(&self) -> usize {
         self.placed.len()
     }
@@ -829,6 +883,9 @@ impl TakeOutAll for MoveAll<'_> {
         let (section, _, markers) = self.types.of(rank)?;
         // A marker has no value in the world: its row takes its starting value.
         push_markers(markers, section, self.out)?;
+        let types: &'a SectionTypes = self.types;
+        self.calls = types.calls(rank)?;
+        self.cursor = 0;
         self.current = Some((section, rank));
         Ok(self)
     }
@@ -844,10 +901,17 @@ impl TakeOutAll for MoveAll<'_> {
 }
 
 impl MoveAll<'_> {
-    /// The key in the world of arrival of `key`, a type of the entity leaving: one look in the
-    /// table of the extraction, whatever the count of types of its section; `None` for a type
-    /// the world of arrival lacks.
-    fn key_there(&self, key: ComponentKey) -> Option<ComponentKey> {
+    /// The key in the world of arrival of `key`, a type of the entity leaving; `None` for a
+    /// type the world of arrival lacks. The one under the cursor when the world asks in the
+    /// order of the section, as it does; otherwise looked up in the table of the extraction,
+    /// so that a value never goes to the column of another type.
+    fn key_there(&mut self, key: ComponentKey) -> Option<ComponentKey> {
+        if let Some(&(here, there)) = self.calls.get(self.cursor)
+            && here == key
+        {
+            self.cursor += 1;
+            return there;
+        }
         #[cfg(test)]
         counts::add(&counts::ARRIVAL_LOOKS);
         self.arrival.get(&key).copied().flatten()
@@ -920,7 +984,10 @@ mod counts {
         pub(super) static SIGNATURES_COMPARED: Cell<u64> = const { Cell::new(0) };
         /// The keyed stores asked for the value of an entity, to find its section.
         pub(super) static KEYED_PROBES: Cell<u64> = const { Cell::new(0) };
-        /// The entries read to find the key in the world of arrival of a moved value.
+        /// The entities placed whose archetype's first section was looked up in the table.
+        pub(super) static FIRST_LOOKS: Cell<u64> = const { Cell::new(0) };
+        /// The moved values whose key in the world of arrival was looked up in the table of
+        /// the extraction: asked out of the order of their section.
         pub(super) static ARRIVAL_LOOKS: Cell<u64> = const { Cell::new(0) };
         /// The types of a section judged: where their values come from, whether they may hold
         /// references.
@@ -941,9 +1008,10 @@ mod counts {
 }
 
 /// What an extraction costs, counted: what it looks at and the room it takes grow with what it
-/// takes (and with the keyed types holding a value and the types of link of the world, each
-/// asked about the entities taken), never with the entities, the archetypes or the other types
-/// of the world, the world of arrival or the rows of a marker.
+/// takes, never with the entities, the archetypes or the other types of the world, the world of
+/// arrival or the rows of a marker. Beside that, each keyed type of the world is borrowed once
+/// per extraction, to read whether it holds a value; those that hold one, and the types of link
+/// of the world, are asked about each entity taken.
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::Ordering;
@@ -1298,17 +1366,134 @@ mod tests {
         Ok(())
     }
 
-    /// A value moved finds its key in the world of arrival in one look, whatever the count of
-    /// types of its section (its column in the batch is then found by halves).
+    /// The first section of an archetype is looked up in the table only when the archetype
+    /// changes from one entity to the next.
     #[test]
-    fn a_moved_value_finds_its_key_of_arrival_in_one_look() -> Result<(), EcsError> {
+    fn the_first_section_is_looked_up_when_the_archetype_changes() -> Result<(), EcsError> {
         let mut world = world()?;
-        let entities = made(&mut world, 20, |_| 0b1_1111)?;
+        // Ten of one archetype, ten of another, ten of the first again.
+        let entities = made(&mut world, 30, |at| if at / 10 == 1 { 0b11 } else { 0b1 })?;
+        let arrival = types(&[&PASS_TYPES])?;
+        counts::take(&counts::FIRST_LOOKS);
+        let batch = extract(&mut world, &entities, ExtractMode::Copy, &arrival)?;
+        assert_eq!(batch.section_count(), 2);
+        assert_eq!(counts::take(&counts::FIRST_LOOKS), 3);
+        Ok(())
+    }
+
+    /// A value moved finds its key in the world of arrival under a cursor, in the order the
+    /// world asks for the columns (its keyed types, then the columns of its archetype): never
+    /// in a table; and goes to the column of its type.
+    #[test]
+    fn a_moved_value_finds_its_key_of_arrival_by_the_cursor() -> Result<(), EcsError> {
+        let mut world = world()?;
+        let entities = made(&mut world, 20, |_| 0b11_1111)?;
+        for (&entity, at) in entities.iter().zip(0_u32..) {
+            world.insert_now(entity, Note(at))?;
+            if at % 2 == 0 {
+                world.insert_now(entity, Mark(at + 100))?;
+            }
+        }
         let arrival = types(&[&PASS_TYPES])?;
         counts::take(&counts::ARRIVAL_LOOKS);
-        extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
-        // Five values per entity, each one look.
-        assert_eq!(counts::take(&counts::ARRIVAL_LOOKS), 20 * 5);
+        let mut batch = extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
+        assert_eq!(counts::take(&counts::ARRIVAL_LOOKS), 0);
+        // The section of the even ranks (with a mark), then the one of the odd ranks.
+        let weight = arrival.key_of::<Weight>().ok_or(EcsError::UnknownType)?;
+        let note = arrival.key_of::<Note>().ok_or(EcsError::UnknownType)?;
+        let mark = arrival.key_of::<Mark>().ok_or(EcsError::UnknownType)?;
+        for (rank, first) in [(0, 0_u32), (1, 1)] {
+            let section = section(&arrival, rank)?;
+            let expected: Vec<u32> = (first..20).step_by(2).collect();
+            let weights: Vec<u32> = values_of::<Weight>(&mut batch, section, weight)?
+                .iter()
+                .map(|weight| weight.0)
+                .collect();
+            assert_eq!(weights, expected);
+            let notes: Vec<u32> = values_of::<Note>(&mut batch, section, note)?
+                .iter()
+                .map(|note| note.0)
+                .collect();
+            assert_eq!(notes, expected);
+        }
+        let marks: Vec<u32> = values_of::<Mark>(&mut batch, section(&arrival, 0)?, mark)?
+            .iter()
+            .map(|mark| mark.0)
+            .collect();
+        let expected: Vec<u32> = (100..120).step_by(2).collect();
+        assert_eq!(marks, expected);
+        Ok(())
+    }
+
+    /// The values of the column of `key` of `section` of `batch`, of the type `T`.
+    fn values_of<T: Reflect + Copy>(
+        batch: &mut CreationBatch,
+        section: SectionId,
+        key: crate::ComponentKey,
+    ) -> Result<Vec<T>, EcsError> {
+        let column = batch.column(section, key)?;
+        Ok((0..column.len())
+            .filter_map(|row| column.row(row))
+            .filter_map(|value| t3dd_reflect::value_as::<T>(value).copied())
+            .collect())
+    }
+
+    /// A column asked out of the order of the section finds the key of arrival of its type in
+    /// the table of the extraction: the value goes to the column of its type, never to the one
+    /// under the cursor.
+    #[test]
+    fn a_column_asked_out_of_order_is_the_column_of_its_type() -> Result<(), EcsError> {
+        // The keys here differ from those of arrival: the types of `far` come first here.
+        let here = types(&[&PASS_TYPES, &FAR_TYPES])?;
+        let arrival = types(&[&PASS_TYPES])?;
+        let spot = (
+            here.key_of::<Spot>().ok_or(EcsError::UnknownType)?,
+            arrival.key_of::<Spot>().ok_or(EcsError::UnknownType)?,
+        );
+        let weight = (
+            here.key_of::<Weight>().ok_or(EcsError::UnknownType)?,
+            arrival.key_of::<Weight>().ok_or(EcsError::UnknownType)?,
+        );
+        let mut out = CreationBatch::new(&arrival);
+        let made = out.section(&[spot.1, weight.1])?;
+        let types = super::SectionTypes {
+            ids: vec![made],
+            entries_of: core::iter::once(0..0).collect(),
+            entries: Vec::new(),
+            markers_of: core::iter::once(0..0).collect(),
+            markers: Vec::new(),
+            calls_of: core::iter::once(0..2).collect(),
+            calls: vec![(spot.0, Some(spot.1)), (weight.0, Some(weight.1))],
+        };
+        let mut arrivals = super::Arrivals::default();
+        arrivals.insert(spot.0, Some(spot.1));
+        arrivals.insert(weight.0, Some(weight.1));
+        let local = |_: EntityHandle| None;
+        let mut dangling = 0;
+        let mut all = super::MoveAll {
+            placed: &[],
+            types: &types,
+            arrival: &arrivals,
+            out: &mut out,
+            local: &local,
+            dangling: &mut dangling,
+            localized: false,
+            current: Some((made, 0)),
+            calls: types.calls(0)?,
+            cursor: 0,
+        };
+        counts::take(&counts::ARRIVAL_LOOKS);
+        // The weight first, while the spot is under the cursor; then the spot.
+        let column = super::RowTarget::column(&mut all, weight.0).ok_or(EcsError::NoComponent)?;
+        column.push_reflected(&Weight(9))?;
+        let column = super::RowTarget::column(&mut all, spot.0).ok_or(EcsError::NoComponent)?;
+        column.push_reflected(&Spot(4.5))?;
+        assert_eq!(counts::take(&counts::ARRIVAL_LOOKS), 1);
+        assert_eq!(
+            values_of::<Weight>(&mut out, made, weight.1)?,
+            vec![Weight(9)]
+        );
+        assert_eq!(values_of::<Spot>(&mut out, made, spot.1)?, vec![Spot(4.5)]);
         Ok(())
     }
 
