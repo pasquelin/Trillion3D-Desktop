@@ -131,7 +131,7 @@ pub(crate) struct StructureLog {
     counted: usize,
     /// The memory account of the ring.
     account: MemoryAccount,
-    /// The versions `any_in` and the search of `read_since` read, for the tests of their cost.
+    /// The versions `any_in` and `read_since` read, for the tests of their cost.
     #[cfg(test)]
     reads: AtomicU64,
 }
@@ -559,6 +559,9 @@ impl StructureLog {
         for segment in self.segments.range(start..) {
             let end = first.saturating_add(segment.len);
             for record in self.records.range(first.max(from)..end) {
+                // Counted for the test of the cost of `read_since`.
+                #[cfg(test)]
+                self.reads.fetch_add(1, Ordering::Relaxed);
                 f(WorldVersion(segment.version_of(record)), record);
                 read.records += 1;
             }
@@ -865,15 +868,20 @@ mod tests {
         expected.extend([2001; 3]);
         assert_eq!(versions, expected);
         assert_eq!(read.records, 103);
-        assert!(taken_reads(&log) <= 1 + halving_probes(big));
+        // The records given, each read once, and the probes of the search: its last record,
+        // then a search among the records before it.
+        let reads = taken_reads(&log);
+        assert!(reads >= read.records);
+        assert!(reads <= read.records + 1 + halving_probes(big - 1));
         // After every version: nothing given, the last record read and no more.
         let read = log.read_since(WorldVersion(2001), &mut |_, _| {});
         assert_eq!(read.records, 0);
         assert_eq!(taken_reads(&log), 1);
-        // In the hole between the two steps: the last record of the large segment, no search.
+        // In the hole between the two steps: the last record of the large segment, no search,
+        // then the records given.
         let read = log.read_since(WorldVersion(1500), &mut |_, _| {});
         assert_eq!(read.records, 3);
-        assert_eq!(taken_reads(&log), 1);
+        assert_eq!(taken_reads(&log), 1 + read.records);
         // A read allocates nothing.
         let allocations = allocation_counter::measure(|| {
             log.read_since(WorldVersion(1008), &mut |_, _| {});
@@ -893,11 +901,12 @@ mod tests {
             log.append(10, &vec![record(); older], None);
             log.append(11, &[record()], None);
             taken_reads(&log);
-            let (seen, _) = read_all(&log, 10);
+            let (seen, read) = read_all(&log, 10);
             let versions: Vec<u64> = seen.iter().map(|&(version, _)| version).collect();
             assert_eq!(versions, [11], "older {older}");
+            // The record given, the last record, the search among those before it.
             assert!(
-                taken_reads(&log) <= 1 + halving_probes(older),
+                taken_reads(&log) <= read.records + 1 + halving_probes(older),
                 "older {older}"
             );
         }
