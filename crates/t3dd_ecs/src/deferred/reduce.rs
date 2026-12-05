@@ -59,11 +59,12 @@ impl<V: PairwiseSum> ReduceInOrder<V> {
     }
 
     /// Starts a round of `blocks` blocks, at the plan of the node that sums: grows once past
-    /// the capacity.
+    /// the capacity. A `begin` refused leaves no round open, never the round before.
     pub fn begin(&mut self, blocks: u32) -> Result<(), EcsError> {
         if self.cases.capacity() < blocks {
             self.cases.grow(blocks, BlockNode::default);
         }
+        self.open = false;
         self.cases.begin(blocks).map_err(output_error)?;
         self.open = true;
         Ok(())
@@ -483,6 +484,17 @@ mod tests {
         ] {
             assert_eq!(reduce(&leaves), Err(EcsError::NoSuchRow), "{leaves:?}");
         }
+    }
+
+    /// The order is that of the couple (archetype, group): a group key that falls while the
+    /// archetype rises starts a new tree, never a refusal.
+    #[test]
+    fn a_group_key_that_falls_with_a_rising_archetype_passes() -> Result<(), EcsError> {
+        let leaves: [Leaf; 2] = [(1, 9, 0), (2, 3, 0)];
+        let wanted = by_levels(&leaves, |a, b| (a.0, a.1) == (b.0, b.1));
+        assert_eq!(reduce(&leaves)?.map(f32::to_bits), wanted.map(f32::to_bits));
+        assert_eq!(wanted, Some(leaf_value(0) + leaf_value(1)));
+        Ok(())
     }
 
     /// The value of the block `block`, so the order of the additions counts: 2²⁴ first, where
