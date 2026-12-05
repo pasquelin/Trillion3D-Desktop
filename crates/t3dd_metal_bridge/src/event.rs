@@ -34,6 +34,9 @@ use crate::device::DeviceId;
 use crate::queue::{NOTHING_SUBMITTED, NativeQueue};
 use crate::{BridgeError, keep_forever};
 
+/// Fixed (math): microseconds a millisecond, the native wait counting whole milliseconds.
+const US_PER_MS: u128 = 1_000;
+
 /// The shared events of the native queues of a device, one per queue. `objc2-metal` marks the
 /// events `Send` and `Sync` itself.
 #[derive(Debug)]
@@ -464,7 +467,7 @@ impl Watcher {
         slice: Duration,
     ) -> Result<bool, BridgeError> {
         self.bind_to_this_thread()?;
-        let milliseconds = u64::try_from(slice.as_micros().div_ceil(1_000))
+        let milliseconds = u64::try_from(slice.as_micros().div_ceil(US_PER_MS))
             .unwrap_or(u64::MAX)
             .max(1);
         let event = self

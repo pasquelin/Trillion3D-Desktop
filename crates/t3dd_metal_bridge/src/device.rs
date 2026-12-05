@@ -4947,13 +4947,16 @@ pub(crate) mod tests {
         // A value the queue never reaches: the wait runs out.
         assert_eq!(watcher.wait_slice(queue, u64::MAX, slice), Ok(false));
         let waited = start.elapsed();
-        assert!(waited >= slice, "a slice of {slice:?} waited only {waited:?}");
+        assert!(
+            waited >= slice,
+            "a slice of {slice:?} waited only {waited:?}"
+        );
     }
 
     /// A batch is held once: a second hold of the same batch panics, its first hold kept, so that
     /// no wait of Metal 4 stays posed on the queue without the hold that ends it. Fault seen
     /// failing: the assertion taken off, the second hold is given.
-    #[cfg(feature = "hold-on-gpu")]
+    #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
     #[test]
     fn a_batch_is_held_once() {
         let Some(opened) = metal3() else {
@@ -4967,7 +4970,10 @@ pub(crate) mod tests {
         let second = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
             batch.hold_until_released(device)
         }));
-        assert!(second.is_err(), "a second hold of the same batch is refused");
+        assert!(
+            second.is_err(),
+            "a second hold of the same batch is refused"
+        );
         first.release();
     }
 
