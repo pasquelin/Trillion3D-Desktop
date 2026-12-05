@@ -847,6 +847,18 @@ impl RecordingRunner {
     }
 }
 
+/// A runner that keeps the jobs of `registry` for the test to run.
+pub(crate) fn recording_runner(registry: &Registry) -> std::sync::Arc<RecordingRunner> {
+    let runner = std::sync::Arc::new(RecordingRunner::default());
+    registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
+    runner
+}
+
+/// The jobs `runner` holds.
+pub(crate) fn held(runner: &RecordingRunner) -> usize {
+    runner.jobs.lock().map_or(0, |jobs| jobs.len())
+}
+
 /// A clock of audio of test, `48000/1`, against steps of `30000/1001`.
 pub(crate) struct TestAudioClock(pub(crate) TimeBaseName);
 

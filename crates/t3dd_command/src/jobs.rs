@@ -269,7 +269,7 @@ impl JobTable {
     }
 
     fn slot(&self, id: JobId) -> Option<&JobSlot> {
-        let slot = self.slots.get(usize::try_from(id.raw().index()).ok()?)?;
+        let slot = self.slot_at(id.raw().index())?;
         (slot.generation.load(Ordering::Acquire) == id.raw().generation().get()).then_some(slot)
     }
 

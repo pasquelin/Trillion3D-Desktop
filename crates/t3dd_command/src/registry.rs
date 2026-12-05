@@ -1419,7 +1419,6 @@ impl Registry {
             .track_births
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let words = self.jobs.places().get().div_ceil(SLEEPERS_LISTED_BITS);
         let inbound = self
             .tracks
             .get_or_init(usize::from(track.to_raw()), || TrackInbound {
@@ -1436,7 +1435,9 @@ impl Registry {
                 ends_waiting_room: BoundedQueue::new(self.jobs.places()),
                 sleepers_due: AtomicU64::new(NO_SLEEPER_DUE),
                 sleepers_arrived: BoundedQueue::new(self.jobs.places()),
-                sleepers_listed: (0..words).map(|_| AtomicU64::new(0)).collect(),
+                sleepers_listed: (0..self.jobs.places().get().div_ceil(SLEEPERS_LISTED_BITS))
+                    .map(|_| AtomicU64::new(0))
+                    .collect(),
             });
         drop(births);
         let inbound = inbound?;

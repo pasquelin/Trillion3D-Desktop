@@ -375,18 +375,6 @@ fn node_s2_looks_at_the_head_of_the_global_queue_once_a_pass() -> Outcome {
     Ok(())
 }
 
-/// A runner that keeps the jobs of `registry` for the test to run.
-fn recording_runner(registry: &Registry) -> std::sync::Arc<RecordingRunner> {
-    let runner = std::sync::Arc::new(RecordingRunner::default());
-    registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
-    runner
-}
-
-/// The jobs `runner` holds.
-fn held(runner: &RecordingRunner) -> usize {
-    runner.jobs.lock().map_or(0, |jobs| jobs.len())
-}
-
 /// A job started from `source`, run once, then paused: kept aside by the registry.
 fn paused_job(
     registry: &Registry,

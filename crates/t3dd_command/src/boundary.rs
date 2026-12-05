@@ -1082,9 +1082,15 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         // A change of players goes where the hook says: dated for the group, this world is
         // left as it is and the call answered `pending`, its end to come under its
         // invocation. Without a hook, one read of an `Option`.
+        // Whether the hook was asked about this call: its time is not the call's, so the clock
+        // is read again before the application.
+        let mut asked_hook = false;
         if let Some(hook) = lend(&mut hook) {
             let route = match player_change(registry, &envelope) {
-                Ok(Some(change)) => hook.player_change(envelope.invocation, &change),
+                Ok(Some(change)) => {
+                    asked_hook = true;
+                    hook.player_change(envelope.invocation, &change)
+                }
                 Ok(None) => ChangeRoute::Here,
                 Err(error) => {
                     envelope.fail(error);
@@ -1101,7 +1107,10 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 continue;
             }
         }
-        let call_began = budget_ns.map(|_| now.unwrap_or_else(|| boundary_clock(registry)));
+        let call_began = budget_ns.map(|_| match now {
+            Some(now) if !asked_hook => now,
+            _ => boundary_clock(registry),
+        });
         let ran = apply_one(
             registry,
             &mut envelope,
