@@ -69,9 +69,7 @@ impl World {
     /// up the parents of the table, in the depth of the parent) or `TooDeep` (the depth of the
     /// parent, plus one, plus the height of the subtree of `child`, read in the slots of its
     /// run, past what a depth can say); `NoSuchRow` for a sibling named by `place` that is not
-    /// a live child of `parent`. Past these checks, a `child` that already has `parent` and
-    /// holds `place` among its siblings is left as it is: nothing taken off nor given, no
-    /// version nor mark moved.
+    /// a live child of `parent`.
     ///
     /// # Errors
     ///
@@ -94,9 +92,6 @@ impl World {
             {
                 return Err(EcsError::NoSuchRow);
             }
-            if self.parent_under(key, child)? == Some(parent) && self.holds_place(child, place)? {
-                return Ok(());
-            }
         }
         if self.has(child, key)? {
             self.remove_now(child, key)?;
@@ -108,21 +103,6 @@ impl World {
             given?;
         }
         Ok(())
-    }
-
-    /// Whether `child`, a child of the parent `place` is read under, already holds `place`
-    /// among its siblings: first, last, just before or just after the sibling named.
-    fn holds_place(&self, child: EntityHandle, place: ChildPlace) -> Result<bool, EcsError> {
-        let key = self.spatial_key::<HierarchyLinks>()?;
-        let Some(links) = read_row::<HierarchyLinks>(&self.cells, key, child)? else {
-            return Ok(false);
-        };
-        Ok(match place {
-            ChildPlace::First => links.previous_sibling().is_none(),
-            ChildPlace::Last => links.next_sibling().is_none(),
-            ChildPlace::Before(sibling) => links.next_sibling() == Some(sibling),
-            ChildPlace::After(sibling) => links.previous_sibling() == Some(sibling),
-        })
     }
 
     /// Whether `parent` may be given to `child`: live, not `child`, not one of its descendants,
