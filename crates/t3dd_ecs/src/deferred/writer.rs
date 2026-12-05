@@ -8,6 +8,7 @@
 use core::any::{Any, TypeId};
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use atomic_refcell::AtomicRefMut;
 use t3dd_base::FieldPath;
 use t3dd_command::SystemSendable;
 use t3dd_tasks::{BlockOutput, OutputError};
@@ -16,7 +17,7 @@ use crate::deferred::lanes::{
     BlockSpan, Item, Lane, LaneLog, Op, Record, WriterId, pending_handle_of, round,
 };
 use crate::deferred::sent::SentQueue;
-use crate::deferred::values::Values;
+use crate::deferred::values::{ValueQueue, Values};
 use crate::entity::world::{StorageShare, World, WorldCells};
 use crate::entity::{BundleVisitor, ComponentBundle};
 use crate::entity::{EntityHandle, PendingEntity};
@@ -109,6 +110,61 @@ pub struct DeferredWriter<'w> {
     unsorted: bool,
     /// The first pending entity of this block: a pending entity of another block is refused.
     pending_start: u32,
+    /// The last type of value recorded and its queue: records of the same type in a row search
+    /// neither its key nor its queue again.
+    cache: ValueCache<'w>,
+}
+
+/// The queue of the values of one type in a lane, borrowed in exclusive mode.
+type HeldQueue<'w> = AtomicRefMut<'w, Option<Box<dyn ValueQueue>>>;
+
+/// The last type of value a writer recorded: its key, kept for the task, and its queue in the
+/// lane, held for the block (released when the block closes or another type comes).
+struct ValueCache<'w> {
+    last_type: Option<(TypeId, ComponentKey)>,
+    held: Option<(ComponentKey, HeldQueue<'w>)>,
+}
+
+impl<'w> ValueCache<'w> {
+    /// The key of the type `kind`, searched by `search` only when it is not the last type.
+    fn key(
+        &mut self,
+        kind: TypeId,
+        search: impl FnOnce() -> Option<ComponentKey>,
+    ) -> Option<ComponentKey> {
+        if let Some((last, key)) = self.last_type
+            && last == kind
+        {
+            return Some(key);
+        }
+        let key = search()?;
+        self.last_type = Some((kind, key));
+        Some(key)
+    }
+
+    /// The queue of the values of `key` in `lane`, made at its first use; borrowed only when
+    /// it is not the one held.
+    fn queue(
+        &mut self,
+        lane: &'w Lane,
+        types: &FrozenTypes,
+        key: ComponentKey,
+    ) -> Result<&mut dyn ValueQueue, EcsError> {
+        if !matches!(&self.held, Some((held, _)) if *held == key) {
+            // The queue held before is given back first.
+            self.held = None;
+            let cell = lane.values.get(key.index()).ok_or(EcsError::UnknownType)?;
+            let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+            if queue.is_none() {
+                *queue = Some((types.decl(key)?.ops().queue)());
+            }
+            self.held = Some((key, queue));
+        }
+        match &mut self.held {
+            Some((_, queue)) => queue.as_deref_mut().ok_or(EcsError::UnknownType),
+            None => Err(EcsError::UnknownType),
+        }
+    }
 }
 
 impl<'w> DeferredWriter<'w> {
@@ -148,32 +204,26 @@ impl<'w> DeferredWriter<'w> {
         pending.rank() >= self.pending_start && pending.rank() < self.log.next_pending
     }
 
-    /// The queue of the values of `key` in the lane, made at its first use.
-    fn with_queue<R>(
-        lane: &Lane,
-        types: &FrozenTypes,
-        key: ComponentKey,
-        f: impl FnOnce(&mut dyn crate::deferred::values::ValueQueue) -> Result<R, EcsError>,
-    ) -> Result<R, EcsError> {
-        let cell = lane.values.get(key.index()).ok_or(EcsError::UnknownType)?;
-        let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-        let queue = match &mut *queue {
-            Some(queue) => queue,
-            empty => empty.insert((types.decl(key)?.ops().queue)()),
-        };
-        f(&mut **queue)
+    /// The key of `T` in this build.
+    fn key_of<T: Component>(&mut self) -> Option<ComponentKey> {
+        let types = self.types;
+        self.cache.key(TypeId::of::<T>(), || types.key_of::<T>())
+    }
+
+    /// The queue of the values of `T` in the lane, and its key.
+    fn values_of<T: Component>(&mut self) -> Result<(ComponentKey, &mut Values<T>), EcsError> {
+        let key = self.key_of::<T>().ok_or(EcsError::UnknownType)?;
+        let queue = self.cache.queue(self.lane, self.types, key)?;
+        let values = (queue as &mut dyn Any)
+            .downcast_mut::<Values<T>>()
+            .ok_or(EcsError::WrongType)?;
+        Ok((key, values))
     }
 
     /// Pushes `value` in the queue of `T`; returns its key and its rank.
     fn push_value<T: Component>(&mut self, value: T) -> Result<(ComponentKey, u32), EcsError> {
-        let key = self.types.key_of::<T>().ok_or(EcsError::UnknownType)?;
-        let index = Self::with_queue(self.lane, self.types, key, |queue| {
-            (queue as &mut dyn Any)
-                .downcast_mut::<Values<T>>()
-                .ok_or(EcsError::WrongType)?
-                .push(value)
-        })?;
-        Ok((key, index))
+        let (key, values) = self.values_of::<T>()?;
+        Ok((key, values.push(value)?))
     }
 
     /// Counts a change refused when it was recorded.
@@ -232,6 +282,7 @@ impl<'w> DeferredWriter<'w> {
         let mut stage = Stage {
             lane: self.lane,
             types: self.types,
+            cache: &mut self.cache,
             items: &mut self.log.items,
             copied,
             valid: true,
@@ -311,7 +362,7 @@ impl<'w> DeferredWriter<'w> {
 
     /// Records the link of `source` to `target` by the type of link `R` undone.
     pub fn unrelate<R: Component>(&mut self, source: EntityHandle, target: EntityHandle) {
-        match self.types.key_of::<R>() {
+        match self.key_of::<R>() {
             Some(key) => self.push(Op::Unrelate {
                 source,
                 target,
@@ -329,19 +380,12 @@ impl<'w> DeferredWriter<'w> {
 
     /// Records `value` given to every entity of `filter`, the same for all: one record.
     pub fn insert_matching<T: Component + Copy>(&mut self, filter: &'static QueryFilter, value: T) {
-        let Some(key) = self.types.key_of::<T>() else {
-            self.refuse();
-            return;
-        };
-        let pushed = Self::with_queue(self.lane, self.types, key, |queue| {
-            let values = (queue as &mut dyn Any)
-                .downcast_mut::<Values<T>>()
-                .ok_or(EcsError::WrongType)?;
+        let pushed = self.values_of::<T>().and_then(|(key, values)| {
             values.copies_with(copy_of::<T>);
-            values.push(value)
+            Ok((key, values.push(value)?))
         });
         match pushed {
-            Ok(index) => self.push(Op::InsertMatching { filter, key, index }),
+            Ok((key, index)) => self.push(Op::InsertMatching { filter, key, index }),
             Err(_) => self.refuse(),
         }
     }
@@ -477,26 +521,31 @@ fn copy_of<T: Copy>(value: &T) -> T {
 }
 
 /// The walk of a bundle: each value pushed into the queue of its type.
-struct Stage<'a> {
-    lane: &'a Lane,
-    types: &'a FrozenTypes,
+struct Stage<'a, 'w> {
+    lane: &'w Lane,
+    types: &'w FrozenTypes,
+    cache: &'a mut ValueCache<'w>,
     items: &'a mut Vec<Item>,
     /// Whether each value is copied at the application: a creation of many.
     copied: bool,
     valid: bool,
 }
 
-impl BundleVisitor for Stage<'_> {
+impl BundleVisitor for Stage<'_, '_> {
     fn component(&mut self, decl: &'static ComponentDecl, value: BundleValue<'_>) {
         if !self.valid {
             return;
         }
-        let Some(key) = self.types.key_of_decl(decl) else {
+        let types = self.types;
+        let Some(key) = self
+            .cache
+            .key((decl.ops().type_id)(), || types.key_of_decl(decl))
+        else {
             self.valid = false;
             return;
         };
         let copied = self.copied;
-        let pushed = DeferredWriter::with_queue(self.lane, self.types, key, |queue| {
+        let pushed = self.cache.queue(self.lane, types, key).and_then(|queue| {
             if copied && !queue.copies() {
                 return Err(EcsError::NotCopyable);
             }
@@ -591,6 +640,7 @@ impl WorldCells {
             types: &self.types,
             sent: &writer.sent,
             sent_raised: false,
+            last_type: None,
             participant,
             round: current,
         };
@@ -609,6 +659,8 @@ struct TaskLane<'t> {
     sent: &'t AtomicBool,
     /// Whether a block of the task has seen `sent` raised.
     sent_raised: bool,
+    /// The last type of value a block of the task recorded, and its key.
+    last_type: Option<(TypeId, ComponentKey)>,
     participant: u32,
     round: u32,
 }
@@ -665,10 +717,17 @@ impl TaskLane<'_> {
             seq: taken.seq,
             unsorted: false,
             pending_start: taken.pending,
+            cache: ValueCache {
+                last_type: self.last_type,
+                held: None,
+            },
         };
         let ran = f(block, &mut deferred);
         let (unsorted, row, seq) = (deferred.unsorted, deferred.row, deferred.seq);
         self.sent_raised = deferred.sent_raised;
+        self.last_type = deferred.cache.last_type;
+        // The queue held is given back with the block.
+        drop(deferred);
         let end_at = log.records.len();
         let end = u32::try_from(end_at).map_err(|_| EcsError::Full)?;
         // A block written out of the order of its rows is sorted once, here, for its two

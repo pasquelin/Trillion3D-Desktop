@@ -19,9 +19,18 @@ impl Component for Spot {
     const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Spot>();
 }
 
+/// A weight: a value of another type.
+#[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+#[reflect(name = "writes.weight")]
+struct Weight(u32);
+
+impl Component for Weight {
+    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Weight>();
+}
+
 static WRITE_TYPES: ComponentSet = ComponentSet {
     module: "writes",
-    components: &[Spot::DECL],
+    components: &[Spot::DECL, Weight::DECL],
 };
 
 /// A world of the module `writes`, one lane per writer, and the writer of the node of rank 1.
@@ -214,5 +223,69 @@ fn a_task_stops_at_the_first_block_that_fails() -> Result<(), EcsError> {
     assert_eq!(refused, Err(EcsError::NoSuchRow));
     assert_eq!(called, [2]);
     assert_eq!(world.write_queued_now()?.created, 3);
+    Ok(())
+}
+
+/// The value of `T` of `entity`.
+fn read<T: Component + t3dd_reflect::Reflect + Copy>(
+    world: &World,
+    entity: crate::EntityHandle,
+) -> Result<T, EcsError> {
+    let key = world.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
+    let value = world.read_reflected(entity, key)?;
+    t3dd_reflect::value_as::<T>(&*value)
+        .copied()
+        .ok_or(EcsError::WrongType)
+}
+
+/// Whether the queue of the values of `T` in the lane 0 of `writer` is borrowed elsewhere.
+fn queue_held<T: Component>(world: &World, writer: WriterId) -> Result<bool, EcsError> {
+    let key = world.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
+    let table = world
+        .cells
+        .deferred
+        .writers
+        .try_borrow()
+        .map_err(|_| EcsError::Busy)?;
+    let lane = table.live(writer)?.lanes.first().ok_or(EcsError::Full)?;
+    let cell = lane.values.get(key.index()).ok_or(EcsError::UnknownType)?;
+    Ok(cell.try_borrow().is_err())
+}
+
+/// Values of two types recorded in turn, by single records, by a creation and in bulk, each
+/// go to the queue of its type: the queue kept from the last record is the right one, and is
+/// held from one record of its type to the next, given back with the block.
+#[test]
+fn records_of_types_in_turn_each_find_their_queue() -> Result<(), EcsError> {
+    static ALL: crate::QueryFilter = crate::QueryFilter::new(&[Spot::DECL], &[]);
+    let (mut world, writer) = writes_world()?;
+    let kept = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(0.0))]))?;
+    world.begin_writes(writer, 1)?;
+    let mut held = Vec::new();
+    world
+        .cells
+        .write_deferred_blocks(writer, 0, 0..1, &mut |_, deferred| {
+            deferred.insert(kept, Spot(1.0));
+            held.push(queue_held::<Spot>(&world, writer)?);
+            deferred.insert(kept, Weight(2));
+            held.push(queue_held::<Spot>(&world, writer)?);
+            held.push(queue_held::<Weight>(&world, writer)?);
+            deferred.insert(kept, Spot(3.0));
+            deferred.create(&mut ReflectedValues(&[
+                (Weight::DECL, &Weight(4)),
+                (Spot::DECL, &Spot(5.0)),
+            ]));
+            deferred.insert_matching(&ALL, Weight(7));
+            Ok(())
+        })?;
+    assert_eq!(held, [true, false, true]);
+    assert!(
+        !queue_held::<Weight>(&world, writer)?,
+        "given back with the block"
+    );
+    let report = world.write_queued_now()?;
+    assert_eq!((report.created, report.refused), (1, 0));
+    assert_eq!(read::<Spot>(&world, kept)?, Spot(3.0));
+    assert_eq!(read::<Weight>(&world, kept)?, Weight(7));
     Ok(())
 }
