@@ -26,12 +26,14 @@ use t3dd_metal_bridge::{
     AdapterInfo, ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, BufferDesc,
     BufferToTexture, BufferUsage, CommandPool, Cut, DisplayLinkControl, DisplayLinkDesc,
     DisplayLinkSink, FinalCopy, FloorVerdict, FrameRateRange, LayerColorSpace, LayerDesc,
-    LayerExtent, MainThreadMarker, MemoryKind, NativeBatch, NativeQueue, NativeSlot, NativeWait,
-    OpenOptions, PassStages, PoolSizes, PresentReserves, PresentedTimesMode, RegionOutcome,
-    ReleaseRefusal, ServicePoint, SpentBatch, SurfaceImage, SurfaceTimes, TextureDesc,
-    TextureFormat, TextureUsage, UploadRing, Watcher, adapters, create_surface, main_thread, open,
+    LayerExtent, LinkUpdate, MainThreadMarker, MemoryKind, NativeBatch, NativeQueue, NativeSlot,
+    NativeWait, OpenOptions, PassStages, PoolSizes, PresentReserves, PresentedTimesMode,
+    RegionOutcome, ReleaseRefusal, ServicePoint, SpentBatch, SurfaceImage, SurfaceTimes,
+    TextureDesc, TextureFormat, TextureUsage, UploadRing, Watcher, adapters, create_surface,
+    main_thread, open,
 };
 use winit::event_loop::EventLoopProxy;
+use winit::monitor::MonitorHandle;
 
 use crate::app::Wake;
 use crate::canvas::pixel_count;
@@ -61,10 +63,11 @@ const LAYER_FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
 /// composed on the processor, do not hold in one period at the size of a large screen.
 const LINK_LATENCY_FRAMES: u8 = 2;
 
-/// Fixed (time): how long before the time the system expects the image of an update to show it
-/// stops taking an image handed over: the two copies of an image of a large screen on the GPU and
-/// the hand of the presentation to the system, so that an image presented into it never shows
-/// late. Past it, the image waits for the next update. Fixed, not a setting, for the reason of
+/// Fixed (time): how long before the deadline of rendering of an update the thread stops taking an
+/// image handed over into the image of that update: the two copies of an image of a large screen
+/// on the GPU and the hand of the presentation to the system, so that an image presented into it
+/// is done by its deadline, never shown a period late. Past it, the image waits for the next
+/// update. Fixed, not a setting, for the reason of
 /// [`LINK_LATENCY_FRAMES`].
 const DISPLAY_MARGIN: Duration = Duration::from_millis(4);
 
@@ -103,13 +106,44 @@ const ASSUMED_PERIOD_MS: f32 = 1000.0 / 60.0;
 
 /// The period of the screen of `window`, in milliseconds.
 pub(crate) fn screen_period_ms(window: &winit::window::Window) -> f32 {
-    window
-        .current_monitor()
-        .and_then(|monitor| monitor.refresh_rate_millihertz())
+    period_of(window.current_monitor().as_ref())
+}
+
+/// The period of `monitor`, in milliseconds; the one assumed when there is none or it says none.
+fn period_of(monitor: Option<&MonitorHandle>) -> f32 {
+    monitor
+        .and_then(MonitorHandle::refresh_rate_millihertz)
         .filter(|millihertz| *millihertz > 0)
         .map_or(ASSUMED_PERIOD_MS, |millihertz| {
             (MILLI * MILLI / f64::from(millihertz)) as f32
         })
+}
+
+/// The screen a window was on last, kept so that a window moved reads the period of its screen
+/// only when it changed screen, not at each step of a drag.
+#[derive(Debug)]
+pub(crate) struct ScreenOf(Option<MonitorHandle>);
+
+impl ScreenOf {
+    /// The screen `window` is on now.
+    pub(crate) fn of(window: &winit::window::Window) -> Self {
+        Self(window.current_monitor())
+    }
+
+    /// The period of the screen `window` is on, in milliseconds, when it is another than the one
+    /// kept, which it becomes; none on the same screen.
+    ///
+    /// Cost: the screen of the window asked of the system and compared; its period read only on
+    /// another screen.
+    pub(crate) fn changed(&mut self, window: &winit::window::Window) -> Option<f32> {
+        let monitor = window.current_monitor();
+        if monitor == self.0 {
+            return None;
+        }
+        let period_ms = period_of(monitor.as_ref());
+        self.0 = monitor;
+        Some(period_ms)
+    }
 }
 
 /// The range of rates asked of the display link of a window on a screen of period `period_ms`:
@@ -780,17 +814,13 @@ impl Screen for WindowScreen {
     type Image = Region;
     type Lent = LentSurface;
 
-    /// The time the system expects the image of the update to show, brought from the clock of
-    /// Core Animation to the thread's, less [`DISPLAY_MARGIN`].
+    /// The deadline of rendering of the update, brought from the clock of Core Animation to the
+    /// thread's, less [`DISPLAY_MARGIN`] ([`taken_until`]).
     ///
     /// Cost: the update read; one read of each clock. No allocation.
     fn updated(&mut self) -> Option<Instant> {
         let update = self.surface.as_mut()?.link_update()?;
-        let now = Instant::now();
-        let left = Duration::try_from_secs_f64(update.target_display - CACurrentMediaTime())
-            .unwrap_or(Duration::ZERO)
-            .saturating_sub(DISPLAY_MARGIN);
-        Some(now.checked_add(left).unwrap_or(now))
+        Some(taken_until(&update, CACurrentMediaTime(), Instant::now()))
     }
 
     fn extent(&self) -> Option<LayerExtent> {
@@ -895,6 +925,18 @@ fn encode(
     batch.present(device, surface, Some(copy.destination), image, None)
 }
 
+/// Until when the image of `update` takes an image handed over, on the clock of `now`, the clock of
+/// Core Animation reading `media_now` at the same moment: its deadline of rendering (the time
+/// the system gives to have the image rendered, presentation.md §3.12, E), less
+/// [`DISPLAY_MARGIN`]; not the time it expects the image to show, a period later, by which an
+/// image presented would show a period late. `now` itself when the deadline is past.
+fn taken_until(update: &LinkUpdate, media_now: f64, now: Instant) -> Instant {
+    let left = Duration::try_from_secs_f64(update.render_deadline - media_now)
+        .unwrap_or(Duration::ZERO)
+        .saturating_sub(DISPLAY_MARGIN);
+    now.checked_add(left).unwrap_or(now)
+}
+
 /// The range of rates a link that asked `kept` asks on a screen of period `period_ms`; none when
 /// it is the same.
 fn rate_change(kept: FrameRateRange, period_ms: f32) -> Option<FrameRateRange> {
@@ -977,6 +1019,30 @@ mod tests {
         assert!((asked.minimum_hz - 120.0).abs() < 0.01, "{asked:?}");
         assert!((asked.maximum_hz - 120.0).abs() < 0.01, "{asked:?}");
         assert_eq!(rate_change(asked, 1000.0 / 120.0), None, "asked once");
+    }
+
+    /// The fault: the image of an update took an image handed over until the time the system
+    /// expected it to show, past its deadline of rendering: an image presented between the two
+    /// showed a period late. It takes one until the deadline of rendering, less the margin.
+    #[test]
+    fn the_image_of_an_update_takes_an_image_until_its_deadline_of_rendering() {
+        let now = Instant::now();
+        let update = LinkUpdate {
+            render_deadline: 1.010,
+            target_display: 1.026,
+        };
+        let until = taken_until(&update, 1.0, now);
+        let left = until.saturating_duration_since(now);
+        let expected = Duration::from_millis(10) - DISPLAY_MARGIN;
+        assert!(
+            left.abs_diff(expected) < Duration::from_micros(10),
+            "taken for {left:?}, not {expected:?}"
+        );
+        let past = LinkUpdate {
+            render_deadline: 0.990,
+            target_display: 1.006,
+        };
+        assert_eq!(taken_until(&past, 1.0, now), now, "a deadline past");
     }
 
     /// A window grown by hand, a few pixels at each step, from a small window to a large screen,

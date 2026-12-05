@@ -43,7 +43,7 @@ use crate::navigation::{Flight, Gesture as CameraGesture, ViewButton};
 use crate::panels::{self, Folds, Project, PropertyTexts, TreeRows};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::picker::{PickerOwner, PickerWindow};
-use crate::presenter::{self, Gpu, Presenter, screen_period_ms};
+use crate::presenter::{self, Gpu, Presenter, ScreenOf, screen_period_ms};
 use crate::readout::{self, Readout};
 use crate::sample_data::PageId;
 use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
@@ -671,6 +671,8 @@ struct Running {
     making: Option<Making>,
     rate_hz: Option<u32>,
     period_ms: f32,
+    /// The screen the main window was on last.
+    screen: ScreenOf,
     /// The readout of the header: its period, when the last image counted was composed (an image
     /// asked only to write it again is not one), whether it shows a rate, the memory last read,
     /// where it is written over each image, and the machine whose memory it reads.
@@ -1939,8 +1941,29 @@ impl Running {
     /// a surface lent is set to its size and sent back.
     fn follow_presentation(&mut self) -> Result<(), String> {
         let main = main_marker()?;
-        self.presenter.follow(&mut self.gpu, main)?;
+        let size = self.window.inner_size();
+        self.follow_main(size, main)?;
         self.for_each_pane(|pane, gpu| pane.follow(gpu, main))
+    }
+
+    /// Follows the thread of presentation of the main window at its size of `size` pixels: the
+    /// size asked first, then the surface lent followed, as for every window, so that a surface
+    /// lent for a size asked before is made at once at the newest, never at one already passed (an
+    /// output image made for nothing at each step of a window resized by hand). Never waits; off
+    /// the image when the size changed.
+    fn follow_main(
+        &mut self,
+        size: PhysicalSize<u32>,
+        main: MainThreadMarker,
+    ) -> Result<(), String> {
+        if let Some(extent) = extent_of(size)
+            && extent != self.presenter.extent()
+        {
+            let screen = presenter::screen_pixels(&self.window);
+            self.presenter.resize(&mut self.gpu, (extent, screen))?;
+            self.layer_stale = true;
+        }
+        self.presenter.follow(&mut self.gpu, main)
     }
 
     /// Runs `act` on every window but the main one, with the device, stopping at its first failure.
@@ -5513,20 +5536,24 @@ impl Running {
         self.for_each_pane(|pane, _| pane.follow_screen(main))
     }
 
-    /// Follows the screen of the window `id`, moved or of a density changed: its link asks the
-    /// rate of the screen it is on now, at once, not at the next figure of the readout
-    /// ([`Self::follow_screens`] stays the net). On the main thread. Cost: the period of the
-    /// screen of the window read of the system; a walk of the windows; one message to its link if
-    /// the rate changed.
+    /// Follows the screen of the window `id`, moved or of a density changed: when it changed
+    /// screen, its link asks the rate of the screen it is on now, at once, not at the next figure
+    /// of the readout ([`Self::follow_screens`] stays the net, for a screen whose rate changed).
+    /// On the main thread. Cost: the screen of the window asked of the system; a walk of the
+    /// windows; on another screen only, its period read and one message to its link if the rate
+    /// changed: nothing more at each step of a drag.
     fn follow_screen_of(&mut self, id: WindowId) -> Result<(), String> {
         let main = main_marker()?;
         if id == self.window.id() {
-            self.period_ms = screen_period_ms(&self.window);
+            let Some(period_ms) = self.screen.changed(&self.window) else {
+                return Ok(());
+            };
+            self.period_ms = period_ms;
             return self.presenter.follow_screen(self.period_ms, main);
         }
         self.for_each_pane(|pane, _| {
             if pane.id() == id {
-                pane.follow_screen(main)
+                pane.follow_moved(main)
             } else {
                 Ok(())
             }
@@ -5885,6 +5912,7 @@ impl App {
             main,
         )?;
         let period_ms = screen_period_ms(&window);
+        let screen = ScreenOf::of(&window);
         let rate_hz = window
             .current_monitor()
             .and_then(|monitor| monitor.refresh_rate_millihertz())
@@ -6001,6 +6029,7 @@ impl App {
             making: None,
             rate_hz,
             period_ms,
+            screen,
             readout: Readout::new(Duration::from_secs_f64(
                 self.options.readout_period_ms / crate::readout::MILLI,
             )),
@@ -6075,17 +6104,7 @@ impl App {
         let Some(extent) = extent_of(window_size) else {
             return Ok(());
         };
-        // The size asked first, then the surface lent followed, as for every window: a surface lent
-        // for a size asked before is made at once at the newest, never at one already passed (an
-        // output image made for nothing at each step of a window resized by hand).
-        if extent != running.presenter.extent() {
-            let screen = presenter::screen_pixels(&running.window);
-            running
-                .presenter
-                .resize(&mut running.gpu, (extent, screen))?;
-            running.layer_stale = true;
-        }
-        running.presenter.follow(&mut running.gpu, main_marker()?)?;
+        running.follow_main(window_size, main_marker()?)?;
         let now = Instant::now();
         running.place(extent.width, extent.height);
         let scale = running.scale();

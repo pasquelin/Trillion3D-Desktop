@@ -18,7 +18,7 @@ use winit::platform::macos::WindowAttributesExtMacOS;
 use winit::window::{Theme, Window, WindowAttributes, WindowButtons, WindowId, WindowLevel};
 
 use crate::canvas::{Canvas, pixel_count};
-use crate::presenter::{Gpu, Presenter, screen_period_ms};
+use crate::presenter::{Gpu, Presenter, ScreenOf, screen_period_ms};
 use crate::widgets;
 
 /// The sort of a window of the system.
@@ -100,6 +100,8 @@ pub(crate) struct Pane {
     pub(crate) grip: Grip,
     /// The shape of the pointer it was last given.
     pointer: widgets::Cursor,
+    /// The screen its window was on last.
+    screen: ScreenOf,
 }
 
 /// The main button over a window, as its host follows it: whether it went down there and is not
@@ -244,6 +246,7 @@ impl Pane {
         let layer = crate::presenter::layer(kind.opaque());
         let presenter = Presenter::new(gpu, &window, (extent, pixels), &layer, main)?;
         Ok(Self {
+            screen: ScreenOf::of(&window),
             window,
             presenter,
             canvas: Canvas::with_capacity(pixels),
@@ -284,17 +287,7 @@ impl Pane {
     /// Readies its canvas at the size of the window (its surface follows a change of size); the
     /// caller draws into it, then calls [`Self::present`]. Off the image when the size changed.
     pub(crate) fn begin(&mut self, gpu: &mut Gpu, main: MainThreadMarker) -> Result<(), String> {
-        let size = self.window.inner_size();
-        let extent = LayerExtent {
-            width: size.width.max(1),
-            height: size.height.max(1),
-        };
-        if extent != self.presenter.extent() {
-            let screen = crate::presenter::screen_pixels(&self.window);
-            self.presenter.resize(gpu, (extent, screen))?;
-        }
-        // After the size asked: a surface lent is made at once at the newest.
-        self.presenter.follow(gpu, main)?;
+        self.follow(gpu, main)?;
         let extent = self.presenter.extent();
         self.canvas.resize(extent.width, extent.height);
         Ok(())
@@ -315,8 +308,20 @@ impl Pane {
         self.stale && self.presenter.ready(gpu, true)
     }
 
-    /// Follows its thread of presentation, never waiting ([`Presenter::follow`]).
+    /// Follows its thread of presentation, never waiting ([`Presenter::follow`]), at the size its
+    /// window has now: asked first, so that a surface lent is made at once at the newest, never at
+    /// one already passed. Cost: the size of the window read of the system; off the image when it
+    /// changed.
     pub(crate) fn follow(&mut self, gpu: &mut Gpu, main: MainThreadMarker) -> Result<(), String> {
+        let size = self.window.inner_size();
+        let extent = LayerExtent {
+            width: size.width.max(1),
+            height: size.height.max(1),
+        };
+        if extent != self.presenter.extent() {
+            let screen = crate::presenter::screen_pixels(&self.window);
+            self.presenter.resize(gpu, (extent, screen))?;
+        }
         self.presenter.follow(gpu, main)
     }
 
@@ -325,6 +330,17 @@ impl Pane {
     pub(crate) fn follow_screen(&mut self, main: MainThreadMarker) -> Result<(), String> {
         let period_ms = screen_period_ms(&self.window);
         self.presenter.follow_screen(period_ms, main)
+    }
+
+    /// Follows the screen its window is on, moved or of a density changed: its link asked the rate
+    /// of that screen when the window changed screen; nothing on the same screen. On the main
+    /// thread. Cost: the screen of the window asked of the system; its period read only on
+    /// another screen.
+    pub(crate) fn follow_moved(&mut self, main: MainThreadMarker) -> Result<(), String> {
+        match self.screen.changed(&self.window) {
+            Some(period_ms) => self.presenter.follow_screen(period_ms, main),
+            None => Ok(()),
+        }
     }
 }
 
