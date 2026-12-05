@@ -119,6 +119,13 @@ struct ToolWaits {
     /// found done, as a tool it wakes reads them.
     #[cfg(test)]
     grown_at_end: AtomicU32,
+    /// For the tests: the end of a service point, its count raised, stops before it empties the
+    /// box while this is set.
+    #[cfg(test)]
+    hold_before_wakes: AtomicBool,
+    /// For the tests: the end of a service point stopped there.
+    #[cfg(test)]
+    held_before_wakes: AtomicBool,
 }
 
 impl ToolWaits {
@@ -461,6 +468,10 @@ impl DeviceWatch {
                     max_ms: AtomicU32::new(wait_max_ms),
                     #[cfg(test)]
                     grown_at_end: AtomicU32::new(0),
+                    #[cfg(test)]
+                    hold_before_wakes: AtomicBool::new(false),
+                    #[cfg(test)]
+                    held_before_wakes: AtomicBool::new(false),
                 },
                 hang_ms: AtomicU32::new(hang_ms),
                 stall_ms: AtomicU32::new(u32::MAX),
@@ -957,6 +968,11 @@ impl GpuDevice {
     /// point, at most `timeout`: for a tool only. `true` once a service point ended since the
     /// call, `false` at the deadline, which is not a failure, and nothing else. No lock, no
     /// allocation; nothing on the path of an image: the service point alone touches the box.
+    /// A wake with no service point ended since the call puts the thread back into the box:
+    /// the end that woke it may be the one whose count it read at the call, which took it out
+    /// as it emptied the box, and only a thread in the box is woken by the next end. The box
+    /// full then, the wait looks at the count again at least every `gpu.watch.hang_ms`, and
+    /// tries again to take a place.
     ///
     /// # Errors
     ///
@@ -983,6 +999,7 @@ impl GpuDevice {
         }
         // SeqCst: the end of a service point raises the count before it empties the box.
         fence(Ordering::SeqCst);
+        let mut in_box = true;
         loop {
             if tools.service_points.load(Ordering::SeqCst) != start {
                 return Ok(true);
@@ -993,7 +1010,22 @@ impl GpuDevice {
             else {
                 return Ok(false);
             };
-            thread::park_timeout(left);
+            // Out of the box, no end wakes the wait: it looks again at least every hang.
+            let slice = if in_box {
+                left
+            } else {
+                left.min(Duration::from_nanos(shared.hang().0))
+            };
+            thread::park_timeout(slice);
+            if tools.service_points.load(Ordering::SeqCst) == start {
+                // Woken by the end whose count it read at the call, by a wake without cause, or
+                // out of the box at a slice: back into the box, never counted as a refusal. A
+                // thread left in the box as well is woken once more by the next end, which
+                // rereads the count of a wait gone and costs nothing else.
+                in_box = tools.services.push(thread::current()).is_ok();
+                // SeqCst: the thread in the box before the count is read again, as above.
+                fence(Ordering::SeqCst);
+            }
         }
     }
 
@@ -1027,6 +1059,8 @@ impl GpuDevice {
         tools.service_points.fetch_add(1, Ordering::SeqCst);
         // SeqCst: a waiter put its thread in the box before it reads the count again.
         fence(Ordering::SeqCst);
+        #[cfg(test)]
+        hold_while(&tools.hold_before_wakes, &tools.held_before_wakes);
         while let Some(thread) = tools.services.pop() {
             thread.unpark();
         }
@@ -1967,6 +2001,48 @@ pub(crate) mod tests {
             "{:?} before its deadline",
             start.elapsed()
         );
+        Ok(())
+    }
+
+    /// A tool that calls as a service point ends, after its count rose and before it empties the
+    /// box, is taken out of the box and woken by that end, which it does not count: it goes back
+    /// into the box, and the next end wakes it. Fault seen failing: the thread left out of the
+    /// box, the next end wakes no one and the wait sleeps to its deadline.
+    #[test]
+    fn a_tool_woken_by_the_end_it_counted_waits_for_the_next() -> Outcome {
+        let device = Arc::new(device(&DeviceOptions::default()));
+        let tools = &device.watch.shared.tools;
+        tools.hold_before_wakes.store(true, Ordering::SeqCst);
+        let first = {
+            let device = Arc::clone(&device);
+            thread::spawn(move || device.end_service_point())
+        };
+        assert!(
+            until(|| tools.held_before_wakes.load(Ordering::SeqCst)),
+            "the end stops with its count raised"
+        );
+        let tool = {
+            let device = Arc::clone(&device);
+            thread::spawn(move || {
+                let start = Instant::now();
+                (device.wait_service_point(nanos(BOUND)), start.elapsed())
+            })
+        };
+        assert!(
+            until(|| !tools.services.is_empty()),
+            "the wait is in the box"
+        );
+        tools.hold_before_wakes.store(false, Ordering::SeqCst);
+        // The end emptied the box: a thread in it now went back after its wake.
+        first.join().map_err(|_| "the end panicked")?;
+        assert!(
+            until(|| !tools.services.is_empty()),
+            "the wait woken by the end it counted goes back into the box"
+        );
+        device.end_service_point();
+        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        assert_eq!(result, Ok(true));
+        assert!(took < BOUND, "woken by the next end: {took:?}");
         Ok(())
     }
 

@@ -337,13 +337,18 @@ fn level_side(side: u32, mip: u32) -> u32 {
     side.checked_shr(mip).unwrap_or(0).max(1)
 }
 
-/// The time left before `until`; `gpu.wait_timed_out` once it passed.
-fn left_before(until: Instant, point: TimelinePoint) -> Result<NanoDuration, GpuError> {
+/// The time left before `until`; once it passed, `gpu.wait_timed_out` for `point`, the card at
+/// `reached` on its queue.
+fn left_before(
+    until: Instant,
+    point: TimelinePoint,
+    reached: u64,
+) -> Result<NanoDuration, GpuError> {
     let left = until.saturating_duration_since(Instant::now());
     if left.is_zero() {
         return Err(GpuError::WaitTimedOut {
             value: point.value,
-            reached: 0,
+            reached,
         });
     }
     Ok(NanoDuration(nanos_of(left)))
@@ -416,7 +421,11 @@ pub(crate) fn read_tight(
             return Err(error);
         }
     };
-    if let Err(error) = left_before(until, point).and_then(|left| device.wait_until(point, left)) {
+    // A copy ended already gives its bytes, the deadline passed or not.
+    if !device.reached(point)
+        && let Err(error) = left_before(until, point, device.completed(point.role))
+            .and_then(|left| device.wait_until(point, left))
+    {
         give_up(&held, ticket);
         return Err(gpu_refusal(&error));
     }
@@ -546,7 +555,7 @@ pub(crate) fn next_service_point(device: &GpuDevice, until: Instant) -> Result<(
         role: QueueRole::Main,
         value: 0,
     };
-    let left = left_before(until, nothing).map_err(|error| gpu_refusal(&error))?;
+    let left = left_before(until, nothing, 0).map_err(|error| gpu_refusal(&error))?;
     device
         .wait_service_point(left)
         .map_err(|error| gpu_refusal(&error))?;
