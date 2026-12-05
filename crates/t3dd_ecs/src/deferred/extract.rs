@@ -396,7 +396,12 @@ impl World {
             entries: Vec::new(),
             markers_of: Vec::with_capacity(sections.len()),
             markers: Vec::new(),
-            calls_of: Vec::with_capacity(sections.len()),
+            // Read in `Move` only: no room in `Copy`.
+            calls_of: Vec::with_capacity(if mode == ExtractMode::Move {
+                sections.len()
+            } else {
+                0
+            }),
             calls: Vec::new(),
         };
         let mut keys_there: Vec<ComponentKey> = Vec::new();
