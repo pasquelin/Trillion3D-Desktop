@@ -396,20 +396,20 @@ pub(crate) fn replace_references(
     walk_references(value, map);
 }
 
-/// Walks the parts of `value`, whose description was judged « may hold one »: the items of a
-/// list or of an optional value share the description judged with it, and are walked without
-/// a judgment of their own; each field of a composite is judged on its own.
+/// Walks the parts of `value`, which is no reference and whose description was judged « may
+/// hold one »: the items of a list or of an optional value share the description judged with
+/// it, and are walked without a judgment of their own; each field of a composite is judged on
+/// its own.
 fn walk_references(value: &mut dyn Reflect, map: &dyn Fn(EntityHandle) -> EntityHandle) {
     #[cfg(test)]
     VISITED.set(VISITED.get().saturating_add(1));
-    if replaced_handle(value, map) {
-        return;
-    }
     let items = value.type_desc().item().is_some();
     let mut index = 0;
     while let Some(field) = value.field_mut(index) {
         if items {
-            walk_references(field, map);
+            if !replaced_handle(field, map) {
+                walk_references(field, map);
+            }
         } else {
             replace_references(field, map);
         }
@@ -440,13 +440,13 @@ std::thread_local! {
 /// followed to its item), or `None` when the chain holds more than `REFERENCE_DEPTH`
 /// containers.
 fn past_containers(mut desc: &'static TypeDesc) -> Option<&'static TypeDesc> {
-    for _ in 0..REFERENCE_DEPTH {
+    for _ in 0..=REFERENCE_DEPTH {
         match desc.item() {
             Some(item) => desc = item.type_desc(),
             None => return Some(desc),
         }
     }
-    desc.item().is_none().then_some(desc)
+    None
 }
 
 /// The fields of `desc`, then those of each of its variants.
