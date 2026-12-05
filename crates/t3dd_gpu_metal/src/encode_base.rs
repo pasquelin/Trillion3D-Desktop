@@ -149,6 +149,32 @@ impl Batches {
         }
     }
 
+    /// Runs `act` on the batch of the boundary `out` names, taken out of its case for the call
+    /// and put back after: what a presentation writes into the batch of its submission (§3.20).
+    /// One check of the case and a pop and a push of a queue of one place; no allocation.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.usage_mismatch` for an empty batch, or one an encoding holds; the refusals of
+    /// [`Batches::case`].
+    pub(crate) fn with_open<R>(
+        &self,
+        out: &NativeBatch,
+        act: impl FnOnce(&mut bridge::NativeBatch) -> R,
+    ) -> Result<R, GpuError> {
+        let (case, generation, device) = out.named().ok_or(GpuError::UsageMismatch {
+            what: "a presentation into an empty batch",
+        })?;
+        let held = self.case(case, generation, device)?;
+        let mut open = held.open.pop().ok_or(GpuError::UsageMismatch {
+            what: "a batch encoded by two threads at once",
+        })?;
+        let acted = act(&mut open.batch);
+        // Its case is empty: the push never fails.
+        let _ = held.open.push(open);
+        Ok(acted)
+    }
+
     /// The generation of the case `case`, never zero.
     fn generation(&self, case: u32) -> NonZeroU32 {
         self.cases
@@ -424,7 +450,7 @@ const RENDER_STAGES: u32 = StageMask::INDIRECT.0
     | StageMask::DEPTH.0;
 
 /// The stages of the boundary a mask of the layer names; compute and builds are of a later lot.
-fn pass_stages(mask: StageMask) -> bridge::PassStages {
+pub(crate) fn pass_stages(mask: StageMask) -> bridge::PassStages {
     let mut stages = bridge::PassStages::default();
     if mask.0 & StageMask::COPY.0 != 0 {
         stages = stages.with(bridge::PassStages::COPY);

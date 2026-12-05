@@ -27,6 +27,8 @@ t3dd_base = { path = "../t3dd_base" }
 crossbeam-queue = { workspace = true }
 # The objects of the table, read on the path of an image without a lock (§3.12).
 arc-swap = { workspace = true }
+# The handle of the window a surface is made on, read once, at its making (§3.20).
+raw-window-handle = { workspace = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dev-dependencies]
 # The conformance suite of the contract (§3.23), played on this realization.

@@ -5,11 +5,13 @@ use core::any::Any;
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
+use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
 use t3dd_gpu::{
-    DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError, ObjectSizes, QueueMap,
+    DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError, NativeQueue, ObjectSizes,
+    QueueMap, QueueRole,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -37,8 +39,9 @@ const OPENING_RINGS: usize = 1;
 /// of the boundary last, whose destruction waits once for the work in flight (F3).
 #[derive(Debug)]
 pub(crate) struct MetalDevice {
-    /// The cases of the batches open, and the scratch of each submission.
-    pub(crate) batches: Batches,
+    /// The cases of the batches open, and the scratch of each submission; shared, weakly, with its
+    /// surfaces, whose presentation goes into a batch of a case (§3.20).
+    pub(crate) batches: Arc<Batches>,
     /// The cases of the reserves of image, by queue, region and part.
     pub(crate) image_cases: ImageCases,
     /// The rings of readback slots the layer made.
@@ -47,16 +50,20 @@ pub(crate) struct MetalDevice {
     pub(crate) upload: ArcSwapOption<bridge::UploadRing>,
     /// The regions of every upload ring: the images in flight and the regions of background.
     pub(crate) upload_regions: NonZeroUsize,
-    /// The native objects, as the layer names them.
-    pub(crate) objects: ObjectTable,
+    /// The native objects, as the layer names them; shared, weakly, with its surfaces, which
+    /// find the output of a presentation in it.
+    pub(crate) objects: Arc<ObjectTable>,
     /// The service point, taken and given back by the one thread of the service point.
     pub(crate) service: ArrayQueue<bridge::ServicePoint>,
     /// The sleep of the threads that wait for the service point.
     pub(crate) service_sleep: ServiceSleep,
     /// The watcher and the marks of its wait.
     pub(crate) watch: Watch,
-    /// The device of the boundary.
-    pub(crate) bridge: bridge::BridgeDevice,
+    /// The device of the boundary; shared, weakly, with its surfaces: a surface never keeps it
+    /// alive (P194), and finds it again only while the layer lends the device to a presentation.
+    pub(crate) bridge: Arc<bridge::BridgeDevice>,
+    /// The native queue of the layer that plays the main role, the one a surface presents on.
+    pub(crate) main_queue: NativeQueue,
     /// The native queues of the boundary, by the rank the layer gives them.
     pub(crate) queues: Box<[bridge::NativeQueue]>,
     /// The budget of the memory read at the listing of the adapter.
@@ -92,7 +99,8 @@ pub(crate) fn open(
 ) -> Result<MetalDevice, GpuError> {
     let profile = capabilities.profile();
     let sizes = options.objects.sizes(profile)?;
-    let natives = QueueMap::of(capabilities).native_count();
+    let map = QueueMap::of(capabilities);
+    let natives = map.native_count();
     let queue_count = NonZeroUsize::new(widen(natives)).ok_or(GpuError::InvalidDescription {
         reason: "a device without a queue",
     })?;
@@ -176,14 +184,14 @@ pub(crate) fn open(
     // An empty queue of one place: the push never fails.
     let _ = service.push(opened.service);
     Ok(MetalDevice {
-        batches: Batches::new(tag, natives, pools.max_per_queue),
+        batches: Arc::new(Batches::new(tag, natives, pools.max_per_queue)),
         image_cases: cases,
         rings: ReadRings::new(max_rings),
         upload: ArcSwapOption::empty(),
         upload_regions: NonZeroUsize::new(widen(regions)).ok_or(GpuError::InvalidDescription {
             reason: "an upload ring without a region",
         })?,
-        objects: ObjectTable::new(tag, capacity, chunk_slots),
+        objects: Arc::new(ObjectTable::new(tag, capacity, chunk_slots)),
         service,
         service_sleep: ServiceSleep::default(),
         watch: Watch::new(
@@ -192,7 +200,8 @@ pub(crate) fn open(
             options.watch.metal_mode(),
             slice_us,
         ),
-        bridge: device,
+        bridge: Arc::new(device),
+        main_queue: map.native(QueueRole::Main),
         queues,
         budget_bytes: profile.memory.budget_bytes,
         sizes,

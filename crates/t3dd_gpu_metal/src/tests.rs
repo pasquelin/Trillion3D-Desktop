@@ -143,7 +143,7 @@ fn account() -> MemoryAccount {
 }
 
 /// The name of the objects of these tests.
-fn name() -> NameId {
+pub(crate) fn name() -> NameId {
     intern("metal_realization").unwrap_or_else(|error| panic!("a name: {error:?}"))
 }
 
