@@ -1227,12 +1227,11 @@ fn group_size(batch: &CreationBatch, start: u32, count: u32) -> (u64, u64) {
 }
 
 /// `fraction` of a step of `step_nanos` nanoseconds: `ecs.apply.batch_budget_fraction`, judged
-/// within its declared range by the world (`EcsRules::check`), never brought back here.
+/// within its declared range by the world (`EcsRules::check`), never brought back here. Rounded
+/// down after the tolerance of `t3dd_base::noise::whole_of`: a product a hair under a whole
+/// number of nanoseconds gives that number; within `0..=step_nanos` for a fraction of its range.
 fn step_fraction(step_nanos: u64, fraction: f64) -> u64 {
-    let share = t3dd_base::noise::real(step_nanos) * fraction;
-    // The conversion of a real to an integer rounds toward zero and saturates: within
-    // `0..=step_nanos` for a fraction of its range.
-    share as u64
+    t3dd_base::noise::whole_of(t3dd_base::noise::real(step_nanos) * fraction)
 }
 
 #[cfg(test)]
@@ -1270,5 +1269,16 @@ mod tests {
         assert_eq!(budget(0.125), 1_000_000);
         assert_eq!(budget(0.5), 4_000_000);
         Ok(())
+    }
+
+    /// A share whose product falls a hair under a whole number of nanoseconds gives that
+    /// number, as the one rule of the engine does: 100 × 0.29 is 28.999…, 10 000 × 0.57 is
+    /// 5 699.999…
+    #[test]
+    fn a_share_a_hair_under_a_whole_number_gives_that_number() {
+        assert_eq!(step_fraction(100, 0.29), 29);
+        assert_eq!(step_fraction(10_000, 0.57), 5_700);
+        assert_eq!(step_fraction(100, 0.0), 0);
+        assert_eq!(step_fraction(100, 1.0), 100);
     }
 }

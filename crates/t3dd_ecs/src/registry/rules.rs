@@ -459,14 +459,14 @@ pub(crate) fn log_max_bytes_rule(
         .max(floor_bytes)
 }
 
-/// The share `fraction` of `bytes`, rounded down to a whole byte and saturated: under zero, or
-/// not a number, gives 0; past `u64::MAX`, `u64::MAX`. `bytes` is read as a real exactly up to
-/// 2⁵³, rounded to the nearest real past it (`t3dd_base::noise::real`): a share of a power of
-/// two, such as the default 1/1 024, is then exact to the byte.
+/// The share `fraction` of `bytes`, rounded down to a whole byte after the tolerance of
+/// `t3dd_base::noise::whole_of` (a product a hair under a whole number gives that number) and
+/// saturated: under zero, or not a number, gives 0; past `u64::MAX`, `u64::MAX`. `bytes` is
+/// read as a real exactly up to 2⁵³, rounded to the nearest real past it
+/// (`t3dd_base::noise::real`): a share of a power of two, such as the default 1/1 024, is then
+/// exact to the byte.
 fn share_of_bytes(bytes: u64, fraction: f64) -> u64 {
-    let share = t3dd_base::noise::real(bytes) * fraction;
-    // The conversion of a real to an integer rounds toward zero and saturates, as said above.
-    share as u64
+    t3dd_base::noise::whole_of(t3dd_base::noise::real(bytes) * fraction)
 }
 
 /// `ecs.log.retained_ticks` = `auto`: `factor` times `frame.sim.max_backlog_ticks`, within the
@@ -1228,54 +1228,38 @@ mod tests {
         assert_eq!(EcsRules::from_settings(&settings, facts).log_window(), 80);
     }
 
-    /// The bound of the log, rewritten as « the cap, then the floor » with a named conversion,
-    /// gives what its first form gave in every case, a floor above the cap included.
+    /// The bound of the log: the share of the memory allowed, rounded down after the tolerance
+    /// of `whole_of`, then the cap, then the floor (which wins over a cap under it); a share
+    /// under zero or not a number gives 0, one past what a count holds `u64::MAX`.
     #[test]
-    fn the_rule_of_the_log_gives_what_its_first_form_gave() {
-        let first_form = |allowed: u64, fraction: f64, floor: u64, cap: u64| {
-            let share = (allowed as f64 * fraction) as u64;
-            share.max(floor).min(cap.max(floor))
-        };
-        let bytes = [
-            0,
-            1,
-            2,
-            1_023,
-            1_024,
-            MIB - 1,
-            MIB,
-            MIB + 1,
-            16 * GIB,
-            (1 << 53) - 1,
-            1 << 53,
-            (1 << 53) + 1,
-            (1 << 63) + 12_345,
-            u64::MAX - 1,
-            u64::MAX,
-        ];
-        let fractions = [
-            0.0,
-            EcsLogSettings::MEMORY_FRACTION_DEFAULT,
-            0.3,
-            1.0,
-            2.0,
-            -1.0,
-            f64::NAN,
-            f64::INFINITY,
-        ];
-        for allowed in bytes {
-            for fraction in fractions {
-                for floor in bytes {
-                    for cap in bytes {
-                        assert_eq!(
-                            log_max_bytes_rule(allowed, fraction, floor, cap),
-                            first_form(allowed, fraction, floor, cap),
-                            "{allowed} × {fraction}, floor {floor}, cap {cap}"
-                        );
-                    }
-                }
-            }
-        }
+    fn the_rule_of_the_log_takes_the_share_then_the_cap_then_the_floor() {
+        let fraction = EcsLogSettings::MEMORY_FRACTION_DEFAULT;
+        // The default share of a power of two is exact to the byte.
+        assert_eq!(
+            log_max_bytes_rule(16 * GIB, fraction, 0, u64::MAX),
+            16 * MIB
+        );
+        // A product a hair under a whole number gives that number: 100 × 0.29 is 28.999…
+        assert_eq!(share_of_bytes(100, 0.29), 29);
+        assert_eq!(share_of_bytes(10_000, 0.57), 5_700);
+        // The cap, then the floor.
+        assert_eq!(
+            log_max_bytes_rule(16 * GIB, fraction, MIB, 4 * MIB),
+            4 * MIB
+        );
+        assert_eq!(
+            log_max_bytes_rule(16 * GIB, fraction, 32 * MIB, u64::MAX),
+            32 * MIB
+        );
+        assert_eq!(
+            log_max_bytes_rule(16 * GIB, fraction, 8 * MIB, MIB),
+            8 * MIB
+        );
+        // Saturated at both ends.
+        assert_eq!(share_of_bytes(u64::MAX, -1.0), 0);
+        assert_eq!(share_of_bytes(u64::MAX, f64::NAN), 0);
+        assert_eq!(share_of_bytes(u64::MAX, 2.0), u64::MAX);
+        assert_eq!(share_of_bytes(1, f64::INFINITY), u64::MAX);
     }
 
     /// The field after `field`, in the order the fields of `EcsRules` are written: a `match`
