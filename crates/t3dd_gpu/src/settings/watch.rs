@@ -88,7 +88,9 @@ pub(crate) const CLOSE_WAIT_MS_LOWEST: u32 = 1;
 /// module is held.
 pub(crate) const CLOSE_WAIT_MS_HIGHEST: u32 = 600_000;
 
-/// The setting `gpu.device.close_wait_ms`.
+/// The settings `gpu.device.*`: how the closing of a device waits for the card,
+/// `close_wait_ms`, and, under Metal, the step by which it sees a block of notification ended,
+/// `metal_close_step_us`.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
 #[reflect(name = "gpu.device_settings", version = 1, default)]
 #[settings(domain = "gpu.device", group = none)]

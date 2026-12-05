@@ -940,7 +940,8 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
         ],
         None,
     ),
-    // WebGPU copies into a texture of depth only from another of its format: no copy of rows.
+    // WebGPU writes no rows of a buffer into a texture of `depth32float`: a copy into one comes
+    // only from another texture of its format, which `depth_texture_read` carries.
     unforced(
         "depth_texture_copy",
         [
