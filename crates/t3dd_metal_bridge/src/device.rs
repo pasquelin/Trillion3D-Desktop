@@ -176,11 +176,6 @@ fn group_threads(device: &ProtocolObject<dyn MTLDevice>, family: Option<AppleFam
     })
 }
 
-/// The buffers and textures the argument tables reach on a device of `family`.
-fn resource_slots_of(family: AppleFamily) -> u32 {
-    by_family(&APPLE_RESOURCE_SLOTS_BY_FAMILY, family)
-}
-
 /// The largest side of a 2D texture on a device of `family` (P9).
 fn texture_side_of(family: AppleFamily) -> u32 {
     by_family(&APPLE_TEXTURE_2D_SIDE_BY_FAMILY, family)
@@ -311,7 +306,6 @@ fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: ThisSystem) -> A
         }
         Some(_) => system.floor,
     };
-    let side = family.map_or(0, texture_side_of);
     let (low_power, removable, headless) = mac_facts(device);
     AdapterInfo {
         registry_id: device.registryID(),
@@ -323,10 +317,12 @@ fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: ThisSystem) -> A
         family,
         metal4: system.metal4 && device.supportsFamily(MTLGPUFamily::Metal4),
         max_buffer_bytes: u64::try_from(device.maxBufferLength()).unwrap_or(u64::MAX),
-        max_texture_2d_side: side,
+        max_texture_2d_side: family.map_or(0, texture_side_of),
         max_group_threads: group_threads(device, family),
         sampler_slots: u32::try_from(device.maxArgumentBufferSamplerCount()).unwrap_or(u32::MAX),
-        resource_slots: family.map_or(0, resource_slots_of),
+        resource_slots: family.map_or(0, |family| {
+            by_family(&APPLE_RESOURCE_SLOTS_BY_FAMILY, family)
+        }),
         recommended_working_set_bytes: device.recommendedMaxWorkingSetSize(),
         floor,
     }
@@ -4336,11 +4332,10 @@ pub(crate) mod tests {
     /// `the_path_of_an_image_never_allocates` (C-2): once a worker is primed and its pool's
     /// parts made, no function of the path of an image allocates: reserving the pools of the
     /// image, opening a region of the upload ring, taking a slice of it and reading the bytes it
-    /// took, opening a batch,
-    /// clearing, cutting, copying (the slice uploaded among them; a part of a texture, a texture
-    /// into another and into a buffer), filling a buffer, reading back a buffer, a texture or a
-    /// part of one with its rows spaced, submitting, a refused submission, recycling, throwing a batch away into its pool,
-    /// reading the value reached, trying and dropping a borrow, letting a spent batch go and
+    /// took, opening a batch, clearing, cutting, copying (the slice uploaded among them; a part of
+    /// a texture, a texture into another and into a buffer), filling a buffer, reading back a
+    /// buffer, a texture or a part of one with its rows spaced, submitting, a refused submission,
+    /// recycling, throwing a batch away into its pool, reading the value reached, trying and dropping a borrow, letting a spent batch go and
     /// opening the batch that takes its parts from the box. On each path of the machine; each
     /// function counted alone.
     ///

@@ -530,11 +530,8 @@ impl UploadRing {
             // `Relaxed`: only the guess of the compare-and-swap, which reads it again.
             let word = RegionWord(region.word.load(Ordering::Relaxed));
             let passed = match word.state() {
-                // Retired by a retirement before: nothing to pass, nothing to put back.
-                RegionState::Retired => {
-                    before.store(word.0, Ordering::Relaxed);
-                    true
-                }
+                // Retired by a retirement before: nothing to pass, put back as it is.
+                RegionState::Retired => true,
                 RegionState::Reopening => false,
                 RegionState::Open | RegionState::Closed => {
                     word.live() == 0
@@ -549,17 +546,14 @@ impl UploadRing {
                                 Ordering::Relaxed,
                             )
                             .is_ok()
-                        && {
-                            // Read only by this call, while the region says it is passed.
-                            before.store(word.0, Ordering::Relaxed);
-                            true
-                        }
                 }
             };
             if !passed {
                 self.put_back(index);
                 return Ok(RetireOutcome::NotYet);
             }
+            // Read only by this call, while the region says it is passed or retired.
+            before.store(word.0, Ordering::Relaxed);
         }
         // Every region is passed: no other call changes a word passed, nor a word retired.
         for region in self.regions.iter() {

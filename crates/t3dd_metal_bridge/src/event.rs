@@ -363,15 +363,13 @@ impl Watcher {
     /// first wait. Refused if another thread is already the one.
     pub fn bind_to_this_thread(&self) -> Result<(), BridgeError> {
         let this = std::thread::current();
-        // The first binding, off the image; another thread that bound meanwhile wins, and this
-        // one is refused below. Once bound, one atomic read.
-        if self.shared.sleeper.get().is_none() {
-            // Refused only if another thread came first: the read below says which.
-            let _first = self.shared.sleeper.set(this.clone());
-        }
-        match self.shared.sleeper.get() {
-            Some(bound) if bound.id() == this.id() => Ok(()),
-            _ => Err(BridgeError::NotWatchThread),
+        let id = this.id();
+        // The first binding, off the image: the thread moved in, never cloned; another thread
+        // that bound first wins, and this one is refused. Once bound, one atomic read.
+        if self.shared.sleeper.get_or_init(|| this).id() == id {
+            Ok(())
+        } else {
+            Err(BridgeError::NotWatchThread)
         }
     }
 

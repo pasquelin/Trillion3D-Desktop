@@ -2086,9 +2086,8 @@ impl NativeBatch {
     /// the range inside the slot (for a texture, its region's rows `bytes_per_row` apart from the
     /// start of the slot, the last one packed, as [`Self::copy_texture_to_buffer`] checks them;
     /// the borrow gives the bytes from the first row to the end of the last), then links the slot
-    /// in the batch's chain: the submission turns
-    /// it `Written`, a batch thrown away frees it. No capacity, no refusal for the count of the
-    /// slots a batch writes; no count is touched.
+    /// in the batch's chain: the submission turns it `Written`, a batch thrown away frees it. No
+    /// capacity, no refusal for the count of the slots a batch writes; no count is touched.
     pub fn read_back(
         &mut self,
         device: &BridgeDevice,
@@ -2844,7 +2843,7 @@ mod tests {
             &self,
             batch: &mut NativeBatch,
             texture: NativeSlot,
-            sides: [u32; 2],
+            sides: [u32; TEXEL_AXES],
             bytes: &[u8],
         ) {
             let copy = BufferToTexture {
@@ -2880,7 +2879,7 @@ mod tests {
         fn read_texture(
             &mut self,
             texture: NativeSlot,
-            sides: [u32; 2],
+            sides: [u32; TEXEL_AXES],
             slot: ReadSlot,
         ) -> Vec<u8> {
             let mut batch = self.batch();
