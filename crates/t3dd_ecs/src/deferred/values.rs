@@ -357,12 +357,7 @@ impl ReferenceWalk {
         self.open.push(address);
         self.seen.insert(address, Seen::Open(rank));
         let mut answer = Answer::waiting(rank);
-        let fields = desc.fields.iter().chain(
-            desc.variants
-                .iter()
-                .flat_map(|variant| variant.fields.iter()),
-        );
-        for field in fields {
+        for field in every_field(desc) {
             let found = self.visit((field.kind)(), depth + 1);
             answer.earliest = answer.earliest.min(found.earliest);
             if found.holds {
@@ -431,14 +426,13 @@ fn past_containers(mut desc: &'static TypeDesc) -> Option<&'static TypeDesc> {
     None
 }
 
-/// Whether no value of `desc` holds a reference to an entity, judged on its description
-/// without entering a composite: a scalar, or containers of one.
-fn leaf_without_references(desc: &'static TypeDesc) -> bool {
-    past_containers(desc).is_some_and(|end| {
-        !matches!(end.value_kind, ValueKind::EntityHandle)
-            && end.fields.is_empty()
-            && end.variants.is_empty()
-    })
+/// The fields of `desc`, then those of each of its variants.
+fn every_field(desc: &'static TypeDesc) -> impl Iterator<Item = &'static FieldDesc> {
+    desc.fields.iter().chain(
+        desc.variants
+            .iter()
+            .flat_map(|variant| variant.fields.iter()),
+    )
 }
 
 /// Whether no value of `desc` holds a reference to an entity, judged on its description and
@@ -448,20 +442,18 @@ fn leaf_without_references(desc: &'static TypeDesc) -> bool {
 /// The cost is bounded by the count of fields of one composite, without a table and without
 /// an allocation.
 fn without_references(desc: &'static TypeDesc) -> bool {
-    let Some(end) = past_containers(desc) else {
-        return false;
-    };
-    if matches!(end.value_kind, ValueKind::EntityHandle) {
-        return false;
-    }
-    end.fields
-        .iter()
-        .chain(
-            end.variants
-                .iter()
-                .flat_map(|variant| variant.fields.iter()),
-        )
-        .all(|field| leaf_without_references(field.type_desc()))
+    judged_without_references(desc, 1)
+}
+
+/// Whether no value of `desc` holds a reference to an entity, judged on the descriptions down
+/// to `composites` levels of composite: a composite deeper down is « may hold one ».
+fn judged_without_references(desc: &'static TypeDesc, composites: u32) -> bool {
+    past_containers(desc).is_some_and(|end| {
+        !matches!(end.value_kind, ValueKind::EntityHandle)
+            && every_field(end).all(|field| {
+                composites > 0 && judged_without_references(field.type_desc(), composites - 1)
+            })
+    })
 }
 
 #[cfg(test)]
@@ -934,11 +926,9 @@ mod tests {
     ) -> Result<u64, EcsError> {
         let mut copied = Err(EcsError::NoComponent);
         let allocations = allocation_counter::measure(|| {
-            copied = queue.copy_to_spare(index).and_then(|slot| {
-                slot.downcast_mut::<Option<T>>()
-                    .and_then(Option::take)
-                    .ok_or(EcsError::WrongType)
-            });
+            copied = queue
+                .copy_to_spare(index)
+                .and_then(|slot| take::<T>(slot).ok_or(EcsError::WrongType));
         })
         .count_total;
         taken.push(copied?);
