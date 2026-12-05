@@ -377,13 +377,7 @@ fn initial_above_limit_is_refused() {
     };
     assert_eq!(error.code, t3dd_settings::codes::INVALID_COMBINATION);
     let text = error.to_string();
-    for setting in [FrameTracksSettings::INITIAL, FrameTracksSettings::LIMIT] {
-        let Some(decl) = setting.decl() else {
-            panic!("a setting of the conductor is declared");
-        };
-        assert!(text.contains(decl.name), "{text}");
-    }
-    // The figure after the limit is said to be its value.
+    // Both settings are named, and the figure after the limit is said to be its value.
     let (Some(initial), Some(limit)) = (
         FrameTracksSettings::INITIAL.decl(),
         FrameTracksSettings::LIMIT.decl(),
