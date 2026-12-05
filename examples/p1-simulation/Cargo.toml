@@ -1,0 +1,55 @@
+[package]
+name = "p1-simulation"
+description = "P1 example: a game without a window, its conductor and its main track run by the facade, driven by commands."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.t3dd]
+chantier = "P1"
+design = "docs/design/core.md"
+
+# Every dependency the lots that write in this example need, written once here (docs/plan/
+# P1-lots.md §3.3): the facade and the contract of the modules, the allocator its generated list
+# installs, the world (`world_demo`), the loop and its output stages (`output_stage`), the
+# commands, the settings and the reflection. The module `link` is taken with the mark `test`:
+# present in a build for development and in the output "test", absent from "production".
+[dependencies]
+t3dd_alloc = { path = "../../crates/t3dd_alloc" }
+t3dd_base = { path = "../../crates/t3dd_base" }
+t3dd_command = { path = "../../crates/t3dd_command" }
+t3dd_ecs = { path = "../../crates/t3dd_ecs" }
+t3dd_engine = { path = "../../crates/t3dd_engine" }
+t3dd_frame = { path = "../../crates/t3dd_frame" }
+t3dd_link = { path = "../../crates/t3dd_link", optional = true }
+t3dd_module = { path = "../../crates/t3dd_module" }
+t3dd_reflect = { path = "../../crates/t3dd_reflect" }
+t3dd_settings = { path = "../../crates/t3dd_settings" }
+
+# For the tests only: the allocator that counts every allocation of the process (criterion C-2,
+# `tests/alloc_frame.rs`), the probe that names a task that allocates (`tests/alloc_per_task.rs`),
+# the reader of the envelopes the tests call commands through.
+[dev-dependencies]
+serde_json = { workspace = true }
+t3dd_alloc = { path = "../../crates/t3dd_alloc", features = ["counting"] }
+t3dd_tasks = { path = "../../crates/t3dd_tasks", features = ["allocation-probe"] }
+
+# The outputs of a game (docs/design/core.md §3.2): `t3dd-development` for a build for
+# development, which implies `t3dd-test`, the output "test"; neither for "production". The option
+# `multiplayer-test` builds the example with the options of the multiplayer of the crates of the
+# foundation (DEC-136): the paired tracks, going back, the marks of replication.
+[features]
+multiplayer-test = [
+    "t3dd_command/paired-tracks",
+    "t3dd_command/rollback",
+    "t3dd_ecs/replication",
+    "t3dd_ecs/rollback",
+    "t3dd_frame/paired-tracks",
+    "t3dd_frame/rollback",
+]
+t3dd-development = ["t3dd-test"]
+t3dd-test = ["dep:t3dd_link", "t3dd_engine/descriptions", "t3dd_reflect/descriptions"]
+
+[lints]
+workspace = true

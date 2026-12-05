@@ -1,0 +1,91 @@
+//! Criterion C-2, the guard of the whole process (`docs/design/core.md` §12): once warmed up, an
+//! image of the example allocates nothing of the global heap, on any thread. The counting
+//! allocator of `t3dd_alloc` is the global allocator of this program; a window opens at a service
+//! of the main track and is read at the next, so that it spans a whole cycle of the conductor —
+//! the step, the image, the lot of service. The services of the background (the reading of the
+//! pressure) are turned off by setting for this test only.
+
+mod common;
+
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+use t3dd_alloc::counting::AllocationWindow;
+use t3dd_command::Registry;
+use t3dd_module::PresentModule;
+
+use self::common::{Folder, Served, ask_stop, present, run_to_its_stop, started};
+
+t3dd_alloc::install_counting_allocator!();
+
+/// Fixed (test): the images run before the first window, past the start and the first image.
+const WARM_UP: u32 = 120;
+
+/// Fixed (test): the images measured, each in a window of its own.
+const MEASURED: u32 = 120;
+
+/// The services of the module of the tests so far.
+static SERVICES: AtomicU32 = AtomicU32::new(0);
+
+/// The images measured that allocated.
+static ALLOCATING: AtomicU32 = AtomicU32::new(0);
+
+/// The most bytes one image allocated.
+static WORST: AtomicUsize = AtomicUsize::new(0);
+
+/// The window open since the last service.
+static WINDOW: Mutex<Option<AllocationWindow>> = Mutex::new(None);
+
+/// At each service: closes the window of the image that ends and opens the next, once warmed up;
+/// asks the stop once every image is measured.
+fn measure(commands: &Registry) {
+    let service = SERVICES.fetch_add(1, Ordering::Relaxed);
+    if service < WARM_UP {
+        return;
+    }
+    let mut window = WINDOW.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(closed) = window.take() {
+        let bytes = closed.allocated_bytes();
+        if bytes > 0 {
+            ALLOCATING.fetch_add(1, Ordering::Relaxed);
+            WORST.fetch_max(bytes, Ordering::Relaxed);
+        }
+    }
+    if service < WARM_UP + MEASURED {
+        *window = Some(AllocationWindow::open(&COUNTING_ALLOCATOR));
+    } else if service == WARM_UP + MEASURED {
+        drop(window);
+        ask_stop(commands);
+    }
+}
+
+/// The module of the tests, which measures.
+static SERVED: Served = Served(measure);
+
+/// Its entry.
+static ENTRY: PresentModule = present(&SERVED);
+
+/// The modules of the engine of the test.
+static PRESENT: [&PresentModule; 1] = [&ENTRY];
+
+#[test]
+fn an_image_in_steady_state_allocates_nothing() {
+    let folder = Folder::new();
+    let (engine, commands) = started(
+        &folder,
+        &PRESENT,
+        &["--set=memory.pressure.poll_interval_ms=0"],
+    );
+    drop(commands);
+    run_to_its_stop(engine);
+    assert!(
+        SERVICES.load(Ordering::Relaxed) > WARM_UP + MEASURED,
+        "every image was measured"
+    );
+    assert_eq!(
+        ALLOCATING.load(Ordering::Relaxed),
+        0,
+        "images of {MEASURED} allocated, at most {} bytes in one",
+        WORST.load(Ordering::Relaxed)
+    );
+}

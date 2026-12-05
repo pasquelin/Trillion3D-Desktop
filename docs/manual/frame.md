@@ -132,7 +132,8 @@ t3dd frame track list
 t3dd call frame.track.describe --args '{"track":"0"}'
 ```
 
-Before the first cycle of the loop, and in a host without a frame loop, the three answer
+Every host that runs the frame loop serves the three; a host without a frame loop does not have
+them, and answers `command.not_found`. Before the first cycle of the loop they answer
 `command.unavailable`; a track that no number nor name names gives `frame.unknown_track`.
 
 ## Errors
