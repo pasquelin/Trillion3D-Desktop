@@ -1775,6 +1775,7 @@ name = "p2-image-d-essai"
 version = "0.0.0"
 dependencies = [
  "png",
+ "raw-window-handle",
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
@@ -1786,6 +1787,7 @@ dependencies = [
  "t3dd_settings",
  "t3dd_tasks",
  "t3dd_topology",
+ "winit",
 ]
 
 [[package]]

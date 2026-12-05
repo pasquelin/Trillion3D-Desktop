@@ -1,7 +1,7 @@
-//! The first image of the engine, written to a PNG file without a window.
+//! The first image of the engine, written to a PNG file without a window, or shown in a window.
 //!
 //! The module `gpu` opens its device on the reference backend (`gpu.backend = reference`,
-//! `gpu.headless = offscreen`). A test pattern is sent through a background region of the upload
+//! `gpu.headless = offscreen`), or on Metal (`--backend metal`). A test pattern is sent through a background region of the upload
 //! ring and copied into a texture; a part of it is cleared in a render pass and copied in; the
 //! texture is then written to a file by the command `gpu.texture.export`, called through the
 //! registry as any client calls it.
@@ -11,9 +11,14 @@
 //! the device through `t3dd_gpu::module_device`, a weak reference it upgrades for one step of its
 //! work and lets go before every service point it serves and before the stop of the host.
 //!
+//! With `--window <ms>`, on Metal only, the test pattern is drawn at the size of a window and
+//! shown in it for that long, by the path `copy`, from a thread of presentation that follows the
+//! display link of the screen, never the main thread (`window.rs`); nothing is written then.
+//!
 //! ```text
 //! cargo run -p p2-image-d-essai -- [--project <dir>] [--file <path>] [--size <w>x<h>]
-//!                                  [--wait-ms <ms>]
+//!                                  [--wait-ms <ms>] [--backend reference|metal]
+//!                                  [--window <ms> [--minimize-at-ms <ms>]]
 //! ```
 //!
 //! The answer of `gpu.texture.export` is written on the standard output; what the example says
@@ -43,10 +48,11 @@ use t3dd_command::{
 };
 use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
 use t3dd_gpu::{
-    BackendChoice, BackgroundSubmit, BufferTexels, ColorAttachment, DeviceObject, GpuDevice,
-    GpuError, GpuSettings, HeadlessChoice, LoadAction, MemoryKind, PassHeader, PassRegion,
-    QueueRole, RenderPassDesc, StoreAction, TextureCopy, TextureDesc, TextureFormat, TextureId,
-    TextureRegion, TextureUsage, WatchOptions, module_device,
+    AccessMask, BackendChoice, BackgroundSubmit, BufferTexels, ColorAttachment, DeviceObject,
+    GpuDevice, GpuError, GpuSettings, HeadlessChoice, LoadAction, MemoryKind, PassHeader,
+    PassRegion, QueueRole, RenderPassDesc, StageMask, StoreAction, SyncCut, TextureCopy,
+    TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, WatchOptions,
+    module_device,
 };
 use t3dd_module::{
     ChangeCause, InitialState, LoadFingerprint, ModuleHost, ModuleHostValues, ModuleStateSettings,
@@ -118,6 +124,22 @@ const HISTORY_RECORDS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(15);
 /// example has no image, so the whole lot.
 const INSTALL_BUDGET_FRACTION: f64 = 1.0;
 
+/// Fixed (structure): a copy that reads what a render pass wrote waits for its colour output.
+const CLEARED_THEN_COPIED: SyncCut = SyncCut::Stages {
+    before: StageMask::COLOR_OUTPUT,
+    after: StageMask::COPY,
+    before_access: AccessMask::COLOR_WRITE,
+    after_access: AccessMask::COPY_READ,
+};
+
+/// Fixed (structure): a copy that writes where a copy wrote waits for it.
+const COPIED_THEN_COPIED: SyncCut = SyncCut::Stages {
+    before: StageMask::COPY,
+    after: StageMask::COPY,
+    before_access: AccessMask::COPY_WRITE,
+    after_access: AccessMask::COPY_WRITE,
+};
+
 /// Fixed (structure): the module `gpu`, as the generated list of a tool names it, never reloaded.
 static GPU: PresentModule = PresentModule {
     name: ModuleName("gpu"),
@@ -156,7 +178,26 @@ struct Options {
     look_pause_ms: u64,
     /// Past this, in milliseconds, a preparation is said slow in the journal.
     prepare_warn_ms: u64,
+    /// The backend the module `gpu` opens its device on.
+    backend: BackendChoice,
+    /// What the window shows, when one is asked.
+    window: Option<WindowRun>,
 }
+
+/// What `--window` asks: how long the window shows the test pattern, and when it is made small
+/// and shown again, in milliseconds since it was first shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WindowRun {
+    /// How long the window is shown.
+    shown_ms: u64,
+    /// When the window is made small, if it is; it is shown again `minimized_ms` later.
+    minimize_at_ms: Option<u64>,
+    /// How long it stays small.
+    minimized_ms: u64,
+}
+
+/// Fixed (default): how long a window made small stays small, in milliseconds.
+const DEFAULT_MINIMIZED_MS: u64 = 1_000;
 
 /// Fixed (format): what `--help` says.
 const USAGE: &str = "p2-image-d-essai: writes the test pattern of the engine to a PNG file, \
@@ -170,7 +211,13 @@ name it can use; each launch writes over it)\n  \
 --lease-attempts <n>     how many times a background region all busy is asked again, at least 1 \
 (default: 8)\n  \
 --look-pause-ms <ms>     the sleep between two looks of a wait, at least 1 (default: 1)\n  \
---prepare-warn-ms <ms>   past this, a preparation is said slow in the journal (default: 100)";
+--prepare-warn-ms <ms>   past this, a preparation is said slow in the journal (default: 100)\n  \
+--backend <name>  reference or metal (default: reference)\n  \
+--window <ms>     under Metal, shows the test pattern in a window for that long instead of \
+writing it; the size is the window's, --size its size in pixels\n  \
+--minimize-at-ms <ms>    with --window, makes the window small at that time, then shows it \
+again\n  \
+--minimized-ms <ms>      how long it stays small (default: 1000)";
 
 /// The folder of the project when `--project` is not given: the one of the person who launches
 /// the example, as the system names them.
@@ -217,7 +264,11 @@ impl Options {
             lease_attempts: DEFAULT_LEASE_ATTEMPTS,
             look_pause_ms: DEFAULT_LOOK_PAUSE_MS,
             prepare_warn_ms: DEFAULT_PREPARE_WARN_MS,
+            backend: BackendChoice::Reference,
+            window: None,
         };
+        let mut minimize_at_ms = None;
+        let mut minimized_ms = DEFAULT_MINIMIZED_MS;
         let mut arguments = arguments.into_iter();
         while let Some(option) = arguments.next() {
             if option == "--help" {
@@ -234,8 +285,37 @@ impl Options {
                 "--lease-attempts" => options.lease_attempts = number_of(&option, &value)?,
                 "--look-pause-ms" => options.look_pause_ms = number_of(&option, &value)?,
                 "--prepare-warn-ms" => options.prepare_warn_ms = number_of(&option, &value)?,
+                "--backend" => {
+                    options.backend = match value.as_str() {
+                        "reference" => BackendChoice::Reference,
+                        "metal" => BackendChoice::Metal,
+                        _ => {
+                            return Err(format!("--backend takes reference or metal, not {value}"));
+                        }
+                    }
+                }
+                "--window" => {
+                    options.window = Some(WindowRun {
+                        shown_ms: number_of(&option, &value)?,
+                        minimize_at_ms: None,
+                        minimized_ms,
+                    });
+                }
+                "--minimize-at-ms" => minimize_at_ms = Some(number_of(&option, &value)?),
+                "--minimized-ms" => minimized_ms = number_of(&option, &value)?,
                 _ => return Err(format!("unknown option {option}")),
             }
+        }
+        match &mut options.window {
+            Some(window) if options.backend == BackendChoice::Metal => {
+                window.minimize_at_ms = minimize_at_ms;
+                window.minimized_ms = minimized_ms;
+            }
+            Some(_) => return Err("--window takes --backend metal: a window shows Metal's".into()),
+            None if minimize_at_ms.is_some() => {
+                return Err("--minimize-at-ms takes --window".into());
+            }
+            None => {}
         }
         if options.lease_attempts == 0 {
             return Err("--lease-attempts takes at least 1: with none, no region is asked".into());
@@ -301,6 +381,19 @@ fn size_fits([width, height]: [u32; 2], side: u32, region: u64) -> Result<(), St
         ));
     }
     Ok(())
+}
+
+/// The texels of the test pattern of `size` in `format`: `bgra8_unorm` has the red and the blue
+/// of `rgba8_unorm` in each other's place.
+fn test_pattern_in(size: [u32; 2], format: TextureFormat) -> Vec<u8> {
+    let mut texels = test_pattern(size);
+    if format == TextureFormat::Bgra8Unorm {
+        let (whole, _) = texels.as_chunks_mut::<{ TEXEL_BYTES as usize }>();
+        for texel in whole {
+            texel.swap(0, 2);
+        }
+    }
+    texels
 }
 
 /// The texels of the test pattern of `[width, height]`, `rgba8_unorm`, rows tight: red grows to
@@ -482,7 +575,7 @@ impl Session {
             return Err("the runner of the jobs is set once".into());
         }
         let opened = Box::new(GpuSettings {
-            backend: BackendChoice::Reference,
+            backend: options.backend,
             headless: HeadlessChoice::Offscreen,
         });
         let host_facts = FactSet::new().with(
@@ -586,7 +679,12 @@ impl Session {
     /// a service point served between two refusals, the device let go before each; then the
     /// device let go, and a point served, which gives back what was retired and opens the region
     /// again. The texture drawn.
-    fn draw(&mut self, size: [u32; 2], wait: Duration) -> Outcome<TextureId> {
+    fn draw(
+        &mut self,
+        size: [u32; 2],
+        format: TextureFormat,
+        wait: Duration,
+    ) -> Outcome<TextureId> {
         // Refused before the test pattern is made: a side past what a texture of the device
         // takes, or a pattern past what a background region of the upload ring holds, would
         // allocate the pattern, then be refused.
@@ -596,10 +694,10 @@ impl Session {
             (side, device.upload_ring().region_bytes())
         };
         size_fits(size, side, region)?;
-        let pattern = test_pattern(size);
+        let pattern = test_pattern_in(size, format);
         for _ in 0..self.lease_attempts {
             // The device held for the step alone, let go before the point.
-            let drawn = draw_step(&*self.device()?, &pattern, size, wait)?;
+            let drawn = draw_step(&*self.device()?, &pattern, (size, format), wait)?;
             self.serve();
             if let Some(texture) = drawn {
                 return Ok(texture);
@@ -704,15 +802,15 @@ impl Session {
     }
 }
 
-/// One step on `device`: a lease of a background region, then two textures, the test pattern
-/// `pattern` of `size` sent and copied into the first, the second cleared in a render pass and
+/// One step on `device`: a lease of a background region, then two textures of `format`, the test
+/// pattern `pattern` of `size` sent and copied into the first, the second cleared in a render pass and
 /// copied into the middle of the first; submitted off the image on the main queue with the lease,
 /// then waited for at most `wait`. The first texture; `None` when every background region is
 /// busy, nothing made.
 fn draw_step(
     device: &GpuDevice,
     pattern: &[u8],
-    size: [u32; 2],
+    (size, format): ([u32; 2], TextureFormat),
     wait: Duration,
 ) -> Outcome<Option<TextureId>> {
     let mut leased = match device.begin_background_region() {
@@ -731,7 +829,7 @@ fn draw_step(
             mips: 1,
             layers: 1,
             samples: 1,
-            format: TextureFormat::Rgba8Unorm,
+            format,
             usage,
             kind: MemoryKind::Device,
             account: declare_account("example.test_pattern")?,
@@ -809,6 +907,9 @@ fn draw_step(
         region: PassRegion::without(),
         accesses: &[],
     })?;
+    // The copy waits for the clear of the part and for the copy of the pattern into the image,
+    // which it writes over: a backend that runs passes side by side (Metal) orders them so.
+    copied.cuts(&[CLEARED_THEN_COPIED, COPIED_THEN_COPIED]);
     copied.copy_texture(&TextureCopy::TextureToTexture {
         from: at(cleared, [0, 0]),
         to: at(image, corner),
@@ -834,11 +935,39 @@ fn draw_step(
 /// Runs the example with `options`, a file being written made aside in a folder of the
 /// temporary folder of the system, removed at the end.
 fn run(options: &Options) -> Outcome<Report> {
-    let backup = std::env::temp_dir().join(format!("p2-image-d-essai-{}", std::process::id()));
+    let backup = backup_folder();
     let ran = run_in(options, backup.clone());
     // Nothing is left on the machine, whatever the outcome; a folder never made is no failure.
     let _ = std::fs::remove_dir_all(&backup);
     ran
+}
+
+/// The folder a file being written is made aside in, in the temporary folder of the system, of
+/// this process.
+fn backup_folder() -> PathBuf {
+    std::env::temp_dir().join(format!("p2-image-d-essai-{}", std::process::id()))
+}
+
+/// The time between two service points the loop of a window serves: one step of the host.
+#[cfg(target_os = "macos")]
+fn service_period() -> Duration {
+    Duration::from_nanos(NANOS_PER_SECOND / u64::from(STEPS_PER_SECOND))
+}
+
+/// Shows the test pattern in a window as `run` says, under Metal: the report of its images.
+#[cfg(target_os = "macos")]
+fn show_window(options: &Options, run: WindowRun) -> Outcome<String> {
+    let backup = backup_folder();
+    let shown = window::show(options, run, backup.clone());
+    // Nothing is left on the machine, whatever the outcome.
+    let _ = std::fs::remove_dir_all(&backup);
+    Ok(shown?.lines())
+}
+
+/// A window is shown under Metal only, on the systems of Apple where this example opens one.
+#[cfg(not(target_os = "macos"))]
+fn show_window(_options: &Options, _run: WindowRun) -> Outcome<String> {
+    Err("--window shows Metal's, under macOS".into())
 }
 
 /// `text` as the inside of a string of JSON: a quote, a backslash and a control character
@@ -866,7 +995,7 @@ fn json_text(text: &str) -> String {
 /// Runs the example with `options`, a file being written made aside in `backup`.
 fn run_in(options: &Options, backup: PathBuf) -> Outcome<Report> {
     let mut session = Session::start(options, backup)?;
-    let image = session.draw(options.size, options.wait())?;
+    let image = session.draw(options.size, TextureFormat::Rgba8Unorm, options.wait())?;
     let raw = image.raw();
     let args = format!(
         r#"{{"handle":"texture:{}v{}","path":"project:{}"}}"#,
@@ -902,6 +1031,18 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(window) = options.window {
+        return match show_window(&options, window) {
+            Ok(report) => {
+                eprintln!("{report}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match run(&options) {
         Ok(report) => {
             println!("{}", report.exported);
@@ -923,3 +1064,5 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests;
+#[cfg(target_os = "macos")]
+mod window;

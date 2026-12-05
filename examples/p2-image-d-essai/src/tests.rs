@@ -43,6 +43,8 @@ fn the_example_writes_its_test_pattern() -> Outcome {
         lease_attempts: DEFAULT_LEASE_ATTEMPTS,
         look_pause_ms: DEFAULT_LOOK_PAUSE_MS,
         prepare_warn_ms: DEFAULT_PREPARE_WARN_MS,
+        backend: BackendChoice::Reference,
+        window: None,
     };
     let report = run(&options);
     let file = std::fs::read(project.join(DEFAULT_FILE));
@@ -185,4 +187,50 @@ fn the_options_are_read_and_refused_by_name() {
     };
     assert!(refused("--lease-attempts"));
     assert!(refused("--look-pause-ms"));
+}
+
+/// A window is asked under Metal only, its making small with a window only; the backend is read
+/// by its name. Fault posed: `--window` taken under the reference, seen failing.
+#[test]
+fn a_window_is_asked_under_metal() {
+    let parsed = |line: &[&str]| Options::parse(line.iter().map(|word| (*word).to_owned()));
+    assert_eq!(
+        parsed(&[
+            "--backend",
+            "metal",
+            "--window",
+            "3000",
+            "--minimize-at-ms",
+            "1000"
+        ])
+        .map(|options| options.and_then(|options| options.window)),
+        Ok(Some(WindowRun {
+            shown_ms: 3000,
+            minimize_at_ms: Some(1000),
+            minimized_ms: DEFAULT_MINIMIZED_MS,
+        }))
+    );
+    assert!(
+        parsed(&["--window", "3000"]).is_err(),
+        "a window needs Metal"
+    );
+    assert!(
+        parsed(&["--minimize-at-ms", "10"]).is_err(),
+        "made small without a window"
+    );
+    assert!(parsed(&["--backend", "vulkan"]).is_err());
+}
+
+/// The test pattern in `bgra8_unorm` has its red and its blue in each other's place, and is the
+/// same in `rgba8_unorm`. Fault posed: no swap, seen failing.
+#[test]
+fn the_pattern_follows_its_format() {
+    let rgba = test_pattern(SIZE);
+    let bgra = test_pattern_in(SIZE, TextureFormat::Bgra8Unorm);
+    assert_eq!(test_pattern_in(SIZE, TextureFormat::Rgba8Unorm), rgba);
+    let (texels, _) = rgba.as_chunks::<4>();
+    let (swapped, _) = bgra.as_chunks::<4>();
+    for (&[red, green, blue, alpha], to) in texels.iter().zip(swapped) {
+        assert_eq!(&[blue, green, red, alpha], to);
+    }
 }
