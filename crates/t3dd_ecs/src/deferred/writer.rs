@@ -589,8 +589,12 @@ impl WorldCells {
     /// Calls `f` with the deferred writer of `writer` for the block `block`, in the lane of
     /// `participant`, then writes where the records of the block are in its case.
     ///
-    /// The case is taken before `f` runs: a block out of the plan of the round (`NoSuchRow`)
-    /// or taken by another task (`Busy`) leaves nothing in the lane, and `f` is not called.
+    /// The case is claimed before `f` runs, then given back at once: it is marked with the
+    /// round and the participant, and borrowed again only to close it when `f` returns. A
+    /// block out of the plan of the round (`NoSuchRow`), or claimed this round by another
+    /// participant or not just before on this lane (`Busy`), leaves nothing in the lane, and
+    /// `f` is not called. What keeps two tasks out of the same block while `f` runs is that
+    /// mark of the participant, and the lane borrowed in exclusive mode, not the case.
     pub(crate) fn write_deferred(
         &self,
         writer: WriterId,
