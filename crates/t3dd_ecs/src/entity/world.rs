@@ -315,6 +315,11 @@ pub struct World {
     cascade: Vec<EntityHandle>,
     /// The sources of a target being destroyed, for the cleaning of its links.
     sources: Vec<EntityHandle>,
+    /// The types of link whose store holds something when a destruction starts: the only
+    /// ones it asks about its entities.
+    live_relations: Vec<ComponentKey>,
+    /// The keyed types whose store holds something when a destruction starts.
+    live_keyed: Vec<ComponentKey>,
     /// The records of a destruction or of a batch, taken out of the world while the observers
     /// read them.
     pub(crate) records: Vec<StructureRecord>,
@@ -586,6 +591,9 @@ impl World {
             inserting: Vec::with_capacity(types.len()),
             cascade: Vec::new(),
             sources: Vec::new(),
+            // Of the types at most: room made once.
+            live_relations: Vec::with_capacity(types.len()),
+            live_keyed: Vec::with_capacity(types.len()),
             records: Vec::new(),
             doomed: BitSet::with_capacity(0),
             apply: ApplyState::default(),
@@ -1179,6 +1187,8 @@ impl World {
         let Self {
             cells,
             sources,
+            live_relations,
+            live_keyed,
             doomed,
             version,
             apply,
@@ -1186,6 +1196,21 @@ impl World {
         } = self;
         let cells: &WorldCells = cells;
         let mut change = cells.stores.begin_change(*version)?;
+        // The types of link and the keyed types whose store holds something, judged once for
+        // the cascade: a destruction never fills an empty store, so an empty one is never
+        // asked about an entity.
+        live_relations.clear();
+        for &relation in cells.relations_by_name.iter() {
+            if cells.pairs(relation)?.shared()?.len() != 0 {
+                live_relations.push(relation);
+            }
+        }
+        live_keyed.clear();
+        for &key in cells.keyed_keys.iter() {
+            if cells.keyed(key)?.shared()?.len() != 0 {
+                live_keyed.push(key);
+            }
+        }
         let end = usize::try_from(cells.entities()?.end()).unwrap_or(usize::MAX);
         if doomed.capacity() < end {
             *doomed = BitSet::with_capacity(end.next_power_of_two());
@@ -1195,7 +1220,7 @@ impl World {
         let mut next = 0;
         while let Some(&source_of_cascade) = cascade.get(next) {
             next += 1;
-            for &relation in cells.relations_by_name.iter() {
+            for &relation in live_relations.iter() {
                 let rule = cells.types.decl(relation)?.relation;
                 if rule.map(|rule| rule.on_target_destroyed)
                     != Some(OnTargetDestroyed::DestroySource)
@@ -1224,8 +1249,8 @@ impl World {
             moved: &mut apply.moved,
         };
         let asked = Asked {
-            relations: &cells.relations_by_name,
-            keyed: &cells.keyed_keys,
+            relations: live_relations,
+            keyed: live_keyed,
         };
         for &doomed in cascade.iter() {
             destroy_one(
@@ -1824,9 +1849,9 @@ struct Leaving<'a> {
     moved: &'a mut MovedEntities,
 }
 
-/// The stores outside the archetypes a destruction asks about each entity that leaves: the
-/// types of link and the keyed types of the world, or of them only those whose store holds
-/// something when the passage starts (a destruction never fills an empty store).
+/// The stores outside the archetypes a destruction asks about each entity that leaves: of the
+/// types of link and the keyed types of the world, only those whose store holds something
+/// when the destruction or the passage starts (neither ever fills an empty store).
 #[derive(Clone, Copy)]
 struct Asked<'a> {
     relations: &'a [ComponentKey],
@@ -3799,8 +3824,9 @@ mod tests {
     use crate::change::{VersionRange, WorldVersion};
     use crate::registry::error::RekeyRefusal;
     use crate::{
-        Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, GroupKey,
-        ReflectedValues, TypeRegistry, World,
+        Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, EntityHandle,
+        GroupKey, OnTargetDestroyed, ReflectedValues, RelationDecl, RelationTargets, Storage,
+        TypeRegistry, World,
     };
 
     /// A position: a value of a column.
@@ -4031,6 +4057,103 @@ mod tests {
         );
         world.end_application(false)?;
         world.rekey(&types)?;
+        Ok(())
+    }
+
+    /// A link that destroys its source with its target.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "fall.hold")]
+    struct Hold;
+
+    impl Component for Hold {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Hold>().with_relation(
+            RelationDecl::unordered(RelationTargets::Many, OnTargetDestroyed::DestroySource),
+        );
+    }
+
+    /// A link that is only removed with its target, whose store stays empty here.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "fall.tie")]
+    struct Tie;
+
+    impl Component for Tie {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Tie>().with_relation(
+            RelationDecl::unordered(RelationTargets::Many, OnTargetDestroyed::Remove),
+        );
+    }
+
+    /// A keyed type, whose store stays empty unless a test fills it.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "fall.memo")]
+    struct Memo(u32);
+
+    impl Component for Memo {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Memo>().with_storage(Storage::Keyed);
+    }
+
+    static FALL_TYPES: ComponentSet = ComponentSet {
+        module: "fall",
+        components: &[Hold::DECL, Tie::DECL, Memo::DECL],
+    };
+
+    /// A cascade of `count` entities, each the source of a link of holding to the one before:
+    /// the first, destroyed, takes all the others with it.
+    fn chain(world: &mut World, count: u32) -> Result<Vec<EntityHandle>, EcsError> {
+        let hold = world
+            .types()
+            .key_of::<Hold>()
+            .ok_or(EcsError::UnknownType)?;
+        let mut chain: Vec<EntityHandle> = Vec::new();
+        for _ in 0..count {
+            let entity = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(1.0))]))?;
+            if let Some(&target) = chain.last() {
+                world.relate_now(hold, entity, target, &Hold)?;
+            }
+            chain.push(entity);
+        }
+        Ok(chain)
+    }
+
+    /// A destruction asks about the entities of its cascade only the stores that hold
+    /// something when it starts: never an empty keyed store or store of links, however many
+    /// types the world has.
+    #[test]
+    fn a_cascade_never_asks_an_empty_store() -> Result<(), EcsError> {
+        let mut registry = TypeRegistry::new();
+        registry.declare(&MOVE_TYPES);
+        registry.declare(&FALL_TYPES);
+        let facts = EcsFacts {
+            l1d_bytes: Some(128 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 16 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 8 << 30,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        };
+        let count = 12_u32;
+        for filled in [false, true] {
+            let mut world = World::new(&registry.freeze()?, &EcsRules::with_rules(facts))?;
+            let cascade = chain(&mut world, count)?;
+            // An entity out of the cascade: the memos hold something only on it.
+            let besides = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(2.0))]))?;
+            if filled {
+                world.insert_now(besides, Memo(1))?;
+            }
+            super::destroy_counts::take();
+            if let Some(&root) = cascade.first() {
+                world.destroy_now(root)?;
+            }
+            // The links of holding, asked twice about each entity (as a source, as a
+            // target); the memos once, when they hold something; the ties never.
+            let asked = if filled { 3 } else { 2 } * u64::from(count);
+            assert_eq!(super::destroy_counts::take(), asked, "filled {filled}");
+            for &entity in &cascade {
+                assert!(world.cells.entities()?.locate(entity).is_err());
+            }
+            assert!(world.cells.entities()?.locate(besides).is_ok());
+        }
         Ok(())
     }
 }
