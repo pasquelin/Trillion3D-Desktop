@@ -564,7 +564,7 @@ struct Kept {
 /// looked at by a judgment higher up is not looked at again. Kept: the verdict of each
 /// description the walk asks for, and « yes » for each composite a judgment entered on its way
 /// to a reference (exact); never the « no » of a composite inside a judgment, which may rest on
-/// a loop still open. Past its room, a « yes » met inside gives way first, the oldest of them;
+/// a loop still open; a « yes » met inside, then asked for, is one asked for. Past its room, a « yes » met inside gives way first, the oldest of them;
 /// one met inside never takes the place of a verdict the walk asked for; a verdict asked for
 /// takes the place of the oldest one asked for only when none met inside is left. So the
 /// verdicts the fields of the items of a list ask for stay from one item to the next, as long
@@ -645,12 +645,20 @@ impl Judged {
     /// Whether a value of `desc` may hold a reference to an entity, judged on its description
     /// and on every description under it, through any number of levels of composite and of
     /// containers (a list of points, a list of vertices each holding a point and a colour),
-    /// or read from the verdicts kept. A « no » is exact; a « may hold one » sends the walk
-    /// into the value.
+    /// or read from the verdicts kept, which the walk then has asked for. A « no » is exact; a
+    /// « may hold one » sends the walk into the value.
     fn verdict(&mut self, desc: &'static TypeDesc) -> Verdict {
         let address = core::ptr::from_ref(desc).addr();
-        if let Some(known) = self.known(address) {
-            return known;
+        let len = self.len;
+        if let Some(known) = self
+            .verdicts
+            .get_mut(..len)
+            .unwrap_or_default()
+            .iter_mut()
+            .find(|kept| kept.address == address)
+        {
+            known.asked = true;
+            return known.verdict;
         }
         #[cfg(test)]
         JUDGED.set(JUDGED.get().saturating_add(1));
@@ -1401,6 +1409,66 @@ mod tests {
         let one = judged(1);
         let many = judged(100);
         if JUDGED_ROOM >= 10 {
+            assert_eq!(many, one, "{many} judgments for 100 items, {one} for one");
+        }
+    }
+
+    /// A wrap next to nine lists of distinct structures, each holding a reference: the
+    /// judgment of the composite meets the « yes » of the wrap inside, before its field asks
+    /// for it.
+    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.headed")]
+    struct Headed {
+        head: Wrap,
+        w1: Vec<W1>,
+        w2: Vec<W2>,
+        w3: Vec<W3>,
+        w4: Vec<W4>,
+        w5: Vec<W5>,
+        w6: Vec<W6>,
+        w7: Vec<W7>,
+        w8: Vec<W8>,
+        w9: Vec<W9>,
+    }
+
+    /// A headed composite whose references all are `handle(index)`.
+    fn headed(index: u32) -> Headed {
+        let target = handle(index);
+        Headed {
+            head: Wrap { target },
+            w1: vec![W1 { target }],
+            w2: vec![W2 { target }],
+            w3: vec![W3 { target }],
+            w4: vec![W4 { target }],
+            w5: vec![W5 { target }],
+            w6: vec![W6 { target }],
+            w7: vec![W7 { target }],
+            w8: vec![W8 { target }],
+            w9: vec![W9 { target }],
+        }
+    }
+
+    /// A « yes » met inside a judgment, then asked for by a field, stays as one asked for: the
+    /// judgments of a list of composites whose fields ask for more verdicts than the room holds
+    /// with those met inside (twenty) do not grow with its items, as soon as the room holds the
+    /// verdicts asked for (the items, the head and the nine lists).
+    #[test]
+    fn a_yes_met_inside_then_asked_for_stays() {
+        let judged = |count: u32| {
+            let mut items: Vec<Headed> = (0..count).map(headed).collect();
+            let before = JUDGED.get();
+            replace_references(&mut items, &|held| handle(held.raw().index() + 1));
+            assert!(
+                items
+                    .iter()
+                    .zip(1..)
+                    .all(|(item, index)| *item == headed(index))
+            );
+            JUDGED.get() - before
+        };
+        let one = judged(1);
+        let many = judged(100);
+        if JUDGED_ROOM >= 11 {
             assert_eq!(many, one, "{many} judgments for 100 items, {one} for one");
         }
     }
