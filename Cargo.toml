@@ -290,6 +290,14 @@ wasmtime = "50"
 # Editor (P3b, P8)
 muda = "0.21"
 rfd = "0.18"
+# The text of the controls (docs/design/editeur.md §3.2, §10; DEC-192), on every target: the
+# fonts of the system and their fallback by script (Fontique: Core Text, DirectWrite,
+# Fontconfig), the layout of a line (Parley), its shaping (HarfRust), the outlines of the glyphs
+# (Skrifa, the version Parley takes), their rasterizing by coverage. Pinned exactly, default
+# features (Apache-2.0 or MIT; the data of ICU4X Unicode-3.0).
+parley = "=0.13.0"
+skrifa = "=0.49.0"
+ab_glyph_rasterizer = "=0.1.10"
 # Networking (P9). Default features off: `platform-verifier` pulls in a dependency under
 # CDLA-Permissive-2.0, refused (DEC-061). The P9 design chooses the runtime and the
 # cryptography among the remaining features.
