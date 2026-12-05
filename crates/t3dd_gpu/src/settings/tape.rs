@@ -608,12 +608,20 @@ pub(crate) fn kept_service_budget(step_ns: u128, fraction: u32) -> u32 {
         )
 }
 
-/// `gpu.pools.spare`: one spare reserve per worker that may play a part of the encoding, the
-/// frame workers `frame` and the service workers `service` (an absent count is 0); with none,
-/// the caller alone, 1.
+/// The participants that may play a part of the encoding: the frame workers `frame` and the
+/// service workers `service` (an absent count is 0). The one writing of this sum, which the
+/// rules of `gpu.pools.spare` and of `gpu.pools.image_cases` read, each within its own bounds.
+fn participants_of(frame: Option<u32>, service: Option<u32>) -> u64 {
+    u64::from(frame.unwrap_or(0)).saturating_add(u64::from(service.unwrap_or(0)))
+}
+
+/// `gpu.pools.spare`: one spare reserve per participant (`participants_of`); with none, the
+/// caller alone, 1.
 pub(crate) fn pool_spare_of(frame: Option<u32>, service: Option<u32>) -> u32 {
-    let workers = u64::from(frame.unwrap_or(0)).saturating_add(u64::from(service.unwrap_or(0)));
-    count_within(workers, POOL_SPARE_LOWEST..=POOL_SPARE_HIGHEST)
+    count_within(
+        participants_of(frame, service),
+        POOL_SPARE_LOWEST..=POOL_SPARE_HIGHEST,
+    )
 }
 
 /// `gpu.pools.background`: one background batch per service worker `service` and per image of
@@ -690,8 +698,10 @@ pub(crate) fn image_case_bound_of(max_per_queue: u32, family: FamilyReserves) ->
 /// `gpu.pools.spare` reads, the frame workers applied and the service workers that help the
 /// frame, within its own bounds.
 fn pool_image_cases_rule(view: &FactView<'_>) -> u32 {
-    let participants = u64::from(setting_or(view, FRAME_WORKERS, 0))
-        .saturating_add(u64::from(setting_or(view, SERVICE_WORKERS, 0)));
+    let participants = participants_of(
+        setting_u32(view, FRAME_WORKERS),
+        setting_u32(view, SERVICE_WORKERS),
+    );
     count_within(participants, IMAGE_CASES_LOWEST..=IMAGE_CASES_HIGHEST)
 }
 
@@ -810,7 +820,12 @@ pub struct GpuPoolSettings {
     /// each image in flight) + (`gpu.pools.spare` + `gpu.pools.background`) ×
     /// `gpu.pools.max_growth_factor` + `gpu.surface.max` × `gpu.images_in_flight_capacity`
     /// (the reserves of presentation each surface brings to the main family). A value under
-    /// `spare` + `background` refuses the preparation of the module.
+    /// the places of the two reservoirs, of the surfaces and of `gpu.pools.image_cases` parts,
+    /// (`spare` + `background`) × `growth` + `gpu.surface.max` ×
+    /// `gpu.images_in_flight_capacity` + `gpu.images_in_flight_capacity` ×
+    /// `gpu.pools.image_cases`, refuses the preparation of the module; a value under the rule
+    /// but at or above that floor narrows first the bound of the cases of image, B, the parts
+    /// whose reserves of image have their places, which `gpu.status` names (`case_bound`).
     #[reflect(range(PER_QUEUE_LOWEST..=PER_QUEUE_HIGHEST), unit = "count(reserves)")]
     #[setting(default = derived(pool_max_per_queue_setting_rule,
                                 reads = ["task.max_participants", "gpu.pools.spare", "gpu.pools.background",

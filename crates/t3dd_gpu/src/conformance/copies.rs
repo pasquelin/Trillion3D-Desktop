@@ -272,17 +272,30 @@ pub(super) fn one_byte_fill(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFa
     })
 }
 
+/// Fixed (format): what a case says when the rows it lays do not fit in the memory of the
+/// process, or a row is empty or wider than its step.
+const ROWS_UNLAID: &str = "the rows of the case are laid in the memory of the process";
+
 /// The rows of `texels`, `row` bytes each, laid every `pitch` bytes: the bytes between two rows
-/// left 0.
-fn spaced(texels: &[u8], row: u64, pitch: u64, rows: u64) -> Vec<u8> {
-    let mut laid = vec![0; usize::try_from(pitch * rows).unwrap_or(0)];
-    for (place, each) in laid
-        .chunks_mut(usize::try_from(pitch).unwrap_or(1))
-        .zip(texels.chunks(usize::try_from(row).unwrap_or(1)))
-    {
-        place[..each.len()].copy_from_slice(each);
+/// left 0. A row empty or wider than its step, or rows past the memory of the process, fail the
+/// case.
+fn spaced(texels: &[u8], row: u64, pitch: u64, rows: u64) -> Result<Vec<u8>, CaseFailure> {
+    let unlaid = || CaseFailure::because(ROWS_UNLAID);
+    let laid_bytes = pitch
+        .checked_mul(rows)
+        .and_then(|bytes| usize::try_from(bytes).ok())
+        .ok_or_else(unlaid)?;
+    let row = usize::try_from(row).map_err(|_| unlaid())?;
+    let pitch = usize::try_from(pitch).map_err(|_| unlaid())?;
+    holds(row > 0 && row <= pitch, ROWS_UNLAID)?;
+    let mut laid = vec![0; laid_bytes];
+    for (place, each) in laid.chunks_mut(pitch).zip(texels.chunks(row)) {
+        place
+            .get_mut(..each.len())
+            .ok_or_else(unlaid)?
+            .copy_from_slice(each);
     }
-    laid
+    Ok(laid)
 }
 
 /// Texels of a narrow texture written by a copy of rows, then the texture read back whole: the
@@ -297,7 +310,7 @@ pub(super) fn narrow_texture_read_whole(stage: &mut Stage<'_>) -> Result<CaseOut
     let row = u64::from(width) * format.texel_bytes();
     let pitch = row.next_multiple_of(stage.device.upload_align());
     let texels = pattern(row * u64::from(height));
-    let sent = spaced(&texels, row, pitch, u64::from(height));
+    let sent = spaced(&texels, row, pitch, u64::from(height))?;
     let source = ReadSource::Texture {
         from: TextureRegion::corner(texture),
         extent: NARROW_EXTENT,
@@ -351,10 +364,11 @@ pub(super) fn packed_last_row(stage: &mut Stage<'_>) -> Result<CaseOutcome, Case
     let rows = u64::from(height);
     let packed = (rows - 1) * pitch + row;
     let texels = pattern(row * rows);
-    let laid = spaced(&texels, row, pitch, rows);
-    let sent = laid
-        .get(..usize::try_from(packed).unwrap_or(0))
-        .unwrap_or(&[]);
+    let laid = spaced(&texels, row, pitch, rows)?;
+    let sent = usize::try_from(packed)
+        .ok()
+        .and_then(|packed| laid.get(..packed))
+        .ok_or(CaseFailure::because(ROWS_UNLAID))?;
     let exact = stage.copy_buffer(packed)?;
     let short = stage.copy_buffer(packed - 1)?;
     let source = ReadSource::Texture {

@@ -559,10 +559,17 @@ impl ObjectOptions {
             GpuHandleSettings::TABLE_CHUNK_SLOTS_RANGE,
             self.objects.table_chunk_slots,
         )?;
-        Ok(usize::try_from(slots)
+        // A count of the declared bounds fits a `usize` and is never zero; a target where it
+        // does not is refused as out of range, never brought to another count in silence.
+        usize::try_from(slots)
             .ok()
             .and_then(NonZeroUsize::new)
-            .unwrap_or(NonZeroUsize::MIN))
+            .ok_or(GpuError::SettingOutOfRange {
+                key: setting_key(GpuHandleSettings::TABLE_CHUNK_SLOTS),
+                value: u64::from(slots),
+                lowest: u64::from(TABLE_CHUNK_SLOTS_LOWEST),
+                highest: u64::from(TABLE_CHUNK_SLOTS_HIGHEST),
+            })
     }
 
     /// The sizes on `profile`: each setting left empty takes its rule on the budget listed,
