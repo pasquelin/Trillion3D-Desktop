@@ -386,32 +386,56 @@ impl ReferenceWalk {
 
 /// Replaces each reference to an entity of `value`, at any depth, by `map` of it: the pending
 /// entities of a value recorded take their handles. A part whose description says it holds no
-/// reference (`without_references`) is not walked: a list of numbers costs one look at its
-/// description, not one call per item.
+/// reference (`without_references`) is not walked: a list of numbers, or of composites of
+/// numbers, costs one look at its description, not one call per item.
 pub(crate) fn replace_references(
     value: &mut dyn Reflect,
     map: &dyn Fn(EntityHandle) -> EntityHandle,
 ) {
+    if replaced_handle(value, map) || without_references(value.type_desc()) {
+        return;
+    }
+    walk_references(value, map);
+}
+
+/// Walks the parts of `value`, whose description was judged « may hold one »: the items of a
+/// list or of an optional value share the description judged with it, and are walked without
+/// a judgment of their own; each field of a composite is judged on its own.
+fn walk_references(value: &mut dyn Reflect, map: &dyn Fn(EntityHandle) -> EntityHandle) {
     #[cfg(test)]
     VISITED.set(VISITED.get().saturating_add(1));
-    if let Some(handle) = value_as_mut::<EntityHandle>(value) {
-        *handle = map(*handle);
+    if replaced_handle(value, map) {
         return;
     }
-    if without_references(value.type_desc()) {
-        return;
-    }
+    let items = value.type_desc().item().is_some();
     let mut index = 0;
     while let Some(field) = value.field_mut(index) {
-        replace_references(field, map);
+        if items {
+            walk_references(field, map);
+        } else {
+            replace_references(field, map);
+        }
         index += 1;
     }
 }
 
+/// Replaces `value` by `map` of it when it is a reference to an entity; whether it was one.
+fn replaced_handle(value: &mut dyn Reflect, map: &dyn Fn(EntityHandle) -> EntityHandle) -> bool {
+    let Some(handle) = value_as_mut::<EntityHandle>(value) else {
+        return false;
+    };
+    *handle = map(*handle);
+    true
+}
+
 #[cfg(test)]
 std::thread_local! {
-    /// The values `replace_references` met on this thread: the walk a test reads.
+    /// The values `walk_references` entered on this thread: the walk a test reads.
     static VISITED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    /// The judgments `without_references` made on this thread.
+    static JUDGED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    /// The composites the judgments entered on this thread.
+    static ENTERED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 /// The description at the end of the containers of `desc` (lists and optional values, each
@@ -435,25 +459,76 @@ fn every_field(desc: &'static TypeDesc) -> impl Iterator<Item = &'static FieldDe
     )
 }
 
-/// Whether no value of `desc` holds a reference to an entity, judged on its description and
-/// on those of its fields, one level down: a scalar, a composite of scalars, or containers of
-/// either (a list of numbers, a list of points). A « no » is exact, every description under
-/// `desc` having been looked at; a « may hold one » sends `replace_references` into the value.
-/// The cost is bounded by the count of fields of one composite, without a table and without
-/// an allocation.
+/// Whether no value of `desc` holds a reference to an entity, judged on its description and on
+/// every description under it, through any number of levels of composite and of containers (a
+/// list of points, a list of vertices each holding a point and a colour). A « no » is exact,
+/// every description under `desc` having been looked at; a « may hold one » sends
+/// `replace_references` into the value.
+///
+/// The cost is bounded, without a table and without an allocation: at most `REFERENCE_DEPTH`
+/// composites entered (a composite met twice counted twice, one already on the way of the
+/// judgment not entered again: it adds nothing), each of its fields followed through at most
+/// `REFERENCE_DEPTH` containers and checked against at most `REFERENCE_DEPTH` composites on
+/// the way: `REFERENCE_DEPTH` × the fields of the widest composite × 2 × `REFERENCE_DEPTH`
+/// looks at a description. Past the composites it may enter, or past `REFERENCE_DEPTH`
+/// containers in a row, the judgment answers « may hold one »: a walk more, never a wrong
+/// « no ». The recursion is as deep as the composites entered.
 fn without_references(desc: &'static TypeDesc) -> bool {
-    judged_without_references(desc, 1)
+    #[cfg(test)]
+    JUDGED.set(JUDGED.get().saturating_add(1));
+    let mut composites_left = REFERENCE_DEPTH;
+    judged_without_references(desc, None, &mut composites_left)
 }
 
-/// Whether no value of `desc` holds a reference to an entity, judged on the descriptions down
-/// to `composites` levels of composite: a composite deeper down is « may hold one ».
-fn judged_without_references(desc: &'static TypeDesc, composites: u32) -> bool {
-    past_containers(desc).is_some_and(|end| {
-        !matches!(end.value_kind, ValueKind::EntityHandle)
-            && every_field(end).all(|field| {
-                composites > 0 && judged_without_references(field.type_desc(), composites - 1)
-            })
-    })
+/// A composite on the way of a judgment, and the one it was entered from.
+struct Way<'a> {
+    address: usize,
+    from: Option<&'a Way<'a>>,
+}
+
+impl Way<'_> {
+    /// Whether the composite at `address` is on this way.
+    fn passes(&self, address: usize) -> bool {
+        let mut on = Some(self);
+        while let Some(way) = on {
+            if way.address == address {
+                return true;
+            }
+            on = way.from;
+        }
+        false
+    }
+}
+
+/// Whether no value of `desc`, met on `way`, holds a reference to an entity; each composite
+/// entered takes one of `composites_left`, and none left is « may hold one ».
+fn judged_without_references(
+    desc: &'static TypeDesc,
+    way: Option<&Way<'_>>,
+    composites_left: &mut u32,
+) -> bool {
+    let Some(end) = past_containers(desc) else {
+        return false;
+    };
+    if matches!(end.value_kind, ValueKind::EntityHandle) {
+        return false;
+    }
+    if every_field(end).next().is_none() {
+        return true;
+    }
+    let address = core::ptr::from_ref(end).addr();
+    if way.is_some_and(|way| way.passes(address)) {
+        return true;
+    }
+    let Some(left) = composites_left.checked_sub(1) else {
+        return false;
+    };
+    *composites_left = left;
+    #[cfg(test)]
+    ENTERED.set(ENTERED.get().saturating_add(1));
+    let here = Way { address, from: way };
+    every_field(end)
+        .all(|field| judged_without_references(field.type_desc(), Some(&here), composites_left))
 }
 
 #[cfg(test)]
@@ -884,7 +959,7 @@ mod tests {
     }
 
     /// The descriptions that hold no reference, judged without a walk of the value; a
-    /// reference anywhere under one level of composite, or behind containers, is seen.
+    /// reference anywhere under composites, or behind containers, is seen.
     #[test]
     fn a_description_without_references_is_told_apart() {
         assert!(without_references(<Vec<f32> as Reflected>::TYPE_DESC));
@@ -899,8 +974,127 @@ mod tests {
         assert!(!without_references(<Aim as Reflected>::TYPE_DESC));
         assert!(!without_references(<Vec<Aim> as Reflected>::TYPE_DESC));
         assert!(!without_references(<Mixed as Reflected>::TYPE_DESC));
-        // Two levels of composite: not judged, walked.
-        assert!(!without_references(<NumberHolder as Reflected>::TYPE_DESC));
+        assert!(!without_references(<Vec<Outer> as Reflected>::TYPE_DESC));
+        assert!(!without_references(<Holder as Reflected>::TYPE_DESC));
+        assert!(!without_references(<Inner as Reflected>::TYPE_DESC));
+        // Two levels of composite, judged as soon as the build lets a judgment enter two; a
+        // type that contains itself twice is judged through its loop, entered three times at
+        // most (the compiler gives a constant no single address: the tree the test names, then
+        // the one its lists name, once for each list).
+        assert_eq!(
+            without_references(<NumberHolder as Reflected>::TYPE_DESC),
+            REFERENCE_DEPTH >= 2
+        );
+        assert_eq!(
+            without_references(<Vec<Vertex> as Reflected>::TYPE_DESC),
+            REFERENCE_DEPTH >= 2
+        );
+        if REFERENCE_DEPTH >= 3 {
+            assert!(without_references(<Tree as Reflected>::TYPE_DESC));
+        }
+    }
+
+    /// A chain of distinct types, each holding the next twice, 31 composites deep: the
+    /// judgment enters at most `REFERENCE_DEPTH` composites, then answers « may hold one ».
+    #[test]
+    fn a_judgment_enters_at_most_the_composites_of_the_build() {
+        let before = ENTERED.get();
+        assert!(!without_references(<C00 as Reflected>::TYPE_DESC));
+        let entered = ENTERED.get() - before;
+        assert!(entered <= u64::from(REFERENCE_DEPTH), "{entered} entered");
+    }
+
+    /// A colour, a composite of numbers.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.colour")]
+    struct Colour {
+        r: f32,
+        g: f32,
+        b: f32,
+    }
+
+    /// A vertex: a position (a list of three numbers) and a colour, two levels of composite.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.vertex")]
+    struct Vertex {
+        position: [f32; 3],
+        colour: Colour,
+    }
+
+    /// A mesh: a long list of vertices next to a reference.
+    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.mesh")]
+    struct Mesh {
+        vertices: Vec<Vertex>,
+        target: EntityHandle,
+    }
+
+    /// A list of vertices, composites in composites, is not walked: the values entered do not
+    /// grow with it, and the reference beside it is replaced.
+    #[test]
+    fn a_list_of_nested_composites_is_not_walked() {
+        const LONG: usize = 1_000;
+        let mut mesh = Mesh {
+            vertices: vec![Vertex::default(); LONG],
+            target: handle(1),
+        };
+        let before = VISITED.get();
+        replace_references(&mut mesh, &|held| handle(held.raw().index() + 1));
+        let visited = VISITED.get() - before;
+        assert_eq!(mesh.target, handle(2));
+        if REFERENCE_DEPTH >= 2 {
+            assert!(visited < 8, "{visited} values entered");
+        }
+    }
+
+    /// The items of a list share their description: the list is judged once, whatever the
+    /// count of its items.
+    #[test]
+    fn a_list_is_judged_once() {
+        let judged = |count: u32| {
+            let mut aims: Vec<Aim> = (0..count).map(|index| Aim::At(handle(index))).collect();
+            let before = JUDGED.get();
+            replace_references(&mut aims, &|held| handle(held.raw().index() + 1));
+            assert!(
+                aims.iter()
+                    .zip(1..)
+                    .all(|(aim, index)| *aim == Aim::At(handle(index)))
+            );
+            JUDGED.get() - before
+        };
+        assert_eq!(judged(1), 1);
+        assert_eq!(judged(100), 1);
+    }
+
+    /// A reference two levels of composite down.
+    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.wrap")]
+    struct Wrap {
+        target: EntityHandle,
+    }
+
+    /// The composite that holds it, next to a colour without any.
+    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.outer")]
+    struct Outer {
+        colour: Colour,
+        wrap: Wrap,
+    }
+
+    /// Never a wrong « no »: a reference two levels of composite down in the items of a list is
+    /// replaced in every item.
+    #[test]
+    fn a_reference_under_two_composites_in_a_list_is_replaced() {
+        let outer = |index| Outer {
+            colour: Colour::default(),
+            wrap: Wrap {
+                target: handle(index),
+            },
+        };
+        let mut items: Vec<Outer> = (0..4).map(outer).collect();
+        replace_references(&mut items, &|held| handle(held.raw().index() + 10));
+        let expected: Vec<Outer> = (10..14).map(outer).collect();
+        assert_eq!(items, expected);
     }
 
     /// A value that owns memory.
