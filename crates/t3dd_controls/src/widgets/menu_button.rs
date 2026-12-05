@@ -9,6 +9,7 @@ use super::{
 };
 use crate::canvas::{Canvas, Pixel, mix};
 use crate::icons::Icon;
+use crate::numbers::HALVES;
 use crate::text::{Cut, Style, Text};
 
 /// The words of a button of a glyph that writes them: the body's, as the line of title it sits in.
@@ -121,7 +122,7 @@ impl MenuButton {
 
     /// The width of the button of `label`, its chevron counted.
     pub fn width(text: &Text, look: &Look, label: &str) -> i64 {
-        Button::width(text, look, label) + look.glyph_small + look.gap / 2
+        Button::width(text, look, label) + look.glyph_small + look.gap / HALVES
     }
 
     /// Its button: what a bar of tools plays when the button acts instead of opening.
@@ -460,7 +461,7 @@ impl MenuButton {
     /// counted.
     pub fn flat_width(text: &Text, look: &Look, (icon, label): (bool, &str)) -> i64 {
         let glyph = if icon {
-            look.glyph_row + look.gap / 2
+            look.glyph_row + look.gap / HALVES
         } else {
             0
         };
@@ -487,11 +488,11 @@ impl MenuButton {
                 canvas,
                 icon,
                 left,
-                rect.y + (rect.h - glyph) / 2,
+                rect.y + (rect.h - glyph) / HALVES,
                 glyph,
                 ink,
             );
-            left += glyph + look.gap / 2;
+            left += glyph + look.gap / HALVES;
         }
         let top = text.centred(style, rect.y, rect.h);
         text.draw_within(
@@ -500,7 +501,7 @@ impl MenuButton {
             style,
             ink,
             label,
-            (chevron - look.gap / 2 - left).max(0),
+            (chevron - look.gap / HALVES - left).max(0),
             Cut::End,
         );
         let ink = look.faded(look.muted, self.button.disabled);
@@ -508,7 +509,7 @@ impl MenuButton {
             canvas,
             Icon::ChevronDown,
             chevron,
-            rect.y + (rect.h - side) / 2,
+            rect.y + (rect.h - side) / HALVES,
             side,
             ink,
         );

@@ -10,6 +10,7 @@ use super::edit::Edit;
 use super::{Cursor, Event, Intent, Key, Look, Mods, Rect, paint, tab_way};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
+use crate::numbers::{HALVES, TWICE};
 use crate::text::{Cut, Style, Text};
 
 /// The kind of a field.
@@ -145,7 +146,7 @@ impl TextField {
     /// The space between the frame of a field of several lines and its lines, above and under
     /// them: its edge and half a gap, as the web editor's text area (`py-1`).
     pub fn lines_rise(look: &Look) -> i64 {
-        look.edge + look.gap / 2
+        look.edge + look.gap / HALVES
     }
 
     /// The byte under `point` of the text in `inner`: of several lines, on the line under it.
@@ -418,10 +419,12 @@ impl TextField {
             // The lens lies at the padding: the words start at the inset.
             FieldKind::Search => (
                 look.search_inset - look.field_padding,
-                look.glyph_small + look.gap / 2,
+                look.glyph_small + look.gap / HALVES,
                 look.field_padding,
             ),
-            FieldKind::WindowSearch => (0, look.glyph_small + look.gap / 2, look.input_padding),
+            FieldKind::WindowSearch => {
+                (0, look.glyph_small + look.gap / HALVES, look.input_padding)
+            }
             FieldKind::Bare => (0, 0, 0),
             FieldKind::Lines => (0, 0, look.input_padding),
         };
@@ -434,8 +437,8 @@ impl TextField {
         Rect::new(
             rect.x + padding + lens,
             rect.y + rise,
-            rect.w - 2 * padding - lens - clear,
-            rect.h - 2 * rise,
+            rect.w - TWICE * padding - lens - clear,
+            rect.h - TWICE * rise,
         )
     }
 
@@ -451,8 +454,8 @@ impl TextField {
         (self.searches() && !self.edit.text().is_empty()).then(|| {
             let side = look.glyph_row;
             Rect::new(
-                rect.right() - look.field_padding / 2 - side,
-                rect.y + (rect.h - side) / 2,
+                rect.right() - look.field_padding / HALVES - side,
+                rect.y + (rect.h - side) / HALVES,
                 side,
                 side,
             )
@@ -482,7 +485,7 @@ impl TextField {
                 canvas,
                 Icon::Search,
                 rect.x + look.field_padding,
-                rect.y + (rect.h - side) / 2,
+                rect.y + (rect.h - side) / HALVES,
                 side,
                 look.faded(look.muted, disabled),
             );
@@ -498,8 +501,8 @@ impl TextField {
             text.icon(
                 canvas,
                 Icon::Close,
-                button.x + (button.w - side) / 2,
-                button.y + (button.h - side) / 2,
+                button.x + (button.w - side) / HALVES,
+                button.y + (button.h - side) / HALVES,
                 side,
                 look.faded(color, disabled),
             );

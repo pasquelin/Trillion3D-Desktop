@@ -6,6 +6,7 @@ use super::marks::{Rule, Words};
 use super::property::{draw_help, draw_legend, legend_height};
 use super::{Look, Rect, Toggle};
 use crate::canvas::Canvas;
+use crate::numbers::TWICE;
 use crate::text::{Style, Text};
 
 /// The words of a line of a module.
@@ -26,7 +27,7 @@ impl ModuleLine {
     /// The width its words have in a line `width` wide: the switch and the room of the scroll
     /// bar left aside.
     fn words_width(look: &Look, width: i64) -> i64 {
-        width - look.toggle.0 - 2 * look.gap - look.scroll_room
+        width - look.toggle.0 - TWICE * look.gap - look.scroll_room
     }
 
     /// Its height in a line `width` wide.
@@ -35,7 +36,7 @@ impl ModuleLine {
         let help = text.line_height(look.menu_style);
         let (requires, by) = words.needs;
         let lines = usize::from(!requires.is_empty()) + usize::from(!by.is_empty());
-        2 * look.setting_padding
+        TWICE * look.setting_padding
             + text.line_height(NAME)
             + legend_height(text, look, room, words.about)
             + help * lines as i64

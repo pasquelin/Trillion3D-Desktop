@@ -6,6 +6,7 @@
 use super::number::on_step;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
+use crate::numbers::{BACKWARD_F64, HALVES, HALVES_F32, HALVES_F64};
 
 /// What a slider moves over.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,14 +60,14 @@ impl Slider {
     /// The value under the point `x` of the slider at `rect`.
     fn value_at(look: &Look, rect: Rect, spec: &SliderSpec, x: f32) -> f64 {
         let reach = (rect.w - look.slider_thumb).max(1) as f32;
-        let t = (x - rect.x as f32 - look.slider_thumb as f32 / 2.0) / reach;
+        let t = (x - rect.x as f32 - look.slider_thumb as f32 / HALVES_F32) / reach;
         spec.at(f64::from(t))
     }
 
     /// The center across of the thumb at `value` on the slider at `rect`.
     fn center(look: &Look, rect: Rect, spec: &SliderSpec, value: f64) -> f64 {
         let reach = (rect.w - look.slider_thumb).max(0) as f64;
-        rect.x as f64 + look.slider_thumb as f64 / 2.0 + spec.share(value) * reach
+        rect.x as f64 + look.slider_thumb as f64 / HALVES_F64 + spec.share(value) * reach
     }
 
     /// Takes `event` for the slider at `rect` whose thumb stands at `now`: its new value, and
@@ -105,7 +106,7 @@ impl Slider {
                 let sign = if matches!(key, Key::Right | Key::Up) {
                     1.0
                 } else {
-                    -1.0
+                    BACKWARD_F64
                 };
                 // At its end, a key moves nothing: no step of undo.
                 let moved = spec.within(now + sign * step * factor);
@@ -143,9 +144,9 @@ impl Slider {
         value: f64,
     ) {
         let disabled = self.disabled;
-        let rail_y = rect.y + (rect.h - look.slider_rail) / 2;
+        let rail_y = rect.y + (rect.h - look.slider_rail) / HALVES;
         let rail = Rect::new(rect.x, rail_y, rect.w, look.slider_rail);
-        let round = look.slider_rail / 2;
+        let round = look.slider_rail / HALVES;
         paint::rounded(
             canvas,
             rail,
@@ -162,11 +163,11 @@ impl Slider {
         );
         let accent = look.faded(look.accent, disabled);
         paint::rounded(canvas, filled, round, Some(accent), None);
-        let middle = rect.y as f32 + rect.h as f32 / 2.0;
+        let middle = rect.y as f32 + rect.h as f32 / HALVES_F32;
         paint::disc(
             canvas,
             (center as f32, middle),
-            look.slider_thumb as f32 / 2.0,
+            look.slider_thumb as f32 / HALVES_F32,
             accent,
         );
     }

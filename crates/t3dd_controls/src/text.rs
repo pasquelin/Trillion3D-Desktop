@@ -38,11 +38,14 @@ use parley::{
     StyleProperty, setting::Tag,
 };
 
-use crate::canvas::{Canvas, Pixel};
+use crate::canvas::{CHANNELS, Canvas, Pixel};
 use crate::font;
-use crate::icons::{CACHE_ICON_BYTES, CACHE_ICONS, Icon, IconCache};
+use crate::icons::{Icon, IconCache};
+use crate::numbers::{HALVES, HALVES_F32, TWICE};
+use crate::settings::TextValues;
 use direct::{CharGlyph, Chars, is_direct};
-use glyphs::{GlyphKey, Glyphs, MAX_COORDS, SUBPIXEL_STEPS, digest_coords};
+use glyphs::{GlyphKey, Glyphs, MAX_COORDS, digest_coords};
+pub use glyphs::{REGRETS_SHARE, SUBPIXEL_STEPS};
 use layouts::Layouts;
 
 /// A style of text: its size in points and its weight.
@@ -99,12 +102,12 @@ pub enum Weight {
 }
 
 impl Weight {
-    /// Fixed (format): its number on the scale of weights of a font (400, 500, 600).
+    /// Its number on the scale of weights of a font (400, 500, 600).
     const fn css_number(self) -> f32 {
         match self {
-            Self::Regular => 400.0,
-            Self::Medium => 500.0,
-            Self::Semibold => 600.0,
+            Self::Regular => WEIGHT_REGULAR,
+            Self::Medium => WEIGHT_MEDIUM,
+            Self::Semibold => WEIGHT_SEMIBOLD,
         }
     }
 }
@@ -127,8 +130,27 @@ enum Case {
     Capitals,
 }
 
-/// Fixed (style): the space between two letters in capitals spaced wide, in ems.
-const TRACKING_WIDE: f32 = 0.025;
+/// Fixed (standard): the weights of a font on the scale of OpenType and of the web: regular,
+/// medium, semibold.
+const WEIGHT_REGULAR: f32 = 400.0;
+/// Fixed (standard): the medium weight ([`WEIGHT_REGULAR`]).
+const WEIGHT_MEDIUM: f32 = 500.0;
+/// Fixed (standard): the semibold weight ([`WEIGHT_REGULAR`]).
+const WEIGHT_SEMIBOLD: f32 = 600.0;
+
+/// Setting default (controls.text.wide_tracking): the space between two letters in capitals
+/// spaced wide, as a share of the size of the text (in ems).
+pub const TRACKING_WIDE: f32 = 0.025;
+
+/// Fixed (structure): the styles of the chart, one per [`Style`].
+const STYLE_COUNT: usize = 17;
+
+/// Fixed (structure): the pieces of a text cut to fit: the text kept and the ellipsis, in their
+/// order.
+const PIECES: usize = 2;
+
+/// Fixed (standard): the most bytes of a character written in UTF-8.
+const UTF8_MOST: usize = 4;
 
 /// How a style is drawn.
 #[derive(Clone, Copy, Debug)]
@@ -174,59 +196,161 @@ const fn look(style: Style, points: f32, weight: Weight) -> Look {
     }
 }
 
+/// Setting default (controls.text.size_mini): the size of the style mini, in points: readings over
+/// the view, the letters of the axes.
+pub const SIZE_MINI: f32 = 10.0;
+
+/// Setting default (controls.text.size_label): the size of the style label, in points: the name of
+/// a field, the status bar, a line of help.
+pub const SIZE_LABEL: f32 = 11.0;
+
+/// Setting default (controls.text.size_section): the size of the style section, in points: the
+/// title of a section, in capitals.
+pub const SIZE_SECTION: f32 = 11.0;
+
+/// Setting default (controls.text.size_row): the size of the style row, in points: a row of a list,
+/// the value of a field.
+pub const SIZE_ROW: f32 = 12.0;
+
+/// Setting default (controls.text.size_button): the size of the style button, in points: a button.
+pub const SIZE_BUTTON: f32 = 12.0;
+
+/// Setting default (controls.text.size_body): the size of the style body, in points: the body.
+pub const SIZE_BODY: f32 = 13.0;
+
+/// Setting default (controls.text.size_title): the size of the style title, in points: the title of
+/// a panel.
+pub const SIZE_TITLE: f32 = 13.0;
+
+/// Setting default (controls.text.size_value): the size of the style value, in points: the value of
+/// a field, in the monospace.
+pub const SIZE_VALUE: f32 = 12.0;
+
+/// Setting default (controls.text.size_readout): the size of the style readout, in points: a
+/// readout of the view or of a corner, a hexadecimal color, in the monospace.
+pub const SIZE_READOUT: f32 = 10.0;
+
+/// Setting default (controls.text.size_figures): the size of the style figures, in points: a count
+/// that changes: in the status bar, a progress, a table, the value of a property.
+pub const SIZE_FIGURES: f32 = 11.0;
+
+/// Setting default (controls.text.size_group): the size of the style group, in points: the label of
+/// a group of panels, in capitals spaced wide.
+pub const SIZE_GROUP: f32 = 11.0;
+
+/// Setting default (controls.text.size_caption): the size of the style caption, in points: the
+/// sentence under the title of a line.
+pub const SIZE_CAPTION: f32 = 10.0;
+
+/// Setting default (controls.text.size_shortcut): the size of the style shortcut, in points: the
+/// keys on the button of a shortcut, in the monospace.
+pub const SIZE_SHORTCUT: f32 = 11.0;
+
+/// Setting default (controls.text.size_gauge): the size of the style gauge, in points: the readout
+/// of the engine in the header, which changes at every image.
+pub const SIZE_GAUGE: f32 = 13.0;
+
+/// Setting default (controls.text.size_page_title): the size of the style page title, in points:
+/// the title of a page of a window.
+pub const SIZE_PAGE_TITLE: f32 = 16.0;
+
+/// Setting default (controls.text.size_strong): the size of the style strong, in points: the button
+/// that makes a project.
+pub const SIZE_STRONG: f32 = 12.0;
+
+/// Setting default (controls.text.size_label_strong): the size of the style strong label, in
+/// points: the title of the column a list is ordered by.
+pub const SIZE_LABEL_STRONG: f32 = 11.0;
+
 /// The looks of the styles, in the order of their places.
-const STYLES: [Look; 17] = [
+const STYLES: [Look; STYLE_COUNT] = [
     Look {
         tabular: true,
         direct: true,
-        ..look(Style::Mini, 10.0, Weight::Regular)
+        ..look(Style::Mini, SIZE_MINI, Weight::Regular)
     },
-    look(Style::Label, 11.0, Weight::Regular),
+    look(Style::Label, SIZE_LABEL, Weight::Regular),
     Look {
         case: Case::Capitals,
         tracking: TRACKING_WIDE,
-        ..look(Style::Section, 11.0, Weight::Medium)
+        ..look(Style::Section, SIZE_SECTION, Weight::Medium)
     },
-    look(Style::Row, 12.0, Weight::Regular),
-    look(Style::Button, 12.0, Weight::Medium),
-    look(Style::Body, 13.0, Weight::Regular),
-    look(Style::Title, 13.0, Weight::Semibold),
+    look(Style::Row, SIZE_ROW, Weight::Regular),
+    look(Style::Button, SIZE_BUTTON, Weight::Medium),
+    look(Style::Body, SIZE_BODY, Weight::Regular),
+    look(Style::Title, SIZE_TITLE, Weight::Semibold),
     Look {
         family: Family::Mono,
         tabular: true,
         direct: true,
-        ..look(Style::Value, 12.0, Weight::Regular)
+        ..look(Style::Value, SIZE_VALUE, Weight::Regular)
     },
     Look {
         family: Family::Mono,
         tabular: true,
         direct: true,
-        ..look(Style::Readout, 10.0, Weight::Regular)
+        ..look(Style::Readout, SIZE_READOUT, Weight::Regular)
     },
     Look {
         tabular: true,
         direct: true,
-        ..look(Style::Figures, 11.0, Weight::Regular)
+        ..look(Style::Figures, SIZE_FIGURES, Weight::Regular)
     },
     Look {
         case: Case::Capitals,
         tracking: TRACKING_WIDE,
-        ..look(Style::Group, 11.0, Weight::Regular)
+        ..look(Style::Group, SIZE_GROUP, Weight::Regular)
     },
-    look(Style::Caption, 10.0, Weight::Regular),
+    look(Style::Caption, SIZE_CAPTION, Weight::Regular),
     Look {
         family: Family::Mono,
-        ..look(Style::Shortcut, 11.0, Weight::Semibold)
+        ..look(Style::Shortcut, SIZE_SHORTCUT, Weight::Semibold)
     },
     Look {
         tabular: true,
         direct: true,
-        ..look(Style::Gauge, 13.0, Weight::Regular)
+        ..look(Style::Gauge, SIZE_GAUGE, Weight::Regular)
     },
-    look(Style::PageTitle, 16.0, Weight::Semibold),
-    look(Style::Strong, 12.0, Weight::Semibold),
-    look(Style::LabelStrong, 11.0, Weight::Medium),
+    look(Style::PageTitle, SIZE_PAGE_TITLE, Weight::Semibold),
+    look(Style::Strong, SIZE_STRONG, Weight::Semibold),
+    look(Style::LabelStrong, SIZE_LABEL_STRONG, Weight::Medium),
 ];
+
+/// The looks of the styles at the sizes and the spacing of `values`, in the order of their places.
+fn styles_of(values: &TextValues) -> [Look; STYLE_COUNT] {
+    STYLES.map(|look| Look {
+        points: size_of(values, look.style),
+        tracking: if look.case == Case::Capitals && look.tracking > 0.0 {
+            values.wide_tracking
+        } else {
+            look.tracking
+        },
+        ..look
+    })
+}
+
+/// The size of `style` in `values`, in points.
+fn size_of(values: &TextValues, style: Style) -> f32 {
+    match style {
+        Style::Mini => values.size_mini,
+        Style::Label => values.size_label,
+        Style::Section => values.size_section,
+        Style::Row => values.size_row,
+        Style::Button => values.size_button,
+        Style::Body => values.size_body,
+        Style::Title => values.size_title,
+        Style::Value => values.size_value,
+        Style::Readout => values.size_readout,
+        Style::Figures => values.size_figures,
+        Style::Group => values.size_group,
+        Style::Caption => values.size_caption,
+        Style::Shortcut => values.size_shortcut,
+        Style::Gauge => values.size_gauge,
+        Style::PageTitle => values.size_page_title,
+        Style::Strong => values.size_strong,
+        Style::LabelStrong => values.size_label_strong,
+    }
+}
 
 /// Default (setting): the monospace fonts tried in order: the monospace of the system, then the
 /// older one every macOS carries.
@@ -235,30 +359,30 @@ pub const DEFAULT_MONO_FONTS: [&str; 2] = [
     "/System/Library/Fonts/Menlo.ttc",
 ];
 
-/// Default (setting): the scale of the text, from [`TEXT_SCALE_MIN`] to [`TEXT_SCALE_MAX`] by
-/// [`TEXT_SCALE_STEP`]; the sizes of controls do not follow it.
+/// Setting default (controls.text.scale): the scale of the text, from [`TEXT_SCALE_MIN`] to
+/// [`TEXT_SCALE_MAX`] by [`TEXT_SCALE_STEP`]; the sizes of controls do not follow it.
 pub const DEFAULT_TEXT_SCALE: f32 = 1.0;
-/// Bound (setting): the smallest scale of the text.
+/// Setting bound (controls.text.scale): the smallest scale of the text.
 pub const TEXT_SCALE_MIN: f32 = 0.85;
-/// Bound (setting): the largest scale of the text.
+/// Setting bound (controls.text.scale): the largest scale of the text.
 pub const TEXT_SCALE_MAX: f32 = 1.4;
-/// Step (setting): the scale of the text moves by this step.
+/// Setting default (controls.text.scale_step): the scale of the text moves by this step.
 pub const TEXT_SCALE_STEP: f32 = 0.05;
 
-/// Default (setting): the glyphs each of the two generations of the cache holds (each font, size
-/// and quarter of a pixel apart).
-pub const CACHE_GLYPHS: usize = 4096;
+/// Setting default (controls.text.cache_glyphs): the glyphs each of the two generations of the
+/// cache holds (each font, size and quarter of a pixel apart).
+pub const CACHE_GLYPHS: u32 = 4096;
 
-/// Default (setting): the bytes of coverage each of the two generations of the cache holds (4 MiB,
-/// 8 for the two).
-pub const CACHE_COVERAGE_BYTES: usize = 4 << 20;
+/// Setting default (controls.text.cache_coverage_bytes): the bytes of coverage each of the two
+/// generations of the cache holds (4 MiB, 8 for the two).
+pub const CACHE_COVERAGE_BYTES: u32 = 4 << 20;
 
-/// Default (setting): how many times its first bounds a generation of glyphs grows to at most,
-/// when what a screen draws does not fit one (an interface in ideographs at a large scale of the
-/// text on a dense screen).
-pub const CACHE_GLYPHS_GROWTH: usize = 4;
+/// Setting default (controls.text.cache_growth): how many times its first bounds a generation of
+/// glyphs grows to at most, when what a screen draws does not fit one (an interface in ideographs
+/// at a large scale of the text on a dense screen).
+pub const CACHE_GLYPHS_GROWTH: u32 = 4;
 
-/// Default (setting): the gamma that thickens a text lighter than what is under it. Mixed by its
+/// Setting default (controls.text.light_gamma): the gamma that thickens a text lighter than what is under it. Mixed by its
 /// coverage alone, a light text on a dark ground reads thinner than the same text dark on light;
 /// the coverage of its edges is raised by this power (1 leaves it as it is).
 pub const LIGHT_TEXT_GAMMA: f32 = 1.4;
@@ -274,7 +398,8 @@ const ELLIPSIS: &str = "\u{2026}";
 /// Fixed (format): the ellipsis of the font of dots, which has no sign for it.
 const DOTS_ELLIPSIS: &str = "...";
 
-/// The dots of the font of dots, in pixels, per point of a size: at 11 points and two pixels to
+/// Fixed (format): the dots of the font of dots, in pixels, per point of a size (its seven rows
+/// and the air around them stand for nine points): at 11 points and two pixels to
 /// the point, a dot of two pixels.
 const DOT_PER_POINT: f64 = 1.0 / 9.0;
 
@@ -317,7 +442,7 @@ pub enum Cut {
 pub struct Fitted<'t> {
     /// The pieces drawn one after the other: the text kept and the ellipsis, the ellipsis and the
     /// text kept, or the whole text and nothing.
-    pieces: [&'t str; 2],
+    pieces: [&'t str; PIECES],
     /// The piece that is the text kept.
     kept: usize,
     /// Whether the text was cut.
@@ -345,16 +470,19 @@ impl<'t> Fitted<'t> {
     }
 }
 
-/// Default (setting): the lines laid out the cache holds, every style counted apart.
-pub const CACHE_LAYOUTS: usize = 2048;
+/// Setting default (controls.text.cache_layouts): the lines laid out the cache holds, every style
+/// counted apart.
+pub const CACHE_LAYOUTS: u32 = 2048;
 
-/// Default (setting): the characters of the direct styles kept (every style counted apart).
-pub const CACHE_DIRECT: usize = 1024;
+/// Setting default (controls.text.cache_direct): the characters of the direct styles kept (every
+/// style counted apart).
+pub const CACHE_DIRECT: u32 = 1024;
 
-/// Default (setting): the hinting instances kept (a font at a size and a weight each).
-pub const CACHE_HINTERS: usize = 64;
+/// Setting default (controls.text.cache_hinters): the hinting instances kept (a font at a size and
+/// a weight each).
+pub const CACHE_HINTERS: u32 = 64;
 
-/// Default (setting): the families asked first, in this order, for the ideographs and the kana,
+/// Setting default (controls.text.han_fallbacks): the families asked first, in this order, for the ideographs and the kana,
 /// before the fallbacks of the system; one a system lacks is passed. The first fallback a system
 /// gives can be a heavier face that calls itself regular (on macOS, Heiti SC Medium, weight 400
 /// in its table, drawn as a medium): these hold a regular face and a bold one apart.
@@ -422,15 +550,20 @@ pub struct Text {
     /// The icons drawn, kept by icon and side next to the glyphs, forgotten with them when the
     /// density changes. In a cell: drawing takes the text shared and fills it.
     icons: RefCell<IconCache>,
+    /// The looks of the styles, in the order of their places: the chart's, at the sizes and the
+    /// spacing of the values.
+    styles: [Look; STYLE_COUNT],
+    /// The values it was made with (the settings `controls.text.*`).
+    values: TextValues,
 }
 
 impl Text {
     /// The text of the sans-serif at `path` and of the monospace of the system, read now (at the
-    /// opening, off the images); the font of dots if the sans-serif cannot be read, the
-    /// sans-serif for the values if the monospace cannot.
-    pub fn load(path: &Path) -> Self {
+    /// opening, off the images), made with `values`; the font of dots if the sans-serif cannot be
+    /// read, the sans-serif for the values if the monospace cannot.
+    pub fn load(path: &Path, values: &TextValues) -> Self {
         let mono = DEFAULT_MONO_FONTS.map(Path::new);
-        match Self::try_load(path, &mono) {
+        match Self::try_load(path, &mono, values) {
             Ok(text) => {
                 if !text.has_mono() {
                     eprintln!("p2-apercu: no monospace font read; the sans-serif instead");
@@ -439,22 +572,22 @@ impl Text {
             }
             Err(error) => {
                 eprintln!("p2-apercu: {error}; the font of dots instead");
-                Self::dots()
+                Self::dots(values)
             }
         }
     }
 
     /// The text of the sans-serif at `sans` and of the first monospace of `mono` that reads, or
-    /// the error of the sans-serif. The fonts of the system are found now, for the letters the two
-    /// lack. Off the images.
-    pub fn try_load(sans: &Path, mono: &[&Path]) -> Result<Self, TextError> {
+    /// the error of the sans-serif, made with `values`. The fonts of the system are found now, for
+    /// the letters the two lack. Off the images.
+    pub fn try_load(sans: &Path, mono: &[&Path], values: &TextValues) -> Result<Self, TextError> {
         let mut fonts = FontContext::new();
         let sans = register(&mut fonts, sans)?;
-        prefer_fallbacks(&mut fonts, &HAN_FALLBACKS);
+        prefer_fallbacks(&mut fonts, &values.han_families());
         let mono = mono.iter().find_map(|path| register(&mut fonts, path).ok());
         Ok(Self {
-            smooth: Some(RefCell::new(Smooth::new(fonts, sans, mono))),
-            ..Self::dots()
+            smooth: Some(RefCell::new(Smooth::new(fonts, sans, mono, values))),
+            ..Self::dots(values)
         })
     }
 
@@ -466,32 +599,35 @@ impl Text {
             smooth: self.smooth.as_ref().map(|smooth| {
                 let smooth = smooth.borrow();
                 let fonts = smooth.fonts.clone();
-                RefCell::new(Smooth::new(fonts, smooth.sans.clone(), smooth.mono.clone()))
+                RefCell::new(Smooth::new(
+                    fonts,
+                    smooth.sans.clone(),
+                    smooth.mono.clone(),
+                    &self.values,
+                ))
             }),
             text_scale: self.text_scale,
             icons: RefCell::new(self.icons.borrow().emptied()),
-            ..Self::dots()
+            ..Self::dots(&self.values)
         };
         text.prepare(scale);
         text
     }
 
-    /// The text of the font of dots alone.
-    fn dots() -> Self {
+    /// The text of the font of dots alone, made with `values`.
+    fn dots(values: &TextValues) -> Self {
         Self {
             smooth: None,
             scale: 0.0,
-            text_scale: DEFAULT_TEXT_SCALE,
+            text_scale: values.scale,
             lines: [(0, 0); STYLES.len()],
-            icons: RefCell::new(IconCache::new(CACHE_ICONS, CACHE_ICON_BYTES)),
+            icons: RefCell::new(IconCache::new(
+                values.cache_icons as usize,
+                values.cache_icon_bytes as usize,
+            )),
+            styles: styles_of(values),
+            values: values.clone(),
         }
-    }
-
-    /// The text, each of the two generations of its cache of icons holding at most `icons` icons
-    /// and `bytes` bytes of coverage (the settings of the host; [`CACHE_ICONS`] and [`CACHE_ICON_BYTES`] by default).
-    pub fn with_icon_bounds(mut self, (icons, bytes): (usize, usize)) -> Self {
-        self.icons = RefCell::new(IconCache::new(icons, bytes));
-        self
     }
 
     /// Draws `icon` in `color`, its square of `size` pixels at `x`, `y`: rasterized the first
@@ -559,7 +695,7 @@ impl Text {
             sans,
             ..
         } = &mut *smooth;
-        let look = STYLES[place(style)];
+        let look = self.styles[place(style)];
         let families = [
             FontFamilyName::named(sans.as_str()),
             FontFamilyName::Generic(GenericFamily::SystemUi),
@@ -638,11 +774,11 @@ impl Text {
     /// glyphs are made again when it changes, and it says so. Off the images.
     pub fn set_text_scale(&mut self, text_scale: f32) -> bool {
         let text_scale = if text_scale.is_finite() {
-            ((text_scale.clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX) / TEXT_SCALE_STEP).round()
-                * TEXT_SCALE_STEP)
+            let step = self.values.scale_step;
+            ((text_scale.clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX) / step).round() * step)
                 .clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX)
         } else {
-            DEFAULT_TEXT_SCALE
+            self.values.scale
         };
         if text_scale == self.text_scale {
             return false;
@@ -656,10 +792,11 @@ impl Text {
     /// interface again.
     fn reset(&mut self) {
         self.icons.get_mut().clear();
+        let styles = self.styles;
         let Some(smooth) = &self.smooth else {
-            for (index, look) in STYLES.iter().enumerate() {
+            for (index, look) in styles.iter().enumerate() {
                 let dot = self.dot(look.style);
-                self.lines[index] = (font::GLYPH_HEIGHT * dot + 2 * dot, dot);
+                self.lines[index] = (font::GLYPH_HEIGHT * dot + TWICE * dot, dot);
             }
             return;
         };
@@ -669,7 +806,7 @@ impl Text {
             smooth.glyphs.clear();
             smooth.chars.clear();
         }
-        for (index, look) in STYLES.iter().enumerate() {
+        for (index, look) in styles.iter().enumerate() {
             let mut smooth = smooth.borrow_mut();
             let place = smooth.place(look, self.sizes(look), LINE_SAMPLE);
             let metrics = smooth
@@ -687,12 +824,12 @@ impl Text {
         // The signs of the interface, drawn on an empty canvas: laid out and rasterized, and
         // nothing painted.
         let mut warm = Canvas::default();
-        for look in STYLES {
+        for look in self.styles {
             self.lay(
                 look.style,
                 [WARM_SIGNS, ""],
                 0.0,
-                Some((&mut warm, 0, [0; 4])),
+                Some((&mut warm, 0, [0; CHANNELS])),
             );
         }
     }
@@ -737,7 +874,7 @@ impl Text {
                 .nth(signs)
                 .map_or(text.len(), |(at, _)| at);
         };
-        let look = STYLES[place(style)];
+        let look = self.styles[place(style)];
         let sizes = self.sizes(&look);
         let mut smooth = smooth.borrow_mut();
         if look.draws_direct(&[text]) {
@@ -845,7 +982,7 @@ impl Text {
         (x, y): (i64, i64),
         style: Style,
         color: Pixel,
-        pieces: [&str; 2],
+        pieces: [&str; PIECES],
     ) -> i64 {
         let baseline = y + self.ascent(style);
         x + self
@@ -868,7 +1005,7 @@ impl Text {
 
     /// The top of a line of `style` set in the middle of a box from `top`, `height` pixels high.
     pub fn centred(&self, style: Style, top: i64, height: i64) -> i64 {
-        top + (height - self.line_height(style)) / 2
+        top + (height - self.line_height(style)) / HALVES
     }
 
     /// The ellipsis drawn: the one sign of a text cut or of what gives way, whatever the font.
@@ -891,7 +1028,7 @@ impl Text {
 
     /// The dot of the font of dots for `style`.
     fn dot(&self, style: Style) -> i64 {
-        let points = f64::from(STYLES[place(style)].points * self.text_scale);
+        let points = f64::from(self.styles[place(style)].points * self.text_scale);
         (points * self.scale * DOT_PER_POINT).round().max(1.0) as i64
     }
 
@@ -917,7 +1054,7 @@ impl Text {
             };
             return (at, kept as f32 * advance);
         };
-        let look = STYLES[place(style)];
+        let look = self.styles[place(style)];
         let sizes = self.sizes(&look);
         let mut smooth = smooth.borrow_mut();
         if look.draws_direct(&[text]) {
@@ -935,7 +1072,7 @@ impl Text {
         let Some(smooth) = &self.smooth else {
             return false;
         };
-        let look = STYLES[place(style)];
+        let look = self.styles[place(style)];
         if look.draws_direct(&[text]) {
             return false;
         }
@@ -951,7 +1088,7 @@ impl Text {
     fn lay(
         &self,
         style: Style,
-        pieces: [&str; 2],
+        pieces: [&str; PIECES],
         x: f32,
         mut target: Option<(&mut Canvas, i64, Pixel)>,
     ) -> f32 {
@@ -967,7 +1104,7 @@ impl Text {
             }
             return (left - start) as f32;
         };
-        let look = STYLES[place(style)];
+        let look = self.styles[place(style)];
         let sizes = self.sizes(&look);
         let mut smooth = smooth.borrow_mut();
         #[cfg(test)]
@@ -1013,25 +1150,31 @@ struct Sizes {
 
 impl Smooth {
     /// The fonts `fonts`, of the sans-serif `sans` and the monospace `mono` if one was read, with
-    /// their caches empty, at their bounds. Off the images: the caches allocate their bounds.
-    fn new(fonts: FontContext, sans: String, mono: Option<String>) -> Self {
+    /// their caches empty, at the bounds of `values`. Off the images: the caches allocate their
+    /// bounds.
+    fn new(fonts: FontContext, sans: String, mono: Option<String>, values: &TextValues) -> Self {
+        let (glyphs, coverage) = (
+            values.cache_glyphs as usize,
+            values.cache_coverage_bytes as usize,
+        );
+        let growth = values.cache_growth as usize;
         Self {
             fonts,
             shaper: LayoutContext::new(),
             sans,
             mono,
-            layouts: Layouts::new(CACHE_LAYOUTS),
+            layouts: Layouts::new(values.cache_layouts as usize),
             glyphs: Glyphs::new(
-                (CACHE_GLYPHS, CACHE_COVERAGE_BYTES),
+                ((glyphs, coverage), (glyphs * growth, coverage * growth)),
+                values.cache_hinters as usize,
                 (
-                    CACHE_GLYPHS * CACHE_GLYPHS_GROWTH,
-                    CACHE_COVERAGE_BYTES * CACHE_GLYPHS_GROWTH,
+                    values.subpixel_steps as usize,
+                    values.cache_regrets_share as usize,
                 ),
-                CACHE_HINTERS,
             ),
-            chars: Chars::new(CACHE_DIRECT),
+            chars: Chars::new(values.cache_direct as usize),
             capitals: String::new(),
-            light: coverage_curve(LIGHT_TEXT_GAMMA),
+            light: coverage_curve(values.light_gamma),
             #[cfg(test)]
             shaped: 0,
             #[cfg(test)]
@@ -1046,7 +1189,7 @@ impl Smooth {
         if self.chars.holds(style, character) {
             return;
         }
-        let mut alone = [0; 4];
+        let mut alone = [0; UTF8_MOST];
         let at = self.place(look, sizes, character.encode_utf8(&mut alone));
         let layout = self.layouts.get(at);
         let mut held = CharGlyph {
@@ -1087,7 +1230,7 @@ impl Smooth {
         &mut self,
         look: &Look,
         sizes: Sizes,
-        pieces: [&str; 2],
+        pieces: [&str; PIECES],
         x: f32,
         mut target: Option<(&mut Canvas, i64, Pixel)>,
     ) -> f32 {
@@ -1184,7 +1327,7 @@ impl Smooth {
                 .get(style, character)
                 .map_or(0.0, |held| held.advance);
             // Past the middle of the character, the boundary after it is the nearer.
-            if reach + advance / 2.0 > x {
+            if reach + advance / HALVES_F32 > x {
                 return at;
             }
             reach += advance;
@@ -1357,7 +1500,8 @@ fn paint_glyph(
 ) {
     let left = origin.floor();
     // The quarter of a pixel the glyph starts at; its line on the grid of pixels.
-    let step = (((origin - left) * SUBPIXEL_STEPS as f32) as usize).min(SUBPIXEL_STEPS - 1);
+    let steps = glyphs.steps();
+    let step = (((origin - left) * steps as f32) as usize).min(steps - 1);
     let key = GlyphKey {
         font: font.0.id(),
         index: font.1,
@@ -1431,7 +1575,7 @@ fn nearest_cluster(layout: &Layout<()>, x: f32) -> usize {
     while let Some(current) = cluster {
         let advance = current.advance();
         // Past the middle of the cluster, the boundary after it is the nearer.
-        if reach + advance / 2.0 > x {
+        if reach + advance / HALVES_F32 > x {
             return current.text_range().start;
         }
         reach += advance;

@@ -9,6 +9,7 @@ use super::scroll::{Rows, Scroller};
 use super::surface::{Closes, Side, Surface};
 use super::{Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
+use crate::numbers::TWICE;
 use crate::text::{Cut, Style, Text};
 
 /// A line of a flyout of the status bar: its words, and the share done of a task (none for a line
@@ -77,7 +78,7 @@ impl StatusFlyout {
     fn rows(&self, look: &Look, size: (i64, i64), count: usize) -> Rows {
         let pad = look.menu_padding;
         Rows {
-            view: Rect::new(pad, pad, size.0 - 2 * pad, size.1 - 2 * pad),
+            view: Rect::new(pad, pad, size.0 - TWICE * pad, size.1 - TWICE * pad),
             pitch: look.control + look.menu_gap,
             count,
             offset: self.scroller.offset,
@@ -88,8 +89,8 @@ impl StatusFlyout {
     pub fn surface(&self, look: &Look, count: usize) -> Option<Surface> {
         let anchor = self.anchor?;
         let pad = look.menu_padding;
-        let one = look.control + 2 * pad;
-        let whole = self.rows(look, (0, 0), count).content() + 2 * pad;
+        let one = look.control + TWICE * pad;
+        let whole = self.rows(look, (0, 0), count).content() + TWICE * pad;
         let width = look.flyout_width;
         Some(Surface {
             anchor,
@@ -156,7 +157,7 @@ impl StatusFlyout {
             let inner = Rect::new(
                 row.x + look.button_padding,
                 row.y,
-                (row.w - 2 * look.button_padding).max(0),
+                (row.w - TWICE * look.button_padding).max(0),
                 row.h,
             );
             match line {

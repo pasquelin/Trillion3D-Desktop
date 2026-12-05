@@ -22,7 +22,12 @@ pub(super) const COMMAND: Mods = Mods::NONE.with_command(true);
 /// The text at `scale`: the fonts of the system, or the font of dots where they are missing (the
 /// controls work the same).
 pub fn text(scale: f64) -> Text {
-    let mut text = Text::load(Path::new(SYSTEM_FONT));
+    text_with(scale, &crate::settings::TextValues::default())
+}
+
+/// The text at `scale` made with `values`.
+pub fn text_with(scale: f64, values: &crate::settings::TextValues) -> Text {
+    let mut text = Text::load(Path::new(SYSTEM_FONT), values);
     text.prepare(scale);
     text
 }
@@ -47,6 +52,10 @@ pub(super) fn drag(from: (f32, f32), to: (f32, f32), mods: Mods) -> [Event<'stat
         Event::Up(to, mods),
     ]
 }
+
+/// The band of the tabs of documents of the editor, at one pixel a point: the tab and its air
+/// above and below, 40 points (the editor's own measure, which the tests of the tabs lay them in).
+pub(super) const TAB_BAND: i64 = 40;
 
 /// Writes `canvas` where the variable of the environment `name` says, if it is set: a sheet to be
 /// looked at.

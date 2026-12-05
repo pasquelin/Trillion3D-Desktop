@@ -7,6 +7,7 @@
 use super::{ButtonState, Look, Rect, ToolButton, ToolHost, paint};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
+use crate::numbers::HALVES;
 use crate::text::Text;
 
 /// The drawing of a drag of an icon of a rail.
@@ -43,7 +44,10 @@ impl RailDrag {
     /// it is carried away.
     pub fn draw_ghost(canvas: &mut Canvas, (text, look): (&Text, &Look), icon: Icon, rect: Rect) {
         let (side, _) = ToolButton::sizes(look, ToolHost::Rail);
-        let corner = (rect.x + (rect.w - side) / 2, rect.y + (rect.h - side) / 2);
+        let corner = (
+            rect.x + (rect.w - side) / HALVES,
+            rect.y + (rect.h - side) / HALVES,
+        );
         let ink = crate::canvas::mix(look.chassis, look.muted, look.rail_ghost_share);
         ToolButton::draw_kept(
             canvas,
@@ -77,7 +81,7 @@ impl RailDrag {
         at: (i64, i64),
     ) {
         let (side, _) = ToolButton::sizes(look, ToolHost::Rail);
-        let corner = (at.0 - side / 2, at.1 - side / 2);
+        let corner = (at.0 - side / HALVES, at.1 - side / HALVES);
         let (shade, blur, drop) = look.furniture_shadow;
         let square = Rect::new(corner.0, corner.1, side, side);
         shadow.draw(canvas, square, look.radius_middle, (blur, drop), shade);
@@ -101,7 +105,7 @@ mod tests {
     #[test]
     fn the_veil_over_the_zone_of_arrival_takes_the_corners_of_a_panel_its_dashes_round_them() {
         for scale in [1.0, 2.0] {
-            let look = Look::chart(scale);
+            let look = Look::chart(&crate::settings::LookValues::default(), scale);
             let rect = Rect::new(4, 4, 120, 90);
             let (mut veiled, mut card) = (canvas(128, 98), canvas(128, 98));
             let ground = veiled.pixel(0, 0);
@@ -140,7 +144,10 @@ mod tests {
 
     #[test]
     fn the_ghost_of_an_icon_carried_is_its_glyph_faded_where_it_stood() {
-        let (look, text) = (Look::chart(1.0), text(1.0));
+        let (look, text) = (
+            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            text(1.0),
+        );
         let rect = Rect::new(0, 0, look.rail_button.0, look.rail_button.0);
         let (mut ghost, mut icon) = (canvas(40, 40), canvas(40, 40));
         Ground::window(&mut ghost, &look, Rect::new(0, 0, 40, 40));

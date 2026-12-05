@@ -11,6 +11,7 @@
 use super::{ButtonState, Event, Intent, Look, Rect, ToolButton, ToolHost};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
+use crate::numbers::{HALVES, TWICE};
 use crate::text::{Cut, Style, Text};
 
 /// Whether the system puts the buttons of a window in its head (macOS: at its start, with its own
@@ -28,8 +29,11 @@ pub enum WindowButton {
     Zoom,
 }
 
-/// The order of the buttons from the end of the head.
-const BUTTONS: [(WindowButton, Icon); 3] = [
+/// Fixed (structure): the buttons of a window other than the main one: close, zoom, put away.
+const WINDOW_BUTTONS: usize = 3;
+
+/// Fixed (format): the order of the buttons from the end of the head.
+const BUTTONS: [(WindowButton, Icon); WINDOW_BUTTONS] = [
     (WindowButton::Close, Icon::Close),
     (WindowButton::Zoom, Icon::Square),
     (WindowButton::Minimize, Icon::Minus),
@@ -80,7 +84,7 @@ pub struct WindowHead {
     /// How many of the buttons of [`BUTTONS`] it draws, from the end.
     count: usize,
     /// The buttons of the window it draws, in the order of [`BUTTONS`].
-    buttons: [ButtonState; 3],
+    buttons: [ButtonState; WINDOW_BUTTONS],
 }
 
 impl WindowHead {
@@ -88,7 +92,7 @@ impl WindowHead {
     pub const WINDOW: Self = Self {
         main: false,
         count: BUTTONS.len(),
-        buttons: [ButtonState::AT_REST; 3],
+        buttons: [ButtonState::AT_REST; WINDOW_BUTTONS],
     };
 
     /// The head of a dialog: it only closes.
@@ -125,11 +129,11 @@ impl WindowHead {
         }
         let (side, _) = ToolButton::sizes(look, ToolHost::Header);
         let index = i64::try_from(index).ok()?;
-        let x = width - look.gap / 2 - (index + 1) * side;
+        let x = width - look.gap / HALVES - (index + 1) * side;
         Some(ToolButton::rect(
             look,
             ToolHost::Header,
-            (x, (look.title_bar - side) / 2),
+            (x, (look.title_bar - side) / HALVES),
         ))
     }
 
@@ -206,9 +210,9 @@ impl WindowHead {
                 .max()
                 .unwrap_or_default();
             let room = look.window_title_room.max(drawn);
-            let fitted = text.fit_cut(Style::Title, title, (width - 2 * room).max(0), Cut::End);
+            let fitted = text.fit_cut(Style::Title, title, (width - TWICE * room).max(0), Cut::End);
             let at = (
-                (width - fitted.width()) / 2,
+                (width - fitted.width()) / HALVES,
                 text.centred(Style::Title, 0, height),
             );
             text.draw_fitted(canvas, at, Style::Title, look.text, fitted);

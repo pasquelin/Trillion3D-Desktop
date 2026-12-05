@@ -7,6 +7,7 @@ use super::pointer::Pointer;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
+use crate::numbers::{HALVES, HALVES_F32, TWICE};
 use crate::text::Text;
 
 /// Takes `event` for a control that turns at `rect`, on if `on`, unless `disabled`: gives
@@ -59,7 +60,7 @@ impl Toggle {
         let (width, height) = look.toggle;
         Rect::new(
             row.right() - padding - width,
-            row.y + (row.h - height) / 2,
+            row.y + (row.h - height) / HALVES,
             width,
             height,
         )
@@ -74,13 +75,13 @@ impl Toggle {
         paint::rounded(
             canvas,
             rect,
-            rect.h / 2,
+            rect.h / HALVES,
             Some(look.faded(look.panel, disabled)),
             Some((ink, look.edge)),
         );
-        let inset = 2 * look.edge;
-        let radius = (rect.h - 2 * inset) as f32 / 2.0;
-        let center_y = rect.y as f32 + rect.h as f32 / 2.0;
+        let inset = TWICE * look.edge;
+        let radius = (rect.h - TWICE * inset) as f32 / HALVES_F32;
+        let center_y = rect.y as f32 + rect.h as f32 / HALVES_F32;
         let center_x = if on {
             rect.right() as f32 - inset as f32 - radius
         } else {
@@ -122,7 +123,7 @@ impl Checkbox {
     /// The box at the start of `row`, centred across it: the side of a box to check.
     pub fn at_start(look: &Look, row: Rect) -> Rect {
         let side = look.tick;
-        Rect::new(row.x, row.y + (row.h - side) / 2, side, side)
+        Rect::new(row.x, row.y + (row.h - side) / HALVES, side, side)
     }
 
     /// Draws the box in `rect`, ticked if `on`: as the web editor's small box, its ground clear, its
@@ -143,8 +144,8 @@ impl Checkbox {
             text.icon(
                 canvas,
                 Icon::Check,
-                rect.x + (rect.w - side) / 2,
-                rect.y + (rect.h - side) / 2,
+                rect.x + (rect.w - side) / HALVES,
+                rect.y + (rect.h - side) / HALVES,
                 side,
                 look.faded(look.text, disabled),
             );
@@ -182,7 +183,10 @@ mod tests {
 
     #[test]
     fn a_box_to_check_shows_its_mark_in_the_ink_of_text_only_when_ticked() {
-        let (look, text) = (Look::chart(2.0), test_kit::text(2.0));
+        let (look, text) = (
+            Look::chart(&crate::settings::LookValues::default(), 2.0),
+            test_kit::text(2.0),
+        );
         let rect = Checkbox::at_start(&look, Rect::new(0, 0, 80, look.control));
         assert_eq!((rect.w, rect.h), (look.tick, look.tick));
         let drawn = |on: bool, disabled: bool| {

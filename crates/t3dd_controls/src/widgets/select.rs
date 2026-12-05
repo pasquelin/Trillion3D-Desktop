@@ -9,6 +9,7 @@ use super::surface::Surface;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
+use crate::numbers::{HALVES, TWICE};
 use crate::text::{Cut, Text};
 
 /// The state of a select, kept by the caller with the index chosen.
@@ -173,7 +174,7 @@ impl Select {
             .map(|option| text.width(look.field_style, option))
             .max()
             .unwrap_or_default();
-        widest + 2 * look.button_padding + look.list_chevron_gap + look.glyph_small
+        widest + TWICE * look.button_padding + look.list_chevron_gap + look.glyph_small
     }
 
     /// Draws the field of the select at `rect`, showing `label`.
@@ -232,7 +233,7 @@ impl Select {
             canvas,
             Icon::ChevronDown,
             chevron_x,
-            rect.y + (rect.h - side) / 2,
+            rect.y + (rect.h - side) / HALVES,
             side,
             look.faded(look.muted, disabled),
         );

@@ -10,6 +10,7 @@ use super::choice::Choice;
 use super::{Event, Intent, Key, Look, Rect};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
+use crate::numbers::{HALVES, TWICE};
 use crate::text::{Cut, Style, Text};
 
 /// The words of a crumb: the small text.
@@ -30,7 +31,7 @@ impl Crumbs {
 
     /// The width of a chevron and its spaces, a gap on each side.
     fn joint(look: &Look) -> i64 {
-        look.glyph_small + 2 * look.gap
+        look.glyph_small + TWICE * look.gap
     }
 
     /// The first item of `items` shown in `rect` (those before it give way to an ellipsis).
@@ -116,7 +117,7 @@ impl Crumbs {
                 canvas,
                 Icon::ChevronRight,
                 x + look.gap,
-                rect.y + (rect.h - side) / 2,
+                rect.y + (rect.h - side) / HALVES,
                 side,
                 look.muted,
             );

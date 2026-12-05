@@ -6,8 +6,21 @@
 //!
 //! Nothing is allocated: the path is read in place, each piece handed over as soon as it is read.
 
+use crate::numbers::{BACKWARD_F32, HALVES_F32, TWICE_F32};
+
+/// Fixed (math): the coordinates of a point of the plane, x and y.
+const PLANE: usize = 2;
+
+/// Fixed (math): the reach of the controls of a cubic that follows an arc of a circle: four
+/// thirds of the tangent of a quarter of its angle, times its radius.
+const ARC_REACH: f32 = 4.0 / 3.0;
+
+/// Fixed (math): the quarter of the angle of an arc whose tangent gives the reach of its controls
+/// ([`ARC_REACH`]).
+const ARC_QUARTERS: f32 = 4.0;
+
 /// A point, in the units of the path.
-pub(super) type Point = [f32; 2];
+pub(super) type Point = [f32; PLANE];
 
 /// A piece of an outline.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,8 +42,8 @@ pub(super) fn read(path: &str, put: impl FnMut(Piece)) -> usize {
         at: 0,
         pen: Pen {
             put,
-            current: [0.0; 2],
-            start: [0.0; 2],
+            current: [0.0; PLANE],
+            start: [0.0; PLANE],
             open: false,
             cubic: None,
             quad: None,
@@ -130,7 +143,10 @@ impl<F: FnMut(Piece)> Pen<F> {
     /// The reflection of `control` about the point reached, or that point without one.
     fn reflect(&self, control: Option<Point>) -> Point {
         control.map_or(self.current, |[x, y]| {
-            [2.0 * self.current[0] - x, 2.0 * self.current[1] - y]
+            [
+                TWICE_F32 * self.current[0] - x,
+                TWICE_F32 * self.current[1] - y,
+            ]
         })
     }
 
@@ -148,7 +164,10 @@ impl<F: FnMut(Piece)> Pen<F> {
         }
         let (sin, cos) = turn.to_radians().sin_cos();
         // The middle of the chord, in the axes of the ellipse.
-        let half = [(from[0] - to[0]) / 2.0, (from[1] - to[1]) / 2.0];
+        let half = [
+            (from[0] - to[0]) / HALVES_F32,
+            (from[1] - to[1]) / HALVES_F32,
+        ];
         let x = cos * half[0] + sin * half[1];
         let y = -sin * half[0] + cos * half[1];
         // Radii too small to join the ends grow until they just do.
@@ -160,12 +179,12 @@ impl<F: FnMut(Piece)> Pen<F> {
         }
         let (rx2, ry2) = (rx * rx, ry * ry);
         let spread = rx2 * y * y + ry2 * x * x;
-        let side = if large == sweep { -1.0 } else { 1.0 };
+        let side = if large == sweep { BACKWARD_F32 } else { 1.0 };
         let share = side * ((rx2 * ry2 - spread) / spread).max(0.0).sqrt();
         let (cx, cy) = (share * rx * y / ry, -share * ry * x / rx);
         let center = [
-            cos * cx - sin * cy + (from[0] + to[0]) / 2.0,
-            sin * cx + cos * cy + (from[1] + to[1]) / 2.0,
+            cos * cx - sin * cy + (from[0] + to[0]) / HALVES_F32,
+            sin * cx + cos * cy + (from[1] + to[1]) / HALVES_F32,
         ];
         let first = [(x - cx) / rx, (y - cy) / ry];
         let last = [(-x - cx) / rx, (-y - cy) / ry];
@@ -179,7 +198,7 @@ impl<F: FnMut(Piece)> Pen<F> {
         let pieces = (span.abs() / std::f32::consts::FRAC_PI_2).ceil().max(1.0);
         let step = span / pieces;
         // How far along its tangent each control stands from its end, a share of the radius.
-        let reach = 4.0 / 3.0 * (step / 4.0).tan();
+        let reach = ARC_REACH * (step / ARC_QUARTERS).tan();
         // A point of the ellipse and its tangent, from the sine and cosine of its angle.
         let on = |(s, c): (f32, f32)| {
             [
@@ -280,7 +299,11 @@ impl<F: FnMut(Piece)> Reader<'_, F> {
     fn point(&mut self, relative: bool) -> Option<Point> {
         let x = self.number()?;
         let y = self.number()?;
-        let base = if relative { self.pen.current } else { [0.0; 2] };
+        let base = if relative {
+            self.pen.current
+        } else {
+            [0.0; PLANE]
+        };
         Some([base[0] + x, base[1] + y])
     }
 

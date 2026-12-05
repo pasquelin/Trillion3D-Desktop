@@ -7,6 +7,7 @@ use super::empty::{Align, draw_lines, lines_height};
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
+use crate::numbers::{HALVES, HALVES_F32, TWICE};
 use crate::text::{Cut, Text};
 
 /// The engine of one answer out of `count`, the places of the answers given by the caller.
@@ -122,7 +123,8 @@ impl RadioList {
         let (_, words) = Self::words(look, Rect::new(0, 0, width, 0));
         let style = look.caption.1;
         let help = lines_height(text, style, about, words.min(look.legend_width));
-        2 * look.setting_padding + (text.line_height(style) + help).max(look.round.0 + look.tick)
+        TWICE * look.setting_padding
+            + (text.line_height(style) + help).max(look.round.0 + look.tick)
     }
 
     /// The height of the list of `rounds` `width` wide.
@@ -219,11 +221,11 @@ impl RadioList {
             let at = Self::round(look, line);
             let filled = index == chosen;
             let edge = if filled { look.text } else { rest };
-            paint::rounded(canvas, at, at.w / 2, None, Some((edge, look.edge)));
+            paint::rounded(canvas, at, at.w / HALVES, None, Some((edge, look.edge)));
             if filled {
                 let middle = (
-                    (at.x as f32) + at.w as f32 / 2.0,
-                    (at.y as f32) + at.h as f32 / 2.0,
+                    (at.x as f32) + at.w as f32 / HALVES_F32,
+                    (at.y as f32) + at.h as f32 / HALVES_F32,
                 );
                 paint::disc(canvas, middle, at.w as f32 * dot, look.text);
             }
@@ -275,7 +277,10 @@ mod tests {
 
     #[test]
     fn a_list_of_rounds_lays_each_of_its_lines_once_to_find_the_one_under_the_pointer() {
-        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let (look, text) = (
+            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            test_kit::text(1.0),
+        );
         // The font of dots counts no layout: without the font of the system, nothing to see.
         if !text.smooth() {
             return;

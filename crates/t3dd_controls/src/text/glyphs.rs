@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 
+use crate::numbers::TWICE_USIZE;
 use ab_glyph_rasterizer::{Point, Rasterizer, point};
 use parley::fontique::Blob;
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
@@ -23,9 +24,10 @@ use skrifa::outline::{
 };
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 
-/// Fixed (quality): the positions within a pixel a glyph is rasterized at, across. Four steps of a
-/// quarter of a pixel: the spacing laid out stays, to a quarter of a pixel.
-pub(super) const SUBPIXEL_STEPS: usize = 4;
+/// Setting default (controls.text.subpixel_steps): the positions within a pixel a glyph is
+/// rasterized at, across. Four steps of a quarter of a pixel: the spacing laid out stays, to a
+/// quarter of a pixel.
+pub const SUBPIXEL_STEPS: u32 = 4;
 
 /// Fixed (format): the coordinates of variation of a font read at most.
 pub(super) const MAX_COORDS: usize = 16;
@@ -148,11 +150,12 @@ impl Generation {
     }
 }
 
-/// Fixed (behaviour): a generation where more than one glyph in this many was forgotten just
+/// Setting default (controls.text.cache_regrets_share): a generation where more than one glyph in
+/// this many was forgotten just
 /// before it began does not hold what is drawn: the cache grows. Scrolling through new text
 /// forgets nothing it draws again; drawing more than a generation holds, again and again,
 /// forgets what it draws next.
-const REGRETS_SHARE: usize = 8;
+pub const REGRETS_SHARE: u32 = 8;
 
 /// The two generations of glyphs, and their bounds.
 struct Generations {
@@ -170,6 +173,8 @@ struct Generations {
     /// The glyphs rasterized again since the current generation began, that the generation
     /// forgotten last held.
     regrets: usize,
+    /// The share of regrets past which the cache grows: one glyph in this many.
+    regrets_share: usize,
 }
 
 impl Generations {
@@ -190,10 +195,10 @@ impl Generations {
         if self.current.fits(self.bound, bytes) {
             return;
         }
-        if REGRETS_SHARE * self.regrets > self.bound.0 && self.bound != self.most {
+        if self.regrets_share * self.regrets > self.bound.0 && self.bound != self.most {
             self.bound = (
-                (2 * self.bound.0).min(self.most.0),
-                (2 * self.bound.1).min(self.most.1),
+                (TWICE_USIZE * self.bound.0).min(self.most.0),
+                (TWICE_USIZE * self.bound.1).min(self.most.1),
             );
             eprintln!(
                 "p2-apercu: the glyphs drawn do not fit the cache: it grows to {} glyphs",
@@ -220,6 +225,8 @@ pub(super) struct Glyphs {
     hinters: Hinters,
     /// The rasterizer, reused.
     raster: Rasterizer,
+    /// The positions within a pixel a glyph is rasterized at, across.
+    steps: usize,
     /// The glyphs rasterized so far.
     #[cfg(test)]
     rasterized: usize,
@@ -227,9 +234,15 @@ pub(super) struct Glyphs {
 
 impl Glyphs {
     /// An empty cache of two generations of up to `bound` glyphs and bytes of coverage each,
-    /// growing to `most` when what is drawn does not fit, and of `hinters` hinting instances. Off
-    /// the images: it allocates its bounds.
-    pub(super) fn new(bound: (usize, usize), most: (usize, usize), hinters: usize) -> Self {
+    /// growing to `most` when what is drawn does not fit (when more than one glyph in
+    /// `regrets_share` was forgotten just before), and of `hinters` hinting instances, each glyph
+    /// rasterized at one of `steps` positions within a pixel. Off the images: it allocates its
+    /// bounds.
+    pub(super) fn new(
+        (bound, most): ((usize, usize), (usize, usize)),
+        hinters: usize,
+        (steps, regrets_share): (usize, usize),
+    ) -> Self {
         let (bound, hinters) = ((bound.0.max(1), bound.1), hinters.max(1));
         Self {
             generations: Generations {
@@ -239,6 +252,7 @@ impl Glyphs {
                 bound,
                 most: (most.0.max(bound.0), most.1.max(bound.1)),
                 regrets: 0,
+                regrets_share: regrets_share.max(1),
             },
             hinters: Hinters {
                 kept: Vec::with_capacity(hinters),
@@ -246,9 +260,15 @@ impl Glyphs {
                 next: 0,
             },
             raster: Rasterizer::new(0, 0),
+            steps: steps.max(1),
             #[cfg(test)]
             rasterized: 0,
         }
+    }
+
+    /// The positions within a pixel a glyph is rasterized at, across.
+    pub(super) fn steps(&self) -> usize {
+        self.steps
     }
 
     /// Empties the cache; its storage stays.
@@ -331,6 +351,7 @@ impl Glyphs {
             generations,
             hinters,
             raster,
+            steps,
             ..
         } = self;
         let hinter = hinters.get(
@@ -344,7 +365,7 @@ impl Glyphs {
             None => DrawSettings::unhinted(size, location),
         };
         // First the bounds, then the coverage, moved by the quarter of a pixel.
-        let shift = f32::from(key.step) / SUBPIXEL_STEPS as f32;
+        let shift = f32::from(key.step) / *steps as f32;
         let mut bounds = Bounds::default();
         outline.draw(settings(), &mut bounds).ok()?;
         if bounds.empty() {

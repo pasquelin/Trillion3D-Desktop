@@ -6,14 +6,19 @@
 
 use super::{ButtonState, Event, Intent, Key, Look, Mods, Rect, Small, paint};
 use crate::canvas::Canvas;
+use crate::numbers::{HALVES, TWICE};
 use crate::text::{Cut, Text};
+
+/// Fixed (structure): the keys of modification a shortcut names: Shift, Command (Control
+/// elsewhere) and Option (Alt elsewhere).
+pub const MODIFIER_KEYS: usize = 3;
 
 /// The names of the keys, from the table of labels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyWords<'a> {
     /// The names of Shift, Command (Control elsewhere) and Option (Alt elsewhere), in this order;
     /// drawn Command, Option, Shift before the key.
-    pub mods: [&'a str; 3],
+    pub mods: [&'a str; MODIFIER_KEYS],
     /// The names of the keys that are not a letter.
     pub keys: &'a [(Key, &'a str)],
 }
@@ -141,9 +146,9 @@ impl KeyCapture {
             help
         };
         let style = look.shortcut_style;
-        let room = (rect.w - 2 * look.button_padding).max(0);
+        let room = (rect.w - TWICE * look.button_padding).max(0);
         let fitted = text.fit_cut(style, words, room, Cut::End);
-        let left = rect.x + (rect.w - fitted.width()) / 2;
+        let left = rect.x + (rect.w - fitted.width()) / HALVES;
         text.draw_fitted(
             canvas,
             (left, text.centred(style, rect.y, rect.h)),

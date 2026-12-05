@@ -20,7 +20,15 @@ use super::{
 };
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
+use crate::numbers::{HALVES, TWICE};
 use crate::text::Text;
+
+/// Fixed (structure): the words of a span between two numbers: the word of each end (« from »,
+/// « to ») and the unit.
+pub const SPAN_WORDS: usize = 3;
+
+/// Fixed (structure): the ends of a span between two numbers, its start and its end.
+pub const SPAN_ENDS: usize = 2;
 
 /// The kind of a field of a schema, and what its control needs.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,7 +47,7 @@ pub enum FormKind {
     Colour,
     /// A span between two numbers of `spec` read as a sentence, « from \[256\] m to \[512\] m »: in
     /// each half of the control its word (« from », « to »), its number, its unit (the third word).
-    Span(NumberSpec, [&'static str; 3]),
+    Span(NumberSpec, [&'static str; SPAN_WORDS]),
 }
 
 /// A value of a field.
@@ -109,7 +117,7 @@ enum Control {
     /// Kept apart: it holds its picker, far larger than the other controls.
     Colour(Box<ColorField>),
     /// A span: its start, its end.
-    Span([NumberField; 2]),
+    Span([NumberField; SPAN_ENDS]),
 }
 
 /// The state of a form, kept by the caller: a control per field, holding its value.
@@ -196,15 +204,15 @@ fn fits(kind: FormKind, value: FormValue<'_>) -> bool {
 fn span_halves(
     (text, look): (&Text, &Look),
     control: Rect,
-    words: [&str; 3],
-) -> [(i64, Rect, i64); 2] {
-    let half = ((control.w - look.gap) / 2).max(0);
+    words: [&str; SPAN_WORDS],
+) -> [(i64, Rect, i64); SPAN_ENDS] {
+    let half = ((control.w - look.gap) / HALVES).max(0);
     let unit = text.width(look.field_style, words[2]);
     let lay = |x: i64, word: &str| {
         let start = x + text.width(look.field_style, word) + look.gap;
-        let end = x + half - unit - look.gap / 2;
+        let end = x + half - unit - look.gap / HALVES;
         let number = Rect::new(start, control.y, (end - start).max(0), control.h);
-        (x, number, number.right() + look.gap / 2)
+        (x, number, number.right() + look.gap / HALVES)
     };
     [
         lay(control.x, words[0]),
@@ -377,7 +385,7 @@ impl Form {
             stacked: (
                 text.line_height(look.form_style),
                 text.line_height(look.field_style),
-                2 * TextField::lines_rise(look),
+                TWICE * TextField::lines_rise(look),
             ),
         }
     }
@@ -509,7 +517,7 @@ impl Form {
         }
         let control = line.control;
         // A far end opened by its switch is a word, typed nowhere.
-        let played = 2 - usize::from(self.open_word(index).is_some());
+        let played = SPAN_ENDS - usize::from(self.open_word(index).is_some());
         match self.controls.get(index) {
             Some(Control::Switch(tick, _)) if Checkbox::at_start(look, control).contains(point) => {
                 tick.cursor()

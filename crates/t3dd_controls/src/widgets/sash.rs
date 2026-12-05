@@ -5,6 +5,7 @@
 
 use super::{Cursor, Event, Intent, Key, Look, Rect};
 use crate::canvas::Canvas;
+use crate::numbers::BACKWARD_F64;
 
 /// The direction a handle moves in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,7 +89,7 @@ impl Sash {
             }
             Event::Key(key, mods) if self.focused => {
                 let sign = match (spec.axis, key) {
-                    (SashAxis::Columns, Key::Left) | (SashAxis::Rows, Key::Up) => -1.0,
+                    (SashAxis::Columns, Key::Left) | (SashAxis::Rows, Key::Up) => BACKWARD_F64,
                     (SashAxis::Columns, Key::Right) | (SashAxis::Rows, Key::Down) => 1.0,
                     _ => return Intent::None,
                 };

@@ -215,7 +215,9 @@ pub use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, TreeSpec}
 pub use vector::{VectorField, VectorIntent};
 pub use window::{SYSTEM_BUTTONS, WindowButton, WindowHead, WindowPart};
 
-use crate::canvas::{Pixel, rgb};
+use crate::canvas::{Pixel, rgb, rgb_word, with_alpha};
+use crate::numbers::{AXES, HALVES, PERMILLE_F64};
+use crate::settings::LookValues;
 use crate::text::Style;
 use crate::theme;
 
@@ -259,14 +261,17 @@ impl Rect {
     /// Its middle, on the pixel grid (half its size rounded down): where a press, a move or a
     /// turn of the wheel aimed at it falls.
     pub fn middle(self) -> (f32, f32) {
-        ((self.x + self.w / 2) as f32, (self.y + self.h / 2) as f32)
+        (
+            (self.x + self.w / HALVES) as f32,
+            (self.y + self.h / HALVES) as f32,
+        )
     }
 
     /// The square of side `side` at its end, centred down: a button at the end of a field.
     pub const fn square_at_end(&self, side: i64) -> Self {
         Self::new(
             self.right() - side,
-            self.y + (self.h - side) / 2,
+            self.y + (self.h - side) / HALVES,
             side,
             side,
         )
@@ -662,6 +667,9 @@ pub struct Look {
     pub menu_shortcut_style: Style,
     /// The space between the words of the shortcut of a line of a menu and the words of the line.
     pub menu_shortcut_gap: i64,
+    /// The share of the width of a list its rule between two groups of lines takes, centred, in
+    /// thousandths.
+    pub menu_rule_share: i64,
     /// The tallest a flyout of the status bar or a list of models grows (it scrolls beyond).
     pub flyout_height: i64,
     /// A glyph of a bar of tools.
@@ -748,7 +756,7 @@ pub struct Look {
     /// A warning, a document not saved.
     pub warning: Pixel,
     /// The colors of the axes x, y and z.
-    pub axes: [Pixel; 3],
+    pub axes: [Pixel; AXES],
     /// The shadow of a bar of tools, its alpha its opacity, and its blur and drop.
     pub furniture_shadow: (Pixel, i64, i64),
     /// The space at the start of a band of tabs, and between two panels.
@@ -883,263 +891,221 @@ pub struct Look {
     /// The width of a list to choose from at the end of a bar (the category of a panel of things
     /// to add).
     pub category_width: i64,
+    /// The side of the mark of the program in « About ».
+    pub about_mark: i64,
     /// The mark of the axes over the view, and the readout of the camera under it.
     pub axis_mark: AxisMarkLook,
 }
 
-/// Default (setting): the shadow of a bar of tools, black at 25 % (the chart's `0 1px 2px`).
-const FURNITURE_SHADOW: Pixel = [0, 0, 0, 64];
-/// Default (setting): the accent under the pointer, as the chart gives it.
-const ACCENT_HOVER: Pixel = rgb(0x2a, 0x58, 0xc2);
-/// Default (setting): the opacity of what cannot be played, 40 %.
-const DISABLED_OPACITY: u8 = 102;
-/// Default (setting): the milliseconds a bar of scrolling that shows only while scrolling stays
-/// after the last scroll (the chart does not say it).
-const SCROLL_LINGER: u64 = 1000;
-/// Default (setting): a press on the track of a bar beside its thumb moves the view a page, as a
-/// computer left at its own default does (the host reads the setting of the computer).
-const TRACK_PAGES: bool = true;
-/// Default (setting): the milliseconds within which a second press makes a double click, half a
-/// second, the default of the system where the computer says nothing (the host reads its setting).
-const DOUBLE_CLICK: u64 = 500;
-/// Default (setting): the milliseconds the pointer rests on a line of a list before its submenu
-/// opens, as the web editor waits (short enough to feel at once, long enough that a sweep down the
-/// list opens nothing on its way).
-const SUBMENU_DELAY: u64 = 100;
-/// Default (setting): the milliseconds a menu of a button stays once the pointer has left the
-/// button and the menu, as the web editor waits: the pointer crosses from the button to the menu,
-/// a window of its own, in a few milliseconds; a menu left behind closes almost at once.
-const MENU_GRACE: u64 = 50;
-/// Default (setting): the steps a key moves a slider without a step across its whole length.
-const SLIDER_KEYBOARD_STEPS: f64 = 100.0;
-/// Default (setting): the most steps a bounded number of a form shows a slider for; beyond, it is
-/// typed only.
-const SLIDER_MOST_STEPS: f64 = 1000.0;
-/// Default (setting): the share of a line of a setting its name takes, in thousandths (40 %).
-const SETTING_SHARE: i64 = 400;
-/// Default (setting): the side of a box to check, and the height of a switch, in points.
-const TICK: f64 = 16.0;
-/// Default (setting): the side of the mark of a box to check, in points: the box of the web editor
-/// keeps a quarter of its side around its mark (`p-1` in a box of 16).
-const TICK_MARK: f64 = 8.0;
-/// Default (setting): the size of a flyout of the status bar, in points: its width, and the
-/// tallest it, or a list of models, grows before it scrolls.
-const FLYOUT: f64 = 320.0;
-/// Default (setting): the opacity of the glyph of an empty panel, 40 %.
-const EMPTY_GLYPH_OPACITY: u8 = 102;
-
 impl Look {
-    /// The values of the chart (comfortable density, dark theme) at `scale` pixels to the point.
-    pub fn chart(scale: f64) -> Self {
+    /// The look of `values` (the settings `controls.look.*`; their defaults are the chart:
+    /// comfortable density, dark theme) at `scale` pixels to the point.
+    pub fn chart(values: &LookValues, scale: f64) -> Self {
+        let v = values;
         let px = |points: f64| theme::px(points, scale);
+        let color = rgb_word;
         Self {
             scale,
-            chassis: theme::CHASSIS,
-            panel: theme::PANEL,
-            surface: theme::SURFACE,
-            elevated: theme::ELEVATED,
-            border: theme::BORDER,
-            text: theme::TEXT,
-            muted: theme::MUTED,
-            accent: theme::ACCENT,
-            accent_content: theme::ACCENT_CONTENT,
-            accent_hover: ACCENT_HOVER,
-            project_hover: theme::PROJECT_HOVER,
+            chassis: color(v.chassis),
+            panel: color(v.panel),
+            surface: color(v.surface),
+            elevated: color(v.elevated),
+            border: color(v.border),
+            text: color(v.text),
+            muted: color(v.muted),
+            accent: color(v.accent),
+            accent_content: color(v.accent_content),
+            accent_hover: color(v.accent_hover),
+            project_hover: color(v.project_hover),
             project_button_style: Style::Strong,
-            create: (theme::CREATE, theme::CREATE_HOVER, theme::CREATE_CONTENT),
-            accent_soft: theme::ACCENT_SOFT,
-            disabled_opacity: DISABLED_OPACITY,
-            control: px(theme::CONTROL),
-            control_inline: px(theme::CONTROL_INLINE),
-            rail_button: (px(theme::RAIL_BUTTON), px(theme::RAIL_ICON)),
-            rail_slot: (px(theme::RAIL_SLOT.0), theme::RAIL_SLOT.1),
-            rail_empty_share: theme::RAIL_EMPTY_SHARE,
-            zone_veil_share: theme::ZONE_VEIL_SHARE,
-            rail_ghost_share: theme::RAIL_GHOST_SHARE,
-            panel_head_inset: (px(theme::PANEL_HEAD_INSET.0), px(theme::PANEL_HEAD_INSET.1)),
-            card: (px(theme::CARD.0), px(theme::CARD.1), px(theme::CARD.2)),
-            panel_head_gap: px(theme::PANEL_HEAD_GAP),
-            panel_head_rule: (px(theme::PANEL_HEAD_RULE.0), px(theme::PANEL_HEAD_RULE.1)),
-            tick: px(TICK),
-            tick_mark: px(TICK_MARK),
-            toggle: (px(theme::TOGGLE_WIDTH), px(TICK)),
-            radius_small: px(theme::RADIUS_SMALL),
-            radius_middle: px(theme::RADIUS_MIDDLE),
-            radius_large: px(theme::RADIUS_LARGE),
+            create: (
+                color(v.create),
+                color(v.create_hover),
+                color(v.create_content),
+            ),
+            accent_soft: color(v.accent_soft),
+            disabled_opacity: v.disabled_opacity,
+            control: px(v.control),
+            control_inline: px(v.control_inline),
+            rail_button: (px(v.rail_button), px(v.rail_icon)),
+            rail_slot: (px(v.rail_slot_dash), v.rail_slot_share),
+            rail_empty_share: v.rail_empty_share,
+            zone_veil_share: v.zone_veil_share,
+            rail_ghost_share: v.rail_ghost_share,
+            panel_head_inset: (px(v.panel_head_inset_start), px(v.panel_head_inset_end)),
+            card: (px(v.card_glyph), px(v.card_gap), px(v.card_padding)),
+            panel_head_gap: px(v.panel_head_gap),
+            panel_head_rule: (px(v.panel_head_rule_height), px(v.panel_head_rule_margin)),
+            tick: px(v.tick),
+            tick_mark: px(v.tick_mark),
+            toggle: (px(v.toggle_width), px(v.tick)),
+            radius_small: px(v.radius_small),
+            radius_middle: px(v.radius_middle),
+            radius_large: px(v.radius_large),
             floating: Floating {
                 shadow: (
-                    theme::FLOATING_SHADOW,
-                    px(theme::FLOATING_SHADOW_BLUR),
-                    px(theme::FLOATING_SHADOW_DROP),
+                    with_alpha(color(v.floating_shadow), v.floating_shadow_opacity),
+                    px(v.floating_shadow_blur),
+                    px(v.floating_shadow_drop),
                 ),
             },
-            edge: px(theme::EDGE),
-            parting: (px(theme::PARTING.0), px(theme::PARTING.1)),
-            field_padding: px(theme::FIELD_PADDING),
-            input_padding: px(theme::INPUT_PADDING),
-            search_inset: px(theme::SEARCH_INSET),
+            edge: px(v.edge),
+            parting: (px(v.parting_space), px(v.parting_length)),
+            field_padding: px(v.field_padding),
+            input_padding: px(v.input_padding),
+            search_inset: px(v.search_inset),
             field_edge: crate::canvas::mix(
-                theme::SURFACE,
-                theme::FIELD_EDGE.0,
-                theme::FIELD_EDGE.1,
+                color(v.surface),
+                color(v.field_edge_ink),
+                v.field_edge_share,
             ),
-            button_padding: px(theme::BUTTON_PADDING),
-            gap: px(theme::GAP),
-            menu_padding: px(theme::MENU_PADDING),
-            menu_gap: px(theme::MENU_GAP),
-            menu_min_width: px(theme::MENU_LEAST),
-            menu_most: px(theme::MENU_MOST),
+            button_padding: px(v.button_padding),
+            gap: px(v.gap),
+            menu_padding: px(v.menu_padding),
+            menu_gap: px(v.menu_gap),
+            menu_min_width: px(v.menu_least),
+            menu_most: px(v.menu_most),
             menu_shortcut_style: Style::Caption,
-            menu_shortcut_gap: px(theme::MENU_SHORTCUT_GAP),
-            flyout_height: px(FLYOUT),
-            glyph_bar: px(theme::ICON_BAR),
-            glyph_row: px(theme::ICON_SMALL),
-            glyph_small: px(theme::ICON_TINY),
-            axis_band: px(theme::AXIS_BAND),
-            letter_slot: (px(theme::GAP), px(theme::GAP)),
-            slider_rail: px(theme::SLIDER.0),
-            slider_thumb: px(theme::SLIDER.1),
-            slider_keyboard_steps: SLIDER_KEYBOARD_STEPS,
-            slider_most_steps: SLIDER_MOST_STEPS,
+            menu_shortcut_gap: px(v.menu_shortcut_gap),
+            menu_rule_share: v.menu_rule_share,
+            flyout_height: px(v.flyout),
+            glyph_bar: px(v.icon_bar),
+            glyph_row: px(v.icon_small),
+            glyph_small: px(v.icon_tiny),
+            axis_band: px(v.axis_band),
+            letter_slot: (px(v.gap), px(v.gap)),
+            slider_rail: px(v.slider_rail),
+            slider_thumb: px(v.slider_thumb),
+            slider_keyboard_steps: v.slider_keyboard_steps,
+            slider_most_steps: v.slider_most_steps,
             scroll_thumb: (
-                px(theme::SCROLL_THUMB.0),
-                px(theme::SCROLL_THUMB.1),
-                px(theme::SCROLL_THUMB.2),
+                px(v.scroll_thumb_width),
+                px(v.scroll_thumb_held_width),
+                px(v.scroll_thumb_least),
             ),
-            scroll_inset: px(theme::SCROLL_THUMB.3),
-            scroll_ink: {
-                let mut ink = theme::TEXT;
-                ink[3] = theme::SCROLL_THUMB.4;
-                ink
-            },
-            scroll_room: px(theme::SCROLL_ROOM),
+            scroll_inset: px(v.scroll_inset),
+            scroll_ink: with_alpha(color(v.text), v.scroll_ink_share),
+            scroll_room: px(v.scroll_room),
             scroll_shown: ScrollShown::Always,
-            scroll_linger: SCROLL_LINGER,
-            track_pages: TRACK_PAGES,
-            double_click: DOUBLE_CLICK,
-            submenu_delay: SUBMENU_DELAY,
-            menu_grace: MENU_GRACE,
-            drag_threshold: (theme::DRAG_SLACK * scale) as f32,
-            shift_factor: theme::FAST_STEPS,
+            scroll_linger: v.scroll_linger_ms,
+            track_pages: v.track_pages,
+            double_click: v.double_click_ms,
+            submenu_delay: v.submenu_delay_ms,
+            menu_grace: v.menu_grace_ms,
+            drag_threshold: (v.drag_slack * scale) as f32,
+            shift_factor: v.fast_steps,
             decimal: ',',
             right_to_left: false,
-            tooltip_delay: theme::TOOLTIP_DELAY,
-            tooltip_offset: px(theme::TOOLTIP.0),
-            tooltip_padding: (px(theme::TOOLTIP.1), px(theme::TOOLTIP.2)),
-            tooltip_most: px(theme::TOOLTIP.3),
+            tooltip_delay: v.tooltip_delay_ms,
+            tooltip_offset: px(v.tooltip_offset),
+            tooltip_padding: (px(v.tooltip_padding_across), px(v.tooltip_padding_down)),
+            tooltip_most: px(v.tooltip_most),
             field_style: Style::Label,
             form_style: Style::Row,
             value_style: Style::Figures,
             button_style: Style::Button,
             menu_style: Style::Label,
             section_style: Style::Section,
-            danger: theme::DANGER,
-            warning: theme::WARNING,
-            axes: [theme::AXIS_X, theme::AXIS_Y, theme::AXIS_Z],
+            danger: color(v.danger),
+            warning: color(v.warning),
+            axes: [color(v.axis_x), color(v.axis_y), color(v.axis_z)],
             furniture_shadow: (
-                FURNITURE_SHADOW,
-                px(theme::FURNITURE_SHADOW_BLUR),
-                px(theme::FURNITURE_SHADOW_DROP),
+                with_alpha(color(v.furniture_shadow), v.furniture_shadow_opacity),
+                px(v.furniture_shadow_blur),
+                px(v.furniture_shadow_drop),
             ),
-            gutter: px(theme::GUTTER),
-            tab_margin: (px(theme::TAB_MARGIN.0), px(theme::TAB_MARGIN.1)),
-            tab_padding: px(theme::TAB_PADDING),
-            tab_close: (px(theme::TAB_CLOSE.0), px(theme::TAB_CLOSE.1)),
-            indent: px(theme::INDENT),
-            row_padding: px(theme::ROW_PADDING),
-            label_share: ((theme::LABEL_SHARE * 1000.0) as i64, px(theme::LABEL_MAX)),
-            line_actions: theme::LINE_ACTIONS,
+            gutter: px(v.gutter),
+            tab_margin: (px(v.tab_margin_down), px(v.tab_margin_across)),
+            tab_padding: px(v.tab_padding),
+            tab_close: (px(v.tab_close), px(v.tab_close_room)),
+            indent: px(v.indent),
+            row_padding: px(v.row_padding),
+            label_share: ((v.label_share * PERMILLE_F64) as i64, px(v.label_max)),
+            line_actions: v.line_actions,
             field_columns: (
-                px(theme::FIELD_GLYPH),
-                px(theme::FIELD_GAP),
-                theme::FIELD_TOOLS,
-                px(theme::FIELD_TOOL),
+                px(v.field_glyph),
+                px(v.field_gap),
+                v.field_tools,
+                px(v.field_tool),
             ),
-            // The preview draws at the normal density.
-            field_narrow: (px(theme::FIELD_FOLD_ROW.0), px(theme::FIELD_YIELD_ROW.0)),
-            label_glyph_gap: px(theme::LABEL_GLYPH_GAP),
-            readout_width: px(theme::READOUT_WIDTH),
-            swatch: (px(theme::SWATCH.0), px(theme::SWATCH.1)),
-            picker: (
-                px(theme::PICKER.0),
-                px(theme::PICKER.1),
-                px(theme::PICKER.2),
-            ),
-            progress: (px(theme::PROGRESS.0), px(theme::PROGRESS.1)),
-            status_progress: px(theme::STATUS_PROGRESS),
-            flyout_width: px(FLYOUT),
-            empty_glyph: (px(theme::ICON_EMPTY), EMPTY_GLYPH_OPACITY),
-            empty_width: px(theme::EMPTY_WIDTH),
-            sash_step: px(theme::SASH_STEP),
-            title_bar: px(theme::TITLE_BAR),
-            window_title_room: px(theme::WINDOW_TITLE_ROOM),
+            field_narrow: (px(v.field_fold_row), px(v.field_yield_row)),
+            label_glyph_gap: px(v.label_glyph_gap),
+            readout_width: px(v.readout_width),
+            swatch: (px(v.swatch_width), px(v.swatch_inset)),
+            picker: (px(v.picker_width), px(v.picker_square), px(v.picker_hues)),
+            progress: (px(v.progress_height), px(v.progress_width)),
+            status_progress: px(v.status_progress),
+            flyout_width: px(v.flyout),
+            empty_glyph: (px(v.icon_empty), v.empty_glyph_opacity),
+            empty_width: px(v.empty_width),
+            sash_step: px(v.sash_step),
+            title_bar: px(v.title_bar),
+            window_title_room: px(v.window_title_room),
             window_bar: 0,
-            nav: (px(theme::NAV.0), px(theme::NAV.1), px(theme::NAV.2)),
-            nav_rule: theme::ELEVATED,
-            setting_padding: px(theme::SETTING_PADDING),
-            setting_share: SETTING_SHARE,
+            nav: (px(v.nav_width), px(v.nav_padding), px(v.nav_line_inset)),
+            nav_rule: color(v.elevated),
+            setting_padding: px(v.setting_padding),
+            setting_share: v.setting_share,
             setting_controls: SettingControls {
-                most: px(theme::SETTING_CONTROL_MOST),
-                field: px(theme::SETTING_FIELD),
-                slider: (px(theme::SETTING_SLIDER.0), px(theme::SETTING_SLIDER.1)),
-                shortcut: px(theme::SHORTCUT_BUTTON),
-                swatch: px(theme::SETTING_SWATCH),
+                most: px(v.setting_control_most),
+                field: px(v.setting_field),
+                slider: (px(v.setting_slider), px(v.setting_slider_value)),
+                shortcut: px(v.shortcut_button),
+                swatch: px(v.setting_swatch),
             },
             setting_style: Style::Button,
             caption: (
-                crate::canvas::mix(theme::CHASSIS, theme::TEXT, theme::CAPTION_SHARE),
+                crate::canvas::mix(color(v.chassis), color(v.text), v.caption_share),
                 Style::Row,
             ),
             round: (
-                px(theme::ROUND.0),
-                theme::ROUND.1,
-                crate::canvas::mix(theme::CHASSIS, theme::TEXT, theme::ROUND.2),
+                px(v.round_drop),
+                v.round_dot_share,
+                crate::canvas::mix(color(v.chassis), color(v.text), v.round_edge_share),
             ),
-            window_button: px(theme::WINDOW_BUTTON),
-            picture_glyph: theme::PICTURE_GLYPH_SHARE,
-            field_label_gap: px(theme::FIELD_LABEL_GAP),
-            folder_columns: (px(theme::FOLDER_COLUMNS.0), px(theme::FOLDER_COLUMNS.1)),
-            modified_mark: px(theme::MODIFIED_MARK),
-            chip_padding: px(theme::CHIP_PADDING),
+            window_button: px(v.window_button),
+            picture_glyph: v.picture_glyph_share,
+            field_label_gap: px(v.field_label_gap),
+            folder_columns: (px(v.folder_column), px(v.folder_columns_least)),
+            modified_mark: px(v.modified_mark),
+            chip_padding: px(v.chip_padding),
             chip_style: Style::Row,
             shortcut_style: Style::Shortcut,
-            quiet_hover: crate::canvas::mix(theme::PANEL, rgb(0, 0, 0), theme::QUIET_HOVER_SHARE),
-            danger_content: theme::DANGER_CONTENT,
-            legend_width: px(theme::LEGEND_WIDTH),
-            dialog_padding: px(theme::DIALOG_PADDING),
-            tile_row: px(theme::TILE_ROW),
-            tile_mark: (px(theme::TILE_MARK.0), px(theme::TILE_MARK.1)),
-            row_gap: px(theme::ROW_GAP),
-            row_clear: px(theme::ROW_CLEAR),
-            list_inset: (px(theme::LIST_INSET.0), px(theme::LIST_INSET.1)),
-            section_foot: px(theme::SECTION_FOOT),
-            tile: (px(theme::TILE.0), px(theme::TILE.1), px(theme::TILE.2)),
-            card_glyph: px(theme::PREVIEW_GLYPH),
-            tile_tint: theme::TILE_SHARE,
-            ghost_hover: theme::GHOST_HOVER,
-            window_grip: px(theme::WINDOW_GRIP),
-            tile_step: px(theme::TILE_STEP),
-            header_search: (px(theme::PANEL_SEARCH.0), px(theme::PANEL_SEARCH.1)),
-            labelled_tool: (px(theme::LABELLED_TOOL.0), px(theme::LABELLED_TOOL.1)),
-            bar_list: (px(theme::BAR_LIST.0), px(theme::BAR_LIST.1)),
-            list_chevron_gap: px(theme::LIST_CHEVRON_GAP),
-            category_width: px(theme::CATEGORY_WIDTH),
+            quiet_hover: crate::canvas::mix(color(v.panel), rgb(0, 0, 0), v.quiet_hover_share),
+            danger_content: color(v.danger_content),
+            legend_width: px(v.legend_width),
+            dialog_padding: px(v.dialog_padding),
+            tile_row: px(v.tile_row),
+            tile_mark: (px(v.tile_mark), px(v.tile_mark_glyph)),
+            row_gap: px(v.row_gap),
+            row_clear: px(v.row_clear),
+            list_inset: (px(v.list_inset_start), px(v.list_inset_end)),
+            section_foot: px(v.section_foot),
+            tile: (px(v.tile), px(v.tile_least), px(v.tile_most)),
+            card_glyph: px(v.preview_glyph),
+            tile_tint: v.tile_share,
+            ghost_hover: v.ghost_hover,
+            window_grip: px(v.window_grip),
+            tile_step: px(v.tile_step),
+            header_search: (px(v.panel_search), px(v.panel_search_least)),
+            labelled_tool: (px(v.labelled_tool_end), px(v.labelled_tool_gap)),
+            bar_list: (px(v.bar_list_end), px(v.bar_list_gap)),
+            list_chevron_gap: px(v.list_chevron_gap),
+            category_width: px(v.category_width),
+            about_mark: px(v.about_mark),
             axis_mark: AxisMarkLook {
-                arm: (theme::AXIS_MARK_ARM * scale) as f32,
-                disc: (theme::AXIS_MARK_DISC * scale) as f32,
-                dot: (theme::AXIS_MARK_DOT * scale) as f32,
-                line: (theme::AXIS_MARK_LINE * scale) as f32,
-                dot_opacity: theme::AXIS_MARK_DOT_OPACITY,
-                from_end: (
-                    px(theme::AXIS_MARK_FROM_END.0),
-                    px(theme::AXIS_MARK_FROM_END.1),
-                ),
+                arm: (v.axis_mark_arm * scale) as f32,
+                disc: (v.axis_mark_disc * scale) as f32,
+                dot: (v.axis_mark_dot * scale) as f32,
+                line: (v.axis_mark_line * scale) as f32,
+                dot_opacity: v.axis_mark_dot_opacity,
+                from_end: (px(v.axis_mark_from_right), px(v.axis_mark_from_bottom)),
                 readout_from_end: (
-                    px(theme::CAMERA_READOUT_FROM_END.0),
-                    px(theme::CAMERA_READOUT_FROM_END.1),
+                    px(v.camera_readout_from_right),
+                    px(v.camera_readout_from_bottom),
                 ),
-                colors: theme::AXIS_COLORS,
-                letter: theme::ACCENT_CONTENT,
+                colors: [color(v.axis_x), color(v.axis_y), color(v.axis_z)],
+                letter: color(v.accent_content),
             },
         }
     }

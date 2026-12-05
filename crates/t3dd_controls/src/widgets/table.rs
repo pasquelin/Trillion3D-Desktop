@@ -13,6 +13,7 @@ use super::scroll::{Rows, Scroller};
 use super::{Event, Key, Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
+use crate::numbers::{HALVES, TWICE};
 use crate::text::{Cut, Style, Text};
 
 /// A column of a table.
@@ -215,7 +216,7 @@ impl ColumnHead {
             let sorted = self.sort.map(|(sorted, _)| sorted) == Some(index);
             let (style, ink) = title_look(look, sorted);
             let top = text.centred(style, rect.y, rect.h);
-            let room = (width - 2 * look.field_padding - look.glyph_small).max(0);
+            let room = (width - TWICE * look.field_padding - look.glyph_small).max(0);
             let end = text.draw_within(
                 canvas,
                 (left + look.field_padding, top),
@@ -236,8 +237,8 @@ impl ColumnHead {
                 text.icon(
                     canvas,
                     icon,
-                    end + look.gap / 2,
-                    rect.y + (rect.h - side) / 2,
+                    end + look.gap / HALVES,
+                    rect.y + (rect.h - side) / HALVES,
                     side,
                     ink,
                 );
@@ -417,7 +418,7 @@ pub(super) fn draw_cell(
     } else {
         look.menu_style
     };
-    let room = (width - 2 * look.field_padding).max(0);
+    let room = (width - TWICE * look.field_padding).max(0);
     let top = text.centred(style, line.y, line.h);
     if numeric {
         let fitted = text.fit_cut(style, value, room, Cut::End);

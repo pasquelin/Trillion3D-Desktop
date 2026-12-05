@@ -10,6 +10,7 @@ use super::progress::{draw_progress, percent};
 use super::{Look, Rect, Small};
 use crate::canvas::{Canvas, Pixel, mix};
 use crate::icons::Icon;
+use crate::numbers::HALVES;
 use crate::text::{Style, Text};
 
 /// The empty state of a panel.
@@ -32,12 +33,19 @@ impl EmptyState {
             look.gap + look.progress.0 + look.gap + text.line_height(Style::Figures)
         });
         let height = side + look.gap + lines + progress;
-        let mut y = rect.y + (rect.h - height) / 2;
+        let mut y = rect.y + (rect.h - height) / HALVES;
         let glyph = mix(look.panel, look.muted, opacity);
-        text.icon(canvas, icon, rect.x + (rect.w - side) / 2, y, side, glyph);
+        text.icon(
+            canvas,
+            icon,
+            rect.x + (rect.w - side) / HALVES,
+            y,
+            side,
+            glyph,
+        );
         y += side + look.gap;
         let room = (
-            (rect.x + (rect.w - look.empty_width) / 2, y),
+            (rect.x + (rect.w - look.empty_width) / HALVES, y),
             look.empty_width,
         );
         y = draw_lines(
@@ -50,7 +58,7 @@ impl EmptyState {
         if let Some(done) = done {
             y += look.gap;
             let bar = Rect::new(
-                rect.x + (rect.w - look.progress.1) / 2,
+                rect.x + (rect.w - look.progress.1) / HALVES,
                 y,
                 look.progress.1,
                 look.progress.0,
@@ -60,7 +68,7 @@ impl EmptyState {
             let mut written = Small::new();
             percent(&mut written, done);
             let width = text.width(Style::Figures, written.as_str());
-            let centred = (rect.x + (rect.w - width) / 2, y);
+            let centred = (rect.x + (rect.w - width) / HALVES, y);
             text.draw(
                 canvas,
                 centred,
@@ -98,7 +106,7 @@ pub fn draw_lines(
         let part = &words[start..end];
         let left = match align {
             Align::Start => x,
-            Align::Middle => x + (width - text.width(style, part)) / 2,
+            Align::Middle => x + (width - text.width(style, part)) / HALVES,
         };
         text.draw(canvas, (left, top), style, ink, part);
         top += line;

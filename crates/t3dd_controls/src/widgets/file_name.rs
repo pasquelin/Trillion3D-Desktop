@@ -4,6 +4,7 @@
 
 use super::{Cursor, Event, FieldKind, Intent, Look, Rect, TextField};
 use crate::canvas::Canvas;
+use crate::numbers::HALVES;
 use crate::text::{Cut, Style, Text};
 
 /// Fixed (format): the style of an extension, digits and letters of one width.
@@ -49,7 +50,7 @@ impl FileNameField {
         let wide = if extension.is_empty() {
             0
         } else {
-            text.width(EXTENSION_STYLE, extension).min(rect.w / 2)
+            text.width(EXTENSION_STYLE, extension).min(rect.w / HALVES)
         };
         let gap = if wide > 0 { look.gap } else { 0 };
         let field = Rect::new(rect.x, y, (rect.w - wide - gap).max(0), look.control);

@@ -14,6 +14,7 @@ use super::empty::{Align, draw_lines, lines_height, lines_width};
 use super::surface::{Closes, Side, Surface};
 use super::{Look, Rect, paint};
 use crate::canvas::Canvas;
+use crate::numbers::TWICE;
 use crate::text::Text;
 
 /// The side of a control a bubble of help sits at.
@@ -146,7 +147,7 @@ impl Tooltip {
     /// The room its sentence takes within, in pixels: the most of the look less its padding and
     /// its edges.
     fn room(look: &Look) -> i64 {
-        (look.tooltip_most - 2 * look.tooltip_padding.0 - 2 * look.edge).max(0)
+        (look.tooltip_most - TWICE * look.tooltip_padding.0 - TWICE * look.edge).max(0)
     }
 
     /// What it opens over the content while it shows at `now`, at `placement` of its control,
@@ -165,8 +166,8 @@ impl Tooltip {
         let room = Self::room(look);
         let (across, down) = look.tooltip_padding;
         let size = (
-            lines_width(text, style, &self.words, room) + 2 * (across + look.edge),
-            lines_height(text, style, &self.words, room) + 2 * (down + look.edge),
+            lines_width(text, style, &self.words, room) + TWICE * (across + look.edge),
+            lines_height(text, style, &self.words, room) + TWICE * (down + look.edge),
         );
         let side = match placement {
             Placement::Top => Side::Above,
@@ -217,17 +218,21 @@ mod tests {
     fn the_look_of_a_bubble_is_the_web_editor_s() {
         // Shown after a second (the chart §4.14, DEC-287); `01-en-tete.md`: 4 8 inside, 291 at
         // most, radius 6.
-        let look = Look::chart(1.0);
+        let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
         assert_eq!(look.tooltip_delay, 1_000);
         assert_eq!(look.tooltip_padding, (8, 4));
         assert_eq!(look.tooltip_most, 291);
         assert_eq!(look.radius_middle, 6);
-        assert_eq!(Look::chart(2.0).tooltip_most, 582, "in points");
+        assert_eq!(
+            Look::chart(&crate::settings::LookValues::default(), 2.0).tooltip_most,
+            582,
+            "in points"
+        );
     }
 
     #[test]
     fn a_bubble_shows_after_the_delay_on_one_control_and_starts_again_on_another() {
-        let look = Look::chart(1.0);
+        let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
         let mut tip = Tooltip::new();
         tip.follow(Some(CONTROL), 1_000);
         assert_eq!(tip.due(&look), Some(2_000));
@@ -245,7 +250,7 @@ mod tests {
 
     #[test]
     fn a_press_or_a_key_puts_it_away_until_the_pointer_leaves_its_control() {
-        let look = Look::chart(1.0);
+        let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
         let mut tip = Tooltip::new();
         tip.follow(Some(CONTROL), 0);
         assert!(tip.shown(1_100, &look));
@@ -282,7 +287,10 @@ mod tests {
 
     #[test]
     fn its_window_holds_its_sentence_wrapped_within_291_at_its_side_the_pointer_through() {
-        let (look, text) = (Look::chart(1.0), text(1.0));
+        let (look, text) = (
+            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            text(1.0),
+        );
         let mut tip = Tooltip::new();
         tip.follow(Some(CONTROL), 0);
         tip.say(&Tip {
@@ -333,7 +341,10 @@ mod tests {
 
     #[test]
     fn it_is_drawn_on_the_surface_of_a_control_within_its_edge() {
-        let (look, text) = (Look::chart(2.0), text(2.0));
+        let (look, text) = (
+            Look::chart(&crate::settings::LookValues::default(), 2.0),
+            text(2.0),
+        );
         let mut tip = Tooltip::new();
         tip.say(&Tip {
             name: "Réglages",

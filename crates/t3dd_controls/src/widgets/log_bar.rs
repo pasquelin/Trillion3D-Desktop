@@ -13,9 +13,10 @@ use super::surface::Surface;
 use super::{Event, FieldKind, Intent, Look, MenuButton, MenuEntry, MenuItem, Rect, TextField};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
+use crate::numbers::HALVES;
 use crate::text::Text;
 
-/// The count of the families of filters of a journal: its levels, its subjects.
+/// Fixed (structure): the families of filters of a journal: its levels, its subjects.
 pub const FACETS: usize = 2;
 
 /// The bit of the value at `place` in the choice of a family: the values kept are the bits set,
@@ -127,7 +128,8 @@ type LogFace = (
     [MenuButton; FACETS],
 );
 
-/// The room of what a button writes, in bytes.
+/// Fixed (structure): the room of what a button writes, in bytes, reserved when the bar is made
+/// so that writing it allocates nothing (a longer summary grows its room once).
 const SUMMARY_BYTES: usize = 160;
 
 impl LogBar {
@@ -195,7 +197,7 @@ impl LogBar {
         let side = look.control;
         let gap = look.gap;
         let (wide, least) = look.header_search;
-        let y = rect.y + (rect.h - side) / 2;
+        let y = rect.y + (rect.h - side) / HALVES;
         let room = (rect.w - FACETS as i64 * gap).max(0);
         let natural: [i64; FACETS] =
             std::array::from_fn(|index| MenuButton::labelled_width(text, look, &summaries[index]));
@@ -485,7 +487,10 @@ mod tests {
     #[test]
     fn a_menu_of_filters_opens_as_the_pointer_comes_over_its_button_and_a_click_asks_it() {
         use super::super::test_kit::{NONE, click};
-        let (text, look) = (text(1.0), Look::chart(1.0));
+        let (text, look) = (
+            text(1.0),
+            Look::chart(&crate::settings::LookValues::default(), 1.0),
+        );
         let facets = [levels(0), levels(0)];
         let rect = Rect::new(10, 0, 1000, 40);
         let mut bar = LogBar::new(64);
@@ -558,7 +563,7 @@ mod tests {
     #[test]
     fn the_menus_and_the_search_give_way_together_the_search_never_narrower_than_its_least() {
         let text = text(1.0);
-        let look = Look::chart(1.0);
+        let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
         let (wide, least) = look.header_search;
         let summaries = [summary(0), "Sujet : Tout".to_owned()];
         let natural = summaries
@@ -596,7 +601,7 @@ mod tests {
     #[test]
     fn each_button_of_a_filter_names_its_bubble_with_what_it_writes_and_the_search_has_none() {
         let text = text(1.0);
-        let look = Look::chart(1.0);
+        let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
         let subjects = Facet {
             name: "Sujet",
             values: &LEVELS,

@@ -6,12 +6,13 @@
 use super::marks::Words;
 use super::{Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
+use crate::numbers::{AXES, AXIS_ENDS, BACKWARD_F32, HALVES};
 use crate::text::{Style, Text};
 
 /// The sizes of the mark, in pixels, and its colors.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AxisMarkLook {
-    /// The length of an arm, the radius of a disc and of a dot, the thickness of an arm.
+    /// The length of an arm.
     pub arm: f32,
     /// The radius of a disc.
     pub disc: f32,
@@ -26,13 +27,13 @@ pub struct AxisMarkLook {
     /// Where the readout of the camera ends from them: its right, the middle of its line.
     pub readout_from_end: (i64, i64),
     /// The colors of the axes x, y and z, and of their letters.
-    pub colors: [Pixel; 3],
+    pub colors: [Pixel; AXES],
     /// The color of their letters.
     pub letter: Pixel,
 }
 
-/// The letters of the axes x, y and z.
-const LETTERS: [&str; 3] = ["X", "Y", "Z"];
+/// Fixed (format): the letters of the axes x, y and z.
+const LETTERS: [&str; AXES] = ["X", "Y", "Z"];
 
 /// The words of a letter of an axis, and of the readout of the camera.
 const LETTER: Style = Style::Mini;
@@ -48,7 +49,7 @@ impl AxisMark {
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         view: Rect,
-        seen: [[f32; 3]; 3],
+        seen: [[f32; AXES]; AXES],
         readout: &str,
     ) {
         let mark = look.axis_mark;
@@ -57,15 +58,15 @@ impl AxisMark {
             (view.bottom() - mark.from_end.1) as f32,
         );
         // The six ends, the farthest first: a negative end is the positive one turned round.
-        let mut ends = [(0.0_f32, 0_usize, true); 6];
+        let mut ends = [(0.0_f32, 0_usize, true); AXES * AXIS_ENDS];
         for (axis, direction) in seen.iter().enumerate() {
-            ends[2 * axis] = (direction[2], axis, true);
-            ends[2 * axis + 1] = (-direction[2], axis, false);
+            ends[AXIS_ENDS * axis] = (direction[2], axis, true);
+            ends[AXIS_ENDS * axis + 1] = (-direction[2], axis, false);
         }
         ends.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, axis, positive) in ends {
             let direction = seen[axis];
-            let sign = if positive { 1.0 } else { -1.0 };
+            let sign = if positive { 1.0 } else { BACKWARD_F32 };
             let end = (
                 middle.0 + sign * direction[0] * mark.arm,
                 middle.1 - sign * direction[1] * mark.arm,
@@ -76,8 +77,8 @@ impl AxisMark {
                 paint::disc(canvas, end, mark.disc, color);
                 let letter = LETTERS[axis];
                 let at = (
-                    end.0.round() as i64 - text.width(LETTER, letter) / 2,
-                    end.1.round() as i64 - text.line_height(LETTER) / 2,
+                    end.0.round() as i64 - text.width(LETTER, letter) / HALVES,
+                    end.1.round() as i64 - text.line_height(LETTER) / HALVES,
                 );
                 Words::write_at(
                     canvas,
@@ -100,7 +101,7 @@ impl AxisMark {
             text,
             (
                 view.right() - right,
-                view.bottom() - middle - line / 2,
+                view.bottom() - middle - line / HALVES,
                 line,
             ),
             (READOUT, look.text),
@@ -116,7 +117,7 @@ mod tests {
 
     #[test]
     fn a_positive_axis_has_its_disc_at_the_end_of_its_arm_and_a_negative_one_a_faint_dot() {
-        let look = Look::chart(1.0);
+        let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
         let text = crate::widgets::test_kit::text(1.0);
         let mut canvas = Canvas::with_capacity(200 * 200);
         canvas.resize(200, 200);

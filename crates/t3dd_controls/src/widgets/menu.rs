@@ -33,6 +33,7 @@ use super::tile::draw_picture_line;
 use super::{Event, Intent, Key, Look, Rect, TileSpec, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
+use crate::numbers::{HALVES, PERMILLE, TWICE};
 use crate::text::{Cut, Text};
 
 /// A line of a list.
@@ -245,7 +246,7 @@ impl View {
             self.rect.x,
             self.rect.y + pad,
             self.rect.w,
-            (self.rect.h - 2 * pad).max(0),
+            (self.rect.h - TWICE * pad).max(0),
         )
     }
 
@@ -266,7 +267,7 @@ const SUBMENU_MARK: &str = "\u{203a}";
 /// The height of an entry: a control, or a rule and its margins.
 fn entry_height(look: &Look, entry: &MenuEntry<'_>) -> i64 {
     match entry {
-        MenuEntry::Separator => 2 * look.menu_padding + look.edge,
+        MenuEntry::Separator => TWICE * look.menu_padding + look.edge,
         _ => look.control,
     }
 }
@@ -305,7 +306,7 @@ fn natural(text: &Text, look: &Look, lines: &dyn Lines) -> (i64, i64) {
     let columns = columns(lines);
     let style = look.menu_style;
     let mut widest = 0;
-    let mut height = 2 * look.menu_padding;
+    let mut height = TWICE * look.menu_padding;
     for index in 0..lines.count() {
         let entry = lines.entry(index);
         let width = match entry {
@@ -326,7 +327,7 @@ fn natural(text: &Text, look: &Look, lines: &dyn Lines) -> (i64, i64) {
     let column = look.glyph_row + look.gap;
     let shown = i64::from(columns.ticks) + i64::from(columns.glyphs) + i64::from(columns.arrows);
     let width =
-        widest + shown * column + 2 * look.field_padding + look.menu_padding + look.scroll_room;
+        widest + shown * column + TWICE * look.field_padding + look.menu_padding + look.scroll_room;
     (width, height)
 }
 
@@ -335,7 +336,7 @@ fn natural(text: &Text, look: &Look, lines: &dyn Lines) -> (i64, i64) {
 /// one line, and closes at everything.
 fn list_surface(look: &Look, (anchor, side, gap): (Rect, Side, i64), size: (i64, i64)) -> Surface {
     let width = size.0.max(look.menu_min_width);
-    let one_line = look.control + 2 * look.menu_padding;
+    let one_line = look.control + TWICE * look.menu_padding;
     Surface {
         anchor,
         side,
@@ -409,7 +410,7 @@ fn even_top(look: &Look, (pitch, gap): (i64, i64), index: usize) -> i64 {
 /// The lines of an even list of `lines` a list at `frame` shows at once, one at least.
 fn lines_in(look: &Look, lines: &dyn Lines, frame: Rect) -> usize {
     let (pitch, gap) = even_pitch(look, lines);
-    let room = frame.h - 2 * look.menu_padding + gap;
+    let room = frame.h - TWICE * look.menu_padding + gap;
     usize::try_from(room / (pitch + gap).max(1))
         .unwrap_or(0)
         .max(1)
@@ -736,7 +737,7 @@ impl Menu {
     /// the line lit when the keys moved it.
     fn view(&self, look: &Look, lines: &dyn Lines, rect: Rect) -> View {
         let pad = look.menu_padding;
-        let mut content = 2 * pad;
+        let mut content = TWICE * pad;
         let mut lit_span = None;
         if even(lines) {
             // Each line of the same height: no line is read.
@@ -1191,10 +1192,9 @@ fn draw_entry(
 ) {
     match entry {
         MenuEntry::Separator => {
-            let (part, whole) = crate::theme::MENU_RULE_SHARE;
-            let width = row.w * part / whole.max(1);
+            let width = row.w * look.menu_rule_share / PERMILLE;
             canvas.fill(
-                row.x + (row.w - width) / 2,
+                row.x + (row.w - width) / HALVES,
                 row.y + look.menu_padding,
                 width,
                 look.edge,
@@ -1252,15 +1252,15 @@ fn draw_line(
     };
     let ink = look.faded(ink, item.disabled);
     let mut x = row.x + look.field_padding;
-    let glyph_top = row.y + (row.h - look.glyph_row) / 2;
+    let glyph_top = row.y + (row.h - look.glyph_row) / HALVES;
     if columns.ticks {
         if item.tick == Some(true) {
             let side = look.glyph_small;
             text.icon(
                 canvas,
                 Icon::Check,
-                x + (look.glyph_row - side) / 2,
-                row.y + (row.h - side) / 2,
+                x + (look.glyph_row - side) / HALVES,
+                row.y + (row.h - side) / HALVES,
                 side,
                 ink,
             );

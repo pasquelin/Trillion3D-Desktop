@@ -21,12 +21,13 @@ use std::cell::RefCell;
 use ab_glyph_rasterizer::{Rasterizer, point};
 
 use crate::canvas::{Canvas, Pixel, mix};
+use crate::numbers::TWICE_USIZE;
 use outline::Piece;
 
 /// Fixed (format): the side of the square the outlines are drawn on, in units.
 const GRID: f32 = 24.0;
 
-/// Fixed (geometry): the pixels of room around the square while an icon is filled, so that an
+/// Fixed (structure): the pixels of room around the square while an icon is filled, so that an
 /// edge on a side of the square stays inside the grid of the filling.
 const MARGIN: usize = 1;
 
@@ -524,7 +525,7 @@ impl Painter {
 /// after row): how much of each pixel its outline covers, 0 to 255. Every byte is written; what
 /// would fall outside its square is left out.
 fn fill(raster: &mut Rasterizer, icon: Icon, side: usize, coverage: &mut [u8]) {
-    let grid = side + 2 * MARGIN;
+    let grid = side + TWICE_USIZE * MARGIN;
     raster.reset(grid, grid);
     let scale = side as f32 / GRID;
     let shift = MARGIN as f32;
@@ -605,13 +606,15 @@ fn blend(canvas: &mut Canvas, (x, y): (i64, i64), size: i64, color: Pixel, cover
     }
 }
 
-/// Default (setting): the icons each of the two generations of a cache of icons holds (each icon
-/// and side in pixels apart): some hundred icons of the window at four or five sizes.
-pub const CACHE_ICONS: usize = 512;
+/// Setting default (controls.text.cache_icons): the icons each of the two generations of a cache
+/// of icons holds (each icon and side in pixels apart): some hundred icons of the window at four or
+/// five sizes.
+pub const CACHE_ICONS: u32 = 512;
 
-/// Default (setting): the bytes of coverage each of the two generations of a cache of icons holds
-/// (1 MiB: the icons of a screen at the density 2 fill about half of it).
-pub const CACHE_ICON_BYTES: usize = 1 << 20;
+/// Setting default (controls.text.cache_icon_bytes): the bytes of coverage each of the two
+/// generations of a cache of icons holds (1 MiB: the icons of a screen at the density 2 fill about
+/// half of it).
+pub const CACHE_ICON_BYTES: u32 = 1 << 20;
 
 /// An icon at a side in pixels: what the cache keeps apart.
 type IconKey = (Icon, i64);
@@ -637,7 +640,7 @@ impl IconGeneration {
     fn reserve(&mut self, bytes: usize, most: usize) {
         let end = self.coverage.len() + bytes;
         if self.coverage.capacity() < end {
-            let room = (2 * self.coverage.capacity()).max(end).min(most);
+            let room = (TWICE_USIZE * self.coverage.capacity()).max(end).min(most);
             self.coverage.reserve_exact(room - self.coverage.len());
         }
     }
@@ -1053,37 +1056,77 @@ mod tests {
 
     #[test]
     fn an_icon_off_the_canvas_draws_nothing_and_does_not_fail() {
-        let mut canvas = canvas(8, 8, theme::PANEL);
+        let mut canvas = canvas(8, 8, crate::canvas::rgb_word(theme::PANEL));
         for icon in Icon::ALL {
-            draw(&mut canvas, icon, -100, -100, 32, theme::TEXT);
-            draw(&mut canvas, icon, 100, 100, 32, theme::TEXT);
-            draw(&mut canvas, icon, 0, 0, 0, theme::TEXT);
+            draw(
+                &mut canvas,
+                icon,
+                -100,
+                -100,
+                32,
+                crate::canvas::rgb_word(theme::TEXT),
+            );
+            draw(
+                &mut canvas,
+                icon,
+                100,
+                100,
+                32,
+                crate::canvas::rgb_word(theme::TEXT),
+            );
+            draw(
+                &mut canvas,
+                icon,
+                0,
+                0,
+                0,
+                crate::canvas::rgb_word(theme::TEXT),
+            );
         }
         assert!(
-            (0..8).all(|y| (0..8).all(|x| canvas.pixel(x, y) == Some(theme::PANEL))),
+            (0..8).all(|y| (0..8)
+                .all(|x| canvas.pixel(x, y) == Some(crate::canvas::rgb_word(theme::PANEL)))),
             "nothing drawn"
         );
         for icon in Icon::ALL {
-            draw(&mut canvas, icon, -4, -4, 16, theme::TEXT);
+            draw(
+                &mut canvas,
+                icon,
+                -4,
+                -4,
+                16,
+                crate::canvas::rgb_word(theme::TEXT),
+            );
         }
     }
 
     #[test]
     fn an_icon_draws_only_inside_the_clip() {
-        let mut canvas = canvas(32, 32, theme::PANEL);
+        let mut canvas = canvas(32, 32, crate::canvas::rgb_word(theme::PANEL));
         let before = canvas.clip_to((8, 8, 8, 8));
         // The cross runs through the clip and past it on every side.
-        draw(&mut canvas, Icon::Plus, 0, 0, 32, theme::TEXT);
+        draw(
+            &mut canvas,
+            Icon::Plus,
+            0,
+            0,
+            32,
+            crate::canvas::rgb_word(theme::TEXT),
+        );
         canvas.restore(before);
         for y in 0..32 {
             for x in 0..32 {
                 let inside = (8..16).contains(&x) && (8..16).contains(&y);
                 let pixel = canvas.pixel(x, y);
-                assert!(inside || pixel == Some(theme::PANEL), "drew at {x}, {y}");
+                assert!(
+                    inside || pixel == Some(crate::canvas::rgb_word(theme::PANEL)),
+                    "drew at {x}, {y}"
+                );
             }
         }
         assert!(
-            (8..16).any(|y| (8..16).any(|x| canvas.pixel(x, y) != Some(theme::PANEL))),
+            (8..16).any(|y| (8..16)
+                .any(|x| canvas.pixel(x, y) != Some(crate::canvas::rgb_word(theme::PANEL)))),
             "drew inside"
         );
     }
@@ -1096,13 +1139,20 @@ mod tests {
         let (cell_width, cell_height) = (2 * 248, 128);
         let rows = (Icon::ALL.len() as i64 + columns - 1) / columns;
         let (width, height) = (columns * cell_width + 16, rows * cell_height + 16);
-        let mut canvas = canvas(width as u32, height as u32, theme::PANEL);
+        let mut canvas = canvas(
+            width as u32,
+            height as u32,
+            crate::canvas::rgb_word(theme::PANEL),
+        );
         for (index, icon) in (0..).zip(Icon::ALL) {
             let (left, top) = (
                 16 + (index % columns) * cell_width,
                 16 + (index / columns) * cell_height,
             );
-            for (ink, shift) in [(theme::MUTED, 0), (theme::TEXT, cell_width / 2)] {
+            for (ink, shift) in [
+                (crate::canvas::rgb_word(theme::MUTED), 0),
+                (crate::canvas::rgb_word(theme::TEXT), cell_width / 2),
+            ] {
                 let mut x = left + shift;
                 for points in CHART {
                     draw(&mut canvas, icon, x, top, points as i64, ink);

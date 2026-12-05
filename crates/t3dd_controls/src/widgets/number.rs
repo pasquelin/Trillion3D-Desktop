@@ -25,6 +25,7 @@ use super::{
     write_number,
 };
 use crate::canvas::{Canvas, Pixel};
+use crate::numbers::{BACKWARD_F64, DECIMAL_BASE_F64, HALVES, TWICE};
 use crate::text::{Cut, Text};
 
 /// Fixed (format): the bytes a typed number holds: those of a number written, so that the value
@@ -134,12 +135,16 @@ pub(super) fn on_step(value: f64, step: f64, low: f64) -> f64 {
 /// Fixed (format): the most decimals a value of a double holds exactly enough to be told apart.
 const MOST_DECIMALS: usize = 15;
 
+/// Fixed (math): the units of rounding of a double a value scaled by a power of ten may be off by
+/// and still be whole: each step of the scaling rounds once.
+const ROUNDING_SLACK: f64 = 8.0;
+
 /// The decimals `value` is written with, at most [`MOST_DECIMALS`]: 0.25 has two.
 fn step_decimals(value: f64) -> usize {
     (0..MOST_DECIMALS)
         .find(|decimals| {
-            let scaled = value * 10f64.powi(i32::try_from(*decimals).unwrap_or(0));
-            (scaled - scaled.round()).abs() < f64::EPSILON * scaled.abs().max(1.0) * 8.0
+            let scaled = value * DECIMAL_BASE_F64.powi(i32::try_from(*decimals).unwrap_or(0));
+            (scaled - scaled.round()).abs() < f64::EPSILON * scaled.abs().max(1.0) * ROUNDING_SLACK
         })
         .unwrap_or(MOST_DECIMALS)
 }
@@ -157,7 +162,7 @@ pub(super) fn in_a_number(typed: char, sign: char) -> bool {
 
 /// `value` rounded to `decimals`.
 fn round_to(value: f64, decimals: usize) -> f64 {
-    let power = 10f64.powi(i32::try_from(decimals.min(MOST_DECIMALS)).unwrap_or(0));
+    let power = DECIMAL_BASE_F64.powi(i32::try_from(decimals.min(MOST_DECIMALS)).unwrap_or(0));
     let rounded = (value * power).round() / power;
     if rounded.is_finite() { rounded } else { value }
 }
@@ -493,7 +498,7 @@ impl NumberField {
     ) -> Intent {
         if let Event::Key(key @ (Key::Up | Key::Down), mods) = event {
             let factor = if mods.shift { look.shift_factor } else { 1.0 };
-            let sign = if key == Key::Up { 1.0 } else { -1.0 };
+            let sign = if key == Key::Up { 1.0 } else { BACKWARD_F64 };
             self.value = spec.constrain(self.value + sign * spec.step * factor);
             self.field.replace(format(self.value, spec, look).as_str());
             return Intent::Changed(self.value);
@@ -573,7 +578,7 @@ impl NumberField {
             text.draw(
                 canvas,
                 (
-                    rect.x + (slot - width) / 2,
+                    rect.x + (slot - width) / HALVES,
                     text.centred(style, rect.y, rect.h),
                 ),
                 style,
@@ -609,8 +614,8 @@ impl NumberField {
             let inside = Rect::new(
                 rect.x + look.edge,
                 rect.y + look.edge,
-                rect.w - 2 * look.edge,
-                rect.h - 2 * look.edge,
+                rect.w - TWICE * look.edge,
+                rect.h - TWICE * look.edge,
             );
             let filled = (share * inside.w as f64).round() as i64;
             // From the start edge: the right one in a language written from right to left.
@@ -663,7 +668,11 @@ impl NumberField {
 /// it.
 fn box_step((key, shift): (Key, bool), spec: &NumberSpec, look: &Look, value: f64) -> Option<f64> {
     let fast = look.shift_factor;
-    let sideways = if look.right_to_left { -1.0 } else { 1.0 };
+    let sideways = if look.right_to_left {
+        BACKWARD_F64
+    } else {
+        1.0
+    };
     let arrow = match key {
         Key::Home => return Some(spec.min),
         Key::End => return Some(spec.max),
@@ -672,7 +681,7 @@ fn box_step((key, shift): (Key, bool), spec: &NumberSpec, look: &Look, value: f6
         Key::Right => sideways,
         Key::Left => -sideways,
         Key::Up => 1.0,
-        Key::Down => -1.0,
+        Key::Down => BACKWARD_F64,
         _ => return None,
     };
     let steps = if shift { arrow * fast } else { arrow };
@@ -689,7 +698,7 @@ fn inner(rect: Rect, spec: &NumberSpec, look: &Look) -> Rect {
     Rect::new(
         rect.x + look.input_padding + band,
         rect.y,
-        rect.w - 2 * look.input_padding - band,
+        rect.w - TWICE * look.input_padding - band,
         rect.h,
     )
 }
@@ -698,7 +707,7 @@ fn inner(rect: Rect, spec: &NumberSpec, look: &Look) -> Rect {
 /// corners; both faded when the field cannot be played.
 fn draw_axis_band(canvas: &mut Canvas, look: &Look, rect: Rect, (color, disabled): (Pixel, bool)) {
     let radius = look.radius_small;
-    let corner = Rect::new(rect.x, rect.y, 2 * radius + look.axis_band, rect.h);
+    let corner = Rect::new(rect.x, rect.y, TWICE * radius + look.axis_band, rect.h);
     paint::rounded(
         canvas,
         corner,
@@ -709,8 +718,8 @@ fn draw_axis_band(canvas: &mut Canvas, look: &Look, rect: Rect, (color, disabled
     let inside = Rect::new(
         rect.x + look.axis_band,
         rect.y + look.edge,
-        2 * radius + look.axis_band,
-        rect.h - 2 * look.edge,
+        TWICE * radius + look.axis_band,
+        rect.h - TWICE * look.edge,
     );
     paint::rounded(
         canvas,

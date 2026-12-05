@@ -16,6 +16,7 @@ use super::tile::draw_picture_line;
 use super::{ButtonState, Event, FieldKind, Intent, Key, Look, Rect, TextField, TileSpec, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
+use crate::numbers::TWICE;
 use crate::text::Text;
 
 /// The models to choose from, read one by one: no list is built for them.
@@ -209,7 +210,7 @@ impl ModelChoice {
         let pad = look.menu_padding;
         let found = i64::try_from(found).unwrap_or(i64::MAX);
         let lines = found.saturating_mul(look.tile_row).max(look.tile_row);
-        let head = look.control + look.gap + 2 * pad;
+        let head = look.control + look.gap + TWICE * pad;
         let height = (head + lines).min(look.flyout_height);
         let width = rect.w.max(look.menu_min_width);
         Surface {
@@ -231,7 +232,7 @@ impl ModelChoice {
         let search = Rect::new(
             frame.x + pad,
             frame.y + pad,
-            (frame.w - 2 * pad).max(0),
+            (frame.w - TWICE * pad).max(0),
             look.control,
         );
         // The list lays its lines a margin within its frame: its frame starts a margin above them.
@@ -416,7 +417,7 @@ impl ModelChoice {
     /// The height of the control: its picture as high as a control, the space of a line of a list
     /// above and under it (the name over the sentence takes more than a control).
     pub fn height(look: &Look) -> i64 {
-        look.control + 2 * look.row_padding
+        look.control + TWICE * look.row_padding
     }
 
     /// Draws the control at `rect` showing the model `chosen` of `models` (its picture, its name

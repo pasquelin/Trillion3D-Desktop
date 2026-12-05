@@ -19,6 +19,7 @@ use super::{
 };
 use crate::canvas::Canvas;
 use crate::icons::Icon;
+use crate::numbers::{HALVES, TWICE};
 use crate::text::Text;
 
 /// Where a bar lies.
@@ -69,7 +70,7 @@ pub struct BarTool<'a> {
     pub disabled: bool,
 }
 
-/// The rank at which the order and the sizes fold into « ⋯ », the first to go.
+/// Fixed (structure): the rank at which the order and the sizes fold into « ⋯ », the first to go.
 const ORDER_RANK: u8 = 1;
 
 /// Fixed (structure): the menus of the bar, the order's and « ⋯ ».
@@ -128,8 +129,8 @@ pub enum BarPart {
 type BarFace = (
     (bool, bool, bool, (usize, usize, usize)),
     MenuButton,
-    [ButtonState; 2],
-    [ButtonState; 2],
+    [ButtonState; VIEW_KINDS],
+    [ButtonState; SIZE_STEPS],
     MenuButton,
 );
 
@@ -142,15 +143,21 @@ struct Parts {
     tools: Option<(i64, i64)>,
     order: Option<Rect>,
     /// The buttons of icons and of a list.
-    views: Option<[Rect; 2]>,
-    sizes: Option<[Rect; 2]>,
+    views: Option<[Rect; VIEW_KINDS]>,
+    sizes: Option<[Rect; SIZE_STEPS]>,
     more: Option<Rect>,
     /// The rank folded through: what folds at it or before is in « ⋯ ».
     folded: u8,
 }
 
-/// The glyphs of the buttons of icons and of a list.
-const VIEWS: [Icon; 2] = [Icon::GridView, Icon::ListView];
+/// Fixed (structure): the views of a collection, its icons and its list.
+pub const VIEW_KINDS: usize = 2;
+
+/// Fixed (structure): the buttons of the size of the tiles, smaller and larger.
+pub const SIZE_STEPS: usize = 2;
+
+/// Fixed (format): the glyphs of the buttons of icons and of a list.
+const VIEWS: [Icon; VIEW_KINDS] = [Icon::GridView, Icon::ListView];
 
 /// The lines of the menu « ⋯ »: what folded into it, in the order of the bar, read one by one.
 struct Folded<'a> {
@@ -262,13 +269,17 @@ impl<'a> Folded<'a> {
             .filter(|tool| !tool.shown(self.folded))
             .count();
         let views = if self.folded >= self.view.views_rank() && self.view.switches() {
-            2
+            VIEW_KINDS
         } else {
             0
         };
         let first = self.folded >= ORDER_RANK;
         let orders = if first { self.view.orders.len() } else { 0 };
-        let sizes = if first && self.view.sizes() { 2 } else { 0 };
+        let sizes = if first && self.view.sizes() {
+            SIZE_STEPS
+        } else {
+            0
+        };
         (tools, views, (orders, sizes))
     }
 
@@ -352,9 +363,9 @@ pub struct BrowserBar {
     /// The order.
     order: MenuButton,
     /// Icons, a list: two buttons, the one shown lit in the accent.
-    views: [ButtonState; 2],
+    views: [ButtonState; VIEW_KINDS],
     /// Smaller, larger.
-    sizes: [ButtonState; 2],
+    sizes: [ButtonState; SIZE_STEPS],
     /// The menu « ⋯ ».
     more: MenuButton,
 }
@@ -365,8 +376,8 @@ impl BrowserBar {
         Self {
             search: TextField::new(FieldKind::Search, "", capacity),
             order: MenuButton::default(),
-            views: [ButtonState::default(); 2],
-            sizes: [ButtonState::default(); 2],
+            views: [ButtonState::default(); VIEW_KINDS],
+            sizes: [ButtonState::default(); SIZE_STEPS],
             more: MenuButton::default(),
         }
     }
@@ -405,7 +416,7 @@ impl BrowserBar {
             .then(|| MenuButton::width(text, look, view.order_label()));
         // Each tool a button, the gap of a row after it.
         let step = side + gap;
-        let sizes = if view.sizes() { 2 * step } else { 0 };
+        let sizes = if view.sizes() { TWICE * step } else { 0 };
         let views_rank = view.views_rank();
         // The room of the caller's tools of the start, and of everything at the end, folded
         // through `folded`.
@@ -416,7 +427,7 @@ impl BrowserBar {
                 ends += order.map_or(0, |order| order + gap) + sizes;
             }
             if folded < views_rank && view.switches() {
-                ends += 2 * step;
+                ends += TWICE * step;
             }
             if folded >= ORDER_RANK {
                 ends += step;
@@ -440,7 +451,12 @@ impl BrowserBar {
             // Not even « ⋯ » holds: the search alone, in what there is, never a tool past the
             // start of the bar on its neighbour.
             return Parts {
-                search: Rect::new(rect.x, rect.y + (rect.h - side) / 2, rect.w.max(0), side),
+                search: Rect::new(
+                    rect.x,
+                    rect.y + (rect.h - side) / HALVES,
+                    rect.w.max(0),
+                    side,
+                ),
                 tools: None,
                 order: None,
                 views: None,
@@ -454,7 +470,12 @@ impl BrowserBar {
             BarLay::Header => (rect.w - starts - ends).min(wide),
         }
         .max(0);
-        let search = Rect::new(rect.x + starts, rect.y + (rect.h - side) / 2, width, side);
+        let search = Rect::new(
+            rect.x + starts,
+            rect.y + (rect.h - side) / HALVES,
+            width,
+            side,
+        );
         let y = search.y;
         let mut x = rect.right() - ends + gap;
         let mut place = |width: i64, after: i64| {

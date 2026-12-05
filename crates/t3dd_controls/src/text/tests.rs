@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::canvas::rgb;
+use crate::settings::TextValues;
 
 /// The font of the system the preview reads by default.
 const SYSTEM_FONT: &str = "/System/Library/Fonts/SFNS.ttf";
@@ -14,7 +15,7 @@ const BLACK: Pixel = rgb(0, 0, 0);
 /// are missing.
 fn system_text(scale: f64) -> Option<Text> {
     let mono = DEFAULT_MONO_FONTS.map(Path::new);
-    match Text::try_load(Path::new(SYSTEM_FONT), &mono) {
+    match Text::try_load(Path::new(SYSTEM_FONT), &mono, &TextValues::default()) {
         Ok(mut text) => {
             text.prepare(scale);
             Some(text)
@@ -69,7 +70,7 @@ fn ink(canvas: &Canvas) -> u64 {
 
 #[test]
 fn a_text_is_measured_cut_and_drawn_smoothed() {
-    let mut text = Text::load(Path::new(SYSTEM_FONT));
+    let mut text = Text::load(Path::new(SYSTEM_FONT), &TextValues::default());
     text.prepare(2.0);
     let wide = text.width(Style::Body, "Entity 12");
     assert!(wide > text.width(Style::Body, "Entity"));
@@ -93,7 +94,7 @@ fn a_text_is_measured_cut_and_drawn_smoothed() {
 
 #[test]
 fn a_font_that_cannot_be_read_leaves_the_dots() {
-    let mut text = Text::load(Path::new("/no/such/font.ttf"));
+    let mut text = Text::load(Path::new("/no/such/font.ttf"), &TextValues::default());
     text.prepare(2.0);
     assert!(!text.smooth());
     assert!(text.width(Style::Label, "OK") > 0);
@@ -103,7 +104,7 @@ fn a_font_that_cannot_be_read_leaves_the_dots() {
     text.draw_fitted(&mut canvas, (0, 0), Style::Label, WHITE, fitted);
     let not_a_font = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
     for path in [Path::new("/no/such/font.ttf"), not_a_font.as_path()] {
-        let Err(error) = Text::try_load(path, &[]) else {
+        let Err(error) = Text::try_load(path, &[], &TextValues::default()) else {
             panic!("{} read as a font", path.display());
         };
         assert_eq!(error.path, path);
@@ -384,9 +385,14 @@ fn a_line_centres_in_its_box() {
 
 /// Draws the sheet of the text on `canvas` from `x`, `top`, at `scale` pixels to the point.
 fn sheet(text: &Text, canvas: &mut Canvas, x: i64, top: i64, scale: f64) {
-    use crate::theme::{MUTED, PANEL, TEXT};
+    use crate::canvas::rgb_word;
+    let (muted, panel, text_ink) = (
+        rgb_word(crate::theme::MUTED),
+        rgb_word(crate::theme::PANEL),
+        rgb_word(crate::theme::TEXT),
+    );
     let at = |points: f64| (points * scale).round() as i64;
-    canvas.fill(x, top, at(300.0), at(330.0), PANEL);
+    canvas.fill(x, top, at(300.0), at(330.0), panel);
     let left = x + at(12.0);
     let mut y = top;
     let mut line = |style: Style, height: f64| {
@@ -395,16 +401,22 @@ fn sheet(text: &Text, canvas: &mut Canvas, x: i64, top: i64, scale: f64) {
         (line_top, y - at(height))
     };
     let (title, _) = line(Style::Title, 40.0);
-    text.draw(canvas, (left, title), Style::Title, TEXT, "Détails");
+    text.draw(canvas, (left, title), Style::Title, text_ink, "Détails");
     let (section, _) = line(Style::Section, 28.0);
-    text.draw(canvas, (left, section), Style::Section, TEXT, "Transform");
+    text.draw(
+        canvas,
+        (left, section),
+        Style::Section,
+        text_ink,
+        "Transform",
+    );
     for (depth, name) in [(0.0, "Scène"), (1.0, "Lumière du soleil"), (1.0, "Sol")] {
         let (row, _) = line(Style::Row, 24.0);
         text.draw(
             canvas,
             (left + at(16.0 * depth), row),
             Style::Row,
-            TEXT,
+            text_ink,
             name,
         );
     }
@@ -413,20 +425,20 @@ fn sheet(text: &Text, canvas: &mut Canvas, x: i64, top: i64, scale: f64) {
         ("Rotation (°)", ["0.00", "90.00", "12.50"]),
     ] {
         let (row, box_top) = line(Style::Label, 28.0);
-        text.draw(canvas, (left, row), Style::Label, MUTED, label);
+        text.draw(canvas, (left, row), Style::Label, muted, label);
         let value = text.centred(Style::Value, box_top, at(28.0));
         for (column, number) in [0.0, 1.0, 2.0].into_iter().zip(values) {
             let field = left + at(96.0 + 64.0 * column);
-            text.draw(canvas, (field, value), Style::Value, TEXT, number);
+            text.draw(canvas, (field, value), Style::Value, text_ink, number);
         }
     }
     let (row, _) = line(Style::Button, 28.0);
-    let end = text.draw(canvas, (left, row), Style::Button, TEXT, "Créer");
+    let end = text.draw(canvas, (left, row), Style::Button, text_ink, "Créer");
     text.draw(
         canvas,
         (end + at(12.0), row),
         Style::Figures,
-        MUTED,
+        muted,
         "120 FPS · 171 Mio",
     );
     let path = "Projets/Demo/assets/models/vehicles/trucks/a_long_name_of_model.glb";
@@ -435,7 +447,7 @@ fn sheet(text: &Text, canvas: &mut Canvas, x: i64, top: i64, scale: f64) {
         canvas,
         (left, row),
         Style::Row,
-        MUTED,
+        muted,
         path,
         at(270.0),
         Cut::Start,
@@ -446,7 +458,7 @@ fn sheet(text: &Text, canvas: &mut Canvas, x: i64, top: i64, scale: f64) {
         canvas,
         (left, row),
         Style::Row,
-        TEXT,
+        text_ink,
         name,
         at(200.0),
         Cut::End,
@@ -456,7 +468,7 @@ fn sheet(text: &Text, canvas: &mut Canvas, x: i64, top: i64, scale: f64) {
         canvas,
         (left, row),
         Style::Body,
-        TEXT,
+        text_ink,
         "« Fenêtre » — l’Édition, pas encore…",
     );
     let (row, _) = line(Style::Readout, 20.0);
@@ -464,7 +476,7 @@ fn sheet(text: &Text, canvas: &mut Canvas, x: i64, top: i64, scale: f64) {
         canvas,
         (left, row),
         Style::Readout,
-        MUTED,
+        muted,
         "X 0,00 · Y 2,61 · Z 8,43 m  #33363B",
     );
 }
@@ -474,7 +486,7 @@ fn the_sheet_draws_and_a_text_seen_does_not_grow_the_cache() {
     let (Some(single), Some(double)) = (system_text(1.0), system_text(2.0)) else {
         return;
     };
-    let mut first = canvas(1000, 700, crate::theme::CHASSIS);
+    let mut first = canvas(1000, 700, crate::canvas::rgb_word(crate::theme::CHASSIS));
     sheet(&single, &mut first, 10, 10, 1.0);
     sheet(&double, &mut first, 330, 10, 2.0);
     // Drawn again: every glyph is found in the cache, nothing is added to it and its storage
@@ -487,7 +499,7 @@ fn the_sheet_draws_and_a_text_seen_does_not_grow_the_cache() {
         })
     };
     let before = (state(&single), state(&double));
-    let mut second = canvas(1000, 700, crate::theme::CHASSIS);
+    let mut second = canvas(1000, 700, crate::canvas::rgb_word(crate::theme::CHASSIS));
     sheet(&single, &mut second, 10, 10, 1.0);
     sheet(&double, &mut second, 330, 10, 2.0);
     assert_eq!((state(&single), state(&double)), before);
@@ -593,18 +605,24 @@ fn the_sheet_of_the_fifteen_languages() {
     let (Some(single), Some(double)) = (system_text(1.0), system_text(2.0)) else {
         return;
     };
-    let mut canvas = canvas(1000, 620, crate::theme::PANEL);
+    let mut canvas = canvas(1000, 620, crate::canvas::rgb_word(crate::theme::PANEL));
     for (text, x, scale) in [(&single, 10, 1), (&double, 300, 2)] {
         let mut y = 10;
         for (code, words) in FIFTEEN {
             let (glyphs, _) = glyphs_of(text, Style::Row, words);
             assert!(glyphs.iter().all(|glyph| *glyph != 0), "{code}: {words}");
-            text.draw(&mut canvas, (x, y), Style::Label, crate::theme::MUTED, code);
+            text.draw(
+                &mut canvas,
+                (x, y),
+                Style::Label,
+                crate::canvas::rgb_word(crate::theme::MUTED),
+                code,
+            );
             text.draw(
                 &mut canvas,
                 (x + 24 * scale, y),
                 Style::Row,
-                crate::theme::TEXT,
+                crate::canvas::rgb_word(crate::theme::TEXT),
                 words,
             );
             y += 20 * scale;
@@ -718,7 +736,11 @@ fn a_screen_of_more_glyphs_than_the_cache_holds_is_soon_drawn_with_none_rasteriz
         return;
     };
     // A cache of 32 glyphs a generation, that may grow to 256.
-    smooth.borrow_mut().glyphs = Glyphs::new((32, 1 << 20), (256, 8 << 20), CACHE_HINTERS);
+    smooth.borrow_mut().glyphs = Glyphs::new(
+        ((32, 1 << 20), (256, 8 << 20)),
+        CACHE_HINTERS as usize,
+        (SUBPIXEL_STEPS as usize, REGRETS_SHARE as usize),
+    );
     let rasterized = || smooth.borrow().glyphs.rasterized();
     let lines = [
         "ABCDEFGHIJKLMNOPQRSTUVWXYZ",

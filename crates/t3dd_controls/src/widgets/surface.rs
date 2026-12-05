@@ -18,6 +18,7 @@
 
 use super::Rect;
 use super::empty::Align;
+use crate::numbers::HALVES;
 
 /// The side of its anchor a surface opens at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,7 +157,7 @@ impl Surface {
         match self.align {
             Align::Start if start + size > end => start + length - size,
             Align::Start => start,
-            Align::Middle => start + (length - size) / 2,
+            Align::Middle => start + (length - size) / HALVES,
         }
     }
 }

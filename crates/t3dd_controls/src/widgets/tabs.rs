@@ -21,6 +21,7 @@ use super::surface::Surface;
 use super::{ButtonState, Event, Intent, Key, Look, Rect, ToolButton, ToolHost, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
+use crate::numbers::{HALVES, TWICE};
 use crate::text::{Cut, Style, Text};
 
 /// A tab.
@@ -136,18 +137,18 @@ impl TabStrip {
 
     /// The width of `tab` with its whole name.
     fn width(text: &Text, look: &Look, tab: &Tab<'_>) -> i64 {
-        let glyph = tab.icon.map_or(0, |_| look.glyph_row + look.gap / 2);
+        let glyph = tab.icon.map_or(0, |_| look.glyph_row + look.gap / HALVES);
         let close = if tab.closable {
-            look.gap / 2 + ToolButton::sizes(look, ToolHost::Tab).0 + look.tab_close.1
+            look.gap / HALVES + ToolButton::sizes(look, ToolHost::Tab).0 + look.tab_close.1
         } else {
             0
         };
         let mark = if tab.unsaved {
-            look.modified_mark + look.gap / 2
+            look.modified_mark + look.gap / HALVES
         } else {
             0
         };
-        2 * look.tab_padding + glyph + text.width(Style::Row, tab.label) + mark + close
+        TWICE * look.tab_padding + glyph + text.width(Style::Row, tab.label) + mark + close
     }
 
     /// How the band at `band` lays `tabs`, `chosen` always among those shown: as many leading
@@ -156,7 +157,7 @@ impl TabStrip {
     fn lay(text: &Text, look: &Look, band: Rect, (tabs, chosen): (&[Tab<'_>], usize)) -> Lay {
         let across = look.tab_margin.1;
         let start = band.x + look.gutter;
-        let step = |tab: &Tab<'_>| Self::width(text, look, tab) + 2 * across;
+        let step = |tab: &Tab<'_>| Self::width(text, look, tab) + TWICE * across;
         let total: i64 = tabs.iter().map(step).sum();
         if start + total <= band.right() {
             let limit = band.right();
@@ -169,7 +170,7 @@ impl TabStrip {
         let side = ToolButton::sizes(look, ToolHost::Row).0;
         let button = Rect::new(
             band.right() - across - side,
-            band.y + (band.h - side) / 2,
+            band.y + (band.h - side) / HALVES,
             side,
             side,
         );
@@ -207,14 +208,19 @@ impl TabStrip {
         (0..lay.leading).chain(further).map(move |index| {
             let tab = &tabs[index];
             let width = Self::width(text, look, tab).min(lay.limit - across - (x + across));
-            let rect = Rect::new(x + across, band.y + down, width.max(0), band.h - 2 * down);
+            let rect = Rect::new(
+                x + across,
+                band.y + down,
+                width.max(0),
+                band.h - TWICE * down,
+            );
             x = rect.right() + across;
             let (side, _) = ToolButton::sizes(look, ToolHost::Tab);
             let after = look.tab_close.1;
             let close = tab.closable.then(|| {
                 Rect::new(
                     rect.right() - look.tab_padding - after - side,
-                    rect.y + (rect.h - side) / 2,
+                    rect.y + (rect.h - side) / HALVES,
                     side,
                     side,
                 )
@@ -437,16 +443,16 @@ impl TabStrip {
                     canvas,
                     icon,
                     x,
-                    place.tab.y + (place.tab.h - side) / 2,
+                    place.tab.y + (place.tab.h - side) / HALVES,
                     side,
                     look.muted,
                 );
-                x += side + look.gap / 2;
+                x += side + look.gap / HALVES;
             }
             let end = place
                 .close
                 .map_or(place.tab.right() - look.tab_padding, |close| {
-                    close.x - look.gap / 2
+                    close.x - look.gap / HALVES
                 });
             let top = text.centred(Style::Row, place.tab.y, place.tab.h);
             draw_document_name(
@@ -575,8 +581,8 @@ impl NavList {
         Rect::new(
             rect.x + inset,
             rect.y + inset,
-            (rect.w - 2 * inset - look.edge).max(0),
-            (rect.h - 2 * inset).max(0),
+            (rect.w - TWICE * inset - look.edge).max(0),
+            (rect.h - TWICE * inset).max(0),
         )
     }
 
@@ -811,15 +817,22 @@ impl NavList {
             let mut x = chevron.x;
             if let Some(open) = page.fold {
                 let side = look.glyph_small;
-                let top = line.y + (line.h - side) / 2;
+                let top = line.y + (line.h - side) / HALVES;
                 text.icon(canvas, Icon::fold(open), x, top, side, ink);
-                x += side + look.gap / 2;
+                x += side + look.gap / HALVES;
             }
             let (icon, label) = page.answer;
             if let Some(icon) = icon {
                 let side = look.glyph_row;
                 let tint = tints.get(index).copied().unwrap_or(ink);
-                text.icon(canvas, icon, x, line.y + (line.h - side) / 2, side, tint);
+                text.icon(
+                    canvas,
+                    icon,
+                    x,
+                    line.y + (line.h - side) / HALVES,
+                    side,
+                    tint,
+                );
                 x += side + look.gap;
             }
             let mut end = line.right() - self.line_padding(look);
@@ -871,7 +884,7 @@ mod tests {
 
     #[test]
     fn a_click_on_the_chevron_of_a_page_folds_it_and_leaves_it_lit_under_the_pointer() {
-        let look = Look::chart(1.0);
+        let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
         let rect = Rect::new(0, 0, 224, 200);
         let pages = [NavPage {
             answer: (None, "Rendu"),
@@ -892,7 +905,7 @@ mod tests {
 
     #[test]
     fn a_list_of_pages_scrolled_lights_the_page_under_the_pointer_or_none_by_the_keys() {
-        let look = Look::chart(1.0);
+        let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
         let pitch = look.control + look.menu_gap;
         let rect = Rect::new(0, 0, 224, 5 * pitch);
         let page = NavPage {
@@ -924,7 +937,7 @@ mod tests {
     #[test]
     fn the_pointer_over_a_list_of_pages_measures_the_line_under_it_only() {
         // Walking every page to find the one under the pointer would never end here.
-        let look = Look::chart(1.0);
+        let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
         let rect = Rect::new(0, 0, 224, 400);
         let mut nav = NavList::default();
         let pitch = look.control + look.menu_gap;

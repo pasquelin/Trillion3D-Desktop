@@ -22,6 +22,7 @@ use super::{
 };
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
+use crate::numbers::HALVES;
 use crate::text::{Cut, Text};
 
 /// Fixed (format): the bytes a search holds.
@@ -44,7 +45,7 @@ pub struct AssetSpec<'a> {
     /// The word added to the name of a file that is gone.
     pub missing_word: &'a str,
     /// Whether each button can play: take, show, open.
-    pub playable: [bool; 3],
+    pub playable: [bool; ASSET_TOOLS],
 }
 
 /// What the field of a file means.
@@ -118,7 +119,7 @@ pub struct AssetField {
     /// The pointer over the field.
     pointer: Pointer,
     /// The three buttons: take, show, open.
-    buttons: [ButtonState; 3],
+    buttons: [ButtonState; ASSET_TOOLS],
     /// The list, when open.
     list: Menu,
     /// The search at the head of the list.
@@ -132,20 +133,25 @@ pub struct AssetField {
     /// button, which opens them in a menu.
     folded: bool,
     /// The words of the three tools as lines of that menu: take, show, open.
-    tool_words: [&'static str; 3],
+    tool_words: [&'static str; ASSET_TOOLS],
     /// Whether the list open is the menu of its tools (else its files).
     tools_open: bool,
     /// Whether each tool could play when its menu opened.
-    playable: [bool; 3],
+    playable: [bool; ASSET_TOOLS],
     /// Whether it cannot be played.
     pub disabled: bool,
 }
 
-/// The glyphs of the three buttons: take, show, open.
-const BUTTONS: [Icon; 3] = [Icon::ArrowLeft, Icon::Search, Icon::ArrowDiagonal];
+/// Fixed (structure): the tools of a field of a file: take it from the browser, show it there,
+/// open it.
+pub const ASSET_TOOLS: usize = 3;
 
-/// What each tool of the field means: take, show, open.
-const TOOL_INTENTS: [AssetIntent; 3] = [AssetIntent::Take, AssetIntent::Show, AssetIntent::Open];
+/// Fixed (format): the glyphs of the three buttons: take, show, open.
+const BUTTONS: [Icon; ASSET_TOOLS] = [Icon::ArrowLeft, Icon::Search, Icon::ArrowDiagonal];
+
+/// Fixed (structure): what each tool of the field means: take, show, open.
+const TOOL_INTENTS: [AssetIntent; ASSET_TOOLS] =
+    [AssetIntent::Take, AssetIntent::Show, AssetIntent::Open];
 
 impl Default for AssetField {
     fn default() -> Self {
@@ -158,15 +164,15 @@ impl AssetField {
     pub fn new() -> Self {
         Self {
             pointer: Pointer::AT_REST,
-            buttons: [ButtonState::default(); 3],
+            buttons: [ButtonState::default(); ASSET_TOOLS],
             list: Menu::default(),
             search: TextField::new(FieldKind::Search, "", SEARCH_BYTES),
             finds: Finds::default(),
             browse: None,
             folded: false,
-            tool_words: [""; 3],
+            tool_words: [""; ASSET_TOOLS],
             tools_open: false,
-            playable: [false; 3],
+            playable: [false; ASSET_TOOLS],
             disabled: false,
         }
     }
@@ -181,10 +187,10 @@ impl AssetField {
     /// Says whether its section is too narrow for its three tools (`folded`: one « ⋯ » in the room
     /// of one, as every field of a file of the section), and the words of the tools as the lines
     /// of its menu, in the language of the window.
-    pub fn set_tools(&mut self, folded: bool, words: [&'static str; 3]) {
+    pub fn set_tools(&mut self, folded: bool, words: [&'static str; ASSET_TOOLS]) {
         if folded != self.folded {
             // The buttons take other places: none stays under the pointer or pressed.
-            self.buttons = [ButtonState::default(); 3];
+            self.buttons = [ButtonState::default(); ASSET_TOOLS];
         }
         self.folded = folded;
         self.tool_words = words;
@@ -192,7 +198,7 @@ impl AssetField {
 
     /// The lines of the menu of its tools: the glyph and the words of each, greyed when it could
     /// not play.
-    fn tool_lines(&self) -> [MenuEntry<'static>; 3] {
+    fn tool_lines(&self) -> [MenuEntry<'static>; ASSET_TOOLS] {
         std::array::from_fn(|index| {
             MenuEntry::Item(MenuItem {
                 icon: Some((BUTTONS[index], None)),
@@ -263,15 +269,15 @@ impl AssetField {
     /// The columns of the field in `rect` (the box of its glyph, the field, the room of its tools:
     /// of one, « ⋯ », when they are folded) and its three buttons, each a box filling the slot of
     /// its tool; folded, the first is « ⋯ » and the others have no room.
-    fn parts(&self, look: &Look, rect: Rect) -> (ChooserColumns, [Rect; 3]) {
+    fn parts(&self, look: &Look, rect: Rect) -> (ChooserColumns, [Rect; ASSET_TOOLS]) {
         if self.folded {
             let columns = ChooserColumns::keeping(look, rect, 1);
             let none = Rect::new(columns.tools.right(), columns.tools.y, 0, 0);
             return (columns, [columns.tool(look, 0), none, none]);
         }
         let columns = ChooserColumns::of(look, rect);
-        let button = |index: i64| columns.tool(look, index);
-        (columns, [button(0), button(1), button(2)])
+        let button = |index: usize| columns.tool(look, index as i64);
+        (columns, std::array::from_fn(button))
     }
 
     /// The field itself in `rect`, between the box of its glyph and the room of its tools.
@@ -531,7 +537,7 @@ impl AssetField {
         };
         // The word that says a file is gone is measured first: the name is cut in what it leaves,
         // never the word, so that a file gone is never shown as one set.
-        let space = look.gap / 2;
+        let space = look.gap / HALVES;
         let word = if gone {
             text.width(look.field_style, spec.missing_word)
         } else {

@@ -7,6 +7,7 @@ use std::fmt::Write;
 
 use super::{Look, Rect, Small, paint};
 use crate::canvas::{Canvas, Pixel};
+use crate::numbers::{HALVES, PERCENT_F32};
 use crate::text::{Cut, Style, Text};
 
 /// Fixed (format): the widest percentage, which sets the room of the figures.
@@ -35,7 +36,7 @@ pub fn percent(into: &mut Small, done: f32) {
     } else {
         done.clamp(0.0, 1.0)
     };
-    let _ = write!(into, "{} %", (share * 100.0).round() + 0.0);
+    let _ = write!(into, "{} %", (share * PERCENT_F32).round() + 0.0);
 }
 
 /// Draws at the end of `row` a bar `bar_width` wide and the percentage `done` after it, in
@@ -62,7 +63,7 @@ fn draw_bar_and_share(
     let bar_x = row.right() - room - look.gap - bar_width;
     let bar = Rect::new(
         bar_x,
-        row.y + (row.h - look.progress.0) / 2,
+        row.y + (row.h - look.progress.0) / HALVES,
         bar_width,
         look.progress.0,
     );
@@ -77,7 +78,7 @@ pub fn draw_task(
     row: Rect,
     (name, done): (&str, f32),
 ) {
-    let bar_width = look.progress.1.min(row.w / 2);
+    let bar_width = look.progress.1.min(row.w / HALVES);
     let bar_x = draw_bar_and_share(canvas, (text, look), (row, look.surface), (done, bar_width));
     draw_task_name(canvas, (text, look), (row, bar_x), name);
 }

@@ -4,9 +4,23 @@
 
 use super::{Look, Rect};
 use crate::canvas::{Canvas, Pixel, mix};
+use crate::numbers::{HALVES, HALVES_F32, TWICE, TWICE_F32};
 
-/// Fixed (geometry): half a pixel, the reach of the smoothing on each side of an edge.
+/// Fixed (math): half a pixel, the reach of the smoothing on each side of an edge.
 const HALF: f32 = 0.5;
+
+/// Fixed (math): three of the four corners of a box, walked round clockwise from the start of its
+/// top side.
+const THREE_CORNERS: f32 = 3.0;
+
+/// Fixed (structure): a dashed edge lays a dash, then a gap, in turn.
+const DASH_AND_GAP: i64 = 2;
+
+/// Fixed (math): the rise of a smooth step, `3t² − 2t³`.
+const SMOOTH_STEP_RISE: f32 = 3.0;
+
+/// Fixed (structure): the spans of a row of the shadow of a box, one at each side of the box.
+const ROW_SPANS: usize = 2;
 
 /// The signed distance from the point `x`, `y` to the box of half sizes `half` centered at
 /// `center`, its corners rounded by `radius` (negative inside).
@@ -37,13 +51,13 @@ pub fn rounded(
     if rect.w <= 0 || rect.h <= 0 {
         return;
     }
-    let radius = radius.clamp(0, rect.w.min(rect.h) / 2);
+    let radius = radius.clamp(0, rect.w.min(rect.h) / HALVES);
     let edge = border.map_or(0, |(_, edge)| edge.max(0));
     let center = (
-        rect.x as f32 + rect.w as f32 / 2.0,
-        rect.y as f32 + rect.h as f32 / 2.0,
+        rect.x as f32 + rect.w as f32 / HALVES_F32,
+        rect.y as f32 + rect.h as f32 / HALVES_F32,
     );
-    let half = (rect.w as f32 / 2.0, rect.h as f32 / 2.0);
+    let half = (rect.w as f32 / HALVES_F32, rect.h as f32 / HALVES_F32);
     let rows = rect.y.max(0)..rect.bottom().min(i64::from(canvas.height()));
     let columns = rect.x.max(0)..rect.right().min(i64::from(canvas.width()));
     let band = radius.max(edge);
@@ -59,7 +73,7 @@ pub fn rounded(
             }
             if let Some(color) = fill {
                 if color[3] == u8::MAX {
-                    canvas.fill(rect.x + edge, y, rect.w - 2 * edge, 1, color);
+                    canvas.fill(rect.x + edge, y, rect.w - TWICE * edge, 1, color);
                 } else {
                     for x in (rect.x + edge).max(0)..(rect.right() - edge).min(columns.end) {
                         lay(canvas, x, y, color, 1.0);
@@ -108,14 +122,14 @@ pub fn dashed(canvas: &mut Canvas, rect: Rect, radius: i64, (ink, edge, dash): (
     if rect.w <= 0 || rect.h <= 0 {
         return;
     }
-    let radius = radius.clamp(0, rect.w.min(rect.h) / 2);
+    let radius = radius.clamp(0, rect.w.min(rect.h) / HALVES);
     let edge = edge.clamp(1, rect.w.min(rect.h));
     let dash = dash.max(1) as f32;
     let center = (
-        rect.x as f32 + rect.w as f32 / 2.0,
-        rect.y as f32 + rect.h as f32 / 2.0,
+        rect.x as f32 + rect.w as f32 / HALVES_F32,
+        rect.y as f32 + rect.h as f32 / HALVES_F32,
     );
-    let half = (rect.w as f32 / 2.0, rect.h as f32 / 2.0);
+    let half = (rect.w as f32 / HALVES_F32, rect.h as f32 / HALVES_F32);
     let inner_half = (half.0 - edge as f32, half.1 - edge as f32);
     let (r, inner_radius) = (radius as f32, (radius - edge).max(0) as f32);
     // The straight lengths between the corners' circles, and a quarter of a circle.
@@ -130,16 +144,22 @@ pub fn dashed(canvas: &mut Canvas, rect: Rect, radius: i64, (ink, edge, dash): (
         let (in_across, in_down) = ((left..=right).contains(&x), (top..=bottom).contains(&y));
         match (in_across, in_down, x < center.0, y < center.1) {
             (true, _, _, true) => x - left,
-            (true, _, _, false) => across + 2.0 * quarter + down + (right - x),
+            (true, _, _, false) => across + TWICE_F32 * quarter + down + (right - x),
             (false, true, false, _) => across + quarter + (y - top),
-            (false, true, true, _) => 2.0 * across + 3.0 * quarter + down + (bottom - y),
+            (false, true, true, _) => {
+                TWICE_F32 * across + THREE_CORNERS * quarter + down + (bottom - y)
+            }
             (false, false, false, true) => across + turned(p, (right, top)) + quarter,
             (false, false, false, false) => across + quarter + down + turned(p, (right, bottom)),
             (false, false, true, false) => {
-                2.0 * across + quarter + down + turned(p, (left, bottom))
+                TWICE_F32 * across + quarter + down + turned(p, (left, bottom))
             }
             (false, false, true, true) => {
-                2.0 * across + 3.0 * quarter + 2.0 * down + turned(p, (left, top)) + 2.0 * quarter
+                TWICE_F32 * across
+                    + THREE_CORNERS * quarter
+                    + TWICE_F32 * down
+                    + turned(p, (left, top))
+                    + TWICE_F32 * quarter
             }
         }
     };
@@ -147,7 +167,7 @@ pub fn dashed(canvas: &mut Canvas, rect: Rect, radius: i64, (ink, edge, dash): (
         let point = (x as f32 + HALF, y as f32 + HALF);
         let outside = (HALF - box_distance(point, center, half, r)).clamp(0.0, 1.0);
         let inside = (HALF - box_distance(point, center, inner_half, inner_radius)).clamp(0.0, 1.0);
-        if outside - inside > 0.0 && (along(point) / dash) as i64 % 2 == 0 {
+        if outside - inside > 0.0 && (along(point) / dash) as i64 % DASH_AND_GAP == 0 {
             lay(canvas, x, y, ink, outside - inside);
         }
     };
@@ -222,7 +242,7 @@ fn floating_frame(canvas: &mut Canvas, look: &Look, rect: Rect, radius: i64) {
     );
 }
 
-/// Fixed (geometry): the shadow of a page fades over twice the radius of its blur, half inside
+/// Fixed (math): the shadow of a page fades over twice the radius of its blur, half inside
 /// the edge of its box and half outside, the reach [`Shadow::draw`] takes as its blur.
 const BLUR_REACH: i64 = 2;
 
@@ -280,8 +300,8 @@ pub fn chosen(canvas: &mut Canvas, look: &Look, rect: Rect, radius: i64) {
 /// The ground of a line of a list chosen at `line` (a row of a tree, a line of a table): as
 /// [`chosen`], small corners, a point clear of the lines above and under.
 pub fn chosen_line(canvas: &mut Canvas, look: &Look, line: Rect) {
-    let clear = look.row_clear.min(line.h / 2);
-    let ground = Rect::new(line.x, line.y + clear, line.w, line.h - 2 * clear);
+    let clear = look.row_clear.min(line.h / HALVES);
+    let ground = Rect::new(line.x, line.y + clear, line.w, line.h - TWICE * clear);
     chosen(canvas, look, ground, look.radius_small);
 }
 
@@ -326,7 +346,7 @@ pub fn segment(
     width: f32,
     color: Pixel,
 ) {
-    let half = width / 2.0;
+    let half = width / HALVES_F32;
     let reach = half + 1.0;
     let rows = ((from.1.min(to.1) - reach).floor() as i64).max(0)
         ..((from.1.max(to.1) + reach).ceil() as i64).min(i64::from(canvas.height()));
@@ -373,7 +393,7 @@ pub struct Shadow {
     /// The amount of the colour each pixel takes, rows packed.
     amounts: Vec<u8>,
     /// For each row, the two spans of columns (start, end) where some pixel takes some colour.
-    spans: Vec<[(i64, i64); 2]>,
+    spans: Vec<[(i64, i64); ROW_SPANS]>,
     /// The masks made, for the tests.
     #[cfg(test)]
     made: u64,
@@ -436,15 +456,15 @@ impl Shadow {
             drop,
             alpha,
         } = making;
-        let width = (w + 2 * blur).max(0);
-        let height = (h + 2 * blur).max(0);
+        let width = (w + TWICE * blur).max(0);
+        let height = (h + TWICE * blur).max(0);
         self.width = width;
         self.amounts.clear();
         self.amounts.resize((width * height) as usize, 0);
         self.spans.clear();
         // Every place below is taken from the top left corner of the box, so that a shadow of
         // the same makings is the same wherever it lies.
-        let half = (w as f32 / 2.0, h as f32 / 2.0);
+        let half = (w as f32 / HALVES_F32, h as f32 / HALVES_F32);
         let center = (half.0, drop as f32 + half.1);
         let resting = (center.0, center.1 - drop as f32);
         let spread = blur as f32;
@@ -460,8 +480,8 @@ impl Shadow {
                 }
                 let distance = box_distance(point, center, half, radius as f32);
                 // A smooth fall from the edge of the box to the end of the blur.
-                let t = ((distance + spread / 2.0) / spread).clamp(0.0, 1.0);
-                let weight = 1.0 - t * t * (3.0 - 2.0 * t);
+                let t = ((distance + spread / HALVES_F32) / spread).clamp(0.0, 1.0);
+                let weight = 1.0 - t * t * (SMOOTH_STEP_RISE - TWICE_F32 * t);
                 line[column as usize] = (weight.clamp(0.0, 1.0) * f32::from(alpha)).round() as u8;
             }
             self.spans.push(spans_of(line));
@@ -476,7 +496,7 @@ impl Shadow {
 
 /// The two spans of `line` that hold every amount above zero: from its first to its last, the
 /// longest run of zeros between them left out (the box under it).
-fn spans_of(line: &[u8]) -> [(i64, i64); 2] {
+fn spans_of(line: &[u8]) -> [(i64, i64); ROW_SPANS] {
     let Some(first) = line.iter().position(|amount| *amount > 0) else {
         return [(0, 0), (0, 0)];
     };
@@ -609,7 +629,7 @@ mod tests {
 
     #[test]
     fn a_floating_surface_has_its_four_corners_clear_and_one_edge_and_its_shadow_around() {
-        let look = Look::chart(2.0);
+        let look = Look::chart(&crate::settings::LookValues::default(), 2.0);
         let (left, top, right, bottom) = look.floating.margins();
         let size = (240, 160);
         let mut window = canvas(
@@ -662,7 +682,7 @@ mod tests {
 
     #[test]
     fn a_bubble_of_help_casts_the_shadow_of_its_own_corners() {
-        let look = Look::chart(2.0);
+        let look = Look::chart(&crate::settings::LookValues::default(), 2.0);
         let (left, top, right, bottom) = look.floating.margins();
         let size = (200, 60);
         let whole = (size.0 + left + right, size.1 + top + bottom);
@@ -738,7 +758,7 @@ mod tests {
     /// worked out pixel by pixel, the same box moved included.
     #[test]
     fn a_kept_shadow_lays_the_same_bytes_as_one_worked_out_pixel_by_pixel() {
-        let look = Look::chart(2.0);
+        let look = Look::chart(&crate::settings::LookValues::default(), 2.0);
         let (furniture, blur, drop) = look.furniture_shadow;
         let (floating_colour, floating_blur, floating_drop) = look.floating.shadow;
         let cases = [
@@ -835,7 +855,7 @@ mod tests {
     #[test]
     #[ignore = "a measure, run by hand"]
     fn the_shadow_of_the_bars_of_a_full_screen_view_timed() {
-        let look = Look::chart(2.0);
+        let look = Look::chart(&crate::settings::LookValues::default(), 2.0);
         let (color, blur, drop) = look.furniture_shadow;
         let bars = [Rect::new(32, 140, 88, 900), Rect::new(140, 140, 1400, 88)];
         let mut screen = canvas(4112, 2580);

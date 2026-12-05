@@ -29,7 +29,60 @@ use super::{
     NumberSpec, Rect, ResetButton, Small, TextField, paint,
 };
 use crate::canvas::{Canvas, Pixel, rgb};
+use crate::numbers::{HALVES_F32, TWICE, TWICE_F32};
 use crate::text::{Style, Text};
+
+/// Fixed (format): the channels of a colour a person reads and types: red, green, blue.
+const RGB_CHANNELS: usize = 3;
+
+/// Fixed (format): the parts of a colour by its hue: hue, saturation, brightness.
+const HSV_PARTS: usize = 3;
+
+/// Fixed (structure): the buttons of the window of the picker: the one that puts back, the one
+/// that keeps.
+const PICKER_BUTTONS: usize = 2;
+
+/// Fixed (structure): the gaps the picker stands in, down: above its square, between the square
+/// and the band of hues, between the band and the fields, under the fields.
+const PICKER_GAPS: i64 = 4;
+
+/// Fixed (structure): the fields of the channels, side by side in thirds of the width.
+const CHANNEL_FIELDS: i64 = 3;
+
+/// Fixed (structure): the marker of the band of hues, four edges wide.
+const HUE_MARKER_EDGES: i64 = 4;
+
+/// Fixed (format): the most value of a channel of 8 bits.
+const CHANNEL_MOST: f32 = 255.0;
+
+/// Fixed (format): the most value of a channel of 8 bits, in double precision.
+const CHANNEL_MOST_F64: f64 = 255.0;
+
+/// Fixed (format): a digit of a short hexadecimal colour stands for two equal digits: times
+/// seventeen (0x11).
+const SHORT_DIGIT: u8 = 17;
+
+/// Fixed (format): where each channel of a colour written in hexadecimal starts and how many
+/// digits it holds, in the long form `RRGGBB`.
+const LONG_HEX: [(usize, usize); RGB_CHANNELS] = [(0, 2), (2, 2), (4, 2)];
+
+/// Fixed (format): the same for the short form `RGB`.
+const SHORT_HEX: [(usize, usize); RGB_CHANNELS] = [(0, 1), (1, 1), (2, 1)];
+
+/// Fixed (math): the degrees of a sector of hue, a sixth of a turn.
+const SECTOR_DEGREES: f32 = 60.0;
+
+/// Fixed (math): the sectors of a turn of hue.
+const SECTORS: f32 = 6.0;
+
+/// Fixed (math): the sector where green is the highest channel starts at.
+const GREEN_SECTOR: f32 = 2.0;
+
+/// Fixed (math): the sector where blue is the highest channel starts at.
+const BLUE_SECTOR: f32 = 4.0;
+
+/// Fixed (math): the two sectors over which a second channel rises and falls.
+const SECTOR_PAIR: f32 = 2.0;
 
 /// Fixed (format): the bytes a value in hexadecimal holds.
 const HEX_BYTES: usize = 16;
@@ -62,10 +115,10 @@ pub type PickerWords<'a> = (&'a str, &'a str);
 /// dragged, its two buttons, the face of each field of a channel.
 type WindowFace = (
     Pixel,
-    [u32; 3],
+    [u32; HSV_PARTS],
     Option<Drag>,
-    [ButtonState; 2],
-    [NumberFace; 3],
+    [ButtonState; PICKER_BUTTONS],
+    [NumberFace; RGB_CHANNELS],
 );
 
 /// What is dragged in the picker.
@@ -85,7 +138,7 @@ struct Picker {
     /// The band of hues.
     hue: Rect,
     /// The fields of red, green and blue.
-    channels: [Rect; 3],
+    channels: [Rect; RGB_CHANNELS],
 }
 
 /// The state of the field of a color, kept by the caller: the color lives in it.
@@ -96,7 +149,7 @@ pub struct ColorField {
     /// Its default, if it has one.
     default: Option<Pixel>,
     /// Its hue, saturation and brightness, kept apart so that a grey keeps its hue.
-    hsv: [f32; 3],
+    hsv: [f32; HSV_PARTS],
     /// The pointer over the swatch.
     swatch: Pointer,
     /// The value in hexadecimal, edited.
@@ -112,13 +165,13 @@ pub struct ColorField {
     /// The color before the value in hexadecimal began to be typed, while it is.
     typed_from: Option<Pixel>,
     /// The fields of red, green and blue of the picker.
-    channels: [NumberField; 3],
+    channels: [NumberField; RGB_CHANNELS],
     /// The picture of the square, and the hue and the size it was made for.
     square: (Vec<Pixel>, u32, (i64, i64)),
     /// The row of the band of hues, made again only when its width changes.
     hues: Vec<Pixel>,
     /// The two buttons of the window of the picker: the one that puts back, the one that keeps.
-    buttons: [ButtonState; 2],
+    buttons: [ButtonState; PICKER_BUTTONS],
     /// Whether it cannot be played.
     pub disabled: bool,
     /// Whether it is its swatch alone, as wide as its room, with no value in hexadecimal (a line
@@ -147,7 +200,7 @@ impl ColorField {
             channels: [red, green, blue].map(|channel| NumberField::new(f64::from(channel))),
             square: (Vec::new(), u32::MAX, (0, 0)),
             hues: Vec::new(),
-            buttons: [ButtonState::default(); 2],
+            buttons: [ButtonState::default(); PICKER_BUTTONS],
             disabled: false,
             swatch_only: false,
         }
@@ -265,7 +318,7 @@ impl ColorField {
     }
 
     /// Takes `hsv` as the hue, saturation and brightness, the hue kept when the color has none.
-    fn keep_hue(&mut self, hsv: [f32; 3]) {
+    fn keep_hue(&mut self, hsv: [f32; HSV_PARTS]) {
         self.hsv = if hsv[1] == 0.0 || hsv[2] == 0.0 {
             [self.hsv[0], hsv[1], hsv[2]]
         } else {
@@ -310,7 +363,7 @@ impl ColorField {
     /// fields.
     fn picker_size(look: &Look) -> (i64, i64) {
         let (width, square, hues) = look.picker;
-        (width, look.gap * 4 + square + hues + look.control)
+        (width, look.gap * PICKER_GAPS + square + hues + look.control)
     }
 
     /// The size of the content of the window of the picker: the picker, and the row of its two
@@ -327,7 +380,7 @@ impl ColorField {
         (text, look): (&Text, &Look),
         frame: Rect,
         (keep, put_back): PickerWords<'_>,
-    ) -> (Picker, [Rect; 2]) {
+    ) -> (Picker, [Rect; PICKER_BUTTONS]) {
         let row = look.control + look.gap;
         let picker = Self::picker(
             look,
@@ -523,11 +576,11 @@ impl ColorField {
     fn picker(look: &Look, frame: Rect) -> Picker {
         let inset = look.gap;
         let (x, y) = (frame.x, frame.y);
-        let inner = frame.w - 2 * inset;
+        let inner = frame.w - TWICE * inset;
         let (_, square_height, hue_height) = look.picker;
         let square = Rect::new(x + inset, y + inset, inner, square_height);
         let hue = Rect::new(x + inset, square.bottom() + inset, inner, hue_height);
-        let third = (inner - 2 * look.gap) / 3;
+        let third = (inner - TWICE * look.gap) / CHANNEL_FIELDS;
         let channel = |index: i64| {
             Rect::new(
                 x + inset + index * (third + look.gap),
@@ -539,7 +592,7 @@ impl ColorField {
         Picker {
             square,
             hue,
-            channels: [channel(0), channel(1), channel(2)],
+            channels: std::array::from_fn(|index| channel(index as i64)),
         }
     }
 
@@ -604,7 +657,7 @@ impl ColorField {
             if !self.open {
                 self.open = true;
                 self.opened_with = self.color;
-                self.buttons = [ButtonState::default(); 2];
+                self.buttons = [ButtonState::default(); PICKER_BUTTONS];
                 self.sync();
             }
             return ColorIntent::Opened;
@@ -705,7 +758,7 @@ impl ColorField {
 
     /// The channel `index` set to `value`: the color changes as it goes.
     fn channel(&mut self, index: usize, value: f64) -> ColorIntent {
-        let byte = value.round().clamp(0.0, 255.0) as u8;
+        let byte = value.round().clamp(0.0, CHANNEL_MOST_F64) as u8;
         let [blue, green, red, _] = self.color;
         let mut channels = [red, green, blue];
         channels[index] = byte;
@@ -780,8 +833,8 @@ impl ColorField {
         let fill = Rect::new(
             swatch.x + inside,
             swatch.y + inside,
-            swatch.w - 2 * inside,
-            swatch.h - 2 * inside,
+            swatch.w - TWICE * inside,
+            swatch.h - TWICE * inside,
         );
         paint::rounded(
             canvas,
@@ -807,15 +860,20 @@ impl ColorField {
             picker.square.x as f32 + self.hsv[1] * picker.square.w as f32,
             picker.square.y as f32 + (1.0 - self.hsv[2]) * picker.square.h as f32,
         );
-        let ring = look.glyph_small as f32 / 2.0;
+        let ring = look.glyph_small as f32 / HALVES_F32;
         paint::disc(canvas, marker, ring, look.accent_content);
-        paint::disc(canvas, marker, ring - look.edge as f32 * 2.0, self.color);
+        paint::disc(
+            canvas,
+            marker,
+            ring - look.edge as f32 * TWICE_F32,
+            self.color,
+        );
         let hue_x = hue_column(picker.hue, self.hsv[0]);
         let bar = Rect::new(
-            hue_x - look.edge * 2,
+            hue_x - look.edge * TWICE,
             picker.hue.y - look.edge,
-            look.edge * 4,
-            picker.hue.h + 2 * look.edge,
+            look.edge * HUE_MARKER_EDGES,
+            picker.hue.h + TWICE * look.edge,
         );
         paint::rounded(canvas, bar, look.edge, Some(look.accent_content), None);
         for (index, field_rect) in picker.channels.iter().enumerate() {
@@ -833,8 +891,8 @@ impl ColorField {
             // The pure color of the hue, made once: each pixel is it whitened by its saturation
             // and darkened by its brightness, `v · (1 − s · (1 − pure))`, one product a channel.
             let [blue, green, red, _] = from_hsv([hue, 1.0, 1.0]);
-            let pure = [red, green, blue].map(|channel| f32::from(channel) / 255.0);
-            let byte = |share: f32| (share * 255.0).round().clamp(0.0, 255.0) as u8;
+            let pure = [red, green, blue].map(|channel| f32::from(channel) / CHANNEL_MOST);
+            let byte = |share: f32| (share * CHANNEL_MOST).round().clamp(0.0, CHANNEL_MOST) as u8;
             picture.clear();
             picture.extend((0..width * height).map(|at| {
                 let saturation = (at % width) as f32 / (width - 1).max(1) as f32;
@@ -891,11 +949,11 @@ const CHANNEL_LETTERS: [&str; 3] = ["R", "G", "B"];
 /// The number of a channel at `index`: 0 to 255 by one, its letter written.
 fn channel_spec(index: usize) -> NumberSpec {
     NumberSpec::new(1.0, 0)
-        .within(0.0, 255.0)
+        .within(0.0, CHANNEL_MOST_F64)
         .letter(CHANNEL_LETTERS[index])
 }
 
-/// Fixed (geometry): a whole turn of hue, in degrees.
+/// Fixed (math): a whole turn of hue, in degrees.
 const HUE_TURN: f32 = 360.0;
 
 /// The hue at the column `x` of the band of hues at `band`: its first column red, its last a whole
@@ -933,29 +991,38 @@ pub fn parse_hex(text: &str) -> Option<Pixel> {
     let value = |at: usize, width: usize| -> Option<u8> {
         let part = digits.get(at..at + width)?;
         let read = u8::from_str_radix(part, 16).ok()?;
-        Some(if width == 1 { read * 17 } else { read })
+        Some(if width == 1 { read * SHORT_DIGIT } else { read })
     };
+    let read = |places: [(usize, usize); RGB_CHANNELS]| {
+        Some(rgb(
+            value(places[0].0, places[0].1)?,
+            value(places[1].0, places[1].1)?,
+            value(places[2].0, places[2].1)?,
+        ))
+    };
+    let long = LONG_HEX.iter().map(|(_, digits)| digits).sum::<usize>();
+    let short = SHORT_HEX.iter().map(|(_, digits)| digits).sum::<usize>();
     match digits.len() {
-        6 => Some(rgb(value(0, 2)?, value(2, 2)?, value(4, 2)?)),
-        3 => Some(rgb(value(0, 1)?, value(1, 1)?, value(2, 1)?)),
+        length if length == long => read(LONG_HEX),
+        length if length == short => read(SHORT_HEX),
         _ => None,
     }
 }
 
 /// The hue (0 to 360), saturation and brightness (0 to 1) of `color`.
-fn to_hsv(color: Pixel) -> [f32; 3] {
-    let [blue, green, red, _] = color.map(|channel| f32::from(channel) / 255.0);
+fn to_hsv(color: Pixel) -> [f32; HSV_PARTS] {
+    let [blue, green, red, _] = color.map(|channel| f32::from(channel) / CHANNEL_MOST);
     let high = red.max(green).max(blue);
     let low = red.min(green).min(blue);
     let span = high - low;
     let hue = if span == 0.0 {
         0.0
     } else if high == red {
-        60.0 * ((green - blue) / span).rem_euclid(6.0)
+        SECTOR_DEGREES * ((green - blue) / span).rem_euclid(SECTORS)
     } else if high == green {
-        60.0 * ((blue - red) / span + 2.0)
+        SECTOR_DEGREES * ((blue - red) / span + GREEN_SECTOR)
     } else {
-        60.0 * ((red - green) / span + 4.0)
+        SECTOR_DEGREES * ((red - green) / span + BLUE_SECTOR)
     };
     let saturation = if high == 0.0 { 0.0 } else { span / high };
     [hue, saturation, high]
@@ -968,12 +1035,12 @@ thread_local! {
 }
 
 /// The color of hue `hue` (0 to 360), saturation and brightness (0 to 1).
-fn from_hsv([hue, saturation, value]: [f32; 3]) -> Pixel {
+fn from_hsv([hue, saturation, value]: [f32; HSV_PARTS]) -> Pixel {
     #[cfg(test)]
     MADE.with(|made| made.set(made.get() + 1));
     let chroma = value * saturation;
-    let sector = hue.rem_euclid(HUE_TURN) / 60.0;
-    let second = chroma * (1.0 - (sector.rem_euclid(2.0) - 1.0).abs());
+    let sector = hue.rem_euclid(HUE_TURN) / SECTOR_DEGREES;
+    let second = chroma * (1.0 - (sector.rem_euclid(SECTOR_PAIR) - 1.0).abs());
     let (red, green, blue) = match sector as u32 {
         0 => (chroma, second, 0.0),
         1 => (second, chroma, 0.0),
@@ -983,7 +1050,11 @@ fn from_hsv([hue, saturation, value]: [f32; 3]) -> Pixel {
         _ => (chroma, 0.0, second),
     };
     let lift = value - chroma;
-    let byte = |channel: f32| ((channel + lift) * 255.0).round().clamp(0.0, 255.0) as u8;
+    let byte = |channel: f32| {
+        ((channel + lift) * CHANNEL_MOST)
+            .round()
+            .clamp(0.0, CHANNEL_MOST) as u8
+    };
     rgb(byte(red), byte(green), byte(blue))
 }
 
@@ -994,7 +1065,10 @@ mod tests {
 
     #[test]
     fn a_picker_drawn_again_makes_no_color_of_its_square_nor_of_its_band() {
-        let (look, text) = (Look::chart(2.0), test_kit::text(2.0));
+        let (look, text) = (
+            Look::chart(&crate::settings::LookValues::default(), 2.0),
+            test_kit::text(2.0),
+        );
         let mut field = ColorField::new(rgb(0x34, 0x6e, 0xf2), None);
         let rect = Rect::new(0, 0, 200, look.control);
         let (swatch, _, _) = field.parts(&look, rect);
@@ -1036,7 +1110,10 @@ mod tests {
 
     #[test]
     fn a_press_that_ends_a_typing_still_plays_where_it_lands() {
-        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let (look, text) = (
+            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            test_kit::text(1.0),
+        );
         let rect = Rect::new(0, 0, 220, look.control);
         let mut field = ColorField::new(rgb(10, 20, 30), None);
         let (swatch, hex_rect, _) = field.parts(&look, rect);
@@ -1082,7 +1159,10 @@ mod tests {
 
     #[test]
     fn a_click_in_a_channel_while_another_is_typed_keeps_the_one_and_types_the_other() {
-        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let (look, text) = (
+            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            test_kit::text(1.0),
+        );
         let rect = Rect::new(0, 0, 220, look.control);
         let mut field = ColorField::new(rgb(10, 20, 30), None);
         let (swatch, _, _) = field.parts(&look, rect);
@@ -1110,7 +1190,10 @@ mod tests {
 
     #[test]
     fn a_channel_typed_keeps_the_keys_over_a_loss_of_the_focus_and_is_typed_over_whole_after() {
-        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let (look, text) = (
+            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            test_kit::text(1.0),
+        );
         let rect = Rect::new(0, 0, 220, look.control);
         let mut field = ColorField::new(rgb(10, 20, 30), None);
         let (swatch, _, _) = field.parts(&look, rect);
@@ -1139,7 +1222,10 @@ mod tests {
 
     #[test]
     fn the_channels_of_an_open_picker_follow_the_value_typed_in_hexadecimal() {
-        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let (look, text) = (
+            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            test_kit::text(1.0),
+        );
         let rect = Rect::new(0, 0, 220, look.control);
         let mut field = ColorField::new(rgb(10, 20, 30), None);
         let (swatch, hex_rect, _) = field.parts(&look, rect);
@@ -1162,7 +1248,10 @@ mod tests {
 
     #[test]
     fn a_value_validated_or_put_back_while_the_picker_is_open_is_one_step_with_it() {
-        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let (look, text) = (
+            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            test_kit::text(1.0),
+        );
         let rect = Rect::new(0, 0, 220, look.control);
         let mut field = ColorField::new(rgb(10, 20, 30), Some(rgb(0, 0, 0)));
         let (swatch, hex_rect, reset) = field.parts(&look, rect);
@@ -1196,7 +1285,10 @@ mod tests {
     /// the color of before: each says the color to put back, or that nothing changed.
     #[test]
     fn a_picker_or_a_value_typed_given_up_puts_back_the_color_of_before() {
-        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let (look, text) = (
+            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            test_kit::text(1.0),
+        );
         let rect = Rect::new(0, 0, 220, look.control);
         let before = rgb(10, 20, 30);
         let mut field = ColorField::new(before, None);
@@ -1238,7 +1330,10 @@ mod tests {
     /// keys, each shows the color it closed on.
     #[test]
     fn a_picker_given_up_gives_up_the_channels_typed_in_it() {
-        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let (look, text) = (
+            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            test_kit::text(1.0),
+        );
         let rect = Rect::new(0, 0, 220, look.control);
         let before = rgb(10, 20, 30);
         let mut field = ColorField::new(before, None);
@@ -1273,7 +1368,10 @@ mod tests {
     /// them, and the picker closed keeping it gives the one step of all of it.
     #[test]
     fn a_text_typed_in_a_picker_is_left_validated_and_kept_at_its_closing() {
-        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let (look, text) = (
+            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            test_kit::text(1.0),
+        );
         let rect = Rect::new(0, 0, 220, look.control);
         let before = rgb(10, 20, 30);
         let mut field = ColorField::new(before, None);
@@ -1320,7 +1418,7 @@ mod tests {
 
     #[test]
     fn the_pointer_says_what_each_part_of_the_field_does() {
-        let look = Look::chart(1.0);
+        let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
         let rect = Rect::new(0, 0, 220, look.control);
         let mut field = ColorField::new(rgb(10, 20, 30), Some(rgb(10, 20, 30)));
         let (swatch, hex_rect, reset) = field.parts(&look, rect);
@@ -1343,8 +1441,14 @@ mod tests {
 
     #[test]
     fn the_color_of_a_swatch_has_the_inner_radius_of_the_chart() {
-        assert_eq!(fill_radius(&Look::chart(1.0)), 2);
-        assert_eq!(fill_radius(&Look::chart(2.0)), 4);
+        assert_eq!(
+            fill_radius(&Look::chart(&crate::settings::LookValues::default(), 1.0)),
+            2
+        );
+        assert_eq!(
+            fill_radius(&Look::chart(&crate::settings::LookValues::default(), 2.0)),
+            4
+        );
     }
 
     #[test]

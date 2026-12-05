@@ -30,6 +30,7 @@ use super::{
 };
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
+use crate::numbers::{HALVES, TWICE};
 use crate::text::{Cut, Style, Text};
 
 /// The columns a flat tree is drawn under, and where they lie.
@@ -125,8 +126,8 @@ impl TreeRow {
         let start = rect.x + look.row_padding + depth * look.indent;
         let chevron = Rect::new(start, rect.y, look.glyph_small, rect.h);
         let glyph = Rect::new(
-            chevron.right() + look.gap / 2,
-            rect.y + (rect.h - look.glyph_row) / 2,
+            chevron.right() + look.gap / HALVES,
+            rect.y + (rect.h - look.glyph_row) / HALVES,
             look.glyph_row,
             look.glyph_row,
         );
@@ -134,8 +135,8 @@ impl TreeRow {
         let mut end = rect.right() - look.row_padding;
         let mut button = |shown: bool| {
             shown.then(|| {
-                let place = Rect::new(end - side, rect.y + (rect.h - side) / 2, side, side);
-                end = place.x - look.gap / 2;
+                let place = Rect::new(end - side, rect.y + (rect.h - side) / HALVES, side, side);
+                end = place.x - look.gap / HALVES;
                 place
             })
         };
@@ -169,7 +170,7 @@ impl TreeRow {
         if width > name.w {
             return (name.w, None);
         }
-        ((name.w - width - look.gap / 2).max(0), Some(width))
+        ((name.w - width - look.gap / HALVES).max(0), Some(width))
     }
 
     /// The room of the name of the row at `rect` (read by the tests).
@@ -187,7 +188,12 @@ impl TreeRow {
         (spec, action): (&TreeSpec<'_>, Option<Icon>),
     ) -> Rect {
         let name = Self::parts(look, rect, (spec, action)).name;
-        Rect::new(name.x, rect.y + look.edge, name.w, rect.h - 2 * look.edge)
+        Rect::new(
+            name.x,
+            rect.y + look.edge,
+            name.w,
+            rect.h - TWICE * look.edge,
+        )
     }
 
     /// Takes `event` for the row at `rect` showing `spec`.
@@ -298,7 +304,7 @@ impl TreeRow {
                 canvas,
                 Icon::fold(open),
                 parts.chevron.x,
-                rect.y + (rect.h - side) / 2,
+                rect.y + (rect.h - side) / HALVES,
                 side,
                 fade(look.text),
             );
@@ -334,7 +340,7 @@ impl TreeRow {
                 );
                 if hidden {
                     // A row hidden is struck through, across its name, at the middle of its line.
-                    let middle = top + text.line_height(Style::Row) / 2;
+                    let middle = top + text.line_height(Style::Row) / HALVES;
                     canvas.fill(parts.name.x, middle, end - parts.name.x, look.edge, ink);
                 }
                 Some(end)
@@ -346,7 +352,7 @@ impl TreeRow {
             let quiet = if spec.chosen { look.text } else { look.muted };
             text.draw(
                 canvas,
-                (named + look.gap / 2, top),
+                (named + look.gap / HALVES, top),
                 Style::Value,
                 fade(quiet),
                 spec.suffix,

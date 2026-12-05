@@ -3,6 +3,7 @@
 
 use super::{ButtonState, Look, Rect, paint};
 use crate::canvas::Canvas;
+use crate::numbers::TWICE;
 use crate::text::{Cut, Text};
 
 /// A button of filter: the height of a control, 12 points, small corners, no edge; on, it is
@@ -13,7 +14,7 @@ pub struct Chip;
 impl Chip {
     /// The width of a chip of `label`.
     pub fn width(text: &Text, look: &Look, label: &str) -> i64 {
-        2 * look.chip_padding + text.width(look.chip_style, label)
+        TWICE * look.chip_padding + text.width(look.chip_style, label)
     }
 
     /// Draws the chip `label` at `rect`, `on` or not, in `state`: its word cut with an ellipsis
@@ -43,7 +44,7 @@ impl Chip {
             style,
             ink,
             label,
-            (rect.w - 2 * look.chip_padding).max(0),
+            (rect.w - TWICE * look.chip_padding).max(0),
             Cut::End,
         );
     }

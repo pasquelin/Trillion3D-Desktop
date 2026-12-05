@@ -7,8 +7,13 @@
 //! lines drawn past it are cut. The clip is the bounds every drawing checks already: none set,
 //! it costs nothing more.
 
+use crate::numbers::{HALVES, HALVES_U16, TWICE};
+
+/// Fixed (format): the channels of a pixel, blue, green, red and alpha.
+pub const CHANNELS: usize = 4;
+
 /// One pixel: blue, green, red, alpha.
-pub type Pixel = [u8; 4];
+pub type Pixel = [u8; CHANNELS];
 
 /// Fixed (format): an opaque alpha.
 const OPAQUE: u8 = u8::MAX;
@@ -16,6 +21,17 @@ const OPAQUE: u8 = u8::MAX;
 /// An opaque pixel of the color `red`, `green`, `blue`.
 pub const fn rgb(red: u8, green: u8, blue: u8) -> Pixel {
     [blue, green, red, OPAQUE]
+}
+
+/// An opaque pixel of the colour `word`, written `0xRRGGBB` as the chart writes it.
+pub const fn rgb_word(word: u32) -> Pixel {
+    rgb((word >> 16) as u8, (word >> 8) as u8, word as u8)
+}
+
+/// The pixel `color` with the alpha `alpha`.
+pub const fn with_alpha(color: Pixel, alpha: u8) -> Pixel {
+    let [blue, green, red, _] = color;
+    [blue, green, red, alpha]
 }
 
 /// An image of `width` by `height` pixels. Its storage is reserved once for the largest size it
@@ -272,13 +288,13 @@ impl Canvas {
         radius: i64,
         color: Pixel,
     ) {
-        let radius = radius.min(width / 2).min(height / 2).max(0);
-        self.fill(x, y + radius, width, height - 2 * radius, color);
-        self.fill(x + radius, y, width - 2 * radius, radius, color);
+        let radius = radius.min(width / HALVES).min(height / HALVES).max(0);
+        self.fill(x, y + radius, width, height - TWICE * radius, color);
+        self.fill(x + radius, y, width - TWICE * radius, radius, color);
         self.fill(
             x + radius,
             y + height - radius,
-            width - 2 * radius,
+            width - TWICE * radius,
             radius,
             color,
         );
@@ -302,7 +318,7 @@ impl Canvas {
     }
 }
 
-/// Fixed (geometry): half a pixel.
+/// Fixed (math): half a pixel, from its corner to its middle.
 const HALF: f32 = 0.5;
 
 /// `over` laid on `under` as much as `coverage` says (255: all of it). The alpha follows as the
@@ -312,7 +328,7 @@ const HALF: f32 = 0.5;
 pub fn mix(under: Pixel, over: Pixel, coverage: u8) -> Pixel {
     let (coverage, rest) = (u16::from(coverage), u16::from(u8::MAX - coverage));
     let channel = |over: u8, under: u8| {
-        ((u16::from(over) * coverage + u16::from(under) * rest + u16::from(u8::MAX) / 2)
+        ((u16::from(over) * coverage + u16::from(under) * rest + u16::from(u8::MAX) / HALVES_U16)
             / u16::from(u8::MAX)) as u8
     };
     [
@@ -327,10 +343,11 @@ pub fn mix(under: Pixel, over: Pixel, coverage: u8) -> Pixel {
 fn over_premultiplied(under: Pixel, over: Pixel, alpha: u8) -> Pixel {
     let rest = u16::from(u8::MAX - alpha);
     let channel = |index: usize| {
-        let kept = (u16::from(under[index]) * rest + u16::from(u8::MAX) / 2) / u16::from(u8::MAX);
+        let kept =
+            (u16::from(under[index]) * rest + u16::from(u8::MAX) / HALVES_U16) / u16::from(u8::MAX);
         (u16::from(over[index]) + kept).min(u16::from(u8::MAX)) as u8
     };
-    [channel(0), channel(1), channel(2), channel(3)]
+    std::array::from_fn(channel)
 }
 
 /// The pixels of an image of `width` by `height`.

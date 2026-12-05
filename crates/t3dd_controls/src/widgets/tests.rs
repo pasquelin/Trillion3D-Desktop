@@ -8,7 +8,10 @@ use crate::text::{Style, Text};
 
 #[test]
 fn a_chip_cuts_its_word_within_its_rectangle_and_fades_its_ground_when_it_cannot_play() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let rect = Rect::new(0, 0, 40, look.control);
     let mut canvas = canvas(200, look.control as u32);
     let ground = canvas.pixel(0, 0);
@@ -39,7 +42,10 @@ fn the_middle_of_a_rectangle_lies_on_the_pixel_grid_half_its_size_from_its_corne
 
 #[test]
 fn a_field_of_an_axis_that_cannot_play_fades_beside_its_band_too() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let spec = NumberSpec::new(1.0, 0).axis(look.axes[0]);
     let rect = Rect::new(0, 0, 120, look.control);
     let mut canvas = canvas(120, look.control as u32);
@@ -56,7 +62,7 @@ fn the_controls_pressed_or_dragged_show_the_one_hand_or_not_allowed() {
     let mut toggle = Toggle::new();
     let mut select = Select::default();
     let mut color = ColorField::new(crate::canvas::rgb(1, 2, 3), None);
-    let look = Look::chart(1.0);
+    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
     let swatch = (Rect::new(0, 0, 220, look.control), (2.0, 2.0));
     for disabled in [false, true] {
         (
@@ -84,7 +90,10 @@ fn the_controls_pressed_or_dragged_show_the_one_hand_or_not_allowed() {
 
 #[test]
 fn the_head_of_a_panel_lays_its_title_its_tools_its_rule_and_its_close_as_the_web_editor() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let rect = Rect::new(0, 0, 300, PanelHead::height(&look));
     assert_eq!(rect.h, 40);
     let tools = [Tool::new(crate::icons::Icon::Reset)];
@@ -169,7 +178,10 @@ fn play_number(
 
 #[test]
 fn typing_a_number_then_enter_gives_it() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let spec = NumberSpec::new(0.1, 2);
     let mut field = NumberField::new(3.0);
     let inside = (40.0, 20.0);
@@ -205,7 +217,10 @@ fn typing_a_number_then_enter_gives_it() {
 
 #[test]
 fn a_field_given_the_focus_back_selects_all_its_text_and_typing_replaces_it() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let rect = Rect::new(10, 10, 200, look.control);
     let inside = (40.0, 20.0);
     // A field being typed in, its caret after what was typed.
@@ -255,7 +270,7 @@ fn a_field_given_the_focus_back_selects_all_its_text_and_typing_replaces_it() {
 
 #[test]
 fn a_drag_moves_the_value_by_its_step_per_point_and_shift_by_ten() {
-    let look = Look::chart(1.0);
+    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
     let text = text(1.0);
     let spec = NumberSpec::new(0.1, 2);
     let mut field = NumberField::new(1.0);
@@ -269,7 +284,7 @@ fn a_drag_moves_the_value_by_its_step_per_point_and_shift_by_ten() {
     assert_eq!(intents, vec![Intent::Changed(5.0), Intent::Committed(5.0)]);
     assert!(!field.is_editing(), "a drag does not edit");
     // At two pixels to the point, forty pixels are twenty points.
-    let look = Look::chart(2.0);
+    let look = Look::chart(&crate::settings::LookValues::default(), 2.0);
     let scaled = super::test_kit::text(2.0);
     let mut field = NumberField::new(1.0);
     let intents = play_number(
@@ -281,7 +296,7 @@ fn a_drag_moves_the_value_by_its_step_per_point_and_shift_by_ten() {
     );
     assert_eq!(intents.last(), Some(&Intent::Committed(3.0)));
     // With Shift, ten steps a point; changing Shift starts again from the value reached.
-    let look = Look::chart(1.0);
+    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
     let mut field = NumberField::new(0.0);
     let intents = play_number(
         &mut field,
@@ -308,7 +323,10 @@ fn a_drag_moves_the_value_by_its_step_per_point_and_shift_by_ten() {
 
 #[test]
 fn a_press_under_the_threshold_is_a_click_that_edits() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let spec = NumberSpec::new(0.1, 1);
     let mut field = NumberField::new(2.0);
     let intents = play_number(
@@ -325,7 +343,10 @@ fn a_press_under_the_threshold_is_a_click_that_edits() {
 
 #[test]
 fn a_number_validated_as_it_began_says_it_did_not_change() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let spec = NumberSpec::new(1.0, 0);
     let mut field = NumberField::new(2.0);
     let (down, up) = (
@@ -374,7 +395,7 @@ fn a_number_is_read_with_the_decimal_sign_of_the_language() {
         ];
         play_number(&mut field, &events, &spec, look, &text)
     };
-    let mut english = Look::chart(1.0);
+    let mut english = Look::chart(&crate::settings::LookValues::default(), 1.0);
     english.decimal = '.';
     // In English a comma is no number: refused as typed, the value of before stays, never 1 nor
     // 1000.
@@ -384,7 +405,7 @@ fn a_number_is_read_with_the_decimal_sign_of_the_language() {
         [Intent::Changed(1.5), Intent::Committed(1.5)]
     );
     // In French the comma is the decimal sign; a point still reads as one.
-    let french = Look::chart(1.0);
+    let french = Look::chart(&crate::settings::LookValues::default(), 1.0);
     assert_eq!(
         typed(&french, "1,5"),
         [Intent::Changed(1.5), Intent::Committed(1.5)]
@@ -398,7 +419,7 @@ fn a_number_is_read_with_the_decimal_sign_of_the_language() {
 #[test]
 fn a_simple_expression_typed_is_worked_out_and_one_that_is_not_brings_back_the_value() {
     let text = text(1.0);
-    let look = Look::chart(1.0);
+    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
     let spec = NumberSpec {
         exact_typing: true,
         ..NumberSpec::new(1.0, 2)
@@ -461,7 +482,10 @@ fn a_simple_expression_typed_is_worked_out_and_one_that_is_not_brings_back_the_v
 
 #[test]
 fn a_press_away_from_a_field_being_typed_validates_it_as_enter_does() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let rect = Rect::new(10, 10, 300, look.control);
     let inside = Rect::middle(rect);
     let away = Event::Down((900.0, 900.0), NONE);
@@ -496,7 +520,10 @@ fn a_press_away_from_a_field_being_typed_validates_it_as_enter_does() {
 
 #[test]
 fn a_number_emptied_then_validated_comes_back_to_its_value_of_before() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let spec = NumberSpec::new(0.1, 2);
     let mut field = NumberField::new(12.0);
     let inside = (40.0, 20.0);
@@ -524,7 +551,7 @@ fn a_number_emptied_then_validated_comes_back_to_its_value_of_before() {
 
 #[test]
 fn a_number_too_long_to_be_written_whole_is_written_with_its_exponent() {
-    let look = Look::chart(1.0);
+    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
     let spec = NumberSpec::new(0.01, 2);
     let written = number::format(1e70, &spec, &look);
     assert!(!written.as_str().is_empty());
@@ -533,7 +560,10 @@ fn a_number_too_long_to_be_written_whole_is_written_with_its_exponent() {
 
 #[test]
 fn a_large_number_typed_then_validated_untouched_keeps_its_value() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let spec = NumberSpec::new(1.0, 0);
     // Forty-nine figures, written whole: all of them typed from.
     let mut field = NumberField::new(1e48);
@@ -554,7 +584,10 @@ fn a_large_number_typed_then_validated_untouched_keeps_its_value() {
 
 #[test]
 fn a_run_of_arrows_on_the_box_of_a_slider_is_given_by_the_press_or_the_typing_after_it() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let spec = NumberSpec::new(0.1, 1).within(0.0, 10.0);
     let rect = Rect::new(10, 10, 120, look.control);
     for (closing, typed) in [
@@ -573,7 +606,10 @@ fn a_run_of_arrows_on_the_box_of_a_slider_is_given_by_the_press_or_the_typing_af
 
 #[test]
 fn the_letter_of_a_number_stands_before_its_frame_as_the_letter_of_an_axis_of_a_vector() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let spec = NumberSpec::new(1.0, 0).letter("R");
     let rect = Rect::new(0, 0, 120, look.control);
     let draw = |draw: &dyn Fn(&mut Canvas)| {
@@ -623,7 +659,10 @@ fn the_letter_of_a_number_stands_before_its_frame_as_the_letter_of_an_axis_of_a_
 
 #[test]
 fn escape_puts_back_the_value_of_before() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let spec = NumberSpec::new(0.1, 2);
     let mut field = NumberField::new(7.17);
     let inside = (40.0, 20.0);
@@ -653,7 +692,10 @@ fn escape_puts_back_the_value_of_before() {
 
 #[test]
 fn a_press_outside_validates_and_a_value_out_of_bounds_is_brought_back() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let spec = NumberSpec::new(1.0, 0).within(0.0, 100.0);
     let mut field = NumberField::new(50.0);
     let inside = (40.0, 20.0);
@@ -710,7 +752,10 @@ fn a_press_outside_validates_and_a_value_out_of_bounds_is_brought_back() {
 
 #[test]
 fn a_disabled_field_takes_nothing() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let spec = NumberSpec::new(0.1, 2);
     let mut field = NumberField::new(1.0);
     field.disabled = true;
@@ -728,7 +773,7 @@ fn a_disabled_field_takes_nothing() {
 #[test]
 fn a_number_is_written_with_the_separator_of_the_look() {
     let spec = NumberSpec::new(0.01, 2);
-    let mut look = Look::chart(1.0);
+    let mut look = Look::chart(&crate::settings::LookValues::default(), 1.0);
     assert_eq!(number::format(7.17, &spec, &look).as_str(), "7,17");
     assert_eq!(number::format(-0.0, &spec, &look).as_str(), "0,00");
     assert_eq!(number::format(0.0, &spec, &look).as_str(), "0,00");
@@ -764,7 +809,10 @@ fn play_text(field: &mut TextField, events: &[Event<'_>], look: &Look, text: &Te
 
 #[test]
 fn a_field_of_text_is_edited_copied_and_validated_or_put_back() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let mut field = TextField::new(FieldKind::Text, "Main", 64);
     let end = (200.0, 20.0);
     let intents = play_text(
@@ -844,7 +892,10 @@ fn a_field_of_text_is_edited_copied_and_validated_or_put_back() {
 
 #[test]
 fn a_text_never_seen_is_clicked_and_selected_by_the_pointer_without_allocating() {
-    let (look, text) = (Look::chart(2.0), text(2.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 2.0),
+        text(2.0),
+    );
     let rect = Rect::new(10, 10, 400, look.control);
     let mut canvas = canvas(420, 80);
     let mut field = TextField::new(FieldKind::Text, "Une forêt de pins sous la neige", 64);
@@ -896,7 +947,14 @@ fn a_sentence_is_wrapped_by_measuring_each_word_once_never_each_start_of_its_lin
 #[test]
 fn the_host_bounds_the_cache_of_icons_of_the_text() {
     use crate::icons::Icon;
-    let text = text(1.0).with_icon_bounds((2, 1 << 16));
+    let text = super::test_kit::text_with(
+        1.0,
+        &crate::settings::TextValues {
+            cache_icons: 2,
+            cache_icon_bytes: 1 << 16,
+            ..crate::settings::TextValues::default()
+        },
+    );
     let mut canvas = canvas(64, 64);
     for (count, icon) in [Icon::Cube, Icon::Settings, Icon::Close]
         .into_iter()
@@ -910,7 +968,10 @@ fn the_host_bounds_the_cache_of_icons_of_the_text() {
 
 #[test]
 fn a_flat_button_of_a_menu_is_clear_at_rest_and_raised_under_the_pointer() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let rect = Rect::new(10, 4, 160, look.control);
     let mut button = MenuButton::default();
     let mut canvas = canvas(200, 40);
@@ -996,7 +1057,10 @@ fn a_sentence_of_ideographs_or_kana_wraps_between_its_characters_but_never_befor
 
 #[test]
 fn a_search_clears_by_escape_and_by_its_button() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let mut field = TextField::new(FieldKind::Search, "", 64);
     let inside = (60.0, 20.0);
     let intents = play_text(
@@ -1037,7 +1101,10 @@ fn a_search_clears_by_escape_and_by_its_button() {
 
 #[test]
 fn a_search_validated_then_emptied_by_escape_never_brings_an_old_search_back() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let mut field = TextField::new(FieldKind::Search, "foo", 64);
     let inside = (60.0, 20.0);
     play_text(
@@ -1058,7 +1125,10 @@ fn a_search_validated_then_emptied_by_escape_never_brings_an_old_search_back() {
 
 #[test]
 fn a_search_emptied_by_its_cross_shows_the_bar_of_text_where_the_cross_was() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let mut field = TextField::new(FieldKind::Search, "foo", 64);
     let rect = Rect::new(0, 0, 200, look.control);
     let cross = (
@@ -1078,7 +1148,10 @@ fn a_search_emptied_by_its_cross_shows_the_bar_of_text_where_the_cross_was() {
 
 #[test]
 fn copy_with_nothing_selected_keeps_the_clipboard() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let mut field = TextField::new(FieldKind::Text, "Main", 64);
     let end = (200.0, 20.0);
     let intents = play_text(
@@ -1100,7 +1173,10 @@ fn copy_with_nothing_selected_keeps_the_clipboard() {
 
 #[test]
 fn a_field_of_a_number_refuses_a_pasted_text_that_no_number_holds() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let spec = NumberSpec::new(0.1, 2);
     let rect = Rect::new(0, 0, 120, look.control);
     let mut number = NumberField::new(1.0);
@@ -1118,7 +1194,10 @@ fn a_field_of_a_number_refuses_a_pasted_text_that_no_number_holds() {
 
 #[test]
 fn a_field_of_a_number_refuses_as_typed_what_no_number_holds() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let spec = NumberSpec::new(0.1, 2);
     let mut field = NumberField::new(3.0);
     let point = (40.0, 20.0);
@@ -1153,7 +1232,10 @@ fn a_field_of_a_number_refuses_as_typed_what_no_number_holds() {
 
 #[test]
 fn a_field_greyed_while_it_is_edited_undoes_its_edit() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let mut field = TextField::new(FieldKind::Text, "ff8800", 64);
     play_text(
         &mut field,
@@ -1170,7 +1252,10 @@ fn a_field_greyed_while_it_is_edited_undoes_its_edit() {
 
 #[test]
 fn a_press_after_a_long_text_was_edited_and_cut_lands_where_it_points_without_failing() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let long = "Une très longue phrase écrite dans un champ étroit pour qu'elle défile";
     let mut field = TextField::new(FieldKind::Text, long, 128);
     let rect = Rect::new(10, 10, 120, look.control);
@@ -1202,7 +1287,7 @@ fn a_press_after_a_long_text_was_edited_and_cut_lands_where_it_points_without_fa
 
 #[test]
 fn a_section_folds_by_its_row_and_turns_by_its_switch() {
-    let look = Look::chart(1.0);
+    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
     let row = Rect::new(0, 0, 300, look.control);
     let mut head = SectionHead::new(true);
     let spec = SectionSpec {
@@ -1234,7 +1319,10 @@ fn a_section_folds_by_its_row_and_turns_by_its_switch() {
 
 #[test]
 fn the_head_of_a_section_draws_its_chevron_in_the_ink_of_its_title_and_its_value_as_a_row() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let row = Rect::new(0, 0, 300, look.control);
     let spec = SectionSpec {
         title: "Atmosphère",
@@ -1288,7 +1376,7 @@ fn the_head_of_a_section_draws_its_chevron_in_the_ink_of_its_title_and_its_value
 
 #[test]
 fn a_switch_turns_on_a_click_on_it() {
-    let look = Look::chart(1.0);
+    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
     let rect = Rect::new(0, 0, look.toggle.0, look.toggle.1);
     let mut toggle = Toggle::new();
     let inside = (5.0, 5.0);
@@ -1308,7 +1396,10 @@ fn a_switch_turns_on_a_click_on_it() {
 
 #[test]
 fn a_menu_a_click_opened_stays_open_when_the_pointer_leaves_its_window_for_it() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let bounds = Rect::new(0, 0, 800, 600);
     let rect = Rect::new(10, 10, 200, look.control);
     let options: [&str; 3] = ["Ciel physique", "Couleur", "Image"];
@@ -1363,7 +1454,10 @@ fn a_menu_a_click_opened_stays_open_when_the_pointer_leaves_its_window_for_it() 
 
 #[test]
 fn a_list_opens_chooses_by_click_and_by_keys_and_closes_outside() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 1.0),
+        text(1.0),
+    );
     let bounds = Rect::new(0, 0, 800, 600);
     let rect = Rect::new(10, 10, 200, look.control);
     let options: [&str; 3] = ["Ciel physique", "Couleur", "Image"];
@@ -1422,7 +1516,7 @@ fn a_list_opens_chooses_by_click_and_by_keys_and_closes_outside() {
 
 #[test]
 fn a_slider_drags_and_lands_on_its_step() {
-    let look = Look::chart(1.0);
+    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
     let rect = Rect::new(0, 0, 114, look.control);
     let spec = SliderSpec {
         min: 0.0,
@@ -1452,7 +1546,7 @@ fn a_slider_drags_and_lands_on_its_step() {
 
 #[test]
 fn a_button_is_pressed_by_a_click_on_it_and_not_when_it_cannot_be() {
-    let look = Look::chart(1.0);
+    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
     let rect = ToolButton::rect(&look, ToolHost::Bar, (0, 0));
     let mut state = ButtonState::default();
     let inside = (10.0, 10.0);
@@ -1474,7 +1568,10 @@ fn a_button_is_pressed_by_a_click_on_it_and_not_when_it_cannot_be() {
 /// over, and at rest as one it never touched: no event is made up for it.
 #[test]
 fn a_button_told_the_pointer_is_over_it_shows_as_one_the_pointer_moved_over() {
-    let (look, text) = (Look::chart(2.0), text(2.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 2.0),
+        text(2.0),
+    );
     let rect = Rect::new(4, 4, 120, look.control);
     let drawn = |state: &ButtonState| {
         let mut canvas = canvas(128, 80);
@@ -1505,7 +1602,10 @@ fn a_button_told_the_pointer_is_over_it_shows_as_one_the_pointer_moved_over() {
 #[test]
 fn every_glyph_of_a_control_is_kept_by_the_text_and_drawn_again_with_no_allocation() {
     use crate::icons::Icon;
-    let (look, text) = (Look::chart(2.0), text(2.0));
+    let (look, text) = (
+        Look::chart(&crate::settings::LookValues::default(), 2.0),
+        text(2.0),
+    );
     let mut canvas = canvas(200, 200);
     let state = ButtonState::default();
     let more = MenuButton::default();
@@ -1571,7 +1671,7 @@ fn a_share_done_is_written_as_a_percentage_never_below_zero_nor_unread() {
 
 #[test]
 fn a_slow_move_of_a_touchpad_scrolls_by_its_fractions() {
-    let look = Look::chart(1.0);
+    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
     let view = Rect::new(0, 0, 200, 100);
     let mut scroller = scroll::Scroller::default();
     // Ten moves of 0.3 pixel: three pixels, never none.
@@ -1587,7 +1687,7 @@ fn a_slow_move_of_a_touchpad_scrolls_by_its_fractions() {
 
 #[test]
 fn a_bar_scrolls_by_the_wheel_and_by_its_thumb_within_the_content() {
-    let look = Look::chart(1.0);
+    let look = Look::chart(&crate::settings::LookValues::default(), 1.0);
     let view = Rect::new(0, 0, 200, 100);
     let mut bar = ScrollBar::default();
     let content = 400.0;
@@ -1643,7 +1743,7 @@ fn a_bar_shows_always_or_only_while_scrolling_as_the_computer_is_set() {
         bar.draw(&mut canvas, look, view, content);
         canvas.bytes() != empty.as_slice()
     };
-    let always = Look::chart(1.0);
+    let always = Look::chart(&crate::settings::LookValues::default(), 1.0);
     let mut bar = ScrollBar::default();
     assert!(drawn(&bar, &always), "always: shown at rest");
     let look = Look {
@@ -1929,9 +2029,9 @@ impl SheetState {
     fn new(look: &Look, text: &Text) -> Self {
         let spec = NumberSpec::new(0.01, 2);
         let specs = [
-            spec.axis(crate::theme::AXIS_X),
-            spec.axis(crate::theme::AXIS_Y),
-            spec.axis(crate::theme::AXIS_Z),
+            spec.axis(crate::canvas::rgb_word(crate::theme::AXIS_X)),
+            spec.axis(crate::canvas::rgb_word(crate::theme::AXIS_Y)),
+            spec.axis(crate::canvas::rgb_word(crate::theme::AXIS_Z)),
         ];
         let mut typed = TextField::new(FieldKind::Text, "Scenes/Main.scene.json", 128);
         // Edited, part of its text selected: the caret and the selection show.
@@ -1961,9 +2061,15 @@ impl SheetState {
 #[test]
 fn the_sheet_of_the_controls() {
     let mut canvas = canvas(1000, 1310);
-    canvas.fill(0, 0, 1000, 1310, crate::theme::CHASSIS);
+    canvas.fill(
+        0,
+        0,
+        1000,
+        1310,
+        crate::canvas::rgb_word(crate::theme::CHASSIS),
+    );
     for (scale, x) in [(1.0, 10), (2.0, 330)] {
-        let look = Look::chart(scale);
+        let look = Look::chart(&crate::settings::LookValues::default(), scale);
         let text = text(scale);
         let mut state = SheetState::new(&look, &text);
         sheet(&mut canvas, &text, &look, (x, 10), &mut state);
@@ -1973,7 +2079,7 @@ fn the_sheet_of_the_controls() {
 
 #[test]
 fn text_icons_and_controls_already_drawn_draw_again_without_allocating() {
-    let look = Look::chart(2.0);
+    let look = Look::chart(&crate::settings::LookValues::default(), 2.0);
     let text = text(2.0);
     let mut state = SheetState::new(&look, &text);
     let mut canvas = canvas(700, 1300);
@@ -2014,7 +2120,7 @@ fn text_icons_and_controls_already_drawn_draw_again_without_allocating() {
 
 #[test]
 fn a_number_dragged_over_a_thousand_values_draws_without_allocating() {
-    let look = Look::chart(2.0);
+    let look = Look::chart(&crate::settings::LookValues::default(), 2.0);
     let text = text(2.0);
     let spec = NumberSpec::new(0.01, 2);
     let rect = Rect::new(10, 10, 240, look.control);

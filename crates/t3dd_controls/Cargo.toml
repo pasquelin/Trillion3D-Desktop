@@ -17,6 +17,8 @@ design = "docs/design/editeur.md"
 parley = { workspace = true }
 skrifa = { workspace = true }
 ab_glyph_rasterizer = { workspace = true }
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings" }
 
 # The clipboard of the system, as the editor's branch reads it.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -27,6 +29,8 @@ objc2-app-kit = { workspace = true, features = ["NSPasteboard"] }
 # drawn are drawn again with no allocation.
 [dev-dependencies]
 allocation-counter = { workspace = true }
+# For the tests of the settings only: the kinds and profiles of the hosts a registry is built for.
+t3dd_base = { path = "../t3dd_base" }
 
 [lints]
 workspace = true

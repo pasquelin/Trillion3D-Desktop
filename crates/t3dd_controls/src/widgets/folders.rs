@@ -11,6 +11,7 @@
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
+use crate::numbers::{HALVES, TWICE};
 use crate::text::{Cut, Text};
 
 /// The folders, column by column, read one by one: no list is built for them.
@@ -55,8 +56,8 @@ impl FolderColumns {
         Rect::new(
             frame.x + look.edge,
             frame.y + look.edge,
-            (frame.w - 2 * look.edge).max(0),
-            (frame.h - 2 * look.edge).max(0),
+            (frame.w - TWICE * look.edge).max(0),
+            (frame.h - TWICE * look.edge).max(0),
         )
     }
 
@@ -77,7 +78,7 @@ impl FolderColumns {
 
     /// The pitch of the lines of a column: a control and the space between two lines.
     fn pitch(look: &Look) -> i64 {
-        look.control + 2 * look.row_clear
+        look.control + TWICE * look.row_clear
     }
 
     /// The line of the folder at `index` of the column at `rect`, scrolled by `offset`.
@@ -93,7 +94,7 @@ impl FolderColumns {
 
     /// The farthest a column of `count` folders scrolls in `inner`.
     fn most(look: &Look, inner: Rect, count: usize) -> i64 {
-        let content = count as i64 * Self::pitch(look) + 2 * look.row_padding;
+        let content = count as i64 * Self::pitch(look) + TWICE * look.row_padding;
         (content - inner.h).max(0)
     }
 
@@ -200,7 +201,7 @@ impl FolderColumns {
                     let count = folders.count(column);
                     let from = self.offset(look, inner, (column, count));
                     let top = index as i64 * Self::pitch(look);
-                    let bottom = top + look.control + 2 * look.row_padding;
+                    let bottom = top + look.control + TWICE * look.row_padding;
                     self.scroll(
                         look,
                         inner,
@@ -332,7 +333,7 @@ impl FolderColumns {
                     } else {
                         empty
                     },
-                    (rect.w - 2 * look.gap).max(0),
+                    (rect.w - TWICE * look.gap).max(0),
                     Cut::End,
                 );
                 continue;
@@ -370,7 +371,7 @@ impl FolderColumns {
             canvas,
             icon,
             line.x + inset,
-            line.y + (line.h - glyph) / 2,
+            line.y + (line.h - glyph) / HALVES,
             glyph,
             tint.unwrap_or(look.text),
         );
@@ -380,7 +381,7 @@ impl FolderColumns {
             canvas,
             Icon::ChevronRight,
             chevron_x,
-            line.y + (line.h - chevron) / 2,
+            line.y + (line.h - chevron) / HALVES,
             chevron,
             look.muted,
         );
@@ -434,7 +435,10 @@ mod tests {
 
     #[test]
     fn the_folder_the_arrows_reach_is_brought_into_view() {
-        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let (look, text) = (
+            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            test_kit::text(1.0),
+        );
         let rect = Rect::new(0, 0, 586, 288);
         let (_, frame) = FolderColumns::split(&text, &look, rect);
         let inner = FolderColumns::inner(&look, frame);
@@ -471,7 +475,10 @@ mod tests {
 
     #[test]
     fn a_column_shows_its_top_once_a_folder_is_chosen_before_it_and_never_scrolls_past_its_end() {
-        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let (look, text) = (
+            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            test_kit::text(1.0),
+        );
         let rect = Rect::new(0, 0, 586, 288);
         let mut folders = FolderColumns::default();
         let long = Tall {
@@ -528,7 +535,10 @@ mod tests {
 
     #[test]
     fn a_column_walks_only_the_folders_it_shows_however_many_it_holds() {
-        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let (look, text) = (
+            Look::chart(&crate::settings::LookValues::default(), 1.0),
+            test_kit::text(1.0),
+        );
         let rect = Rect::new(0, 0, 586, 288);
         let (_, frame) = FolderColumns::split(&text, &look, rect);
         let inner = FolderColumns::inner(&look, frame);

@@ -12,6 +12,8 @@
 pub mod canvas;
 pub mod font;
 pub mod icons;
+mod numbers;
+pub mod settings;
 pub mod snapshot;
 pub mod text;
 pub mod theme;

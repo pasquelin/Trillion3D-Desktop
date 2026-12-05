@@ -7,6 +7,7 @@ use super::pointer::Pointer;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
+use crate::numbers::{HALVES, TWICE};
 use crate::text::{Cut, Text};
 
 /// The kind of a button of text.
@@ -105,7 +106,7 @@ impl Button {
     /// The width of a button showing `label`, `glyph` before it if any.
     pub fn width_with(text: &Text, look: &Look, (label, glyph): (&str, Option<Icon>)) -> i64 {
         let glyph = glyph.map_or(0, |_| look.glyph_row + look.label_glyph_gap);
-        text.width(look.button_style, label) + glyph + 2 * look.button_padding
+        text.width(look.button_style, label) + glyph + TWICE * look.button_padding
     }
 
     /// The style of the words of a button of `kind`, and the radius of its corners.
@@ -152,12 +153,19 @@ impl Button {
         paint::rounded(canvas, rect, radius, Some(look.faded(fill, disabled)), edge);
         let ink = look.faded(ink, disabled);
         let lead = glyph.map_or(0, |_| look.glyph_row + look.label_glyph_gap);
-        let room = (rect.w - 2 * look.button_padding - lead).max(0);
+        let room = (rect.w - TWICE * look.button_padding - lead).max(0);
         let fitted = text.fit_cut(style, label, room, Cut::End);
-        let mut left = rect.x + (rect.w - lead - fitted.width()) / 2;
+        let mut left = rect.x + (rect.w - lead - fitted.width()) / HALVES;
         if let Some(icon) = glyph {
             let side = look.glyph_row;
-            text.icon(canvas, icon, left, rect.y + (rect.h - side) / 2, side, ink);
+            text.icon(
+                canvas,
+                icon,
+                left,
+                rect.y + (rect.h - side) / HALVES,
+                side,
+                ink,
+            );
             left += lead;
         }
         text.draw_fitted(
@@ -187,7 +195,10 @@ impl ToolButton {
         let ground = if hovered { hover } else { ground };
         canvas.fill_rounded((rect.x, rect.y, rect.w, rect.h), look.radius_middle, ground);
         let side = look.rail_button.1;
-        let at = (rect.x + (rect.w - side) / 2, rect.y + (rect.h - side) / 2);
+        let at = (
+            rect.x + (rect.w - side) / HALVES,
+            rect.y + (rect.h - side) / HALVES,
+        );
         text.icon(canvas, Icon::Plus, at.0, at.1, side, glyph);
     }
 
@@ -240,8 +251,8 @@ impl ToolButton {
         text.icon(
             canvas,
             icon,
-            rect.x + (rect.w - glyph) / 2,
-            rect.y + (rect.h - glyph) / 2,
+            rect.x + (rect.w - glyph) / HALVES,
+            rect.y + (rect.h - glyph) / HALVES,
             glyph,
             look.faded(ink, state.disabled),
         );
@@ -257,7 +268,7 @@ impl ToolButton {
     ) -> i64 {
         let (room, gap) = look.labelled_tool;
         let glyph = if glyphed { look.glyph_row + gap } else { 0 };
-        2 * room + glyph + text.width(style, label)
+        TWICE * room + glyph + text.width(style, label)
     }
 
     /// Draws the button of a header that writes its words in `style` after its glyph, if any, at
@@ -283,7 +294,7 @@ impl ToolButton {
                     canvas,
                     icon,
                     left,
-                    rect.y + (rect.h - glyph) / 2,
+                    rect.y + (rect.h - glyph) / HALVES,
                     glyph,
                     ink,
                 );
@@ -353,8 +364,8 @@ impl ToolButton {
             _ => ink,
         };
         (
-            rect.x + (rect.w - glyph) / 2,
-            rect.y + (rect.h - glyph) / 2,
+            rect.x + (rect.w - glyph) / HALVES,
+            rect.y + (rect.h - glyph) / HALVES,
             glyph,
             look.faded(ink, disabled),
         )

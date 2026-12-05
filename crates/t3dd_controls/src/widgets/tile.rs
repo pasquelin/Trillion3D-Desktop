@@ -10,7 +10,12 @@ use super::scroll::Rows;
 use super::{Event, Key, Look, Rect, TextField, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
+use crate::numbers::{HALVES, TWICE};
 use crate::text::{Cut, Style, Text};
+
+/// Fixed (structure): the rows of the card of a thing chosen besides its note: its title, its line,
+/// its button.
+const CARD_ROWS: i64 = 3;
 
 /// What a line or a tile shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,8 +55,8 @@ fn draw_tile(
     text.icon(
         canvas,
         icon,
-        rect.x + (rect.w - side) / 2,
-        rect.y + (rect.h - side) / 2,
+        rect.x + (rect.w - side) / HALVES,
+        rect.y + (rect.h - side) / HALVES,
         side,
         color,
     );
@@ -119,8 +124,8 @@ fn draw_picture(canvas: &mut Canvas, (text, look): (&Text, &Look), rect: Rect, i
     text.icon(
         canvas,
         icon,
-        rect.x + (rect.w - side) / 2,
-        rect.y + (rect.h - side) / 2,
+        rect.x + (rect.w - side) / HALVES,
+        rect.y + (rect.h - side) / HALVES,
         side,
         ink,
     );
@@ -142,15 +147,15 @@ fn draw_line(
     // The box of the picture: the line less its padding above and under; the tile at its middle,
     // a picture filling it.
     let inset = look.row_padding;
-    let (box_side, (tile, glyph)) = ((line.h - 2 * inset).max(0), look.tile_mark);
+    let (box_side, (tile, glyph)) = ((line.h - TWICE * inset).max(0), look.tile_mark);
     if picture {
         let frame = Rect::new(line.x + inset, line.y + inset, box_side, box_side);
         draw_picture(canvas, (text, look), frame, spec.kind.0);
     } else {
         let tile = tile.min(box_side);
         let at = (
-            line.x + inset + (box_side - tile) / 2,
-            line.y + (line.h - tile) / 2,
+            line.x + inset + (box_side - tile) / HALVES,
+            line.y + (line.h - tile) / HALVES,
         );
         draw_tile(
             canvas,
@@ -168,7 +173,7 @@ fn draw_line(
     } else {
         text.line_height(Style::Caption)
     };
-    let top = line.y + (line.h - title - words) / 2;
+    let top = line.y + (line.h - title - words) / HALVES;
     text.draw_within(
         canvas,
         (x, top),
@@ -259,7 +264,7 @@ impl Tiles {
     fn heights(text: &Text, look: &Look, lay: TileLay) -> (i64, i64) {
         match lay {
             TileLay::Grid(side) => {
-                let height = side + look.gap / 2 + text.line_height(Style::Row);
+                let height = side + look.gap / HALVES + text.line_height(Style::Row);
                 (height, height + look.gap)
             }
             TileLay::Cards(side) => (side, side + look.card.1),
@@ -463,19 +468,19 @@ impl Tiles {
         );
         let (glyph, space, padding) = look.card;
         let words = text.line_height(Style::Label);
-        let top = card.y + (card.h - glyph - space - words) / 2;
+        let top = card.y + (card.h - glyph - space - words) / HALVES;
         let (icon, color) = spec.kind;
         text.icon(
             canvas,
             icon,
-            card.x + (card.w - glyph) / 2,
+            card.x + (card.w - glyph) / HALVES,
             top,
             glyph,
             color,
         );
-        let room = (card.w - 2 * padding).max(0);
+        let room = (card.w - TWICE * padding).max(0);
         let fitted = text.fit_cut(Style::Label, spec.title, room, Cut::End);
-        let x = card.x + (card.w - fitted.width()) / 2;
+        let x = card.x + (card.w - fitted.width()) / HALVES;
         text.draw_fitted(
             canvas,
             (x, top + glyph + space),
@@ -498,14 +503,14 @@ impl Tiles {
             (text, look),
             (
                 Rect::new(cell.x, cell.y, side, side),
-                (side / 2).max(look.glyph_row),
+                (side / HALVES).max(look.glyph_row),
             ),
             spec.kind,
             false,
         );
         let name = Rect::new(
             cell.x,
-            cell.y + side + look.gap / 2,
+            cell.y + side + look.gap / HALVES,
             cell.w,
             text.line_height(Style::Row),
         );
@@ -513,7 +518,7 @@ impl Tiles {
             Some(field) => field.draw(canvas, text, look, name, ""),
             None => {
                 let fitted = text.fit_cut(Style::Row, spec.title, name.w, Cut::End);
-                let x = name.x + (name.w - fitted.width()) / 2;
+                let x = name.x + (name.w - fitted.width()) / HALVES;
                 text.draw_fitted(canvas, (x, name.y), Style::Row, look.text, fitted);
             }
         }
@@ -540,9 +545,9 @@ impl TileCard {
         let row = look.control;
         let gap = look.field_padding;
         // The title and its line, the note if any, the button: a row each.
-        let rows = if note.is_empty() { 3 } else { 4 };
-        let side = (rect.h - rows * row - 2 * gap).clamp(0, rect.w);
-        let picture = Rect::new(rect.x + (rect.w - side) / 2, rect.y, side, side);
+        let rows = CARD_ROWS + i64::from(!note.is_empty());
+        let side = (rect.h - rows * row - TWICE * gap).clamp(0, rect.w);
+        let picture = Rect::new(rect.x + (rect.w - side) / HALVES, rect.y, side, side);
         super::draw_block(canvas, look, picture, false);
         let (icon, tint) = spec.kind;
         super::Glyph::put_in(canvas, text, icon, (picture, look.card_glyph), tint);
@@ -567,7 +572,7 @@ impl TileCard {
             super::Words::write(
                 canvas,
                 text,
-                (rect.x, title + 2 * row, row),
+                (rect.x, title + TWICE * row, row),
                 (Style::Row, look.muted),
                 note,
                 rect.w,

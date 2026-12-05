@@ -9,6 +9,7 @@
 use super::number::in_a_number;
 use super::{Intent, Key, Mods, Rect, clipboard};
 use crate::canvas::{Canvas, Pixel};
+use crate::numbers::HALVES_USIZE;
 use crate::text::{Style, Text};
 
 /// A line of text being edited.
@@ -346,7 +347,7 @@ impl Edited {
     }
 }
 
-/// The signs that end a line besides a break and a return: the next line of old terminals, the
+/// Fixed (standard): the signs of Unicode that end a line besides a break and a return: the next line of old terminals, the
 /// separators of lines and of paragraphs.
 const OTHER_LINE_ENDS: [char; 3] = ['\u{85}', '\u{2028}', '\u{2029}'];
 
@@ -400,7 +401,7 @@ fn floor_boundary(text: &str, at: usize) -> usize {
 fn first_fitting(line: &str, (from, to): (usize, usize), fits: impl Fn(usize) -> bool) -> usize {
     let (mut low, mut high) = (from, to);
     while low < high {
-        let middle = floor_boundary(line, low + (high - low) / 2);
+        let middle = floor_boundary(line, low + (high - low) / HALVES_USIZE);
         if fits(middle) {
             high = middle;
         } else {

@@ -7,6 +7,7 @@
 use super::{Look, Rect};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
+use crate::numbers::{HALVES, TWICE};
 use crate::text::{Cut, Style, Text};
 
 /// A line of words.
@@ -160,7 +161,10 @@ impl Glyph {
         (rect, side): (Rect, i64),
         color: Pixel,
     ) {
-        let at = (rect.x + (rect.w - side) / 2, rect.y + (rect.h - side) / 2);
+        let at = (
+            rect.x + (rect.w - side) / HALVES,
+            rect.y + (rect.h - side) / HALVES,
+        );
         Self::put(canvas, text, icon, (at, side), color);
     }
 
@@ -174,11 +178,11 @@ impl Glyph {
         canvas.resize(size, size);
         let [blue, green, red, _] = color;
         canvas.fill(0, 0, side, side, [blue, green, red, 0]);
-        let at = (side - glyph) / 2;
+        let at = (side - glyph) / HALVES;
         crate::icons::draw(&mut canvas, icon, at, at, glyph, color);
         let pixels = canvas
             .bytes()
-            .as_chunks::<4>()
+            .as_chunks::<{ crate::canvas::CHANNELS }>()
             .0
             .iter()
             .flat_map(|[blue, green, red, alpha]| [*red, *green, *blue, *alpha])
@@ -210,7 +214,7 @@ impl Tagged<'_> {
             canvas,
             text,
             icon,
-            ((x, y + (height - side) / 2), side),
+            ((x, y + (height - side) / HALVES), side),
             tint,
         );
         let (words, style, color) = self.words;
@@ -237,7 +241,7 @@ impl Tagged<'_> {
             canvas,
             text,
             icon,
-            ((x, y + (height - side) / 2), side),
+            ((x, y + (height - side) / HALVES), side),
             tint,
         );
         x
@@ -261,7 +265,7 @@ impl Rule {
     /// The room along a row (or a column) the rule parting two groups of it takes: the space on
     /// each side of it and its own width.
     pub fn parting_length(look: &Look) -> i64 {
-        2 * look.parting.0 + look.edge
+        TWICE * look.parting.0 + look.edge
     }
 
     /// The rule parting two groups of a row in `room` (as long as [`Self::parting_length`] along
@@ -273,13 +277,13 @@ impl Rule {
             super::Lay::Row => Self::down(
                 canvas,
                 look,
-                (room.x + space, room.y + (room.h - length) / 2),
+                (room.x + space, room.y + (room.h - length) / HALVES),
                 length,
             ),
             super::Lay::Column => Self::across(
                 canvas,
                 look,
-                (room.x + (room.w - length) / 2, room.y + space),
+                (room.x + (room.w - length) / HALVES, room.y + space),
                 length,
             ),
         }

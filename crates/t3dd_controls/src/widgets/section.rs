@@ -9,6 +9,7 @@ use super::tick::Toggle;
 use super::{Event, Intent, Look, Rect};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
+use crate::numbers::HALVES;
 use crate::text::{Cut, Style, Text};
 
 /// What a head shows.
@@ -123,7 +124,7 @@ impl SectionHead {
             canvas,
             chevron,
             left,
-            row.y + (row.h - side) / 2,
+            row.y + (row.h - side) / HALVES,
             side,
             look.text,
         );

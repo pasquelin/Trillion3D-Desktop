@@ -26,6 +26,7 @@ use super::{
     TileSpec,
 };
 use crate::canvas::Canvas;
+use crate::numbers::{HALVES, TWICE};
 use crate::text::Text;
 
 /// The things of a panel, by category, read one by one: no list is built for them.
@@ -296,10 +297,10 @@ impl Shelves {
     /// The bar's search, the list of the categories at its end if `listed`, and the body that
     /// scrolls under the rule, in `rect`.
     fn parts(look: &Look, rect: Rect, listed: bool) -> (Rect, Option<Rect>, Rect) {
-        let bar = look.control + 2 * look.gap;
-        let inner = (rect.w - 2 * look.gap).max(0);
+        let bar = look.control + TWICE * look.gap;
+        let inner = (rect.w - TWICE * look.gap).max(0);
         let list_width = if listed {
-            look.category_width.min(inner / 2)
+            look.category_width.min(inner / HALVES)
         } else {
             0
         };
