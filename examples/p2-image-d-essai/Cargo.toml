@@ -1,6 +1,6 @@
 [package]
 name = "p2-image-d-essai"
-description = "P2 example: the first image of the engine, a test pattern sent, cleared and copied on the reference backend, written to a PNG file without a window."
+description = "P2 example: the first image of the engine, a test pattern sent, cleared and copied, written to a PNG file without a window, or shown in a window under Metal."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -37,6 +37,14 @@ t3dd_settings = { path = "../../crates/t3dd_settings" }
 t3dd_tasks = { path = "../../crates/t3dd_tasks" }
 # The topology of the cores the scheduler follows.
 t3dd_topology = { path = "../../crates/t3dd_topology" }
+
+# The window the test pattern is shown in under Metal (`--window`), and the handles of the window
+# the surface owns.
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = { workspace = true }
+raw-window-handle = { workspace = true }
+# The latencies a display link of Metal admits, read from the boundary, never copied.
+t3dd_metal_bridge = { path = "../../crates/t3dd_metal_bridge" }
 
 # For the tests only: the reader of the file written.
 [dev-dependencies]

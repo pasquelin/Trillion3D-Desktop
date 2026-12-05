@@ -113,6 +113,20 @@ pub struct PoolCounts {
     pub dropped_in_flight: u64,
 }
 
+/// The pools of the background reservoir of one family, read without a call to Metal (F1), for
+/// `gpu.status` and the tests: its free pools now, and its places, the pools made by its starting
+/// size and its growth (`background_made`) plus the reserves of presentation alive of the family,
+/// those waiting to be withdrawn included. Exact at rest only: the length of a queue without a
+/// lock promises nothing while another thread takes or gives back; only `free == places` read at
+/// rest says every pool came back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackgroundPools {
+    /// The free pools of the reservoir.
+    pub free: u32,
+    /// The pools the reservoir holds when every one is back.
+    pub places: u32,
+}
+
 /// Where a pool goes back once let go or replaced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Origin {
@@ -743,6 +757,27 @@ impl PoolHome {
         self.families.get(queue.index())
     }
 
+    /// The free pools and the places of the background reservoir of the family of `queue`; a
+    /// queue outside the families has none. Three atomic reads and the length of a queue without
+    /// a lock: no allocation, no wait.
+    fn background_pools(&self, queue: NativeQueue) -> BackgroundPools {
+        let Some(family) = self.family(queue) else {
+            return BackgroundPools { free: 0, places: 0 };
+        };
+        // `Relaxed`: counts read for a report, exact at rest only.
+        let made = family.background_made.load(Ordering::Relaxed);
+        let alive = self
+            .reserves
+            .word(queue.index())
+            .map_or(0, |word| split(word.load(Ordering::Relaxed)).0);
+        BackgroundPools {
+            free: u32::try_from(family.background.len()).unwrap_or(u32::MAX),
+            places: u32::try_from(made)
+                .unwrap_or(u32::MAX)
+                .saturating_add(alive),
+        }
+    }
+
     /// A pool goes back to its reservoir: its own one, or the spare one for a worker's pool, which
     /// then counts among the pools the spare reservoir made, so that its growth stops at its bound.
     /// A reservoir full lets the pool go, its parts that are not free going to the guard (P38).
@@ -1039,6 +1074,13 @@ impl BridgeDevice {
     /// The counts of the reservoirs (`gpu.status`, `gpu.pools.grown`).
     pub fn pool_counts(&self) -> PoolCounts {
         self.pool_home().counts()
+    }
+
+    /// The free pools and the places of the background reservoir of the family of `queue`
+    /// ([`BackgroundPools`]; F1, a read without a call to Metal); a queue outside the families
+    /// gives `{ free: 0, places: 0 }`. No allocation, no lock, no wait; exact at rest only.
+    pub fn count_background_pools(&self, queue: NativeQueue) -> BackgroundPools {
+        self.pool_home().background_pools(queue)
     }
 
     /// P, the places of the reserves of presentation of each queue: `gpu.pools.max_per_queue` −
@@ -1805,6 +1847,57 @@ mod tests {
             drop(opened);
             assert!(weak.upgrade().is_none(), "{api:?}: the reservoirs are gone");
             // The count it adds to is served by no one: no fault.
+            drop(lease);
+        }
+    }
+
+    /// `background_pools_count_free_and_places` (F1, `docs/design/gpu.md` amendment 30 line 5):
+    /// at rest after the opening, the background reservoir of the family is full, its places its
+    /// starting size; a pool taken is one free fewer, the places unchanged, and it is free again
+    /// once the service point put it back; the reserves of a surface add as many places and free
+    /// pools; a queue outside the families has none. On each path.
+    #[test]
+    fn background_pools_count_free_and_places() {
+        for (adapter, api) in paths() {
+            let mut opened = open(adapter, &options(api)).must();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let start = device.count_background_pools(queue);
+            assert_eq!(start.free, start.places, "{api:?}: full at rest");
+            assert!(start.places > 0, "{api:?}: its starting size");
+            let taken = device.take_background_pool(queue).must();
+            assert_eq!(
+                device.count_background_pools(queue),
+                BackgroundPools {
+                    free: start.places - 1,
+                    places: start.places,
+                },
+                "{api:?}: one taken"
+            );
+            drop(taken);
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            assert_eq!(device.count_background_pools(queue), start, "{api:?}: back");
+            let reserves = PresentReserves {
+                queue,
+                count: NonZeroU32::MIN,
+            };
+            let home = device.pool_home();
+            let lease = home.make_reserves(device, reserves).must().publish(home);
+            assert_eq!(
+                device.count_background_pools(queue),
+                BackgroundPools {
+                    free: start.free + 1,
+                    places: start.places + 1,
+                },
+                "{api:?}: the reserve of a surface"
+            );
+            let outside = NativeQueue::from_index(device.queue_count());
+            assert_eq!(
+                device.count_background_pools(outside),
+                BackgroundPools { free: 0, places: 0 },
+                "{api:?}: a queue outside the families"
+            );
             drop(lease);
         }
     }

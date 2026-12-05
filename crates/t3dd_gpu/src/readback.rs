@@ -45,7 +45,8 @@ pub enum ReadSource {
 
 /// The ticket of a read back: its ring, its case, and the bytes the reader receives. For a
 /// texture, a row takes `row_bytes` in the case, its width times the bytes of a texel rounded
-/// up to `GpuLimits::upload_align_bytes`; for a buffer, `row_bytes` is `bytes`.
+/// up to the least common multiple of `GpuLimits::upload_align_bytes` and of
+/// `GpuLimits::copy_row_pitch_align_bytes`; for a buffer, `row_bytes` is `bytes`.
 ///
 /// # A ticket is presented once
 ///
@@ -193,6 +194,13 @@ impl ReadbackRing {
     /// Its identity in the table of the realization.
     pub const fn id(&self) -> ReadRingId {
         self.id
+    }
+
+    /// Whether a tape of `device` may name it now: a realization that makes a ring resident at
+    /// the service point after its creation says so only then; the others at once. A pass that
+    /// reads into it before is skipped at its encoding. No wait, no allocation.
+    pub fn is_ready(&self, device: &GpuDevice) -> bool {
+        device.backend_ref().ring_ready(self.id)
     }
 
     /// Its cases.

@@ -13,10 +13,10 @@ use t3dd_collections::{NameError, NameId, intern};
 
 use crate::backend::objects::{
     CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet,
-    ObjectBackend, RegionOutcome, Released, ResourceDesc,
+    ObjectBackend, RegionOutcome, Released, ResourceDesc, ServiceNote,
 };
 use crate::backend::submit::{
-    BatchList, EncodeReport, KeptBatch, KeptStale, NativeBatch, ReadRingId, SlotRead,
+    BatchList, EncodeReport, HeadCuts, KeptBatch, KeptStale, NativeBatch, ReadRingId, SlotRead,
     SubmitBackend, WaitOutcome,
 };
 use crate::backend::surface::{
@@ -41,7 +41,9 @@ use crate::memory::kinds::{
 use crate::memory::range_buffer::{PENDING_ALIGN, PENDING_BYTES, RangeBuffer, RangeId, SPAN_BYTES};
 use crate::memory::suballoc::SubAllocator;
 use crate::memory::upload_bytes::UploadBytes;
-use crate::model::capability::{CapabilityProfile, GpuCapabilities};
+use crate::model::capability::{
+    CapabilityProfile, GpuCapabilities, least_common_multiple, widen_limit,
+};
 use crate::model::error::{GpuError, codes};
 use crate::model::handles::{AdapterId, BindIndex, BufferId, HeapId};
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo};
@@ -59,6 +61,7 @@ use crate::settings::memory::{
 use crate::system::GpuSystem;
 use crate::tape::format::EXTENT_AXES;
 use crate::tape::recorder::CommandTape;
+use crate::watch::ReserveCount;
 
 /// The reference backend over one simulated adapter of Vulkan's column.
 fn reference_backend() -> ReferenceBackend {
@@ -92,6 +95,51 @@ pub(crate) fn device_at_step(step: u32, options: &DeviceOptions) -> GpuDevice {
     let mut profile = simulated_profile(ApiFamily::Vulkan, ALL_LINKS);
     profile.limits.upload_align_bytes = step;
     device_on(Box::new(reference_backend_on(profile)), options)
+}
+
+/// Fixed (test): the steps of the copies between a buffer and a texture of Direct3D 12 without
+/// unrestricted pitches, the offset from a texture, the offset to a texture, the rows: rows at
+/// 256 bytes, past the step of the slices of the upload ring of a simulated adapter.
+pub(crate) const STRICT_TEXEL_STEPS: [u32; 3] = [512, 512, 256];
+/// Fixed (test): the steps of the copies between a buffer and a texture of WebGPU, the rows
+/// alone on 256 bytes, past the step of the slices of the upload ring of a simulated adapter.
+pub(crate) const STEPPED_ROWS_TEXEL_STEPS: [u32; 3] = [1, 1, 256];
+
+/// A device of the reference backend on a simulated adapter of Vulkan's column whose steps of
+/// the copies between a buffer and a texture are `steps`: the offset of a copy from a texture,
+/// that of a copy to a texture, and the rows (`docs/design/gpu.md` amendment 29 line 2).
+pub(crate) fn device_with_texel_steps(steps: [u32; 3], options: &DeviceOptions) -> GpuDevice {
+    device_on(
+        Box::new(reference_backend_on(texel_steps_profile(steps))),
+        options,
+    )
+}
+
+/// A device as `device_with_texel_steps`, whose slices of the upload ring step on a multiple of
+/// the step of a copy to a texture, as every realization's do (`docs/design/gpu.md`
+/// amendment 29 line 2 (b)): a slice is the source of a copy to a texture.
+pub(crate) fn device_with_uploads_on_texel_steps(
+    steps: [u32; 3],
+    options: &DeviceOptions,
+) -> GpuDevice {
+    let mut profile = texel_steps_profile(steps);
+    let upload = least_common_multiple(
+        widen_limit(profile.limits.upload_align_bytes),
+        widen_limit(profile.limits.buffer_to_texture_align_bytes),
+    );
+    profile.limits.upload_align_bytes = u32::try_from(upload).unwrap_or(u32::MAX);
+    device_on(Box::new(reference_backend_on(profile)), options)
+}
+
+/// The profile of a simulated adapter of Vulkan's column whose steps of the copies between a
+/// buffer and a texture are `steps`.
+fn texel_steps_profile(steps: [u32; 3]) -> CapabilityProfile {
+    let mut profile = simulated_profile(ApiFamily::Vulkan, ALL_LINKS);
+    let [from_texture, to_texture, rows] = steps;
+    profile.limits.texture_to_buffer_align_bytes = from_texture;
+    profile.limits.buffer_to_texture_align_bytes = to_texture;
+    profile.limits.copy_row_pitch_align_bytes = rows;
+    profile
 }
 
 /// A device of the reference backend on a simulated adapter of Vulkan's column.
@@ -129,6 +177,11 @@ pub(crate) struct Probe {
     surface_calls: Arc<AtomicU32>,
     /// The calls of `completed` its devices received.
     completed_calls: Arc<AtomicU32>,
+    /// The passes of the tapes `encode` was told begin with a cut, in their order, when a test
+    /// reads them.
+    cut_passes: Option<Arc<Mutex<Vec<u32>>>>,
+    /// The calls of `ring_ready` its devices answer `false` before forwarding.
+    rings_unready: Arc<AtomicU32>,
 }
 
 /// What a `Probe` changes of the surfaces of its devices.
@@ -413,6 +466,8 @@ impl GpuBackend for Probe {
             surfaces: self.surfaces,
             surface_calls: Arc::clone(&self.surface_calls),
             completed_calls: Arc::clone(&self.completed_calls),
+            cut_passes: self.cut_passes.clone(),
+            rings_unready: Arc::clone(&self.rings_unready),
         }))
     }
 
@@ -438,6 +493,8 @@ struct ProbeDevice {
     surfaces: SurfaceProbe,
     surface_calls: Arc<AtomicU32>,
     completed_calls: Arc<AtomicU32>,
+    cut_passes: Option<Arc<Mutex<Vec<u32>>>>,
+    rings_unready: Arc<AtomicU32>,
 }
 
 impl DeviceSurfaceBackend for ProbeDevice {
@@ -699,10 +756,19 @@ impl SubmitBackend for ProbeDevice {
         block: &[&CommandTape],
         handles: &HandleTable<'_>,
         part: u32,
+        cuts: HeadCuts,
         out: &mut NativeBatch,
     ) -> EncodeReport {
         self.encodes.fetch_add(1, Ordering::SeqCst);
-        self.inner.encode(block, handles, part, out)
+        if let Some(passes) = &self.cut_passes {
+            let mut passes = passes.lock().unwrap_or_else(PoisonError::into_inner);
+            for rank in cuts.ranks() {
+                if let Some(tape) = block.get(widen(*rank)) {
+                    passes.push(tape.header().pass);
+                }
+            }
+        }
+        self.inner.encode(block, handles, part, cuts, out)
     }
 
     fn reserve_image_pools(&self, region: u32, parts: u32) -> Result<u32, GpuError> {
@@ -772,6 +838,20 @@ impl SubmitBackend for ProbeDevice {
 
     fn abandon_slot(&self, ring: ReadRingId, slot: u32) -> Result<(), GpuError> {
         self.inner.abandon_slot(ring, slot)
+    }
+
+    fn ring_ready(&self, ring: ReadRingId) -> bool {
+        let unready = self
+            .rings_unready
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        !unready && self.inner.ring_ready(ring)
+    }
+
+    fn count_background_reserves(&self, queue: NativeQueue) -> ReserveCount {
+        self.inner.count_background_reserves(queue)
     }
 }
 
@@ -872,13 +952,17 @@ impl ObjectBackend for ProbeDevice {
         self.inner.release(slot)
     }
 
-    fn service(&self) {
+    fn service(&self) -> ServiceNote {
         if let Some(note) = &self.ends
             && note.log.panic_at_service.swap(false, Ordering::SeqCst)
         {
             panic!("the service point of the device panics, as the test asks");
         }
-        self.inner.service();
+        self.inner.service()
+    }
+
+    fn heap_bytes(&self, heap: NativeSlot) -> Result<u64, GpuError> {
+        self.inner.heap_bytes(heap)
     }
 
     fn is_ready(&self, slot: NativeSlot) -> bool {
@@ -997,6 +1081,8 @@ impl Probe {
             surfaces: SurfaceProbe::Forward,
             surface_calls: Arc::default(),
             completed_calls: Arc::default(),
+            cut_passes: None,
+            rings_unready: Arc::default(),
         }
     }
 }
@@ -1033,6 +1119,34 @@ pub(crate) fn device_counting_encodes(options: &DeviceOptions) -> (GpuDevice, Ar
         options,
     );
     (device, encodes)
+}
+
+/// A device of the reference backend opened with `options`, and the passes of the tapes its
+/// `encode` is told begin with a cut, in their order.
+pub(crate) fn device_noting_cuts(options: &DeviceOptions) -> (GpuDevice, Arc<Mutex<Vec<u32>>>) {
+    let passes = Arc::new(Mutex::new(Vec::new()));
+    let device = device_on(
+        Box::new(Probe {
+            cut_passes: Some(Arc::clone(&passes)),
+            ..Probe::forwarding()
+        }),
+        options,
+    );
+    (device, passes)
+}
+
+/// A device of the reference backend whose `ring_ready` says `false` the next times its count
+/// says, as a realization that makes a ring resident at a service point; the count.
+pub(crate) fn device_with_rings_unready(options: &DeviceOptions) -> (GpuDevice, Arc<AtomicU32>) {
+    let unready = Arc::new(AtomicU32::new(0));
+    let device = device_on(
+        Box::new(Probe {
+            rings_unready: Arc::clone(&unready),
+            ..Probe::forwarding()
+        }),
+        options,
+    );
+    (device, unready)
 }
 
 /// A device of the reference backend that carries no kept form: its `encode_kept` refuses,
@@ -2650,7 +2764,8 @@ fn view_on_a_resource_being_destroyed_is_refused() {
 #[test]
 fn a_dependant_of_a_case_taken_again_never_reaches_its_next_occupant() {
     // One slot, so that the next occupant takes the case of the one before.
-    let slots: ObjectSlots<u32> = ObjectSlots::new("tests", "none", 1);
+    let slots: ObjectSlots<u32> =
+        ObjectSlots::new("tests", "none", 1).unwrap_or_else(|error| panic!("a table: {error}"));
     let native = NativeSlot::new(0, 1, 0);
     let first = slots.publish(
         slots.take().unwrap_or_else(|error| panic!("{error}")),
@@ -3744,6 +3859,27 @@ fn a_refused_creation_leaves_the_blocks_as_they_were() {
     assert_eq!(device.memory_report().blocks, 0);
 }
 
+/// A trim says the bytes it gives back to the budget: the bytes the API made of each block, as
+/// the budget took them, not the bytes a block asks. Fault seen failing: the bytes asked counted.
+#[test]
+fn a_trim_says_the_bytes_the_blocks_took() {
+    /// Fixed (test): the step the reference rounds its heaps to, and the bytes it makes past it.
+    const HEAP_STEP: u64 = 4_096;
+    let device = device(&DeviceOptions::default());
+    reference(&device).make_heaps(HEAP_STEP, HEAP_STEP);
+    let block = an_emptied_block(&device);
+    let taken = device
+        .resource(DeviceObject::Heap(block))
+        .and_then(|entry| entry.taken_bytes)
+        .unwrap_or_else(|| panic!("the bytes the block took"));
+    assert_ne!(
+        taken, device.objects.sizes.block_bytes,
+        "made past its bytes"
+    );
+    assert_eq!(device.trim(true).given_back_bytes, taken, "counted");
+    assert_eq!(device.trim(false).given_back_bytes, taken, "given back");
+}
+
 /// Makes a small buffer on `device` while the take in a new block is refused: the new block
 /// fails, and stays listed open and empty, as its destruction was refused.
 fn a_new_block_fails(device: &GpuDevice) {
@@ -3975,7 +4111,8 @@ fn the_memory_groups_by_its_key_in_order() {
 #[test]
 fn a_stale_handle_never_reads_the_next_occupant() {
     // One slot, so that the next occupant takes the case of the one before.
-    let slots: ObjectSlots<u32> = ObjectSlots::new("tests", "none", 1);
+    let slots: ObjectSlots<u32> =
+        ObjectSlots::new("tests", "none", 1).unwrap_or_else(|error| panic!("a table: {error}"));
     let take = || slots.take().unwrap_or_else(|error| panic!("{error}"));
     let first = slots.publish(take(), NativeSlot::new(1, 1, 0), 1);
     // A reading of the old handle reads its word, then is suspended.
@@ -4220,7 +4357,8 @@ const ENTRIES_READ: u32 = 8;
 #[test]
 fn a_listed_entry_never_mixes_two_resources() {
     // One slot, each information the generation it is published under.
-    let mut slots: ObjectSlots<u32> = ObjectSlots::new("tests", "none", 1);
+    let mut slots: ObjectSlots<u32> =
+        ObjectSlots::new("tests", "none", 1).unwrap_or_else(|error| panic!("a table: {error}"));
     slots.after_word = Some(take_the_slot_again);
     let index = slots
         .take()
@@ -4258,7 +4396,8 @@ fn a_listed_entry_never_mixes_two_resources() {
 fn a_free_slot_is_skipped_without_the_lock() {
     // Four slots: one published, one taken and never published, one published then released,
     // one never taken.
-    let slots: ObjectSlots<u32> = ObjectSlots::new("tests", "none", 4);
+    let slots: ObjectSlots<u32> =
+        ObjectSlots::new("tests", "none", 4).unwrap_or_else(|error| panic!("a table: {error}"));
     let take = || {
         slots
             .take()
@@ -4365,4 +4504,292 @@ fn the_kept_shape_costs_what_its_line_says() {
         texture.saturating_sub(common) <= TEXTURE_SHAPE_BYTES_AT_MOST,
         "a slot of a texture weighs {texture} bytes, the common part {common}"
     );
+}
+
+/// Fixed (test): the names `the_time_of_reading_a_name` reads in one run.
+const NAME_READS: usize = 1_000_000;
+/// Fixed (test): the runs of `the_time_of_reading_a_name` whose median it says.
+const NAME_READ_RUNS: usize = 20;
+/// Fixed (test): the names `the_time_of_reading_a_name` reads in turn, and the slots left to the
+/// thread that makes and destroys beside it.
+const NAME_READ_SLOTS: u32 = 1_024;
+
+/// The time of reading a name in the image (`ObjectSlots::live`, `docs/design/gpu.md` amendment 26
+/// line 4): a million reads, the median of twenty runs, alone and with a thread that makes and
+/// destroys in a loop on other slots of the same table. Said on the error output, for the report of
+/// the lot: before and after a change of the table, the two medians agree within the noise of
+/// DEC-103. Measured without debug assertions, by hand:
+/// `cargo test --profile bridge-alloc -p t3dd_gpu --lib -- --ignored the_time_of_reading_a_name --nocapture`.
+#[test]
+#[ignore = "a measure, run by hand without debug assertions"]
+fn the_time_of_reading_a_name() {
+    use std::time::{Duration, Instant};
+
+    let slots: ObjectSlots<u32> = ObjectSlots::new("tests", "none", 2 * NAME_READ_SLOTS)
+        .unwrap_or_else(|error| panic!("a table: {error}"));
+    let names: Vec<RawHandle> = (0..NAME_READ_SLOTS)
+        .map(|rank| {
+            let index = slots
+                .take()
+                .unwrap_or_else(|error| panic!("a slot: {error}"));
+            slots.publish(index, NativeSlot::new(rank, 1, 0), rank)
+        })
+        .collect();
+    let run = || {
+        let mut times: Vec<Duration> = (0..NAME_READ_RUNS)
+            .map(|_| {
+                let began = Instant::now();
+                for read in 0..NAME_READS {
+                    let name = names[read % names.len()];
+                    let _ =
+                        core::hint::black_box(slots.live(core::hint::black_box(name), "buffer"));
+                }
+                began.elapsed()
+            })
+            .collect();
+        times.sort_unstable();
+        let quartile = |part: usize| times[(NAME_READ_RUNS - 1) * part / 4];
+        (quartile(2), quartile(3).saturating_sub(quartile(1)))
+    };
+    let (alone, alone_range) = run();
+    let stop = AtomicBool::new(false);
+    let (churned, churned_range) = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !stop.load(Ordering::Relaxed) {
+                let Ok(index) = slots.take() else {
+                    continue;
+                };
+                let name = slots.publish(index, NativeSlot::new(index, 1, 0), index);
+                let _ = slots.mark(name, "buffer");
+                let _ = slots.release(name);
+            }
+        });
+        let times = run();
+        stop.store(true, Ordering::Relaxed);
+        times
+    });
+    eprintln!(
+        "a million names read: {alone:?} alone (range {alone_range:?}), {churned:?} beside a \
+         thread that makes and destroys (range {churned_range:?})"
+    );
+}
+
+/// Fixed (test): the cases of the resource table `the_tables_of_names_take_nothing_at_the_opening`
+/// asks.
+const MILLION_SLOTS: u32 = 1_048_576;
+/// Fixed (test): the buffers `the_tables_of_names_take_nothing_at_the_opening` makes one by one.
+const BUFFERS_MADE: u32 = 1_025;
+/// Fixed (test): the buffers each of its four threads makes.
+const BUFFERS_PER_THREAD: u32 = 64;
+
+#[test]
+fn the_tables_of_names_take_nothing_at_the_opening() {
+    let mut options = DeviceOptions::default();
+    options.objects.table.resource_slots = Some(MILLION_SLOTS);
+    options.objects.objects.max_buffers = Some(2_048);
+    let device = device(&options);
+    let objects = &device.objects;
+    let fresh = |what: &str| -> u32 {
+        match what {
+            "buffers" => objects.buffers.fresh_taken(),
+            "textures" => objects.textures.fresh_taken(),
+            "heaps" => objects.heaps.fresh_taken(),
+            "views" => objects.views.fresh_taken(),
+            _ => objects.samplers.fresh_taken(),
+        }
+    };
+    for table in ["buffers", "textures", "heaps", "views", "samplers"] {
+        assert_eq!(fresh(table), 0, "the table of {table} at the opening");
+    }
+    // The reference made the buffer of the upload ring at the opening, and nothing else: no
+    // slot of its table follows its capacity.
+    let opened = reference(&device).fresh_taken();
+    assert_eq!(opened, 1, "the native objects at the opening");
+    let made: Vec<BufferId> = (0..BUFFERS_MADE)
+        .map(|_| {
+            device
+                .create_buffer(&buffer_desc(256), None)
+                .unwrap_or_else(|error| panic!("a buffer: {error}"))
+        })
+        .collect();
+    assert_eq!(fresh("buffers"), BUFFERS_MADE);
+    // A buffer destroyed and given back, then a creation: its rank is taken again.
+    let given = made[BUFFERS_MADE as usize / 2];
+    device
+        .destroy(DeviceObject::Buffer(given))
+        .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    assert_eq!(device.serve_objects().released, 1);
+    let again = device
+        .create_buffer(&buffer_desc(256), None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    assert_eq!(
+        again.raw().index(),
+        given.raw().index(),
+        "the rank given back"
+    );
+    assert_eq!(fresh("buffers"), BUFFERS_MADE, "no fresh rank taken");
+    // Four threads that make together: every rank distinct.
+    let mut together: Vec<u32> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    (0..BUFFERS_PER_THREAD)
+                        .map(|_| {
+                            device
+                                .create_buffer(&buffer_desc(256), None)
+                                .unwrap_or_else(|error| panic!("a buffer: {error}"))
+                                .raw()
+                                .index()
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        threads
+            .into_iter()
+            .flat_map(|thread| thread.join().unwrap_or_else(|_| panic!("a thread")))
+            .collect()
+    });
+    together.sort_unstable();
+    together.dedup();
+    assert_eq!(together.len(), 4 * BUFFERS_PER_THREAD as usize);
+    // Beyond the capacity: `gpu.table_full`, naming its setting.
+    let refused = loop {
+        if let Err(error) = device.create_buffer(&buffer_desc(256), None) {
+            break error;
+        }
+    };
+    assert!(
+        matches!(
+            refused,
+            GpuError::TableFull {
+                setting: "gpu.objects.max_buffers",
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_name_of_an_untaken_rank_is_stale() {
+    let device = device(&DeviceOptions::default());
+    for generation in [1, 2] {
+        let forged = RawHandle::new(7, NonZeroU32::new(generation).unwrap_or(NonZeroU32::MIN));
+        assert_eq!(
+            device.objects.buffers.live(forged, "buffer"),
+            Err(GpuError::StaleHandle { object: "buffer" }),
+            "a name of generation {generation} of a rank never taken"
+        );
+    }
+}
+
+#[test]
+fn an_exhausted_slot_is_never_taken_again() {
+    let mut options = DeviceOptions::default();
+    options.objects.objects.max_buffers = Some(*GpuHandleSettings::MAX_BUFFERS_RANGE.start());
+    let device = device(&options);
+    let buffers = &device.objects.buffers;
+    let make = || {
+        device
+            .create_buffer(&buffer_desc(256), None)
+            .unwrap_or_else(|error| panic!("a buffer: {error}"))
+    };
+    let gone = |buffer: BufferId| {
+        device
+            .destroy(DeviceObject::Buffer(buffer))
+            .unwrap_or_else(|error| panic!("destroyed: {error}"));
+        assert_eq!(device.serve_objects().released, 1);
+    };
+    let first = make();
+    let index = first.raw().index();
+    gone(first);
+    // The slot pushed to the generation before its end, free; the last rank given back is the
+    // next taken.
+    buffers.words[widen(index)].store(
+        super::word_of(u32::MAX - 1, super::FREE, 0),
+        Ordering::Relaxed,
+    );
+    let before_end = make();
+    assert_eq!(before_end.raw().index(), index);
+    assert_eq!(before_end.raw().generation().get(), u32::MAX - 1);
+    gone(before_end);
+    let at_end = make();
+    assert_eq!(at_end.raw().index(), index, "taken again once, at the end");
+    assert_eq!(at_end.raw().generation(), NonZeroU32::MAX);
+    gone(at_end);
+    assert_eq!(device.exhausted_slots(), 1, "retire.exhausted_slots");
+    let next = make();
+    assert_ne!(next.raw().index(), index, "never taken again");
+    assert_eq!(
+        buffers.held_count(),
+        1,
+        "an exhausted slot is neither held nor free"
+    );
+    for generation in [NonZeroU32::MIN, NonZeroU32::MAX] {
+        assert_eq!(
+            buffers.live(RawHandle::new(index, generation), "buffer"),
+            Err(GpuError::StaleHandle { object: "buffer" })
+        );
+    }
+}
+
+/// A hold of the epoch `epoch` for `held_ms`, by `open` batches of which `background` are
+/// background ones.
+fn epoch_hold(epoch: u64, held_ms: u64, open: u64, background: u64) -> crate::EpochHold {
+    crate::EpochHold {
+        epoch,
+        held: NanoDuration(held_ms * t3dd_base::NS_PER_MS),
+        open_batches: open,
+        open_background: background,
+    }
+}
+
+/// `an_epoch_held_past_its_delay_is_said_once` (`docs/design/gpu.md` amendment 26 line 2): the
+/// reference set to say the epoch 7 held by one batch of an image, `gpu.epoch.stall_ms` at 10.
+/// Held 5 ms: nothing said, a deadline of service set. Held 12 ms: said once, of the delay of an
+/// image, `epochs.stalls` at 1; three service points more, a note without a hold, the epoch 7
+/// again: nothing more. The epoch 8 held past it: said, `epochs.stalls` at 2. Only background
+/// batches open: the delay `gpu.epoch.background_stall_ms`. Faults seen failing: the note thrown
+/// away, nothing said; the epoch said set back on an empty note, the epoch 7 said twice.
+#[test]
+fn an_epoch_held_past_its_delay_is_said_once() {
+    let mut options = DeviceOptions::default();
+    options.watch.epoch.stall_ms = 10;
+    let device = device(&options);
+    let hold = |held: Option<crate::EpochHold>| {
+        reference(&device).hold_epochs(held);
+        device.serve_objects().epoch_stalled
+    };
+    let stalls = || device.epoch_reading()[3];
+    assert_eq!(hold(Some(epoch_hold(7, 5, 1, 0))), None);
+    assert!(device.watch.service_due_set(), "a deadline of service set");
+    assert_eq!(stalls(), 0);
+    let said = hold(Some(epoch_hold(7, 12, 1, 0)));
+    assert_eq!(said.map(|said| said.epoch), Some(7));
+    assert_eq!(stalls(), 1);
+    assert_eq!(device.epoch_reading()[1], 1, "epochs.open_batches");
+    for _ in 0..3 {
+        assert_eq!(hold(Some(epoch_hold(7, 12, 1, 0))), None);
+    }
+    assert_eq!(hold(None), None);
+    assert_eq!(
+        device.epoch_reading()[0],
+        0,
+        "epochs.held_ms with no hold read"
+    );
+    assert_eq!(hold(Some(epoch_hold(7, 12, 1, 0))), None);
+    assert_eq!(stalls(), 1);
+    assert_eq!(
+        hold(Some(epoch_hold(8, 12, 1, 0))).map(|said| said.epoch),
+        Some(8)
+    );
+    assert_eq!(stalls(), 2);
+    // Only background batches: a minute by default.
+    assert_eq!(hold(Some(epoch_hold(9, 12, 1, 1))), None);
+    assert_eq!(
+        hold(Some(epoch_hold(9, 60_001, 1, 1))).map(|said| said.epoch),
+        Some(9)
+    );
+    assert_eq!(stalls(), 3);
 }

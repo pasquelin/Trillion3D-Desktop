@@ -20,6 +20,7 @@
 //! dropped on another thread than the watcher's, it cuts through it, and lets it go after the
 //! end of the watcher.
 
+use core::iter;
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 use core::time::Duration;
@@ -43,12 +44,40 @@ use crate::backend::submit::WaitOutcome;
 use crate::device::GpuDevice;
 use crate::encode::queue_at;
 use crate::model::error::GpuError;
+use crate::queue::QueueRole;
 use crate::queue::timeline::TimelinePoint;
 use crate::retire::widen;
 use crate::system::GpuSystem;
 
+/// The reserves of the background reservoir of a family, read by
+/// [`GpuDevice::count_background_reserves`] and by `gpu.status`: those free now, and its places,
+/// the reserves the surfaces brought included. The places of a realization that grows its
+/// reservoir (Metal) are its starting size and the growths made; those of the reference, which
+/// does not grow it, its whole capacity from the start (the starting size × the growth allowed).
+/// Exact at rest only: read while another thread takes or gives back, the two numbers are a
+/// snapshot; either way, only `free == places` read at rest says every reserve came back. The
+/// places counting the growths, a reserve lost that a growth replaced still reads one free fewer
+/// than the places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReserveCount {
+    /// The reserves free now.
+    pub free: u32,
+    /// The reserves the reservoir holds when every one is back.
+    pub places: u32,
+}
+
 /// Fixed (format): the name of the thread that watches a device, `t3dd-gpu-watch-<n>`.
 const WATCH_THREAD: &str = "t3dd-gpu-watch";
+
+/// Fixed (structure): the yields a wait of a service point gives an end that empties the box
+/// before it sleeps: an emptying takes a few wakes, done within a few slices of the scheduler
+/// unless the thread of the end is put aside, and then yielding without end only burns a core.
+const SETTLE_YIELDS: u32 = 16;
+
+/// Fixed (structure): one sleep of a wait of a service point while an end put aside empties
+/// the box, bounded by the deadline of the wait: short beside a wake of the scheduler, so that
+/// the wait sees the emptying done soon after, long enough not to burn a core.
+const SETTLE_SLEEP: Duration = Duration::from_micros(100);
 
 /// The delay a setting of milliseconds held in `millis` says now.
 fn delay_of(millis: &AtomicU32) -> NanoDuration {
@@ -93,6 +122,10 @@ struct ToolWaits {
     service_points: AtomicU64,
     /// The threads that wait for the end of a service point.
     services: BoundedQueue<Thread>,
+    /// The emptyings of `services` begun by the ends of the service points.
+    emptyings_begun: AtomicU64,
+    /// The emptyings of `services` done: behind `emptyings_begun` while an end empties it.
+    emptyings_done: AtomicU64,
     /// The waits for a service point refused because the box was full.
     services_refused: AtomicU64,
     /// `gpu.wait.max_ms`: the longest delay of a wait.
@@ -101,12 +134,56 @@ struct ToolWaits {
     /// found done, as a tool it wakes reads them.
     #[cfg(test)]
     grown_at_end: AtomicU32,
+    /// For the tests: the end of a service point, its count raised, stops before it empties the
+    /// box while this is set.
+    #[cfg(test)]
+    hold_before_wakes: AtomicBool,
+    /// For the tests: the end of a service point stopped there.
+    #[cfg(test)]
+    held_before_wakes: AtomicBool,
+    /// For the tests: the end of a service point, the threads in the box counted, stops before
+    /// it takes them out while this is set.
+    #[cfg(test)]
+    hold_in_wakes: AtomicBool,
+    /// For the tests: the end of a service point stopped there.
+    #[cfg(test)]
+    held_in_wakes: AtomicBool,
 }
 
 impl ToolWaits {
     /// The longest delay a wait of a tool may take now, `gpu.wait.max_ms`.
     fn wait_max(&self) -> NanoDuration {
         delay_of(&self.max_ms)
+    }
+
+    /// The emptyings of the box of the service waits done, read when none is in progress: it
+    /// lets an end that empties the box now finish first, a loop of a few wakes. Read before a
+    /// thread goes into the box, then again after it, it differs once an end took it out.
+    /// `None` at `until`, the emptying not done: the wait ends at its deadline as at any other.
+    /// A few yields first, then sleeps of `SETTLE_SLEEP` at most, so that an end put aside by
+    /// the scheduler between its two counts never keeps a wait turning past its deadline. A
+    /// sleep may take a wake an end left to the thread: the wait reads the counts again after
+    /// this read, before it sleeps, so that no wake is lost.
+    fn emptyings_settled(&self, until: Instant) -> Option<u64> {
+        let mut yields = 0;
+        loop {
+            // SeqCst, the done read before the begun: equal, no emptying begun after the one this
+            // count ends, so a thread put into the box after this read is taken out only by an
+            // emptying that raises the count again, after it took the thread.
+            let done = self.emptyings_done.load(Ordering::SeqCst);
+            if self.emptyings_begun.load(Ordering::SeqCst) == done {
+                return Some(done);
+            }
+            let left = until
+                .checked_duration_since(Instant::now())
+                .filter(|left| !left.is_zero())?;
+            if yields < SETTLE_YIELDS {
+                yields += 1;
+                thread::yield_now();
+            } else {
+                thread::park_timeout(left.min(SETTLE_SLEEP));
+            }
+        }
     }
 
     /// Wakes the thread of a wait for a value the watcher let go, and gives its place back.
@@ -137,6 +214,14 @@ struct WatchShared {
     tools: ToolWaits,
     /// `gpu.watch.hang_ms`: how long one wait of the watcher lasts at most.
     hang_ms: AtomicU32,
+    /// `gpu.epoch.stall_ms`, as the layer keeps it: how far the watcher brings the deadline of
+    /// service while images pass.
+    stall_ms: AtomicU32,
+    /// The deadline of service, in nanoseconds of the monotonic clock since `origin`, `u64::MAX`
+    /// for none: passed, the watcher asks the service of the module once. Brought nearer only,
+    /// by `fetch_min`: by the layer at the deadline of an epoch held, and by the watcher itself
+    /// while the card reaches values submitted (`docs/design/gpu.md` amendment 26 line 2 (e)).
+    service_due: AtomicU64,
     /// The watcher sleeps without a deadline: an arm wakes it.
     idle: AtomicBool,
     /// The device drops: the watcher ends at its next return.
@@ -166,6 +251,20 @@ struct WatchShared {
     /// For the tests: the watcher stopped there.
     #[cfg(test)]
     held_before_done: AtomicBool,
+    /// For the tests: the watcher, found with nothing armed, stops before it says itself idle
+    /// while this is set: between its read of the deadline of service and its sleep.
+    #[cfg(test)]
+    hold_before_idle: AtomicBool,
+    /// For the tests: the watcher stopped there.
+    #[cfg(test)]
+    held_before_idle: AtomicBool,
+    /// For the tests: the watcher, with a wait armed, stops before it publishes its deadline
+    /// while this is set: between its read of the deadline of service and its publication.
+    #[cfg(test)]
+    hold_before_publish: AtomicBool,
+    /// For the tests: the watcher stopped there.
+    #[cfg(test)]
+    held_before_publish: AtomicBool,
     /// For the tests: the times the watcher found nothing armed and went to sleep without a
     /// deadline; past this count, it reads nothing until a wake.
     #[cfg(test)]
@@ -177,6 +276,9 @@ struct WatchShared {
     /// For the tests: the waits the watcher made.
     #[cfg(test)]
     waits: AtomicU64,
+    /// For the tests: the services the watcher asked at a deadline of service.
+    #[cfg(test)]
+    service_asks: AtomicU64,
 }
 
 impl WatchShared {
@@ -316,14 +418,33 @@ impl WatchShared {
         }
     }
 
+    /// For the tests: the watcher found with nothing armed stops here while a test holds it.
+    #[cfg(test)]
+    fn hold_before_idle(&self) {
+        hold_while(&self.hold_before_idle, &self.held_before_idle);
+    }
+
+    /// For the tests: the watcher with a wait armed stops here, before it publishes its
+    /// deadline, while a test holds it.
+    #[cfg(test)]
+    fn hold_before_publish(&self) {
+        hold_while(&self.hold_before_publish, &self.held_before_publish);
+    }
+
     /// For the tests: the watcher that ends stops here while a test holds it.
     #[cfg(test)]
     fn hold_before_done(&self) {
-        if self.hold_before_done.load(Ordering::SeqCst) {
-            self.held_before_done.store(true, Ordering::SeqCst);
-            while self.hold_before_done.load(Ordering::SeqCst) {
-                thread::yield_now();
-            }
+        hold_while(&self.hold_before_done, &self.held_before_done);
+    }
+}
+
+/// For the tests: while `hold` is set, says `held` and turns until a test lets it go.
+#[cfg(test)]
+fn hold_while(hold: &AtomicBool, held: &AtomicBool) {
+    if hold.load(Ordering::SeqCst) {
+        held.store(true, Ordering::SeqCst);
+        while hold.load(Ordering::SeqCst) {
+            thread::yield_now();
         }
     }
 }
@@ -395,12 +516,26 @@ impl DeviceWatch {
                     values_refused: AtomicU64::new(0),
                     service_points: AtomicU64::new(0),
                     services: BoundedQueue::new(places),
+                    emptyings_begun: AtomicU64::new(0),
+                    emptyings_done: AtomicU64::new(0),
                     services_refused: AtomicU64::new(0),
                     max_ms: AtomicU32::new(wait_max_ms),
                     #[cfg(test)]
                     grown_at_end: AtomicU32::new(0),
+                    #[cfg(test)]
+                    hold_before_wakes: AtomicBool::new(false),
+                    #[cfg(test)]
+                    held_before_wakes: AtomicBool::new(false),
+                    #[cfg(test)]
+                    hold_in_wakes: AtomicBool::new(false),
+                    #[cfg(test)]
+                    held_in_wakes: AtomicBool::new(false),
                 },
                 hang_ms: AtomicU32::new(hang_ms),
+                stall_ms: AtomicU32::new(u32::MAX),
+                service_due: AtomicU64::new(u64::MAX),
+                #[cfg(test)]
+                service_asks: AtomicU64::new(0),
                 idle: AtomicBool::new(false),
                 stop: AtomicBool::new(false),
                 ended: AtomicBool::new(false),
@@ -416,6 +551,14 @@ impl DeviceWatch {
                 #[cfg(test)]
                 held_before_done: AtomicBool::new(false),
                 #[cfg(test)]
+                hold_before_idle: AtomicBool::new(false),
+                #[cfg(test)]
+                held_before_idle: AtomicBool::new(false),
+                #[cfg(test)]
+                hold_before_publish: AtomicBool::new(false),
+                #[cfg(test)]
+                held_before_publish: AtomicBool::new(false),
+                #[cfg(test)]
                 idle_parks: AtomicU64::new(0),
                 #[cfg(test)]
                 hangs: AtomicU64::new(0),
@@ -427,6 +570,37 @@ impl DeviceWatch {
             backend: OnceLock::new(),
             read_max_bytes: AtomicU64::new(read_max_bytes),
         }
+    }
+
+    /// Takes `gpu.epoch.stall_ms`, as the layer keeps it: how far the watcher brings the deadline
+    /// of service while images pass, from its next turn.
+    pub(crate) fn set_stall_ms(&self, stall_ms: u32) {
+        // Relaxed: a value of a setting, read alone by the watcher.
+        self.shared.stall_ms.store(stall_ms, Ordering::Relaxed);
+    }
+
+    /// Brings the deadline of service to `at` when it is nearer than the one set (`fetch_min`),
+    /// and wakes the watcher when it sleeps past it: the service of the module is asked once at
+    /// `at`. From any thread, off the frame; no allocation, no lock.
+    pub(crate) fn ask_service_at(&self, at: Instant, backend: &dyn DeviceBackend) {
+        let shared = &self.shared;
+        let due = shared.since_origin(at);
+        // SeqCst: as an arm, read by the watcher after it publishes its own deadline.
+        if shared.service_due.fetch_min(due, Ordering::SeqCst) > due {
+            shared.wake_if_sooner(backend, NativeQueue(0), u64::MAX, Some(at));
+        }
+    }
+
+    /// For the tests: the services the watcher asked at a deadline of service.
+    #[cfg(test)]
+    pub(crate) fn service_asks(&self) -> u64 {
+        self.shared.service_asks.load(Ordering::SeqCst)
+    }
+
+    /// For the tests: whether a deadline of service is set.
+    #[cfg(test)]
+    pub(crate) fn service_due_set(&self) -> bool {
+        self.shared.service_due.load(Ordering::SeqCst) != u64::MAX
     }
 
     /// Takes a change of `gpu.read.max_bytes`: the next read of a command reads it.
@@ -577,6 +751,8 @@ impl GpuDevice {
             stack_bytes: None,
             occupancy: CoreOccupancy::Sleeping,
         };
+        // The delay the watcher brings the deadline of service to while images pass.
+        self.watch.set_stall_ms(self.objects.stall_ms());
         let shared = Arc::clone(&self.watch.shared);
         let backend = Arc::clone(&self.backend);
         let requester = self.objects.requester.clone();
@@ -708,6 +884,24 @@ impl GpuDevice {
         shared.wake_if_sooner(self.backend_ref(), queue, value, None);
     }
 
+    /// Arms the watcher on `value` submitted on `queue`, as `arm_submitted`, and the service of
+    /// the module on it: once the card reached it, the watcher asks a service point, which gives
+    /// back what waited for it (the background reserve of a present). A service point the image
+    /// asked already takes it; never asked before the card reached the value. One wake, no
+    /// allocation.
+    pub(crate) fn arm_service_at(&self, queue: NativeQueue, value: u64) {
+        let shared = &self.watch.shared;
+        let (Some(submitted), Some(service)) = (
+            shared.submitted.get(widen(queue.0)),
+            shared.service.get(widen(queue.0)),
+        ) else {
+            return;
+        };
+        submitted.fetch_max(value, Ordering::SeqCst);
+        service.fetch_max(value, Ordering::SeqCst);
+        shared.wake_if_sooner(self.backend_ref(), queue, value, None);
+    }
+
     /// The highest value the layer submitted on `queue` since the opening; 0 for none.
     pub(crate) fn last_submitted(&self, queue: NativeQueue) -> u64 {
         self.watch
@@ -817,14 +1011,8 @@ impl GpuDevice {
                     reached,
                 });
             };
-            // Without a watcher that serves it, no one wakes the wait: it looks again at least
-            // every `gpu.watch.hang_ms`.
-            let slice = if self.watch.served() {
-                left
-            } else {
-                left.min(Duration::from_nanos(shared.hang().0))
-            };
-            thread::park_timeout(slice);
+            // Without a watcher that serves it, no one wakes the wait.
+            thread::park_timeout(shared.sleep_slice(left, self.watch.served()));
         }
     }
 
@@ -832,6 +1020,11 @@ impl GpuDevice {
     /// point, at most `timeout`: for a tool only. `true` once a service point ended since the
     /// call, `false` at the deadline, which is not a failure, and nothing else. No lock, no
     /// allocation; nothing on the path of an image: the service point alone touches the box.
+    /// A thread taken out of the box with no service point ended since the call, by the end
+    /// whose count it read at the call, goes back into it before its deadline, and only then:
+    /// only a thread in the box is woken by the next end, and a wait takes one place. The box
+    /// full then, the wait looks at the count again at least every `gpu.watch.hang_ms`, and
+    /// tries again to take a place.
     ///
     /// # Errors
     ///
@@ -847,6 +1040,11 @@ impl GpuDevice {
         let tools = &shared.tools;
         let start = tools.service_points.load(Ordering::SeqCst);
         self.objects.ask_service();
+        // The emptyings done before the thread last went into the box. At the deadline before
+        // that, no place taken.
+        let Some(mut put) = tools.emptyings_settled(until) else {
+            return Ok(false);
+        };
         if tools.services.push(thread::current()).is_err() {
             // Relaxed: a count read by the tests and the commands.
             tools.services_refused.fetch_add(1, Ordering::Relaxed);
@@ -858,22 +1056,69 @@ impl GpuDevice {
         }
         // SeqCst: the end of a service point raises the count before it empties the box.
         fence(Ordering::SeqCst);
+        let mut in_box = true;
         loop {
             if tools.service_points.load(Ordering::SeqCst) != start {
                 return Ok(true);
             }
+            // At the deadline during an emptying, as at any deadline: no place taken again.
+            let Some(emptied) = tools.emptyings_settled(until) else {
+                return Ok(false);
+            };
+            // The deadline before a place is taken again: a wait that ends leaves no second one.
             let Some(left) = until
                 .checked_duration_since(Instant::now())
                 .filter(|left| !left.is_zero())
             else {
                 return Ok(false);
             };
-            thread::park_timeout(left);
+            if in_box && emptied == put {
+                // In the box still: a wake without cause, one an end left to the thread before
+                // the call, or none at all, keeps its place. Only a thread in the box is woken.
+                thread::park_timeout(left);
+                continue;
+            }
+            // Out of the box: taken out by the end whose count it read at the call, or refused a
+            // place before, never counted as a refusal. A rare emptying that ended as the thread
+            // went in without taking it leaves it twice in the box: a second place, held until
+            // the next end, which may refuse another wait while the box is nearly full, and a
+            // second wake, which rereads the count of a wait gone. One such double per wait at
+            // most, never cumulated: the service points of a device run one at a time, so only
+            // the end counted at the call can empty the box without a count the wait sees; any
+            // later emptying follows a new end, and the wait returns.
+            put = emptied;
+            in_box = tools.services.push(thread::current()).is_ok();
+            // SeqCst: the thread in the box before the count is read again, as above.
+            fence(Ordering::SeqCst);
+            if !in_box {
+                // Out of the box, no end wakes the wait.
+                thread::park_timeout(shared.sleep_slice(left, false));
+            }
         }
     }
 
+    /// The service points ended since the opening: one atomic read, no allocation, off the
+    /// image.
+    pub fn count_service_points(&self) -> u64 {
+        // SeqCst: the same order as the end of a service point, which raises it.
+        self.watch
+            .shared
+            .tools
+            .service_points
+            .load(Ordering::SeqCst)
+    }
+
+    /// The reserves of the background reservoir of the family of the main queue: those free now
+    /// and its places, read by the realization (`SubmitBackend::count_background_reserves`).
+    /// Exact at rest only ([`ReserveCount`]). No allocation, off the image.
+    pub fn count_background_reserves(&self) -> ReserveCount {
+        self.backend_ref()
+            .count_background_reserves(self.queues().native(QueueRole::Main))
+    }
+
     /// The end of a service point: raises the count of the service points, then wakes each
-    /// thread that waits for it. At the service point only, off the image.
+    /// thread it finds in the box; a thread put in as it empties it waits for the next end. At
+    /// the service point only, off the image.
     pub(crate) fn end_service_point(&self) {
         let tools = &self.watch.shared.tools;
         #[cfg(test)]
@@ -883,9 +1128,19 @@ impl GpuDevice {
         tools.service_points.fetch_add(1, Ordering::SeqCst);
         // SeqCst: a waiter put its thread in the box before it reads the count again.
         fence(Ordering::SeqCst);
-        while let Some(thread) = tools.services.pop() {
+        #[cfg(test)]
+        hold_while(&tools.hold_before_wakes, &tools.held_before_wakes);
+        // SeqCst: begun before any thread is taken out, done after the last, so that a thread
+        // taken out reads them apart, then the done raised, before it goes back into the box.
+        tools.emptyings_begun.fetch_add(1, Ordering::SeqCst);
+        // At most the threads found, so that the emptying ends: a thread woken may go back.
+        let found = tools.services.len();
+        #[cfg(test)]
+        hold_while(&tools.hold_in_wakes, &tools.held_in_wakes);
+        for thread in iter::from_fn(|| tools.services.pop()).take(found) {
             thread.unpark();
         }
+        tools.emptyings_done.fetch_add(1, Ordering::SeqCst);
     }
 
     /// For the tests: the growths of the reservoir of chunks the last end of a service point
@@ -931,6 +1186,16 @@ impl WatchShared {
     /// a wait of a tool no watcher serves.
     fn hang(&self) -> NanoDuration {
         delay_of(&self.hang_ms)
+    }
+
+    /// One sleep of a wait of a tool with `left` before its deadline: all of it when something
+    /// wakes it, else at most `gpu.watch.hang_ms`, so that it looks again.
+    fn sleep_slice(&self, left: Duration, woken: bool) -> Duration {
+        if woken {
+            left
+        } else {
+            left.min(Duration::from_nanos(self.hang().0))
+        }
     }
 
     /// The deadline of a wait of `timeout` from now, on the monotonic clock of the standard
@@ -1007,12 +1272,18 @@ fn watch(
     // Per native queue, the value the card reached as the watcher last looked: read once per
     // turn.
     let mut completed: Vec<u64> = vec![0; shared.submitted.len()];
+    // The same, as the watcher looked the turn before: a value reached since says an image
+    // passed.
+    let mut before: Vec<u64> = vec![0; shared.submitted.len()];
     // The deadline of a hang: set at the first wait for a value, set again once a value is
     // reached or once it passed; never moved later by a wake nor by the nearer deadline of a
     // tool, and brought back at each turn within `gpu.watch.hang_ms` as it reads then.
     let mut hang_at: Option<Instant> = None;
     while !shared.stop.load(Ordering::SeqCst) {
         read_card(backend, &mut completed);
+        let reached = completed.iter().zip(&before).any(|(now, was)| now > was);
+        before.copy_from_slice(&completed);
+        let due = serve_due(shared, reached, requester);
         refill(&shared.wakes, &mut wakes);
         wakes.retain(|arm| {
             let reached = reached_of(&completed, arm.wait.queue) >= arm.wait.value;
@@ -1029,11 +1300,21 @@ fn watch(
         }
         if armed.is_empty() {
             hang_at = None;
+            #[cfg(test)]
+            shared.hold_before_idle();
             shared.idle.store(true, Ordering::SeqCst);
             if !anything_armed(shared, &completed) {
                 #[cfg(test)]
                 shared.idle_parks.fetch_add(1, Ordering::SeqCst);
-                thread::park();
+                // Asleep until an arm, or until the deadline of service when one is set: read
+                // again after `idle` (SeqCst both sides), for a deadline asked since `serve_due`
+                // by a caller that found the watcher not idle yet, so did not nudge it.
+                match due_read_again(shared) {
+                    Some(due) => {
+                        thread::park_timeout(due.saturating_duration_since(Instant::now()))
+                    }
+                    None => thread::park(),
+                }
             }
             shared.idle.store(false, Ordering::SeqCst);
             continue;
@@ -1058,7 +1339,17 @@ fn watch(
         // At most until the nearest deadline of a wait of a tool: its place is given back at
         // its deadline, never later.
         let until = nearest.map_or(deadline, |nearest| nearest.min(deadline));
+        // And at most until the deadline of service.
+        let until = due.map_or(until, |due| due.min(until));
+        #[cfg(test)]
+        shared.hold_before_publish();
         shared.publish(&armed, until);
+        // A deadline of service asked since `serve_due` by a caller that read the deadline
+        // published before, not later than its own, so did not wake the watcher: read again after
+        // the publication (SeqCst both sides), and taken at once when nearer.
+        if due_read_again(shared).is_some_and(|due| due < until) {
+            continue;
+        }
         // A handle or a tool pushed before the publication, which the watcher has room to take,
         // or a value armed on a queue it does not await: its pusher may have read what was
         // published before, so the watcher takes it now, without waiting.
@@ -1090,6 +1381,68 @@ fn watch(
     // woken by the one that pushed it.
     shared.end_service();
     let_go_of_waits(shared, &mut wakes, &mut tools);
+}
+
+/// The deadline of service at this turn of the watcher (`docs/design/gpu.md` amendment 26 line 2
+/// (e)): passed, it is cleared from the value read (a deadline set meanwhile is kept) and the
+/// service of the module is asked, once; then `reached`, a value submitted reached since the turn
+/// before, brings it to `stall_ms` from now when it lies further or is not set, so that the last
+/// image is always followed by one service point. The deadline left, as an instant. One atomic
+/// load per turn, and a write at most once per `stall_ms` while images pass.
+fn serve_due(
+    shared: &WatchShared,
+    reached: bool,
+    requester: Option<&ServiceRequester>,
+) -> Option<Instant> {
+    let now = Instant::now();
+    let now_ns = shared.since_origin(now);
+    // SeqCst: as the arms, against the layer that sets it then reads what the watcher published.
+    let mut due = shared.service_due.load(Ordering::SeqCst);
+    if due != u64::MAX && due <= now_ns {
+        let cleared =
+            shared
+                .service_due
+                .compare_exchange(due, u64::MAX, Ordering::SeqCst, Ordering::SeqCst);
+        match cleared {
+            Ok(_) => {
+                #[cfg(test)]
+                shared.service_asks.fetch_add(1, Ordering::SeqCst);
+                if let Some(requester) = requester {
+                    requester.request();
+                }
+                due = u64::MAX;
+            }
+            // Set nearer meanwhile: kept, served at the next turn, at once.
+            Err(now_set) => due = now_set,
+        }
+    }
+    if reached {
+        // Relaxed: a value of a setting, read alone.
+        let stall = u64::from(shared.stall_ms.load(Ordering::Relaxed)).saturating_mul(NS_PER_MS);
+        let next = now_ns.saturating_add(stall);
+        if due > next {
+            due = shared
+                .service_due
+                .fetch_min(next, Ordering::SeqCst)
+                .min(next);
+        }
+    }
+    due_instant(shared, due)
+}
+
+/// The deadline of service `due`, in nanoseconds since the origin, as an instant; `None` for none.
+fn due_instant(shared: &WatchShared, due: u64) -> Option<Instant> {
+    (due != u64::MAX)
+        .then(|| shared.origin.checked_add(Duration::from_nanos(due)))
+        .flatten()
+}
+
+/// The deadline of service as an instant, read again after the watcher wrote `idle` or published
+/// its deadline: never later than the one `serve_due` left, which it holds or lowered since
+/// (`fetch_min`). One atomic load.
+fn due_read_again(shared: &WatchShared) -> Option<Instant> {
+    // SeqCst: against `ask_service_at`, which sets it then reads `idle` and what was published.
+    due_instant(shared, shared.service_due.load(Ordering::SeqCst))
 }
 
 /// Wakes every handle armed and every tool that waits, those the watcher took and those still
@@ -1252,8 +1605,8 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::backend::DeviceOptions;
+    use crate::backend::objects::EpochHold;
     use crate::model::error::codes;
-    use crate::queue::QueueRole;
     use crate::retire::tests::{device, device_counting_completed, reference};
     use crate::settings::watch::{
         GpuWaitSettings, GpuWatchSettings, HANG_MS_HIGHEST, HANG_MS_LOWEST, WatchOptions,
@@ -1351,6 +1704,24 @@ pub(crate) mod tests {
             thread::sleep(PAUSE);
         }
         true
+    }
+
+    /// A stop of a test raised, lowered when it falls: a test whose assertion fails never leaves
+    /// a thread it holds turning to the end of the run of the tests.
+    struct Holding<'a>(&'a AtomicBool);
+
+    impl<'a> Holding<'a> {
+        /// Raises `stop` until the holding falls.
+        fn raise(stop: &'a AtomicBool) -> Self {
+            stop.store(true, Ordering::SeqCst);
+            Self(stop)
+        }
+    }
+
+    impl Drop for Holding<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
     }
 
     /// The waits for a value admitted now.
@@ -1735,6 +2106,130 @@ pub(crate) mod tests {
             "{:?} before its deadline",
             start.elapsed()
         );
+        Ok(())
+    }
+
+    /// A tool that calls as a service point ends, after its count rose and before it empties the
+    /// box, is taken out of the box and woken by that end, which it does not count: it goes back
+    /// into the box, and the next end wakes it. Fault seen failing: the thread left out of the
+    /// box, the next end wakes no one and the wait sleeps to its deadline.
+    #[test]
+    fn a_tool_woken_by_the_end_it_counted_waits_for_the_next() -> Outcome {
+        let device = Arc::new(device(&DeviceOptions::default()));
+        let tools = &device.watch.shared.tools;
+        let holding = Holding::raise(&tools.hold_before_wakes);
+        let first = {
+            let device = Arc::clone(&device);
+            thread::spawn(move || device.end_service_point())
+        };
+        assert!(
+            until(|| tools.held_before_wakes.load(Ordering::SeqCst)),
+            "the end stops with its count raised"
+        );
+        let tool = {
+            let device = Arc::clone(&device);
+            thread::spawn(move || {
+                let start = Instant::now();
+                (device.wait_service_point(nanos(BOUND)), start.elapsed())
+            })
+        };
+        assert!(
+            until(|| !tools.services.is_empty()),
+            "the wait is in the box"
+        );
+        drop(holding);
+        // The end emptied the box: a thread in it now went back after its wake.
+        first.join().map_err(|_| "the end panicked")?;
+        assert!(
+            until(|| !tools.services.is_empty()),
+            "the wait woken by the end it counted goes back into the box"
+        );
+        device.end_service_point();
+        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        assert_eq!(result, Ok(true));
+        assert!(took < BOUND, "woken by the next end: {took:?}");
+        Ok(())
+    }
+
+    /// A wait that ends at its deadline leaves its one place in the box, never a second: no end
+    /// took it out. So does a wait woken at once by the wake an end left to the thread before the
+    /// call. Fault seen failing: the thread put back into the box at each wake with no service
+    /// point ended, two places for one wait, three with the wake left.
+    #[test]
+    fn a_tool_wait_takes_one_place_of_the_box() {
+        let device = device(&DeviceOptions::default());
+        let tools = &device.watch.shared.tools;
+        assert_eq!(device.wait_service_point(nanos(SHORT)), Ok(false));
+        assert_eq!(tools.services.len(), 1, "one place at the deadline");
+        // The end empties the box and wakes this thread, which no longer waits: the wake stays.
+        device.end_service_point();
+        assert!(tools.services.is_empty());
+        assert_eq!(device.wait_service_point(nanos(SHORT)), Ok(false));
+        assert_eq!(tools.services.len(), 1, "one place after a wake left");
+    }
+
+    /// An end of a service point takes out of the box no more threads than it found there as it
+    /// began: a thread put into the box as it empties it waits for the next end. Fault seen
+    /// failing: the end empties the box until it finds it empty, and takes them all.
+    #[test]
+    fn an_end_takes_out_only_the_threads_it_found() -> Outcome {
+        let device = Arc::new(device(&DeviceOptions::default()));
+        let tools = &device.watch.shared.tools;
+        let holding = Holding::raise(&tools.hold_in_wakes);
+        let end = {
+            let device = Arc::clone(&device);
+            thread::spawn(move || device.end_service_point())
+        };
+        assert!(
+            until(|| tools.held_in_wakes.load(Ordering::SeqCst)),
+            "the end stops with an empty box found"
+        );
+        for _ in 0..2 {
+            assert!(tools.services.push(thread::current()).is_ok());
+        }
+        drop(holding);
+        end.join().map_err(|_| "the end panicked")?;
+        assert_eq!(
+            tools.services.len(),
+            2,
+            "the threads put in wait for the next end"
+        );
+        Ok(())
+    }
+
+    /// A wait of a service point that finds an end emptying the box, held there past the
+    /// deadline of the wait, returns `false` at its deadline without a place in the box. Fault
+    /// seen failing: the wait turns until the emptying is done, past its deadline.
+    #[test]
+    fn a_tool_wait_ends_at_its_deadline_during_an_emptying() -> Outcome {
+        let device = Arc::new(device(&DeviceOptions::default()));
+        let tools = &device.watch.shared.tools;
+        let holding = Holding::raise(&tools.hold_in_wakes);
+        let end = {
+            let device = Arc::clone(&device);
+            thread::spawn(move || device.end_service_point())
+        };
+        assert!(
+            until(|| tools.held_in_wakes.load(Ordering::SeqCst)),
+            "the end stops as it empties the box"
+        );
+        let tool = {
+            let device = Arc::clone(&device);
+            thread::spawn(move || {
+                let start = Instant::now();
+                (device.wait_service_point(nanos(SHORT)), start.elapsed())
+            })
+        };
+        assert!(
+            until(|| tool.is_finished()),
+            "the wait ends with the emptying held"
+        );
+        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        assert_eq!(result, Ok(false));
+        assert!(took >= SHORT, "{took:?} before its deadline");
+        assert!(tools.services.is_empty(), "no place taken at the deadline");
+        drop(holding);
+        end.join().map_err(|_| "the end panicked")?;
         Ok(())
     }
 
@@ -2137,5 +2632,294 @@ pub(crate) mod tests {
     /// A device without a watcher whose boxes of the waits hold one thread.
     fn device_of_one_waiter() -> GpuDevice {
         device(&options(1, GpuWatchSettings::HANG_MS_DEFAULT))
+    }
+
+    /// Fixed (test): the delay of an epoch of an image in the tests of the deadline of service.
+    const STALL_MS: u32 = 50;
+    /// Fixed (test): the delay of the test of the images, short so that its window holds ten.
+    const IMAGE_STALL_MS: u32 = 20;
+    /// Fixed (test): how long the images pass, and how long the rest after them lasts.
+    const WINDOW: Duration = Duration::from_millis(200);
+    /// Fixed (test): the time between two images.
+    const IMAGE_STEP: Duration = Duration::from_millis(2);
+    /// Fixed (test): a turn of the watcher on a loaded machine, which a test lets pass before it
+    /// holds the watcher.
+    const TURN: Duration = Duration::from_millis(25);
+    /// Fixed (test): how late after its deadline a service point may come on a machine loaded by
+    /// the whole suite. Far under `gpu.watch.hang_ms` by default, two seconds, the delay after
+    /// which a watcher waiting for a value turns anyway: a service point that comes by that way,
+    /// not at its deadline, lies past the bound (`late_bound`).
+    const LATE: Duration = Duration::from_millis(500);
+
+    /// The latest a service point asked `STALL_MS` ahead may come, `LATE` past its deadline:
+    /// checked under half the delay of a hang by default, so that a service point brought by the
+    /// deadline of a hang instead of its own still fails.
+    fn late_bound() -> Duration {
+        let latest = Duration::from_millis(u64::from(STALL_MS)) + LATE;
+        let hang = Duration::from_millis(u64::from(GpuWatchSettings::HANG_MS_DEFAULT));
+        assert!(latest < hang / 2, "the bound {latest:?} lies near a hang");
+        latest
+    }
+
+    /// Options whose delay of an epoch of an image is `stall_ms`.
+    fn stall_options(stall_ms: u32) -> DeviceOptions {
+        let mut options = DeviceOptions::default();
+        options.watch.epoch.stall_ms = stall_ms;
+        options
+    }
+
+    /// `a_held_epoch_wakes_the_service_at_its_deadline` (`docs/design/gpu.md` amendment 26 line 2):
+    /// a device of the reference with its watcher, an epoch held for 5 ms under a delay of 50 ms,
+    /// no other service point asked: the watcher asks one no sooner than 45 ms later, at most
+    /// `LATE` past 50 ms on a loaded machine, and that service point says the epoch. Fault seen
+    /// failing: the deadline never counted by the watcher, no service point follows.
+    #[test]
+    fn a_held_epoch_wakes_the_service_at_its_deadline() -> Outcome {
+        let scheduler = scheduler()?;
+        let device = watched(&stall_options(STALL_MS), &scheduler)?;
+        let asks = device.watch.service_asks();
+        let began = Instant::now();
+        reference(&device).hold_epochs(Some(EpochHold {
+            epoch: 7,
+            held: nanos(Duration::from_millis(5)),
+            open_batches: 1,
+            open_background: 0,
+        }));
+        assert_eq!(device.serve_objects().epoch_stalled, None);
+        assert!(
+            until(|| device.watch.service_asks() > asks),
+            "no service point followed"
+        );
+        let after = began.elapsed();
+        let earliest = Duration::from_millis(u64::from(STALL_MS) - 5);
+        let latest = late_bound();
+        assert!(
+            (earliest..=latest).contains(&after),
+            "the service point came {after:?} after the hold"
+        );
+        assert_eq!(
+            device.serve_objects().epoch_stalled.map(|hold| hold.epoch),
+            Some(7)
+        );
+        drop(device);
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// A deadline of service asked between the watcher's read of it and its sleep, the watcher
+    /// not idle yet, so not nudged, is served at its time: the watcher reads it again once it says
+    /// itself idle. Fault seen failing: the watcher asleep without a deadline, no service point.
+    #[test]
+    fn a_deadline_asked_as_the_watcher_goes_idle_is_served() -> Outcome {
+        let scheduler = scheduler()?;
+        let device = watched(&DeviceOptions::default(), &scheduler)?;
+        let shared = &device.watch.shared;
+        shared.hold_before_idle.store(true, Ordering::SeqCst);
+        // A service at once: the watcher serves it, then stops before it goes idle, nothing due.
+        device
+            .watch
+            .ask_service_at(Instant::now(), device.backend_ref());
+        assert!(
+            until(|| shared.held_before_idle.load(Ordering::SeqCst)),
+            "the watcher stops before it goes idle"
+        );
+        assert!(!device.watch.service_due_set(), "nothing due at the hold");
+        let asks = device.watch.service_asks();
+        device.watch.ask_service_at(
+            Instant::now() + Duration::from_millis(u64::from(STALL_MS)),
+            device.backend_ref(),
+        );
+        shared.hold_before_idle.store(false, Ordering::SeqCst);
+        assert!(
+            until(|| device.watch.service_asks() > asks),
+            "the deadline asked as the watcher went idle is served"
+        );
+        drop(device);
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// A deadline of service asked while a wait is armed, between the watcher's read of it and its
+    /// publication, by a caller that reads the deadline published the turn before (one passed and
+    /// served, not later than the one asked) so does not wake the watcher, is served at its time:
+    /// the watcher reads it again after its publication. Fault seen failing: no reading again, the
+    /// watcher waits until its deadline of a hang, the service point comes late.
+    #[test]
+    fn a_deadline_asked_as_the_watcher_publishes_is_served() -> Outcome {
+        let scheduler = scheduler()?;
+        let device = watched(&stall_options(STALL_MS), &scheduler)?;
+        let shared = &device.watch.shared;
+        // A value never reached: a wait stays armed.
+        let never = submitted(&device);
+        let asks = device.watch.service_asks();
+        // A first deadline, published, then served after the hold is set: the turn that serves it
+        // stops before it publishes its deadline of a hang.
+        let first = Instant::now() + TURN * 4;
+        device.watch.ask_service_at(first, device.backend_ref());
+        let published = shared.since_origin(first);
+        assert!(
+            until(|| shared.awaited_until.load(Ordering::SeqCst) == published),
+            "the first deadline is published"
+        );
+        // A turn left by the wake of the ask passes first.
+        thread::sleep(TURN);
+        shared.hold_before_publish.store(true, Ordering::SeqCst);
+        assert!(
+            until(|| shared.held_before_publish.load(Ordering::SeqCst)),
+            "the watcher stops before it publishes"
+        );
+        assert_eq!(
+            device.watch.service_asks(),
+            asks + 1,
+            "the hold is at the turn that served the first deadline"
+        );
+        let asked = Instant::now();
+        let second = asked + Duration::from_millis(u64::from(STALL_MS));
+        assert!(
+            shared.since_origin(second) > shared.awaited_until.load(Ordering::SeqCst),
+            "the deadline published before is not later: the ask wakes nothing"
+        );
+        device.watch.ask_service_at(second, device.backend_ref());
+        shared.hold_before_publish.store(false, Ordering::SeqCst);
+        assert!(
+            until(|| device.watch.service_asks() > asks + 1),
+            "the second deadline is served"
+        );
+        let after = asked.elapsed();
+        let latest = late_bound();
+        assert!(
+            after <= latest,
+            "the service point came {after:?} after the ask"
+        );
+        reach(&device, never);
+        drop(device);
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// `images_bring_a_service_point_every_stall_delay` (`docs/design/gpu.md` amendment 26 line 2
+    /// (e)): the reference and its watcher, `gpu.epoch.stall_ms` at 20, a deadline of a minute set
+    /// first: images submitted and reached for 200 ms, without a destruction, bring 8 to 11
+    /// service points; the last image is followed by one, within 20 ms (the count sees at most two
+    /// after the window, a deadline set by an image before the last one passing just after the
+    /// count of the window, and adding itself to the one that follows the last image); then none at
+    /// rest. Faults seen failing: the watcher sets nothing, no service point; it sets a deadline only when none
+    /// is set, one service point.
+    #[test]
+    fn images_bring_a_service_point_every_stall_delay() -> Outcome {
+        let scheduler = scheduler()?;
+        let device = watched(&stall_options(IMAGE_STALL_MS), &scheduler)?;
+        device.watch.ask_service_at(
+            Instant::now() + Duration::from_secs(60),
+            device.backend_ref(),
+        );
+        let asks = device.watch.service_asks();
+        let began = Instant::now();
+        while began.elapsed() < WINDOW {
+            let point = submitted(&device);
+            reach(&device, point);
+            thread::sleep(IMAGE_STEP);
+        }
+        let during = device.watch.service_asks() - asks;
+        thread::sleep(WINDOW);
+        let after = device.watch.service_asks() - asks - during;
+        thread::sleep(WINDOW);
+        let at_rest = device.watch.service_asks() - asks - during - after;
+        assert!(
+            (8..=11).contains(&during),
+            "{during} service points while images passed"
+        );
+        // The service point that follows the last image comes within `stall_ms` of it: before
+        // the count of the window, or after. A deadline set by an image before the last one may
+        // pass just after the count of the window and add itself to the one that follows the last
+        // image: at most two after.
+        assert!(
+            after <= 2 && (9..=12).contains(&(during + after)),
+            "{during} service points while images passed, {after} after"
+        );
+        assert_eq!(at_rest, 0, "none at rest");
+        drop(device);
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// `presents_alone_give_their_reserves_back` (`docs/design/gpu.md` amendment 27 line 3):
+    /// presents without an image nor a service asked by the caller, the background reservoir of
+    /// the family at 1 (`gpu.pools.background` and `gpu.pools.max_growth_factor` at 1), the card
+    /// held; each present arms the service on its own value, never asked before the card reached
+    /// it, then asked once it did, and the test plays the service point it asks, as the module
+    /// does: every reserve is back once the card is at the last value, and the count of the
+    /// service points of the watcher (`service_points`) rose by one at most per present. Fault
+    /// seen failing: the arming taken off (`arm_service_at` not called by the present), no service
+    /// is armed nor asked, the reserve of the last present is never given back.
+    #[test]
+    fn presents_alone_give_their_reserves_back() -> Outcome {
+        use crate::surface::tests::{acquired, output, presented, surface};
+
+        /// Fixed (test): the presents of the test.
+        const PRESENTS: u64 = 8;
+        let scheduler = scheduler()?;
+        let mut options = options(1, HANG_MS_HIGHEST);
+        options.tapes.pools.background = 1;
+        options.tapes.pools.max_growth_factor = 1;
+        let device = watched(&options, &scheduler)?;
+        let target = output(&device, 7);
+        let mut presenting = surface(&device);
+        let main = device.queues().native(QueueRole::Main);
+        let service = device
+            .watch
+            .shared
+            .service
+            .get(widen(main.0))
+            .ok_or("the main queue")?;
+        let before = device.count_service_points();
+        reference(&device).hold_queue(main, true);
+        for frame in 0..PRESENTS {
+            let image = acquired(&mut presenting, &device);
+            let value = presented(&mut presenting, &device, frame, target, image)
+                .point
+                .value;
+            assert_eq!(
+                service.load(Ordering::SeqCst),
+                value,
+                "the service armed on the present {frame}, not asked before the card"
+            );
+            assert!(
+                reference(&device).background_reserves_held() > 0,
+                "the reserve of the present {frame} waits for its value"
+            );
+            reference(&device).simulate_progress(main, value);
+            assert!(
+                until(|| service.load(Ordering::SeqCst) == 0),
+                "the service asked once the card reached the present {frame}"
+            );
+            // The service point the watcher asked, played as the module plays it.
+            crate::submit::tests::service_point(&device);
+            assert_eq!(
+                service.load(Ordering::SeqCst),
+                0,
+                "no second service armed for the present {frame}"
+            );
+        }
+        assert_eq!(
+            reference(&device).background_reserves_held(),
+            0,
+            "every reserve back once the card is at the last value"
+        );
+        let at_end = device.count_background_reserves();
+        assert_eq!(
+            at_end.free, at_end.places,
+            "the readers say every reserve back: {at_end:?}"
+        );
+        let points = device.count_service_points() - before;
+        assert!(
+            points <= PRESENTS,
+            "{points} service points for {PRESENTS} presents"
+        );
+        reference(&device).hold_queue(main, false);
+        drop(presenting);
+        drop(device);
+        scheduler.stop();
+        Ok(())
     }
 }

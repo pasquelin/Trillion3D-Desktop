@@ -134,6 +134,12 @@ const SIMULATED_UPLOAD_ALIGN: u32 = {
     align as u32
 };
 
+/// Fixed (structure): the steps of the copies between a buffer and a texture of a simulated
+/// adapter, the offsets both ways and the rows, the widest of every API (`docs/design/gpu.md`
+/// amendment 29 line 2): the reference refuses only what every API refuses, and checks the
+/// limits of its profile as a realization does.
+const SIMULATED_TEXEL_COPY_STEP: u32 = 1;
+
 /// A simulated profile of the column `column` that carries `links`: the paths of that column,
 /// on the processor. Its limits are those of no hardware, the most each field holds (Fixed
 /// (structure): the reference backend has no limit of its own), WebGPU's simulated profile
@@ -163,6 +169,9 @@ pub fn simulated_profile(
             max_group_threads: u32::MAX,
             descriptor_bytes: 0,
             upload_align_bytes: SIMULATED_UPLOAD_ALIGN,
+            texture_to_buffer_align_bytes: SIMULATED_TEXEL_COPY_STEP,
+            buffer_to_texture_align_bytes: SIMULATED_TEXEL_COPY_STEP,
+            copy_row_pitch_align_bytes: SIMULATED_TEXEL_COPY_STEP,
         },
     }
 }

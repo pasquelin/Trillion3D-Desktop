@@ -43,6 +43,8 @@ fn the_example_writes_its_test_pattern() -> Outcome {
         lease_attempts: DEFAULT_LEASE_ATTEMPTS,
         look_pause_ms: DEFAULT_LOOK_PAUSE_MS,
         prepare_warn_ms: DEFAULT_PREPARE_WARN_MS,
+        backend: BackendChoice::Reference,
+        window: None,
     };
     let report = run(&options);
     let file = std::fs::read(project.join(DEFAULT_FILE));
@@ -185,4 +187,99 @@ fn the_options_are_read_and_refused_by_name() {
     };
     assert!(refused("--lease-attempts"));
     assert!(refused("--look-pause-ms"));
+}
+
+/// A window is asked under Metal only, its making small and how long it stays small with a window
+/// only, and how long it stays small with its making small only; the backend is read by its name.
+/// Faults posed, seen failing: `--window` taken under the reference; `--minimized-ms` taken without
+/// a window, ignored; `--minimized-ms` taken without `--minimize-at-ms`, ignored.
+#[test]
+fn a_window_is_asked_under_metal() {
+    let parsed = |line: &[&str]| Options::parse(line.iter().map(|word| (*word).to_owned()));
+    assert_eq!(
+        parsed(&[
+            "--backend",
+            "metal",
+            "--window",
+            "3000",
+            "--minimize-at-ms",
+            "1000"
+        ])
+        .map(|options| options.and_then(|options| options.window)),
+        Ok(Some(WindowRun {
+            shown_ms: 3000,
+            minimize_at_ms: Some(1000),
+            minimized_ms: DEFAULT_MINIMIZED_MS,
+            fallback_rate_hz: DEFAULT_FALLBACK_RATE_HZ,
+        }))
+    );
+    assert_eq!(
+        parsed(&[
+            "--backend",
+            "metal",
+            "--window",
+            "3000",
+            "--fallback-rate-hz",
+            "120"
+        ])
+        .map(|options| options
+            .and_then(|options| options.window)
+            .map(|run| run.fallback_rate_hz)),
+        Ok(Some(120))
+    );
+    assert!(
+        parsed(&["--fallback-rate-hz", "120"]).is_err(),
+        "a fallback rate without a window"
+    );
+    assert!(
+        parsed(&[
+            "--backend",
+            "metal",
+            "--window",
+            "3000",
+            "--fallback-rate-hz",
+            "0"
+        ])
+        .is_err(),
+        "a rate of zero"
+    );
+    assert!(
+        parsed(&["--window", "3000"]).is_err(),
+        "a window needs Metal"
+    );
+    assert!(
+        parsed(&["--minimize-at-ms", "10"]).is_err(),
+        "made small without a window"
+    );
+    assert!(
+        parsed(&["--minimized-ms", "10"]).is_err(),
+        "kept small without a window"
+    );
+    assert_eq!(
+        parsed(&[
+            "--backend",
+            "metal",
+            "--window",
+            "3000",
+            "--minimized-ms",
+            "10"
+        ]),
+        Err("--minimized-ms takes --minimize-at-ms".to_owned()),
+        "kept small without being made small"
+    );
+    assert!(parsed(&["--backend", "vulkan"]).is_err());
+}
+
+/// The test pattern in `bgra8_unorm` has its red and its blue in each other's place, and is the
+/// same in `rgba8_unorm`. Fault posed: no swap, seen failing.
+#[test]
+fn the_pattern_follows_its_format() {
+    let rgba = test_pattern(SIZE);
+    let bgra = test_pattern_in(SIZE, TextureFormat::Bgra8Unorm);
+    assert_eq!(test_pattern_in(SIZE, TextureFormat::Rgba8Unorm), rgba);
+    let (texels, _) = rgba.as_chunks::<4>();
+    let (swapped, _) = bgra.as_chunks::<4>();
+    for (&[red, green, blue, alpha], to) in texels.iter().zip(swapped) {
+        assert_eq!(&[blue, green, red, alpha], to);
+    }
 }

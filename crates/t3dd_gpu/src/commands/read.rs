@@ -149,13 +149,14 @@ impl ReadWhat {
         }
     }
 
-    /// The bytes the case of its ring holds: its rows at the step of a copy for a texture.
-    fn case_bytes(self, align: u64) -> u64 {
+    /// The bytes the case of its ring holds: for a texture, its rows at `step`, the step of the
+    /// rows of a reading the recording computes (`GpuDevice::read_row_step`).
+    fn case_bytes(self, step: u64) -> u64 {
         match self {
             Self::Buffer { bytes, .. } => bytes,
             Self::Texture { .. } => self
                 .tight_row()
-                .next_multiple_of(align.max(1))
+                .next_multiple_of(step.max(1))
                 .saturating_mul(self.rows()),
         }
     }
@@ -322,8 +323,7 @@ pub(crate) fn read_of(
             });
         }
     };
-    let align = device.upload_align();
-    if what.case_bytes(align) > limit {
+    if what.case_bytes(device.read_row_step()) > limit {
         return Err(GpuError::OutOfBounds {
             what: "a read past gpu.read.max_bytes or its limit_bytes",
         });
@@ -337,13 +337,18 @@ fn level_side(side: u32, mip: u32) -> u32 {
     side.checked_shr(mip).unwrap_or(0).max(1)
 }
 
-/// The time left before `until`; `gpu.wait_timed_out` once it passed.
-fn left_before(until: Instant, point: TimelinePoint) -> Result<NanoDuration, GpuError> {
+/// The time left before `until`; once it passed, `gpu.wait_timed_out` for `point`, the card at
+/// `reached` on its queue.
+fn left_before(
+    until: Instant,
+    point: TimelinePoint,
+    reached: u64,
+) -> Result<NanoDuration, GpuError> {
     let left = until.saturating_duration_since(Instant::now());
     if left.is_zero() {
         return Err(GpuError::WaitTimedOut {
             value: point.value,
-            reached: 0,
+            reached,
         });
     }
     Ok(NanoDuration(nanos_of(left)))
@@ -385,11 +390,17 @@ pub(crate) fn read_tight(
     what: ReadWhat,
     until: Instant,
 ) -> Result<Vec<u8>, CommandError> {
-    let align = device.upload_align();
     let ring = device
-        .create_readback_ring(1, what.case_bytes(align))
+        .create_readback_ring(1, what.case_bytes(device.read_row_step()))
         .map_err(|error| gpu_refusal(&error))?;
     let held = HeldRing { device, ring };
+    // The ring made now and the resource read are named by the copy only once ready: under a
+    // realization that makes them resident at a service point, each turn waits for the end of
+    // the next one, then reads again (a service point in progress at the creation may not
+    // reach them). A resource gone says so at once; the deadline passed, the wait timed out.
+    while !source_ready(device, what)? || !held.ring.is_ready(device) {
+        next_service_point(device, until)?;
+    }
     let header = PassHeader {
         pass: READ_PASS,
         queue: QueueRole::Main,
@@ -410,7 +421,12 @@ pub(crate) fn read_tight(
             return Err(error);
         }
     };
-    if let Err(error) = left_before(until, point).and_then(|left| device.wait_until(point, left)) {
+    // A copy ended already gives its bytes, the deadline passed or not.
+    let reached = device.completed(point.role);
+    if reached < point.value
+        && let Err(error) =
+            left_before(until, point, reached).and_then(|left| device.wait_until(point, left))
+    {
         give_up(&held, ticket);
         return Err(gpu_refusal(&error));
     }
@@ -444,6 +460,18 @@ pub(crate) fn read_tight(
             Err(gpu_refusal(&refused.error))
         }
     }
+}
+
+/// Whether the resource `what` reads may be named by a tape now; `gpu.stale_handle` for a
+/// resource gone.
+fn source_ready(device: &GpuDevice, what: ReadWhat) -> Result<bool, CommandError> {
+    let objects = &device.objects;
+    let live = match what {
+        ReadWhat::Buffer { buffer, .. } => objects.buffers.live(buffer.raw(), "buffer"),
+        ReadWhat::Texture { from, .. } => objects.textures.live(from.texture.raw(), "texture"),
+    };
+    let (_, native) = live.map_err(|error| gpu_refusal(&error))?;
+    Ok(device.backend_ref().is_ready(native))
 }
 
 /// What a read answers on a device lost.
@@ -528,7 +556,7 @@ pub(crate) fn next_service_point(device: &GpuDevice, until: Instant) -> Result<(
         role: QueueRole::Main,
         value: 0,
     };
-    let left = left_before(until, nothing).map_err(|error| gpu_refusal(&error))?;
+    let left = left_before(until, nothing, 0).map_err(|error| gpu_refusal(&error))?;
     device
         .wait_service_point(left)
         .map_err(|error| gpu_refusal(&error))?;

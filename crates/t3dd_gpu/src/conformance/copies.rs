@@ -1,11 +1,15 @@
 //! The cases of copies, fills, clears and uploads.
 
-use crate::backend::submit::SkipReason;
+use crate::backend::submit::{EncodeReport, SkipReason};
 use crate::conformance::cuts::{AFTER_COLOUR, AFTER_COPY, layout};
-use crate::conformance::{CaseFailure, CaseOutcome, Stage, every_word_is, footprint, holds, whole};
+use crate::conformance::{
+    CaseFailure, CaseOutcome, Stage, every_word_is, footprint, holds, tight_rows, whole,
+};
 use crate::memory::kinds::{TextureFormat, TextureUsage};
 use crate::memory::range_buffer::RangeBuffer;
+use crate::model::capability::{least_common_multiple, widen_limit};
 use crate::model::error::GpuError;
+use crate::model::handles::{BufferId, TextureId};
 use crate::queue::QueueRole;
 use crate::readback::ReadSource;
 use crate::tape::cut::Layout;
@@ -46,9 +50,10 @@ const NARROW_EXTENT: [u32; 2] = [3, 3];
 /// Fixed (format): the bytes of the range of the case of the copy step, and where in it the
 /// bytes written off the step lie.
 const STEP_RANGE: (u64, u64, u64) = (32, 3, 3);
-/// Fixed (format): the bytes of the buffer of ranges of that case, room enough that the
+/// Fixed (format): the buffer of ranges of that case holds this many ranges of its size, each
+/// rounded up to the step of the slices of the upload ring: room enough, at any step, that the
 /// sub-allocator finds the range in its classes.
-const STEP_BUFFER_BYTES: u64 = 256;
+const STEP_BUFFER_RANGES: u64 = 8;
 /// Fixed (format): the uploads of the case of the slices, each in steps of the alignment
 /// of the slices of the ring, so that each slice ends where the next begins: an overlap of a
 /// single byte shows.
@@ -110,9 +115,17 @@ pub(super) fn buffer_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFail
         pass.cuts(&[AFTER_COPY]);
         Ok(())
     })?;
-    let value = stage.run(QueueRole::Main, &[&tape])?;
+    // A reading of zero bytes: a reading of nothing, written empty (`docs/design/gpu.md`
+    // amendment 29 line 3).
+    let empty = ReadSource::Buffer(whole(second, 0));
+    let (empty_tape, empty_ticket) = stage.copies_read(QueueRole::Main, empty, |_| Ok(()))?;
+    let value = stage.run(QueueRole::Main, &[&tape, &empty_tape])?;
     stage.reach(QueueRole::Main, value)?;
     let read = stage.read(ticket, BUFFER_BYTES)?;
+    holds(
+        stage.read(empty_ticket, 0)?.is_empty(),
+        "a reading of zero bytes reads nothing",
+    )?;
     let (head, middle, tail) = around_middle(&read);
     holds(
         every_word_is(head, COPIED_OVER_WORD),
@@ -142,8 +155,8 @@ pub(super) fn texture_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFai
     );
     let [width, height] = TEXTURE_EXTENT;
     let row = u64::from(width) * format.texel_bytes();
-    // The rows uploaded, each on the alignment of the slices the profile asks.
-    let pitch = row.next_multiple_of(stage.device.upload_align());
+    // The rows uploaded, each on the step of the rows of a reading the profile asks.
+    let pitch = read_rows_step(stage, row);
     let texels = pattern(row * u64::from(height));
     let mut sent = vec![0; usize::try_from(pitch * u64::from(height)).unwrap_or(0)];
     for (place, each) in sent
@@ -308,7 +321,7 @@ pub(super) fn narrow_texture_read_whole(stage: &mut Stage<'_>) -> Result<CaseOut
     let texture = stage.texture(NARROW_EXTENT, format, usage)?;
     let [width, height] = NARROW_EXTENT;
     let row = u64::from(width) * format.texel_bytes();
-    let pitch = row.next_multiple_of(stage.device.upload_align());
+    let pitch = read_rows_step(stage, row);
     let texels = pattern(row * u64::from(height));
     let sent = spaced(&texels, row, pitch, u64::from(height))?;
     let source = ReadSource::Texture {
@@ -360,7 +373,7 @@ pub(super) fn packed_last_row(stage: &mut Stage<'_>) -> Result<CaseOutcome, Case
     let [width, height] = TEXTURE_EXTENT;
     let row = u64::from(width) * format.texel_bytes();
     // A step past the row: the last row ends before a whole step.
-    let pitch = (row + format.texel_bytes()).next_multiple_of(stage.device.upload_align());
+    let pitch = read_rows_step(stage, row + format.texel_bytes());
     let rows = u64::from(height);
     let packed = (rows - 1) * pitch + row;
     let texels = pattern(row * rows);
@@ -430,11 +443,323 @@ pub(super) fn packed_last_row(stage: &mut Stage<'_>) -> Result<CaseOutcome, Case
     })
 }
 
+/// Copies of texels of each kind over an extent with no texel on one axis or both, between a
+/// copy of rows into a texture and its reading back: each passes its checks and writes nothing,
+/// nothing is skipped, and the texels read back are the ones of the first copy.
+pub(super) fn empty_texel_copies(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+    stage.open_uploads()?;
+    let format = TextureFormat::Rgba8Unorm;
+    let usage = TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION);
+    let (from, to) = (
+        stage.texture(TEXTURE_EXTENT, format, usage)?,
+        stage.texture(TEXTURE_EXTENT, format, usage)?,
+    );
+    let [width, height] = TEXTURE_EXTENT;
+    let row = u64::from(width) * format.texel_bytes();
+    let pitch = read_rows_step(stage, row);
+    // The buffer of the empty copies holds the rows at their step: an empty copy passes the
+    // checks of bounds of its extent.
+    let rows_bytes = pitch * u64::from(height);
+    let rows = stage.copy_buffer(rows_bytes)?;
+    let texels = pattern(row * u64::from(height));
+    let sent = spaced(&texels, row, pitch, u64::from(height))?;
+    let row_bytes = u32::try_from(pitch).unwrap_or(u32::MAX);
+    let empty_rows = BufferTexels {
+        range: whole(rows, rows_bytes),
+        row_bytes,
+    };
+    let source = ReadSource::Texture {
+        from: TextureRegion::corner(from),
+        extent: TEXTURE_EXTENT,
+        format,
+    };
+    let (tape, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
+        pass.cuts(&[
+            layout(from, Layout::Undefined, Layout::CopyDestination),
+            layout(to, Layout::Undefined, Layout::CopyDestination),
+        ]);
+        pass.copy_texture(&TextureCopy::BufferToTexture {
+            from: empty_rows,
+            to: TextureRegion::corner(from),
+            extent: [0, height],
+        });
+        let range = upload(pass, &sent)?;
+        pass.copy_texture(&TextureCopy::BufferToTexture {
+            from: BufferTexels { range, row_bytes },
+            to: TextureRegion::corner(from),
+            extent: TEXTURE_EXTENT,
+        });
+        pass.cuts(&[
+            AFTER_COPY,
+            layout(from, Layout::CopyDestination, Layout::CopySource),
+        ]);
+        pass.copy_texture(&TextureCopy::TextureToBuffer {
+            from: TextureRegion::corner(from),
+            to: empty_rows,
+            extent: [width, 0],
+        });
+        pass.copy_texture(&TextureCopy::TextureToTexture {
+            from: TextureRegion::corner(from),
+            to: TextureRegion::corner(to),
+            extent: [0, 0],
+        });
+        pass.cuts(&[AFTER_COPY]);
+        Ok(())
+    })?;
+    // A reading of a region with no texel: a reading of nothing, written empty
+    // (`docs/design/gpu.md` amendment 29 line 3).
+    let empty = ReadSource::Texture {
+        from: TextureRegion::corner(from),
+        extent: [width, 0],
+        format,
+    };
+    let (empty_tape, empty_ticket) = stage.copies_read(QueueRole::Main, empty, |_| Ok(()))?;
+    // Every command encoded: an empty copy skipped fails the case here.
+    let value = stage.run(QueueRole::Main, &[&tape, &empty_tape])?;
+    stage.reach(QueueRole::Main, value)?;
+    let read = stage.read(ticket, row)?;
+    holds(
+        read == texels,
+        "the empty copies leave the texels of the first",
+    )?;
+    holds(
+        stage.read(empty_ticket, row)?.is_empty(),
+        "a reading of a region with no texel reads nothing",
+    )?;
+    Ok(CaseOutcome::Played {
+        footprint: footprint(&read),
+    })
+}
+
+/// The step of the rows of the copies of texels of `stage`, for rows of `row` bytes of texels of
+/// `texel` bytes: the least multiple of the texel and of the step of the rows of the device that
+/// holds a row.
+fn texel_rows_step(stage: &Stage<'_>, row: u64, texel: u64) -> u64 {
+    let rows = widen_limit(
+        stage
+            .device
+            .capabilities()
+            .profile()
+            .limits
+            .copy_row_pitch_align_bytes,
+    );
+    row.next_multiple_of(least_common_multiple(texel, rows))
+}
+
+/// The step of rows of `row` bytes on the step of the rows of a reading of `stage`
+/// (`GpuDevice::read_row_step`): the step of the slices of its upload ring and that of the rows
+/// of a copy of texels, as the reading of a texture lays its rows.
+fn read_rows_step(stage: &Stage<'_>, row: u64) -> u64 {
+    row.next_multiple_of(stage.device.read_row_step())
+}
+
+/// Whether the commands skipped by `report` are `faults` faults of bounds and nothing else.
+fn faults_alone(report: &EncodeReport, faults: u32) -> bool {
+    let faulty = report.skipped[SkipReason::Faulty as usize];
+    let skipped: u32 = report.skipped.iter().sum();
+    faulty == faults
+        && skipped == faults
+        && (faults == 0 || matches!(report.first_skip, Some(GpuError::OutOfBounds { .. })))
+}
+
+/// The rows of `bytes` from `offset`, `pitch` apart, taken tight, `row` bytes each, for the rows
+/// of `TEXTURE_EXTENT`.
+fn rows_at(bytes: &[u8], offset: u64, (row, pitch): (u64, u64)) -> Vec<u8> {
+    let rows = u64::from(TEXTURE_EXTENT[1]);
+    let end = offset + (rows - 1) * pitch + row;
+    let held = usize::try_from(offset)
+        .ok()
+        .zip(usize::try_from(end).ok())
+        .and_then(|(from, to)| bytes.get(from..to))
+        .unwrap_or(&[]);
+    tight_rows(held, pitch, row)
+}
+
+/// The limits of the device read (`docs/design/gpu.md` amendment 29 line 2): a copy from a
+/// texture to a buffer at an offset of one texel, refused `gpu.out_of_bounds` when the step of
+/// the device does not divide it, else arrived whole; then at the least common multiple of the
+/// step and of the texel, arrived whole everywhere. The same for a copy from a buffer to a
+/// texture, and for rows of a copy whose step is a row of texels, off the step of the rows when
+/// that step does not divide it. A copy from a texture of depth at an offset of one texel, when
+/// the step does not divide it: the fault, before any path blocked. What arrives everywhere is
+/// the footprint.
+pub(super) fn texture_copy_offset_step(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+    stage.open_uploads()?;
+    let limits = stage.device.capabilities().profile().limits;
+    let format = TextureFormat::Rgba8Unorm;
+    let usage = TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION);
+    let texel = format.texel_bytes();
+    let [width, height] = TEXTURE_EXTENT;
+    let row = u64::from(width) * texel;
+    let pitch = texel_rows_step(stage, row, texel);
+    let row_bytes = u32::try_from(pitch).unwrap_or(u32::MAX);
+    let from_step = least_common_multiple(widen_limit(limits.texture_to_buffer_align_bytes), texel);
+    let to_step = least_common_multiple(widen_limit(limits.buffer_to_texture_align_bytes), texel);
+    let rows_bytes = u64::from(height) * pitch;
+    // Where the copies from the texture write in the buffer read whole: at one texel, then two
+    // places on the step, apart.
+    let at_step = (texel + rows_bytes).next_multiple_of(from_step);
+    let tight_at = at_step + rows_bytes.next_multiple_of(from_step);
+    let out_bytes = (tight_at + rows_bytes).next_multiple_of(texel);
+    let texture = stage.texture(TEXTURE_EXTENT, format, usage)?;
+    let (first, second) = (
+        stage.texture(TEXTURE_EXTENT, format, usage)?,
+        stage.texture(TEXTURE_EXTENT, format, usage)?,
+    );
+    let depth = stage.texture(
+        TEXTURE_EXTENT,
+        TextureFormat::Depth32Float,
+        TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+    )?;
+    let laid_bytes = to_step + rows_bytes;
+    let (out, laid) = (
+        stage.copy_buffer(out_bytes)?,
+        stage.copy_buffer(laid_bytes)?,
+    );
+    let texels = pattern(row * u64::from(height));
+    let sent = spaced(&texels, row, pitch, u64::from(height))?;
+    // The texels into the texture read from, and laid at one texel and at the step of a copy to
+    // a texture in the buffer the copies to a texture read.
+    let setup = stage.copies(QueueRole::Main, |pass| {
+        pass.cuts(&[
+            layout(texture, Layout::Undefined, Layout::CopyDestination),
+            layout(first, Layout::Undefined, Layout::CopyDestination),
+            layout(second, Layout::Undefined, Layout::CopyDestination),
+        ]);
+        let range = upload(pass, &sent)?;
+        pass.copy_texture(&TextureCopy::BufferToTexture {
+            from: BufferTexels { range, row_bytes },
+            to: TextureRegion::corner(texture),
+            extent: TEXTURE_EXTENT,
+        });
+        for offset in [texel, to_step] {
+            pass.copy_buffer(&BufferCopy {
+                from: range,
+                to: laid,
+                to_offset: offset,
+            });
+        }
+        pass.cuts(&[
+            AFTER_COPY,
+            layout(texture, Layout::CopyDestination, Layout::CopySource),
+        ]);
+        Ok(())
+    })?;
+    let value = stage.run(QueueRole::Main, &[&setup])?;
+    stage.reach(QueueRole::Main, value)?;
+    let from_divides = from_step == texel;
+    let to_divides = to_step == texel;
+    let tight = u32::try_from(row).unwrap_or(u32::MAX);
+    let rows_divide =
+        u64::from(tight).is_multiple_of(widen_limit(limits.copy_row_pitch_align_bytes));
+    let rows_in = |buffer: BufferId, offset: u64, row_bytes: u32| BufferTexels {
+        range: BufferRange {
+            buffer: BufferRef::Buffer(buffer),
+            offset,
+            bytes: rows_bytes,
+        },
+        row_bytes,
+    };
+    let from_texture =
+        |from: TextureId, offset: u64, row_bytes: u32| TextureCopy::TextureToBuffer {
+            from: TextureRegion::corner(from),
+            to: rows_in(out, offset, row_bytes),
+            extent: TEXTURE_EXTENT,
+        };
+    let to_texture = |offset: u64, target: TextureId| TextureCopy::BufferToTexture {
+        from: rows_in(laid, offset, row_bytes),
+        to: TextureRegion::corner(target),
+        extent: TEXTURE_EXTENT,
+    };
+    let copies = stage.copies(QueueRole::Main, |pass| {
+        pass.copy_texture(&from_texture(texture, texel, row_bytes));
+        pass.copy_texture(&from_texture(texture, at_step, row_bytes));
+        pass.copy_texture(&to_texture(texel, first));
+        pass.copy_texture(&to_texture(to_step, second));
+        pass.copy_texture(&from_texture(texture, tight_at, tight));
+        if !from_divides {
+            pass.copy_texture(&from_texture(depth, texel, row_bytes));
+        }
+        pass.cuts(&[
+            AFTER_COPY,
+            layout(first, Layout::CopyDestination, Layout::CopySource),
+            layout(second, Layout::CopyDestination, Layout::CopySource),
+        ]);
+        Ok(())
+    })?;
+    let read_of = |from: TextureId| ReadSource::Texture {
+        from: TextureRegion::corner(from),
+        extent: TEXTURE_EXTENT,
+        format,
+    };
+    let ring = &stage.ring;
+    let (reads, (whole_out, read_first, read_second)) =
+        stage.pass_of_copies(QueueRole::Main, |pass| {
+            let refused = |error| CaseFailure::refused("a reading is recorded", error);
+            let whole_out = pass
+                .read_back(ring, ReadSource::Buffer(whole(out, out_bytes)))
+                .map_err(refused)?;
+            let read_first = pass.read_back(ring, read_of(first)).map_err(refused)?;
+            let read_second = pass.read_back(ring, read_of(second)).map_err(refused)?;
+            Ok((whole_out, read_first, read_second))
+        })?;
+    let (batch, report) = stage.encode(QueueRole::Main, &[&copies, &reads])?;
+    let value = stage.submit(QueueRole::Main, batch, &[])?;
+    stage.reach(QueueRole::Main, value)?;
+    // The faults expected: the copy from the texture at one texel, the one from the texture of
+    // depth, the copy to a texture at one texel, the rows a row of texels apart.
+    let faults = [!from_divides, !from_divides, !to_divides, !rows_divide]
+        .into_iter()
+        .map(u32::from)
+        .sum();
+    holds(
+        faults_alone(&report, faults),
+        "the copies off the steps of the device are refused by their fault, before any path blocked",
+    )?;
+    let read = stage.read(whole_out, out_bytes)?;
+    let from_read = rows_at(&read, at_step, (row, pitch));
+    holds(
+        from_read == texels,
+        "a copy from a texture at its step arrives whole",
+    )?;
+    if from_divides {
+        holds(
+            rows_at(&read, texel, (row, pitch)) == texels,
+            "a copy from a texture at one texel arrives whole",
+        )?;
+    }
+    if rows_divide {
+        holds(
+            rows_at(&read, tight_at, (row, row)) == texels,
+            "rows a row of texels apart arrive whole",
+        )?;
+    }
+    // Read even when its copy was refused: its case is given back.
+    let first_read = stage.read(read_first, row)?;
+    if to_divides {
+        holds(
+            first_read == texels,
+            "a copy to a texture at one texel arrives whole",
+        )?;
+    }
+    let to_read = stage.read(read_second, row)?;
+    holds(
+        to_read == texels,
+        "a copy to a texture at its step arrives whole",
+    )?;
+    let mut arrived = from_read;
+    arrived.extend_from_slice(&to_read);
+    Ok(CaseOutcome::Played {
+        footprint: footprint(&arrived),
+    })
+}
+
 /// A range of a buffer of ranges written off the copy step, sent through the upload ring by
 /// copies between buffers, then read back: the range arrives whole.
 pub(super) fn range_off_the_copy_step(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     stage.open_uploads()?;
-    let mut ranges = stage.range_buffer(STEP_BUFFER_BYTES)?;
+    let range = STEP_RANGE.0.next_multiple_of(stage.device.upload_align());
+    let mut ranges = stage.range_buffer(range * STEP_BUFFER_RANGES)?;
     let played = send_off_the_step(stage, &mut ranges);
     let destroyed = ranges
         .destroy(stage.device)
@@ -633,6 +958,29 @@ mod tests {
     #[test]
     fn a_range_off_the_copy_step_arrives_whole() {
         played_on_the_reference(ConformanceCase::RangeOffCopyStep);
+    }
+
+    /// The case of a range off the copy step under a profile whose slices of the upload ring step
+    /// at 512 bytes (Direct3D 12 without unrestricted pitches): its buffer of ranges holds the
+    /// range at that step. Fault seen failing: the buffer of ranges at a fixed 256 bytes, its
+    /// range refused.
+    #[test]
+    fn a_range_off_the_copy_step_arrives_whole_at_a_wide_step() {
+        use crate::backend::DeviceOptions;
+        use crate::conformance::tests::PATIENCE;
+        use crate::conformance::{CaseOutcome, play};
+        use crate::retire::tests::{STRICT_TEXEL_STEPS, device_with_uploads_on_texel_steps};
+
+        let device =
+            device_with_uploads_on_texel_steps(STRICT_TEXEL_STEPS, &DeviceOptions::default());
+        assert!(device.upload_align() >= 512, "slices at 512 bytes or more");
+        let outcome = play(&device, ConformanceCase::RangeOffCopyStep, PATIENCE);
+        assert!(matches!(outcome, CaseOutcome::Played { .. }), "{outcome:?}");
+    }
+
+    #[test]
+    fn an_empty_copy_of_texels_does_nothing() {
+        played_on_the_reference(ConformanceCase::EmptyTexelCopies);
     }
 
     #[test]

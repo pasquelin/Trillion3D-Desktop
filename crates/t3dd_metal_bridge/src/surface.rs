@@ -1170,9 +1170,12 @@ fn nanoseconds(seconds: f64) -> u64 {
     }
 }
 
-/// The clock of Core Animation now, in seconds: the clock of the times of a presentation (P158).
+/// The clock of Core Animation now, in seconds: the clock of the times of a presentation (P158),
+/// of the updates of a display link and of the times of its presentations. Its base is not
+/// written by Apple: a caller brings these times to its own clock by the gap between two readings
+/// taken one after the other, this one and its own. One safe call, no allocation.
 #[inline]
-pub(crate) fn media_time() -> f64 {
+pub fn media_time() -> f64 {
     CACurrentMediaTime()
 }
 
@@ -1315,6 +1318,21 @@ impl BridgeSurface {
     /// What its layer is set to.
     pub fn desc(&self) -> LayerDesc {
         self.desc
+    }
+
+    /// The number of images of its layer read at the making of the surface, after the number
+    /// asked was set (`LayerDesc::images`), or the layer's own when none was: the bound of the
+    /// number `configure` sets, fixed for the life of the surface. Read without a native call.
+    pub fn made_images(&self) -> u32 {
+        u32::try_from(self.made_images).unwrap_or(u32::MAX)
+    }
+
+    /// The number of images of its layer in service: the one `configure` set last, or the number
+    /// of the making. Read without a native call.
+    pub fn images(&self) -> u32 {
+        self.desc
+            .images
+            .map_or_else(|| self.made_images(), NonZeroU32::get)
     }
 
     /// Its counts ([`SurfaceCounters`]): of its acquisitions, of its presentations at a time, of
