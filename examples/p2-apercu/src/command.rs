@@ -3341,7 +3341,7 @@ pub(crate) struct Log {
     next: usize,
     count: usize,
     /// The sources of the calls waiting for their answers, in their order, and whether each is a
-    /// step of a gesture ([`Self::called`]).
+    /// step of a gesture ([`Self::sent`]).
     sources: std::collections::VecDeque<(Source, bool)>,
     /// Changed since read: the panel paints again.
     pub(crate) version: u64,

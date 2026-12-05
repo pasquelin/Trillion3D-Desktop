@@ -974,7 +974,7 @@ impl Running {
     }
 
     /// [`Self::call`], for a step of a gesture, whose answer writes no line of the log unless it
-    /// is refused ([`command::Log::called`]).
+    /// is refused ([`command::Log::sent`]).
     fn call_step(&mut self, action: Action, source: Source) {
         self.play(action, source, true);
     }
@@ -1636,13 +1636,11 @@ impl Running {
         // follow it.
         let moved_outside = std::mem::take(&mut self.moved_outside);
         let mut applied = self.apply_calls();
-        // A world asked: what edits the world under way is given up first, what it showed put
-        // back before the world is read, then the world is made; from there the rule that refuses
-        // edits holds, and what it greys is painted below.
+        // A world asked: once it is started, what edits the world under way is given up, what it
+        // showed put back in what it is made of; from there the rule that refuses edits holds, and
+        // what it greys is painted below. A world that cannot start gives up nothing.
         if let Some(asked) = self.session.editor.asked_world.take() {
-            self.give_up_edits();
-            applied += self.apply_calls();
-            self.make_world(asked);
+            applied += self.make_world(asked);
         }
         // Cleared once the answers are written: the answer of the command that clears it too.
         if std::mem::take(&mut self.session.editor.log_cleared) {
@@ -1732,8 +1730,8 @@ impl Running {
 
     /// Gives up what edits the world under way ([`give_up_edits`]), as a world starts to be made:
     /// what it showed is put back by its command, a field it was typed in lets the focus go, a
-    /// handle let go chooses nothing at its release.
-    fn give_up_edits(&mut self) {
+    /// handle let go chooses nothing at its release. The entities whose values are put back.
+    fn give_up_edits(&mut self) -> [Option<EntityHandle>; 3] {
         let given_up = give_up_edits(
             &mut self.inputs,
             UnderWay {
@@ -1746,21 +1744,20 @@ impl Running {
         if given_up.handle.is_some() {
             self.pressed_at = None;
         }
-        for action in [given_up.position, given_up.handle, given_up.colour]
-            .into_iter()
-            .flatten()
-        {
+        let actions = [given_up.position, given_up.handle, given_up.colour];
+        for action in actions.into_iter().flatten() {
             self.call(action, Source::Mouse);
         }
-        if matches!(
-            self.focus,
-            Some(Hit::ActorName | Hit::Vector(_) | Hit::Colour(_))
-        ) {
+        if self.focus.is_some_and(given_up_with_edits) {
             self.focus = None;
         }
         self.naming = None;
         self.layer_stale = true;
         self.woken = true;
+        actions.map(|action| match action {
+            Some(Action::Place(entity, _) | Action::ColourShown(entity, _)) => Some(entity),
+            _ => None,
+        })
     }
 
     /// The editor's flag of the full screen, and the one last asked, as the window says it: the
@@ -4101,32 +4098,50 @@ impl Running {
     }
 
     /// Starts making a world of the entities that do not move and `boxes` boxes in its swarm, on
-    /// a thread of its own: off the image. One at a time.
-    fn make_world(&mut self, boxes: u64) {
-        let still = match self.session.swarm.still() {
+    /// a thread of its own: off the image. One at a time. The world read and the thread started,
+    /// what edits the world under way is given up ([`Self::give_up_edits`]) and what it put back
+    /// read again: a world that cannot start gives up nothing. The count of the calls applied.
+    fn make_world(&mut self, boxes: u64) -> u32 {
+        let mut still = match self.session.swarm.still() {
             Ok(still) => still,
             Err(message) => {
                 eprintln!("p2-apercu: {message}");
-                return;
+                return 0;
             }
         };
-        let (handles, values): (Vec<EntityHandle>, Vec<EntityValues>) = still.into_iter().unzip();
+        let (given, taken) = sync_channel::<Vec<EntityValues>>(1);
         let (sender, receiver) = sync_channel(1);
         let rate_hz = self.rate_hz;
         let proxy = self.proxy.clone();
         let started = std::thread::Builder::new()
             .name("world-maker".to_owned())
             .spawn(move || {
+                // Nothing given: the world was not started after all.
+                let Ok(values) = taken.recv() else {
+                    return;
+                };
                 let _ = sender.send(Swarm::carrying(&values, boxes, rate_hz));
                 let _ = proxy.send_event(Wake::WorldMade);
             });
-        match started {
-            Ok(_) => {
-                self.session.editor.making = Some(boxes);
-                self.making = Some((boxes, handles, receiver));
-            }
-            Err(error) => eprintln!("p2-apercu: a world of {boxes} boxes: {error}"),
+        if let Err(error) = started {
+            eprintln!("p2-apercu: a world of {boxes} boxes: {error}");
+            return 0;
         }
+        let put_back = self.give_up_edits();
+        let applied = self.apply_calls();
+        for entity in put_back.into_iter().flatten() {
+            let read = self.session.swarm.read(entity);
+            let kept = still.iter_mut().find(|(known, _)| *known == entity);
+            if let (Some(values), Some((_, kept))) = (read, kept) {
+                *kept = values;
+            }
+        }
+        let (handles, values): (Vec<EntityHandle>, Vec<EntityValues>) = still.into_iter().unzip();
+        // The thread gone since gives no world: its end is read as a world not made.
+        let _ = given.send(values);
+        self.session.editor.making = Some(boxes);
+        self.making = Some((boxes, handles, receiver));
+        applied
     }
 
     /// Takes the world made, if it is ready, in place of this one, which ends on a thread of its
@@ -9991,6 +10006,14 @@ fn apply(window: &Window, order: WindowOrder) {
     }
 }
 
+/// Whether the control `focus` lets the focus go when what edits the world is given up
+/// ([`give_up_edits`]): those whose edit it gives up, and those alone.
+fn given_up_with_edits(focus: Hit) -> bool {
+    focus == Hit::ActorName
+        || focus == Hit::Colour(panels::ENTITY_COLOUR)
+        || focus == Hit::Vector(panels::VECTOR_POSITION)
+}
+
 /// The entity whose handles are armed in the view: the one chosen, with the tool that moves; none
 /// with the tool that chooses, as the web editor's (a click picks, a drag moves nothing).
 fn armed(editor: &crate::session::Editor) -> Option<EntityHandle> {
@@ -10526,6 +10549,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         restore_shortcuts(&path, &mut shortcuts, (&mut log, french), &mut events);
         assert_eq!(log.version, quiet + 1);
+    }
+
+    /// A world begun lets go of the focus of the controls whose edit it gives up (the name, the
+    /// colour and the position of the entity chosen), and of those alone: the colour of the
+    /// ground of the view, typed, keeps its keys.
+    #[test]
+    fn a_world_begun_lets_go_of_the_focus_of_the_controls_it_gives_up_alone() {
+        for hit in [
+            Hit::ActorName,
+            Hit::Colour(panels::ENTITY_COLOUR),
+            Hit::Vector(panels::VECTOR_POSITION),
+        ] {
+            assert!(given_up_with_edits(hit), "{hit:?}");
+        }
+        for hit in [
+            Hit::Colour(panels::VIEWPORT_COLOUR),
+            Hit::Vector(panels::VECTOR_ROTATION),
+            Hit::Vector(panels::VECTOR_SCALE),
+            Hit::Shelves,
+        ] {
+            assert!(!given_up_with_edits(hit), "{hit:?}");
+        }
     }
 
     #[test]
