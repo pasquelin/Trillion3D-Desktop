@@ -33,6 +33,13 @@ pub struct CompiledTrackGraphs {
     pub authority: Option<AuthorityCheck>,
 }
 
+impl CompiledTrackGraphs {
+    /// Whether no graph is left.
+    pub fn is_empty(&self) -> bool {
+        self.step.is_none() && self.service.is_none()
+    }
+}
+
 /// A track to be born at node S2 of the main track's lot of service, as the work of the
 /// background that prepared it hands it over: the identity of its world, reserved, its types
 /// and rules, its description, its name and the source of its scene, and its two graphs
