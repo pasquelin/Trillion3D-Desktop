@@ -332,6 +332,9 @@ pub(crate) struct SleepHeap {
 /// Fixed (structure): the position of a place of job that has no entry in a `SleepHeap`.
 const NOT_IN_HEAP: u32 = u32::MAX;
 
+/// Fixed (structure): the children of an entry of a `SleepHeap`, a binary heap.
+const HEAP_CHILDREN: usize = 2;
+
 impl SleepHeap {
     /// An empty heap of `places` places, one per place of job.
     pub(crate) fn new(places: NonZeroUsize) -> Self {
@@ -422,7 +425,7 @@ impl SleepHeap {
 
     fn sift_up(&mut self, mut at: usize) {
         while at > 0 {
-            let parent = (at - 1) / 2;
+            let parent = (at - 1) / HEAP_CHILDREN;
             if self.keys[parent] <= self.keys[at] {
                 break;
             }
@@ -433,7 +436,7 @@ impl SleepHeap {
 
     fn sift_down(&mut self, mut at: usize) {
         loop {
-            let left = 2 * at + 1;
+            let left = HEAP_CHILDREN * at + 1;
             let right = left + 1;
             let mut least = at;
             if left < self.keys.len() && self.keys[left] < self.keys[least] {
