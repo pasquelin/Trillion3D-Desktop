@@ -1404,7 +1404,9 @@ pub(crate) mod tests {
     pub(crate) fn wait_done(opened: &OpenedDevice, queue: NativeQueue, value: u64) {
         opened.watcher.bind_to_this_thread().must();
         let mut waited = Duration::ZERO;
-        while opened.device.completed(queue) < value {
+        // The event first: under Metal 4, `completed` waits for the feedback too, which the
+        // notification of the event does not wake; the feedback is awaited below.
+        while opened.device.completed_parts(queue).0 < value {
             opened.watcher.arm(queue, value).must();
             let step = Duration::from_millis(100);
             opened.watcher.wait(step).must();
