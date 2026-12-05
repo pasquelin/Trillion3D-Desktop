@@ -3870,8 +3870,15 @@ mod tests {
 
     /// A world of the module `move`, on a machine of a cache of 128 KiB.
     fn move_world() -> Result<World, EcsError> {
+        world_of(&[&MOVE_TYPES])
+    }
+
+    /// A world of the modules `sets`, on a machine of a cache of 128 KiB.
+    fn world_of(sets: &[&'static ComponentSet]) -> Result<World, EcsError> {
         let mut registry = TypeRegistry::new();
-        registry.declare(&MOVE_TYPES);
+        for &set in sets {
+            registry.declare(set);
+        }
         let facts = EcsFacts {
             l1d_bytes: Some(128 * 1024),
             page_bytes: 4 * 1024,
@@ -4120,21 +4127,9 @@ mod tests {
     /// types the world has.
     #[test]
     fn a_cascade_never_asks_an_empty_store() -> Result<(), EcsError> {
-        let mut registry = TypeRegistry::new();
-        registry.declare(&MOVE_TYPES);
-        registry.declare(&FALL_TYPES);
-        let facts = EcsFacts {
-            l1d_bytes: Some(128 * 1024),
-            page_bytes: 4 * 1024,
-            allowed_bytes: 16 << 30,
-            returns_to_system: true,
-            memory_budget_bytes: 8 << 30,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        };
         let count = 12_u32;
         for filled in [false, true] {
-            let mut world = World::new(&registry.freeze()?, &EcsRules::with_rules(facts))?;
+            let mut world = world_of(&[&MOVE_TYPES, &FALL_TYPES])?;
             let cascade = chain(&mut world, count)?;
             // An entity out of the cascade: the memos hold something only on it.
             let besides = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(2.0))]))?;
