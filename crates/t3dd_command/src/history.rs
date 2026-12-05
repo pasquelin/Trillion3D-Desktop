@@ -6,7 +6,7 @@
 //! and answers `history.selective_undo_blocked`.
 
 use core::any::Any;
-use std::collections::VecDeque;
+use std::collections::{VecDeque, vec_deque};
 
 use t3dd_base::TickIndex;
 
@@ -223,6 +223,50 @@ pub struct Step {
     pub(crate) absorbed_past: Option<StepNumber>,
 }
 
+/// The steps of a history, oldest first, read where they lie: a reading moves no step.
+#[derive(Clone, Copy)]
+pub struct HistorySteps<'a> {
+    steps: &'a VecDeque<Step>,
+}
+
+impl<'a> HistorySteps<'a> {
+    /// How many steps.
+    pub fn len(self) -> usize {
+        self.steps.len()
+    }
+
+    /// The oldest step.
+    pub fn first(self) -> Option<&'a Step> {
+        self.steps.front()
+    }
+
+    /// The steps, oldest first.
+    pub fn iter(self) -> vec_deque::Iter<'a, Step> {
+        self.steps.iter()
+    }
+
+    /// The steps from rank `from` on, oldest first; none when `from` is past the last.
+    pub fn starting_at(self, from: usize) -> vec_deque::Iter<'a, Step> {
+        self.steps.range(from.min(self.steps.len())..)
+    }
+
+    /// The rank of the step numbered `number`, found by halves: the steps are numbered in
+    /// their order.
+    pub fn rank_of(self, number: StepNumber) -> Option<usize> {
+        self.steps
+            .binary_search_by_key(&number, |step| step.number)
+            .ok()
+    }
+}
+
+impl core::ops::Index<usize> for HistorySteps<'_> {
+    type Output = Step;
+
+    fn index(&self, rank: usize) -> &Step {
+        &self.steps[rank]
+    }
+}
+
 /// Whether two lists of keys may touch the same field: a list left empty says nothing, so
 /// it may touch anything.
 fn keys_overlap(first: &[ChangeKey], second: &[ChangeKey]) -> bool {
@@ -243,7 +287,8 @@ pub struct HistoryBounds {
 struct DocumentHistory {
     document: Option<DocumentId>,
     /// The steps, oldest first; those from `applied` on are undone, redoable. A ring with
-    /// two ends: the oldest leave by the front under the bounds, and no step stays moves.
+    /// two ends: the oldest leave by the front under the bounds, and neither a trim nor a
+    /// reading moves the steps that stay.
     steps: VecDeque<Step>,
     applied: usize,
     /// The steps the last `history.clear` set aside, oldest first; they too leave by the
@@ -557,13 +602,20 @@ impl HistoryStore {
         &mut self.documents[rank]
     }
 
-    /// The steps of `document`, oldest first, and how many are applied. The ring is laid
-    /// out in one piece for the reading when it wraps: a listing, never a step of a frame.
-    pub fn steps(&mut self, document: DocumentId) -> Option<(&[Step], usize)> {
-        self.history(document).map(|history| {
-            let applied = history.applied;
-            (&*history.steps.make_contiguous(), applied)
-        })
+    /// The steps of `document`, oldest first, and how many are applied, read where they
+    /// lie: no step moves for a reading.
+    pub fn steps(&self, document: DocumentId) -> Option<(HistorySteps<'_>, usize)> {
+        self.documents
+            .iter()
+            .find(|history| history.document == Some(document))
+            .map(|history| {
+                (
+                    HistorySteps {
+                        steps: &history.steps,
+                    },
+                    history.applied,
+                )
+            })
     }
 
     /// The bytes of the history of `document`.
@@ -856,12 +908,9 @@ impl HistoryStore {
     /// ring out: a step that moves changes its place.
     #[cfg(test)]
     pub(crate) fn step_places(&self, document: DocumentId) -> Vec<usize> {
-        self.documents
-            .iter()
-            .find(|history| history.document == Some(document))
-            .map(|history| {
-                history
-                    .steps
+        self.steps(document)
+            .map(|(steps, _)| {
+                steps
                     .iter()
                     .map(|step| core::ptr::from_ref(step).addr())
                     .collect()

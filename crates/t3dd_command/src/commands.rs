@@ -1630,24 +1630,26 @@ mod declared {
             .and_then(|steps| steps.store())
             .ok_or_else(unknown_document)?;
         let (list, applied) = steps.steps(document).ok_or_else(unknown_document)?;
-        for (rank, step) in list.iter().enumerate() {
-            if let Some(wanted) = wanted {
-                if step.number.0 != wanted {
-                    continue;
-                }
-            } else if rank < cursor {
-                continue;
-            } else if page.steps.len() >= limit {
+        let entry = |rank: usize, step: &crate::history::Step| StepEntry {
+            step: step.number.0,
+            command: step.label.to_owned(),
+            revision: step.revision.0,
+            bytes: u64::try_from(step.entry.bytes()).unwrap_or(u64::MAX),
+            applied: rank < applied,
+        };
+        if let Some(wanted) = wanted {
+            if let Some(rank) = list.rank_of(crate::ids::StepNumber(wanted)) {
+                page.steps.push(entry(rank, &list[rank]));
+            }
+            return Ok(());
+        }
+        // The page starts at its cursor: the steps before it are neither read nor walked.
+        for (rank, step) in (cursor..).zip(list.starting_at(cursor)) {
+            if page.steps.len() >= limit {
                 page.next_cursor = u32::try_from(rank).unwrap_or(u32::MAX);
                 break;
             }
-            page.steps.push(StepEntry {
-                step: step.number.0,
-                command: step.label.to_owned(),
-                revision: step.revision.0,
-                bytes: u64::try_from(step.entry.bytes()).unwrap_or(u64::MAX),
-                applied: rank < applied,
-            });
+            page.steps.push(entry(rank, step));
         }
         Ok(())
     }

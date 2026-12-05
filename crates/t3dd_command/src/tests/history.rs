@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::codes;
+use crate::gate::CallRequest;
 use crate::history::{StepSink, TileDiff, TileTarget, UndoRequest, write_tiles_all_or_none};
 use crate::ids::{
     Author, AuthorId, AuthorKind, BatchId, InvocationId, StepGroup, StepNumber, StepScope,
@@ -378,6 +379,62 @@ fn undo_and_redo_after_the_oldest_steps_left() -> Outcome {
         (numbers, applied)
     });
     assert_eq!(listed, Some((vec![7, 8, 11], 0)));
+    Ok(())
+}
+
+#[test]
+fn a_page_of_the_list_moves_no_step() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    track.history = HistoryStore::new(HistoryBounds {
+        max_steps: 4,
+        max_bytes: 1 << 20,
+    });
+    let id = document(0);
+    // Ten steps under a bound of four: the oldest left by the front, the ring wrapped.
+    for seq in 0..10 {
+        track.history.record(
+            &scope(seq, StepGroup::Call),
+            id,
+            Box::new(SetValue {
+                before: 0,
+                after: 1,
+            }),
+        )?;
+    }
+    let before = track.history.step_places(id);
+    assert!(
+        before.windows(2).any(|pair| pair[1] < pair[0]),
+        "the ring wraps: {before:?}"
+    );
+    let mut source = interface();
+    let page = call_on_track(
+        &registry,
+        &mut track,
+        &mut source,
+        CallRequest::json("history.list", r#"{"document":"0v1","limit":2,"cursor":1}"#),
+    )?;
+    let page = page
+        .result_as::<crate::commands::HistoryPage>()
+        .ok_or("a page")?;
+    let numbers: Vec<u64> = page.steps.iter().map(|step| step.step).collect();
+    assert_eq!((numbers, page.next_cursor), (vec![8, 9], 3));
+    // The reading laid nothing out: every step is where it was.
+    assert_eq!(track.history.step_places(id), before);
+    let one = call_on_track(
+        &registry,
+        &mut track,
+        &mut source,
+        CallRequest::json("history.get", r#"{"document":"0v1","step":10}"#),
+    )?;
+    let one = one
+        .result_as::<crate::commands::HistoryPage>()
+        .ok_or("a step")?;
+    assert_eq!(
+        one.steps.iter().map(|step| step.step).collect::<Vec<_>>(),
+        [10]
+    );
+    assert_eq!(track.history.step_places(id), before);
     Ok(())
 }
 
