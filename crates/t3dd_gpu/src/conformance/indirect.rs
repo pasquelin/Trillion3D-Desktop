@@ -20,8 +20,8 @@ const STRIDE: u32 = 16;
 const RECORDS: u32 = 4;
 /// Fixed (format): the most draws the batch reads.
 const MOST: u32 = 2;
-/// Fixed (format): the count the card writes, past the most.
-const COUNT_WRITTEN: u32 = 3;
+/// Fixed (format): the count the card writes, past the most, its four bytes alike, which a realization that fills by bytes writes too.
+const COUNT_WRITTEN: u32 = 0x0303_0303;
 /// Fixed (format): the bytes of the buffer of the count.
 const COUNT_BYTES: u64 = 16;
 /// Fixed (format): the bytes of the count itself, one word.

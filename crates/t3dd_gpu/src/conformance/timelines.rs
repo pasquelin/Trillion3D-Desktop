@@ -13,8 +13,17 @@ use crate::tape::format::BufferCopy;
 
 /// Fixed (format): the bytes of the buffers of the cases of the queues.
 const BUFFER_BYTES: u64 = 16;
-/// Fixed (format): the word the queue of rank 0 writes; each next queue writes one more.
-const FIRST_QUEUE_WORD: u32 = 0x0A0B_0C00;
+/// Fixed (format): the byte of the word the queue of rank 0 writes; each next queue writes one
+/// more.
+const FIRST_QUEUE_BYTE: u8 = 0x0A;
+/// Fixed (math): a byte times this is a word of four bytes alike, which a realization that
+/// fills by bytes writes too.
+const EACH_BYTE: u32 = 0x0101_0101;
+
+/// The word the queue of rank 0 writes.
+fn first_queue_word() -> u32 {
+    u32::from(FIRST_QUEUE_BYTE) * EACH_BYTE
+}
 
 impl Stage<'_> {
     /// Submits a list without batch on `role`: the value it signals after the work before it.
@@ -31,7 +40,8 @@ impl Stage<'_> {
 /// list is past the one of the fill, the queue reaches both, and its value never goes back.
 pub(super) fn queue_values(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     let mut read = Vec::new();
-    for (word, role) in (FIRST_QUEUE_WORD..).zip(QueueRole::ALL) {
+    for (byte, role) in (FIRST_QUEUE_BYTE..).zip(QueueRole::ALL) {
+        let word = u32::from(byte) * EACH_BYTE;
         let filled = stage.copy_buffer(BUFFER_BYTES)?;
         let source = ReadSource::Buffer(whole(filled, BUFFER_BYTES));
         let (tape, ticket) = stage.copies_read(role, source, |pass| {
@@ -78,7 +88,7 @@ pub(super) fn wait_across_queues(stage: &mut Stage<'_>) -> Result<CaseOutcome, C
         to: QueueRole::Copy,
     };
     let write = stage.copies(QueueRole::Main, |pass| {
-        pass.fill_buffer(whole(written, BUFFER_BYTES), FIRST_QUEUE_WORD);
+        pass.fill_buffer(whole(written, BUFFER_BYTES), first_queue_word());
         pass.cuts(&[AFTER_COPY, handoff]);
         Ok(())
     })?;
@@ -105,7 +115,7 @@ pub(super) fn wait_across_queues(stage: &mut Stage<'_>) -> Result<CaseOutcome, C
     stage.reach(QueueRole::Copy, copied_at)?;
     let bytes = stage.read(ticket, BUFFER_BYTES)?;
     holds(
-        every_word_is(&bytes, FIRST_QUEUE_WORD),
+        every_word_is(&bytes, first_queue_word()),
         "the copy after the wait sees the fill",
     )?;
     Ok(CaseOutcome::Played {

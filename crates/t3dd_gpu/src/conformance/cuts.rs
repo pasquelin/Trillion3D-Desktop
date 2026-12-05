@@ -45,8 +45,8 @@ pub(super) const fn layout(texture: TextureId, from: Layout, to: Layout) -> Sync
 
 /// Fixed (format): the bytes of the buffers of the case.
 const BUFFER_BYTES: u64 = 32;
-/// Fixed (format): the word the first tape writes.
-const WRITTEN: u32 = 0x1234_5678;
+/// Fixed (format): the word the first tape writes, its four bytes alike, which a realization that fills by bytes writes too.
+const WRITTEN: u32 = 0x3434_3434;
 
 /// A fill in one tape; in the next, of the same batch, a cut, then a copy that reads what the
 /// fill wrote, and its reading: every command encoded, the cut among them, and the copy sees

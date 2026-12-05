@@ -18,10 +18,10 @@ use crate::tape::recorder::CommandTape;
 
 /// Fixed (format): the bytes of the buffers of the cases of retirement.
 const BUFFER_BYTES: u64 = 16;
-/// Fixed (format): the word the source of a copy holds.
-const SOURCE_WORD: u32 = 5;
-/// Fixed (format): the word the target of a copy holds before it.
-const TARGET_WORD: u32 = 3;
+/// Fixed (format): the word the source of a copy holds, its four bytes alike, which a realization that fills by bytes writes too.
+const SOURCE_WORD: u32 = 0x0505_0505;
+/// Fixed (format): the word the target of a copy holds before it, its four bytes alike.
+const TARGET_WORD: u32 = 0x0303_0303;
 /// Fixed (structure): the service points an object destroyed needs at most to be given back,
 /// one that retires it and one that releases it.
 const SERVICE_POINTS_OF_A_RELEASE: usize = 2;
@@ -201,12 +201,7 @@ const KEPT_FORMS_BLOCKED: CaseOutcome = CaseOutcome::SkippedAndCounted {
 /// The first kept form of a case, made from `tape` for the main queue; `None` where the
 /// realization does not carry kept forms (`gpu.path_blocked`).
 fn first_kept(stage: &Stage<'_>, tape: &CommandTape) -> Result<Option<KeptBatch>, CaseFailure> {
-    let queue = stage.native(QueueRole::Main);
-    match stage
-        .device
-        .backend_ref()
-        .encode_kept(tape, &stage.device.handles(), queue)
-    {
+    match stage.encode_kept(tape)? {
         Ok(kept) => Ok(Some(kept)),
         Err(GpuError::PathBlocked { .. }) => Ok(None),
         Err(error) => Err(CaseFailure::refused("a kept form is made", error)),
@@ -279,13 +274,12 @@ fn discard_then_run(
 ) -> Result<Vec<u8>, CaseFailure> {
     let queue = stage.native(QueueRole::Main);
     let backend = stage.device.backend_ref();
-    let handles = stage.device.handles();
     let mut list = BatchList::with_places(0, 1);
     list.push_kept(first)
         .map_err(|error| CaseFailure::refused("a list holds a kept form", error))?;
     // The reservoir filled: the form given back leaves the one free place.
     loop {
-        match backend.encode_kept(given, &handles, queue) {
+        match stage.encode_kept(given)? {
             Ok(kept) => live.push(kept.slot()),
             Err(GpuError::TableFull { .. } | GpuError::PoolExhausted { .. }) => break,
             Err(error) => return Err(CaseFailure::refused("a kept form is made", error)),
@@ -296,8 +290,8 @@ fn discard_then_run(
     }
     live.retain(|slot| *slot != first.slot());
     give_back(stage, first.slot())?;
-    let kept = backend
-        .encode_kept(taking, &handles, queue)
+    let kept = stage
+        .encode_kept(taking)?
         .map_err(|error| CaseFailure::refused("a kept form is made", error))?;
     live.push(kept.slot());
     if stage.reference().is_some() {

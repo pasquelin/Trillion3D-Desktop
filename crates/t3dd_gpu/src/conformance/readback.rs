@@ -10,8 +10,8 @@ use crate::readback::{ReadOutcome, ReadSource};
 
 /// Fixed (format): the bytes of the buffer read back.
 const BUFFER_BYTES: u64 = 16;
-/// Fixed (format): the word it is filled with.
-const WRITTEN: u32 = 0x7E57_0001;
+/// Fixed (format): the word it is filled with, its four bytes alike, which a realization that fills by bytes writes too.
+const WRITTEN: u32 = 0x7E7E_7E7E;
 
 /// A fill and its reading: before the submission, and after it while its queue has not reached
 /// it (on the reference, whose queue is held), the reading says `NotYet` without lending a

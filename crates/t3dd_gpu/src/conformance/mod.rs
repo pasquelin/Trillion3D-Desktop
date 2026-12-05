@@ -48,7 +48,9 @@ use t3dd_reflect::shape::Fnv;
 use crate::backend::BackendOptions;
 use crate::backend::DeviceOptions;
 use crate::backend::objects::{NativeQueue, NativeWait};
-use crate::backend::submit::{BatchKind, BatchList, EncodeReport, NativeBatch, SkipReason};
+use crate::backend::submit::{
+    BatchKind, BatchList, EncodeReport, KeptBatch, NativeBatch, SkipReason,
+};
 use crate::conformance::cuts::AFTER_COPY;
 use crate::device::GpuDevice;
 use crate::memory::kinds::{
@@ -592,6 +594,13 @@ impl<'d> Stage<'d> {
         role: QueueRole,
         tapes: &[&CommandTape],
     ) -> Result<(NativeBatch, EncodeReport), CaseFailure> {
+        self.serve_made()?;
+        self.encode_unserved(role, tapes)
+    }
+
+    /// An object made since the last service point the stage played: a service point, then
+    /// every object made ready, as a game names them; nothing otherwise.
+    fn serve_made(&self) -> Result<(), CaseFailure> {
         if self.unserved.get() {
             service_point(self.device).map_err(|error| {
                 CaseFailure::refused("a service point outside the module is played", error)
@@ -609,7 +618,18 @@ impl<'d> Stage<'d> {
                 "made resident by the service point that follows its creation",
             )?;
         }
-        self.encode_unserved(role, tapes)
+        Ok(())
+    }
+
+    /// Makes the kept form of `tape` for the main queue, as a game makes one after its objects
+    /// are served (`serve_made`): the realization's answer, or a failure of the stage.
+    fn encode_kept(&self, tape: &CommandTape) -> Result<Result<KeptBatch, GpuError>, CaseFailure> {
+        self.serve_made()?;
+        Ok(self.device.backend_ref().encode_kept(
+            tape,
+            &self.device.handles(),
+            self.native(QueueRole::Main),
+        ))
     }
 
     /// Encodes `tapes` as `encode` does, without the service point that follows a creation:
@@ -848,6 +868,30 @@ mod tests {
     }
 
     #[test]
+    fn a_stage_serves_its_objects_before_a_kept_form() {
+        let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
+        let mut stage =
+            Stage::open(&device, PATIENCE).unwrap_or_else(|error| panic!("a stage: {error:?}"));
+        let filled = stage
+            .copy_buffer(16)
+            .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
+        let tape = stage
+            .copies(QueueRole::Main, |pass| {
+                pass.fill_buffer(whole(filled, 16), 0);
+                Ok(())
+            })
+            .unwrap_or_else(|error| panic!("a tape: {error:?}"));
+        // A kept form follows a service point, as a batch does: the background regions open.
+        let kept = stage
+            .encode_kept(&tape)
+            .unwrap_or_else(|error| panic!("the stage: {error:?}"))
+            .unwrap_or_else(|error| panic!("a kept form: {error}"));
+        assert!(device.begin_background_region().is_ok());
+        let backend = device.backend_ref();
+        assert!(backend.retire(kept.slot()).is_ok());
+    }
+
+    #[test]
     fn only_the_fill_of_a_word_waits_for_a_fill_of_words() {
         let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
         let Some(reference) = device.realization().downcast_ref::<ReferenceDevice>() else {
@@ -862,11 +906,10 @@ mod tests {
                 reason: SkipReason::PathBlocked
             }
         );
-        for case in [
-            ConformanceCase::BufferCopy,
-            ConformanceCase::OneByteFill,
-            ConformanceCase::OwnAllocationInItsCreationImage,
-        ] {
+        for case in ConformanceCase::ALL
+            .into_iter()
+            .filter(|case| *case != ConformanceCase::BufferFill)
+        {
             let outcome = play(&device, case, PATIENCE);
             assert!(
                 matches!(outcome, CaseOutcome::Played { .. }),
