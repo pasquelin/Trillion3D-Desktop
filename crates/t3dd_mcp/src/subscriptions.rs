@@ -34,7 +34,7 @@ use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use t3dd_command::codes;
+use t3dd_command::{EVENT_READ, codes};
 use t3dd_settings::SettingRef;
 
 use crate::host::{HostCall, McpHost};
@@ -47,8 +47,6 @@ pub(crate) const EVENTS_URI: &str = "t3dd://events/";
 const AFTER_QUERY: &str = "?after=";
 /// The type of the text of the resource of a topic: the page of `event.read`, as JSON.
 pub(crate) const EVENTS_MIME_TYPE: &str = "application/json";
-/// The command that reads events.
-pub(crate) const EVENT_READ: &str = "event.read";
 /// The command that lists the topics of events.
 pub(crate) const LIST_TOPICS: &str = "event.list_topics";
 /// The key of the `_meta` of a message of a stream that names its subscription.

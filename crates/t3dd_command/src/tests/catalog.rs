@@ -20,6 +20,30 @@ fn every_declaration_follows_the_rules() -> Outcome {
 }
 
 #[test]
+fn the_names_the_surfaces_read_are_commands_of_the_foundation() {
+    for name in [
+        crate::SESSION_INFO,
+        crate::COMMAND_LIST,
+        crate::COMMAND_SEARCH,
+        crate::COMMAND_DESCRIBE,
+        crate::JOB_WAIT,
+        crate::JOB_CANCEL,
+        crate::EVENT_READ,
+        crate::CONFIRMATION_LIST,
+        crate::CALL_BY_NAME,
+        crate::RUN_BATCH,
+    ] {
+        assert!(
+            crate::CORE_SET
+                .commands
+                .iter()
+                .any(|decl| decl.name == name),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn schemas_validate_examples() -> Outcome {
     let registry = registry()?;
     for decl in registry.decls() {

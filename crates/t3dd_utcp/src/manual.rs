@@ -55,7 +55,7 @@ pub const UTCP_VERSION: &str = "1.1.0";
 pub const TOKEN_VARIABLE: &str = "T3DD_TOKEN";
 
 /// The command whose answer is a stream: the one the `sse` template serves.
-pub const STREAMED_COMMAND: &str = "event.read";
+pub const STREAMED_COMMAND: &str = t3dd_command::EVENT_READ;
 
 /// The name of every call template: a provider name of UTCP takes letters, digits and
 /// underscores only; written so that the manual is the same bytes each time.

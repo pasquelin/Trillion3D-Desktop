@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use t3dd_base::PERMILLE;
-use t3dd_command::{CALL_BY_NAME, RUN_BATCH, codes};
+use t3dd_command::{CALL_BY_NAME, CONFIRMATION_LIST, EVENT_READ, JOB_CANCEL, RUN_BATCH, codes};
 
 use crate::host::{HostCall, McpHost, TraceContext};
 use crate::pages::{Catalogue, Page, UnknownCursor};
@@ -20,8 +20,8 @@ use crate::result::{Bounded, ToolAnswer, mirror};
 use crate::settings::{McpSettings, PagesInSession, TextMirror};
 use crate::settings_inbox::{Posted, SettingsInbox};
 use crate::subscriptions::{
-    EVENT_READ, EVENTS_MIME_TYPE, LIST_TOPICS, OPENED_NOW, Opening, Stream, Subscriptions,
-    WatchPace, WatchRead, beyond, number_of, past_bound, read_args, topic_of,
+    EVENTS_MIME_TYPE, LIST_TOPICS, OPENED_NOW, Opening, Stream, Subscriptions, WatchPace,
+    WatchRead, beyond, number_of, past_bound, read_args, topic_of,
 };
 
 /// The revision of MCP this server aims at: sessionless, `server/discover`, metadata in each
@@ -259,11 +259,6 @@ pub(crate) enum Completion {
     Cancelled(Option<String>),
 }
 
-/// The tool that cancels a job, for a `notifications/cancelled`.
-const CANCEL_TOOL: &str = "job.cancel";
-/// The tool that lists the confirmations waiting for a person: what the host says of a
-/// confirmation a client asks about again after an elicitation.
-const CONFIRMATIONS_TOOL: &str = "confirmation.list";
 /// The code of a call that waits for a person.
 const NEEDS_CONFIRMATION: &str = "command.needs_confirmation";
 /// The name of the argument of a wait, in any command that waits on demand (`job.wait`,
@@ -417,7 +412,7 @@ pub(crate) fn perform(host: &dyn McpHost, call: &PreparedCall) -> Vec<u8> {
         return opening.read_first(host);
     }
     let (name, args) = match &call.asked {
-        Some(_) => (CONFIRMATIONS_TOOL, "{}"),
+        Some(_) => (CONFIRMATION_LIST, "{}"),
         None => (call.name.as_str(), call.args.as_str()),
     };
     let mut host_call = HostCall::new(name, args);
@@ -460,7 +455,7 @@ pub(crate) fn call_failed() -> RpcError {
 pub(crate) fn cancel_job(host: &dyn McpHost, job: &str) {
     let args = json!({"id": job}).to_string();
     let _cancelled = catch_unwind(AssertUnwindSafe(|| {
-        host.call(&HostCall::new(CANCEL_TOOL, &args))
+        host.call(&HostCall::new(JOB_CANCEL, &args))
     }));
 }
 

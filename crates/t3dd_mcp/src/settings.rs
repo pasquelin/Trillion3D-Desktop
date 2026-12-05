@@ -7,7 +7,10 @@
 
 use t3dd_base::{KIB, MIB};
 use t3dd_command::grammar::check_command_name;
-use t3dd_command::{CALL_BY_NAME, Effect, Grants};
+use t3dd_command::{
+    CALL_BY_NAME, COMMAND_DESCRIBE, COMMAND_LIST, COMMAND_SEARCH, EVENT_READ, Effect, Grants,
+    JOB_WAIT, SESSION_INFO,
+};
 use t3dd_reflect::{
     Admitted, FieldDesc, LengthRange, NumericRange, Reflect, Reflected, VariantDesc, value_as,
 };
@@ -277,7 +280,7 @@ const DOMAINS_SETTING: &[&str] = &[name_of(McpSettings::DOMAINS)];
 
 /// The meta-tools of the mode `search`, always listed in that mode: what reaches the rest of the
 /// catalogue (§3.12.2, amendment 32 point 22).
-pub(crate) const META_TOOLS: &[&str] = &["command.search", "command.describe", CALL_BY_NAME];
+pub(crate) const META_TOOLS: &[&str] = &[COMMAND_SEARCH, COMMAND_DESCRIBE, CALL_BY_NAME];
 
 /// Bytes in a kibibyte, the unit of the foundation in the 32 bits of `mcp.pipe_bytes`. It fits
 /// 32 bits: the assertion makes the cast exact, at compile time.
@@ -289,10 +292,10 @@ const KIB_U32: u32 = {
 /// The default of `mcp.pinned`: the reads that orient an agent around the meta-tools of the
 /// mode `search`, in this order.
 fn default_pinned() -> SettingList<String> {
-    let names: Vec<String> = ["session.info", "command.list"]
+    let names: Vec<String> = [SESSION_INFO, COMMAND_LIST]
         .iter()
         .chain(META_TOOLS)
-        .chain(&["event.read", "job.wait"])
+        .chain(&[EVENT_READ, JOB_WAIT])
         .map(|name| (*name).to_owned())
         .collect();
     SettingList::of(&names)
