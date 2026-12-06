@@ -26,6 +26,13 @@ design = "docs/design/gpu.md"
 # test lets it go. Asked by a dev-dependency alone; a shipped game never has it, and it builds
 # nothing without the debug assertions, which no profile of delivery has.
 hold-on-gpu = []
+# For the tests of the other crates only (docs/design/gpu.md amendment 33 line 6): counts the time
+# the tables of the native objects take to be made and closed, read by `take_table_time`, which
+# the measure of the opening of `t3dd_gpu_metal` subtracts from each opening. Asked by a
+# dev-dependency alone; a shipped game never has it. Unlike `hold-on-gpu`, it is not held behind
+# the debug assertions too: the measure that reads it runs under the profile `bridge-alloc`,
+# without them, as a game shipped.
+table-measure = []
 
 # A boundary crate (docs/design/gpu.md §10, "Frontières non Rust"; DEC-083, DEC-086): it wraps
 # Metal and the presentation layer of the system, and nothing of the engine. Its library uses

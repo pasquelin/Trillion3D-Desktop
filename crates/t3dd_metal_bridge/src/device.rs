@@ -4827,14 +4827,14 @@ pub(crate) mod tests {
     /// whose `gpu.objects.*` are at their low bound, past the noise of DEC-103 (twice the larger
     /// interquartile range of the series) and one allowance alone: what the flat table makes at
     /// the opening, its places of 16 bytes written (a word and an empty object) and its arrays at
-    /// zero (`docs/design/gpu.md` amendment 33, DEC-306). The allowance is measured, in turn with the openings: the median of twenty
-    /// makings and closings of the table itself, of as many places as it holds more at the
-    /// defaults, its spread counted in the noise. Anything else that follows the capacity still fails: the
-    /// capacity is a reserve of names, never made. The medians and the ranges are said, for the
-    /// report. Run in the step `bridge-alloc` of
-    /// `tools/check.sh`, without debug assertions, as a game shipped. Faults seen failing, at the
-    /// chunks of the table before it was flat: every chunk of the table made at the opening;
-    /// flat, each place of an object let go at the closing.
+    /// zero (`docs/design/gpu.md` amendment 33, DEC-306). The allowance is measured, in turn with
+    /// the openings: the median of twenty makings and closings of the table itself, of as many
+    /// places as it holds more at the defaults, its spread counted in the noise. Anything else
+    /// that follows the capacity still fails: the capacity is a reserve of names, never made. The
+    /// medians and the ranges are said, for the report. Run in the step `bridge-alloc` of
+    /// `tools/check.sh`, without debug assertions, as a game shipped. Faults seen failing: at the
+    /// chunks of the table before it was flat, every chunk of the table made at the opening;
+    /// flat, an array more that follows the capacity, written at the opening.
     #[test]
     #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
     fn opening_cost_follows_the_objects_made() {

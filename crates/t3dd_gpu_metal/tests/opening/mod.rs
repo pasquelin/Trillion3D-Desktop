@@ -2,15 +2,12 @@
 //! the criterion in four series): the opening and the closing of the layer's device under Metal
 //! (the layer, the realization and the boundary together), timed, each in a fresh process when the
 //! series asks it. The test relaunches its own binary, on its own name, with the series in the
-//! variable `T3DD_OPENING_SERIES`: the child opens and closes once and says its time on its
-//! output. With the variable `T3DD_OPENING_PLACES` instead, the child makes and lets go of what
-//! the flat table of the boundary makes for the number of places the parent asks (the places the
-//! table holds more at the defaults of `gpu.objects.*` than at their low bound, not all of them):
-//! its arrays of words at zero, by the same maker of `t3dd_alloc`, the links of its stock of
-//! ranks, and its places of 16 bytes written one by one; it says that time, the allowance of
-//! `docs/design/gpu.md` amendment 33 (DEC-306).
+//! variable `T3DD_OPENING_SERIES`: the child opens and closes once and says on its output its
+//! time, and the time the boundary's table of the native objects took inside it to be made and
+//! closed (`t3dd_metal_bridge::take_table_time`, under the option `table-measure` of the
+//! dev-dependency): the allowance of `docs/design/gpu.md` amendment 33 line 6 (DEC-306), measured
+//! in the opening it is counted against.
 
-use core::mem::size_of;
 use core::time::Duration;
 use std::process::Command;
 use std::time::Instant;
@@ -24,17 +21,26 @@ use t3dd_gpu::{
 pub const OPENINGS: usize = 20;
 /// The variable that makes a run of the test a child: the series it opens once.
 const CHILD: &str = "T3DD_OPENING_SERIES";
-/// The variable that makes a run of the test a child that writes places: how many.
-pub const PLACES: &str = "T3DD_OPENING_PLACES";
-/// Fixed (test): what each word of a place written by [`make_places`] holds: not zero, so that
-/// the allocator cannot give the memory already zeroed without writing it, as the boundary's
-/// places (a word and an empty object) are written one by one.
-const PLACE_FILL: u64 = u64::MAX;
-/// The words of 64 bits of a place of the table of the boundary, from its own layout
-/// (`t3dd_metal_bridge::TABLE_PLACE_BYTES`, held to the table by a test of the boundary).
-const PLACE_WORDS: usize = t3dd_metal_bridge::TABLE_PLACE_BYTES / size_of::<u64>();
 /// What the child writes before its time, in nanoseconds.
 const SAID: &str = "opening-and-closing-ns ";
+/// What the child writes before the time of the boundary's table inside it, in nanoseconds.
+const TABLE_SAID: &str = "boundary-table-ns ";
+
+/// One opening and closing, timed in a fresh process.
+#[derive(Clone, Copy, Debug)]
+pub struct Opening {
+    /// The opening and the closing.
+    pub whole: Duration,
+    /// The making and the closing of the boundary's table of the native objects inside them.
+    pub table: Duration,
+}
+
+impl Opening {
+    /// The opening and the closing, less the boundary's table.
+    pub fn less_table(self) -> Duration {
+        self.whole.saturating_sub(self.table)
+    }
+}
 /// What the child writes on a machine without an adapter at the floor.
 const SKIPPED: &str = "opening-skipped";
 
@@ -112,48 +118,20 @@ pub fn timed_opening(
     began.elapsed()
 }
 
-/// Makes what the flat table of the boundary makes for `places` places
-/// (`docs/design/gpu.md` amendment 26 line 4 (e), amendment 33): its arrays of words at zero, by
-/// the maker of `t3dd_alloc` the table uses, the stock of its ranks, and its places of 16 bytes
-/// written in a memory asked now; then lets go of all of it: the time of both.
-fn make_places(places: usize) -> Duration {
-    let ranks = u32::try_from(places).unwrap_or_else(|_| panic!("{places} places past a rank"));
-    let began = Instant::now();
-    let words: Vec<_> = (0..t3dd_metal_bridge::TABLE_WORDS_AT_ZERO)
-        .map(|_| {
-            t3dd_alloc::zeroed_atomics_u64(places).unwrap_or_else(|refused| panic!("{refused:?}"))
-        })
-        .collect();
-    let half_words: Vec<_> = (0..t3dd_metal_bridge::TABLE_HALF_WORDS_AT_ZERO)
-        .map(|_| {
-            t3dd_alloc::zeroed_atomics_u32(places).unwrap_or_else(|refused| panic!("{refused:?}"))
-        })
-        .collect();
-    let stock =
-        t3dd_collections::RankStock::new(ranks).unwrap_or_else(|refused| panic!("{refused:?}"));
-    let written = vec![PLACE_FILL; places.saturating_mul(PLACE_WORDS)];
-    drop(std::hint::black_box((words, half_words, stock, written)));
-    began.elapsed()
-}
-
-/// When this run is a child: opens and closes once, or writes the places asked, says the time,
-/// and gives true.
+/// When this run is a child: opens and closes once, says the time and the time of the boundary's
+/// table inside it, and gives true.
 pub fn child_opening() -> bool {
-    if let Some(places) = std::env::var(PLACES)
-        .ok()
-        .and_then(|places| places.parse::<usize>().ok())
-    {
-        println!("{SAID}{}", make_places(places).as_nanos());
-        return true;
-    }
     let Ok(name) = std::env::var(CHILD) else {
         return false;
     };
     let series = Series::named(&name).unwrap_or_else(|| panic!("no series named {name:?}"));
     match metal_system() {
         Some((mut system, adapter)) => {
+            // The count set back to zero: the process made no table before this opening.
+            let _ = t3dd_metal_bridge::take_table_time();
             let time = timed_opening(&mut system, adapter, &series.options());
-            println!("{SAID}{}", time.as_nanos());
+            let table = t3dd_metal_bridge::take_table_time();
+            println!("{SAID}{} {TABLE_SAID}{}", time.as_nanos(), table.as_nanos());
         }
         None => println!("{SKIPPED}"),
     }
@@ -161,18 +139,11 @@ pub fn child_opening() -> bool {
 }
 
 /// The times of `series`, each opening in a fresh process: the binary of this test relaunched on
-/// the test `test`. `None` on a machine without an adapter at the floor.
-pub fn fresh_series(test: &str, series: Series) -> Option<Vec<Duration>> {
-    fresh_runs(test, CHILD, series.name())
-}
-
-/// The times of twenty children, the binary of this test relaunched on the test `test` with the
-/// variable `variable` at `value`. `None` if a child says the machine has no adapter at the
-/// floor.
-pub fn fresh_runs(test: &str, variable: &str, value: &str) -> Option<Vec<Duration>> {
+/// the test `test`, twenty times. `None` on a machine without an adapter at the floor.
+pub fn fresh_series(test: &str, series: Series) -> Option<Vec<Opening>> {
     let binary =
         std::env::current_exe().unwrap_or_else(|error| panic!("the binary of the test: {error}"));
-    let mut times = Vec::with_capacity(OPENINGS);
+    let mut openings = Vec::with_capacity(OPENINGS);
     for _ in 0..OPENINGS {
         let output = Command::new(&binary)
             .args([
@@ -182,26 +153,31 @@ pub fn fresh_runs(test: &str, variable: &str, value: &str) -> Option<Vec<Duratio
                 "--nocapture",
                 "--test-threads=1",
             ])
-            .env(variable, value)
+            .env(CHILD, series.name())
             .output()
             .unwrap_or_else(|error| panic!("the child runs: {error}"));
         let said = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success(),
-            "the child {variable}={value}: {said}\n{}",
+            "the child of {series:?}: {said}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
         if said.contains(SKIPPED) {
             return None;
         }
-        let nanos = said
-            .lines()
-            .find_map(|line| line.split_once(SAID))
-            .and_then(|(_, nanos)| nanos.split_whitespace().next()?.parse::<u64>().ok())
-            .unwrap_or_else(|| panic!("the child says its time: {said}"));
-        times.push(Duration::from_nanos(nanos));
+        let read = |what: &str| {
+            said.lines()
+                .find_map(|line| line.split_once(what))
+                .and_then(|(_, nanos)| nanos.split_whitespace().next()?.parse::<u64>().ok())
+                .map(Duration::from_nanos)
+                .unwrap_or_else(|| panic!("the child says {what:?}: {said}"))
+        };
+        openings.push(Opening {
+            whole: read(SAID),
+            table: read(TABLE_SAID),
+        });
     }
-    Some(times)
+    Some(openings)
 }
 
 /// The median and the interquartile range of `times`.

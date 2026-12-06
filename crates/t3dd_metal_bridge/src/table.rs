@@ -290,21 +290,32 @@ impl<T> Place<T> {
     }
 }
 
-/// Fixed (format): the bytes of a place of the table of the native objects: its word and its
-/// object. What a measure of the opening outside this crate makes for each place
-/// (`docs/design/gpu.md` amendment 33 line 6); held to the table by
-/// `the_layout_the_measures_copy_is_the_table_s`.
-pub const TABLE_PLACE_BYTES: usize = 16;
+// A place is aligned on its size: it never straddles two lines of memory.
+const _: () = assert!(core::mem::align_of::<Place<()>>() == size_of::<Place<()>>());
 
-/// Fixed (format): the arrays of words of 64 bits the table of the native objects asks at zero
-/// (the epoch of a retirement, the point of a first step), beside its places: for the same
-/// measure.
-pub const TABLE_WORDS_AT_ZERO: usize = 2;
+/// The time the tables of the native objects of this process took to be made and closed, since
+/// the last [`take_table_time`], in nanoseconds: what the measure of the opening of
+/// `t3dd_gpu_metal` subtracts from each opening, so that its allowance is the boundary's table
+/// alone, measured where it is made (`docs/design/gpu.md` amendment 33 line 6). Under the option
+/// `table-measure`, asked by the tests of other crates alone; written off the image only.
+#[cfg(feature = "table-measure")]
+static TABLE_TIME_NS: AtomicU64 = AtomicU64::new(0);
 
-/// Fixed (format): the arrays of words of 32 bits it asks at zero (the dependants, the slot
-/// named, the link of the published), beside the links of its stock of ranks: for the same
-/// measure.
-pub const TABLE_HALF_WORDS_AT_ZERO: usize = 3;
+/// Adds the time since `began` to [`TABLE_TIME_NS`].
+#[cfg(feature = "table-measure")]
+fn count_table_time(began: std::time::Instant) {
+    let nanos = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    TABLE_TIME_NS.fetch_add(nanos, Ordering::Relaxed);
+}
+
+/// The time the tables of the native objects of this process took to be made and closed since
+/// the last call, and the count set back to zero: their making, the objects they still held let
+/// go and their arrays freed (the links of their stock of ranks freed just after, not counted).
+/// Under the option `table-measure`, for the measure of the opening of `t3dd_gpu_metal` alone.
+#[cfg(feature = "table-measure")]
+pub fn take_table_time() -> std::time::Duration {
+    std::time::Duration::from_nanos(TABLE_TIME_NS.swap(0, Ordering::Relaxed))
+}
 
 /// The table of the native objects of one device: per slot, its place (its word and its object,
 /// side by side) and its other words, each in a flat array indexed by the rank.
@@ -408,6 +419,16 @@ impl<T> NativeTable<T> {
     /// rank can count (`gpu.invalid_description`), or if the memory of its places, of an array of
     /// words or of its stock of ranks is refused (`gpu.processor_memory_refused`).
     pub(crate) fn new(epochs: Arc<Epochs>, capacity: usize) -> Result<Self, BridgeError> {
+        #[cfg(feature = "table-measure")]
+        let began = std::time::Instant::now();
+        let made = Self::make(epochs, capacity);
+        #[cfg(feature = "table-measure")]
+        count_table_time(began);
+        made
+    }
+
+    /// [`NativeTable::new`], its time not counted.
+    fn make(epochs: Arc<Epochs>, capacity: usize) -> Result<Self, BridgeError> {
         let ranks = rank_of(capacity);
         if capacity == 0 || ranks == NO_RANK {
             return Err(BridgeError::InvalidDescription);
@@ -930,9 +951,22 @@ impl<T> Drop for NativeTable<T> {
     /// every place would pay, for each, the readers' check of `arc-swap`, even on an empty one:
     /// the bulk of a closing at the defaults (`docs/plan/decisions.md` DEC-288).
     fn drop(&mut self) {
+        #[cfg(feature = "table-measure")]
+        let began = std::time::Instant::now();
         let served = self.served();
         for place in &self.places[..served] {
             drop(place.object.swap(None));
+        }
+        // The arrays freed here, inside the time counted, rather than after this call.
+        #[cfg(feature = "table-measure")]
+        {
+            drop(core::mem::take(&mut self.places));
+            drop(core::mem::take(&mut self.retired_at));
+            drop(core::mem::take(&mut self.step_points));
+            drop(core::mem::take(&mut self.dependants));
+            drop(core::mem::take(&mut self.holds));
+            drop(core::mem::take(&mut self.pending_next));
+            count_table_time(began);
         }
     }
 }
@@ -1459,9 +1493,11 @@ mod tests {
     /// times. Each refusal is `gpu.table_full`, and is met with no slot free at its instant: the
     /// slots kept, counted by every thread after each taking it keeps, leave at most one slot per
     /// other thread uncounted (the one it takes to give back, or is taking to keep), seven of
-    /// eight. At the end, every rank is kept once. Faults seen failing: a
-    /// refusal while ten slots are free (slots left at a refusal); a reservation dropped that does
-    /// not give its rank back.
+    /// eight. At the end, every rank is kept once. Faults seen failing: a refusal while ten slots
+    /// are free (slots left at a refusal); a reservation dropped that does not give its rank back.
+    /// The bound cannot see a refusal made by mistake while fewer than eight slots are free: that
+    /// no rank is refused while one is free is proved by `a_stock_is_proved_under_the_model_checker`
+    /// (`crates/t3dd_collections/src/rank_stock.rs`), with the second look of `RankStock::take`.
     #[test]
     fn a_table_refuses_no_creation_while_a_slot_is_left() {
         /// The threads that create together.
@@ -1530,36 +1566,6 @@ mod tests {
             );
             assert_eq!(held.into_inner(), capacity);
         }
-    }
-
-    /// `the_layout_the_measures_copy_is_the_table_s` (`docs/design/gpu.md` amendment 33 line 6):
-    /// what the measure of the opening of the layer makes for each place, from the constants of
-    /// this crate, is what the table makes: a place of [`TABLE_PLACE_BYTES`], aligned on them, and
-    /// per slot [`TABLE_WORDS_AT_ZERO`] words of 64 bits, [`TABLE_HALF_WORDS_AT_ZERO`] of 32 bits
-    /// and the link of 32 bits of its stock of ranks, read in the bytes a table asks per slot more
-    /// (two tables, of `N` and of `2 N` slots). Fault seen failing: an array of words more.
-    #[test]
-    fn the_layout_the_measures_copy_is_the_table_s() {
-        /// The slots of the smaller table.
-        const SLOTS: usize = 4_096;
-        /// The bytes of a word, of a half word.
-        const WORD: usize = 8;
-        const HALF_WORD: usize = 4;
-        assert_eq!(size_of::<Place<Probe>>(), TABLE_PLACE_BYTES);
-        assert_eq!(core::mem::align_of::<Place<Probe>>(), TABLE_PLACE_BYTES);
-        let epochs = epochs(1, 8);
-        let asked = |slots: usize| {
-            allocation_counter::measure(|| {
-                drop(NativeTable::<Probe>::new(Arc::clone(&epochs), slots).must());
-            })
-            .bytes_total
-        };
-        let per_slot = (asked(2 * SLOTS) - asked(SLOTS)) / SLOTS as u64;
-        let expected = TABLE_PLACE_BYTES
-            + TABLE_WORDS_AT_ZERO * WORD
-            + TABLE_HALF_WORDS_AT_ZERO * HALF_WORD
-            + HALF_WORD;
-        assert_eq!(per_slot, expected as u64);
     }
 
     /// `places_refused_are_a_memory_missing`: places whose memory cannot be had are refused as

@@ -110,10 +110,9 @@ pub use surface::{
     MainThreadMarker, SurfaceCounters, SurfaceImage, SurfaceTimes, create_surface, main_thread,
     media_time,
 };
-pub use table::{
-    NativeSlot, NotYet, ReleaseRefusal, TABLE_HALF_WORDS_AT_ZERO, TABLE_PLACE_BYTES,
-    TABLE_WORDS_AT_ZERO, prime_this_thread,
-};
+#[cfg(feature = "table-measure")]
+pub use table::take_table_time;
+pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
 pub use times::{HISTORY_PARTS, PresentedKind, PresentedTime, PresentedTimesMode};
 pub use upload::{
     RegionOutcome, RetireOutcome, SliceRefused, UploadFull, UploadRing, UploadSlice,
