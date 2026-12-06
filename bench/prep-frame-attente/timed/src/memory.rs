@@ -15,8 +15,7 @@
 
 use crate::stats;
 use crate::{Line, NS_PER_SECOND, nanos};
-use bench_runner::ParamsReader;
-use bench_runner::{Gap, SplitMix64};
+use bench_runner::{Gap, ParamsReader, SplitMix64};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

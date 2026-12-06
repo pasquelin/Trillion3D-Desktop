@@ -12,8 +12,7 @@
 
 use crate::stats;
 use crate::{Line, NS_PER_US, load, nanos};
-use bench_runner::ParamsReader;
-use bench_runner::SplitMix64;
+use bench_runner::{ParamsReader, SplitMix64};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};

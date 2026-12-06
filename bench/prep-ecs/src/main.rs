@@ -82,8 +82,8 @@ mod derive;
 mod stats;
 
 use bench_runner::{
-    Bench, Context, PINNED_RELEASE, PINNED_RELEASE_STRIP, SplitMix64, Stop, command_line,
-    output_of, setting_text, text, text_in, whole_setting,
+    Bench, Context, SplitMix64, Stop, command_line, output_of, pinned_release_stripped,
+    setting_text, text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -507,7 +507,7 @@ fn build_args(variant: &Variant, cpu: &str) -> Vec<String> {
         format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={cpu}\"]"),
     ];
     // Every key `loops/Cargo.toml` writes, `strip` among them.
-    for setting in PINNED_RELEASE.into_iter().chain([PINNED_RELEASE_STRIP]) {
+    for setting in pinned_release_stripped() {
         args.extend(["--config".to_owned(), setting.to_owned()]);
     }
     if !variant.features.is_empty() {
@@ -1076,8 +1076,10 @@ mod tests {
     #[test]
     fn the_pinned_profile_is_the_one_of_the_loops() {
         let manifest = include_str!("../loops/Cargo.toml");
-        let pinned = [PINNED_RELEASE.as_slice(), &[PINNED_RELEASE_STRIP]].concat();
-        assert_eq!(pinned_profile_mismatch(manifest, "release", &pinned), None);
+        assert_eq!(
+            pinned_profile_mismatch(manifest, "release", &pinned_release_stripped()),
+            None
+        );
     }
 
     #[test]

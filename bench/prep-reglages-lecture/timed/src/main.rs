@@ -19,8 +19,7 @@ mod forms;
 mod harness;
 mod stats;
 
-use bench_runner::ParamsReader;
-use bench_runner::SplitMix64;
+use bench_runner::{ParamsReader, SplitMix64};
 use forms::Form;
 use harness::{Column, Kept, Ran, Run, Writer, Writing, run_series};
 use serde_json::{Value, json};

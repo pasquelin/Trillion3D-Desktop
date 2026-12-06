@@ -12,8 +12,7 @@
 use crate::forms::Rate;
 use crate::span::LARGEST_NOMINAL;
 use crate::stats::{nanos, series, stream, tag};
-use bench_runner::ParamsReader;
-use bench_runner::{clock_step_changes, clock_step_ns};
+use bench_runner::{ParamsReader, clock_step_changes, clock_step_ns};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::time::Instant;

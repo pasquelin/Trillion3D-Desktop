@@ -12,8 +12,7 @@
 
 use crate::stats;
 use crate::{NS_PER_SECOND, class, load, nanos, thread_cpu};
-use bench_runner::ParamsReader;
-use bench_runner::{Gap, SplitMix64};
+use bench_runner::{Gap, ParamsReader, SplitMix64};
 use serde_json::{Value, json};
 use spin_sleep::{SpinSleeper, SpinStrategy};
 use std::sync::atomic::{AtomicBool, Ordering};

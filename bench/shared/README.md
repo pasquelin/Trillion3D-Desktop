@@ -65,7 +65,8 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   du moteur (`Cargo.toml` de la racine, T-BUILD-1) sans `strip`, en réglages `--config` qu'un
   banc redonne à son build, un fichier de configuration de Cargo ne pouvant plus le changer ;
   `PINNED_RELEASE_STRIP`, `strip` en plus, pour un banc qui lit une taille ou garde chaque clé
-  de son manifeste (`prep-ecs`, `prep-reglages-formats`, `prep-commandes-compilation`). L'essai
+  de son manifeste (`prep-ecs`, `prep-reglages-formats`, `prep-commandes-compilation`), qui
+  prennent les deux ensemble par `pinned_release_stripped()`. L'essai
   `the_pinned_release_is_the_engine_s` le tient égal au profil de la racine (une clé épinglée
   que la racine n'écrit pas vaut le défaut de Cargo). Servent : `prep-commandes-common` (et
   les bancs qui passent par lui), `prep-ecs`, `prep-frame-attente`, `prep-maths`,

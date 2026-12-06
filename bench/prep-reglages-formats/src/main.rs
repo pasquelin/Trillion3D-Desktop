@@ -46,9 +46,9 @@
 mod summary;
 
 use bench_runner::{
-    Bench, Context, PINNED_RELEASE, PINNED_RELEASE_STRIP, Resolved, RunFolder, SplitMix64, Stop,
-    bench_folder, command_line, given_folder, mode_setting, noise_rule_text, output_of,
-    setting_text, text_in, whole_setting,
+    Bench, Context, Resolved, RunFolder, SplitMix64, Stop, bench_folder, command_line,
+    given_folder, mode_setting, noise_rule_text, output_of, pinned_release_stripped, setting_text,
+    text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -140,15 +140,6 @@ const BASES: [(&str, Option<&str>); 2] = [
     (summary::F6_JUDGED_BASE, None),
 ];
 
-/// The release profile of `work/Cargo.toml` and `minimal/Cargo.toml`, given again by
-/// `--config` (`bench_runner::PINNED_RELEASE`), and `strip` with it: F6 reads a size, which it
-/// changes.
-fn pinned_release() -> Vec<&'static str> {
-    PINNED_RELEASE
-        .into_iter()
-        .chain([PINNED_RELEASE_STRIP])
-        .collect()
-}
 /// The development profile of the root (`[profile.dev]`, `[profile.dev.package."*"]`), the one
 /// C-1 measures, given again by `--config` for F5.
 const PINNED_DEV: [&str; 5] = [
@@ -322,7 +313,9 @@ fn work_build_args(variant: &Variant) -> Vec<String> {
     ]
     .map(str::to_owned)
     .to_vec();
-    args.extend(configs(&pinned_release()));
+    // The release profile of `work/Cargo.toml` and `minimal/Cargo.toml`, `strip` with it: F6
+    // reads a size, which it changes.
+    args.extend(configs(&pinned_release_stripped()));
     if !variant.features.is_empty() {
         args.extend(["--features".to_owned(), variant.features.to_owned()]);
     }
@@ -352,7 +345,7 @@ fn minimal_build_args(features: &str, release: bool, target: &Path) -> Vec<Strin
     }
     args.extend(["--target-dir".to_owned(), target.display().to_string()]);
     args.extend(if release {
-        configs(&pinned_release())
+        configs(&pinned_release_stripped())
     } else {
         configs(&PINNED_DEV)
     });
@@ -1142,7 +1135,7 @@ mod tests {
                 .unwrap_or_default()
         };
         let root = read("../../Cargo.toml");
-        let release = pinned_release();
+        let release = pinned_release_stripped();
         for (header, pinned, prefix) in [
             ("[profile.release]", &release[..], "profile.release."),
             ("[profile.dev]", &PINNED_DEV[..], "profile.dev."),
@@ -1293,7 +1286,7 @@ mod tests {
         let release = minimal_build_args("", true, Path::new("/t"));
         assert_eq!(
             release.iter().filter(|a| *a == "--config").count(),
-            pinned_release().len()
+            pinned_release_stripped().len()
         );
         assert!(release.contains(&"profile.release.strip=\"symbols\"".to_owned()));
         assert!(!release.contains(&"--features".to_owned()));

@@ -24,6 +24,15 @@ pub const PINNED_RELEASE: [&str; 7] = [
 /// that reads the size of what it builds, beside [`PINNED_RELEASE`].
 pub const PINNED_RELEASE_STRIP: &str = "profile.release.strip=\"symbols\"";
 
+/// [`PINNED_RELEASE`], then [`PINNED_RELEASE_STRIP`]: every key of the release profile, for a
+/// bench that reads a size or pins each key its manifest writes.
+pub fn pinned_release_stripped() -> Vec<&'static str> {
+    PINNED_RELEASE
+        .into_iter()
+        .chain([PINNED_RELEASE_STRIP])
+        .collect()
+}
+
 /// The fewest keys of a profile [`pinned_profile_mismatch`] checks: a table that writes fewer
 /// was not read as a profile.
 #[cfg(any(test, feature = "test-support"))]
@@ -98,10 +107,14 @@ mod tests {
     #[test]
     fn the_pinned_release_is_the_engine_s() {
         let root = include_str!("../../../Cargo.toml");
-        let mut pinned = PINNED_RELEASE.to_vec();
-        assert_eq!(pinned_profile_mismatch(root, "release", &pinned), None);
-        pinned.push(PINNED_RELEASE_STRIP);
-        assert_eq!(pinned_profile_mismatch(root, "release", &pinned), None);
+        assert_eq!(
+            pinned_profile_mismatch(root, "release", &PINNED_RELEASE),
+            None
+        );
+        assert_eq!(
+            pinned_profile_mismatch(root, "release", &pinned_release_stripped()),
+            None
+        );
         let written = profile_table(root, "[profile.release]");
         for setting in PINNED_RELEASE {
             let pin = setting
