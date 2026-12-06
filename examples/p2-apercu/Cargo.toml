@@ -80,7 +80,10 @@ t3dd_controls = { path = "../../crates/t3dd_controls" }
 allocation-counter = { workspace = true }
 # For the tests only: the aids of the tests of the controls (the counts of the text laid out and
 # of the walks through a panel of categories, the place of a part, the pixels of a canvas, the
-# kit of the tests), so that the tests of the editor prove what they lay out; never in the program.
+# kit of the tests), so that the tests of the editor prove what they lay out. Cargo turns the option
+# on for every target of a build that also builds the tests (`cargo test`, or `--all-targets`): the
+# program built there holds the aids, unused. A build shipped (`cargo build`, `cargo run`, with or
+# without `--release`, no test built) never turns it on, and holds none of it.
 t3dd_controls = { path = "../../crates/t3dd_controls", features = ["test-support"] }
 
 [lints]

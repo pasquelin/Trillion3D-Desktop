@@ -34,7 +34,9 @@ initial-state = { development = "on", shipped = "on" }
 # For the tests of another crate only (the editor's, asked by its dependencies of tests): the aids
 # of the tests of the controls opened to them (the counts of the text laid out and of the walks
 # through a panel of categories, the place of a part, the pixels of a canvas, the kit of the
-# tests). No dependency; never asked by a build shipped, which holds none of it.
+# tests). No dependency. A build that also builds the editor's tests (`cargo test`, or
+# `--all-targets`) turns it on for the editor's program too, unused there; a build shipped builds
+# no test, never turns it on, and holds none of it.
 [features]
 test-support = []
 
