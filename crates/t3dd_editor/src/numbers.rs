@@ -28,3 +28,6 @@ pub(crate) const QUADRUPLE: i64 = 4;
 
 /// Fixed (math): the two halves of a length, in double precision ([`HALVES`]).
 pub(crate) const HALVES_F64: f64 = 2.0;
+
+/// Fixed (math): a length taken twice, in double precision ([`TWICE`]).
+pub(crate) const TWICE_F64: f64 = 2.0;

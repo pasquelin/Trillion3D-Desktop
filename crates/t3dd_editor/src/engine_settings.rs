@@ -530,6 +530,8 @@ pub(crate) struct FollowedSets {
     pub(crate) navigation: Followed<crate::settings::NavigationSettings>,
     pub(crate) camera: Followed<crate::settings::CameraSettings>,
     pub(crate) full_screen: Followed<crate::settings::FullScreenSettings>,
+    pub(crate) chart: Followed<crate::settings::ChartValues>,
+    pub(crate) chart_light: Followed<crate::settings::ChartLightValues>,
     pub(crate) appearance: Followed<crate::settings::LookSettings>,
     pub(crate) look: Followed<LookValues>,
     pub(crate) light: Followed<t3dd_controls::variants::LightValues>,
@@ -558,6 +560,8 @@ impl FollowedSets {
             navigation: Followed::of(registry, own::NavigationSettings::DECL)?,
             camera: Followed::of(registry, own::CameraSettings::DECL)?,
             full_screen: Followed::of(registry, own::FullScreenSettings::DECL)?,
+            chart: Followed::of(registry, own::ChartValues::DECL)?,
+            chart_light: Followed::of(registry, own::ChartLightValues::DECL)?,
             appearance: Followed::of(registry, own::LookSettings::DECL)?,
             look: Followed::of(registry, LookValues::DECL)?,
             light: Followed::of(registry, t3dd_controls::variants::LightValues::DECL)?,
@@ -584,18 +588,25 @@ impl FollowedSets {
     /// theme when it is light, or the system's appearance is light under `system`; the compact
     /// density), an accent picked derived into its family. Off the images.
     pub(crate) fn look_values(&self, system_dark: bool) -> LookValues {
-        use crate::settings::{Density, Theme};
+        use crate::settings::Density;
         let appearance = self.appearance.now();
-        let light = match appearance.theme {
-            Theme::Dark => false,
-            Theme::Light => true,
-            Theme::System => !system_dark,
-        };
+        let light = self.light(system_dark);
         let compact = appearance.density == Density::Compact;
         self.look.now().themed(
             light.then(|| self.light.now()),
             compact.then(|| self.compact.now()),
         )
+    }
+
+    /// Whether the window is in the light theme: set so, or `system` on a system that is not dark
+    /// (`system_dark`).
+    pub(crate) fn light(&self, system_dark: bool) -> bool {
+        use crate::settings::Theme;
+        match self.appearance.now().theme {
+            Theme::Dark => false,
+            Theme::Light => true,
+            Theme::System => !system_dark,
+        }
     }
 
     /// Whether the motions of the interface are cut: as `editor.look.reduce_motion` says, set by
@@ -628,6 +639,8 @@ impl FollowedSets {
             &mut self.navigation,
             &mut self.camera,
             &mut self.full_screen,
+            &mut self.chart,
+            &mut self.chart_light,
             &mut self.appearance,
             &mut self.look,
             &mut self.light,

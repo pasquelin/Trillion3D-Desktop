@@ -297,7 +297,7 @@ mod tests {
     /// as far as a second of flight; the head turns right with the mouse; right and up close in.
     #[test]
     fn a_drag_moves_the_camera_the_way_and_as_fast_as_the_web_editor() {
-        let camera = Camera::START;
+        let camera = Camera::start();
         let (scale, height) = (2.0, 800.0);
         let Action::Camera(across, up, closer) = Gesture::Orbit.action(
             (height, 0.0),

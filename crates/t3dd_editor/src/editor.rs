@@ -18,12 +18,6 @@ use crate::space::Viewport;
 use crate::theme::{self, px};
 use crate::ui::Rect;
 
-/// The width the document keeps at least, in points: narrower, a column hides.
-pub(crate) const MIN_DOCUMENT_POINTS: f64 = 320.0;
-
-/// The least and the most share of the right column its first half takes.
-pub(crate) const SPLIT_RANGE: (f64, f64) = (0.1, 0.9);
-
 /// The sizes of the zones, in points: the left column, the right column, the low zone, the share
 /// of the right column its top half takes, and the share of the low band its start takes when it
 /// runs in two halves. A drag on an edge changes them.
@@ -43,16 +37,18 @@ pub(crate) struct Sizes {
 
 impl Sizes {
     /// The sizes at the opening.
-    pub(crate) const OPENING: Self = Self {
-        left: theme::LEFT_COLUMN,
-        right: theme::RIGHT_COLUMN,
-        low: theme::LOW_ZONE,
-        split: theme::RIGHT_SPLIT,
-        low_split: theme::LOW_SPLIT,
-        left_split: theme::LEFT_SPLIT,
-        start_split: theme::LOW_HALF_SPLIT,
-        end_split: theme::LOW_HALF_SPLIT,
-    };
+    pub(crate) fn opening() -> Self {
+        Self {
+            left: theme::chart().left_column,
+            right: theme::chart().right_column,
+            low: theme::chart().low_zone,
+            split: theme::chart().right_split,
+            low_split: theme::chart().low_split,
+            left_split: theme::chart().left_split,
+            start_split: theme::chart().low_half_split,
+            end_split: theme::chart().low_half_split,
+        }
+    }
 }
 
 /// Where each zone goes in an image, in pixels.
@@ -206,8 +202,11 @@ fn side_by_side(
 ) -> (Option<Rect>, Option<Rect>) {
     match (first_open, second_open) {
         (true, true) => {
-            let first =
-                ((whole.width - gutter) as f64 * share.clamp(SPLIT_RANGE.0, SPLIT_RANGE.1)) as i64;
+            let first = ((whole.width - gutter) as f64
+                * share.clamp(
+                    crate::theme::chart().split_range.0,
+                    crate::theme::chart().split_range.1,
+                )) as i64;
             (
                 Some(Rect::new(whole.x, whole.y, first, whole.height)),
                 Some(Rect::new(
@@ -257,22 +256,22 @@ fn arrange_open(
     let p = |points: f64| px(points, scale);
     let gutter = p(theme::GUTTER);
     let header = Rect::new(0, 0, width, theme::header_band(scale).min(height));
-    let status_height = p(theme::STATUS_BAR).min((height - header.height).max(0));
+    let status_height = p(theme::chart().status_bar).min((height - header.height).max(0));
     let status = Rect::new(0, height - status_height, width, status_height);
-    let rail = p(theme::RAIL).min(width / crate::numbers::HALVES);
+    let rail = p(theme::chart().rail).min(width / crate::numbers::HALVES);
     let rails_height = (status.y - header.bottom()).max(0);
     let left_rail = Rect::new(0, header.bottom(), rail, rails_height);
     let right_rail = Rect::new(width - rail, header.bottom(), rail, rails_height);
     // The panels start right under the band of the header (its own air under its line is their
     // room), and keep a gutter from the status bar.
-    let padding = p(theme::COLUMNS_PADDING).min(rails_height / crate::numbers::QUARTERS);
+    let padding = p(theme::chart().columns_padding).min(rails_height / crate::numbers::QUARTERS);
     let top = header.bottom();
     let bottom = status.y - padding;
     let middle_height = (bottom - top).max(0);
     let (inner_left, inner_right) = (left_rail.right(), right_rail.x);
     let room = (inner_right - inner_left).max(0);
-    let least = p(MIN_DOCUMENT_POINTS);
-    let column = |points: f64| p(points.max(theme::COLUMN_LEAST));
+    let least = p(crate::theme::chart().min_document_points);
+    let column = |points: f64| p(points.max(theme::chart().column_least));
     // The right column first, then the left one, each when the document keeps its least width.
     let right_open = open(PanelZone::RightTop) || open(PanelZone::RightBottom);
     let right_width = column(sizes.right);
@@ -294,7 +293,7 @@ fn arrange_open(
         end_halves.0 || end_halves.1,
     );
     let low_height =
-        p(sizes.low.max(theme::COLUMN_LEAST)).min(middle_height / crate::numbers::HALVES);
+        p(sizes.low.max(theme::chart().column_least)).min(middle_height / crate::numbers::HALVES);
     let band_y = bottom - low_height;
     let right_height = if end_open {
         (band_y - gutter - top).max(0)
@@ -307,8 +306,11 @@ fn arrange_open(
         bottom_open,
     ) {
         (true, true) => {
-            let first =
-                ((whole.height - gutter) as f64 * split.clamp(SPLIT_RANGE.0, SPLIT_RANGE.1)) as i64;
+            let first = ((whole.height - gutter) as f64
+                * split.clamp(
+                    crate::theme::chart().split_range.0,
+                    crate::theme::chart().split_range.1,
+                )) as i64;
             (
                 Some(Rect::new(whole.x, whole.y, whole.width, first)),
                 Some(Rect::new(
@@ -370,7 +372,7 @@ fn arrange_open(
         (centre_right - document_x).max(0),
         upper_height,
     );
-    let tab = p(theme::TAB).min(document.height);
+    let tab = p(theme::chart().tab).min(document.height);
     let view = Rect::new(
         document.x,
         document.y + tab,
@@ -444,11 +446,11 @@ mod tests {
                 (160.0, 100.0),
             ] {
                 let size = ((width * scale) as u32, (height * scale) as u32);
-                let zones = arrange(size, scale, &editor, Sizes::OPENING);
+                let zones = arrange(size, scale, &editor, Sizes::opening());
                 assert_eq!(zones.check(size.0, size.1), Ok(()), "{size:?}");
             }
             let size = ((1600.0 * scale) as u32, (1000.0 * scale) as u32);
-            let zones = arrange(size, scale, &editor, Sizes::OPENING);
+            let zones = arrange(size, scale, &editor, Sizes::opening());
             let (Some(palette), Some(tree), Some(low)) =
                 (zones.left, zones.right_top, zones.low_start)
             else {
@@ -472,7 +474,7 @@ mod tests {
             .layout
             .place(PanelId::Files, PanelZone::LeftBottom, 0);
         editor.set_open(PanelId::Files, true);
-        let zones = arrange((1440, 900), 1.0, &editor, Sizes::OPENING);
+        let zones = arrange((1440, 900), 1.0, &editor, Sizes::opening());
         let (Some(first), Some(second)) = (zones.left, zones.left_bottom) else {
             panic!("the two halves of the left column");
         };
@@ -484,7 +486,7 @@ mod tests {
         assert_eq!(zones.check(1440, 900), Ok(()));
         // The palette closed: the files take the column whole.
         editor.set_open(PanelId::Palette, false);
-        let zones = arrange((1440, 900), 1.0, &editor, Sizes::OPENING);
+        let zones = arrange((1440, 900), 1.0, &editor, Sizes::opening());
         assert_eq!(zones.left, None);
         assert_eq!(zones.left_bottom.map(|rect| rect.y), Some(first.y));
     }
@@ -496,7 +498,7 @@ mod tests {
             .layout
             .place(PanelId::Library, PanelZone::LowStartSecond, 0);
         editor.set_open(PanelId::Library, true);
-        let zones = arrange((1440, 900), 1.0, &editor, Sizes::OPENING);
+        let zones = arrange((1440, 900), 1.0, &editor, Sizes::opening());
         let (Some(files), Some(library)) = (zones.low_start, zones.low_start_second) else {
             panic!("the two halves of the start of the low band");
         };
@@ -522,7 +524,7 @@ mod tests {
         editor.set_open(PanelId::History, true);
         let sizes = Sizes {
             start_split: 0.3,
-            ..Sizes::OPENING
+            ..Sizes::opening()
         };
         let zones = arrange((1440, 900), 1.0, &editor, sizes);
         let halves = [
@@ -554,7 +556,7 @@ mod tests {
         let editor = Editor::new(crate::history::DEPTH);
         for scale in [1.0, 2.0] {
             let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
-            let zones = arrange(size, scale, &editor, Sizes::OPENING);
+            let zones = arrange(size, scale, &editor, Sizes::opening());
             let under = zones.header.bottom();
             // As much air under the line of the header as over it: its middle as far from the top
             // of the window as from the top of the panels.
@@ -576,14 +578,14 @@ mod tests {
         let mut editor = Editor::new(crate::history::DEPTH);
         editor.panels[PanelId::Palette.index()] = false;
         editor.panels[PanelId::Files.index()] = false;
-        let zones = arrange((3200, 2000), 2.0, &editor, Sizes::OPENING);
+        let zones = arrange((3200, 2000), 2.0, &editor, Sizes::opening());
         assert_eq!(zones.left, None);
         assert_eq!(zones.low_start, None);
         assert_eq!(zones.document.x, zones.left_rail.right());
-        let padding = px(theme::COLUMNS_PADDING, 2.0);
+        let padding = px(theme::chart().columns_padding, 2.0);
         assert_eq!(zones.document.bottom(), zones.status.y - padding);
         editor.panels[PanelId::SceneTree.index()] = false;
-        let zones = arrange((3200, 2000), 2.0, &editor, Sizes::OPENING);
+        let zones = arrange((3200, 2000), 2.0, &editor, Sizes::opening());
         assert_eq!(zones.right_top, None);
         assert_eq!(
             zones.right_bottom.map(|rect| rect.height),
@@ -597,7 +599,7 @@ mod tests {
      {
         // The web editor's window of 1440 by 900, at one pixel to the point.
         let mut editor = Editor::new(crate::history::DEPTH);
-        let zones = arrange((1440, 900), 1.0, &editor, Sizes::OPENING);
+        let zones = arrange((1440, 900), 1.0, &editor, Sizes::opening());
         let (Some(palette), Some(low), Some(tree), Some(properties)) = (
             zones.left,
             zones.low_start,
@@ -623,7 +625,7 @@ mod tests {
         );
         assert_eq!(low.bottom(), zones.status.y - 6);
         editor.panels[PanelId::Problems.index()] = true;
-        let zones = arrange((1440, 900), 1.0, &editor, Sizes::OPENING);
+        let zones = arrange((1440, 900), 1.0, &editor, Sizes::opening());
         let (Some(low), Some(log), Some(properties)) =
             (zones.low_start, zones.low_end, zones.right_bottom)
         else {
@@ -640,7 +642,7 @@ mod tests {
         // The handle between the two halves moved: the files take the share it left them.
         let sizes = Sizes {
             low_split: 0.3,
-            ..Sizes::OPENING
+            ..Sizes::opening()
         };
         let zones = arrange((1440, 900), 1.0, &editor, sizes);
         let (Some(low), Some(log)) = (zones.low_start, zones.low_end) else {

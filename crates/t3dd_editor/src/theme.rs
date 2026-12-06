@@ -1,162 +1,64 @@
-//! The look of the window, in one place: the colours and the measures of the style of the editor
-//! (dark theme). The window is a mid-grey frame on which darker rounded panels rest; the view is
-//! lighter than the panels, a place of work rather than a panel. Grey and one blue: colour shows
-//! only for the accent (what is chosen, what is lit), the states, and the axes.
+//! The look of the window, in one place: the chart of the editor (dark and light themes), its
+//! colours and its measures beside those of the controls. Its values are the settings
+//! `editor.chart.*` and `editor.chart_light.*` (`crate::settings::ChartValues`), read at the
+//! opening ([`open`]); the colours follow the theme of the window as it changes ([`set_light`]).
+//! The window is a mid-grey frame on which darker rounded panels rest; the view is lighter than
+//! the panels, a place of work rather than a panel.
 //!
 //! Measures are in points; [`px`] gives them in pixels at a density.
 
-use t3dd_controls::canvas::{Pixel, rgb, rgb_word};
-use t3dd_controls::theme as chart;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, OnceLock};
+
+use t3dd_controls::canvas::{Pixel, rgb_word};
+use t3dd_controls::settings::LookValues;
 pub(crate) use t3dd_controls::theme::{
     CONTROL, EDGE, GAP, GUTTER, ICON_SMALL, ICON_TINY, RADIUS_LARGE, RAIL_BUTTON, TITLE_BAR, px,
 };
 
-// The colours of the chart the editor draws with besides the controls, in its pixels: their one
-// value is the controls' default (`t3dd_controls::theme`).
-pub(crate) const TEXT: Pixel = rgb_word(chart::TEXT);
-pub(crate) const MUTED: Pixel = rgb_word(chart::MUTED);
-pub(crate) const ELEVATED: Pixel = rgb_word(chart::ELEVATED);
-pub(crate) const ACCENT: Pixel = rgb_word(chart::ACCENT);
-pub(crate) const DANGER: Pixel = rgb_word(chart::DANGER);
-pub(crate) const WARNING: Pixel = rgb_word(chart::WARNING);
-pub(crate) const AXIS_X: Pixel = rgb_word(chart::AXIS_X);
-pub(crate) const AXIS_Z: Pixel = rgb_word(chart::AXIS_Z);
+use crate::settings::{ChartLightValues, ChartValues};
 
-/// The background of the view, and its grid.
-pub(crate) const VIEWPORT: Pixel = rgb(0x33, 0x36, 0x3b);
-pub(crate) const VIEWPORT_LINE: Pixel = rgb(0x45, 0x48, 0x4e);
-/// Every tenth line of the grid, a step lighter.
-pub(crate) const VIEWPORT_LINE_MAJOR: Pixel = rgb(0x5c, 0x60, 0x68);
-
-/// The floor of the view: its lines in several sizes of cells at once, the smallest the step of the
-/// grid chosen in the bar of the view ([`GRID_STEP`] at the start; never finer), each size so many
-/// times the one before (every so many lines of a size, one of the next, brighter while the smaller
-/// lines around it show), this many sizes; the lines and the axes x and z this thick, in points, as
-/// the web editor's.
-pub(crate) const FLOOR_MAJOR: i32 = 10;
-pub(crate) const FLOOR_SIZES: u32 = 5;
-pub(crate) const FLOOR_LINE_POINTS: f64 = 1.0;
-pub(crate) const FLOOR_AXIS_POINTS: f64 = 1.5;
-/// How a size of cells of the floor fades, by the space on the screen between two of its lines, in
-/// points, read at each pixel by the larger way of the floor a pixel spans there (both ways of
-/// lines at once, never one way alone): whole while that space is at least the first, faded
-/// smoothly towards the ground under it as the space shrinks, and gone at the second, eight of its
-/// thicknesses apart, well before the lines touch: past it, the larger cells (ten times as wide)
-/// are never wider than some ninety points, and the view is not drawn over by faint lines.
-pub(crate) const FLOOR_FADE: (f64, f64) = (16.0, 8.0);
-/// The lines of the floor on a pixel fainter than this opacity, all of them, are not laid: they
-/// would change no pixel to the eye (less than one step of a channel).
-pub(crate) const FLOOR_FAINTEST: f64 = 0.03;
-/// How the floor fades towards the horizon, by the distance ahead of the camera, in heights of the
-/// camera above the floor (never less than the last, in metres): whole up to the first, gone at the
-/// second, wherever the camera stands.
-pub(crate) const FLOOR_FAR: (f64, f64) = (20.0, 50.0);
-pub(crate) const FLOOR_FAR_LEAST: f64 = 5.0;
-/// The share of their ink the lines of the floor lay over what is under them, at most: discreet,
-/// they never take the eye from the objects. The axes are laid whole.
-pub(crate) const FLOOR_INK_SHARE: f64 = 0.7;
-
-/// The longest the thread that composes sleeps at once while it waits for a band, in
-/// milliseconds: a thread that hands one back wakes it before.
-pub(crate) const VIEW_BAND_WAIT_MS: u64 = 2;
-
-/// The size the handles that move the entity chosen prefer, the web editor's default: they stand
-/// that share of what a size of 1 stands, unless the entity is small enough to cap them.
-pub(crate) const HANDLE_SIZE: f64 = 0.75;
-
-/// The accent written as text, a link: lighter than the accent, to be read on the panel
-/// (`--color-accent-ink`).
-pub(crate) const ACCENT_INK: Pixel = rgb(0x61, 0x93, 0xf3);
-
-pub(crate) const SUCCESS: Pixel = rgb(0x57, 0xa7, 0x73);
-
-/// The handles that move the entity chosen in the view, as the web editor's: each axis in its pure
-/// color, the handle under the pointer or dragged in yellow.
-pub(crate) const HANDLE_X: Pixel = rgb(0xff, 0x00, 0x00);
-pub(crate) const HANDLE_Y: Pixel = rgb(0x00, 0xff, 0x00);
-pub(crate) const HANDLE_Z: Pixel = rgb(0x00, 0x00, 0xff);
-pub(crate) const HANDLE_LIT: Pixel = rgb(0xff, 0xff, 0x00);
-
-/// The status bar at the bottom: the line of its small text (11 on 16.5) and the gutter under it
-/// (6); no height of its own, no gutter over it.
-pub(crate) const STATUS_BAR: f64 = 22.5;
-/// The status bar: its sides (the inset of the rail), the gutter under its line, the space between
-/// two of its parts, and between the glyph of a part and its words. Its buttons are a control high,
-/// centred on its line, over the gutters above and under it.
-pub(crate) const STATUS_SPACES: (f64, f64, f64, f64) = (14.0, 6.0, 12.0, 6.0);
-/// The right of the header: the space between the readout, the chooser of the project and the
-/// scene, and between a glyph and its words (the glyph of the scene, the mark of a scene not
-/// saved).
-pub(crate) const HEADER_SPACES: (f64, f64) = (12.0, 4.0);
-/// The readout of the header: the share of the budget of an image shown (the screen's period
-/// times the periods an image is held on it) the work of an image takes from which its images a
-/// second and its time are written in the colour of a warning, and past which (the screen waits
-/// for the image) in the colour of a refusal.
-pub(crate) const READOUT_NEAR_BUDGET: f64 = 0.8;
-pub(crate) const READOUT_OVER_BUDGET: f64 = 1.0;
-/// An image presented more than this many periods of the screen after the one before is late
-/// (the screen showed the one before again), in the status bar.
-pub(crate) const READOUT_LATE_PERIODS: f64 = 1.5;
-/// The usual readings of the figures of the readout, in whole digits (digits of one width), each
-/// figure taking the room of the wider of its usual reading and of itself, set at its end: the
-/// images a second, three (more if the screen shows more); the time of an image, two and a tenth
-/// (99,9 ms); the memory, three (999 Mio).
+/// Fixed (format): the usual digits of the images a second of the readout (999), each figure
+/// taking the room of the wider of its usual reading and of itself.
 pub(crate) const READOUT_RATE_DIGITS: u32 = 3;
+/// Fixed (format): the usual whole digits of the time of an image of the readout (99,9 ms).
 pub(crate) const READOUT_WORK_DIGITS: u32 = 2;
+/// Fixed (format): the usual digits of the memory of the readout (999 Mio).
 pub(crate) const READOUT_MEMORY_DIGITS: u32 = 3;
-/// The longest time of an image the readout writes, in tenths of a millisecond (999,9 ms; a
-/// longer one is written so, in the colour of a refusal).
+/// Fixed (format): the longest time of an image the readout writes, in tenths of a millisecond
+/// (999,9 ms; a longer one is written so, in the colour of a refusal).
 pub(crate) const READOUT_MOST_TENTHS: u32 = 9_999;
 
-/// The space inside a panel, and at the sides of a bar.
-pub(crate) const INSET: f64 = 8.0;
-/// The space above the first line of the properties of a panel, under its head.
-pub(crate) const LINES_TOP: f64 = 4.0;
+/// Fixed (standard): how far a place of the three buttons of the system read may be from its
+/// target and still be at it, half a point, under a pixel at one pixel a point
+/// (`docs/design/presentation.md` 15.7).
+pub(crate) const SYSTEM_BUTTONS_TOLERANCE: f64 = 0.5;
 
-/// The tints of the kinds, carried by their icons alone (§2.4): 3D and scenes, the files of
-/// code and data, audio, effects, controls, animation; the light, the camera, the player.
-pub(crate) const TINT_SCENE: Pixel = rgb(0xca, 0x9f, 0x47);
-pub(crate) const TINT_DATA: Pixel = rgb(0xa2, 0xbc, 0xd5);
-pub(crate) const TINT_AUDIO: Pixel = rgb(0x37, 0xbe, 0x37);
-pub(crate) const TINT_EFFECTS: Pixel = rgb(0xff, 0xbe, 0xd5);
-pub(crate) const TINT_CONTROLS: Pixel = rgb(0x65, 0xa7, 0xfd);
-pub(crate) const TINT_ANIMATION: Pixel = rgb(0x91, 0xf6, 0xa1);
-/// The light wears the warning's ink (`--color-warning`), as the web editor inks its lights.
-pub(crate) const TINT_LIGHT: Pixel = WARNING;
-pub(crate) const TINT_CAMERA: Pixel = rgb(0xde, 0x92, 0x8a);
-/// The player wears the accent's ink (`--color-accent-ink`).
-pub(crate) const TINT_PLAYER: Pixel = ACCENT_INK;
-pub(crate) const TINT_TRIGGER: Pixel = rgb(0x36, 0xb9, 0x98);
-pub(crate) const TINT_GROUP: Pixel = MUTED;
-/// The parts of an avatar: the arm its camera hangs from (the danger's ink), the capsule its body
-/// is (the accent).
-pub(crate) const TINT_ARM: Pixel = DANGER;
-pub(crate) const TINT_BODY: Pixel = ACCENT;
-/// The tints of the kinds of document beside those above, as the editor of the style inks their
-/// icons: an interface, a sequence, a type of foliage, a sky, an image, a material, a layer of
-/// distant scenery, a script.
-pub(crate) const TINT_INTERFACE: Pixel = rgb(111, 236, 250);
-pub(crate) const TINT_SEQUENCE: Pixel = rgb(212, 180, 253);
-pub(crate) const TINT_FOLIAGE: Pixel = rgb(66, 219, 177);
-pub(crate) const TINT_SKY: Pixel = rgb(54, 185, 152);
-pub(crate) const TINT_IMAGE: Pixel = rgb(222, 140, 187);
-pub(crate) const TINT_MATERIAL: Pixel = rgb(203, 143, 222);
-pub(crate) const TINT_DISTANT: Pixel = rgb(255, 183, 118);
-pub(crate) const TINT_CODE: Pixel = rgb(136, 179, 52);
+/// Fixed (format): the side of the picture of a row of a menu of the system, in points: the
+/// most the menus of macOS show of one (a larger one is shrunk to it); its glyph is
+/// [`ICON_SMALL`], at its middle.
+pub(crate) const SYSTEM_MENU_PICTURE: f64 = 18.0;
 
-/// The sky of the view, at its top and at its horizon.
-pub(crate) const SKY_TOP: Pixel = rgb(0x3d, 0x55, 0x75);
-pub(crate) const SKY_HORIZON: Pixel = rgb(0x8c, 0x9c, 0xb0);
-/// The light of everywhere, and of the sun, on a face of a box.
-pub(crate) const AMBIENT: f32 = 0.38;
-pub(crate) const DIFFUSE: f32 = 0.62;
+/// The foot of the file browser under its rule: its trail of folders and its count, as high as a
+/// control.
+pub(crate) const BROWSER_FOOT: f64 = CONTROL;
+
+/// Fixed (format): the decimals of a field of a position.
+pub(crate) const POSITION_DECIMALS: usize = 2;
+
+/// Fixed (format): the decimals a speed of the camera is written with at least, as the web
+/// editor's bar writes it (« 4,0 m/s »).
+pub(crate) const CAMERA_SPEED_DECIMALS: usize = 1;
+
+/// Fixed (math): two numbers of the bars closer than this are the same.
+pub(crate) const NUMBER_EPSILON: f64 = 1e-9;
 
 /// The line of the content of the header at `scale` pixels to the point, in pixels: the air over
 /// it from the top of the window, and its height. The line is a control high, centred in the bar
 /// of the title of the window, where the buttons of the window are.
 pub(crate) fn header_line(scale: f64) -> (i64, i64) {
     let (bar, line) = (px(TITLE_BAR, scale), px(CONTROL, scale));
-    ((bar - line) / 2, line)
+    ((bar - line) / crate::numbers::HALVES, line)
 }
 
 /// The band of the header at `scale`, in pixels: its line, with as much air under it as over it.
@@ -165,153 +67,437 @@ pub(crate) fn header_band(scale: f64) -> i64 {
     air + line + air
 }
 
-/// A rail of icons, its button, and the size of its icons (the editor of the style, comfortable).
-pub(crate) const RAIL: f64 = 48.0;
-/// The three buttons of the system of the main window, on the line of the content of the header:
-/// how far a place read may be from its target and still be at it, half a point, under a pixel at
-/// one pixel a point (`docs/design/presentation.md` 15.7).
-pub(crate) const SYSTEM_BUTTONS_TOLERANCE: f64 = 0.5;
-/// How much further the three buttons AppKit makes for the full screen (they alone, never the real
-/// buttons of the window) sit from the top and from the starting side than the line of the header,
-/// in points: the maintainer's choice of 2026-12-03, « c'est uniquement les faux qui doivent avoir
-/// -4 quand tu quitte le fullscreen ».
-pub(crate) const SYSTEM_BUTTONS_INSET: f64 = -4.0;
-/// The band of the menu bar kept free at the top in the full screen of the system, painted black:
-/// as the band the system leaves on a screen with a housing of a camera
-/// (`docs/design/presentation.md` 16.7).
-pub(crate) const MENU_BAND: Pixel = rgb(0, 0, 0);
-/// A rail: the room at its bottom (none at its top: its first button level with the top of the
-/// panels beside it), the space between two of its buttons, the room
-/// at each side of the rule after the first button of its top group besides that space, and the
-/// share of a button the rule spans.
-pub(crate) const RAIL_SPACES: (f64, f64, f64, f64) = (6.0, 8.0, 4.0, 0.8);
-/// The columns: the left one, the right one; the height of the low zone.
-pub(crate) const LEFT_COLUMN: f64 = 320.0;
-pub(crate) const RIGHT_COLUMN: f64 = 460.0;
-pub(crate) const LOW_ZONE: f64 = 240.0;
-/// The room under the panels, over the status bar. Over them there is none: they start right
-/// under the band of the header, whose line has as much air under it as over it.
-pub(crate) const COLUMNS_PADDING: f64 = 6.0;
-/// The least a column or the low zone takes once resized.
-pub(crate) const COLUMN_LEAST: f64 = 140.0;
-/// The share of the right column its top half takes.
-pub(crate) const RIGHT_SPLIT: f64 = 0.5;
-/// The share of the left column its top half takes when its bottom half holds a panel too.
-pub(crate) const LEFT_SPLIT: f64 = 0.5;
-/// How far the pointer goes, in points, with the icon of a rail held, before the icon follows it:
-/// short of that, the press is a click that opens or closes the panel.
-pub(crate) const RAIL_DRAG_START: f64 = 4.0;
-/// How near, in points, the pointer carrying an icon must be to a place of a rail for the icon to
-/// aim at it: two steps of an icon (a button and the space after it). Farther, nothing is aimed
-/// at and the icon let go goes back.
-pub(crate) const RAIL_AIM_REACH: f64 = 2.0 * (RAIL_BUTTON + RAIL_SPACES.1);
-/// The share of the low band its start (the files) takes when its end (the log) is open too.
-pub(crate) const LOW_SPLIT: f64 = 0.5;
-/// The share of each end of the low band its first (left) half takes when its second holds a
-/// panel too.
-pub(crate) const LOW_HALF_SPLIT: f64 = 0.5;
-/// The band of the tabs of documents: the tab and its air above and below.
-pub(crate) const TAB: f64 = 40.0;
-/// Fixed (format): the side of the picture of a row of a menu of the system, in points: the
-/// most the menus of macOS show of one (a larger one is shrunk to it); its glyph is
-/// [`ICON_SMALL`], at its middle.
-pub(crate) const SYSTEM_MENU_PICTURE: f64 = 18.0;
-/// The column of the folders of the files.
-pub(crate) const FOLDER_COLUMN: f64 = 200.0;
-/// The foot of the file browser under its rule: its trail of folders and its count, as high
-/// as a control (a line of small text, 6 above and under it).
-pub(crate) const BROWSER_FOOT: f64 = CONTROL;
-/// The columns of the list of the files, from the right: modified, size, type.
-pub(crate) const FILE_COLUMNS: [f64; 3] = [100.0, 60.0, 300.0];
-/// The bar of a collection on a line of its own under the title of a side panel (`px-2 py-1.5`):
-/// the room at its sides, and above and under its controls.
-pub(crate) const BAR_INLINE: (f64, f64) = (8.0, 6.0);
-/// The step of a field of a position, in metres per point dragged, and its decimals.
-pub(crate) const POSITION_STEP: f64 = 0.01;
-pub(crate) const POSITION_DECIMALS: usize = 2;
-/// The values the bar of the view starts on: the steps of an angle and of a scale, which the engine
-/// does not use yet: the defaults of their settings. The speed of the camera is
-/// `editor.navigation.fly_speed`.
-pub(crate) const ANGLE_STEP: f64 = 15.0;
-pub(crate) const SCALE_STEP: f64 = 0.1;
-/// The step of the grid the bar of the view starts on, in metres, and the field of view, in
-/// degrees (that of the view, `space::FIELD_OF_VIEW`).
-pub(crate) const GRID_STEP: f64 = 0.5;
-pub(crate) const FIELD_OF_VIEW_DEGREES: f64 = 50.0;
-/// The camera of the view: the distance of its near plane (what is nearer is cut), in metres; the
-/// point it turns around at the start, in metres; its turn around the vertical axis and its height
-/// as an angle above the floor at the start, in radians, and its distance then, in metres; the
-/// highest and lowest it goes, in radians (never straight above nor below); the nearest and
-/// farthest it goes from its target, in metres; the factor of its distance at a step closer (a
-/// key, a line of the wheel); the half side of the box an entity with no shape is framed in, in
-/// metres.
-pub(crate) const VIEW_NEAR: f64 = 0.1;
-pub(crate) const CAMERA_TARGET: (f64, f64, f64) = (0.0, 0.5, 0.0);
-pub(crate) const CAMERA_START: (f64, f64, f64) = (0.65, 0.38, 12.0);
-pub(crate) const CAMERA_PITCH_MOST: f64 = 1.45;
-pub(crate) const CAMERA_DISTANCES: (f64, f64) = (0.5, 150.0);
-pub(crate) const CAMERA_ZOOM_FACTOR: f64 = 1.12;
-pub(crate) const FRAME_SHAPELESS_HALF: f64 = 0.25;
-/// The view in space: the height of the lines of the floor above the ground, in metres; where the
-/// fixed light comes from (towards it) when the scene has no sun; past how many entities each is
-/// drawn as a dot rather than a box (the boxes of millions, filled by the processor, would take
-/// seconds an image); the side of such a dot and the thickness of the outline of the entity chosen,
-/// in points; how near a handle of the entity chosen the mouse takes it, in points, as the web
-/// editor's.
-pub(crate) const FLOOR_LIFT: f64 = 0.01;
-pub(crate) const LIGHT_TOWARDS: (f64, f64, f64) = (0.35, 1.0, 0.55);
-pub(crate) const VIEW_BOXES_AT_MOST: u64 = 40_000;
-pub(crate) const VIEW_DOT_POINTS: f64 = 1.0;
-pub(crate) const VIEW_CHOSEN_POINTS: f64 = 2.0;
-pub(crate) const HANDLE_GRAB_POINTS: f64 = 5.0;
-/// The lines of the lists of the bar of the view: the fields of view and the steps of an angle
-/// (degrees), the steps of the grid (metres) and of a scale (times). The speeds of the camera are
-/// `editor.navigation.speed_choices`.
-/// The decimals a speed of the camera is written with at least, as the web editor's bar writes it
-/// (« 4,0 m/s »).
-pub(crate) const CAMERA_SPEED_DECIMALS: usize = 1;
-pub(crate) const FIELDS_OF_VIEW: [f64; 4] = [30.0, 50.0, 70.0, 90.0];
-pub(crate) const GRID_STEPS: [f64; 6] = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0];
-pub(crate) const ANGLE_STEPS: [f64; 6] = [5.0, 10.0, 15.0, 30.0, 45.0, 90.0];
-pub(crate) const SCALE_STEPS: [f64; 5] = [0.05, 0.1, 0.25, 0.5, 1.0];
-/// Two numbers of the bars closer than this are the same.
-pub(crate) const NUMBER_EPSILON: f64 = 1e-9;
-/// The least size of the window, in points (§1.3): the self-test, which tries smaller sizes, goes
-/// under it.
-pub(crate) const WINDOW_LEAST: (f64, f64) = (1280.0, 720.0);
-/// The window of settings (§4.12, `WindowSize` of the editor of the style): the size it opens at,
-/// and the least the system lets it be resized to, in points.
-pub(crate) const SETTINGS_WINDOW: (f64, f64) = (760.0, 540.0);
-pub(crate) const SETTINGS_WINDOW_LEAST: (f64, f64) = (560.0, 420.0);
-/// A panel in a window of its own: the least the system lets the window be resized to, in
-/// points; the least of it, in points across and down, that must show on some screen plugged
-/// in, else it is brought onto the first; and how far from the left and the top of the main
-/// window one opens whose panel was in no zone shown, and its size then (one whose panel was
-/// shown opens where the panel stood, at its size).
-pub(crate) const PANEL_WINDOW_LEAST: (f64, f64) = (240.0, 160.0);
-pub(crate) const PANEL_WINDOW_SHOWN: f64 = 40.0;
-pub(crate) const PANEL_WINDOW_OFFSET: (f64, f64) = (80.0, 80.0);
-pub(crate) const PANEL_WINDOW: (f64, f64) = (360.0, 520.0);
-/// The other windows of the editor (`WindowSize` of the editor of the style), each the size it
-/// opens at and the least it is resized to, in points: the modules, a new document, the licences.
-pub(crate) const MODULES_WINDOW: ((f64, f64), (f64, f64)) = ((640.0, 560.0), (420.0, 320.0));
-pub(crate) const NEW_DOCUMENT_WINDOW: ((f64, f64), (f64, f64)) = ((860.0, 680.0), (720.0, 520.0));
-pub(crate) const LICENCES_WINDOW: ((f64, f64), (f64, f64)) = ((720.0, 600.0), (480.0, 360.0));
-/// The window « About », and the least it is resized to (points).
-pub(crate) const ABOUT_WINDOW: ((f64, f64), (f64, f64)) = ((420.0, 360.0), (360.0, 320.0));
-/// The columns of the table of the licences after the name: the version, the licence.
-pub(crate) const LICENCE_COLUMNS: [f64; 2] = [90.0, 200.0];
-/// The side of a tile of a template of a new document.
-pub(crate) const TEMPLATE_TILE: f64 = 96.0;
-/// The window of a new document: the space above the button that makes a project and the margin
-/// under it, the space under the title of a page, between a caption and its field, and between
-/// two fields (the browser of folders takes what is left over the foot).
-pub(crate) const NEW_DOCUMENT_GAPS: (f64, f64, f64, f64, f64) = (16.0, 20.0, 16.0, 6.0, 12.0);
-/// The library: the column of its kinds (its share of the panel, at least and at most, in
-/// points), the side of a tile of a template, the column of what is chosen, in points.
-pub(crate) const LIBRARY_KINDS: (f64, f64, f64) = (0.22, 144.0, 224.0);
-pub(crate) const LIBRARY_TILE: f64 = 80.0;
-pub(crate) const LIBRARY_PREVIEW: f64 = 240.0;
+/// The chart of the editor in one theme: its colours, as pixels, and its measures and shares, as
+/// its settings hold them (`editor.chart.*`); the colours the controls share with it as the look
+/// of the controls holds them in that theme.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Chart {
+    pub(crate) viewport: Pixel,
+    pub(crate) viewport_line: Pixel,
+    pub(crate) viewport_line_major: Pixel,
+    pub(crate) accent_ink: Pixel,
+    pub(crate) success: Pixel,
+    pub(crate) handle_x: Pixel,
+    pub(crate) handle_y: Pixel,
+    pub(crate) handle_z: Pixel,
+    pub(crate) handle_lit: Pixel,
+    pub(crate) sky_top: Pixel,
+    pub(crate) sky_horizon: Pixel,
+    pub(crate) menu_band: Pixel,
+    pub(crate) tint_scene: Pixel,
+    pub(crate) tint_data: Pixel,
+    pub(crate) tint_audio: Pixel,
+    pub(crate) tint_effects: Pixel,
+    pub(crate) tint_controls: Pixel,
+    pub(crate) tint_animation: Pixel,
+    pub(crate) tint_camera: Pixel,
+    pub(crate) tint_trigger: Pixel,
+    pub(crate) tint_interface: Pixel,
+    pub(crate) tint_sequence: Pixel,
+    pub(crate) tint_foliage: Pixel,
+    pub(crate) tint_sky: Pixel,
+    pub(crate) tint_image: Pixel,
+    pub(crate) tint_material: Pixel,
+    pub(crate) tint_distant: Pixel,
+    pub(crate) tint_code: Pixel,
+    pub(crate) floor_major: i32,
+    pub(crate) floor_sizes: u32,
+    pub(crate) floor_line_points: f64,
+    pub(crate) floor_axis_points: f64,
+    pub(crate) floor_fade: (f64, f64),
+    pub(crate) floor_faintest: f64,
+    pub(crate) floor_far: (f64, f64),
+    pub(crate) floor_far_least: f64,
+    pub(crate) floor_ink_share: f64,
+    pub(crate) view_band_wait_ms: u64,
+    pub(crate) handle_size: f64,
+    pub(crate) status_bar: f64,
+    pub(crate) status_spaces: (f64, f64, f64, f64),
+    pub(crate) header_spaces: (f64, f64),
+    pub(crate) readout_near_budget: f64,
+    pub(crate) readout_over_budget: f64,
+    pub(crate) readout_late_periods: f64,
+    pub(crate) inset: f64,
+    pub(crate) lines_top: f64,
+    pub(crate) ambient: f32,
+    pub(crate) diffuse: f32,
+    pub(crate) rail: f64,
+    pub(crate) system_buttons_inset: f64,
+    pub(crate) rail_spaces: (f64, f64, f64, f64),
+    pub(crate) left_column: f64,
+    pub(crate) right_column: f64,
+    pub(crate) low_zone: f64,
+    pub(crate) columns_padding: f64,
+    pub(crate) column_least: f64,
+    pub(crate) right_split: f64,
+    pub(crate) left_split: f64,
+    pub(crate) rail_drag_start: f64,
+    pub(crate) low_split: f64,
+    pub(crate) low_half_split: f64,
+    pub(crate) tab: f64,
+    pub(crate) folder_column: f64,
+    pub(crate) file_columns: [f64; crate::panels::FILE_WIDTHS],
+    pub(crate) bar_inline: (f64, f64),
+    pub(crate) position_step: f64,
+    pub(crate) angle_step: f64,
+    pub(crate) scale_step: f64,
+    pub(crate) grid_step: f64,
+    pub(crate) field_of_view_degrees: f64,
+    pub(crate) view_near: f64,
+    pub(crate) camera_target: (f64, f64, f64),
+    pub(crate) camera_start: (f64, f64, f64),
+    pub(crate) camera_pitch_most: f64,
+    pub(crate) camera_distances: (f64, f64),
+    pub(crate) camera_zoom_factor: f64,
+    pub(crate) frame_shapeless_half: f64,
+    pub(crate) floor_lift: f64,
+    pub(crate) light_towards: (f64, f64, f64),
+    pub(crate) view_boxes_at_most: u64,
+    pub(crate) view_dot_points: f64,
+    pub(crate) view_chosen_points: f64,
+    pub(crate) handle_grab_points: f64,
+    pub(crate) window_least: (f64, f64),
+    pub(crate) settings_window: (f64, f64),
+    pub(crate) settings_window_least: (f64, f64),
+    pub(crate) panel_window_least: (f64, f64),
+    pub(crate) panel_window_shown: f64,
+    pub(crate) panel_window_offset: (f64, f64),
+    pub(crate) panel_window: (f64, f64),
+    pub(crate) licence_columns: [f64; LICENCE_WIDTHS],
+    pub(crate) template_tile: f64,
+    pub(crate) new_document_gaps: (f64, f64, f64, f64, f64),
+    pub(crate) library_kinds: (f64, f64, f64),
+    pub(crate) library_tile: f64,
+    pub(crate) library_preview: f64,
+    pub(crate) min_document_points: f64,
+    pub(crate) split_range: (f64, f64),
+    pub(crate) modules_window: ((f64, f64), (f64, f64)),
+    pub(crate) new_document_window: ((f64, f64), (f64, f64)),
+    pub(crate) licences_window: ((f64, f64), (f64, f64)),
+    pub(crate) about_window: ((f64, f64), (f64, f64)),
+    pub(crate) fields_of_view: Vec<f64>,
+    pub(crate) grid_steps: Vec<f64>,
+    pub(crate) angle_steps: Vec<f64>,
+    pub(crate) scale_steps: Vec<f64>,
+    /// How near, in points, the pointer carrying an icon must be to a place of a rail for the icon
+    /// to aim at it: two steps of an icon (a button and the space after it).
+    pub(crate) rail_aim_reach: f64,
+    pub(crate) text: Pixel,
+    pub(crate) muted: Pixel,
+    pub(crate) elevated: Pixel,
+    pub(crate) accent: Pixel,
+    pub(crate) danger: Pixel,
+    pub(crate) warning: Pixel,
+    pub(crate) axis_x: Pixel,
+    pub(crate) axis_z: Pixel,
+    /// The light wears the warning's ink (`--color-warning`), as the web editor inks its lights.
+    pub(crate) tint_light: Pixel,
+    /// The player wears the accent's ink (`--color-accent-ink`).
+    pub(crate) tint_player: Pixel,
+    pub(crate) tint_group: Pixel,
+    /// The parts of an avatar: the arm its camera hangs from (the danger's ink), the capsule its
+    /// body is (the accent).
+    pub(crate) tint_arm: Pixel,
+    pub(crate) tint_body: Pixel,
+}
+
+impl Chart {
+    /// The chart of the values `v`, the light theme's colours `light` laid over them if it is
+    /// light, and the colours of the controls of `look`. Off the images: it allocates its lists.
+    pub(crate) fn of(v: &ChartValues, light: Option<&ChartLightValues>, look: &LookValues) -> Self {
+        let warning = rgb_word(look.warning);
+        let accent_ink = rgb_word(light.map_or(v.accent_ink, |light| light.accent_ink));
+        Self {
+            viewport: rgb_word(light.map_or(v.viewport, |light| light.viewport)),
+            viewport_line: rgb_word(light.map_or(v.viewport_line, |light| light.viewport_line)),
+            viewport_line_major: rgb_word(v.viewport_line_major),
+            accent_ink: rgb_word(light.map_or(v.accent_ink, |light| light.accent_ink)),
+            success: rgb_word(light.map_or(v.success, |light| light.success)),
+            handle_x: rgb_word(v.handle_x),
+            handle_y: rgb_word(v.handle_y),
+            handle_z: rgb_word(v.handle_z),
+            handle_lit: rgb_word(v.handle_lit),
+            sky_top: rgb_word(v.sky_top),
+            sky_horizon: rgb_word(v.sky_horizon),
+            menu_band: rgb_word(v.menu_band),
+            tint_scene: rgb_word(light.map_or(v.tint_scene, |light| light.tint_scene)),
+            tint_data: rgb_word(v.tint_data),
+            tint_audio: rgb_word(light.map_or(v.tint_audio, |light| light.tint_audio)),
+            tint_effects: rgb_word(v.tint_effects),
+            tint_controls: rgb_word(v.tint_controls),
+            tint_animation: rgb_word(v.tint_animation),
+            tint_camera: rgb_word(light.map_or(v.tint_camera, |light| light.tint_camera)),
+            tint_trigger: rgb_word(light.map_or(v.tint_trigger, |light| light.tint_trigger)),
+            tint_interface: rgb_word(light.map_or(v.tint_interface, |light| light.tint_interface)),
+            tint_sequence: rgb_word(v.tint_sequence),
+            tint_foliage: rgb_word(v.tint_foliage),
+            tint_sky: rgb_word(light.map_or(v.tint_sky, |light| light.tint_sky)),
+            tint_image: rgb_word(light.map_or(v.tint_image, |light| light.tint_image)),
+            tint_material: rgb_word(light.map_or(v.tint_material, |light| light.tint_material)),
+            tint_distant: rgb_word(light.map_or(v.tint_distant, |light| light.tint_distant)),
+            tint_code: rgb_word(light.map_or(v.tint_code, |light| light.tint_code)),
+            floor_major: v.floor_major as i32,
+            floor_sizes: v.floor_sizes,
+            floor_line_points: v.floor_line_points,
+            floor_axis_points: v.floor_axis_points,
+            floor_fade: (v.floor_fade_whole, v.floor_fade_gone),
+            floor_faintest: v.floor_faintest,
+            floor_far: (v.floor_far_whole, v.floor_far_gone),
+            floor_far_least: v.floor_far_least,
+            floor_ink_share: v.floor_ink_share,
+            view_band_wait_ms: v.view_band_wait_ms,
+            handle_size: v.handle_size,
+            status_bar: v.status_bar,
+            status_spaces: (
+                v.status_sides,
+                v.status_under,
+                v.status_between,
+                v.status_glyph_gap,
+            ),
+            header_spaces: (v.header_between, v.header_glyph_gap),
+            readout_near_budget: v.readout_near_budget,
+            readout_over_budget: v.readout_over_budget,
+            readout_late_periods: v.readout_late_periods,
+            inset: v.inset,
+            lines_top: v.lines_top,
+            ambient: v.ambient,
+            diffuse: v.diffuse,
+            rail: v.rail,
+            system_buttons_inset: v.system_buttons_inset,
+            rail_spaces: (
+                v.rail_bottom,
+                v.rail_between,
+                v.rail_rule_room,
+                v.rail_rule_share,
+            ),
+            left_column: v.left_column,
+            right_column: v.right_column,
+            low_zone: v.low_zone,
+            columns_padding: v.columns_padding,
+            column_least: v.column_least,
+            right_split: v.right_split,
+            left_split: v.left_split,
+            rail_drag_start: v.rail_drag_start,
+            low_split: v.low_split,
+            low_half_split: v.low_half_split,
+            tab: v.tab,
+            folder_column: v.folder_column,
+            file_columns: [
+                v.file_column_modified,
+                v.file_column_size,
+                v.file_column_type,
+            ],
+            bar_inline: (v.bar_inline_sides, v.bar_inline_round),
+            position_step: v.position_step,
+            angle_step: v.angle_step,
+            scale_step: v.scale_step,
+            grid_step: v.grid_step,
+            field_of_view_degrees: v.field_of_view_degrees,
+            view_near: v.view_near,
+            camera_target: (v.camera_target_x, v.camera_target_y, v.camera_target_z),
+            camera_start: (
+                v.camera_start_yaw,
+                v.camera_start_pitch,
+                v.camera_start_distance,
+            ),
+            camera_pitch_most: v.camera_pitch_most,
+            camera_distances: (v.camera_distance_least, v.camera_distance_most),
+            camera_zoom_factor: v.camera_zoom_factor,
+            frame_shapeless_half: v.frame_shapeless_half,
+            floor_lift: v.floor_lift,
+            light_towards: (v.light_towards_x, v.light_towards_y, v.light_towards_z),
+            view_boxes_at_most: v.view_boxes_at_most,
+            view_dot_points: v.view_dot_points,
+            view_chosen_points: v.view_chosen_points,
+            handle_grab_points: v.handle_grab_points,
+            window_least: (v.window_least_width, v.window_least_height),
+            settings_window: (v.settings_window_width, v.settings_window_height),
+            settings_window_least: (
+                v.settings_window_least_width,
+                v.settings_window_least_height,
+            ),
+            panel_window_least: (v.panel_window_least_width, v.panel_window_least_height),
+            panel_window_shown: v.panel_window_shown,
+            panel_window_offset: (v.panel_window_offset_across, v.panel_window_offset_down),
+            panel_window: (v.panel_window_width, v.panel_window_height),
+            licence_columns: [v.licence_column_version, v.licence_column_licence],
+            template_tile: v.template_tile,
+            new_document_gaps: (
+                v.new_document_above,
+                v.new_document_under,
+                v.new_document_title,
+                v.new_document_caption,
+                v.new_document_fields,
+            ),
+            library_kinds: (
+                v.library_kinds_share,
+                v.library_kinds_least,
+                v.library_kinds_most,
+            ),
+            library_tile: v.library_tile,
+            library_preview: v.library_preview,
+            min_document_points: v.document_least,
+            split_range: (v.split_least, v.split_most),
+            modules_window: (
+                (v.modules_window_width, v.modules_window_height),
+                (v.modules_window_least_width, v.modules_window_least_height),
+            ),
+            new_document_window: (
+                (v.new_document_window_width, v.new_document_window_height),
+                (
+                    v.new_document_window_least_width,
+                    v.new_document_window_least_height,
+                ),
+            ),
+            licences_window: (
+                (v.licences_window_width, v.licences_window_height),
+                (
+                    v.licences_window_least_width,
+                    v.licences_window_least_height,
+                ),
+            ),
+            about_window: (
+                (v.about_window_width, v.about_window_height),
+                (v.about_window_least_width, v.about_window_least_height),
+            ),
+            fields_of_view: v.fields_of_view.iter().collect(),
+            grid_steps: v.grid_steps.iter().collect(),
+            angle_steps: v.angle_steps.iter().collect(),
+            scale_steps: v.scale_steps.iter().collect(),
+            rail_aim_reach: crate::numbers::TWICE_F64 * (RAIL_BUTTON + v.rail_between),
+            text: rgb_word(look.text),
+            muted: rgb_word(look.muted),
+            elevated: rgb_word(look.elevated),
+            accent: rgb_word(look.accent),
+            danger: rgb_word(look.danger),
+            warning,
+            axis_x: rgb_word(look.axis_x),
+            axis_z: rgb_word(look.axis_z),
+            tint_light: warning,
+            tint_player: accent_ink,
+            tint_group: rgb_word(look.muted),
+            tint_arm: rgb_word(look.danger),
+            tint_body: rgb_word(look.accent),
+        }
+    }
+}
+
+/// A colour of the chart named by what it inks: a table of the panels holds it, the painting asks
+/// its pixel in the theme of the window ([`Ink::pixel`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ink {
+    Scene,
+    Data,
+    Audio,
+    Effects,
+    Controls,
+    Animation,
+    Light,
+    Camera,
+    Player,
+    Trigger,
+    Group,
+    Arm,
+    Body,
+    Interface,
+    Sequence,
+    Foliage,
+    Sky,
+    Image,
+    Material,
+    Distant,
+    Code,
+    Viewport,
+}
+
+impl Ink {
+    /// Its pixel in the chart of the theme of the window.
+    pub(crate) fn pixel(self) -> Pixel {
+        let chart = chart();
+        match self {
+            Self::Scene => chart.tint_scene,
+            Self::Data => chart.tint_data,
+            Self::Audio => chart.tint_audio,
+            Self::Effects => chart.tint_effects,
+            Self::Controls => chart.tint_controls,
+            Self::Animation => chart.tint_animation,
+            Self::Light => chart.tint_light,
+            Self::Camera => chart.tint_camera,
+            Self::Player => chart.tint_player,
+            Self::Trigger => chart.tint_trigger,
+            Self::Group => chart.tint_group,
+            Self::Arm => chart.tint_arm,
+            Self::Body => chart.tint_body,
+            Self::Interface => chart.tint_interface,
+            Self::Sequence => chart.tint_sequence,
+            Self::Foliage => chart.tint_foliage,
+            Self::Sky => chart.tint_sky,
+            Self::Image => chart.tint_image,
+            Self::Material => chart.tint_material,
+            Self::Distant => chart.tint_distant,
+            Self::Code => chart.tint_code,
+            Self::Viewport => chart.viewport,
+        }
+    }
+}
+
+/// The two charts, dark then light, read once at the opening.
+static CHARTS: OnceLock<[Chart; THEMES]> = OnceLock::new();
+
+/// The charts of the defaults, until the opening reads the settings (and in the tests).
+static DEFAULTS: LazyLock<[Chart; THEMES]> = LazyLock::new(|| {
+    charts(
+        &ChartValues::default(),
+        &ChartLightValues::default(),
+        &LookValues::default(),
+        &t3dd_controls::variants::LightValues::default(),
+    )
+});
+
+/// Fixed (structure): the widths of the columns of the licences after the name: the version, the
+/// licence.
+pub(crate) const LICENCE_WIDTHS: usize = 2;
+
+/// Fixed (structure): the themes of the chart, dark and light.
+const THEMES: usize = 2;
+
+/// Whether the window is in the light theme: the chart [`chart`] gives.
+static LIGHT: AtomicBool = AtomicBool::new(false);
+
+/// The dark and the light chart of `values`, `light` and the look of the controls `look`.
+fn charts(
+    values: &ChartValues,
+    light: &ChartLightValues,
+    look: &LookValues,
+    look_light: &t3dd_controls::variants::LightValues,
+) -> [Chart; THEMES] {
+    [
+        Chart::of(values, None, look),
+        Chart::of(values, Some(light), &look.themed(Some(look_light), None)),
+    ]
+}
+
+/// Reads the chart of the editor from its settings, once, at the opening: a second call keeps the
+/// first.
+pub(crate) fn open(
+    values: &ChartValues,
+    light: &ChartLightValues,
+    look: &LookValues,
+    look_light: &t3dd_controls::variants::LightValues,
+) {
+    let _ = CHARTS.set(charts(values, light, look, look_light));
+}
+
+/// The window is now in the light theme, or not: the chart follows.
+pub(crate) fn set_light(light: bool) {
+    LIGHT.store(light, Ordering::Relaxed);
+}
+
+/// The chart of the editor in the theme of the window. Cost: an atomic load.
+pub(crate) fn chart() -> &'static Chart {
+    let both = CHARTS.get().unwrap_or(&DEFAULTS);
+    &both[usize::from(LIGHT.load(Ordering::Relaxed))]
+}
 
 #[cfg(test)]
 mod tests {
@@ -324,16 +510,44 @@ mod tests {
     fn the_ink_of_the_accent_and_the_warning_are_the_web_s_tokens_worn_by_the_player_and_the_light()
     {
         let look = crate::test_kit::look(1.0);
-        assert_eq!(look.warning, rgb(0xe0, 0xa3, 0x50));
-        assert_eq!(ACCENT_INK, rgb(0x61, 0x93, 0xf3));
-        assert_eq!(TINT_PLAYER, ACCENT_INK);
-        assert_eq!(TINT_LIGHT, look.warning);
+        assert_eq!(look.warning, t3dd_controls::canvas::rgb(0xe0, 0xa3, 0x50));
+        assert_eq!(
+            chart().accent_ink,
+            t3dd_controls::canvas::rgb(0x61, 0x93, 0xf3)
+        );
+        assert_eq!(chart().tint_player, chart().accent_ink);
+        assert_eq!(chart().tint_light, look.warning);
     }
 
     /// The band of the tabs of documents is the one the controls' tests lay the tabs in (their
     /// `TAB_BAND`, 40 points): the tab and its air above and below.
     #[test]
     fn the_band_of_the_tabs_of_documents_is_the_one_the_tabs_are_tried_in() {
-        assert_eq!(px(TAB, 1.0), 40);
+        assert_eq!(px(chart().tab, 1.0), 40);
+    }
+
+    /// The chart of the light theme lays the light colours the style restates over the dark ones
+    /// (the ground of the view, the ink of the accent, the tints of the kinds), keeps the others
+    /// and the measures, and takes the colours of the controls of the light theme.
+    #[test]
+    fn the_light_chart_lays_the_light_colours_and_keeps_the_measures() {
+        let values = ChartValues::default();
+        let light = ChartLightValues::default();
+        let [dark, lit] = charts(
+            &values,
+            &light,
+            &LookValues::default(),
+            &t3dd_controls::variants::LightValues::default(),
+        );
+        assert_eq!(dark.viewport, rgb_word(values.viewport));
+        assert_eq!(lit.viewport, rgb_word(light.viewport));
+        assert_eq!(lit.tint_player, rgb_word(light.accent_ink));
+        assert_eq!(lit.handle_x, dark.handle_x, "not restated: the dark one");
+        assert_eq!((lit.inset, lit.rail_spaces), (dark.inset, dark.rail_spaces));
+        assert_ne!(
+            lit.text, dark.text,
+            "the text of the controls of the light theme"
+        );
+        assert_eq!(*chart(), dark, "dark until the window is light");
     }
 }

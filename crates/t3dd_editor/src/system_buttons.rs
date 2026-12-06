@@ -828,8 +828,8 @@ impl Follow {
         // chose, they alone: the real ones of the window keep the line of the header.
         let line = row(scale, self.left_pt);
         let moved = SystemButtonsRow {
-            top_pt: line.top_pt + band_height(self.band) + theme::SYSTEM_BUTTONS_INSET,
-            left_pt: line.left_pt + theme::SYSTEM_BUTTONS_INSET,
+            top_pt: line.top_pt + band_height(self.band) + theme::chart().system_buttons_inset,
+            left_pt: line.left_pt + theme::chart().system_buttons_inset,
             ..line
         };
         let answer = match bridge.hold(&moved, theme::SYSTEM_BUTTONS_TOLERANCE) {
@@ -1399,7 +1399,7 @@ mod tests {
         assert_eq!(off.band(), None);
         assert_eq!(
             bridge.holds.last().map(|row| row.top_pt),
-            Some(row(2.0, off.left_pt).top_pt + theme::SYSTEM_BUTTONS_INSET)
+            Some(row(2.0, off.left_pt).top_pt + theme::chart().system_buttons_inset)
         );
     }
 
@@ -1797,7 +1797,7 @@ mod tests {
         let line = row(2.0, follow.left_pt);
         assert_eq!(
             bridge.holds.last().map(|row| row.top_pt),
-            Some(line.top_pt + 37.0 + theme::SYSTEM_BUTTONS_INSET)
+            Some(line.top_pt + 37.0 + theme::chart().system_buttons_inset)
         );
         assert_eq!(
             follow.band().map(|band| band.source),

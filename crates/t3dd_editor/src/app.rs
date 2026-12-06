@@ -84,8 +84,12 @@ const PICKER_DRAG: ((f32, f32), (f32, f32)) = ((0.3, 0.15), (0.7, 0.3));
 
 /// The number of each value of a vector of the properties, as its events and the pointer over it
 /// read it.
-const VECTOR_SPEC: widgets::NumberSpec =
-    widgets::NumberSpec::new(crate::theme::POSITION_STEP, crate::theme::POSITION_DECIMALS);
+fn vector_spec() -> widgets::NumberSpec {
+    widgets::NumberSpec::new(
+        crate::theme::chart().position_step,
+        crate::theme::POSITION_DECIMALS,
+    )
+}
 
 /// Fixed (structure): the fields typed in that edit the world: the name, the position and the colour of the entity
 /// chosen. Their typing is validated as a world is called ([`Running::leave_typed_edits`]), given
@@ -1119,8 +1123,8 @@ impl Running {
         let zones = &self.zones;
         let scale = self.scale();
         let gutter = theme::px(theme::GUTTER, scale);
-        let column = theme::px(theme::COLUMN_LEAST, scale);
-        let document = theme::px(editor::MIN_DOCUMENT_POINTS, scale);
+        let column = theme::px(theme::chart().column_least, scale);
+        let document = theme::px(theme::chart().min_document_points, scale);
         let place = |rect: Rect, axis, span, least, boundary: i64| {
             Some((
                 rect.control(),
@@ -1144,7 +1148,7 @@ impl Running {
             Edge::LeftSplit => {
                 let (first, second) = (zones.left?, zones.left_bottom?);
                 let whole = (second.bottom() - first.y - gutter) as f64;
-                let least = (whole * editor::SPLIT_RANGE.0) as i64;
+                let least = (whole * theme::chart().split_range.0) as i64;
                 place(
                     Rect::new(first.x, first.bottom(), first.width, gutter),
                     SashAxis::Rows,
@@ -1170,7 +1174,7 @@ impl Running {
             Edge::Split => {
                 let (tree, properties) = (zones.right_top?, zones.right_bottom?);
                 let whole = (properties.bottom() - tree.y - gutter) as f64;
-                let least = (whole * editor::SPLIT_RANGE.0) as i64;
+                let least = (whole * theme::chart().split_range.0) as i64;
                 place(
                     Rect::new(tree.x, tree.bottom(), tree.width, gutter),
                     SashAxis::Rows,
@@ -1215,7 +1219,7 @@ impl Running {
                     (zones.low_end?, zones.low_end_second?)
                 };
                 let whole = (second.right() - first.x - gutter) as f64;
-                let least = (whole * editor::SPLIT_RANGE.0) as i64;
+                let least = (whole * theme::chart().split_range.0) as i64;
                 place(
                     Rect::new(first.right(), first.y, gutter, first.height),
                     SashAxis::Columns,
@@ -1234,7 +1238,7 @@ impl Running {
         let Some(Drag::Rail(panel, mut held)) = self.drag else {
             return;
         };
-        let start = theme::px(theme::RAIL_DRAG_START, self.scale()) as f64;
+        let start = theme::px(theme::chart().rail_drag_start, self.scale()) as f64;
         let editor = &self.session.editor;
         let rails = (self.zones.left_rail, self.zones.right_rail);
         let aimed = shell::rail_aim(&editor.layout, (rails, self.scale()), panel, at);
@@ -1327,7 +1331,7 @@ impl Running {
                 (first.y, second.bottom())
             };
             ((now - start as f64) / ((end - start) as f64 - gutter).max(1.0))
-                .clamp(editor::SPLIT_RANGE.0, editor::SPLIT_RANGE.1)
+                .clamp(theme::chart().split_range.0, theme::chart().split_range.1)
         };
         let sizes = &mut self.session.editor.layout.sizes;
         match edge {
@@ -1370,9 +1374,9 @@ impl Running {
                 }
             }
         }
-        sizes.left = sizes.left.max(theme::COLUMN_LEAST);
-        sizes.right = sizes.right.max(theme::COLUMN_LEAST);
-        sizes.low = sizes.low.max(theme::COLUMN_LEAST);
+        sizes.left = sizes.left.max(theme::chart().column_least);
+        sizes.right = sizes.right.max(theme::chart().column_least);
+        sizes.low = sizes.low.max(theme::chart().column_least);
         // The zones follow at once: the next event of the handle reads its boundary from them.
         self.place(self.frame.width(), self.frame.height());
     }
@@ -1934,6 +1938,7 @@ impl Running {
         }
         self.look_version = version;
         self.look_values = followed.look_values(input::system_is_dark());
+        theme::set_light(followed.light(input::system_is_dark()));
         self.reduce_motion = followed.reduce_motion(input::system_reduces_motion());
         self.inputs.look = self.chart();
         self.text_laid_again();
@@ -1986,10 +1991,10 @@ impl Running {
     fn open_settings_pane(&mut self, event_loop: &ActiveEventLoop) -> Result<Pane, String> {
         let kind = PaneKind::Window {
             title: Label::SetTitle.text(self.language),
-            least: Some(crate::theme::SETTINGS_WINDOW_LEAST),
+            least: Some(crate::theme::chart().settings_window_least),
             under: self.system.buttons,
         };
-        let size = crate::theme::SETTINGS_WINDOW;
+        let size = crate::theme::chart().settings_window;
         let zoom = self.zoom;
         Pane::open(
             (event_loop, &mut self.gpu),
@@ -3634,7 +3639,7 @@ impl Running {
                 .ui
                 .rect_of(Hit::LibraryTiles(crate::ui::LibraryPlace::Start))
                 .and_then(|tiles| {
-                    let side = crate::theme::px(crate::theme::LIBRARY_TILE, self.scale());
+                    let side = crate::theme::px(crate::theme::chart().library_tile, self.scale());
                     self.inputs
                         .documents
                         .recent_tip((&self.text, &self.inputs.look), (tiles.control(), side))
@@ -3745,14 +3750,17 @@ impl Running {
             (at.x, at.y)
         });
         let points = |pixels: i64| pixels as f64 / scale;
-        let (least, offset) = (theme::PANEL_WINDOW_LEAST, theme::PANEL_WINDOW_OFFSET);
+        let (least, offset) = (
+            theme::chart().panel_window_least,
+            theme::chart().panel_window_offset,
+        );
         let shown = self.zones.of(self.session.editor.layout.zone(panel));
         let (x, y, width, height) = shown.map_or(
             (
                 offset.0,
                 offset.1,
-                theme::PANEL_WINDOW.0,
-                theme::PANEL_WINDOW.1,
+                theme::chart().panel_window.0,
+                theme::chart().panel_window.1,
             ),
             |rect| {
                 let (x, y) = (points(rect.x), points(rect.y));
@@ -3790,10 +3798,10 @@ impl Running {
                             }
                         })
                         .collect();
-                    let frame = frame.on_screens(&screens, theme::PANEL_WINDOW_SHOWN);
+                    let frame = frame.on_screens(&screens, theme::chart().panel_window_shown);
                     let kind = PaneKind::Window {
                         title: crate::command::panel_title(panel).text(self.language),
-                        least: Some(theme::PANEL_WINDOW_LEAST),
+                        least: Some(theme::chart().panel_window_least),
                         under: self.system.buttons,
                     };
                     let place = Place::Screen(&self.window, (frame.x, frame.y));
@@ -5132,7 +5140,7 @@ impl Running {
             .recent()
             .iter()
             .position(|one| *one == document)?;
-        let side = crate::theme::px(crate::theme::LIBRARY_TILE, self.scale());
+        let side = crate::theme::px(crate::theme::chart().library_tile, self.scale());
         let tile = widgets::Tiles::place(
             &self.text,
             &self.inputs.look,
@@ -5172,7 +5180,7 @@ impl Running {
         let Some(rect) = self.ui.rect_of(Hit::LibraryTiles(place)) else {
             return false;
         };
-        let side = crate::theme::px(crate::theme::LIBRARY_TILE, self.scale());
+        let side = crate::theme::px(crate::theme::chart().library_tile, self.scale());
         let found = (
             panels::library_searched(&self.session, place),
             self.language,
@@ -5558,7 +5566,7 @@ impl Running {
             }
             Hit::LibraryTiles(place) => {
                 let count = self.library_count(place);
-                let side = crate::theme::px(crate::theme::LIBRARY_TILE, self.scale());
+                let side = crate::theme::px(crate::theme::chart().library_tile, self.scale());
                 let lay = (widgets::TileLay::Grid(side), count);
                 inputs
                     .library_at(place)
@@ -5581,7 +5589,7 @@ impl Running {
                     .map(|block| panels::vector_line(&inputs.look, block));
                 match (inputs.vectors.get(usize::from(place)), line) {
                     (Some(field), Some(line)) => {
-                        field.cursor_line(&inputs.look, (&line, &VECTOR_SPEC), point)
+                        field.cursor_line(&inputs.look, (&line, &vector_spec()), point)
                     }
                     _ => Cursor::Default,
                 }
@@ -5810,7 +5818,7 @@ impl Running {
         // In full screen, the band kept free over the header, black or of its ground.
         if zones.header.y > 0 {
             let fill = match self.system_buttons.settings().band_fill {
-                system_buttons::BandFill::Black => theme::MENU_BAND,
+                system_buttons::BandFill::Black => theme::chart().menu_band,
                 system_buttons::BandFill::Header => paint.inputs.look.chassis,
             };
             widgets::Ground::flat(
@@ -6065,12 +6073,12 @@ impl App {
                 if self.options.self_test {
                     1.0
                 } else {
-                    crate::theme::WINDOW_LEAST.0
+                    crate::theme::chart().window_least.0
                 },
                 if self.options.self_test {
                     1.0
                 } else {
-                    crate::theme::WINDOW_LEAST.1
+                    crate::theme::chart().window_least.1
                 },
             ))
             .with_titlebar_transparent(title_bar)
@@ -6135,6 +6143,14 @@ impl App {
         let followed = session.settings.followed();
         let look_version = followed.look_version();
         let look_values = followed.look_values(input::system_is_dark());
+        // The chart of the editor, read once; its colours follow the theme of the window.
+        theme::open(
+            followed.chart.now(),
+            followed.chart_light.now(),
+            followed.look.now(),
+            followed.light.now(),
+        );
+        theme::set_light(followed.light(input::system_is_dark()));
         let reduce_motion = followed.reduce_motion(input::system_reduces_motion());
         // The bounds of the cache of icons the command line gave, for the session.
         let bounds = [
@@ -6438,7 +6454,7 @@ impl App {
                 crate::space::axes_seen(&camera),
                 &running.texts.camera,
             );
-            let inset = crate::theme::px(crate::theme::INSET, scale);
+            let inset = crate::theme::px(crate::theme::chart().inset, scale);
             let state = (
                 view_tools::Held::of(&running.session.editor),
                 running.language,
@@ -6742,7 +6758,7 @@ impl App {
                         .ui
                         .field_after(from, backward, |hit| inputs.can_type(hit));
                     if let Some(next) = running.focus {
-                        running.inputs.start_typing(next, backward, &VECTOR_SPEC);
+                        running.inputs.start_typing(next, backward, &vector_spec());
                         running.naming = running.session.editor.chosen;
                     }
                 }
@@ -8820,7 +8836,7 @@ impl App {
             .ui
             .rect_of(Hit::LibraryTiles(crate::ui::LibraryPlace::Band))
             .map(|rect| {
-                let side = crate::theme::px(crate::theme::LIBRARY_TILE, running.scale());
+                let side = crate::theme::px(crate::theme::chart().library_tile, running.scale());
                 middle_of(widgets::Tiles::place(
                     &running.text,
                     &running.inputs.look,
@@ -9545,9 +9561,9 @@ fn look_in(ui: &Ui, frame: &Canvas, hit: Hit) -> Option<Look> {
         rect.x + rect.width / crate::numbers::HALVES,
         rect.y + PROBE_DOWN,
     )?;
-    Some(if pixel == crate::theme::ACCENT {
+    Some(if pixel == crate::theme::chart().accent {
         Look::Pressed
-    } else if pixel == crate::theme::ELEVATED {
+    } else if pixel == crate::theme::chart().elevated {
         Look::Hovered
     } else {
         Look::Resting
@@ -10451,7 +10467,7 @@ fn play_vector(
     }
     let lit = field.lit();
     let typing = field.editing().is_some();
-    let intent = field.event_line(event, &line, &VECTOR_SPEC, (&look, text));
+    let intent = field.event_line(event, &line, &vector_spec(), (&look, text));
     Some(VectorPlayed {
         intent,
         taken: typing
@@ -10972,7 +10988,7 @@ mod tests {
         let scale = 2.0;
         let editor = crate::session::Editor::new(crate::history::DEPTH);
         let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
-        let zones = editor::arrange(size, scale, &editor, crate::editor::Sizes::OPENING);
+        let zones = editor::arrange(size, scale, &editor, crate::editor::Sizes::opening());
         let text = crate::test_kit::text(scale);
         let mut canvas = Canvas::with_capacity((size.0 * size.1) as usize);
         canvas.resize(size.0, size.1);
@@ -11098,7 +11114,7 @@ mod tests {
             (&mut log, Language::French),
             &mut events,
         );
-        assert_eq!(editor.layout, crate::layout::Layout::OPENING);
+        assert_eq!(editor.layout, crate::layout::Layout::opening());
         assert_eq!(log.version, quiet + 1, "the log says it");
         assert!(!path.exists(), "not left where the close writes");
         assert_eq!(
@@ -11193,11 +11209,11 @@ mod tests {
         inputs.look = look;
         let line = panels::vector_line(&look, Rect::new(0, 0, 400, look.control));
         let field = &mut inputs.vectors[usize::from(panels::VECTOR_POSITION)];
-        field.start_typing(false, &VECTOR_SPEC, &look);
+        field.start_typing(false, &vector_spec(), &look);
         field.event_line(
             widgets::Event::Text("5"),
             &line,
-            &VECTOR_SPEC,
+            &vector_spec(),
             (&look, &text),
         );
         let ui = Ui::new();
@@ -11378,10 +11394,10 @@ mod tests {
     fn view_key(camera: space::Camera) -> ViewKey {
         let editor = crate::session::Editor::new(crate::history::DEPTH);
         let zones =
-            crate::editor::arrange((2880, 1800), 2.0, &editor, crate::editor::Sizes::OPENING);
+            crate::editor::arrange((2880, 1800), 2.0, &editor, crate::editor::Sizes::opening());
         ViewKey {
             camera,
-            grid_step: crate::theme::GRID_STEP,
+            grid_step: crate::theme::chart().grid_step,
             view: zones.viewport(),
             scale: 2.0,
             chosen: None,
@@ -11412,7 +11428,7 @@ mod tests {
         assert_eq!(kept.drawn, 2);
         // Another step of the grid chosen in the bar of the view: the floor changes.
         let stepped = ViewKey {
-            grid_step: crate::theme::GRID_STEP * 2.0,
+            grid_step: crate::theme::chart().grid_step * 2.0,
             ..view_key(camera)
         };
         assert!(kept.draws(stepped, (true, false)), "the step of the grid");
@@ -11643,7 +11659,7 @@ mod tests {
         inputs.entity_name.start_selected();
         inputs.rename.open("Box");
         inputs.renaming = Some(cube);
-        let spec = widgets::NumberSpec::new(theme::POSITION_STEP, theme::POSITION_DECIMALS);
+        let spec = widgets::NumberSpec::new(theme::chart().position_step, theme::POSITION_DECIMALS);
         inputs.vectors[usize::from(panels::VECTOR_POSITION)].start_typing(false, &spec, &look);
         let colour = &mut inputs.colours[usize::from(panels::ENTITY_COLOUR)];
         colour.set(t3dd_controls::canvas::rgb(tint.red, tint.green, tint.blue));
@@ -11869,7 +11885,7 @@ mod tests {
      {
         let editor = crate::session::Editor::new(crate::history::DEPTH);
         let zones =
-            crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::OPENING);
+            crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::opening());
         let middle = |rect: crate::ui::Rect| middle_of(rect.control());
         let Some(tree) = zones.right_top else {
             panic!("the tree at the opening");
@@ -11890,7 +11906,7 @@ mod tests {
     fn delete_plays_after_a_press_in_the_properties_and_not_after_one_in_the_file_browser() {
         let editor = crate::session::Editor::new(crate::history::DEPTH);
         let zones =
-            crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::OPENING);
+            crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::opening());
         let middle = |rect: crate::ui::Rect| middle_of(rect.control());
         let in_zone = |panel: PanelId| {
             let zone = editor.layout.zone(panel);
@@ -11941,7 +11957,7 @@ mod tests {
         // `01-en-tete.md`: the bubble of the wheel at the left of the button.
         let editor = crate::session::Editor::new(crate::history::DEPTH);
         let zones =
-            crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::OPENING);
+            crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::opening());
         let header = crate::ui::Rect::new(1406, 6, 28, 28);
         let settings = Hit::Act(Action::Settings(true));
         assert_eq!(

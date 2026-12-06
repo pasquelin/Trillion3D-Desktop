@@ -405,11 +405,11 @@ impl Editor {
         Self {
             chosen: None,
             moving: true,
-            camera: Camera::START,
+            camera: Camera::start(),
             history: History::new(depth),
             made: 0,
             panels: OPENING_PANELS,
-            layout: crate::layout::Layout::OPENING,
+            layout: crate::layout::Layout::opening(),
             hidden: None,
             focused: None,
             tree_first: 0,
@@ -505,7 +505,7 @@ impl Editor {
 
     /// Every panel back where it lay at the opening, open as it was then; none hidden.
     pub(crate) fn reset_layout(&mut self) {
-        self.layout = crate::layout::Layout::OPENING;
+        self.layout = crate::layout::Layout::opening();
         self.panels = OPENING_PANELS;
         self.hidden = None;
         self.focused = None;

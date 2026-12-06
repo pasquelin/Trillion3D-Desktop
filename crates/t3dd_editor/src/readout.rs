@@ -216,10 +216,10 @@ fn budget_ms(period_ms: f32, (gapped, seconds): (u32, f64)) -> f64 {
 /// the time of an image.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Budget {
-    /// Under [`theme::READOUT_NEAR_BUDGET`] of it: the colour of text.
+    /// Under [`theme::chart().readout_near_budget`] of it: the colour of text.
     #[default]
     Within,
-    /// From it to [`theme::READOUT_OVER_BUDGET`] of it: the colour of a warning.
+    /// From it to [`theme::chart().readout_over_budget`] of it: the colour of a warning.
     Near,
     /// Past it: the screen waits for the image, the colour of a refusal.
     Over,
@@ -229,9 +229,9 @@ impl Budget {
     /// Where `work` stands against a budget of `budget_ms`, compared unrounded.
     fn of(work: Duration, budget_ms: f64) -> Self {
         let share = share_of(work, budget_ms);
-        if share > theme::READOUT_OVER_BUDGET {
+        if share > theme::chart().readout_over_budget {
             Self::Over
-        } else if share >= theme::READOUT_NEAR_BUDGET {
+        } else if share >= theme::chart().readout_near_budget {
             Self::Near
         } else {
             Self::Within
@@ -556,7 +556,7 @@ impl Readout {
 
     /// An image ended at `at`, its work timed by `parts`: measured if it drew the view, counted as
     /// shown if it was presented, late if the screen waited for it more than
-    /// [`theme::READOUT_LATE_PERIODS`] of its `period_ms` after the image before it (a pause left
+    /// [`theme::chart().readout_late_periods`] of its `period_ms` after the image before it (a pause left
     /// out). Its images a second: one over the time since the image presented before it, or
     /// since it was asked after a rest, never more than the screen shows. No allocation.
     pub(crate) fn measure(
@@ -611,7 +611,7 @@ impl Readout {
             .map(|from| at.saturating_duration_since(from))
             .filter(|gap| from == asked || *gap <= self.period)
             .and_then(|gap| rate_shown(1.0, gap.as_secs_f64(), period_ms));
-        let late = f64::from(period_ms) * theme::READOUT_LATE_PERIODS / MILLI;
+        let late = f64::from(period_ms) * theme::chart().readout_late_periods / MILLI;
         let since = |last: Option<Instant>| {
             last.map(|last| at.saturating_duration_since(last))
                 .filter(|gap| *gap <= self.period)
@@ -875,7 +875,7 @@ mod tests {
         );
         readout.follow(&mut words, slow + gap, (SCREEN_MS, mode), Language::French);
         assert_eq!(rate(&words), Some(71), "{}", words.rate);
-        assert_eq!(readout.ink(&look), theme::TEXT);
+        assert_eq!(readout.ink(&look), theme::chart().text);
         assert!(!words.work.contains("12,0"), "{}", words.work);
         // The next image, fast: its own rate.
         readout.measure(slow + gap, fast, (true, true), SCREEN_MS);
@@ -886,7 +886,7 @@ mod tests {
             Language::French,
         );
         assert_eq!(rate(&words), Some(120), "{}", words.rate);
-        assert_eq!(readout.ink(&look), theme::TEXT);
+        assert_eq!(readout.ink(&look), theme::chart().text);
         // Over the window the slow image counts in the mean alone: never 12 ms written.
         let mut at = slow + gap * 2;
         for _ in 0..30 {
@@ -907,7 +907,7 @@ mod tests {
                 (Instant::now(), Duration::from_micros(11_600), 60),
                 [ms(116), ms(0), ms(0), ms(0)],
             );
-            assert_eq!(readout.ink(&look), theme::DANGER, "{mode:?}");
+            assert_eq!(readout.ink(&look), theme::chart().danger, "{mode:?}");
             let written = line(&words);
             assert!(
                 written.starts_with("86 FPS|11,6\u{a0}ms|RAM "),
@@ -934,11 +934,23 @@ mod tests {
             readout.ink(&look)
         };
         // A screen of 120, one image in two shown (60 a second): a budget of 16,7 ms.
-        assert_eq!(tint_of(16_667, 10_000), theme::TEXT, "10 ms of 16,7");
+        assert_eq!(
+            tint_of(16_667, 10_000),
+            theme::chart().text,
+            "10 ms of 16,7"
+        );
         assert_eq!(tint_of(16_667, 14_000), look.warning, "14 ms of 16,7");
-        assert_eq!(tint_of(16_667, 18_000), theme::DANGER, "18 ms of 16,7");
+        assert_eq!(
+            tint_of(16_667, 18_000),
+            theme::chart().danger,
+            "18 ms of 16,7"
+        );
         // Every image shown: 8,36 ms of 8,33 is past the budget, though it rounds to its whole.
-        assert_eq!(tint_of(8_333, 8_360), theme::DANGER, "8,36 ms of 8,33");
+        assert_eq!(
+            tint_of(8_333, 8_360),
+            theme::chart().danger,
+            "8,36 ms of 8,33"
+        );
     }
 
     /// The bubble says the budget of an image shown, against which the time is tinted, never the
@@ -981,7 +993,12 @@ mod tests {
         readout.ask(clicked);
         readout.measure(clicked, view, (true, true), SCREEN_MS);
         readout.follow(&mut words, hovered + readout.period, image, french);
-        assert_eq!(readout.ink(&look), theme::DANGER, "{}", words.bubble);
+        assert_eq!(
+            readout.ink(&look),
+            theme::chart().danger,
+            "{}",
+            words.bubble
+        );
         // Two clicks 50 ms apart: a budget of 50 ms while they show; at rest, the screen's period
         // in the bubble.
         let again = clicked + Duration::from_secs(1);

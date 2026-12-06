@@ -617,10 +617,10 @@ fn title(kind: WindowKind) -> Label {
 /// zoom `zoom` of the interface: what it holds grows with the zoom, and so does the room it needs.
 fn sizes(kind: WindowKind, zoom: f64) -> ((f64, f64), (f64, f64)) {
     let (size, least) = match kind {
-        WindowKind::Modules => theme::MODULES_WINDOW,
-        WindowKind::NewDocument => theme::NEW_DOCUMENT_WINDOW,
-        WindowKind::Licences => theme::LICENCES_WINDOW,
-        WindowKind::About => theme::ABOUT_WINDOW,
+        WindowKind::Modules => theme::chart().modules_window,
+        WindowKind::NewDocument => theme::chart().new_document_window,
+        WindowKind::Licences => theme::chart().licences_window,
+        WindowKind::About => theme::chart().about_window,
     };
     let zoomed = |(width, height): (f64, f64)| (width * zoom, height * zoom);
     (zoomed(size), zoomed(least))
@@ -917,7 +917,7 @@ fn template_tiles(
     let shown = page.templates.len().min(NEW_TILES_MOST - 1);
     for (tile, label) in tiles.iter_mut().zip(&page.templates[..shown]) {
         *tile = TileSpec {
-            kind: (page.icon, page.tint),
+            kind: (page.icon, page.tint.pixel()),
             title: label.text(language),
             sentence: "",
         };
@@ -1122,7 +1122,7 @@ impl EditorWindow {
             WindowKind::NewDocument => {
                 let px = |points| theme::px(points, look.scale);
                 let (above, under_button, under_title, to_field, between) =
-                    theme::NEW_DOCUMENT_GAPS;
+                    theme::chart().new_document_gaps;
                 let (above, under_button, under_title, to_field, between) = (
                     px(above),
                     px(under_button),
@@ -1155,7 +1155,7 @@ impl EditorWindow {
                     Rect::new(page.x, name_top, page.w, FileNameField::height(text, look));
                 let templates_top = layout.field.bottom() + between;
                 // One line of cards, the name inside each.
-                let tiles = theme::px(theme::TEMPLATE_TILE, look.scale);
+                let tiles = theme::px(theme::chart().template_tile, look.scale);
                 layout.list = Rect::new(page.x, templates_top + caption + to_field, page.w, tiles);
                 let scene_top = if page_of_window(&self.content).templates.is_empty() {
                     templates_top
@@ -1228,7 +1228,7 @@ impl EditorWindow {
     /// The columns of the table of the licences.
     fn columns(&self, look: &Look) -> [Column<'static>; LICENCE_COLUMNS] {
         let px = |points| theme::px(points, look.scale);
-        let [version, licence] = theme::LICENCE_COLUMNS;
+        let [version, licence] = theme::chart().licence_columns;
         [
             Column {
                 title: Label::ColumnName.text(self.language),
@@ -1286,7 +1286,7 @@ impl EditorWindow {
             return Some(Asked::Call(Action::Window(self.kind, false)));
         }
         let (layout, heights) = self.laid(text, look);
-        let tile_side = theme::px(theme::TEMPLATE_TILE, look.scale);
+        let tile_side = theme::px(theme::chart().template_tile, look.scale);
         let language = self.language;
         let kinds = self.kinds();
         let columns = self.columns(look);
@@ -1543,7 +1543,7 @@ impl EditorWindow {
                     return name.cursor((text, look), layout.field, (page.extension, point));
                 }
                 if !page.templates.is_empty() && layout.list.contains(point) {
-                    let side = theme::px(theme::TEMPLATE_TILE, look.scale);
+                    let side = theme::px(theme::chart().template_tile, look.scale);
                     let count = template_tiles(*kind, self.language, look.muted).1;
                     let lay = (TileLay::Cards(side), count);
                     return templates.cursor_at((text, look), (layout.list, 0), lay, point);
@@ -1604,7 +1604,7 @@ impl EditorWindow {
         self.pane.begin(gpu, main)?;
         let (layout, heights) = self.laid(text, look);
         let bounds = self.pane.bounds();
-        let tile_side = theme::px(theme::TEMPLATE_TILE, look.scale);
+        let tile_side = theme::px(theme::chart().template_tile, look.scale);
         let language = self.language;
         let kinds = self.kinds();
         let columns = self.columns(look);
@@ -1697,7 +1697,8 @@ impl EditorWindow {
                     ),
                     project,
                 );
-                let tints: [Pixel; NEW_KIND_COUNT] = std::array::from_fn(|one| page_of(one).tint);
+                let tints: [Pixel; NEW_KIND_COUNT] =
+                    std::array::from_fn(|one| page_of(one).tint.pixel());
                 nav.draw_tinted(
                     canvas,
                     (text, look),

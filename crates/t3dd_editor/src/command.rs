@@ -5432,7 +5432,7 @@ mod tests {
         // The layout of the opening: places, sizes, the panels open.
         session.editor.layout.sizes.left = 500.0;
         play(Action::ResetLayout, &mut session);
-        assert_eq!(session.editor.layout, crate::layout::Layout::OPENING);
+        assert_eq!(session.editor.layout, crate::layout::Layout::opening());
         assert_eq!(session.editor.panels, crate::session::OPENING_PANELS);
         // Moved to a window of its own: open there, out of its zone (the panel next in turn may
         // open there), its icon where it stood; moved again, its window follows.
@@ -5491,7 +5491,7 @@ mod tests {
         // The layout of the opening puts every window back.
         play(Action::PanelDetach(PanelId::Log, frame), &mut session);
         play(Action::ResetLayout, &mut session);
-        assert_eq!(session.editor.layout, crate::layout::Layout::OPENING);
+        assert_eq!(session.editor.layout, crate::layout::Layout::opening());
     }
 
     #[test]
@@ -5555,7 +5555,7 @@ mod tests {
         // An entity away from where the camera looks at the start.
         let mut first = None;
         let walked = session.swarm.visit(|entity, seen| {
-            if seen.at != crate::space::Camera::START.target() && first.is_none() {
+            if seen.at != crate::space::Camera::start().target() && first.is_none() {
                 first = Some((entity, seen.at));
             }
         });
@@ -5593,7 +5593,7 @@ mod tests {
         };
         // A view twice as high as wide, a field of view of 70 degrees.
         let lensed = || {
-            let mut camera = crate::space::Camera::START;
+            let mut camera = crate::space::Camera::start();
             camera.set_lens(70_f32.to_radians(), 0.5);
             camera
         };
@@ -5618,7 +5618,7 @@ mod tests {
         let (mut host, mut session) = opened();
         let mut first = None;
         let walked = session.swarm.visit(|entity, seen| {
-            if seen.at != crate::space::Camera::START.target() && first.is_none() {
+            if seen.at != crate::space::Camera::start().target() && first.is_none() {
                 first = Some((entity, seen.at));
             }
         });
@@ -5635,7 +5635,7 @@ mod tests {
         assert_ne!(frame(&mut session), Some(Status::Done), "none chosen");
         assert_eq!(
             session.editor.camera.target(),
-            crate::space::Camera::START.target()
+            crate::space::Camera::start().target()
         );
         session.editor.chosen = Some(entity);
         assert_eq!(frame(&mut session), Some(Status::Done));

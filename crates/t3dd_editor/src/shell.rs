@@ -493,8 +493,8 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     let mut right = settings.x - paint.p(theme::GAP);
     let scene_end = right;
     let (between, glyph_gap) = (
-        paint.p(theme::HEADER_SPACES.0),
-        paint.p(theme::HEADER_SPACES.1),
+        paint.p(theme::chart().header_spaces.0),
+        paint.p(theme::chart().header_spaces.1),
     );
     // The scene not saved since its last edit: the mark of a document not saved after its name.
     if state.editor.history.unsaved() {
@@ -512,7 +512,7 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         paint,
         (right, row),
         state.scene,
-        (Icon::Scene, theme::TINT_SCENE),
+        (Icon::Scene, theme::chart().tint_scene),
     );
     // Its glyph, its name and its mark: its bubble says its file.
     paint.note(
@@ -636,7 +636,7 @@ pub(crate) fn draw_readout(
         canvas,
         text,
         (status.right, status.y, status.height),
-        (Style::Figures, theme::MUTED),
+        (Style::Figures, theme::chart().muted),
         &words.status,
     );
     let (figures, wide) = readout_figures((text, look), words);
@@ -705,8 +705,11 @@ fn labelled(
 ) -> i64 {
     let tagged = t3dd_controls::widgets::Tagged {
         glyph: (icon, tint),
-        words: (words, Style::Label, theme::MUTED),
-        sizes: (paint.p(theme::ICON_TINY), paint.p(theme::HEADER_SPACES.1)),
+        words: (words, Style::Label, theme::chart().muted),
+        sizes: (
+            paint.p(theme::ICON_TINY),
+            paint.p(theme::chart().header_spaces.1),
+        ),
     };
     paint.tagged_right(&tagged, (right, row.y, row.height))
 }
@@ -881,7 +884,7 @@ fn rail_places(
 /// Where the icon of `panel`, carried to the pointer at `at`, would land on the rails at `rails`
 /// (left, right): on the rail under the pointer, the place nearest it among those its halves
 /// offer (the two halves of a column holding icons, the first alone of an empty one, the low
-/// band's zone), if it lies within [`theme::RAIL_AIM_REACH`] of the pointer; none off the rails
+/// band's zone), if it lies within [`theme::chart().rail_aim_reach`] of the pointer; none off the rails
 /// or farther, and none when the place nearest is the one the icon was carried from, which its
 /// ghost holds: let go there, nothing moves.
 pub(crate) fn rail_aim(
@@ -929,7 +932,7 @@ pub(crate) fn rail_aim(
             }
         }
     }
-    let reach = theme::px(theme::RAIL_AIM_REACH, scale) as f64;
+    let reach = theme::px(theme::chart().rail_aim_reach, scale) as f64;
     best.filter(|(aim, distance)| *distance <= reach && *aim != origin)
         .map(|(aim, _)| aim)
 }
@@ -1040,7 +1043,7 @@ struct RailLay {
 impl RailLay {
     /// The rail at `scale` pixels to the point.
     fn new(scale: f64) -> Self {
-        let (end, gap, rule_room, share) = theme::RAIL_SPACES;
+        let (end, gap, rule_room, share) = theme::chart().rail_spaces;
         Self {
             button: theme::px(theme::RAIL_BUTTON, scale),
             end: theme::px(end, scale),
@@ -1099,7 +1102,7 @@ const BRIDGE_GLYPH: Icon = Icon::Bot;
 /// ([`draw_readout`]).
 pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) -> ReadoutPlace {
     paint.ground(rect);
-    let (sides, under, between, glyph_gap) = theme::STATUS_SPACES;
+    let (sides, under, between, glyph_gap) = theme::chart().status_spaces;
     let (sides, between, glyph_gap) = (paint.p(sides), paint.p(between), paint.p(glyph_gap));
     let line = status_line(rect, paint.p(under));
     let control = paint.p(theme::CONTROL);
@@ -1114,9 +1117,9 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         let hit = Hit::Act(Action::Panel(panel, !open));
         paint.note(cell, hit);
         let ink = if open || paint.ui.hovered == Some(hit) {
-            theme::TEXT
+            theme::chart().text
         } else {
-            theme::MUTED
+            theme::chart().muted
         };
         let icon = if panel == PanelId::Files {
             Icon::Files
@@ -1135,7 +1138,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         paint.write(
             (x, line.y, line.height),
             Style::Label,
-            theme::MUTED,
+            theme::chart().muted,
             words,
             rect.width / crate::numbers::QUARTERS,
         );
@@ -1155,14 +1158,18 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
             icon_y,
         ),
         theme::ICON_TINY,
-        theme::MUTED,
+        theme::chart().muted,
     );
     right = history.x - between;
     // The tasks under way, shown only while one runs (a world being made).
     if state.editor.making.is_some() {
         let tagged = t3dd_controls::widgets::Tagged {
-            glyph: (Icon::Gauge, theme::TEXT),
-            words: (paint.word(Label::TaskOne), Style::Label, theme::TEXT),
+            glyph: (Icon::Gauge, theme::chart().text),
+            words: (
+                paint.word(Label::TaskOne),
+                Style::Label,
+                theme::chart().text,
+            ),
             sizes: (small, glyph_gap),
         };
         let icon_x = paint.tagged_right(&tagged, (right, line.y, line.height));
@@ -1182,7 +1189,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
             Icon::ChevronUp,
             (chevron_x, icon_y),
             theme::ICON_TINY,
-            theme::MUTED,
+            theme::chart().muted,
         );
         // Its face at the measure of the status bar (§4.13): its words in its small text, muted,
         // its bar, its share.
@@ -1206,8 +1213,12 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         right = face.x - between;
     }
     let bridge = t3dd_controls::widgets::Tagged {
-        glyph: (BRIDGE_GLYPH, theme::MUTED),
-        words: (paint.word(Label::BridgeOff), Style::Label, theme::MUTED),
+        glyph: (BRIDGE_GLYPH, theme::chart().muted),
+        words: (
+            paint.word(Label::BridgeOff),
+            Style::Label,
+            theme::chart().muted,
+        ),
         sizes: (small, glyph_gap),
     };
     let icon_x = paint.tagged_right(&bridge, (right, line.y, line.height));
@@ -1215,7 +1226,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     paint.write_right(
         (right, line.y, line.height),
         Style::Figures,
-        theme::MUTED,
+        theme::chart().muted,
         state.counts,
     );
     ReadoutPlace {
@@ -1300,7 +1311,7 @@ mod tests {
     fn painted_header(scale: f64) -> (crate::editor::Zones, ReadoutPlace, Rect, Rect) {
         let editor = Editor::new(crate::history::DEPTH);
         let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
-        let zones = crate::editor::arrange(size, scale, &editor, crate::editor::Sizes::OPENING);
+        let zones = crate::editor::arrange(size, scale, &editor, crate::editor::Sizes::opening());
         let text = crate::test_kit::text(scale);
         let mut canvas = t3dd_controls::canvas::Canvas::with_capacity((size.0 * size.1) as usize);
         canvas.resize(size.0, size.1);
@@ -1378,11 +1389,14 @@ mod tests {
     fn the_status_bar_is_its_line_of_small_text_over_a_gutter_and_its_buttons_overhang_it() {
         // As the web editor measures it: 22.5 high, its line of 16.5 over a gutter of 6, its
         // sides 14 in, 12 between two parts, 6 between a glyph and its words.
-        assert_eq!(theme::STATUS_BAR, 16.5 + theme::STATUS_SPACES.1);
-        assert_eq!(theme::STATUS_SPACES, (14.0, 6.0, 12.0, 6.0));
+        assert_eq!(
+            theme::chart().status_bar,
+            16.5 + theme::chart().status_spaces.1
+        );
+        assert_eq!(theme::chart().status_spaces, (14.0, 6.0, 12.0, 6.0));
         let scale = 2.0;
-        let height = theme::px(theme::STATUS_BAR, scale);
-        let under = theme::px(theme::STATUS_SPACES.1, scale);
+        let height = theme::px(theme::chart().status_bar, scale);
+        let under = theme::px(theme::chart().status_spaces.1, scale);
         assert_eq!((height, under), (45, 12));
         let rect = Rect::new(0, 855, 2880, height);
         let line = status_line(rect, under);
@@ -1427,7 +1441,7 @@ mod tests {
         // its end.
         let lay = RailLay::new(1.0);
         let rail = Rect::new(0, 40, 48, 832);
-        let layout = Layout::OPENING;
+        let layout = Layout::opening();
         let places: Vec<(RailItem, Rect)> = rail_places(lay, (rail, true), &layout, None).collect();
         let tops: Vec<(i64, i64)> = places[..5]
             .iter()
@@ -1552,9 +1566,9 @@ mod tests {
     /// emptied in turn, the icons gathered in the right column's first half; then the first
     /// half of each column and of each end of the low band emptied into its second.
     fn some_layouts() -> Vec<Layout> {
-        let mut layouts = vec![Layout::OPENING];
+        let mut layouts = vec![Layout::opening()];
         for kept in PanelZone::ALL {
-            let mut layout = Layout::OPENING;
+            let mut layout = Layout::opening();
             for panel in PanelId::ALL {
                 if layout.zone(panel) == kept {
                     layout.place(panel, PanelZone::RightTop, 0);
@@ -1562,7 +1576,7 @@ mod tests {
             }
             layouts.push(layout);
         }
-        let mut lowered = Layout::OPENING;
+        let mut lowered = Layout::opening();
         for panel in PanelId::ALL {
             let zone = lowered.zone(panel);
             if !zone.second() {
@@ -1609,7 +1623,7 @@ mod tests {
         // aims at nothing, and let go there nothing moves. Over the game setup, two below, the
         // slot opens there: the ghost and the icon between stay, the game setup steps down.
         let (left, right) = (Rect::new(0, 46, 48, 832), Rect::new(1392, 46, 48, 832));
-        let (rails, layout) = (((left, right), 1.0), Layout::OPENING);
+        let (rails, layout) = (((left, right), 1.0), Layout::opening());
         let carried = Some(Carried {
             panel: PanelId::Properties,
             aim: None,
@@ -1642,7 +1656,7 @@ mod tests {
     fn an_icon_carried_aims_at_each_zone_and_each_half_of_each_rail_and_at_nothing_off_them() {
         let (left, right) = (Rect::new(0, 46, 48, 832), Rect::new(1392, 46, 48, 832));
         let rails = ((left, right), 1.0);
-        let layout = Layout::OPENING;
+        let layout = Layout::opening();
         let aim = |panel, at| rail_aim(&layout, rails, panel, at);
         let over = |rail: Rect, panel| middle_of(&layout, (rail, rail == right), None, panel);
         // Over an icon of another zone, at its rank; over the Palette's own place, back there.
@@ -1672,7 +1686,7 @@ mod tests {
         assert_eq!(aim(PanelId::Log, under), Some((PanelZone::LeftBottom, 0)));
         // A column holding nothing but the icon carried offers its first half alone, and that
         // is the place its ghost holds: under it, nothing is aimed at.
-        let mut alone = Layout::OPENING;
+        let mut alone = Layout::opening();
         alone.place(PanelId::Generation, PanelZone::LowStart, 0);
         let palette = middle_of(
             &alone,
@@ -1704,8 +1718,8 @@ mod tests {
     fn a_place_is_aimed_at_only_near_the_pointer_and_an_empty_one_shows_while_an_icon_is_carried() {
         let (left, right) = (Rect::new(0, 46, 48, 832), Rect::new(1392, 46, 48, 832));
         let rails = ((left, right), 1.0);
-        let layout = Layout::OPENING;
-        let reach = theme::RAIL_AIM_REACH;
+        let layout = Layout::opening();
+        let reach = theme::chart().rail_aim_reach;
         // The last icon of the right column's top group, and the first of its foot's.
         let properties = middle_of(
             &layout,
@@ -1738,7 +1752,7 @@ mod tests {
         let carried = |panel| Some(Carried { panel, aim: None });
         assert_eq!(empty(&layout, None), 0);
         assert_eq!(empty(&layout, carried(PanelId::Log)), 1);
-        let mut alone = Layout::OPENING;
+        let mut alone = Layout::opening();
         alone.place(PanelId::Generation, PanelZone::LowStart, 0);
         assert_eq!(
             empty(&alone, carried(PanelId::Palette)),
@@ -1839,7 +1853,7 @@ mod tests {
      {
         // `01-en-tete.md`: the readout 12 before the project, the scene 12 after it, its glyph 4
         // before « Main »; the bubble of the wheel, word for word.
-        assert_eq!(theme::HEADER_SPACES, (12.0, 4.0));
+        assert_eq!(theme::chart().header_spaces, (12.0, 4.0));
         assert_eq!(
             Label::SetHelp.text(Language::French),
             "Ouvre les réglages : l’image, le projet, l’éditeur, les raccourcis du clavier et la \
@@ -1993,7 +2007,7 @@ mod tests {
             &mut canvas,
             (text, look),
             (place, place),
-            (words, theme::DANGER),
+            (words, theme::chart().danger),
             crate::ui::Look::Resting,
         );
         let rules = (button.x..button.right())

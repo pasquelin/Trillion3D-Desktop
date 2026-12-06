@@ -93,7 +93,7 @@ const OPENING_ORDER: [PanelId; PANEL_COUNT] = [
 
 impl Layout {
     /// The layout at the opening: each panel in its home zone, on its rail.
-    pub(crate) const OPENING: Self = {
+    pub(crate) fn opening() -> Self {
         let mut zones = [PanelZone::Left; PANEL_COUNT];
         let mut index = 0;
         while index < PANEL_COUNT {
@@ -104,10 +104,10 @@ impl Layout {
             zones,
             order: OPENING_ORDER,
             railed: [true; PANEL_COUNT],
-            sizes: Sizes::OPENING,
+            sizes: Sizes::opening(),
             windows: [None; PANEL_COUNT],
         }
-    };
+    }
 
     /// The window `panel` shows in, if it is detached.
     pub(crate) fn window(&self, panel: PanelId) -> Option<Frame> {
@@ -272,7 +272,7 @@ pub(crate) fn read(text: &str) -> Result<Kept, String> {
             "it is of version {version}, this editor reads only version {FILE_VERSION}"
         ));
     }
-    let mut layout = Layout::OPENING;
+    let mut layout = Layout::opening();
     let mut open = [false; PANEL_COUNT];
     let mut seen = [false; PANEL_COUNT];
     let mut placed = 0;
@@ -410,7 +410,7 @@ mod tests {
 
     #[test]
     fn a_panel_placed_lands_at_its_rank_in_its_zone_and_leaves_the_other() {
-        let mut layout = Layout::OPENING;
+        let mut layout = Layout::opening();
         assert_eq!(
             railed(&layout, PanelZone::RightBottom),
             [PanelId::Properties, PanelId::Quality, PanelId::GameSetup]
@@ -448,7 +448,7 @@ mod tests {
 
     #[test]
     fn a_panel_taken_off_its_rail_keeps_its_zone_and_comes_back_at_its_place() {
-        let mut layout = Layout::OPENING;
+        let mut layout = Layout::opening();
         layout.set_railed(PanelId::Quality, false);
         assert!(!layout.railed(PanelId::Quality));
         assert_eq!(
@@ -457,12 +457,12 @@ mod tests {
         );
         assert_eq!(layout.zone(PanelId::Quality), PanelZone::RightBottom);
         layout.set_railed(PanelId::Quality, true);
-        assert_eq!(layout, Layout::OPENING);
+        assert_eq!(layout, Layout::opening());
     }
 
     #[test]
     fn the_layout_written_is_read_back_whole_and_a_file_wrong_or_old_is_refused() {
-        let mut layout = Layout::OPENING;
+        let mut layout = Layout::opening();
         layout.place(PanelId::Log, PanelZone::LeftBottom, 0);
         layout.place(PanelId::Quality, PanelZone::RightTop, 0);
         layout.set_railed(PanelId::History, false);
@@ -496,7 +496,7 @@ mod tests {
         // share of the two alone is refused.
         let before = text.replace(" 0.5 0.25\n", "\n");
         let mut halves = layout;
-        halves.sizes.end_split = Sizes::OPENING.end_split;
+        halves.sizes.end_split = Sizes::opening().end_split;
         assert_eq!(read(&before), Ok((halves, open, ReadoutMode::Period)));
         assert!(read(&text.replace(" 0.5 0.25\n", " 0.5\n")).is_err());
         // The way of counting of the readout kept; a file without it says the default; one
@@ -653,7 +653,7 @@ mod tests {
 
     #[test]
     fn a_panel_detached_keeps_its_place_on_its_rail_and_a_move_or_its_icon_taken_off_attaches_it() {
-        let mut layout = Layout::OPENING;
+        let mut layout = Layout::opening();
         let frame = Frame {
             x: 10.0,
             y: 20.0,
@@ -668,7 +668,7 @@ mod tests {
             "its icon stays where it comes back"
         );
         layout.attach(PanelId::Quality);
-        assert_eq!(layout, Layout::OPENING);
+        assert_eq!(layout, Layout::opening());
         layout.detach(PanelId::Quality, frame);
         layout.place(PanelId::Quality, PanelZone::LowStart, 0);
         assert_eq!(layout.window(PanelId::Quality), None, "moved: attached");

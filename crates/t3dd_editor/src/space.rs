@@ -32,33 +32,54 @@ use crate::theme;
 use t3dd_controls::canvas::{Canvas, Pixel};
 
 /// The vertical field of view of the camera, in radians: the one the bar of the view starts on.
-pub(crate) const FIELD_OF_VIEW: f32 = theme::FIELD_OF_VIEW_DEGREES.to_radians() as f32;
+pub(crate) fn field_of_view() -> f32 {
+    theme::chart().field_of_view_degrees.to_radians() as f32
+}
 
 /// The distance of the near plane, in metres: what is nearer is cut.
-const NEAR: f32 = theme::VIEW_NEAR as f32;
+fn near() -> f32 {
+    theme::chart().view_near as f32
+}
 
 /// The point the camera turns around and looks at, in metres: the middle of the box of the
 /// world, a little above the floor.
-const TARGET: Vec3 = Vec3::new(
-    theme::CAMERA_TARGET.0 as f32,
-    theme::CAMERA_TARGET.1 as f32,
-    theme::CAMERA_TARGET.2 as f32,
-);
+fn start_target() -> Vec3 {
+    Vec3::new(
+        theme::chart().camera_target.0 as f32,
+        theme::chart().camera_target.1 as f32,
+        theme::chart().camera_target.2 as f32,
+    )
+}
 
 /// The camera at the start: its turn around the vertical axis, its height as an angle above the
 /// floor (both in radians), and its distance to the target, in metres.
-const START_YAW: f32 = theme::CAMERA_START.0 as f32;
-const START_PITCH: f32 = theme::CAMERA_START.1 as f32;
-const START_DISTANCE: f32 = theme::CAMERA_START.2 as f32;
+fn start_yaw() -> f32 {
+    theme::chart().camera_start.0 as f32
+}
+fn start_pitch() -> f32 {
+    theme::chart().camera_start.1 as f32
+}
+fn start_distance() -> f32 {
+    theme::chart().camera_start.2 as f32
+}
 
 /// The highest and lowest the camera goes, in radians: never straight above nor below, where its
 /// turn around the vertical axis would have no meaning.
-const MAX_PITCH: f32 = theme::CAMERA_PITCH_MOST as f32;
-const MIN_PITCH: f32 = -MAX_PITCH;
+fn max_pitch() -> f32 {
+    theme::chart().camera_pitch_most as f32
+}
+/// The lowest the camera goes ([`max_pitch`], under the floor).
+fn min_pitch() -> f32 {
+    -max_pitch()
+}
 
 /// The nearest and farthest the camera goes from its target, in metres.
-const MIN_DISTANCE: f32 = theme::CAMERA_DISTANCES.0 as f32;
-const MAX_DISTANCE: f32 = theme::CAMERA_DISTANCES.1 as f32;
+fn min_distance() -> f32 {
+    theme::chart().camera_distances.0 as f32
+}
+fn max_distance() -> f32 {
+    theme::chart().camera_distances.1 as f32
+}
 
 /// The speed of the camera at the start, in metres a second: that of a flight and of a walk, the
 /// default of `editor.navigation.fly_speed`; the editor gives the camera the setting's value at
@@ -66,48 +87,83 @@ const MAX_DISTANCE: f32 = theme::CAMERA_DISTANCES.1 as f32;
 const START_SPEED: f32 = crate::settings::NavigationSettings::FLY_SPEED_DEFAULT as f32;
 
 /// The factor of the distance at one step closer (a key, or a line of the wheel).
-const ZOOM_FACTOR: f32 = theme::CAMERA_ZOOM_FACTOR as f32;
+fn zoom_factor() -> f32 {
+    theme::chart().camera_zoom_factor as f32
+}
 
 /// Each size of cells of the floor so many times the one before, the smallest the step of the grid
 /// chosen in the bar of the view; how many sizes.
-const GRID_MAJOR: i64 = theme::FLOOR_MAJOR as i64;
-const GRID_SIZES: u32 = theme::FLOOR_SIZES;
+fn grid_major() -> i64 {
+    theme::chart().floor_major as i64
+}
+/// The most sizes of cells of the floor its setting allows (`editor.chart.floor_sizes`): the room
+/// of the steps of a floor.
+const GRID_SIZES_MOST: usize = *crate::settings::ChartValues::FLOOR_SIZES_RANGE.end() as usize;
+
+fn grid_sizes() -> u32 {
+    theme::chart().floor_sizes
+}
 
 /// How the floor fades towards the horizon, in heights of the camera, and the least height counted.
-const FLOOR_FAR: (f64, f64) = theme::FLOOR_FAR;
-const FLOOR_FAR_LEAST: f64 = theme::FLOOR_FAR_LEAST;
+fn floor_far() -> (f64, f64) {
+    theme::chart().floor_far
+}
+fn floor_far_least() -> f64 {
+    theme::chart().floor_far_least
+}
 
 /// The share of their ink the lines of the floor lay, at most.
-const GRID_INK_SHARE: f32 = theme::FLOOR_INK_SHARE as f32;
+fn grid_ink_share() -> f32 {
+    theme::chart().floor_ink_share as f32
+}
 /// Fixed (math): the axes lay their ink whole.
 const AXIS_INK_SHARE: f32 = 1.0;
 
 /// A line of the floor, and a brighter one.
-const GRID_INK: Pixel = theme::VIEWPORT_LINE;
-const GRID_MAJOR_INK: Pixel = theme::VIEWPORT_LINE_MAJOR;
+fn grid_ink() -> Pixel {
+    theme::chart().viewport_line
+}
+fn grid_major_ink() -> Pixel {
+    theme::chart().viewport_line_major
+}
 
 /// The thickness of a line of the floor, and of an axis of the floor, in points.
-const GRID_POINTS: f64 = theme::FLOOR_LINE_POINTS;
-const AXIS_POINTS: f64 = theme::FLOOR_AXIS_POINTS;
+fn grid_points() -> f64 {
+    theme::chart().floor_line_points
+}
+fn axis_points() -> f64 {
+    theme::chart().floor_axis_points
+}
 
 /// The space on the screen between two lines of a size of cells, in points, from which it shows
 /// whole, and at which it has faded into the ground.
-const FLOOR_FADE: (f64, f64) = theme::FLOOR_FADE;
+fn floor_fade() -> (f64, f64) {
+    theme::chart().floor_fade
+}
 
 /// Fixed (math): the factors of a smooth step, `t * t * (3 - 2 t)`.
 const SMOOTH_STEP: (f32, f32) = (3.0, 2.0);
 
 /// The lines of the floor laid on a pixel fainter than this, all of them, are not laid: they would
 /// change it by less than a step of a channel.
-const GRID_FAINTEST: f32 = theme::FLOOR_FAINTEST as f32;
+fn grid_faintest() -> f32 {
+    theme::chart().floor_faintest as f32
+}
 
 /// The height of the lines of the floor above the ground, in metres.
-const AXIS_LIFT: f32 = theme::FLOOR_LIFT as f32;
+fn axis_lift() -> f32 {
+    theme::chart().floor_lift as f32
+}
 
 /// The axes of the floor and their colours, as the web editor draws them: two lines across the
 /// whole floor through the origin, none standing up. Each is the line at zero of a way of the
 /// lines of the floor (across x, then across z): the direction it runs along, and its colour.
-const FLOOR_AXES: [(Vec3, Pixel); ENDS] = [(Vec3::Z, theme::AXIS_Z), (Vec3::X, theme::AXIS_X)];
+fn floor_axes() -> [(Vec3, Pixel); ENDS] {
+    [
+        (Vec3::Z, theme::chart().axis_z),
+        (Vec3::X, theme::chart().axis_x),
+    ]
+}
 
 /// Fixed (format): a row of the floor is laid in pieces of so many columns: what the floor shows at
 /// the two edges of a piece (what a pixel spans there, how much each size of cells shows, how far
@@ -137,12 +193,12 @@ const PAIR_SHIFT: u32 = 8;
 /// (its footprint: how that point changes from one pixel to the next, across and down). A line
 /// covers the pixels within its width on the screen, fixed in pixels (a pixel at least: a thinner
 /// one is widened and paled as much, its ink kept), each by the share of it it covers: smooth at
-/// every distance, never in steps. A size of cells shows where its cells span [`FLOOR_FADE`] on the
+/// every distance, never in steps. A size of cells shows where its cells span [`floor_fade()`] on the
 /// screen by the larger side of the footprint, both ways at once: it never shows one way alone,
 /// a hatching; it fades smoothly below, and the sizes, each ten times the one before, melt into
 /// one another by the same footprint. A line of a larger size is brighter while the smaller show
 /// between its lines. The whole floor fades towards the horizon, by the distance ahead of the eye
-/// ([`FLOOR_FAR`]); the axes x and z are lines of their own colour, faded only towards the horizon.
+/// ([`floor_far()`]); the axes x and z are lines of their own colour, faded only towards the horizon.
 /// Laid over what is drawn no nearer than the floor: over the ground and a plane lying on the
 /// floor, under the entities.
 #[derive(Debug, Clone, Copy)]
@@ -166,8 +222,10 @@ pub(crate) struct FloorGrid {
     /// The space on the screen between two lines of a size from which it shows whole, and at which
     /// it is gone, in pixels.
     fade: (f32, f32),
-    /// The space between two lines of each size, in metres: the finest the step of the grid.
-    steps: [f32; GRID_SIZES as usize],
+    /// The space between two lines of each size, in metres: the finest the step of the grid; the
+    /// sizes laid, the first `sizes` of them (`editor.chart.floor_sizes`).
+    steps: [f32; GRID_SIZES_MOST],
+    sizes: usize,
     /// The rows of the view, the first and the one past the end.
     rows: (i64, i64),
 }
@@ -222,7 +280,7 @@ struct FloorSample {
     places: [f32; ENDS],
     depth: f32,
     spreads: [f32; ENDS],
-    shows: [f32; GRID_SIZES as usize],
+    shows: [f32; GRID_SIZES_MOST],
     haze: f32,
 }
 
@@ -363,7 +421,13 @@ impl FloorGrid {
             places: [at.x, at.z],
             depth: self.depth_at_one / (self.ahead * at.inverse),
             spreads: [across_x, across_z],
-            shows: std::array::from_fn(|size| self.shows(size, foot)),
+            shows: std::array::from_fn(|size| {
+                if size < self.sizes {
+                    self.shows(size, foot)
+                } else {
+                    0.0
+                }
+            }),
             haze: self.hazed(at),
         }
     }
@@ -378,7 +442,7 @@ impl FloorGrid {
             LineKind::Grid { size } => {
                 let bright = size.checked_sub(1).map_or(0.0, |finer| at.shows[finer]);
                 let ink = std::array::from_fn::<_, COLOUR, _>(|k| {
-                    let (dim, lit) = (f32::from(GRID_INK[k]), f32::from(GRID_MAJOR_INK[k]));
+                    let (dim, lit) = (f32::from(grid_ink()[k]), f32::from(grid_major_ink()[k]));
                     dim + (lit - dim) * bright
                 });
                 (ink, at.shows[size] * self.shares.0)
@@ -406,7 +470,7 @@ impl FloorGrid {
     fn paint(looks: &[Look; ENDS], share: f32) -> Option<Paint> {
         let between = |start: f32, end: f32| start + (end - start) * share;
         let opacity = between(looks[0].opacity, looks[1].opacity);
-        if opacity < GRID_FAINTEST {
+        if opacity < grid_faintest() {
             return None;
         }
         let [blue, green, red] = std::array::from_fn::<_, COLOUR, _>(|k| {
@@ -422,8 +486,8 @@ impl FloorGrid {
     /// The size of the line `number` of the size `finest`: the largest whose lines it is one of.
     fn size_of(&self, finest: usize, number: i64) -> usize {
         let (mut size, mut number) = (finest, number);
-        while size + 1 < self.steps.len() && number % GRID_MAJOR == 0 {
-            number /= GRID_MAJOR;
+        while size + 1 < self.sizes && number % grid_major() == 0 {
+            number /= grid_major();
             size += 1;
         }
         size
@@ -439,7 +503,13 @@ impl FloorGrid {
 /// diagonal of the entity, so that the handles of a small entity reach no farther than it (the tip
 /// at 0.6 where the farthest handle stands at 0.5); the length of a tip, the radius of its cone at
 /// its base, and the radius of a shaft, in lengths of a handle.
-const HANDLE_SHARE: f32 = 1.9 * 0.6 / 8.0 * theme::HANDLE_SIZE as f32;
+fn handle_share() -> f32 {
+    HANDLE_UNIT_SHARE * theme::chart().handle_size as f32
+}
+
+/// Fixed (structure): data of drawing, the web editor's handle: the share of the height of the
+/// view a handle of size 1 stands (a quarter of it times 1.9 times 0.6, halved).
+const HANDLE_UNIT_SHARE: f32 = 1.9 * 0.6 / 8.0;
 /// Fixed (structure): data of drawing: the most half diagonals of the entity a handle reaches.
 const HANDLE_REACH: f32 = 1.2;
 /// Fixed (structure): data of drawing: the length of a tip, in lengths of a handle.
@@ -450,34 +520,56 @@ const HANDLE_TIP_RADIUS: f32 = HANDLE_TIP / 2.0 * 0.8;
 const HANDLE_SHAFT_RADIUS: f32 = 0.04 * 0.55;
 
 /// The colour of the handle of each axis, x, y and z, and of the one under the pointer or dragged.
-const HANDLE_INKS: [Pixel; AXES] = [theme::HANDLE_X, theme::HANDLE_Y, theme::HANDLE_Z];
-const HANDLE_LIT: Pixel = theme::HANDLE_LIT;
+fn handle_inks() -> [Pixel; AXES] {
+    [
+        theme::chart().handle_x,
+        theme::chart().handle_y,
+        theme::chart().handle_z,
+    ]
+}
+fn handle_lit() -> Pixel {
+    theme::chart().handle_lit
+}
 
 /// Where the fixed light comes from (towards it), in the world; made of unit length at its use.
-const LIGHT_TOWARDS: Vec3 = Vec3::new(
-    theme::LIGHT_TOWARDS.0 as f32,
-    theme::LIGHT_TOWARDS.1 as f32,
-    theme::LIGHT_TOWARDS.2 as f32,
-);
+fn light_towards() -> Vec3 {
+    Vec3::new(
+        theme::chart().light_towards.0 as f32,
+        theme::chart().light_towards.1 as f32,
+        theme::chart().light_towards.2 as f32,
+    )
+}
 
 /// Half the side of a box with no size of its own, for the tests.
 #[cfg(all(test, debug_assertions))]
 const CUBE_HALF: f32 = crate::swarm::CUBE_HALF;
 
 /// The light every face receives, and the share the fixed light adds to a face that faces it.
-const AMBIENT: f32 = theme::AMBIENT;
-const DIFFUSE: f32 = theme::DIFFUSE;
+fn ambient() -> f32 {
+    theme::chart().ambient
+}
+fn diffuse() -> f32 {
+    theme::chart().diffuse
+}
 
 /// Past this many entities, each is drawn as a dot rather than a cube: the cubes of millions of
 /// entities, filled by the processor, would take seconds an image.
-const CUBES_AT_MOST: u64 = theme::VIEW_BOXES_AT_MOST;
+fn cubes_at_most() -> u64 {
+    theme::chart().view_boxes_at_most
+}
 
 /// The side of the dot of an entity, in points.
-const DOT_ENTITY_POINTS: f64 = theme::VIEW_DOT_POINTS;
+fn dot_entity_points() -> f64 {
+    theme::chart().view_dot_points
+}
 
 /// The outline of the entity chosen, and its thickness in points.
-const CHOSEN_INK: Pixel = theme::ACCENT;
-const CHOSEN_POINTS: f64 = theme::VIEW_CHOSEN_POINTS;
+fn chosen_ink() -> Pixel {
+    theme::chart().accent
+}
+fn chosen_points() -> f64 {
+    theme::chart().view_chosen_points
+}
 
 /// The depth of what is drawn over everything: the outline of the entity chosen, the axes of the
 /// corner. The largest, so that it passes every test; never infinite, whose sums are not numbers.
@@ -583,7 +675,9 @@ const CUBE_FACES: [Face; FACES] = [
 
 /// The half side of the box an entity that has no shape is framed in, in metres: framed on where it
 /// stands.
-const SHAPELESS_FRAME: f32 = theme::FRAME_SHAPELESS_HALF as f32;
+fn shapeless_frame() -> f32 {
+    theme::chart().frame_shapeless_half as f32
+}
 
 /// The camera: it turns around its target and looks at it; it turns its head where it stands,
 /// walks, flies and slides, its target carried along.
@@ -595,7 +689,7 @@ pub(crate) struct Camera {
     pitch: f32,
     /// Its distance to the target, in metres.
     distance: f32,
-    /// The point it turns around and looks at, in metres: [`TARGET`] at the start.
+    /// The point it turns around and looks at, in metres: [`start_target()`] at the start.
     target: Vec3,
     /// What it sees through: its field of view from the top of the view to its bottom, in
     /// radians (that chosen in the bar of the view), and the width of the view over its height.
@@ -606,14 +700,16 @@ pub(crate) struct Camera {
 
 impl Camera {
     /// The camera at the start, its field of view the default of the bar, on a square view.
-    pub(crate) const START: Self = Self {
-        yaw: START_YAW,
-        pitch: START_PITCH,
-        distance: START_DISTANCE,
-        target: TARGET,
-        lens: (FIELD_OF_VIEW, 1.0),
-        speed: START_SPEED,
-    };
+    pub(crate) fn start() -> Self {
+        Self {
+            yaw: start_yaw(),
+            pitch: start_pitch(),
+            distance: start_distance(),
+            target: start_target(),
+            lens: (field_of_view(), 1.0),
+            speed: START_SPEED,
+        }
+    }
 
     /// Goes back where it started, still seeing through the field of view and on the shape of the
     /// view it saw through, at the speed chosen: a frame asked right after reads them, never those
@@ -622,7 +718,7 @@ impl Camera {
         *self = Self {
             lens: self.lens,
             speed: self.speed,
-            ..Self::START
+            ..Self::start()
         };
     }
 
@@ -648,7 +744,7 @@ impl Camera {
     pub(crate) fn look(&mut self, across: f32, up: f32, forward: f32) {
         let eye = self.eye();
         self.yaw = (self.yaw + across).rem_euclid(TAU);
-        self.pitch = (self.pitch - up).clamp(MIN_PITCH, MAX_PITCH);
+        self.pitch = (self.pitch - up).clamp(min_pitch(), max_pitch());
         let rotation = self.rotation();
         // Its right stays along the floor whatever its pitch: ahead on the floor is square to it,
         // a unit way even looking down.
@@ -696,14 +792,14 @@ impl Camera {
         let half = if half.length_squared() > 0.0 {
             half
         } else {
-            Vec3::splat(SHAPELESS_FRAME)
+            Vec3::splat(shapeless_frame())
         };
         let radius = half.length();
         let (field, aspect) = self.lens;
         let down = field * HALF;
         let across = atan_f32(tan_f32(down) * aspect);
         self.target = middle;
-        self.distance = (radius / sin_f32(down.min(across))).clamp(MIN_DISTANCE, MAX_DISTANCE);
+        self.distance = (radius / sin_f32(down.min(across))).clamp(min_distance(), max_distance());
     }
 
     /// The point it looks at (read by the tests).
@@ -716,14 +812,14 @@ impl Camera {
     /// its bounds.
     pub(crate) fn turn(&mut self, across: f32, up: f32) {
         self.yaw = (self.yaw + across).rem_euclid(TAU);
-        self.pitch = (self.pitch + up).clamp(MIN_PITCH, MAX_PITCH);
+        self.pitch = (self.pitch + up).clamp(min_pitch(), max_pitch());
     }
 
     /// Brings it `steps` steps closer to its target (farther for a negative count), within its
     /// bounds.
     pub(crate) fn approach(&mut self, steps: f32) {
         self.distance =
-            (self.distance * pow_f32(ZOOM_FACTOR, -steps)).clamp(MIN_DISTANCE, MAX_DISTANCE);
+            (self.distance * pow_f32(zoom_factor(), -steps)).clamp(min_distance(), max_distance());
     }
 
     /// What the moves of the camera (a turn across and up in radians, steps closer) take the
@@ -733,11 +829,13 @@ impl Camera {
     /// on that sphere, as the camera stands when it was only turned and brought closer, it stands
     /// there).
     pub(crate) fn moves_to(eye: Vec3, (yaw, tilt): (f32, f32)) -> (f32, f32, f32) {
-        let distance = (eye - TARGET).length().clamp(MIN_DISTANCE, MAX_DISTANCE);
+        let distance = (eye - start_target())
+            .length()
+            .clamp(min_distance(), max_distance());
         (
-            yaw.to_radians() - START_YAW,
-            (-tilt).to_radians() - START_PITCH,
-            (START_DISTANCE / distance).ln() / ZOOM_FACTOR.ln(),
+            yaw.to_radians() - start_yaw(),
+            (-tilt).to_radians() - start_pitch(),
+            (start_distance() / distance).ln() / zoom_factor().ln(),
         )
     }
 
@@ -839,7 +937,7 @@ impl ScreenPoint {
 /// The near plane of the view: a point of the view is in front of it when its signed distance is
 /// not negative.
 fn near_plane() -> Plane {
-    Plane::new(Vec3::new(0.0, 0.0, BACK), -NEAR)
+    Plane::new(Vec3::new(0.0, 0.0, BACK), -near())
 }
 
 /// The point `point` of the view through `projection`, onto `viewport`: `None` when it is not in
@@ -986,7 +1084,10 @@ impl Sky {
     /// The sky of `viewport`.
     fn of(viewport: Viewport) -> Self {
         let channels = |color: Pixel| [color[0], color[1], color[2]].map(f32::from);
-        let (top, horizon) = (channels(theme::SKY_TOP), channels(theme::SKY_HORIZON));
+        let (top, horizon) = (
+            channels(theme::chart().sky_top),
+            channels(theme::chart().sky_horizon),
+        );
         let rows = viewport.height.max(1) as f32;
         Self {
             top,
@@ -1450,14 +1551,14 @@ impl<'a> Target<'a> {
         // shows anywhere between (what they lay goes evenly from one edge to the other).
         let shown = |size: usize| {
             ends.iter()
-                .any(|end| end.shows[size] * end.haze * grid.shares.0 >= GRID_FAINTEST)
+                .any(|end| end.shows[size] * end.haze * grid.shares.0 >= grid_faintest())
         };
         // How each size of lines looks at the two edges, read once for the piece.
         let looks_of = |kind: LineKind| ends.each_ref().map(|end| grid.look(kind, end));
-        if let Some(finest) = (0..grid.steps.len()).find(|size| shown(*size)) {
+        if let Some(finest) = (0..grid.sizes).find(|size| shown(*size)) {
             // The sizes it lays: the finest it shows and the larger.
-            let mut looks = [[Look::default(); ENDS]; GRID_SIZES as usize];
-            for (size, look) in looks.iter_mut().enumerate().skip(finest) {
+            let mut looks = [[Look::default(); ENDS]; GRID_SIZES_MOST];
+            for (size, look) in looks.iter_mut().enumerate().take(grid.sizes).skip(finest) {
                 *look = looks_of(LineKind::Grid { size });
             }
             let step = grid.steps[finest];
@@ -1470,7 +1571,7 @@ impl<'a> Target<'a> {
                 );
                 // The place of a line among those of the next size, counted along: its size is
                 // read on one line in so many alone, the others of the finest size.
-                let mut among = first.rem_euclid(GRID_MAJOR);
+                let mut among = first.rem_euclid(grid_major());
                 for number in first..=last {
                     let size = if among == 0 {
                         grid.size_of(finest, number)
@@ -1478,12 +1579,12 @@ impl<'a> Target<'a> {
                         finest
                     };
                     among += 1;
-                    if among == GRID_MAJOR {
+                    if among == grid_major() {
                         among = 0;
                     }
                     // Faded at both edges, it lays nothing that shows between.
                     let looks = looks[size];
-                    if looks[0].opacity.max(looks[1].opacity) < GRID_FAINTEST {
+                    if looks[0].opacity.max(looks[1].opacity) < grid_faintest() {
                         continue;
                     }
                     let at = number as f32 * step;
@@ -1494,7 +1595,7 @@ impl<'a> Target<'a> {
         }
         // The axes over the grid: the line across x through the origin, then the one across z;
         // each where it reaches the piece.
-        for (way, (_, ink)) in FLOOR_AXES.into_iter().enumerate() {
+        for (way, (_, ink)) in floor_axes().into_iter().enumerate() {
             let width = grid.widths.1;
             let (low, high) = bounds[way];
             let reach = reach(width, way);
@@ -1702,19 +1803,19 @@ impl Scene {
     pub(crate) fn new(camera: &Camera, viewport: Viewport, towards_light: Option<Vec3>) -> Self {
         let aspect = viewport.width.max(1) as f32 / viewport.height.max(1) as f32;
         let view = camera.view();
-        let light = towards_light.unwrap_or(LIGHT_TOWARDS.normalize());
+        let light = towards_light.unwrap_or(light_towards().normalize());
         // The eye looks down -z: a point is past a side when it is further across than its
         // distance ahead times the tangent of half the field that way.
         let down = tan_f32(camera.field() * HALF);
         let across = down * aspect;
         Self {
-            projection: perspective_infinite_reverse(camera.field(), aspect, NEAR),
+            projection: perspective_infinite_reverse(camera.field(), aspect, near()),
             reach: down,
             view,
             eye: camera.eye(),
             viewport,
             basis: axes_in_view(&view),
-            shades: CUBE_FACES.map(|face| AMBIENT + DIFFUSE * face.normal.dot(light).max(0.0)),
+            shades: CUBE_FACES.map(|face| ambient() + diffuse() * face.normal.dot(light).max(0.0)),
             sides: [
                 Vec3::new(1.0, 0.0, across),
                 Vec3::new(BACK, 0.0, across),
@@ -1765,10 +1866,10 @@ impl Scene {
         }
     }
 
-    /// The floor the view sees, its lines [`AXIS_LIFT`] above the ground, `scale` pixels to the
+    /// The floor the view sees, its lines [`axis_lift()`] above the ground, `scale` pixels to the
     /// point (see [`FloorGrid`]): the inverse of the map of the floor onto the screen, and its
     /// measures in pixels. Towards the horizon it fades by the distance ahead, in heights of the
-    /// camera ([`FLOOR_FAR`]). Its finest cells are `step` metres wide, the step of the grid
+    /// camera ([`floor_far()`]). Its finest cells are `step` metres wide, the step of the grid
     /// chosen in the bar of the view: never a finer line; the larger sizes take over only where its
     /// lines come too close together on the screen.
     fn floor_grid(&self, scale: f64, step: f64) -> FloorGrid {
@@ -1786,21 +1887,24 @@ impl Scene {
             )
         };
         let direction = |axis: Vec3| Vec4::new(axis.x, axis.y, axis.z, 0.0);
-        let origin = self.in_view(Vec3::new(0.0, AXIS_LIFT, 0.0));
+        let origin = self.in_view(Vec3::new(0.0, axis_lift(), 0.0));
         let (along_x, along_z, at_origin) = (
             image(direction(self.basis[0])),
             image(direction(self.basis[2])),
             image(Vec4::new(origin.x, origin.y, origin.z, 1.0)),
         );
-        let height = f64::from((self.eye.y - AXIS_LIFT).abs()).max(FLOOR_FAR_LEAST);
+        let height = f64::from((self.eye.y - axis_lift()).abs()).max(floor_far_least());
         let width = |points: f64| {
             let pixels = (points * scale) as f32;
             (pixels.max(1.0), pixels.min(1.0))
         };
-        let (line, axis) = (width(GRID_POINTS), width(AXIS_POINTS));
-        let mut steps = [step as f32; GRID_SIZES as usize];
-        for size in 1..steps.len() {
-            steps[size] = steps[size - 1] * GRID_MAJOR as f32;
+        let (line, axis) = (width(grid_points()), width(axis_points()));
+        let sizes = usize::try_from(grid_sizes())
+            .unwrap_or(GRID_SIZES_MOST)
+            .clamp(1, GRID_SIZES_MOST);
+        let mut steps = [step as f32; GRID_SIZES_MOST];
+        for size in 1..sizes {
+            steps[size] = steps[size - 1] * grid_major() as f32;
         }
         FloorGrid {
             x_of: along_z.cross(at_origin),
@@ -1809,18 +1913,25 @@ impl Scene {
             ahead: along_x.dot(along_z.cross(at_origin)),
             depth_at_one: project(&self.projection, viewport, Vec3::new(0.0, 0.0, BACK))
                 .map_or(FAR, |point| point.depth),
-            haze: ((FLOOR_FAR.0 * height) as f32, (FLOOR_FAR.1 * height) as f32),
+            haze: (
+                (floor_far().0 * height) as f32,
+                (floor_far().1 * height) as f32,
+            ),
             widths: (line.0, axis.0),
-            shares: (GRID_INK_SHARE * line.1, AXIS_INK_SHARE * axis.1),
-            fade: ((FLOOR_FADE.0 * scale) as f32, (FLOOR_FADE.1 * scale) as f32),
+            shares: (grid_ink_share() * line.1, AXIS_INK_SHARE * axis.1),
+            fade: (
+                (floor_fade().0 * scale) as f32,
+                (floor_fade().1 * scale) as f32,
+            ),
             steps,
+            sizes,
             rows: (viewport.top, viewport.bottom()),
         }
     }
 
     /// The outline of the cube of the entity chosen, at `at`, over everything.
     fn chosen(&self, target: &mut impl Draw, (at, half): (Vec3, Vec3), scale: f64) {
-        let size = to_pixels(CHOSEN_POINTS, scale);
+        let size = to_pixels(chosen_points(), scale);
         for corner in 0..CORNERS {
             for bit in CORNER_BITS {
                 if corner & bit == 0 {
@@ -1828,7 +1939,7 @@ impl Scene {
                         at + corner_offset(corner) * half,
                         at + corner_offset(corner | bit) * half,
                     );
-                    self.segment(target, edge, CHOSEN_INK, size, true);
+                    self.segment(target, edge, chosen_ink(), size, true);
                 }
             }
         }
@@ -1837,7 +1948,7 @@ impl Scene {
     /// The height of the view in metres at the depth of `at`, and how many pixels a metre is
     /// there.
     fn height_at(&self, at: Vec3) -> (f32, f32) {
-        let depth = (-self.in_view(at).z).max(NEAR);
+        let depth = (-self.in_view(at).z).max(near());
         let height = TWICE * depth * self.reach;
         (height, self.viewport.height.max(1) as f32 / height)
     }
@@ -1849,8 +1960,8 @@ impl Scene {
     fn handle_length(&self, (at, half): (Vec3, Vec3)) -> f32 {
         let (height, _) = self.height_at(at);
         let seen = self.in_view(at);
-        let off_middle = seen.length().max(NEAR) / (-seen.z).max(NEAR);
-        let length = HANDLE_SHARE * height * off_middle;
+        let off_middle = seen.length().max(near()) / (-seen.z).max(near());
+        let length = handle_share() * height * off_middle;
         let radius = half.length();
         if radius > 0.0 {
             length.min(HANDLE_REACH * radius)
@@ -1886,8 +1997,12 @@ impl Scene {
         let shaft = ((TWICE * HANDLE_SHAFT_RADIUS * length * per_metre).round() as i64).max(1);
         let radius = HANDLE_TIP_RADIUS * length * per_metre;
         let base = length * (1.0 - HANDLE_TIP);
-        for (index, (axis, ink)) in AXIS_DIRECTIONS.into_iter().zip(HANDLE_INKS).enumerate() {
-            let ink = if lit == Some(index) { HANDLE_LIT } else { ink };
+        for (index, (axis, ink)) in AXIS_DIRECTIONS.into_iter().zip(handle_inks()).enumerate() {
+            let ink = if lit == Some(index) {
+                handle_lit()
+            } else {
+                ink
+            };
             self.segment(target, (at, at + axis * base), ink, shaft, true);
             for side in [1.0, BACK] {
                 self.tip(
@@ -2053,7 +2168,9 @@ pub(crate) type AxisHandles = ((f64, f64), [Option<[(f64, f64); TRIANGLE]>; AXES
 pub(crate) const AXIS_DIRECTIONS: [Vec3; AXES] = [Vec3::X, Vec3::Y, Vec3::Z];
 
 /// How near a handle of the entity chosen the mouse takes it, in points, as the web editor's.
-const GRAB_POINTS: f64 = theme::HANDLE_GRAB_POINTS;
+fn grab_points() -> f64 {
+    theme::chart().handle_grab_points
+}
 
 /// Fixed (math): below this, a ray runs along an axis: no point of the axis is nearer it than
 /// another.
@@ -2061,14 +2178,14 @@ const PARALLEL: f32 = 1.0e-6;
 
 /// The axis of the entity chosen under `point`, in pixels, if any: `centre` is where the entity is
 /// in the view, `ends` where the handles of its three axes end (`None` behind the eye); the
-/// nearest handle within [`GRAB_POINTS`] at `scale`, its arrow or its tip on the other side.
+/// nearest handle within [`grab_points()`] at `scale`, its arrow or its tip on the other side.
 pub(crate) fn axis_under(
     centre: (f64, f64),
     ends: [Option<[(f64, f64); TRIANGLE]>; AXES],
     point: (f64, f64),
     scale: f64,
 ) -> Option<usize> {
-    let grab = GRAB_POINTS * scale;
+    let grab = grab_points() * scale;
     let mut nearest: Option<(f64, usize)> = None;
     for (axis, end) in ends.into_iter().enumerate() {
         let Some([end, back, back_end]) = end else {
@@ -2141,7 +2258,7 @@ fn axes_in_view(view: &Affine) -> [Vec3; AXES] {
 }
 
 /// Draws what the view of `scene` shows into `target`, `scale` pixels to the point, after its
-/// ground: every entity of `swarm` shown that has a shape as a box (a dot past [`CUBES_AT_MOST`]),
+/// ground: every entity of `swarm` shown that has a shape as a box (a dot past [`cubes_at_most()`]),
 /// the grid and the axes of the floor laid under them, the entity chosen of `shot` outlined with
 /// its axes.
 fn sketch(
@@ -2149,8 +2266,8 @@ fn sketch(
     scene: &Scene,
     (scale, swarm, shot): (f64, &mut Swarm, &Shot<'_>),
 ) -> Result<(), String> {
-    let as_dots = swarm.entities() > CUBES_AT_MOST;
-    let dot = to_pixels(DOT_ENTITY_POINTS, scale);
+    let as_dots = swarm.entities() > cubes_at_most();
+    let dot = to_pixels(dot_entity_points(), scale);
     swarm.visit(|_, seen| {
         if !seen.shown || !seen.kind.has_shape() {
             return;
@@ -2202,7 +2319,7 @@ impl Space {
 
     /// Draws the world of `swarm` into the `viewport` of `canvas`, `scale` pixels to the point:
     /// the sky, the grid, the axes, every entity shown that has a shape as a box (a dot past
-    /// [`CUBES_AT_MOST`]), the entity chosen outlined with its axes. No allocation once the marks
+    /// [`cubes_at_most()`]), the entity chosen outlined with its axes. No allocation once the marks
     /// of a first image and the bands of the largest view are reserved.
     pub(crate) fn draw(
         &mut self,
@@ -2261,7 +2378,7 @@ mod tests {
     const BLUE: Pixel = rgb(0, 0, 255);
 
     fn projection() -> Mat4 {
-        perspective_infinite_reverse(FIELD_OF_VIEW, 2.0, NEAR)
+        perspective_infinite_reverse(field_of_view(), 2.0, super::near())
     }
 
     fn canvas() -> Canvas {
@@ -2281,9 +2398,9 @@ mod tests {
             panic!("in front");
         };
         assert!(near(middle.x, 110.0) && near(middle.y, 70.0), "{middle:?}");
-        assert!(near(middle.depth, NEAR / 5.0));
+        assert!(near(middle.depth, super::near() / 5.0));
         // At the top edge of the field of view, the top of the view; at the side, its side.
-        let half_height = 5.0 * t3dd_math::transcendental::tan_f32(FIELD_OF_VIEW * HALF);
+        let half_height = 5.0 * t3dd_math::transcendental::tan_f32(field_of_view() * HALF);
         let Some(top) = project(&projection, VIEW, Vec3::new(0.0, half_height, -5.0)) else {
             panic!("in front");
         };
@@ -2336,7 +2453,7 @@ mod tests {
             panic!("a part in front");
         };
         assert_eq!(from, Vec3::new(0.0, 0.0, -3.0));
-        assert!(near(to.z, -NEAR));
+        assert!(near(to.z, -super::near()));
         assert_eq!(cut_segment(&plane, Vec3::Z, Vec3::Z * 2.0), None);
     }
 
@@ -2454,21 +2571,24 @@ mod tests {
 
     #[test]
     fn the_camera_turns_comes_closer_and_keeps_its_bounds() {
-        let mut camera = Camera::START;
-        assert!(near((camera.eye() - TARGET).length(), START_DISTANCE));
+        let mut camera = Camera::start();
+        assert!(near(
+            (camera.eye() - start_target()).length(),
+            start_distance()
+        ));
         camera.turn(0.1, 0.0);
-        assert_ne!(camera.eye(), Camera::START.eye());
+        assert_ne!(camera.eye(), Camera::start().eye());
         camera.turn(0.0, 10.0);
-        assert_eq!(camera.pitch, MAX_PITCH);
+        assert_eq!(camera.pitch, max_pitch());
         camera.approach(1000.0);
-        assert_eq!(camera.distance, MIN_DISTANCE);
+        assert_eq!(camera.distance, min_distance());
         camera.approach(-1000.0);
-        assert_eq!(camera.distance, MAX_DISTANCE);
-        camera = Camera::START;
-        assert_eq!(camera, Camera::START);
+        assert_eq!(camera.distance, max_distance());
+        camera = Camera::start();
+        assert_eq!(camera, Camera::start());
         // The target is straight ahead: in the middle of the view.
         let scene = Scene::new(&camera, VIEW, None);
-        let Some(middle) = project(&scene.projection, VIEW, scene.in_view(TARGET)) else {
+        let Some(middle) = project(&scene.projection, VIEW, scene.in_view(start_target())) else {
             panic!("in front");
         };
         assert!(near(middle.x, 110.0) && near(middle.y, 70.0), "{middle:?}");
@@ -2481,20 +2601,20 @@ mod tests {
     #[test]
     fn the_camera_turns_its_head_walks_flies_and_slides_its_target_carried_along() {
         let close = |a: Vec3, b: Vec3| (a - b).length() < 1e-4;
-        let mut camera = Camera::START;
+        let mut camera = Camera::start();
         let eye = camera.eye();
         camera.look(0.5, 0.2, 0.0);
         assert!(close(camera.eye(), eye), "the head turns where it stands");
-        assert_ne!(camera.target, TARGET);
-        assert!(near(camera.yaw, START_YAW + 0.5));
+        assert_ne!(camera.target, start_target());
+        assert!(near(camera.yaw, start_yaw() + 0.5));
         assert!(
-            near(camera.pitch, START_PITCH - 0.2),
+            near(camera.pitch, start_pitch() - 0.2),
             "looking up lowers the pitch"
         );
         camera.look(0.0, -100.0, 0.0);
-        assert_eq!(camera.pitch, MAX_PITCH, "within its bounds");
+        assert_eq!(camera.pitch, max_pitch(), "within its bounds");
         // A walk forward: along the floor, as far as asked, the target as far.
-        let mut walker = Camera::START;
+        let mut walker = Camera::start();
         let (eye, target) = (walker.eye(), walker.target);
         walker.look(0.0, 0.0, 2.0);
         let went = walker.eye() - eye;
@@ -2503,7 +2623,7 @@ mod tests {
         let gaze = walker.rotation().rotate(-Vec3::Z);
         assert!(went.dot(gaze) > 0.0, "forward is the way it looks");
         // A flight up and to the right, two metres along their sum.
-        let mut flyer = Camera::START;
+        let mut flyer = Camera::start();
         let eye = flyer.eye();
         flyer.fly((0.0, 1.0, 1.0), 2.0);
         let went = flyer.eye() - eye;
@@ -2513,23 +2633,23 @@ mod tests {
         flyer.fly((0.0, 0.0, 0.0), 5.0);
         assert!(close(flyer.eye() - eye, went), "no way given: it stays");
         // A slide: its rotation and distance kept.
-        let mut slider = Camera::START;
+        let mut slider = Camera::start();
         slider.slide(1.0, -0.5);
-        assert!(close(slider.target - TARGET, {
+        assert!(close(slider.target - start_target(), {
             let rotation = slider.rotation();
             rotation.rotate(Vec3::X) - rotation.rotate(Vec3::Y) * 0.5
         }));
-        assert_eq!(slider.yaw_pitch(), Camera::START.yaw_pitch());
+        assert_eq!(slider.yaw_pitch(), Camera::start().yaw_pitch());
         // Back to its start, its speed kept.
         slider.set_speed(16.0);
         slider.restart();
         assert_eq!(slider.speed(), 16.0);
-        assert_eq!(slider.target, TARGET);
+        assert_eq!(slider.target, start_target());
     }
 
     #[test]
     fn the_camera_frames_a_box_from_its_side_whole_in_view_and_a_point_on_where_it_stands() {
-        let mut camera = Camera::START;
+        let mut camera = Camera::start();
         camera.turn(0.4, 0.1);
         let (yaw, pitch) = camera.yaw_pitch();
         let middle = Vec3::new(5.0, 1.0, -3.0);
@@ -2545,7 +2665,7 @@ mod tests {
         // it, and no farther than that.
         let distance = (camera.eye() - middle).length();
         let reach = half.length() / distance;
-        assert!(near(reach, sin_f32(FIELD_OF_VIEW * HALF)), "{reach}");
+        assert!(near(reach, sin_f32(field_of_view() * HALF)), "{reach}");
         // In the middle of the view.
         let scene = Scene::new(&camera, VIEW, None);
         let Some(seen) = project(&scene.projection, VIEW, scene.in_view(middle)) else {
@@ -2554,11 +2674,11 @@ mod tests {
         assert!(near(seen.x, 110.0) && near(seen.y, 70.0), "{seen:?}");
         // A point, no shape: framed in its small box, within the bounds of the distance.
         camera.frame(Vec3::ZERO, Vec3::ZERO);
-        let small = Vec3::splat(SHAPELESS_FRAME).length() / sin_f32(FIELD_OF_VIEW * HALF);
-        assert!(near((camera.eye()).length(), small.max(MIN_DISTANCE)));
+        let small = Vec3::splat(shapeless_frame()).length() / sin_f32(field_of_view() * HALF);
+        assert!(near((camera.eye()).length(), small.max(min_distance())));
         // A box larger than the world: as far as the camera goes.
         camera.frame(Vec3::ZERO, Vec3::splat(1000.0));
-        assert_eq!(camera.distance, MAX_DISTANCE);
+        assert_eq!(camera.distance, max_distance());
     }
 
     /// A box framed in a view higher than wide is whole across it too: framed by the narrower of
@@ -2575,7 +2695,7 @@ mod tests {
         let middle = Vec3::new(2.0, 1.0, -1.0);
         let half = Vec3::new(1.0, 1.0, 1.0);
         for field in [30.0_f32, 50.0, 90.0].map(f32::to_radians) {
-            let mut camera = Camera::START;
+            let mut camera = Camera::start();
             camera.turn(0.3, 0.1);
             assert!(camera.set_lens(field, aspect));
             assert!(!camera.set_lens(field, aspect), "unchanged");
@@ -2629,11 +2749,11 @@ mod tests {
     /// nothing (it is not projected); one whose middle shows is drawn.
     #[test]
     fn a_cube_beside_the_field_of_view_lays_nothing_and_one_in_it_is_drawn() {
-        let scene = Scene::new(&Camera::START, VIEW, None);
+        let scene = Scene::new(&Camera::start(), VIEW, None);
         let half = Vec3::splat(0.2);
         let (mut beside, mut seen) = (0, 0);
         for (x, z) in (-20..=20).flat_map(|x| (-20..=20).map(move |z| (x, z))) {
-            let at = TARGET + Vec3::new(x as f32 * 1.5, 0.5, z as f32 * 1.5);
+            let at = start_target() + Vec3::new(x as f32 * 1.5, 0.5, z as f32 * 1.5);
             let corners: [Option<ScreenPoint>; CORNERS] = std::array::from_fn(|corner| {
                 project(
                     &scene.projection,
@@ -2683,7 +2803,7 @@ mod tests {
     #[test]
     fn a_cube_is_drawn_lit_and_a_camera_inside_it_sees_nothing() {
         // Some five metres away: the cube some twenty pixels wide.
-        let mut camera = Camera::START;
+        let mut camera = Camera::start();
         camera.approach(15.0);
         let scene = Scene::new(&camera, VIEW, None);
         let mut image = canvas();
@@ -2692,7 +2812,7 @@ mod tests {
             panic!("a view");
         };
         let white = rgb(200, 200, 200);
-        scene.cube(&mut target, (TARGET, Vec3::splat(CUBE_HALF)), white);
+        scene.cube(&mut target, (start_target(), Vec3::splat(CUBE_HALF)), white);
         let drawn = image
             .bytes()
             .as_chunks::<4>()
@@ -2716,7 +2836,7 @@ mod tests {
         );
         // The camera in a cube: none of its faces. A cube the near plane goes through: cut, and
         // nothing outside the view.
-        let mut close = Camera::START;
+        let mut close = Camera::start();
         close.approach(1000.0);
         let scene = Scene::new(&close, VIEW, None);
         let mut image = canvas();
@@ -2733,8 +2853,9 @@ mod tests {
             panic!("a view");
         };
         // Its centre just past the reach of its side, the near plane through its corners.
-        let ahead =
-            scene.eye + (TARGET - scene.eye).normalize() * (CUBE_HALF * SQRT_3 + NEAR * HALF);
+        let ahead = scene.eye
+            + (start_target() - scene.eye).normalize()
+                * (CUBE_HALF * SQRT_3 + super::near() * HALF);
         scene.cube(&mut target, (ahead, Vec3::splat(CUBE_HALF)), white);
         for y in 0..140 {
             for x in 0..240 {
@@ -2750,15 +2871,15 @@ mod tests {
 
     #[test]
     fn a_click_picks_the_nearer_entity_under_it_and_nothing_beside() {
-        let camera = Camera::START;
+        let camera = Camera::start();
         let middle = VIEW.middle();
         let ray = ray_through(&camera, VIEW, middle);
         // Through the middle of the view: the target, straight ahead.
-        let Some(at_target) = hit(&ray, (TARGET, Vec3::splat(CUBE_HALF))) else {
+        let Some(at_target) = hit(&ray, (start_target(), Vec3::splat(CUBE_HALF))) else {
             panic!("the target is met");
         };
-        assert!(near(at_target, START_DISTANCE));
-        let nearer = TARGET + (camera.eye() - TARGET).normalize() * 3.0;
+        assert!(near(at_target, start_distance()));
+        let nearer = start_target() + (camera.eye() - start_target()).normalize() * 3.0;
         assert!(
             hit(&ray, (nearer, Vec3::splat(CUBE_HALF)))
                 .is_some_and(|distance| distance < at_target)
@@ -2779,7 +2900,7 @@ mod tests {
         assert_eq!(
             hit(
                 &ray_through(&camera, VIEW, (12.0, 22.0)),
-                (TARGET, Vec3::splat(CUBE_HALF))
+                (start_target(), Vec3::splat(CUBE_HALF))
             ),
             None
         );
@@ -2815,7 +2936,7 @@ mod tests {
             "past its end"
         );
         // The mouse at the place of a point of the axis gives that point back.
-        let camera = Camera::START;
+        let camera = Camera::start();
         let scene = Scene::new(&camera, VIEW, None);
         let origin = Vec3::new(1.0, 2.0, -1.0);
         for (axis, step) in AXIS_DIRECTIONS.into_iter().zip([2.0, -1.5, 3.0]) {
@@ -2863,9 +2984,9 @@ mod tests {
             width: 1200,
             height: 800,
         };
-        let camera = Camera::START;
+        let camera = Camera::start();
         let scene = Scene::new(&camera, view, None);
-        let chosen = (TARGET, Vec3::splat(CUBE_HALF));
+        let chosen = (start_target(), Vec3::splat(CUBE_HALF));
         let draw = |lit| {
             let mut image = Canvas::with_capacity(1200 * 800);
             image.resize(1200, 800);
@@ -2877,20 +2998,20 @@ mod tests {
             image
         };
         let image = draw(None);
-        for ink in HANDLE_INKS {
+        for ink in handle_inks() {
             assert!(count(&image, ink) > 0, "each axis in its pure colour");
         }
-        assert_eq!(count(&image, HANDLE_LIT), 0);
+        assert_eq!(count(&image, handle_lit()), 0);
         // The tip of the arrow x is wider than its shaft; the other side has a tip and no shaft.
         let length = scene.handle_length(chosen);
         let x = Vec3::X;
         let place = |along: f32| {
-            let Some(point) = scene.screen_of(TARGET + x * along) else {
+            let Some(point) = scene.screen_of(start_target() + x * along) else {
                 panic!("in front");
             };
             point
         };
-        let red = HANDLE_INKS[0];
+        let red = handle_inks()[0];
         assert!(ink_near(
             &image,
             red,
@@ -2907,26 +3028,26 @@ mod tests {
         );
         let lit = draw(Some(0));
         assert_eq!(count(&lit, red), 0, "the axis lit is yellow");
-        assert!(count(&lit, HANDLE_LIT) >= count(&image, red));
+        assert!(count(&lit, handle_lit()) >= count(&image, red));
     }
 
     #[test]
     fn the_handles_stand_a_share_of_the_view_and_no_farther_than_a_small_entity() {
-        let camera = Camera::START;
+        let camera = Camera::start();
         let scene = Scene::new(&camera, VIEW, None);
         // The web's: a gizmo of its preferred size, 0.75, scaled by a quarter of three's factor
         // (the distance times 1.9 times the tangent of half the field), its arrow to 0.6.
         let web = |at: Vec3| {
-            let factor = scene.in_view(at).length() * 1.9 * tan_f32(FIELD_OF_VIEW * HALF);
+            let factor = scene.in_view(at).length() * 1.9 * tan_f32(field_of_view() * HALF);
             factor * 0.75 / 4.0 * 0.6
         };
-        let large = scene.handle_length((TARGET, Vec3::splat(100.0)));
-        assert!((large - web(TARGET)).abs() < 1e-4, "{large}");
-        let aside = TARGET + Vec3::new(3.0, 0.0, -2.0);
+        let large = scene.handle_length((start_target(), Vec3::splat(100.0)));
+        assert!((large - web(start_target())).abs() < 1e-4, "{large}");
+        let aside = start_target() + Vec3::new(3.0, 0.0, -2.0);
         let off = scene.handle_length((aside, Vec3::splat(100.0)));
         assert!((off - web(aside)).abs() < 1e-4, "off the middle: {off}");
         let half = Vec3::splat(0.01);
-        let small = scene.handle_length((TARGET, half));
+        let small = scene.handle_length((start_target(), half));
         assert!(
             (small - HANDLE_REACH * half.length()).abs() < 1e-6,
             "{small}"
@@ -2941,10 +3062,10 @@ mod tests {
         };
         let mut space = Space::new(240 * 140, &crate::settings::ViewSettings::default());
         let mut image = canvas();
-        let camera = Camera::START;
+        let camera = Camera::start();
         let shot = Shot {
             camera: &camera,
-            grid_step: theme::GRID_STEP,
+            grid_step: theme::chart().grid_step,
             chosen: None,
             towards_light: None,
             handles: false,
@@ -2954,8 +3075,8 @@ mod tests {
             panic!("{message}");
         }
         let scene = Scene::new(&camera, VIEW, None);
-        let lift = Vec3::new(0.0, AXIS_LIFT, 0.0);
-        for (axis, ink) in FLOOR_AXES {
+        let lift = Vec3::new(0.0, axis_lift(), 0.0);
+        for (axis, ink) in floor_axes() {
             // Past where the old axes ended, on both sides of the origin.
             for along in [-4.0, 4.0] {
                 if let Some(point) = scene
@@ -2977,13 +3098,13 @@ mod tests {
         // As thick as the web's: its lines one point, its axes one point and a half (three pixels
         // at two pixels a point).
         assert_eq!(
-            (to_pixels(GRID_POINTS, 2.0), to_pixels(AXIS_POINTS, 2.0)),
+            (to_pixels(grid_points(), 2.0), to_pixels(axis_points(), 2.0)),
             (2, 3)
         );
         // At least as far as the web's floor reaches: fifty metres each way.
         let far = [-40.0, 40.0]
             .into_iter()
-            .flat_map(|along| FLOOR_AXES.map(|(axis, ink)| (lift + axis * along, ink)))
+            .flat_map(|along| floor_axes().map(|(axis, ink)| (lift + axis * along, ink)))
             .filter_map(|(at, ink)| Some((scene.screen_of(at)?, ink)))
             .filter(|(point, _)| VIEW.contains(*point))
             .collect::<Vec<_>>();
@@ -3047,7 +3168,7 @@ mod tests {
     /// The lines of the floor alone, without its axes, seen by `camera` on `view` at `scale`, the
     /// step of the grid at the start, over its ground (the sky of the view), and the ground alone.
     fn floor_and_ground(camera: &Camera, view: Viewport, scale: f64) -> (Canvas, Canvas) {
-        floor_and_ground_stepped(camera, view, (scale, theme::GRID_STEP))
+        floor_and_ground_stepped(camera, view, (scale, theme::chart().grid_step))
     }
 
     /// [`floor_and_ground`], the finest cells `step` metres wide.
@@ -3090,10 +3211,10 @@ mod tests {
             width: 1200,
             height: 800,
         };
-        let mut grazing = Camera::START;
+        let mut grazing = Camera::start();
         grazing.turn(0.0, -0.36);
         grazing.approach(-6.0);
-        for (camera, name) in [(Camera::START, "start"), (grazing, "grazing")] {
+        for (camera, name) in [(Camera::start(), "start"), (grazing, "grazing")] {
             let (floor, ground) = floor_and_ground(&camera, view, 2.0);
             // How far each row is from the ground under it: the mean over the row of the
             // difference of its pixels from the ground's, summed over the three channels.
@@ -3152,9 +3273,9 @@ mod tests {
         };
         for (camera, name) in floor_cameras() {
             let scene = Scene::new(&camera, view, None);
-            let grid = scene.floor_grid(2.0, theme::GRID_STEP);
+            let grid = scene.floor_grid(2.0, theme::chart().grid_step);
             for (x, z) in [(0.3, -2.0), (5.0, 7.5), (-40.0, 12.0), (1.0, 1.0)] {
-                let at = Vec3::new(x, AXIS_LIFT, z);
+                let at = Vec3::new(x, axis_lift(), z);
                 let Some((across, down)) = scene.screen_of(at) else {
                     continue;
                 };
@@ -3192,11 +3313,11 @@ mod tests {
             yaw,
             pitch,
             distance,
-            ..Camera::START
+            ..Camera::start()
         };
         [
             (at(0.82, 0.2, 0.6), "near the ground"),
-            (Camera::START, "start"),
+            (Camera::start(), "start"),
             (at(0.82, 0.716, 12.0), "floor filling"),
             (at(0.82, 1.2, 150.0), "far above"),
             (at(0.82, 0.03, 30.0), "grazing"),
@@ -3225,18 +3346,18 @@ mod tests {
         // size when the smaller lines in it have just faded, crossed aslant: the floor drawn
         // with cells of one size only leaves cells of hundreds of pixels near the ground, and
         // ends in an edge seen from far above.
-        let widest = (FLOOR_FADE.0 * scale) as i64 * GRID_MAJOR;
+        let widest = (floor_fade().0 * scale) as i64 * grid_major();
         for (camera, name) in floor_cameras() {
             let (floor, ground) = floor_and_ground(&camera, view, scale);
-            let height = (camera.eye().y - AXIS_LIFT).abs();
-            let reach = tan_f32(FIELD_OF_VIEW * HALF);
+            let height = (camera.eye().y - axis_lift()).abs();
+            let reach = tan_f32(field_of_view() * HALF);
             let mut rows = 0;
             for y in (view.top..view.bottom()).step_by(8) {
                 // Only the rows where the floor is seen from above, not near the horizon, where
                 // its cells shrink to slivers that no drawing can show without shimmering.
                 let up = 1.0 - (y as f32 + HALF) / view.height as f32 * 2.0;
                 let ray = camera.rotation().rotate(Vec3::new(0.0, up * reach, -1.0));
-                let ahead = (AXIS_LIFT - camera.eye().y) / ray.y;
+                let ahead = (axis_lift() - camera.eye().y) / ray.y;
                 if !(ahead > 0.0 && ahead < height * SEEN_FROM_ABOVE) {
                     continue;
                 }
@@ -3246,7 +3367,7 @@ mod tests {
                 for x in (view.left..view.right()).step_by(8) {
                     // The finest cells are the step of the grid, never finer: near the ground a
                     // cell of the step may be wider than that, and is left whole.
-                    let cell = cell_pixels(&camera, view, (x, y), theme::GRID_STEP);
+                    let cell = cell_pixels(&camera, view, (x, y), theme::chart().grid_step);
                     let window = widest.max(cell * 2);
                     let near = (-window / 2..=window / 2)
                         .any(|step| ink_at(x + step, y) || ink_at(x, y + step));
@@ -3324,19 +3445,19 @@ mod tests {
             (2.4, 0.45, 9.0),
             (4.0, 1.0, 3.0),
         ];
-        let side = (FLOOR_FADE.0 * scale) as i64 * 2;
+        let side = (floor_fade().0 * scale) as i64 * 2;
         // The finest step the bar offers: the most sizes of cells come and go in the view.
-        let step = theme::GRID_STEPS[0];
+        let step = theme::chart().grid_steps[0];
         for (yaw, pitch, distance) in cameras {
             let camera = Camera {
                 yaw,
                 pitch,
                 distance,
-                ..Camera::START
+                ..Camera::start()
             };
             let (floor, ground) = floor_and_ground_stepped(&camera, view, (scale, step));
-            let height = (camera.eye().y - AXIS_LIFT).abs();
-            let reach = tan_f32(FIELD_OF_VIEW * HALF);
+            let height = (camera.eye().y - axis_lift()).abs();
+            let reach = tan_f32(field_of_view() * HALF);
             let mut dense = 0;
             for y in (view.top + 1..view.bottom() - side - 1).step_by(side as usize) {
                 // Only where the floor is seen well from above (no farther ahead than half the
@@ -3344,7 +3465,7 @@ mod tests {
                 // into slivers whose lines across stand closer than those along by nature.
                 let up = 1.0 - (y as f32 + HALF) / view.height as f32 * 2.0;
                 let ray = camera.rotation().rotate(Vec3::new(0.0, up * reach, -1.0));
-                let ahead = (AXIS_LIFT - camera.eye().y) / ray.y;
+                let ahead = (axis_lift() - camera.eye().y) / ray.y;
                 if !(ahead > 0.0 && ahead < height * SEEN_FROM_ABOVE * HALF) {
                     continue;
                 }
@@ -3410,7 +3531,7 @@ mod tests {
     fn on_floor(camera: &Camera, view: Viewport, (x, y): (i64, i64)) -> Option<(f32, f32)> {
         let ray = ray_through(camera, view, (x as f64 + 0.5, y as f64 + 0.5));
         let (origin, way) = (ray.origin(), ray.direction());
-        let ahead = (AXIS_LIFT - origin.y) / way.y;
+        let ahead = (axis_lift() - origin.y) / way.y;
         (ahead > 0.0 && ahead.is_finite())
             .then_some((origin.x + way.x * ahead, origin.z + way.z * ahead))
     }
@@ -3471,7 +3592,7 @@ mod tests {
             height: 1772,
         };
         let camera = camera_written([6.74, 4.95, 8.87], 37.0, -22.0);
-        for step in [theme::GRID_STEP, 1.0] {
+        for step in [theme::chart().grid_step, 1.0] {
             let mut grid = Scene::new(&camera, view, None).floor_grid(2.0, step);
             grid.shares.1 = 0.0;
             let (floor, ground) = floor_of(&grid, view);
@@ -3534,8 +3655,8 @@ mod tests {
         (x, y, (width, height)): (i64, i64, (i64, i64)),
     ) -> Vec<(f32, f32, f32)> {
         let mut found = Vec::new();
-        let mut step = theme::GRID_STEP as f32;
-        for _ in 0..GRID_SIZES {
+        let mut step = theme::chart().grid_step as f32;
+        for _ in 0..grid_sizes() {
             let mut sums = [(0.0_f32, 0_u32); 2];
             for row in y..y + height {
                 // Each row counted only where it holds the middles of lines of both ways: rows
@@ -3552,7 +3673,7 @@ mod tests {
                     let way = |value: f32, right: f32, down: f32| {
                         let spread = (right - value).hypot(down - value);
                         let line = (value / step).round();
-                        let own = (line as i64) % GRID_MAJOR != 0;
+                        let own = (line as i64) % grid_major() != 0;
                         ((value - line * step).abs() / spread, step / spread, own)
                     };
                     let ways = [way(here.0, right.0, down.0), way(here.1, right.1, down.1)];
@@ -3577,7 +3698,7 @@ mod tests {
                 let [x_way, z_way] = sums.map(|(sum, count)| sum / count as f32);
                 found.push((step, x_way, z_way));
             }
-            step *= GRID_MAJOR as f32;
+            step *= grid_major() as f32;
         }
         found
     }
@@ -3604,7 +3725,7 @@ mod tests {
             height: 1772,
         };
         let scale = 2.0;
-        let side = (FLOOR_FADE.0 * scale) as i64 * 2;
+        let side = (floor_fade().0 * scale) as i64 * 2;
         // The first square of each camera where a size shows more one way than the other.
         let mut hatched = Vec::new();
         for (camera, name) in maintainer_cameras() {
@@ -3660,9 +3781,10 @@ mod tests {
         }
         // At half a pixel a point, a line of a point would be half a pixel: a pixel wide, paled by
         // half (the same ink).
-        let grid = Scene::new(&Camera::START, VIEW, None).floor_grid(0.5, theme::GRID_STEP);
+        let grid =
+            Scene::new(&Camera::start(), VIEW, None).floor_grid(0.5, theme::chart().grid_step);
         assert_eq!(grid.widths.0, 1.0);
-        assert!((grid.shares.0 - GRID_INK_SHARE * 0.5).abs() < 1.0e-6);
+        assert!((grid.shares.0 - grid_ink_share() * 0.5).abs() < 1.0e-6);
     }
 
     #[test]
@@ -3674,8 +3796,8 @@ mod tests {
             height: 800,
         };
         for (camera, name) in floor_cameras() {
-            let grid = Scene::new(&camera, view, None).floor_grid(2.0, theme::GRID_STEP);
-            assert_eq!(grid.shares, (GRID_INK_SHARE, AXIS_INK_SHARE), "{name}");
+            let grid = Scene::new(&camera, view, None).floor_grid(2.0, theme::chart().grid_step);
+            assert_eq!(grid.shares, (grid_ink_share(), AXIS_INK_SHARE), "{name}");
             let (floor, ground) = floor_and_ground(&camera, view, 2.0);
             // No pixel of a line lays more than its share of the brightest ink over the ground,
             // and the near lines lay all of it.
@@ -3687,7 +3809,7 @@ mod tests {
                     };
                     for k in 0..3 {
                         let under_k = f32::from(under[k]);
-                        let room = [GRID_INK[k], GRID_MAJOR_INK[k]]
+                        let room = [grid_ink()[k], grid_major_ink()[k]]
                             .map(|ink| (f32::from(ink) - under_k).abs())
                             .into_iter()
                             .fold(0.0, f32::max);
@@ -3699,9 +3821,9 @@ mod tests {
                 }
             }
             // Two lines that cross lay their share each, one over the other.
-            let crossed = 1.0 - (1.0 - GRID_INK_SHARE) * (1.0 - GRID_INK_SHARE);
+            let crossed = 1.0 - (1.0 - grid_ink_share()) * (1.0 - grid_ink_share());
             assert!(
-                most <= crossed + 0.05 && most >= GRID_INK_SHARE * 0.5,
+                most <= crossed + 0.05 && most >= grid_ink_share() * 0.5,
                 "{name}: a line lays {most} of its ink"
             );
         }
@@ -3718,8 +3840,8 @@ mod tests {
         let mut camera = Camera {
             yaw: 0.82,
             pitch: 0.5,
-            distance: MAX_DISTANCE,
-            ..Camera::START
+            distance: max_distance(),
+            ..Camera::start()
         };
         // All the ink the floor lays over its ground, summed over the view.
         let ink = |camera: &Camera| {
@@ -3737,7 +3859,7 @@ mod tests {
         };
         let mut before = ink(&camera);
         let mut changes = Vec::new();
-        while camera.distance > MIN_DISTANCE * 1.5 {
+        while camera.distance > min_distance() * 1.5 {
             camera.distance /= 1.04;
             let after = ink(&camera);
             changes.push((camera.distance, after / before.max(1.0)));
@@ -3762,12 +3884,12 @@ mod tests {
         let per_thread = crate::settings::ViewSettings::BANDS_PER_THREAD_DEFAULT as usize;
         let mut space = Space::with_threads(240 * 140, (3, per_thread));
         let mut image = canvas();
-        let mut camera = Camera::START;
+        let mut camera = Camera::start();
         let mut draw = |space: &mut Space, camera: &Camera, image: &mut Canvas| {
             let shot = Shot {
                 camera,
-                grid_step: theme::GRID_STEP,
-                chosen: Some((TARGET, Vec3::splat(CUBE_HALF))),
+                grid_step: theme::chart().grid_step,
+                chosen: Some((start_target(), Vec3::splat(CUBE_HALF))),
                 towards_light: None,
                 handles: true,
                 lit: Some(1),
@@ -3806,18 +3928,18 @@ mod tests {
             Ok(swarm) => swarm,
             Err(message) => panic!("{message}"),
         };
-        let mut low = Camera::START;
+        let mut low = Camera::start();
         low.turn(0.3, -0.33);
-        let mut above = Camera::START;
+        let mut above = Camera::start();
         above.turn(-0.8, 0.5);
         let per_thread = crate::settings::ViewSettings::BANDS_PER_THREAD_DEFAULT as usize;
         let mut spaces =
             [2, 3, 5].map(|threads| Space::with_threads(pixels, (threads, per_thread)));
-        for camera in [Camera::START, low, above] {
+        for camera in [Camera::start(), low, above] {
             let shot = Shot {
                 camera: &camera,
-                grid_step: theme::GRID_STEP,
-                chosen: Some((TARGET, Vec3::splat(CUBE_HALF))),
+                grid_step: theme::chart().grid_step,
+                chosen: Some((start_target(), Vec3::splat(CUBE_HALF))),
                 towards_light: None,
                 handles: true,
                 lit: Some(2),
@@ -3872,7 +3994,7 @@ mod measure {
     /// and its tilt in degrees; placed as `--camera` places it, by the moves of the camera from
     /// the start.
     pub(super) fn camera_written(eye: [f32; 3], yaw: f32, tilt: f32) -> Camera {
-        let mut camera = Camera::START;
+        let mut camera = Camera::start();
         let (across, up, closer) = Camera::moves_to(Vec3::new(eye[0], eye[1], eye[2]), (yaw, tilt));
         camera.turn(across, up);
         camera.approach(closer);
@@ -3914,10 +4036,10 @@ mod measure {
         let mut costs = Vec::new();
         for (camera, name) in [
             (maintainer_cameras()[0].0, "165"),
-            (Camera::START, "start"),
+            (Camera::start(), "start"),
             (near, "near"),
         ] {
-            let grid = Scene::new(&camera, view, None).floor_grid(2.0, theme::GRID_STEP);
+            let grid = Scene::new(&camera, view, None).floor_grid(2.0, theme::chart().grid_step);
             let mut best = f64::MAX;
             for _ in 0..100 {
                 let mut total = 0.0;

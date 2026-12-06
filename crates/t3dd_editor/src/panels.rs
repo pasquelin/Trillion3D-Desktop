@@ -229,11 +229,11 @@ struct Placeable {
     title: Label,
     help: Label,
     icon: Icon,
-    tint: Pixel,
+    tint: crate::theme::Ink,
     places: bool,
 }
 
-const fn placeable(title: Label, help: Label, icon: Icon, tint: Pixel) -> Placeable {
+const fn placeable(title: Label, help: Label, icon: Icon, tint: crate::theme::Ink) -> Placeable {
     Placeable {
         title,
         help,
@@ -248,7 +248,7 @@ const CUBE: Placeable = Placeable {
     title: Label::PlaceCube,
     help: Label::PlaceCubeHelp,
     icon: Icon::Cube,
-    tint: theme::TINT_SCENE,
+    tint: crate::theme::Ink::Scene,
     places: true,
 };
 
@@ -257,37 +257,37 @@ const SPHERE: Placeable = placeable(
     Label::PlaceSphere,
     Label::PlaceSphereHelp,
     Icon::Sphere,
-    theme::TINT_SCENE,
+    crate::theme::Ink::Scene,
 );
 const POINT: Placeable = placeable(
     Label::PlacePoint,
     Label::PlacePointHelp,
     Icon::Bulb,
-    theme::TINT_LIGHT,
+    crate::theme::Ink::Light,
 );
 const SUN: Placeable = placeable(
     Label::PlaceSun,
     Label::PlaceSunHelp,
     Icon::Sun,
-    theme::TINT_LIGHT,
+    crate::theme::Ink::Light,
 );
 const CAMERA: Placeable = placeable(
     Label::PlaceCamera,
     Label::PlaceCameraHelp,
     Icon::Camera,
-    theme::TINT_CAMERA,
+    crate::theme::Ink::Camera,
 );
 const TRIGGER: Placeable = placeable(
     Label::PlaceTrigger,
     Label::PlaceTriggerHelp,
     Icon::Crosshair,
-    theme::TINT_TRIGGER,
+    crate::theme::Ink::Trigger,
 );
 const AUDIO_VOLUME: Placeable = placeable(
     Label::PlaceAudioVolume,
     Label::PlaceAudioVolumeHelp,
     Icon::Audio,
-    theme::TINT_AUDIO,
+    crate::theme::Ink::Audio,
 );
 
 /// Fixed (structure): the groups of the palette and their rows: the box alone is placed by the engine now.
@@ -299,26 +299,26 @@ const PALETTE: [(Label, &[Placeable]); 7] = [
                 Label::PlaceGroup,
                 Label::PlaceGroupHelp,
                 Icon::Folder,
-                theme::TINT_GROUP,
+                crate::theme::Ink::Group,
             ),
             placeable(
                 Label::PlaceStart,
                 Label::PlaceStartHelp,
                 Icon::Person,
-                theme::TINT_PLAYER,
+                crate::theme::Ink::Player,
             ),
             CAMERA,
             placeable(
                 Label::PlaceArm,
                 Label::PlaceArmHelp,
                 Icon::ArrowDiagonal,
-                theme::TINT_ARM,
+                crate::theme::Ink::Arm,
             ),
             placeable(
                 Label::PlaceCapsule,
                 Label::PlaceCapsuleHelp,
                 Icon::Capsule,
-                theme::TINT_BODY,
+                crate::theme::Ink::Body,
             ),
             TRIGGER,
             CUBE,
@@ -336,7 +336,7 @@ const PALETTE: [(Label, &[Placeable]); 7] = [
                 Label::PlaceSpot,
                 Label::PlaceSpotHelp,
                 Icon::Spotlight,
-                theme::TINT_LIGHT,
+                crate::theme::Ink::Light,
             ),
         ],
     ),
@@ -349,31 +349,31 @@ const PALETTE: [(Label, &[Placeable]); 7] = [
                 Label::PlaceCylinder,
                 Label::PlaceCylinderHelp,
                 Icon::Hexagon,
-                theme::TINT_SCENE,
+                crate::theme::Ink::Scene,
             ),
             placeable(
                 Label::PlaceCone,
                 Label::PlaceConeHelp,
                 Icon::Aperture,
-                theme::TINT_SCENE,
+                crate::theme::Ink::Scene,
             ),
             placeable(
                 Label::PlaceTorus,
                 Label::PlaceTorusHelp,
                 Icon::Aperture,
-                theme::TINT_SCENE,
+                crate::theme::Ink::Scene,
             ),
             placeable(
                 Label::PlacePlane,
                 Label::PlacePlaneHelp,
                 Icon::Ground,
-                theme::TINT_SCENE,
+                crate::theme::Ink::Scene,
             ),
             placeable(
                 Label::PlaceShapeCapsule,
                 Label::PlaceShapeCapsuleHelp,
                 Icon::Capsule,
-                theme::TINT_SCENE,
+                crate::theme::Ink::Scene,
             ),
         ],
     ),
@@ -385,7 +385,7 @@ const PALETTE: [(Label, &[Placeable]); 7] = [
                 Label::PlaceConstraint,
                 Label::PlaceConstraintHelp,
                 Icon::Anchor,
-                theme::TINT_TRIGGER,
+                crate::theme::Ink::Trigger,
             ),
             AUDIO_VOLUME,
         ],
@@ -396,7 +396,7 @@ const PALETTE: [(Label, &[Placeable]); 7] = [
             Label::PlaceParticles,
             Label::PlaceParticlesHelp,
             Icon::Sparkle,
-            theme::TINT_EFFECTS,
+            crate::theme::Ink::Effects,
         )],
     ),
     (
@@ -406,7 +406,7 @@ const PALETTE: [(Label, &[Placeable]); 7] = [
                 Label::PlaceAmbientSound,
                 Label::PlaceAmbientSoundHelp,
                 Icon::Audio,
-                theme::TINT_AUDIO,
+                crate::theme::Ink::Audio,
             ),
             AUDIO_VOLUME,
         ],
@@ -418,20 +418,20 @@ const PALETTE: [(Label, &[Placeable]); 7] = [
                 Label::PlaceSequencePlayer,
                 Label::PlaceSequencePlayerHelp,
                 Icon::Play,
-                theme::TINT_ANIMATION,
+                crate::theme::Ink::Animation,
             ),
             CAMERA,
             placeable(
                 Label::PlaceCameraRail,
                 Label::PlaceCameraRailHelp,
                 Icon::Camera,
-                theme::TINT_CAMERA,
+                crate::theme::Ink::Camera,
             ),
             placeable(
                 Label::PlaceCameraCrane,
                 Label::PlaceCameraCraneHelp,
                 Icon::Camera,
-                theme::TINT_CAMERA,
+                crate::theme::Ink::Camera,
             ),
         ],
     ),
@@ -440,9 +440,9 @@ const PALETTE: [(Label, &[Placeable]); 7] = [
 /// The search of the properties (§3.1): a line under the title, the search across it; a rule under
 /// it. The body under it.
 fn properties_search(paint: &mut Paint<'_>, body: Rect) -> Rect {
-    let line = paint.p(theme::CONTROL) + crate::numbers::TWICE * paint.p(theme::INSET);
+    let line = paint.p(theme::CONTROL) + crate::numbers::TWICE * paint.p(theme::chart().inset);
     let (bar, rest) = body.split_top(line);
-    let inset = paint.p(theme::INSET);
+    let inset = paint.p(theme::chart().inset);
     let control = paint.p(theme::CONTROL);
     if let Some(index) = crate::ui::search_of(PanelId::Properties) {
         let search = Rect::new(
@@ -724,7 +724,7 @@ impl Models for SampleModels {
     fn model(&self, index: usize) -> TileSpec<'_> {
         let model = MODELS.get(index);
         TileSpec {
-            kind: (Icon::Sparkle, theme::TINT_EFFECTS),
+            kind: (Icon::Sparkle, theme::chart().tint_effects),
             title: model.map_or("", |model| model.name),
             sentence: model.map_or("", |model| model.runs_on),
         }
@@ -771,7 +771,7 @@ pub(crate) const COLOUR_LABELS: [Label; 2] = [Label::FieldColour, Label::FieldBa
 
 /// Fixed (structure): the default of each field of a colour of the properties, by the same places, when it has one:
 /// the colour of an entity is its own and has none; the background's is the ground of the view.
-const COLOUR_DEFAULTS: [Option<Pixel>; 2] = [None, Some(theme::VIEWPORT)];
+const COLOUR_DEFAULTS: [Option<crate::theme::Ink>; 2] = [None, Some(crate::theme::Ink::Viewport)];
 
 /// Fixed (structure): the places of the colour of the entity chosen and of that of the viewport among the fields of
 /// colour ([`COLOUR_LABELS`]).
@@ -1021,69 +1021,74 @@ pub(crate) fn list_choices(
 /// What a field of a file shows: the glyph and tint of the kind of its file, the word it shows
 /// when empty and the glyph of that empty when it means something, the file of example it holds
 /// at the opening.
-type AssetKind = ((Icon, Pixel), Label, Option<Icon>, Option<usize>);
+type AssetKind = (
+    (Icon, crate::theme::Ink),
+    Label,
+    Option<Icon>,
+    Option<usize>,
+);
 
 /// What each field of a file shows, by its place.
 const ASSET_KINDS: [AssetKind; crate::sample_data::ASSET_FIELDS] = [
     (
-        (Icon::Cloud, theme::TINT_DATA),
+        (Icon::Cloud, crate::theme::Ink::Data),
         Label::NoneChosen,
         None,
         None,
     ),
     (
-        (Icon::Scene, theme::TINT_SCENE),
+        (Icon::Scene, crate::theme::Ink::Scene),
         Label::NoneChosen,
         None,
         Some(0),
     ),
     (
-        (Icon::Person, theme::TINT_PLAYER),
+        (Icon::Person, crate::theme::Ink::Player),
         Label::SetupAvatarNone,
         None,
         None,
     ),
     (
-        (Icon::Square, theme::TINT_CONTROLS),
+        (Icon::Square, crate::theme::Ink::Controls),
         Label::NoneChosen,
         None,
         None,
     ),
     (
-        (Icon::Controls, theme::TINT_CONTROLS),
+        (Icon::Controls, crate::theme::Ink::Controls),
         Label::SetupBuiltInKeys,
         None,
         None,
     ),
     // Left empty, the editor opens the scene opened last: a choice of its own, with its glyph.
     (
-        (Icon::Scene, theme::TINT_SCENE),
+        (Icon::Scene, crate::theme::Ink::Scene),
         Label::SetupLastOpened,
         Some(Icon::FileClock),
         None,
     ),
     (
-        (Icon::Play, theme::TINT_SEQUENCE),
+        (Icon::Play, crate::theme::Ink::Sequence),
         Label::SetupStartSequenceNone,
         None,
         None,
     ),
     // This scene plays its project's avatar and keys until it names its own.
     (
-        (Icon::Person, theme::TINT_PLAYER),
+        (Icon::Person, crate::theme::Ink::Player),
         Label::SetupAvatarNone,
         None,
         Some(0),
     ),
     (
-        (Icon::Controls, theme::TINT_CONTROLS),
+        (Icon::Controls, crate::theme::Ink::Controls),
         Label::SetupBuiltInKeys,
         None,
         None,
     ),
     // This scene shows its project's interface until it names its own, as the web editor's file.
     (
-        (Icon::Square, theme::TINT_CONTROLS),
+        (Icon::Square, crate::theme::Ink::Controls),
         Label::NoneChosen,
         None,
         None,
@@ -1122,7 +1127,7 @@ pub(crate) fn asset_spec(
 ) -> t3dd_controls::widgets::AssetSpec<'static> {
     let (kind, empty, empty_glyph, opening) =
         ASSET_KINDS.get(usize::from(place)).copied().unwrap_or((
-            (Icon::File, theme::TINT_GROUP),
+            (Icon::File, crate::theme::Ink::Group),
             Label::NoneChosen,
             None,
             None,
@@ -1132,7 +1137,7 @@ pub(crate) fn asset_spec(
         .copied()
         .unwrap_or(&[]);
     t3dd_controls::widgets::AssetSpec {
-        kind,
+        kind: (kind.0, kind.1.pixel()),
         name: chosen
             .or(opening)
             .and_then(|index| files.get(index).copied()),
@@ -1810,7 +1815,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
     let shown = folds.shown(panel, sections_of(panel, false));
     let body = paint.panel(rect, (panel, Label::PanelGeneration), Some(shown), None);
     let control = paint.p(theme::CONTROL);
-    let inset = paint.p(theme::INSET);
+    let inset = paint.p(theme::chart().inset);
     let look = paint.inputs.look;
     // The foot keeps the button in view under the sections (§3.1, rule 7).
     let foot_height = control + crate::numbers::TWICE * inset;
@@ -2062,7 +2067,7 @@ fn band_card(
         ),
     };
     let (title_end, tools) = paint.head(head, (panel, title), (&[tool], &[hit]));
-    let inset = paint.p(theme::INSET);
+    let inset = paint.p(theme::chart().inset);
     (head, body, (title_end + inset, tools - inset))
 }
 
@@ -2104,7 +2109,7 @@ impl LibraryColumn {
             }),
             tints: std::array::from_fn(|line| match line {
                 0 => ink,
-                _ => kind(line).tint,
+                _ => kind(line).tint.pixel(),
             }),
             counts: std::array::from_fn(|line| match line {
                 0 => recent,
@@ -2264,7 +2269,7 @@ pub(crate) fn library_templates(
 ) -> ([TileSpec<'static>; NEW_TILES_MOST], usize) {
     let templates = library_found(kind, searched, language);
     let kind = &NEW_KINDS[kind.min(LIBRARY_KIND_COUNT - 1)];
-    let (icon, tint) = (kind.icon, kind.tint);
+    let (icon, tint) = (kind.icon, kind.tint.pixel());
     let mut found = templates.map(|(_, name)| name);
     let mut count = 0;
     let specs = std::array::from_fn(|_| {
@@ -2337,7 +2342,7 @@ pub(crate) fn library_searched(session: &Session, place: LibraryPlace) -> &str {
 pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
     let (head, body, (x, right)) =
         band_card(paint, rect, (PanelId::Library, Label::PanelLibrary), None);
-    let inset = paint.p(theme::INSET);
+    let inset = paint.p(theme::chart().inset);
     let bar = Rect::new(x, head.y, (right - x).max(0), head.height);
     draw_bar(paint, bar, BAR_LIBRARY, false);
     let area = Rect::new(body.x, body.y, body.width, body.height - inset);
@@ -2358,8 +2363,8 @@ pub(crate) fn library_browser(
     area: Rect,
     (place, searched): (LibraryPlace, &str),
 ) {
-    let inset = paint.p(theme::INSET);
-    let (share, least, most) = theme::LIBRARY_KINDS;
+    let inset = paint.p(theme::chart().inset);
+    let (share, least, most) = theme::chart().library_kinds;
     let kinds_width = ((area.width as f64 * share) as i64).clamp(paint.p(least), paint.p(most));
     let look = paint.inputs.look;
     let language = paint.language;
@@ -2385,8 +2390,8 @@ pub(crate) fn library_browser(
     );
     // The column of what is chosen, at the end, a rule at its start; in a band too narrow for it
     // and two tiles, it gives way to the tiles.
-    let side = paint.p(theme::LIBRARY_TILE);
-    let preview_width = paint.p(theme::LIBRARY_PREVIEW);
+    let side = paint.p(theme::chart().library_tile);
+    let preview_width = paint.p(theme::chart().library_preview);
     let shows_preview = area.right() - preview_width - column.right()
         >= crate::numbers::TWICE * side + crate::numbers::QUADRUPLE * inset;
     let preview = Rect::new(
@@ -2564,12 +2569,12 @@ impl Catalog for Palette {
         let entry = PALETTE.get(category).and_then(|(_, rows)| rows.get(index));
         entry.map_or(
             TileSpec {
-                kind: (Icon::Cube, theme::TINT_GROUP),
+                kind: (Icon::Cube, theme::chart().tint_group),
                 title: "",
                 sentence: "",
             },
             |entry| TileSpec {
-                kind: (entry.icon, entry.tint),
+                kind: (entry.icon, entry.tint.pixel()),
                 title: entry.title.text(self.language),
                 sentence: entry.help.text(self.language),
             },
@@ -2623,11 +2628,11 @@ pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
 /// warning's, as the web editor's.
 fn kind_icon(kind: EntityKind) -> (Icon, Pixel) {
     match kind {
-        EntityKind::Plane => (Icon::Square, theme::TINT_SCENE),
-        EntityKind::Cube => (Icon::Cube, theme::TINT_SCENE),
-        EntityKind::Sun => (Icon::Sun, theme::TINT_LIGHT),
-        EntityKind::Ambient => (Icon::AmbientLight, theme::TINT_LIGHT),
-        EntityKind::Camera => (Icon::Camera, theme::TINT_CAMERA),
+        EntityKind::Plane => (Icon::Square, theme::chart().tint_scene),
+        EntityKind::Cube => (Icon::Cube, theme::chart().tint_scene),
+        EntityKind::Sun => (Icon::Sun, theme::chart().tint_light),
+        EntityKind::Ambient => (Icon::AmbientLight, theme::chart().tint_light),
+        EntityKind::Camera => (Icon::Camera, theme::chart().tint_camera),
     }
 }
 
@@ -2745,7 +2750,7 @@ impl t3dd_controls::widgets::Branches for SceneBranches<'_> {
             return TreeSpec {
                 depth: 0,
                 branch: Some(self.open),
-                icon: Some((Icon::Scene, Some(theme::TEXT))),
+                icon: Some((Icon::Scene, Some(theme::chart().text))),
                 name: self.root,
                 ..blank
             };
@@ -2938,7 +2943,7 @@ pub(crate) fn tree(
 /// Where the rows of the tree of the scene lie in the body `body` of its panel, under its bar: the
 /// room of the panel around them (`p-2`).
 fn tree_list(paint: &Paint<'_>, body: Rect) -> Rect {
-    let inset = paint.p(theme::INSET);
+    let inset = paint.p(theme::chart().inset);
     Rect::new(
         body.x + inset,
         body.y + inset,
@@ -2974,7 +2979,7 @@ const FILE_ORDERS: usize = 2;
 
 /// Fixed (structure): the widths of the columns of the files the style gives: the modified, the
 /// size, the name.
-const FILE_WIDTHS: usize = 3;
+pub(crate) const FILE_WIDTHS: usize = 3;
 
 /// Fixed (structure): the column of the type of a file gives way third when the panel narrows.
 const DROPS_TYPE: u8 = 3;
@@ -3193,7 +3198,7 @@ pub(crate) fn properties(
                         .map_or("", |label| paint.word(*label));
                     lines.list(paint, Label::FieldBackground, LIST_BACKGROUND, background);
                     lines.asset(paint, Label::FieldSky, ASSET_SKY);
-                    lines.colour(paint, theme::VIEWPORT, (VIEWPORT_COLOUR, None));
+                    lines.colour(paint, theme::chart().viewport, (VIEWPORT_COLOUR, None));
                 }
                 _ => {}
             }
@@ -3393,9 +3398,9 @@ impl<'f> Lines<'f> {
         Self {
             panel,
             area,
-            y: area.y + paint.p(theme::LINES_TOP) - offset,
+            y: area.y + paint.p(theme::chart().lines_top) - offset,
             control: paint.p(theme::CONTROL),
-            inset: paint.p(theme::INSET),
+            inset: paint.p(theme::chart().inset),
             gap: paint.p(theme::GAP),
             filter,
             title_holds: true,
@@ -3807,7 +3812,7 @@ impl Lines<'_> {
             // The button that puts back the default, at the end of the line, only where there is
             // a default: played only when the colour is not it.
             if let Some(default) = COLOUR_DEFAULTS.get(usize::from(place)).copied().flatten() {
-                paint.reset(line, colour != default);
+                paint.reset(line, colour != default.pixel());
             }
             self.grey_unbuilt(paint, row, name);
         }
@@ -3854,7 +3859,7 @@ impl Lines<'_> {
             (true, Some(why)) => paint.note(controls, Hit::Refused(why)),
             (true, None) => {}
         }
-        let spec = t3dd_controls::widgets::NumberSpec::new(theme::POSITION_STEP, decimals);
+        let spec = t3dd_controls::widgets::NumberSpec::new(theme::chart().position_step, decimals);
         let words = paint.word(name);
         if let Some(field) = paint.inputs.vectors.get_mut(usize::from(place)) {
             field.set(values);
@@ -3876,7 +3881,7 @@ impl Lines<'_> {
             return;
         };
         paint.note_inert(row);
-        let spec = t3dd_controls::widgets::NumberSpec::new(theme::POSITION_STEP, decimals);
+        let spec = t3dd_controls::widgets::NumberSpec::new(theme::chart().position_step, decimals);
         if let Some(field) = paint.inputs.vectors.get_mut(place) {
             field.set(values);
             field.draw(
@@ -3930,22 +3935,22 @@ impl Project {
 /// The icon and the tint of a folder, by its name: the sorts of files the style tints.
 pub(crate) fn folder_icon(name: &str) -> (Icon, Pixel) {
     match name {
-        "Animations" => (Icon::Walk, theme::TINT_ANIMATION),
-        "Audio" => (Icon::Audio, theme::TINT_AUDIO),
-        "Controls" => (Icon::Controls, theme::TINT_CONTROLS),
-        "Data" => (Icon::Code, theme::TINT_DATA),
-        "Effects" => (Icon::Effects, theme::TINT_EFFECTS),
-        "Scenes" | "Models" => (Icon::Scene, theme::TINT_SCENE),
+        "Animations" => (Icon::Walk, theme::chart().tint_animation),
+        "Audio" => (Icon::Audio, theme::chart().tint_audio),
+        "Controls" => (Icon::Controls, theme::chart().tint_controls),
+        "Data" => (Icon::Code, theme::chart().tint_data),
+        "Effects" => (Icon::Effects, theme::chart().tint_effects),
+        "Scenes" | "Models" => (Icon::Scene, theme::chart().tint_scene),
         // A folder of a kind of document wears the glyph and the tint of its kind.
-        "GUI" => (Icon::GridView, theme::TINT_INTERFACE),
-        "HLOD" => (Icon::Collections, theme::TINT_DISTANT),
-        "Images" => (Icon::Picture, theme::TINT_IMAGE),
-        "Materials" => (Icon::Hexagon, theme::TINT_MATERIAL),
-        "Sequences" => (Icon::Play, theme::TINT_SEQUENCE),
-        "Scripts" => (Icon::Code, theme::TINT_CODE),
-        "Skyboxes" => (Icon::Cloud, theme::TINT_SKY),
-        "Avatars" => (Icon::Person, theme::TINT_CONTROLS),
-        _ => (Icon::Folder, theme::MUTED),
+        "GUI" => (Icon::GridView, theme::chart().tint_interface),
+        "HLOD" => (Icon::Collections, theme::chart().tint_distant),
+        "Images" => (Icon::Picture, theme::chart().tint_image),
+        "Materials" => (Icon::Hexagon, theme::chart().tint_material),
+        "Sequences" => (Icon::Play, theme::chart().tint_sequence),
+        "Scripts" => (Icon::Code, theme::chart().tint_code),
+        "Skyboxes" => (Icon::Cloud, theme::chart().tint_sky),
+        "Avatars" => (Icon::Person, theme::chart().tint_controls),
+        _ => (Icon::Folder, theme::chart().muted),
     }
 }
 
@@ -4046,27 +4051,32 @@ impl t3dd_controls::widgets::Branches for FolderBranches<'_> {
         let words = |label: Label| label.text(self.language);
         let project = self.project_row();
         if index == 0 {
-            row(0, Icon::Cloud, theme::TEXT, words(Label::MyLibrary))
+            row(0, Icon::Cloud, theme::chart().text, words(Label::MyLibrary))
         } else if index == FOLDER_COLLECTIONS {
             let holds = !self.collections.is_empty();
             TreeSpec {
                 branch: holds.then_some(self.opens(BRANCH_COLLECTIONS)),
                 greyed: !holds,
-                ..row(0, Icon::Collections, theme::TEXT, words(Label::Collections))
+                ..row(
+                    0,
+                    Icon::Collections,
+                    theme::chart().text,
+                    words(Label::Collections),
+                )
             }
         } else if index < self.favourites() {
             let name = &self.collections[index - FOLDER_COLLECTIONS - 1];
-            row(1, Icon::Collections, theme::MUTED, name)
+            row(1, Icon::Collections, theme::chart().muted, name)
         } else if index == self.favourites() {
             TreeSpec {
                 greyed: true,
-                ..row(0, Icon::Star, theme::TEXT, words(Label::Favourites))
+                ..row(0, Icon::Star, theme::chart().text, words(Label::Favourites))
             }
         } else if index == project {
             TreeSpec {
                 branch: Some(self.opens(BRANCH_PROJECT)),
                 chosen: true,
-                ..row(0, Icon::FolderHome, theme::TEXT, &self.project.name)
+                ..row(0, Icon::FolderHome, theme::chart().text, &self.project.name)
             }
         } else {
             let name = &self.project.folders[index - project - 1];
@@ -4183,7 +4193,7 @@ fn files_as_tiles(
     kind: &str,
 ) {
     let mut specs = [TileSpec {
-        kind: (Icon::Folder, theme::MUTED),
+        kind: (Icon::Folder, theme::chart().muted),
         title: "",
         sentence: "",
     }; FILE_TILES_MOST];
@@ -4351,7 +4361,7 @@ impl BarSetup {
 /// yet), then the bar, its search taking the room left, its order at the end; a rule under it.
 /// The body under it.
 fn inline_bar(paint: &mut Paint<'_>, body: Rect, place: u8, leading: Icon) -> Rect {
-    let (sides, ends) = theme::BAR_INLINE;
+    let (sides, ends) = theme::chart().bar_inline;
     let sizes = (
         paint.p(theme::CONTROL),
         (paint.p(sides), paint.p(ends)),
@@ -4471,7 +4481,7 @@ pub(crate) fn files(
     let (head, body, (x, right)) =
         band_card(paint, rect, (PanelId::Files, Label::PanelFiles), None);
     let control = paint.p(theme::CONTROL);
-    let inset = paint.p(theme::INSET);
+    let inset = paint.p(theme::chart().inset);
     let inert = Tool {
         inert: true,
         ..Tool::default()
@@ -4510,7 +4520,7 @@ pub(crate) fn files(
     let folders = Rect::new(
         area.x + inset,
         area.y,
-        paint.p(theme::FOLDER_COLUMN),
+        paint.p(theme::chart().folder_column),
         area.height,
     );
     let look = paint.inputs.look;
@@ -4545,7 +4555,7 @@ pub(crate) fn files(
     if paint.inputs.files_grid {
         files_as_tiles(paint, list, (project, rows), folder_word);
     } else {
-        let widths: [i64; FILE_WIDTHS] = theme::FILE_COLUMNS.map(|points| paint.p(points));
+        let widths: [i64; FILE_WIDTHS] = theme::chart().file_columns.map(|points| paint.p(points));
         let column = |title, width, drops| Column {
             title,
             width,
@@ -4619,7 +4629,7 @@ pub(crate) fn files(
             foot,
         ),
         Style::Label,
-        theme::MUTED,
+        theme::chart().muted,
         count,
     );
 }
@@ -4636,7 +4646,7 @@ fn browser_foot(body: Rect, (foot, edge): (i64, i64)) -> (Rect, Rect) {
 /// Where the trail of folders lies in the foot `foot` of the file browser: from its start, a
 /// gutter in, over the half of the foot.
 fn crumbs_rect(paint: &Paint<'_>, foot: Rect) -> Rect {
-    let inset = paint.p(theme::INSET);
+    let inset = paint.p(theme::chart().inset);
     Rect::new(
         foot.x + inset * crate::numbers::TWICE,
         foot.y,
@@ -4735,7 +4745,7 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
         (&facets, &words),
     );
     let row = paint.p(theme::CONTROL);
-    let inset = paint.p(theme::INSET);
+    let inset = paint.p(theme::chart().inset);
     let area = lines_area(paint, body);
     let search = searched(editor, PanelId::Log);
     let filter = (editor.log_levels, editor.log_topics);
@@ -4783,7 +4793,7 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
         let x = area.x + inset;
         let tagged = t3dd_controls::widgets::Tagged {
             glyph: (level_glyph(line.level), level_ink(&look, line.level)),
-            words: (&line.text, Style::Label, theme::TEXT),
+            words: (&line.text, Style::Label, theme::chart().text),
             sizes: (glyph, gap),
         };
         paint.tagged(&tagged, (x, y, row), area.right() - inset - x);
@@ -5065,7 +5075,7 @@ mod tests {
         );
         let first = place(&bench, Hit::List(LIST_QUALITY_FIRST + 1));
         let words = Label::QualityGroupsHint.text(french);
-        let width = head.width - 2 * theme::px(theme::INSET, 2.0);
+        let width = head.width - 2 * theme::px(theme::chart().inset, 2.0);
         let said = t3dd_controls::widgets::about_height(&bench.text, width, words);
         assert!(
             said > bench.text.line_height(Style::Label),
@@ -5203,14 +5213,17 @@ mod tests {
     fn a_light_wears_the_warning_s_ink_and_the_floor_the_tint_of_3d() {
         // The web editor's icons of the kinds of entities: a light `text-warning`
         // (rgb(224,163,80)), a shape `text-domain-3d` (rgb(202,159,71)), the floor being a plane.
-        assert_eq!(theme::TINT_LIGHT, t3dd_controls::canvas::rgb(224, 163, 80));
-        assert_eq!(kind_icon(EntityKind::Sun).1, theme::TINT_LIGHT);
-        assert_eq!(kind_icon(EntityKind::Ambient).1, theme::TINT_LIGHT);
+        assert_eq!(
+            theme::chart().tint_light,
+            t3dd_controls::canvas::rgb(224, 163, 80)
+        );
+        assert_eq!(kind_icon(EntityKind::Sun).1, theme::chart().tint_light);
+        assert_eq!(kind_icon(EntityKind::Ambient).1, theme::chart().tint_light);
         assert_eq!(
             kind_icon(EntityKind::Plane).1,
             t3dd_controls::canvas::rgb(202, 159, 71)
         );
-        assert_eq!(kind_icon(EntityKind::Cube).1, theme::TINT_SCENE);
+        assert_eq!(kind_icon(EntityKind::Cube).1, theme::chart().tint_scene);
     }
 
     #[test]
@@ -5220,7 +5233,7 @@ mod tests {
         // trigger sea green, the shapes ochre.
         use t3dd_controls::canvas::rgb;
         let (_, rows) = PALETTE[0];
-        let tints: Vec<_> = rows.iter().take(8).map(|row| row.tint).collect();
+        let tints: Vec<_> = rows.iter().take(8).map(|row| row.tint.pixel()).collect();
         assert_eq!(
             tints,
             [
@@ -5333,7 +5346,7 @@ mod tests {
         // The project's row under the glyph of the folder of the home, as the web editor's.
         assert_eq!(
             open.row(5).icon,
-            Some((Icon::FolderHome, Some(theme::TEXT)))
+            Some((Icon::FolderHome, Some(theme::chart().text)))
         );
         assert_eq!(open.branch_of(FOLDER_COLLECTIONS), Some(BRANCH_COLLECTIONS));
         assert_eq!(open.branch_of(5), Some(BRANCH_PROJECT));
@@ -6010,8 +6023,10 @@ mod tests {
         let line = vector_line(&look, block);
         assert_eq!(line, PropertyLine::at(&look, row.control()));
         let (link, reset) = (line.action(&look, 0), line.action(&look, 1));
-        let spec =
-            t3dd_controls::widgets::NumberSpec::new(theme::POSITION_STEP, theme::POSITION_DECIMALS);
+        let spec = t3dd_controls::widgets::NumberSpec::new(
+            theme::chart().position_step,
+            theme::POSITION_DECIMALS,
+        );
         let over = |field: &t3dd_controls::widgets::VectorField,
                     rect: t3dd_controls::widgets::Rect| {
             field.cursor_line(&look, (&line, &spec), rect.middle())
@@ -6318,7 +6333,7 @@ mod tests {
         else {
             panic!("a line of the walking drawn");
         };
-        let width = head.width - 2 * theme::px(theme::INSET, 2.0);
+        let width = head.width - 2 * theme::px(theme::chart().inset, 2.0);
         let words = Label::SetupWalkingHelp.text(Language::French);
         let said = t3dd_controls::widgets::about_height(&bench.text, width, words);
         assert!(first - head.bottom() >= said, "{head:?} {first}");
@@ -7029,7 +7044,10 @@ mod tests {
         for x in field.right()..i64::from(BENCH.0) {
             assert_eq!(bench.ui.at((x as f64, y)), None, "past the field at {x}");
         }
-        assert_eq!(COLOUR_DEFAULTS[1], Some(theme::VIEWPORT));
+        assert_eq!(
+            COLOUR_DEFAULTS[1].map(crate::theme::Ink::pixel),
+            Some(theme::chart().viewport)
+        );
     }
 
     /// The height of a panel lower than its lines, in pixels.
@@ -7112,7 +7130,7 @@ mod tests {
         };
         // The note of the groups lies over their first line, the gap of a line between.
         let words = Label::QualityGroupsHint.text(Language::French);
-        let inset = theme::px(theme::INSET, look.scale);
+        let inset = theme::px(theme::chart().inset, look.scale);
         let height =
             t3dd_controls::widgets::about_height(&bench.text, bench.width - 2 * inset, words);
         let top = line.y - theme::px(theme::GAP, look.scale) - height;

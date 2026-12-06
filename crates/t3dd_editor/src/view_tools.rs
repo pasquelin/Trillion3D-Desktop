@@ -295,13 +295,25 @@ fn numbers(list: usize, speeds: &Speeds) -> (&[f64], Unit, f64) {
     match list {
         SPEED_LIST => (&speeds.choices, Unit::Speed, speeds.start),
         FIELD_LIST => (
-            &theme::FIELDS_OF_VIEW,
+            &theme::chart().fields_of_view,
             Unit::Degrees,
-            theme::FIELD_OF_VIEW_DEGREES,
+            theme::chart().field_of_view_degrees,
         ),
-        GRID_LIST => (&theme::GRID_STEPS, Unit::Metres, theme::GRID_STEP),
-        3 => (&theme::ANGLE_STEPS, Unit::Degrees, theme::ANGLE_STEP),
-        _ => (&theme::SCALE_STEPS, Unit::Times, theme::SCALE_STEP),
+        GRID_LIST => (
+            &theme::chart().grid_steps,
+            Unit::Metres,
+            theme::chart().grid_step,
+        ),
+        3 => (
+            &theme::chart().angle_steps,
+            Unit::Degrees,
+            theme::chart().angle_step,
+        ),
+        _ => (
+            &theme::chart().scale_steps,
+            Unit::Times,
+            theme::chart().scale_step,
+        ),
     }
 }
 
@@ -649,12 +661,12 @@ impl<'a> Lines<'a> {
                     ToolItem::Separator,
                     // Play in green, Stop in red, as the web editor's transport.
                     ToolItem::Tool(Tool {
-                        tone: Some(theme::SUCCESS),
+                        tone: Some(theme::chart().success),
                         disabled: true,
                         ..Tool::new(Icon::Play)
                     }),
                     ToolItem::Tool(Tool {
-                        tone: Some(theme::DANGER),
+                        tone: Some(theme::chart().danger),
                         disabled: true,
                         ..Tool::new(Icon::Stop)
                     }),
@@ -1291,8 +1303,8 @@ mod tests {
         assert_eq!(
             [tone(items[count - 2]), tone(items[count - 1])],
             [
-                (Icon::Play, Some(theme::SUCCESS)),
-                (Icon::Stop, Some(theme::DANGER)),
+                (Icon::Play, Some(theme::chart().success)),
+                (Icon::Stop, Some(theme::chart().danger)),
             ]
         );
     }
@@ -1420,8 +1432,8 @@ mod tests {
     #[test]
     fn the_step_of_the_grid_chosen_in_the_bar_is_the_one_the_view_draws() {
         let mut tools = bars();
-        assert_eq!(tools.grid_step(), theme::GRID_STEP);
-        for (line, step) in theme::GRID_STEPS.iter().enumerate() {
+        assert_eq!(tools.grid_step(), theme::chart().grid_step);
+        for (line, step) in theme::chart().grid_steps.iter().enumerate() {
             let chose = ToolIntent::Chosen(NUMBERS[GRID_LIST], line);
             assert_eq!(tools.chose(Bar::Row, chose, BARE), ToolAsk::None);
             assert_eq!(tools.grid_step(), *step, "line {line}");
@@ -1432,8 +1444,8 @@ mod tests {
     fn the_field_of_view_chosen_in_the_bar_is_the_one_the_camera_sees_through() {
         let mut tools = bars();
         let degrees = |tools: &ViewTools| f64::from(tools.field_of_view()).to_degrees();
-        assert!((degrees(&tools) - theme::FIELD_OF_VIEW_DEGREES).abs() < 1e-3);
-        for (line, field) in theme::FIELDS_OF_VIEW.iter().enumerate() {
+        assert!((degrees(&tools) - theme::chart().field_of_view_degrees).abs() < 1e-3);
+        for (line, field) in theme::chart().fields_of_view.iter().enumerate() {
             let chose = ToolIntent::Chosen(NUMBERS[FIELD_LIST], line);
             assert_eq!(tools.chose(Bar::Row, chose, BARE), ToolAsk::None);
             assert!((degrees(&tools) - field).abs() < 1e-3, "line {line}");

@@ -228,7 +228,7 @@ const FLIES: &[Choice] = &[
 ];
 
 /// The accent of the chart, the default of the color of the accent.
-const ACCENT: Pixel = crate::theme::ACCENT;
+const ACCENT: Pixel = t3dd_controls::canvas::rgb_word(t3dd_controls::theme::ACCENT);
 
 /// The name of the line of the size of the text, which the text of the interface follows.
 const TEXT_SIZE: &str = "appearance.font_scale";
@@ -295,6 +295,8 @@ pub(crate) enum Mirror {
     Motion,
     /// A colour, the setting a word `0xRRGGBB`.
     Color,
+    /// A number, the setting's.
+    Number,
 }
 
 /// The lines of example that write a setting of the editor or of the controls and show what it
@@ -309,6 +311,11 @@ pub(crate) const MIRRORED: &[(&str, &str, Mirror)] = &[
         "appearance.reduce_motion",
         "editor.look.reduce_motion",
         Mirror::Motion,
+    ),
+    (
+        "view.handle_size",
+        "editor.chart.handle_size",
+        Mirror::Number,
     ),
 ];
 
@@ -367,7 +374,7 @@ pub(crate) static ROWS: &[SampleRow] = &[
     row(PageId::Three, "view.orbit_cursor", (Label::RowOrbitCursor, None), Kind::Toggle, Initial::Bool(false)),
     row(PageId::Three, "view.fly_speed", (Label::RowFlySpeed, Some(Label::RowFlySpeedHelp)), Kind::Slider { min: 0.1, max: 20.0, step: 0.1 }, Initial::Number(4.0)),
     row(PageId::Three, "view.boost", (Label::RowBoost, Some(Label::RowBoostHelp)), Kind::Slider { min: 1.0, max: 10.0, step: 0.5 }, Initial::Number(4.0)),
-    row(PageId::Three, "view.handle_size", (Label::RowHandleSize, Some(Label::RowHandleSizeHelp)), Kind::Slider { min: 0.75, max: 2.0, step: 0.05 }, Initial::Number(crate::theme::HANDLE_SIZE)),
+    row(PageId::Three, "view.handle_size", (Label::RowHandleSize, Some(Label::RowHandleSizeHelp)), Kind::Slider { min: 0.75, max: 2.0, step: 0.05 }, Initial::Number(crate::settings::ChartValues::HANDLE_SIZE_DEFAULT)),
     row(PageId::Three, "view.surface_align", (Label::RowSurfaceAlign, Some(Label::RowSurfaceAlignHelp)), Kind::Toggle, Initial::Bool(false)),
     row(PageId::Three, "view.surface_offset", (Label::RowSurfaceOffset, Some(Label::RowSurfaceOffsetHelp)), Kind::Slider { min: 0.0, max: 1.0, step: 0.01 }, Initial::Number(0.0)),
     row(PageId::Mcp, "mcp.connect", (Label::McpConnect, Some(Label::McpConnectHelp)), Kind::Toggle, Initial::Bool(true)),
@@ -500,7 +507,7 @@ pub(crate) static DOCUMENTS: [(usize, &str); DOCUMENT_COUNT] = [
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NewKind {
     pub(crate) icon: t3dd_controls::icons::Icon,
-    pub(crate) tint: Pixel,
+    pub(crate) tint: crate::theme::Ink,
     pub(crate) name: Label,
     pub(crate) title: Label,
     pub(crate) extension: &'static str,
@@ -535,7 +542,7 @@ const SCENE_TEMPLATES: &[Label] = &[
 /// The page of a new project, before the kinds: its title and its templates.
 pub(crate) const NEW_PROJECT: NewKind = NewKind {
     icon: t3dd_controls::icons::Icon::FolderPlus,
-    tint: crate::theme::TINT_SCENE,
+    tint: crate::theme::Ink::Scene,
     name: Label::DocCreateProject,
     title: Label::NewProjectTitle,
     extension: "",
@@ -547,10 +554,9 @@ pub(crate) const NEW_PROJECT: NewKind = NewKind {
 
 /// The kinds of a new document, in the order of the editor of the style.
 pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
-    use crate::theme;
     use t3dd_controls::icons::Icon;
     const fn kind(
-        (icon, tint, name, title): (Icon, Pixel, Label, Label),
+        (icon, tint, name, title): (Icon, crate::theme::Ink, Label, Label),
         (extension, folder): (&'static str, &'static str),
         (templates, first, more): (&'static [Label], usize, bool),
     ) -> NewKind {
@@ -570,7 +576,7 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
         kind(
             (
                 Icon::Scene,
-                theme::TINT_SCENE,
+                crate::theme::Ink::Scene,
                 Label::SceneRoot,
                 Label::NewSceneTitle,
             ),
@@ -580,7 +586,7 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
         kind(
             (
                 Icon::GridView,
-                theme::TINT_INTERFACE,
+                crate::theme::Ink::Interface,
                 Label::DocumentInterface,
                 Label::NewInterfaceTitle,
             ),
@@ -601,7 +607,7 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
         kind(
             (
                 Icon::Gamepad,
-                theme::TINT_CONTROLS,
+                crate::theme::Ink::Controls,
                 Label::KindInputMap,
                 Label::NewInputMapTitle,
             ),
@@ -621,7 +627,7 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
         kind(
             (
                 Icon::Walk,
-                theme::TINT_ANIMATION,
+                crate::theme::Ink::Animation,
                 Label::KindAnimationGraph,
                 Label::NewAnimationGraphTitle,
             ),
@@ -631,7 +637,7 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
         kind(
             (
                 Icon::Play,
-                theme::TINT_SEQUENCE,
+                crate::theme::Ink::Sequence,
                 Label::DocumentSequence,
                 Label::NewSequenceTitle,
             ),
@@ -651,7 +657,7 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
         kind(
             (
                 Icon::Ground,
-                theme::TINT_FOLIAGE,
+                crate::theme::Ink::Foliage,
                 Label::KindFoliageType,
                 Label::NewFoliageTypeTitle,
             ),
@@ -671,7 +677,7 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
         kind(
             (
                 Icon::Cloud,
-                theme::TINT_SKY,
+                crate::theme::Ink::Sky,
                 Label::FieldSky,
                 Label::NewSkyTitle,
             ),
@@ -681,7 +687,7 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
         kind(
             (
                 Icon::Picture,
-                theme::TINT_IMAGE,
+                crate::theme::Ink::Image,
                 Label::DocumentImage,
                 Label::NewImageTitle,
             ),
@@ -701,7 +707,7 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
         kind(
             (
                 Icon::Hexagon,
-                theme::TINT_MATERIAL,
+                crate::theme::Ink::Material,
                 Label::DocumentMaterial,
                 Label::NewMaterialTitle,
             ),
@@ -726,7 +732,7 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
         kind(
             (
                 Icon::Sparkle,
-                theme::TINT_EFFECTS,
+                crate::theme::Ink::Effects,
                 Label::KindParticleSystem,
                 Label::NewParticleSystemTitle,
             ),
@@ -748,7 +754,7 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
         kind(
             (
                 Icon::ListView,
-                theme::TINT_DATA,
+                crate::theme::Ink::Data,
                 Label::KindDataTable,
                 Label::NewDataTableTitle,
             ),
@@ -762,7 +768,7 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
         kind(
             (
                 Icon::Collections,
-                theme::TINT_DISTANT,
+                crate::theme::Ink::Distant,
                 Label::KindDistantLayer,
                 Label::NewDistantLayerTitle,
             ),
@@ -781,7 +787,7 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
         kind(
             (
                 Icon::Person,
-                theme::TINT_CONTROLS,
+                crate::theme::Ink::Controls,
                 Label::SetupAvatar,
                 Label::NewAvatarTitle,
             ),
@@ -791,7 +797,7 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
         kind(
             (
                 Icon::Code,
-                theme::TINT_CODE,
+                crate::theme::Ink::Code,
                 Label::DocumentScript,
                 Label::NewScriptTitle,
             ),
@@ -1376,6 +1382,7 @@ impl Samples {
                 };
                 (motion as u16).to_string()
             }
+            (Mirror::Number, Value::Number(number)) => number.to_string(),
             (Mirror::Color, Value::Color([blue, green, red, _])) => {
                 u32::from_be_bytes([0, *red, *green, *blue]).to_string()
             }
@@ -1403,6 +1410,7 @@ impl Samples {
                         .followed()
                         .reduce_motion(crate::input::system_reduces_motion()),
                 ),
+                (Mirror::Number, Some(SettingValue::Float(number))) => Value::Number(*number),
                 (Mirror::Color, Some(SettingValue::Unsigned(word))) => {
                     let word = u32::try_from(*word).unwrap_or_default();
                     let [_, red, green, blue] = word.to_be_bytes();
@@ -1662,7 +1670,7 @@ mod tests {
             assert_eq!(kind.title.text(french), title);
             assert_eq!((kind.extension, kind.folder), (extension, folder), "{name}");
             assert_eq!(
-                kind.tint,
+                kind.tint.pixel(),
                 t3dd_controls::canvas::rgb(red, green, blue),
                 "{name}"
             );

@@ -259,13 +259,13 @@ struct Worker {
 /// time a band is late, as on a machine under load) makes that thread's context of waiting and a
 /// place in the channel's list of those who wait, three small allocations in an image: it takes
 /// what is there, else sleeps until the thread that hands back wakes it (`unpark`), or a short
-/// while ([`theme::VIEW_BAND_WAIT_MS`]) in case it was made on another thread. No allocation.
+/// while ([`theme::chart().view_band_wait_ms`]) in case it was made on another thread. No allocation.
 fn wait_for<T>(from: &Receiver<T>) -> Option<T> {
     loop {
         match from.try_recv() {
             Ok(back) => return Some(back),
             Err(TryRecvError::Empty) => {
-                std::thread::park_timeout(Duration::from_millis(theme::VIEW_BAND_WAIT_MS))
+                std::thread::park_timeout(Duration::from_millis(theme::chart().view_band_wait_ms))
             }
             Err(TryRecvError::Disconnected) => return None,
         }

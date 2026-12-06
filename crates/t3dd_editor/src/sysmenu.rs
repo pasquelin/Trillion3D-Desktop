@@ -1277,8 +1277,8 @@ mod tests {
         assert_eq!(
             seen,
             [
-                ("Stone", Some((Icon::Hexagon, theme::TINT_MATERIAL))),
-                ("Main", Some((Icon::Scene, theme::TINT_SCENE))),
+                ("Stone", Some((Icon::Hexagon, theme::chart().tint_material))),
+                ("Main", Some((Icon::Scene, theme::chart().tint_scene))),
             ]
         );
         let opened = |row: &RecentRow| {
@@ -1308,7 +1308,7 @@ mod tests {
     /// middle of a clear square of the side the system's menus show, at the scale of the screen.
     #[test]
     fn the_picture_of_a_recent_document_is_the_glyph_of_its_kind_in_its_tint_on_clear() {
-        let tint = theme::TINT_MATERIAL;
+        let tint = theme::chart().tint_material;
         let (pixels, side) = picture_pixels((Icon::Hexagon, tint), 2.0);
         assert_eq!(i64::from(side), theme::px(theme::SYSTEM_MENU_PICTURE, 2.0));
         assert_eq!(pixels.len(), (side * side * 4) as usize);
