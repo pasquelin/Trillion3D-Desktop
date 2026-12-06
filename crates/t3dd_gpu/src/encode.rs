@@ -3839,4 +3839,4 @@ pub(crate) mod tests {
 }
 
 #[cfg(test)]
-mod owed_tests;
+pub(crate) mod owed_tests;
