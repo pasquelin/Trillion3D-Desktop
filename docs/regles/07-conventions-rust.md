@@ -168,8 +168,9 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
 - Un correctif de bug arrive avec le test qui l'aurait attrapé.
 - **Les aides d'essai partagées entre crates** (décision du conducteur du 2026-12-06, versée par
   `commandes.md` amendement 50, `ordonnanceur.md` amendement 40, `reglages.md` amendement 29 et
-  `workspace.md` amendement 33). Une aide d'essai qu'emploient les essais d'autres crates (un
-  constructeur, une doublure, une machine d'essai) vit une seule fois, dans la crate qui possède
+  `workspace.md` amendement 33). Une aide d'essai qu'emploient les essais d'autres crates (ce qui
+  fabrique, règle ou compte pour un essai : un constructeur, une doublure, une machine d'essai, un
+  levier, un crochet, un compteur) vit une seule fois, dans la crate qui possède
   les types qu'elle fabrique : dans un module `src/test_support.rs`, ou à côté du type qu'elle
   fabrique quand elle en lit l'intérieur, toujours sous les deux mêmes barrières. Ce code est ouvert par
   une option de crate `test-support`, déclarée `test-support = []` (elle n'allume aucune
