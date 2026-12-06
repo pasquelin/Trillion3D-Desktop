@@ -431,6 +431,15 @@ fn demo_render(
     })
 }
 
+/// Applies the end of a job at the boundary, and changes nothing.
+fn done_apply(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    _ctx: &mut EditCtx<'_>,
+) -> Result<JobStep, CommandError> {
+    Ok(JobStep::Done)
+}
+
 fn plan(_raw: &dyn Reflect, _ctx: &mut ObserveCtx<'_>) -> Result<Plan, CommandError> {
     Ok(Plan {
         summary: "the value would change".to_owned(),

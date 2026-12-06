@@ -7,12 +7,13 @@
 //! their answer and may take the ordinary locks of the scheduler that serve off the frame (the
 //! list of the threads, the topology), never a lock of the path of a frame.
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::backtrace::Backtrace;
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use t3dd_alloc::CacheAligned;
+use t3dd_collections::ContentHash;
 
 use t3dd_base::{HasErrorCode, ModuleName, NanoDuration};
 use t3dd_command::{CommandError, Registry, published};
@@ -91,11 +92,13 @@ pub(crate) enum Signal {
     RunFailed,
     /// A graph was installed: its slot.
     GraphInstalled,
+    /// The frontier of a worker caught a panic: its place, its family and where it came from.
+    WorkerPanicked,
 }
 
 impl Signal {
     /// Fixed (structure): every signal, in the order of their places.
-    pub(crate) const ALL: [Signal; 7] = [
+    pub(crate) const ALL: [Signal; 8] = [
         Self::SystemSuspended,
         Self::ClassRefused,
         Self::TopologyChanged,
@@ -103,6 +106,7 @@ impl Signal {
         Self::BatchOverran,
         Self::RunFailed,
         Self::GraphInstalled,
+        Self::WorkerPanicked,
     ];
 
     /// Its place.
@@ -132,11 +136,38 @@ pub(crate) struct TaskSignals {
     reread_asked: AtomicBool,
     /// The stacks of panics kept in the nodes for the pump, counted.
     stacks_kept: AtomicU64,
+    /// The stacks of the panics the frontier of a worker caught and wrote, kept for the pump:
+    /// written after a panic only, never on the path of a task. At most one per place, the
+    /// last: its room, one per place, is reserved at the creation, so that a panic never
+    /// allocates in it.
+    worker_stacks: Mutex<Vec<WorkerStack>>,
+    /// The list the pump exchanges for the stacks kept, of the same room, reserved at the
+    /// creation: given back empty once written. None while a pump writes the stacks it took.
+    spare_worker_stacks: Mutex<Option<Vec<WorkerStack>>>,
+    /// The panics the frontier of each worker caught, by place: of the application, of the
+    /// engine (`worker_panics`). Always counted, whatever `task.counters` says: written after a
+    /// panic only.
+    worker_panics: Box<[[AtomicU64; PanicSource::ALL.len()]]>,
+    /// The head of the hash of the message of the last panic the frontier of each worker caught,
+    /// by place, for its topic: read for the place its word names, it is of a panic of that
+    /// place, whatever panics of other places cross it.
+    worker_panic_heads: Box<[AtomicU64]>,
+}
+
+/// The stack of a panic the frontier of a worker caught, kept for the pump, which resolves and
+/// writes it off the frame.
+pub(crate) struct WorkerStack {
+    /// The place of the worker.
+    pub(crate) place: usize,
+    /// Its family.
+    pub(crate) family: Family,
+    /// The stack, its symbols not resolved.
+    pub(crate) stack: Backtrace,
 }
 
 impl TaskSignals {
-    /// No change yet.
-    pub(crate) fn new(config: &SchedulerConfig) -> Self {
+    /// No change yet, for `places` participants.
+    pub(crate) fn new(config: &SchedulerConfig, places: usize) -> Self {
         let signals = Self {
             entries: core::array::from_fn(|_| {
                 CacheAligned(SignalEntry {
@@ -147,6 +178,12 @@ impl TaskSignals {
             report_interval_ns: AtomicU64::new(0),
             reread_asked: AtomicBool::new(false),
             stacks_kept: AtomicU64::new(0),
+            worker_stacks: Mutex::new(Vec::with_capacity(places)),
+            spare_worker_stacks: Mutex::new(Some(Vec::with_capacity(places))),
+            worker_panics: (0..places)
+                .map(|_| core::array::from_fn(|_| AtomicU64::new(0)))
+                .collect(),
+            worker_panic_heads: (0..places).map(|_| AtomicU64::new(0)).collect(),
         };
         signals.configure(config);
         signals
@@ -187,6 +224,113 @@ impl TaskSignals {
     pub(crate) fn stacks_kept(&self) -> u64 {
         self.stacks_kept.load(Ordering::Acquire)
     }
+
+    /// Keeps the stack of a panic the frontier of a worker caught, for the pump: in place of the
+    /// one its place still keeps, so that the list never passes one per place, nor grows, nor
+    /// allocates. After a panic only.
+    pub(crate) fn keep_worker_stack(&self, kept: WorkerStack) {
+        {
+            let mut stacks = lock(&self.worker_stacks);
+            match stacks.iter_mut().find(|stack| stack.place == kept.place) {
+                Some(stack) => *stack = kept,
+                None => stacks.push(kept),
+            }
+        }
+        self.stack_kept();
+    }
+
+    /// The stacks of the panics of the workers kept since the last call, exchanged for the
+    /// spare list, so that the room of the list stays: to give back to
+    /// `give_back_worker_stacks` once written. None while another pump writes the ones it
+    /// took: they wait for the next call.
+    pub(crate) fn take_worker_stacks(&self) -> Option<Vec<WorkerStack>> {
+        let spare = lock(&self.spare_worker_stacks).take()?;
+        Some(core::mem::replace(&mut *lock(&self.worker_stacks), spare))
+    }
+
+    /// The list `take_worker_stacks` gave, written: emptied, it is the spare list again.
+    pub(crate) fn give_back_worker_stacks(&self, mut written: Vec<WorkerStack>) {
+        written.clear();
+        *lock(&self.spare_worker_stacks) = Some(written);
+    }
+
+    /// The frontier of the worker of `place`, of `family`, caught a panic from `source` whose
+    /// message is `message`: counted, then told by the topic `task.worker_panicked`. After a
+    /// panic only; nothing allocated.
+    pub(crate) fn worker_panicked(
+        &self,
+        place: usize,
+        family: Family,
+        source: PanicSource,
+        message: &str,
+    ) {
+        if let Some(counts) = self.worker_panics.get(place) {
+            counts[source.index()].fetch_add(1, Ordering::Relaxed);
+        }
+        // Published by the raise below, as the word is.
+        if let Some(head) = self.worker_panic_heads.get(place) {
+            head.store(name_head(message), Ordering::Relaxed);
+        }
+        let origin = u32::try_from(source.index()).unwrap_or(u32::MAX);
+        let family = u32::try_from(family.index()).unwrap_or(u32::MAX);
+        self.raise(
+            Signal::WorkerPanicked,
+            pair_word(
+                u32::try_from(place).unwrap_or(u32::MAX),
+                (family << u16::BITS) | origin,
+            ),
+        );
+    }
+
+    /// The panics the frontier of the worker of `place` caught, by source, in the order of
+    /// `PanicSource::ALL`.
+    pub(crate) fn worker_panics(&self, place: usize) -> [u64; PanicSource::ALL.len()] {
+        self.worker_panics
+            .get(place)
+            .map_or([0; PanicSource::ALL.len()], |counts| {
+                counts.each_ref().map(|count| count.load(Ordering::Relaxed))
+            })
+    }
+
+    /// The panics every frontier caught, by source.
+    pub(crate) fn all_worker_panics(&self) -> [u64; PanicSource::ALL.len()] {
+        let mut sum = [0; PanicSource::ALL.len()];
+        for counts in self.worker_panics.iter() {
+            for (total, count) in sum.iter_mut().zip(counts) {
+                *total += count.load(Ordering::Relaxed);
+            }
+        }
+        sum
+    }
+
+    /// The head of the hash of the message of the last panic the frontier of the worker of
+    /// `place` caught; 0 when none.
+    pub(crate) fn worker_panic_head(&self, place: usize) -> u64 {
+        self.worker_panic_heads
+            .get(place)
+            .map_or(0, |head| head.load(Ordering::Relaxed))
+    }
+}
+
+/// The panics caught by a frontier, by source, as `task.status` and `task.worker.list` give
+/// them.
+pub(crate) fn panic_values(counts: [u64; PanicSource::ALL.len()]) -> Vec<CounterValue> {
+    PanicSource::ALL
+        .iter()
+        .zip(counts)
+        .map(|(source, value)| CounterValue {
+            name: source.name().to_owned(),
+            value,
+        })
+        .collect()
+}
+
+/// The first eight bytes of the hash of `text`: how a name travels in an event.
+pub(crate) fn name_head(text: &str) -> u64 {
+    let hash = ContentHash::of(text.as_bytes());
+    let mut head = [0_u8; size_of::<u64>()];
+    head.copy_from_slice(&hash.0[..size_of::<u64>()]);
+    u64::from_le_bytes(head)
 }
 
 /// Two numbers of 32 bits in one word: `high` above `low`.
@@ -259,6 +403,13 @@ pub(crate) fn ask_reread(scheduler: &Scheduler) {
 /// The hook of panics is installed once, chained to the one before it.
 static PANIC_HOOK: OnceLock<()> = OnceLock::new();
 
+/// Fixed (format): the application mark of a thread no guard posed — a number the count of the
+/// panics never reaches.
+const NO_MARK: u64 = u64::MAX;
+
+/// Whether the journal said once already that a worker caught a panic the hook did not count.
+static UNCOUNTED_TOLD: AtomicBool = AtomicBool::new(false);
+
 thread_local! {
     /// The switch `task.panic.capture_backtrace` of the scheduler this thread runs for: set
     /// when a worker starts or a thread is attached, taken off when it leaves; none on any
@@ -267,14 +418,19 @@ thread_local! {
     /// The stack of the last panic of this thread, captured by the hook and taken by the one
     /// who reports the panic.
     static CAUGHT_STACK: RefCell<Option<Backtrace>> = const { RefCell::new(None) };
+    /// The panics of this thread the hook counted: the number of its last one.
+    static PANICS_COUNTED: Cell<u64> = const { Cell::new(0) };
+    /// The number of the panic a guard around a call to the code of the application saw cross
+    /// it, posed on the unwinding of that guard only; `NO_MARK` when none.
+    static APPLICATION_MARK: Cell<u64> = const { Cell::new(NO_MARK) };
 }
 
 /// Installs the hook of panics, once for the process, the hook that was there before still
-/// running after it: on a thread of a scheduler, it captures the stack where the panic
-/// happens when that scheduler's switch is on, without resolving its symbols (the standard
-/// library resolves them only when the stack is written), and writes the place of the stack
-/// at every panic — empty when the switch is off — so that a stack never outlives its panic.
-/// Off the frame (start, change of settings).
+/// running after it: it counts the panics of the thread, then, on a thread of a scheduler, it
+/// captures the stack where the panic happens when that scheduler's switch is on, without
+/// resolving its symbols (the standard library resolves them only when the stack is written),
+/// and writes the place of the stack at every panic — empty when the switch is off — so that a
+/// stack never outlives its panic. Off the frame (start, change of settings).
 pub(crate) fn install_panic_hook() {
     PANIC_HOOK.get_or_init(|| {
         let before = std::panic::take_hook();
@@ -287,6 +443,8 @@ pub(crate) fn install_panic_hook() {
 
 /// What the hook does on the thread that panics.
 fn capture_here() {
+    // The panic counted first, whatever the switch says: its number is what a guard poses.
+    let _ = PANICS_COUNTED.try_with(|count| count.set(count.get().saturating_add(1)));
     // A thread that ends has no place left: nothing is kept.
     let _ = CAPTURE_SWITCH.try_with(|switch| {
         let Ok(switch) = switch.try_borrow() else {
@@ -329,6 +487,79 @@ pub(crate) fn take_panic_stack() -> Option<Backtrace> {
         })
         .ok()
         .flatten()
+}
+
+/// The panics of this thread the hook counted so far: the number of its last one.
+pub(crate) fn panics_counted() -> u64 {
+    PANICS_COUNTED.try_with(Cell::get).unwrap_or(0)
+}
+
+/// A guard around a call to the code of the application is unwound by a panic: it marks the
+/// thread with the number of that panic, the last one counted (§3.24 « 1 bis »). On the
+/// unwinding only, out of line; two accesses local to the thread, nothing that can panic.
+#[cold]
+#[inline(never)]
+pub(crate) fn mark_application_panic() {
+    let number = panics_counted();
+    let _ = APPLICATION_MARK.try_with(|mark| mark.set(number));
+}
+
+/// Where a panic the frontier of a worker caught came from (§3.24 « 1 bis »).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum PanicSource {
+    /// The code of the application, behind a guard that gave back what the call held: the last
+    /// panic counted is the one the guard saw.
+    Application,
+    /// The code of the scheduler, or a site no guard covers.
+    Engine,
+}
+
+impl PanicSource {
+    /// Fixed (structure): every source, in the order of their places.
+    pub(crate) const ALL: [PanicSource; 2] = [Self::Application, Self::Engine];
+
+    /// Its place.
+    pub(crate) const fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Its name, as `worker_panics` gives it.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Application => "application",
+            Self::Engine => "engine",
+        }
+    }
+}
+
+/// The frontier of a worker caught a panic: where it came from, by the count of the panics of
+/// the thread and the mark a guard left — believed only when its number is the last panic
+/// counted. `counted` holds the count at the frontier's last catch (at the birth of the worker
+/// before its first), and takes the count now. A count that did not move since says a panic
+/// the hook did not count — the hook was replaced without chaining the one before, or a panic
+/// was relaunched by `resume_unwind` away from where it was counted: no mark is believed, and
+/// the journal says it once. Two reads and a write local to the thread, then the mark cleared.
+pub(crate) fn caught_panic_source(counted: &mut u64) -> PanicSource {
+    let now = panics_counted();
+    let mark = APPLICATION_MARK
+        .try_with(|mark| mark.replace(NO_MARK))
+        .unwrap_or(NO_MARK);
+    let before = core::mem::replace(counted, now);
+    if now == before {
+        if !UNCOUNTED_TOLD.swap(true, Ordering::AcqRel) {
+            t3dd_journal::journal!(
+                error,
+                "task",
+                "a worker caught a panic the hook of panics of the scheduler did not count: the hook was replaced without chaining the one before it, or a panic was relaunched by `resume_unwind` away from where it was caught; no such panic is taken up, and the worker leaves; chain the hook before (`std::panic::take_hook`) in the one you set"
+            );
+        }
+        return PanicSource::Engine;
+    }
+    if mark == now {
+        PanicSource::Application
+    } else {
+        PanicSource::Engine
+    }
 }
 
 /// The scheduler the facade published with `registry`.
@@ -467,6 +698,9 @@ pub struct StatusReport {
     pub counters: Vec<CounterValue>,
     /// Whether the counters count (`task.counters`).
     pub counters_on: bool,
+    /// The panics the frontiers of the workers caught, summed: `application` and `engine`, as
+    /// `task.worker.list` gives them. Always counted.
+    pub worker_panics: Vec<CounterValue>,
     /// Whether every batch and every exclusive node is timed (`task.node_timing`), from the
     /// next run of each graph: when off, the overruns of the nodes are those of one batch in
     /// `task.cost_sample_period`, and no time of a node is kept.
@@ -556,6 +790,10 @@ pub(crate) fn status_of(scheduler: &Scheduler) -> StatusReport {
         service_searching: status.searching[1],
         counters: counter_values(|counter| status.counter(counter)),
         counters_on: status.counters_on,
+        worker_panics: panic_values([
+            status.worker_panics_application,
+            status.worker_panics_engine,
+        ]),
         node_timing: node_timing_on(scheduler),
         pool_in_use: wide(status.pool_in_use),
         pool_capacity: wide(status.pool_capacity),
@@ -1311,6 +1549,10 @@ pub struct WorkerEntry {
     pub queue_bytes: u64,
     /// Its counters.
     pub counters: Vec<CounterValue>,
+    /// The panics the frontier of a worker in this place caught: `application`, taken up — the
+    /// worker went on — unless `task.panic.on_system` is `stop`; `engine`, of the engine or of
+    /// a site no guard covers, never taken up — the worker left. Always counted.
+    pub worker_panics: Vec<CounterValue>,
     /// The number of the last priming task it played, every one before it played or gone.
     pub last_priming: u64,
     /// Whether a request of priming waits for it.
@@ -1338,13 +1580,15 @@ fn occupant_name(occupant: Occupant) -> Option<&'static str> {
 }
 
 /// The entry of the participant at `place`, with its thread when it is listed; `asleep` when
-/// its bit is posed among the sleepers of a family.
+/// its bit is posed among the sleepers of a family; `panics`, those the frontier of a worker in
+/// that place caught.
 fn worker_entry(
     place: usize,
     slot: &ParticipantSlot,
     role: &str,
     thread: Option<&ThreadRecord>,
     asleep: bool,
+    panics: [u64; PanicSource::ALL.len()],
 ) -> WorkerEntry {
     let state = &slot.state;
     let domain = state.domain.load(Ordering::Relaxed);
@@ -1380,6 +1624,7 @@ fn worker_entry(
             .map(|queue| wide(queue.capacity()).saturating_mul(entry_bytes))
             .sum(),
         counters: counter_values(|counter| slot.counters.get(counter)),
+        worker_panics: panic_values(panics),
         last_priming,
         priming_asked,
     }
@@ -1419,8 +1664,10 @@ pub(crate) fn workers_of(scheduler: &Scheduler, family: Option<Family>) -> Worke
             .filter_map(|(place, ((slot, thread), asleep))| {
                 let occupant = slot.occupant();
                 let role = occupant_name(occupant)?;
-                (family.is_none() || occupant.family() == family)
-                    .then(|| worker_entry(place, slot, role, thread, asleep))
+                (family.is_none() || occupant.family() == family).then(|| {
+                    let panics = scheduler.shared.signals.worker_panics(place);
+                    worker_entry(place, slot, role, thread, asleep, panics)
+                })
             })
             .collect(),
     }
@@ -1718,6 +1965,49 @@ pub(crate) fn timers_of(scheduler: &Scheduler) -> TimerList {
 mod tests {
     use super::*;
 
+    /// Two panics of the application taken up on the one worker of frame: `task.worker.list`
+    /// counts them on that worker, and `task.status` sums them, the counters off or not.
+    #[test]
+    fn worker_panics_are_listed() -> Result<(), crate::participant::TaskError> {
+        let topology = crate::participant::given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.counters = false;
+        config.frame_workers = crate::participant::Count::Set(1);
+        config.service_workers = crate::participant::Count::Set(0);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let mut me =
+            scheduler.attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping)?;
+        for _ in 0..2 {
+            let handle = scheduler.spawn_boxed(
+                Band::Frame,
+                crate::fixed::TaskTraits::default(),
+                Box::new(|_| panic!("a task of the test panics")),
+            )?;
+            assert_eq!(
+                me.wait_task(handle),
+                Err(crate::participant::TaskError::TaskPanicked)
+            );
+        }
+        let counts = |values: &[CounterValue]| -> Vec<(String, u64)> {
+            values
+                .iter()
+                .map(|value| (value.name.clone(), value.value))
+                .collect()
+        };
+        let expected = vec![("application".to_owned(), 2), ("engine".to_owned(), 0)];
+        // The waiter is woken as the guard of the task falls, before the frontier counts.
+        assert!(crate::participant::until(|| counts(
+            &status_of(&scheduler).worker_panics
+        ) == expected));
+        let listed = workers_of(&scheduler, Some(Family::Frame));
+        let [worker] = listed.workers.as_slice() else {
+            panic!("one worker of frame: {:?}", listed.workers);
+        };
+        assert_eq!(counts(&worker.worker_panics), expected);
+        Ok(())
+    }
+
     /// The state of the capture lives on the thread that panics: this test, on its own
     /// thread with its own switch, never meets the switch of a scheduler another test starts.
     #[test]
@@ -1867,5 +2157,40 @@ mod tests {
     fn a_word_holds_two_numbers() {
         assert_eq!(word_pair(pair_word(7, 9)), (7, 9));
         assert_eq!(word_pair(pair_word(u32::MAX, 0)), (u32::MAX, 0));
+    }
+
+    /// Three stacks kept for the same place, no pump between them: one stays, the last, in the
+    /// room reserved at the creation; the pump takes it and gives the list back empty, its room
+    /// kept.
+    #[test]
+    fn a_place_keeps_one_stack_for_the_pump() {
+        const PLACES: usize = 2;
+        let signals = TaskSignals::new(&SchedulerConfig::default(), PLACES);
+        let kept = |stack| WorkerStack {
+            place: 1,
+            family: Family::Frame,
+            stack,
+        };
+        signals.keep_worker_stack(kept(Backtrace::disabled()));
+        signals.keep_worker_stack(kept(Backtrace::disabled()));
+        signals.keep_worker_stack(kept(Backtrace::force_capture()));
+        let Some(taken) = signals.take_worker_stacks() else {
+            panic!("the spare list was not there");
+        };
+        let statuses: Vec<_> = taken.iter().map(|kept| kept.stack.status()).collect();
+        assert_eq!(statuses, [std::backtrace::BacktraceStatus::Captured]);
+        assert_eq!(taken.capacity(), PLACES, "the list grew");
+        signals.give_back_worker_stacks(taken);
+        // A second exchange: the list given back is the one that keeps the stacks now.
+        let Some(again) = signals.take_worker_stacks() else {
+            panic!("the list was not given back");
+        };
+        assert!(again.is_empty(), "the list was given back full");
+        signals.give_back_worker_stacks(again);
+        assert_eq!(
+            lock(&signals.worker_stacks).capacity(),
+            PLACES,
+            "the list that keeps the stacks lost its room"
+        );
     }
 }

@@ -6,9 +6,12 @@
 //! **The handles.** Each kind of object has a table of slots reserved at the opening
 //! (`gpu.objects.*`): per slot, one word of state (its generation and whether it is live or
 //! retiring), the native slot of the realization, and a count of the objects that name it.
-//! A free slot is taken from a queue without a lock; the frame reads a handle by one acquire
-//! load of its word, one acquire load of its native slot and one relaxed of its device, one
-//! relaxed load of its word again, no fence, and never takes a lock.
+//! Both arrays are asked of the allocator at zero, never written at the opening: a word at zero
+//! is a free slot of generation 1, which the word holds less one. A free slot is taken from a
+//! stock of ranks without a lock (a rank given back first, else a fresh one, never taken
+//! before); a slot whose generation reached its end is never given back. The frame reads a
+//! handle by one acquire load of its word, one acquire load of its native slot and one relaxed
+//! of its device, one relaxed load of its word again, no fence, and never takes a lock.
 //!
 //! **The order.** `destroy` takes a place, marks the handle retiring (a second destruction is
 //! refused), tells the realization, which notes its proof, and only then puts the request in
@@ -37,15 +40,18 @@
 
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::time::Duration;
 use std::sync::{Mutex, PoisonError, TryLockError};
+use std::time::Instant;
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_base::RawHandle;
-use t3dd_collections::{BoundedQueue, NameId};
+use t3dd_alloc::{ZeroedRefused, zeroed_atomics_u64};
+use t3dd_base::{NS_PER_MS, RawHandle};
+use t3dd_collections::{BoundedQueue, NameId, RankStock};
 use t3dd_journal::journal;
 use t3dd_module::ServiceRequester;
 
-use crate::backend::objects::{NativeSlot, NotYet, Released};
+use crate::backend::objects::{EpochHold, NativeSlot, NotYet, Released};
 use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::binding::{SamplerDesc, ViewResource};
 use crate::device::GpuDevice;
@@ -89,6 +95,10 @@ const _: () = assert!(
     RESOURCE_SLOTS_HIGHEST as u64 <= COUNT_MAX
         && OBJECTS_HIGHEST as u64 + OBJECTS_HIGHEST as u64 <= COUNT_MAX
 );
+
+/// Fixed (format): the readings of the epochs `gpu.status` says: the time held, the batches
+/// open, those of the background, and the epochs said.
+pub(crate) const EPOCH_READINGS: usize = 4;
 
 /// Fixed (format): the account of the upload ring, and the name of its buffer.
 const UPLOAD_ACCOUNT: &str = "gpu.upload_ring";
@@ -242,8 +252,11 @@ impl KeptResource for TextureInfo {
 /// What a table keeps of a heap.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct HeapInfo {
-    /// Its bytes.
+    /// Its bytes, as asked: the bound of its placements, the same on every realization.
     pub(crate) bytes: u64,
+    /// The bytes the API made of it, taken from the budget at its creation and given back as
+    /// they are at its release.
+    pub(crate) taken: u64,
     /// The kind of memory of what is placed in it.
     pub(crate) kind: MemoryKind,
     /// The account of the module that asked it.
@@ -264,16 +277,21 @@ pub(crate) struct ViewInfo {
 pub(crate) struct ObjectSlots<I> {
     table: &'static str,
     setting: &'static str,
-    /// Per slot, one word: its generation, its state, and the count of the live objects that
-    /// name it (the views of a resource, the resources placed in a heap). Every change of the
-    /// state or of the count is one compare-exchange on this word, at its generation, so that
-    /// a dependant never reaches the next occupant of a slot taken again.
+    /// Per slot, one word: its generation less one, its state, and the count of the live
+    /// objects that name it (the views of a resource, the resources placed in a heap). Every
+    /// change of the state or of the count is one compare-exchange on this word, at its
+    /// generation, so that a dependant never reaches the next occupant of a slot taken again.
+    /// Made at zero by the allocator: a word at zero is a free slot of generation 1.
     words: Box<[AtomicU64]>,
-    /// Per slot: the rank and the generation of its native slot.
+    /// Per slot: the rank and the generation of its native slot. Made at zero by the allocator.
     natives: Box<[AtomicU64]>,
     /// The device of the native slots.
     device: AtomicU32,
-    free: BoundedQueue<u32>,
+    /// Which slots are free: a fresh slot was never written by anyone, its zeros come from the
+    /// allocation, made before the table is shared.
+    ranks: RankStock,
+    /// The slots whose generation reached its end, never given back: `retire.exhausted_slots`.
+    exhausted: AtomicU32,
     /// What the commands read, written at a creation and at a release, never in a frame.
     info: Mutex<Vec<Option<I>>>,
     /// For the tests: what the reading of a slot for the commands runs between its first read
@@ -288,14 +306,17 @@ thread_local! {
     pub(crate) static INFO_LOCKS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
 
-/// The word of a slot of `generation`, in `state`, named by `count` live objects.
+/// The word of a slot of `generation`, in `state`, named by `count` live objects: the
+/// generation held less one, so that a word at zero is a free slot of generation 1.
 fn word_of(generation: u32, state: u64, count: u64) -> u64 {
-    u64::from(generation) | state << STATE_SHIFT | count << COUNT_SHIFT
+    u64::from(generation.wrapping_sub(1)) | state << STATE_SHIFT | count << COUNT_SHIFT
 }
 
-/// The generation in a word.
+/// The generation in a word: the field plus one, an addition and no load.
 fn generation_of(word: u64) -> u32 {
-    u32::try_from(word & u64::from(u32::MAX)).unwrap_or(0)
+    u32::try_from(word & u64::from(u32::MAX))
+        .unwrap_or(0)
+        .wrapping_add(1)
 }
 
 /// The state in a word.
@@ -319,27 +340,43 @@ pub(crate) fn widen(index: u32) -> usize {
 }
 
 impl<I: Copy> ObjectSlots<I> {
-    /// The table of `table`, of `capacity` slots set by `setting`, all reserved now.
-    pub(crate) fn new(table: &'static str, setting: &'static str, capacity: u32) -> Self {
+    /// The table of `table`, of `capacity` slots set by `setting`: its arrays asked of the
+    /// allocator at zero, nothing written that follows the capacity.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.processor_memory_refused` when the allocator refuses an array, said in the journal.
+    pub(crate) fn new(
+        table: &'static str,
+        setting: &'static str,
+        capacity: u32,
+    ) -> Result<Self, GpuError> {
         let slots = widen(capacity);
-        let free = BoundedQueue::new(NonZeroUsize::new(slots).unwrap_or(NonZeroUsize::MIN));
-        for index in 0..capacity {
-            // The queue holds `capacity` indices: none is refused.
-            let _ = free.push(index);
-        }
-        Self {
+        let refused = |refused: ZeroedRefused| {
+            journal!(
+                warn,
+                GPU_CHANNEL,
+                "the table of {} was refused {} bytes of processor memory at zero",
+                table,
+                refused.bytes
+            );
+            GpuError::ProcessorMemoryRefused {
+                what: "a table of handles",
+                bytes: refused.bytes,
+            }
+        };
+        Ok(Self {
             table,
             setting,
-            words: (0..slots)
-                .map(|_| AtomicU64::new(word_of(1, FREE, 0)))
-                .collect(),
-            natives: (0..slots).map(|_| AtomicU64::new(0)).collect(),
+            words: zeroed_atomics_u64(slots).map_err(refused)?,
+            natives: zeroed_atomics_u64(slots).map_err(refused)?,
             device: AtomicU32::new(0),
-            free,
+            ranks: RankStock::new(capacity).map_err(refused)?,
+            exhausted: AtomicU32::new(0),
             info: Mutex::new(Vec::with_capacity(slots)),
             #[cfg(test)]
             after_word: None,
-        }
+        })
     }
 
     /// Its slots.
@@ -347,10 +384,22 @@ impl<I: Copy> ObjectSlots<I> {
         u32::try_from(self.words.len()).unwrap_or(u32::MAX)
     }
 
-    /// The slots not free: held, or being made.
+    /// The slots held, or being made: those taken less those exhausted, which are neither held
+    /// nor free. The two counts are read at two instants: a reading, never a decision.
     pub(crate) fn held_count(&self) -> u32 {
-        let free = u32::try_from(self.free.len()).unwrap_or(u32::MAX);
-        self.capacity().saturating_sub(free)
+        self.ranks.held().saturating_sub(self.exhausted_count())
+    }
+
+    /// The slots whose generation reached its end, never served again.
+    pub(crate) fn exhausted_count(&self) -> u32 {
+        // Relaxed: a count shown, never a proof.
+        self.exhausted.load(Ordering::Relaxed)
+    }
+
+    /// The slots ever taken once: a slot never taken costs nothing.
+    #[cfg(test)]
+    pub(crate) fn fresh_taken(&self) -> u32 {
+        self.ranks.fresh_taken()
     }
 
     fn info(&self) -> std::sync::MutexGuard<'_, Vec<Option<I>>> {
@@ -361,17 +410,16 @@ impl<I: Copy> ObjectSlots<I> {
 
     /// Takes a free slot, or `gpu.table_full`.
     pub(crate) fn take(&self) -> Result<u32, GpuError> {
-        self.free.pop().ok_or(GpuError::TableFull {
+        self.ranks.take().ok_or(GpuError::TableFull {
             table: self.table,
             capacity: self.capacity(),
             setting: self.setting,
         })
     }
 
-    /// Gives back a slot taken and never published.
+    /// Gives back a slot taken and never published, its generation unchanged.
     pub(crate) fn put_back(&self, index: u32) {
-        // The queue holds every index: none is refused.
-        let _ = self.free.push(index);
+        self.ranks.give_back(index);
     }
 
     /// Publishes the slot `index`, live, for `native` and `info`: its handle.
@@ -389,14 +437,14 @@ impl<I: Copy> ObjectSlots<I> {
         self.device.store(native.device(), Ordering::Relaxed);
         // Release: a reader of an old handle whose acquire load sees this native slot then
         // sees the word of the slot past its generation (`live`): the release of the slot by
-        // the former occupant wrote that word before it put the slot in the free queue, whose
-        // push happens before the take of this thread that read it. The word below publishes
-        // the slot to every other reader.
+        // the former occupant wrote that word before it gave the slot back to the stock of
+        // ranks, whose release push happens before the acquire pop of this thread that took
+        // it. The word below publishes the slot to every other reader.
         self.natives[slot].store(
             u64::from(native.generation()) << u32::BITS | u64::from(native.rank()),
             Ordering::Release,
         );
-        // Relaxed: the slot is this thread's alone since its take from the free queue.
+        // Relaxed: the slot is this thread's alone since its take from the stock of ranks.
         let generation = generation_of(self.words[slot].load(Ordering::Relaxed));
         // Release: whoever reads the word live (acquire) sees the native slot and the
         // information written above.
@@ -459,14 +507,14 @@ impl<I: Copy> ObjectSlots<I> {
     /// `gpu.use_after_destroy` while it retires, `gpu.stale_handle` once it is gone.
     ///
     /// Why no fence is needed: the native slot of a next occupant is stored with release,
-    /// after the release of this generation wrote the word past it and put the slot in the
-    /// free queue, whose push of an index happens before the take that reads it, as any safe
-    /// queue holds. An acquire load that reads that native slot synchronizes with its store,
-    /// so the release of this generation happens before it, and before the second load of the
-    /// word, which then reads the generation changed, by the coherence of one atomic: the
-    /// handle is refused. A read-modify-write of the word (the count of its dependants)
-    /// continues the release sequence of the store it changes. These three rules of the
-    /// language alone hold it, on any machine.
+    /// after the release of this generation wrote the word past it and gave the slot back to
+    /// the stock of ranks, whose push (a compare-exchange with release) happens before the pop
+    /// that takes it (a compare-exchange with acquire). An acquire load that reads that native
+    /// slot synchronizes with its store, so the release of this generation happens before it,
+    /// and before the second load of the word, which then reads the generation changed, by the
+    /// coherence of one atomic: the handle is refused. A read-modify-write of the word (the
+    /// count of its dependants) continues the release sequence of the store it changes. These
+    /// three rules of the language alone hold it, on any machine.
     #[inline]
     pub(crate) fn live(
         &self,
@@ -617,18 +665,29 @@ impl<I: Copy> ObjectSlots<I> {
     }
 
     /// Frees the retiring slot of `handle`, released by the realization: its generation
-    /// changes, so that no handle of before names its next occupant. What it kept.
+    /// changes, so that no handle of before names its next occupant. A slot whose generation
+    /// reached its end is never given back: exhausted, counted, never set to 1 again, so that
+    /// a stale handle never names a next occupant. What it kept.
     pub(crate) fn release(&self, handle: RawHandle) -> Option<I> {
         let slot = widen(handle.index());
         let kept = self.info().get_mut(slot).and_then(Option::take);
-        let next = handle.generation().get().checked_add(1).unwrap_or(1);
-        // Release: the next occupant, published after its take from the free queue, follows
-        // the reading of what this one kept. The free word is written before the slot goes
-        // back to the free queue, never after: a command that reads the word again under the
+        let generation = handle.generation().get();
+        let next = generation.checked_add(1);
+        // Release: the next occupant, published after its take from the stock of ranks,
+        // follows the reading of what this one kept. The free word is written before the slot
+        // goes back to the stock, never after: a command that reads the word again under the
         // lock of the information (`held_at`, `native_held_at`) then never reads the word of
         // this occupant with the information of the next.
-        self.words[slot].store(word_of(next, FREE, 0), Ordering::Release);
-        self.put_back(handle.index());
+        self.words[slot].store(
+            word_of(next.unwrap_or(generation), FREE, 0),
+            Ordering::Release,
+        );
+        if next.is_some() {
+            self.put_back(handle.index());
+        } else {
+            // Relaxed: a count shown, never a proof.
+            self.exhausted.fetch_add(1, Ordering::Relaxed);
+        }
         kept
     }
 
@@ -659,8 +718,8 @@ impl<I: Copy> ObjectSlots<I> {
     /// answer comes from it. For a slot held, the word is read again under the lock of the
     /// information, and the answer is made of that second read only: `release` takes the
     /// information out under that lock before it writes the free word, then gives the slot
-    /// back to the free queue, from which only the next creation takes it; `publish` writes the
-    /// information of the next occupant under that lock before its live word. A word and an
+    /// back to the stock of ranks, from which only the next creation takes it; `publish` writes
+    /// the information of the next occupant under that lock before its live word. A word and an
     /// information read under the lock are therefore those of one occupant.
     fn reading<R>(&self, index: u32, read: impl FnOnce(&I) -> R) -> Option<(u64, NativeSlot, R)> {
         let slot = widen(index);
@@ -768,6 +827,9 @@ pub struct ServiceReport {
     /// The empty blocks given back under a critical pressure, and those whose destruction was
     /// refused. No event says it yet: it is read here.
     pub trim: TrimReport,
+    /// The epoch held past its delay that this service point says, once per epoch: the service
+    /// of the module emits `gpu.epoch_stalled` for it.
+    pub epoch_stalled: Option<EpochHold>,
 }
 
 /// The part of a device that holds its objects, made once at the opening.
@@ -809,6 +871,21 @@ pub(crate) struct DeviceObjects {
     /// The request at the head that waits; its lock is held for a whole service point, one at
     /// a time.
     held: Mutex<Option<Retired>>,
+    /// `gpu.epoch.stall_ms`, which takes effect at once.
+    stall_ms: AtomicU32,
+    /// `gpu.epoch.background_stall_ms`, which takes effect at once.
+    background_stall_ms: AtomicU32,
+    /// The last epoch said held, plus one; 0 for none. Never set back: the epochs only rise.
+    epoch_said: AtomicU64,
+    /// The epochs said by `gpu.epoch_stalled` since the opening: `epochs.stalls`.
+    epoch_stalls: AtomicU64,
+    /// How long the epochs had been held at the last service point that read them, in
+    /// nanoseconds, 0 when they advanced: `epochs.held_ms`.
+    epochs_held_ns: AtomicU64,
+    /// The batches open that held them then: `epochs.open_batches`.
+    epochs_open: AtomicU64,
+    /// Those of them that are background batches: `epochs.open_background`.
+    epochs_open_background: AtomicU64,
     /// What asks the service of the module whose device this is: none for a device opened
     /// outside a module, whose owner serves it itself; its watcher holds a copy.
     pub(crate) requester: Option<ServiceRequester>,
@@ -841,11 +918,11 @@ impl DeviceObjects {
         budget.take(upload.taken());
         Ok(Self {
             queues: QueueMap::of(capabilities),
-            buffers: ObjectSlots::new("buffers", "gpu.objects.max_buffers", sizes.max_buffers),
-            textures: ObjectSlots::new("textures", "gpu.objects.max_textures", sizes.max_textures),
-            heaps: ObjectSlots::new("heaps", "gpu.objects.max_heaps", sizes.max_heaps),
-            views: ObjectSlots::new("views", "gpu.table.resource_slots", sizes.resource_slots),
-            samplers: ObjectSlots::new("samplers", "gpu.table.sampler_slots", sizes.sampler_slots),
+            buffers: ObjectSlots::new("buffers", "gpu.objects.max_buffers", sizes.max_buffers)?,
+            textures: ObjectSlots::new("textures", "gpu.objects.max_textures", sizes.max_textures)?,
+            heaps: ObjectSlots::new("heaps", "gpu.objects.max_heaps", sizes.max_heaps)?,
+            views: ObjectSlots::new("views", "gpu.table.resource_slots", sizes.resource_slots)?,
+            samplers: ObjectSlots::new("samplers", "gpu.table.sampler_slots", sizes.sampler_slots)?,
             blocks: HeapBlocks::new(&sizes)?,
             budget,
             upload,
@@ -856,6 +933,13 @@ impl DeviceObjects {
             waiting_on_views: AtomicU32::new(0),
             last_waiting: AtomicU32::new(0),
             held: Mutex::new(None),
+            stall_ms: AtomicU32::new(options.watch.stall_ms()?),
+            background_stall_ms: AtomicU32::new(options.watch.background_stall_ms()?),
+            epoch_said: AtomicU64::new(0),
+            epoch_stalls: AtomicU64::new(0),
+            epochs_held_ns: AtomicU64::new(0),
+            epochs_open: AtomicU64::new(0),
+            epochs_open_background: AtomicU64::new(0),
             requester: None,
             sizes,
         })
@@ -875,6 +959,12 @@ impl DeviceObjects {
         if let Some(requester) = &self.requester {
             requester.request();
         }
+    }
+
+    /// `gpu.epoch.stall_ms` as it holds now.
+    pub(crate) fn stall_ms(&self) -> u32 {
+        // Relaxed: a value of a setting, read alone.
+        self.stall_ms.load(Ordering::Relaxed)
     }
 
     /// From this size on, a resource has an allocation of its own.
@@ -962,6 +1052,94 @@ impl GpuDevice {
     pub fn waiting_on_views(&self) -> u32 {
         // Relaxed: a count shown, never a proof.
         self.objects.waiting_on_views.load(Ordering::Relaxed)
+    }
+
+    /// The cases of names of its tables exhausted since the opening, their generation at its
+    /// end, which serve no more: `retire.exhausted_slots` of `gpu.status`. Five atomic loads.
+    pub fn exhausted_slots(&self) -> u32 {
+        let objects = &self.objects;
+        [
+            objects.buffers.exhausted_count(),
+            objects.textures.exhausted_count(),
+            objects.heaps.exhausted_count(),
+            objects.views.exhausted_count(),
+            objects.samplers.exhausted_count(),
+        ]
+        .into_iter()
+        .fold(0, u32::saturating_add)
+    }
+
+    /// Takes `gpu.epoch.stall_ms` and `gpu.epoch.background_stall_ms`, which take effect at once:
+    /// the next service point compares the epochs held to them, and the watcher brings its
+    /// deadline of service within the first from its next turn. Values from the registry, within
+    /// their ranges.
+    pub(crate) fn set_epoch_delays(&self, stall_ms: u32, background_stall_ms: u32) {
+        let objects = &self.objects;
+        // Relaxed: values of settings, each read alone.
+        objects.stall_ms.store(stall_ms, Ordering::Relaxed);
+        objects
+            .background_stall_ms
+            .store(background_stall_ms, Ordering::Relaxed);
+        self.watch.set_stall_ms(stall_ms);
+    }
+
+    /// The epochs as the last service point that read them found them, for `gpu.status`: how long
+    /// they had been held, in milliseconds (0 when they advanced or nothing was read), the
+    /// batches open that held them, those of the background, and the epochs said by
+    /// `gpu.epoch_stalled` since the opening. Four atomic loads.
+    pub(crate) fn epoch_reading(&self) -> [u64; EPOCH_READINGS] {
+        let objects = &self.objects;
+        // Relaxed: counts shown, never a proof.
+        [
+            objects.epochs_held_ns.load(Ordering::Relaxed) / NS_PER_MS,
+            objects.epochs_open.load(Ordering::Relaxed),
+            objects.epochs_open_background.load(Ordering::Relaxed),
+            objects.epoch_stalls.load(Ordering::Relaxed),
+        ]
+    }
+
+    /// Weighs the hold of the epochs a service point read (`docs/design/gpu.md` amendment 26
+    /// line 2 (d)): its delay is `gpu.epoch.stall_ms` while a batch of an image is open, else
+    /// `gpu.epoch.background_stall_ms`; held past it, an epoch never said is said once, and given
+    /// back; held within it, the watcher asks the service at the instant it passes. A note without
+    /// a hold changes nothing but the reading. No allocation, no lock.
+    fn weigh_epoch_hold(&self, hold: Option<EpochHold>) -> Option<EpochHold> {
+        let objects = &self.objects;
+        // Relaxed: counts shown, never a proof.
+        objects
+            .epochs_held_ns
+            .store(hold.map_or(0, |hold| hold.held.0), Ordering::Relaxed);
+        objects
+            .epochs_open
+            .store(hold.map_or(0, |hold| hold.open_batches), Ordering::Relaxed);
+        objects.epochs_open_background.store(
+            hold.map_or(0, |hold| hold.open_background),
+            Ordering::Relaxed,
+        );
+        let hold = hold?;
+        let delay_ms = if hold.by_an_image() {
+            objects.stall_ms()
+        } else {
+            // Relaxed: a value of a setting, read alone.
+            objects.background_stall_ms.load(Ordering::Relaxed)
+        };
+        let delay = u64::from(delay_ms).saturating_mul(NS_PER_MS);
+        if hold.held.0 > delay {
+            let said = hold.epoch.saturating_add(1);
+            // Relaxed: one service point at a time reads and writes it, under the lock of the
+            // head; `fetch_max` keeps it from ever going back.
+            if objects.epoch_said.fetch_max(said, Ordering::Relaxed) < said {
+                objects.epoch_stalls.fetch_add(1, Ordering::Relaxed);
+                return Some(hold);
+            }
+            return None;
+        }
+        let left = Duration::from_nanos(delay - hold.held.0);
+        let now = Instant::now();
+        if let Some(at) = now.checked_add(left) {
+            self.watch.ask_service_at(at, self.backend_ref());
+        }
+        None
     }
 
     /// Its upload ring.
@@ -1110,9 +1288,13 @@ impl GpuDevice {
             }
         };
         let backend = self.backend_ref();
-        backend.service();
+        let note = backend.service();
+        if let Some(refusal) = note.growth_refused {
+            self.image.say_growth_refused(refusal);
+        }
         let mut report = ServiceReport {
             budget: objects.budget.read(backend.memory()),
+            epoch_stalled: self.weigh_epoch_hold(note.epochs_held),
             ..ServiceReport::default()
         };
         // Under a critical pressure, a trim only once a block became empty since the last
@@ -1227,7 +1409,7 @@ impl GpuDevice {
             }
             RetiredKind::Heap => {
                 if let Some(info) = objects.heaps.release(handle) {
-                    objects.budget.give(info.bytes);
+                    objects.budget.give(info.taken);
                 }
             }
             RetiredKind::View => {

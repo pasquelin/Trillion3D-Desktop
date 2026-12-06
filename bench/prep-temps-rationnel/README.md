@@ -349,7 +349,7 @@ Le résultat dit alors `"machine_at_rest": false` et pourquoi ; la fiche des chi
 
 | Métrique | Unité | Définition exacte |
 |----------|-------|-------------------|
-| `ns_per_call` (T1) | ns | temps d'un échantillon ÷ appels de l'échantillon ; médiane, quartiles, écart interquartile, plus bas, plus haut, et les échantillons |
+| `ns_per_call` (T1) | ns | temps d'un échantillon ÷ appels de l'échantillon ; médiane, quartiles, écart interquartile, plus bas, plus haut, et les échantillons ; sans échantillon, chacun `null` (non mesuré), seul `count` à 0 |
 | `tick_ns_per_call` (T1) | ns | pas de l'horloge ÷ appels d'un échantillon : la résolution d'un temps par appel |
 | `instants_not_the_floor` (T2) | nombre | indices dont l'instant échoue au contrôle de l'arrondi |
 | `largest_gap_to_the_floor_of_the_fraction_ns` (T2) | ns | plus grand écart entre l'instant et la partie entière de la fraction exacte, calculée par l'autre voie |
@@ -360,7 +360,7 @@ Le résultat dit alors `"machine_at_rest": false` et pourquoi ; la fiche des chi
 | `days_apart` (T3) | nombre, oui ou non | images d'une journée attendues et retrouvées ; dernière image d'une journée juste ; premières images d'un jour vérifiées, et fausses |
 | `skipped_codes` (T3) | nombre | codes d'une journée qui nomment un numéro sauté, et ceux refusés comme tels |
 | `published_values` (T3) | oui ou non | chaque valeur publique retrouvée dans les deux sens |
-| `ns_per_conversion` (T3) | ns | temps d'un passage sur les numéros tirés ÷ leur nombre, par sens ; médiane, quartiles, écart interquartile |
+| `ns_per_conversion` (T3) | ns | temps d'un passage sur les numéros tirés ÷ leur nombre, par sens ; médiane, quartiles, écart interquartile ; d'une série vide, chacun `null` (non mesuré) |
 
 ## Comparaison avec Unreal
 
@@ -374,7 +374,8 @@ réglages, conditions avant et après, `machine_at_rest`), dont `result` porte :
 - `toolchain`, `resolved_versions` (versions et licences de `serde_json` et `serde_core`),
   `cpu_level` (le niveau lu, son écart, et si le contrôle du build le distingue du niveau par
   défaut), `build` (la ligne qui rejoue le build), `compiled` (ce que le programme dit avoir
-  reçu) ;
+  reçu, par `bench_runner::build_description` : depuis le 2026-12-05, sa stratégie de panique
+  aussi) ;
 - `noise_rule` : le texte commun de la règle du bruit, avec le pas, suivi du pas par appel ;
 - `rules` : les quatre points de la règle, lus ; la règle 2 écrit ses cas (`cases`) et ceux
   qu'elle n'a pas pu lire (`cases_skipped`, qui rendent son verdict partiel) ; la règle 3 ses

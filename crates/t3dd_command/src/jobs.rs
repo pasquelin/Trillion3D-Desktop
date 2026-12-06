@@ -1027,7 +1027,7 @@ fn token_number(token: &str) -> Option<u128> {
 }
 
 /// The token of the folder a checkpoint is in: the first part of its path.
-fn folder_token(path: &StoragePath) -> String {
+pub(crate) fn folder_token(path: &StoragePath) -> String {
     path.relative
         .split('/')
         .next()

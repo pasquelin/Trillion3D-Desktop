@@ -3087,8 +3087,9 @@ mod store_walk_tests {
     use crate::deferred::{DeferredWriter, SystemId};
     use crate::entity::EntityHandle;
     use crate::registry::ComponentKey;
+    use crate::registry::rules::test_facts;
     use crate::{
-        Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, OnTargetDestroyed,
+        Component, ComponentDecl, ComponentSet, EcsError, EcsRules, OnTargetDestroyed,
         ReflectedValues, RelationDecl, RelationTargets, Storage, TypeRegistry, World,
     };
 
@@ -3167,15 +3168,7 @@ mod store_walk_tests {
     fn world_of(set: &'static ComponentSet) -> Result<(World, ComponentKey), EcsError> {
         let mut registry = TypeRegistry::new();
         registry.declare(set);
-        let facts = EcsFacts {
-            l1d_bytes: Some(128 * 1024),
-            page_bytes: 4 * 1024,
-            allowed_bytes: 16 << 30,
-            returns_to_system: true,
-            memory_budget_bytes: 8 << 30,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        };
+        let facts = test_facts();
         let world = World::new(&registry.freeze()?, &EcsRules::with_rules(facts))?;
         let ties = world
             .types()
@@ -3297,7 +3290,8 @@ mod tests {
 
     use super::*;
     use crate::deferred::lanes::WriterId;
-    use crate::{Component, ComponentSet, EcsFacts, ReflectedValues, TypeRegistry};
+    use crate::registry::rules::test_facts;
+    use crate::{Component, ComponentSet, ReflectedValues, TypeRegistry};
 
     /// A position, which brings its companion `Mark`.
     #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
@@ -3328,15 +3322,7 @@ mod tests {
     fn plan_world(writers: u32) -> Result<(World, Vec<WriterId>), EcsError> {
         let mut registry = TypeRegistry::new();
         registry.declare(&PLAN_TYPES);
-        let facts = EcsFacts {
-            l1d_bytes: Some(128 * 1024),
-            page_bytes: 4 * 1024,
-            allowed_bytes: 16 << 30,
-            returns_to_system: true,
-            memory_budget_bytes: 8 << 30,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        };
+        let facts = test_facts();
         let mut world = World::new(&registry.freeze()?, &EcsRules::with_rules(facts))?;
         world.set_lanes(1)?;
         let writers = (1..=writers)

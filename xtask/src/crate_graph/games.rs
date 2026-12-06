@@ -385,16 +385,7 @@ mod tests {
         for game in ["client", "server"] {
             directory.write(&format!("games/{game}/src/main.rs"), "fn main() {}\n")?;
         }
-        generate_lock_file(directory)
-    }
-
-    fn generate_lock_file(directory: &TemporaryDirectory) -> Result<()> {
-        process::capture(
-            process::cargo()
-                .args(["generate-lockfile", "--offline"])
-                .current_dir(directory.path()),
-        )
-        .map(|_| ())
+        directory.generate_lock_file()
     }
 
     /// The workspace root as Cargo writes it, and the members.
@@ -482,7 +473,7 @@ mod tests {
             .replace(", \"dep:t3dd_editing\"]", "]")
             .replace(", optional = true }\nt3dd_picker", " }\nt3dd_picker");
         directory.write("games/client/Cargo.toml", &manifest)?;
-        generate_lock_file(&directory)?;
+        directory.generate_lock_file()?;
         let (root, members) = members_of(&directory)?;
         let mut violations = Vec::new();
         check(

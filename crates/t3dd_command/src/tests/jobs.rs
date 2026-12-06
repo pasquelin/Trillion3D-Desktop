@@ -1133,15 +1133,6 @@ fn closing_run(
     Ok(JobStep::Done)
 }
 
-/// Applies the end, at the boundary.
-fn closing_apply(
-    _raw: &dyn Reflect,
-    _out: &mut dyn Reflect,
-    _ctx: &mut EditCtx<'_>,
-) -> Result<JobStep, CommandError> {
-    Ok(JobStep::Done)
-}
-
 static CLOSING_RUN: CommandDecl = CommandDecl::new(
     "ck.run",
     "Make a value in a job that writes a checkpoint, applied at a boundary.",
@@ -1155,7 +1146,7 @@ static CLOSING_RUN: CommandDecl = CommandDecl::new(
 .examples(ONE)
 .plan(plan)
 .job(JobPriority::Background, crate::decl::Resumable::Checkpoint)
-.applied_at_boundary(closing_apply);
+.applied_at_boundary(done_apply);
 /// A job that writes its checkpoint `value` times, a stage each, then ends.
 fn points_run(
     raw: &dyn Reflect,
@@ -1827,15 +1818,6 @@ fn dead_folder(
     Ok(paths)
 }
 
-/// The token of the folder of `path`.
-fn token_of(path: &crate::persist::StoragePath) -> String {
-    path.relative
-        .split('/')
-        .next()
-        .unwrap_or_default()
-        .to_owned()
-}
-
 /// The lock file of the folder `token`.
 fn lock_of(token: &str) -> Result<crate::persist::StoragePath, Box<dyn std::error::Error>> {
     crate::persist::StoragePath::new(
@@ -1872,7 +1854,7 @@ fn adoption_and_mark_in_one_hold_resume_each_point_once() -> Outcome {
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     storage.exclusive_locks(true);
     let paths = dead_folder(&storage, 1)?;
-    let token = token_of(&paths[0]);
+    let token = crate::jobs::folder_token(&paths[0]);
     let lock = lock_of(&token)?;
     let heir = registry_in_memory(&storage, &settings())?;
     let runner = recording_runner(&heir);
@@ -2044,7 +2026,7 @@ fn an_adopted_folder_waiting_on_the_storage_stays_adopted_until_given_back() -> 
         let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
         storage.exclusive_locks(true);
         let paths = dead_folder(&storage, 1)?;
-        let token = token_of(&paths[0]);
+        let token = crate::jobs::folder_token(&paths[0]);
         let lock = lock_of(&token)?;
         let (heir, runner) = {
             let heir = registry_in_memory(&storage, &settings())?;
@@ -2259,7 +2241,7 @@ fn a_housekeeping_run_again_reads_again_and_a_dead_point_stays() -> Outcome {
             };
             // A dead folder made after its freeze: its housekeeping visits it.
             let dead = dead_folder(&storage, 1)?;
-            let lock = lock_of(&token_of(&dead[0]))?;
+            let lock = lock_of(&crate::jobs::folder_token(&dead[0]))?;
             storage.answer_later(answers == Answers::AtRelease);
             storage.apply_at_release(answers == Answers::AtRelease);
             let job = start(&registry)?;
@@ -2317,7 +2299,7 @@ fn a_dead_folder_with_points_is_read_once_and_never_locked() -> Outcome {
         let runner = recording_runner(&registry);
         // Dead after the freeze: the first housekeeping finds it.
         let dead = dead_folder(&storage, 2)?;
-        let lock = lock_of(&token_of(&dead[0]))?;
+        let lock = lock_of(&crate::jobs::folder_token(&dead[0]))?;
         storage.answer_later(answers == Answers::AtRelease);
         storage.apply_at_release(answers == Answers::AtRelease);
         let before = storage.locks_tried();
@@ -2776,7 +2758,7 @@ fn a_resume_giving_its_folder_back_claims_nothing_again() -> Outcome {
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     storage.exclusive_locks(true);
     let dead = dead_folder(&storage, 1)?;
-    let lock = lock_of(&token_of(&dead[0]))?;
+    let lock = lock_of(&crate::jobs::folder_token(&dead[0]))?;
     let heir = registry_in_memory(&storage, &settings())?;
     let runner = recording_runner(&heir);
     storage.answer_later(true);
@@ -2904,7 +2886,7 @@ fn a_resume_cancelled_while_its_folder_giving_back_waits_gives_it_back() -> Outc
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     storage.exclusive_locks(true);
     let dead = dead_folder(&storage, 1)?;
-    let lock = lock_of(&token_of(&dead[0]))?;
+    let lock = lock_of(&crate::jobs::folder_token(&dead[0]))?;
     let heir = registry_in_memory(&storage, &settings())?;
     let runner = recording_runner(&heir);
     storage.answer_later(true);
@@ -2925,7 +2907,7 @@ fn a_folder_given_back_stays_adopted_while_another_resume_holds_a_point_of_it() 
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     storage.exclusive_locks(true);
     let dead = dead_folder(&storage, 2)?;
-    let lock = lock_of(&token_of(&dead[0]))?;
+    let lock = lock_of(&crate::jobs::folder_token(&dead[0]))?;
     let heir = registry_in_memory(&storage, &settings())?;
     let runner = recording_runner(&heir);
     storage.answer_later(true);

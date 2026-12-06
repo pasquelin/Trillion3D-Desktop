@@ -3,6 +3,8 @@
 //! when); the realization keeps the proof (a native object the GPU may still see is never
 //! released). Every method is one indirect call of the one trait object of the device.
 
+use t3dd_base::NanoDuration;
+
 use crate::binding::{SamplerDesc, ViewDesc};
 use crate::memory::kinds::{BufferDesc, HeapDesc, TextureDesc};
 use crate::memory::upload_bytes::UploadBytes;
@@ -124,15 +126,68 @@ pub enum ResourceDesc<'a> {
     Buffer(&'a BufferDesc),
     /// A texture.
     Texture(&'a TextureDesc),
+    /// A heap: what the API makes for its bytes.
+    Heap(&'a HeapDesc),
 }
 
-/// What a resource takes in a heap, as the API gives it.
+/// What a resource takes in a heap, as the API gives it; for a heap, what the API makes for it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Footprint {
     /// Its size, in bytes.
     pub bytes: u64,
-    /// The alignment of its offset, in bytes: a power of two.
+    /// The alignment of its offset, in bytes: a power of two; for a heap, which has no offset,
+    /// the step its size is rounded to.
     pub align: u64,
+}
+
+/// What a service point did that the layer says: one refusal, one hold of the epochs and
+/// whether it made a resource ready, returned by value.
+#[must_use]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ServiceNote {
+    /// The growth of the reserves of image tried at this service point and refused.
+    pub growth_refused: Option<GrowthRefusal>,
+    /// The epochs have not advanced at this service point, held at `epoch` for `held` by the
+    /// batches open; `None` when they advanced, when nothing was read at this service point, and
+    /// for a realization that keeps no epochs. `None` never says a hold ended.
+    pub epochs_held: Option<EpochHold>,
+    /// This service point made ready at least one resource a pass of an image may name (a
+    /// buffer or a texture of the table of objects), which a caller read `AwaitingResidency`
+    /// before; a ring of reading back, a heap or a region of upload never sets it. False for a
+    /// realization whose resources are ready at their creation.
+    pub made_ready: bool,
+}
+
+/// The epochs of a realization held back by batches open (`docs/design/gpu.md` §3.12 point 3,
+/// amendment 26 line 2): since `held`, measured by the realization from the instant it saw them
+/// stop, they have not advanced past `epoch`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct EpochHold {
+    /// The epoch held.
+    pub epoch: u64,
+    /// How long it has been held.
+    pub held: NanoDuration,
+    /// The batches open that hold it.
+    pub open_batches: u64,
+    /// Those of them that are background batches.
+    pub open_background: u64,
+}
+
+impl EpochHold {
+    /// Whether a batch of an image is among those that hold it: its delay is then the one of an
+    /// image, else the one of the background.
+    pub const fn by_an_image(&self) -> bool {
+        self.open_batches > self.open_background
+    }
+}
+
+/// A growth of the reserves of image refused at a service point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrowthRefusal {
+    /// The parts wanted.
+    pub wanted: u32,
+    /// The refusal of the API, by its code.
+    pub error: GpuError,
 }
 
 /// The memory of the device as the system reads it now.
@@ -214,7 +269,15 @@ pub trait ObjectBackend: Send + Sync {
     /// Once per service point, before the releases: moves the proof of the releases forward
     /// without ever waiting for the GPU; it reads only what the GPU has already reached. It
     /// also frees the abandoned cases of reading back whose writer is done, never waiting.
-    fn service(&self);
+    ///
+    /// A growth of the reserves of image refused is returned once per number of parts wanted,
+    /// and tried again only when more parts are wanted or a native object was destroyed since;
+    /// never at each service point.
+    ///
+    /// `epochs_held`: the epochs have not advanced at this service point, held at `epoch` for
+    /// `held` by the batches open; `None` when they advanced, when nothing was read at this
+    /// service point, and for a realization that keeps no epochs.
+    fn service(&self) -> ServiceNote;
 
     /// Whether `slot` is resident, so that a batch may name it: one load of its word of state.
     fn is_ready(&self, slot: NativeSlot) -> bool;
@@ -228,6 +291,15 @@ pub trait ObjectBackend: Send + Sync {
     ///
     /// What the description refused, by its code.
     fn footprint(&self, resource: ResourceDesc<'_>) -> Result<Footprint, GpuError>;
+
+    /// The bytes the API made for the heap `heap`, at least those asked: off the image, after
+    /// its `create`; a reading of the table.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.wrong_device` for a slot of another device; `gpu.stale_handle` for one of another
+    /// generation; `gpu.usage_mismatch` for a slot that is not a heap.
+    fn heap_bytes(&self, heap: NativeSlot) -> Result<u64, GpuError>;
 
     /// The budget of the memory and its use, read now: at the service point.
     fn memory(&self) -> MemoryReading;
@@ -286,7 +358,8 @@ pub trait ObjectBackend: Send + Sync {
     ///
     /// # Errors
     ///
-    /// `gpu.usage_mismatch` for a buffer without the mark of the upload ring;
-    /// `gpu.stale_handle`.
+    /// `gpu.usage_mismatch` for a buffer without the mark of the upload ring, and for the ring it
+    /// takes its slices from already: a ring left never serves again, and the one in use is never
+    /// switched to; nothing changed. `gpu.stale_handle`.
     fn switch_upload_ring(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError>;
 }

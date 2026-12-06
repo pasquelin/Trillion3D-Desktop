@@ -1,0 +1,34 @@
+//! What the tests of the benches share, written once, with the option `test-support` (a bench
+//! asks it in its `[dev-dependencies]`: no build of a bench carries it): a level of CPU and the
+//! description of a build made by hand, and the check that a bench pins the profile its
+//! manifest writes.
+
+use crate::CpuLevel;
+use serde_json::{Map, Value, json};
+
+pub use crate::profile::{pinned_profile_mismatch, profile_table};
+
+/// A level `level` of `arch` on `host`, its name and `native` with the same `features` (no
+/// gap), the compiler's default with none.
+pub fn cpu_level(host: &str, level: &str, arch: &str, features: &[&str]) -> CpuLevel {
+    let features: Vec<String> = features.iter().map(|f| (*f).to_owned()).collect();
+    CpuLevel {
+        version: String::new(),
+        host: host.to_owned(),
+        level: level.to_owned(),
+        arch: arch.to_owned(),
+        level_features: features.clone(),
+        features,
+        default_features: Vec::new(),
+    }
+}
+
+/// What a measured program says of its build (`--describe`): its architecture `arch`, the
+/// features `names`, those in `on` on, and its debug assertions `debug`.
+pub fn described(arch: &str, names: &[&str], on: &[&str], debug: bool) -> Value {
+    let features: Map<String, Value> = names
+        .iter()
+        .map(|n| ((*n).to_owned(), json!(on.contains(n))))
+        .collect();
+    json!({ "target_arch": arch, "target_features": features, "debug_assertions": debug })
+}

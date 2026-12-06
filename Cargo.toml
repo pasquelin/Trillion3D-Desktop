@@ -98,7 +98,9 @@ getrandom = "0.4.3"
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
 memmap2 = "0.9.12"
 # The same requirement as `wide` 1.7.1, so the tree holds one `bytemuck`.
-bytemuck = { version = "1.24.0", features = ["derive"] }
+# `extern_crate_alloc` and `zeroable_atomics`, both empty, make the arrays of atomics at zero of
+# `t3dd_alloc` (docs/design/core.md amendment 33 point 3).
+bytemuck = { version = "1.24.0", features = ["derive", "extern_crate_alloc", "zeroable_atomics"] }
 loom = "0.7.3"
 allocation-counter = "0.8.1"
 cap = { version = "0.1.2", features = ["stats"] }

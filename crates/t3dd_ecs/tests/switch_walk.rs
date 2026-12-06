@@ -9,6 +9,8 @@
 mod changed_rows;
 #[path = "common/machine.rs"]
 mod machine;
+#[path = "common/page_rules.rs"]
+mod page_rules;
 #[path = "common/type_key.rs"]
 mod type_key;
 
@@ -120,8 +122,8 @@ const CHUNK_ROWS: u32 = CHUNK_WORDS * WORD_ROWS;
 
 /// The rules of the worlds of the trial: chunks of a page of the machine, from one row, and of
 /// `CHUNK_ROWS` rows at most.
-fn page_rules() -> EcsRules {
-    let mut rules = machine::rules_with_chunk(machine::rules().facts.page_bytes, 1);
+fn trial_rules() -> EcsRules {
+    let mut rules = page_rules::page_rules();
     rules.chunk_max_rows = CHUNK_ROWS;
     rules
 }
@@ -146,7 +148,7 @@ fn crossed(
 fn world() -> Result<World, EcsError> {
     let mut registry = TypeRegistry::new();
     registry.declare(&SWITCHES);
-    World::new(&registry.freeze()?, &page_rules())
+    World::new(&registry.freeze()?, &trial_rules())
 }
 
 /// The versions of the step of base `base`.

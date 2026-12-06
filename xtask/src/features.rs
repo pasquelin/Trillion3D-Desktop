@@ -66,6 +66,8 @@ pub const APPLE_MOBILE_CRATES: &[AppleMobileCrate] = &[
     AppleMobileCrate::plain("t3dd_alloc"),
     AppleMobileCrate::plain("t3dd_engine"),
     AppleMobileCrate::plain("t3dd_gpu"),
+    AppleMobileCrate::plain("t3dd_gpu_metal"),
+    AppleMobileCrate::plain("t3dd_gpu_module"),
     AppleMobileCrate::plain("t3dd_link"),
     AppleMobileCrate::plain("t3dd_metal_bridge"),
     // The Tracy client and the module that feeds it exist only under this option.
@@ -824,11 +826,7 @@ mod tests {
         let text =
             std::fs::read_to_string(&configuration).map_err(Error::io("read", &configuration))?;
         directory.write(&format!("{WEB_ANALYSIS_CONFIGURATION}/clippy.toml"), &text)?;
-        tool_process::capture(
-            tool_process::cargo()
-                .args(["generate-lockfile", "--offline"])
-                .current_dir(directory.path()),
-        )?;
+        directory.generate_lock_file()?;
         let (workspace, members) = manifest::read_workspace(directory.path())?;
         // The list of `apple_mobile` names crates of the engine: the witness stands for them,
         // with `options` for theirs.
@@ -1166,11 +1164,7 @@ mod tests {
                 &format!("//! A crate.\n{source}"),
             )?;
         }
-        tool_process::capture(
-            tool_process::cargo()
-                .args(["generate-lockfile", "--offline"])
-                .current_dir(directory.path()),
-        )?;
+        directory.generate_lock_file()?;
         let (workspace, _) = manifest::read_workspace(directory.path())?;
         let report = target_check(
             &workspace.root,

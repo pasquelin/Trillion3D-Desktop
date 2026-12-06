@@ -26,6 +26,22 @@ use crate::play::{DateKind, DateTarget, PlayStamp, StampTarget, TimeBaseIndex};
 use crate::registry::Registry;
 use crate::settings::LiveSettings;
 
+/// The template of the refusal of a class of effect the session is not granted: what to call.
+static NOT_GRANTED: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
+    "this session is not granted a class of effect that this call needs",
+    &[],
+    None,
+    Some(crate::SESSION_INFO),
+);
+
+/// The template of the end of a confirmation nobody gave in time: what to call.
+static CONFIRMATION_EXPIRED: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
+    "no person confirmed the call in time",
+    &[],
+    None,
+    Some(crate::CONFIRMATION_LIST),
+);
+
 /// The arguments of a call: JSON read by the reflection, or a value already typed (the
 /// interface, the code of the game).
 pub enum CallArgs<'a> {
@@ -776,7 +792,10 @@ impl Registry {
         }
         Err(CommandError::new(
             codes::PERMISSION_DENIED,
-            t3dd_base::message!("this session is not granted a class of effect that this call needs"; hint_command = "session.info"),
+            t3dd_base::ErrorMessage::Encoded {
+                template: &NOT_GRANTED,
+                args: t3dd_base::MessageArgs::EMPTY,
+            },
         ))
     }
 
@@ -1015,7 +1034,10 @@ impl Registry {
                 );
                 CommandError::new(
                     codes::CONFIRMATION_EXPIRED,
-                    t3dd_base::message!("no person confirmed the call in time"; hint_command = "confirmation.list"),
+                    t3dd_base::ErrorMessage::Encoded {
+                        template: &CONFIRMATION_EXPIRED,
+                        args: t3dd_base::MessageArgs::EMPTY,
+                    },
                 )
             };
             call.fail(error);

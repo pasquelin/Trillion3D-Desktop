@@ -1112,10 +1112,11 @@ mod tests {
     use crate::entity::observer::{AppliedFrom, StructureObserver, StructureRecord};
     use crate::entity::world::destroy_counts;
     use crate::registry::error::BorrowNow;
+    use crate::registry::rules::test_facts;
     use crate::{
-        Component, ComponentDecl, ComponentSet, CreationBatch, EcsError, EcsFacts, EcsRules,
-        EntityHandle, ExtractMode, ExtractReport, ExtractSelection, FrozenTypes, OnTargetDestroyed,
-        QueryFilter, ReflectedValues, RelationDecl, RelationTargets, Storage, TypeRegistry, World,
+        Component, ComponentDecl, ComponentSet, CreationBatch, EcsError, EcsRules, EntityHandle,
+        ExtractMode, ExtractReport, ExtractSelection, FrozenTypes, OnTargetDestroyed, QueryFilter,
+        ReflectedValues, RelationDecl, RelationTargets, Storage, TypeRegistry, World,
     };
 
     /// A place.
@@ -1281,15 +1282,7 @@ mod tests {
 
     /// A world of the types of `sets`, on a machine of a cache of 128 KiB.
     fn world_of(sets: &[&'static ComponentSet]) -> Result<World, EcsError> {
-        let facts = EcsFacts {
-            l1d_bytes: Some(128 * 1024),
-            page_bytes: 4 * 1024,
-            allowed_bytes: 16 << 30,
-            returns_to_system: true,
-            memory_budget_bytes: 8 << 30,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        };
+        let facts = test_facts();
         World::new(&types(sets)?, &EcsRules::with_rules(facts))
     }
 

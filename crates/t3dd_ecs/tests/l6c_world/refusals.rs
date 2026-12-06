@@ -558,8 +558,7 @@ fn old_types_refused_after_rekey() -> Outcome {
 #[test]
 fn a_split_batch_is_refused_after_rekey() -> Outcome {
     // A batch of the world cut into groups of one row per step, as a loading is.
-    let page = crate::machine::rules().facts.page_bytes;
-    let mut rules = crate::machine::rules_with_chunk(page, 1);
+    let mut rules = crate::page_rules::page_rules();
     rules.world_batch_rows_per_step = 1;
     let mut world = World::new(&types(&IN_ORDER)?, &rules)?;
     let speed = key::<Speed>(&world)?;
@@ -648,11 +647,10 @@ fn a_rekey_to_the_same_freeze_changes_nothing() -> Outcome {
 
 /// A test world of the types in order, its chunks of a page of the machine.
 fn test_world() -> Result<TestWorld, EcsError> {
-    let page = crate::machine::rules().facts.page_bytes;
     TestWorld::new(
         IN_ORDER.components,
         IN_ORDER.resources,
-        &crate::machine::rules_with_chunk(page, 1),
+        &crate::page_rules::page_rules(),
     )
 }
 

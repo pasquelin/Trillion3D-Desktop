@@ -206,6 +206,13 @@ pub enum AppleFamily {
     Apple10,
 }
 
+/// Fixed (format): what a system under its floor misses, as [`FloorVerdict::Below`] names it.
+pub const MISSING_SYSTEM_VERSION: &str = "system.version";
+/// Fixed (format): what an adapter without a family of the floor misses.
+pub const MISSING_APPLE_FAMILY: &str = "gpu.family.apple7";
+/// Fixed (format): what an adapter under the second tier of argument buffers misses.
+pub const MISSING_ARGUMENT_BUFFERS: &str = "gpu.argument_buffers.tier2";
+
 /// The verdict of an adapter against the floor: refused by name, never chosen silently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FloorVerdict {
@@ -277,7 +284,7 @@ fn this_system() -> ThisSystem {
         FloorVerdict::Meets
     } else {
         FloorVerdict::Below {
-            missing: "system.version",
+            missing: MISSING_SYSTEM_VERSION,
         }
     };
     ThisSystem {
@@ -295,13 +302,13 @@ fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: ThisSystem) -> A
         .map(|(_, family)| *family);
     let floor = match family {
         None => FloorVerdict::Below {
-            missing: "gpu.family.apple7",
+            missing: MISSING_APPLE_FAMILY,
         },
         // Every family of the floor has the second tier (Apple6 and later): an adapter that says a
         // lower one is below the floor; a later tier holds the second.
         Some(_) if device.argumentBuffersSupport() < MTLArgumentBuffersTier::Tier2 => {
             FloorVerdict::Below {
-                missing: "gpu.argument_buffers.tier2",
+                missing: MISSING_ARGUMENT_BUFFERS,
             }
         }
         Some(_) => system.floor,
@@ -514,7 +521,12 @@ fn open_on_system(
             api: options.api,
             epochs,
             table,
-            timelines: QueueTimelines::new(options.queues.get(), array_places),
+            timelines: {
+                let timelines = QueueTimelines::new(options.queues.get(), array_places);
+                // A return that raises the floor to the value the watcher awaits rings it.
+                timelines.ring_with(&watcher.bell());
+                timelines
+            },
             queues,
             events,
             readback,
@@ -522,6 +534,8 @@ fn open_on_system(
             limits,
             counts,
             close_wait: options.close_wait,
+            stop_origin: Instant::now(),
+            stop_noted: AtomicU64::new(0),
             close_step: options.close_step,
             watch,
             heap_home,
@@ -573,6 +587,11 @@ pub struct BridgeDevice {
     limits: MemoryLimits,
     counts: ObjectCounts,
     close_wait: Duration,
+    /// The origin of the instant of the stop noted: read at the opening.
+    stop_origin: Instant,
+    /// The instant of the stop (`note_stop`): the nanoseconds since `stop_origin`, plus one; 0
+    /// for none. The first note wins.
+    stop_noted: AtomicU64,
     /// The sleep of its destruction between two reads of the notifications in flight.
     close_step: Duration,
     /// What it holds of its watcher, for its destruction.
@@ -704,10 +723,35 @@ impl BridgeDevice {
         self.timelines.count()
     }
 
-    /// The value the GPU reached on `queue` (F19 `completed`): one message to its event.
+    /// The value the GPU reached on `queue` (F19 `completed`), with Metal done with it: under
+    /// Metal 4, the lower of its event and the floor of the returns of its commits, so that a
+    /// value reached says its reserves free (P38; `docs/design/gpu.md` amendment 27 line 6);
+    /// under Metal 3, its event. One message to its event and one atomic read.
     #[inline]
     pub fn completed(&self, queue: NativeQueue) -> u64 {
-        self.events.completed(queue)
+        let (event, floor) = self.completed_parts(queue);
+        event.min(floor)
+    }
+
+    /// The two parts of [`Self::completed`] on `queue`: the value of its event, and the floor of
+    /// the returns of its commits (`u64::MAX` under Metal 3, which has none): what a watcher reads
+    /// to tell a value the GPU reached from one Metal is done with.
+    #[inline]
+    pub fn completed_parts(&self, queue: NativeQueue) -> (u64, u64) {
+        (
+            self.events.completed(queue),
+            self.timelines.floor(queue).unwrap_or(u64::MAX),
+        )
+    }
+
+    /// Notes `value` as the value the watcher awaits at the return of a commit on `queue`, one
+    /// its event reached and the floor of the returns not yet; `u64::MAX` once it saw it
+    /// reached. The return that raises the floor to it rings the bell of the watcher. Written by
+    /// the watcher alone, which reads the floor again after it (`SeqCst`), before it sleeps. One
+    /// atomic write.
+    #[inline]
+    pub fn await_return(&self, queue: NativeQueue, value: u64) {
+        self.timelines.await_return(queue, value);
     }
 
     /// The value the last submission on `queue` signals once done.
@@ -812,6 +856,34 @@ impl BridgeDevice {
             return true;
         };
         wait(deadline)
+    }
+
+    /// Notes the instant of the stop of the device, read here on the monotonic clock (F3,
+    /// `docs/design/gpu.md` amendment 26 line 1): its destruction counts `close_wait` from it,
+    /// so that a stop holds at most `close_wait` from its cut, whatever comes between the cut and
+    /// the destruction. Once: the first note wins, a note more changes nothing (a cut is final).
+    /// From any thread, without a wait, an allocation or a lock: one read of the clock and one
+    /// compare-exchange.
+    pub fn note_stop(&self) {
+        let since = u64::try_from(self.stop_origin.elapsed().as_nanos()).unwrap_or(u64::MAX - 1);
+        // Relaxed: the destruction that reads the note has the device alone, after every holder
+        // let it go; the note publishes nothing else.
+        let _ = self.stop_noted.compare_exchange(
+            0,
+            since.saturating_add(1),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    }
+
+    /// The instant the destruction counts `close_wait` from: the stop noted, else now.
+    fn close_start(&self) -> Instant {
+        // Relaxed: read by the destruction, which has the device alone (`note_stop`).
+        self.stop_noted
+            .load(Ordering::Relaxed)
+            .checked_sub(1)
+            .and_then(|since| self.stop_origin.checked_add(Duration::from_nanos(since)))
+            .unwrap_or_else(Instant::now)
     }
 
     /// The counts of the objects of each kind, against their limits.
@@ -1133,7 +1205,8 @@ impl BridgeDevice {
 
 impl Drop for BridgeDevice {
     /// Destroys the device (F3, P4), in this order: (1) the watcher arms nothing more; (2) one
-    /// wait, at most `close_wait`, that every queue reaches the last value submitted on it, that
+    /// wait, at most `close_wait` from the stop noted ([`Self::note_stop`]), else from its own
+    /// start, that every queue reaches the last value submitted on it, that
     /// every notification armed ran its block (the values armed pass none submitted), and, under
     /// Metal 4, that Metal gave the feedback of every commit (the value reached does not say Metal
     /// is done giving the memory of a command buffer back to its allocator), the last two read
@@ -1145,7 +1218,8 @@ impl Drop for BridgeDevice {
     /// listener and the blocks included, is kept until the end of the process, and counted
     /// ([`kept_at_close`]), the parts of its pools as they die, never as parts let go in flight (a
     /// close is no fault). The loss of the device, after which nothing would be awaited, is not
-    /// read yet (F4, §14).
+    /// read yet (F4, §14). A deadline already past at its start (another holder kept the device
+    /// longer than the stop) reads each wait once, without sleeping.
     ///
     /// No surface is awaited (P194): a live surface holds what it uses of the core of the device
     /// (its layer holds the native device, the queues it set the residency set of its images on,
@@ -1161,7 +1235,7 @@ impl Drop for BridgeDevice {
         self.pools.wait_begins();
         // By `checked_add`, as `Watcher::wait` computes its own: past what the clock counts, the
         // wait has no end, never a panic.
-        let deadline = Instant::now().checked_add(self.close_wait);
+        let deadline = self.close_start().checked_add(self.close_wait);
         let done = self.wait_all_done(deadline)
             && self.close_steps_done(deadline, |deadline| {
                 self.watch
@@ -1337,7 +1411,9 @@ pub(crate) mod tests {
     pub(crate) fn wait_done(opened: &OpenedDevice, queue: NativeQueue, value: u64) {
         opened.watcher.bind_to_this_thread().must();
         let mut waited = Duration::ZERO;
-        while opened.device.completed(queue) < value {
+        // The event first: under Metal 4, `completed` waits for the feedback too, which the
+        // notification of the event does not wake; the feedback is awaited below.
+        while opened.device.completed_parts(queue).0 < value {
             opened.watcher.arm(queue, value).must();
             let step = Duration::from_millis(100);
             opened.watcher.wait(step).must();
@@ -1516,7 +1592,7 @@ pub(crate) mod tests {
     fn system_below_its_floor_is_refused_before_metal() {
         let below = ThisSystem {
             floor: FloorVerdict::Below {
-                missing: "system.version",
+                missing: MISSING_SYSTEM_VERSION,
             },
             metal4: true,
         };
@@ -3836,6 +3912,130 @@ pub(crate) mod tests {
         }
     }
 
+    /// `the_memory_the_card_holds_rises_with_a_buffer` (F25, `docs/design/gpu.md` amendment 10 line
+    /// 211), on the machine of measure: after a buffer of 16 MiB of its own, what the device holds
+    /// rose by at least 16 MiB, and comes down by as much once it is given back; the budget is
+    /// read. Fault seen failing: what is held read on the recommended working set, which does not
+    /// move. What the card holds counts every device of the process: played alone, one test at a
+    /// time.
+    #[test]
+    #[ignore = "run by the step bridge-alloc of tools/check.sh: what the card holds, one test at a time"]
+    fn the_memory_the_card_holds_rises_with_a_buffer() {
+        /// Fixed (test): the bytes of the buffer.
+        const BYTES: u64 = 16 << 20;
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        let mut opened = open(adapter.registry_id, &options(ApiPath::Metal3)).must();
+        let before = opened.device.memory_budget();
+        assert!(before.budget_bytes > 0, "the budget is read");
+        let desc = BufferDesc {
+            bytes: BYTES,
+            ..buffer_desc(MemoryKind::Device, BufferUsage::COPY_SOURCE)
+        };
+        let buffer = opened.device.create_buffer(&desc).must();
+        let made = opened.device.memory_budget().used_bytes;
+        assert!(
+            made >= before.used_bytes + BYTES,
+            "held: {} before, {made} after a buffer of {BYTES}",
+            before.used_bytes
+        );
+        opened.service.service(&opened.device).must();
+        opened.device.retire(buffer).must();
+        settle(&mut opened);
+        release_fully(&mut opened, buffer);
+        let given = opened.device.memory_budget().used_bytes;
+        assert!(
+            given + BYTES <= made,
+            "held: {made} with the buffer, {given} once it is given back"
+        );
+    }
+
+    /// `close_counts_its_wait_from_the_stop_noted` (F3, `docs/design/gpu.md` amendment 26 line 1),
+    /// on the machine of measure: a device opened with `close_wait` at 150 ms, its GPU held past
+    /// the wait by a batch that copies its buffers. The stop noted, then 100 ms, the destruction
+    /// ends within 50 ms and a step of the close (and a slack of the machine), the objects kept
+    /// and counted; a second note 100 ms after the first does not push the deadline; without a
+    /// note, the destruction lasts at least 150 ms. Fault seen failing: the deadline counted from
+    /// the start of the destruction, which then lasts 150 ms. Its slack is under the 50 ms a fault
+    /// adds: played alone, one test at a time, off the load of the whole suite.
+    #[test]
+    #[ignore = "run by the step bridge-alloc of tools/check.sh: a bound of time, one test at a time, off load"]
+    fn close_counts_its_wait_from_the_stop_noted() {
+        /// Fixed (test): the wait of the destruction.
+        const CLOSE_WAIT: Duration = Duration::from_millis(150);
+        /// Fixed (test): the time between the note and the destruction.
+        const AFTER_THE_NOTE: Duration = Duration::from_millis(100);
+        /// Fixed (test): what the rest of a destruction and a loaded machine may add to its wait,
+        /// under the 50 ms a fault adds at least.
+        const SLACK: Duration = Duration::from_millis(30);
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        let api = ApiPath::Metal3;
+        // The destruction of a device whose GPU is held past its wait, after `before` ran on it:
+        // how long it lasted, and what it kept.
+        let close_held = |before: &dyn Fn(&BridgeDevice)| {
+            let mut opened = open(
+                adapter.registry_id,
+                &OpenOptions {
+                    close_wait: CLOSE_WAIT,
+                    ..options(api)
+                },
+            )
+            .must();
+            let usage = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+            let desc = buffer_desc(MemoryKind::Device, usage);
+            let from = opened.device.create_buffer(&desc).must();
+            let to = opened.device.create_buffer(&desc).must();
+            // Resident from the service point after their creation.
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let mut pool = device.create_pool(queue).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let held = batch.hold_on_gpu(device);
+            batch.copy_buffer(device, &whole_copy(from, to)).must();
+            let submitted = send(device, batch, &[]);
+            drop((submitted, pool));
+            before(device);
+            let OpenedDevice {
+                device, service, ..
+            } = opened;
+            let began = std::time::Instant::now();
+            let kept = kept_by(|| drop(device));
+            let lasted = began.elapsed();
+            drop(service);
+            held.setSignaledValue(1);
+            // Nothing written says a queue retains the event it waits on, and the device that
+            // would await it is gone: the event is kept.
+            let _kept = objc2::rc::Retained::into_raw(held);
+            (lasted, kept)
+        };
+        let (noted, kept) = close_held(&|device| {
+            device.note_stop();
+            std::thread::sleep(AFTER_THE_NOTE);
+        });
+        let step = options(api).close_step;
+        let most = CLOSE_WAIT - AFTER_THE_NOTE + step + SLACK;
+        assert!(noted <= most, "the stop noted: {noted:?}, at most {most:?}");
+        assert!(kept > 0, "what the GPU still reads is kept and counted");
+        let (noted_twice, _) = close_held(&|device| {
+            device.note_stop();
+            std::thread::sleep(AFTER_THE_NOTE);
+            device.note_stop();
+            std::thread::sleep(AFTER_THE_NOTE);
+        });
+        assert!(
+            noted_twice <= step + SLACK,
+            "a second note does not push the deadline: {noted_twice:?}"
+        );
+        let (unnoted, _) = close_held(&|_| {});
+        // The wait of an event counts whole milliseconds: it may end within one of its bound.
+        let whole = Duration::from_millis(1);
+        assert!(unnoted + whole >= CLOSE_WAIT, "without a note: {unnoted:?}");
+    }
+
     /// `heap_sent_to_a_kept_way_back_lives_and_is_counted_once` (P182, P183, P4): a placer let go
     /// while its device is destroyed with the GPU held past the wait announces its heap while the
     /// way back is open, and sends it once the service point let go has kept the way back: the
@@ -4729,6 +4929,54 @@ pub(crate) mod tests {
         assert_eq!(elsewhere.join().must(), Err(BridgeError::NotWatchThread));
     }
 
+    /// A slice shorter than a millisecond still waits: the native wait counts whole milliseconds,
+    /// and a slice of 0.5 ms truncated to 0 ms would return at once, a core spinning at the end of
+    /// each wait run out. Fault seen failing: the slice truncated to its whole milliseconds.
+    #[test]
+    fn a_slice_under_a_millisecond_still_waits() {
+        let Some(opened) = metal3() else {
+            return;
+        };
+        let OpenedDevice {
+            device, watcher, ..
+        } = opened;
+        let queue = device.queue(0).must();
+        watcher.bind_to_this_thread().must();
+        let slice = Duration::from_micros(500);
+        let start = Instant::now();
+        // A value the queue never reaches: the wait runs out.
+        assert_eq!(watcher.wait_slice(queue, u64::MAX, slice), Ok(false));
+        let waited = start.elapsed();
+        assert!(
+            waited >= slice,
+            "a slice of {slice:?} waited only {waited:?}"
+        );
+    }
+
+    /// A batch is held once: a second hold of the same batch panics, its first hold kept, so that
+    /// no wait of Metal 4 stays posed on the queue without the hold that ends it. Fault seen
+    /// failing: the assertion taken off, the second hold is given.
+    #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+    #[test]
+    fn a_batch_is_held_once() {
+        let Some(opened) = metal3() else {
+            return;
+        };
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let mut pool = device.create_pool(queue).must();
+        let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let first = batch.hold_until_released(device).must();
+        let second = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            batch.hold_until_released(device)
+        }));
+        assert!(
+            second.is_err(),
+            "a second hold of the same batch is refused"
+        );
+        first.release();
+    }
+
     /// P53: a copy between a buffer and a texture keeps its layout: the offset and the bytes of a
     /// row multiples of the pixel, the row at most a pixel times the largest side; the readback
     /// slots are spaced by `READBACK_SLOT_ALIGNMENT`, which takes any format admitted.
@@ -5163,6 +5411,75 @@ pub(crate) mod tests {
         drop(service);
     }
 
+    /// `metal4_completion_waits_for_the_commit_feedback` (P38; `docs/design/gpu.md` amendment 27
+    /// line 6): under Metal 4, the return of a commit held by the test, the event reaches the value
+    /// and `completed` stays under it, the parts awaited by the watcher; the return let go, it
+    /// rejoins the value and rings the bell of the watcher, asleep on it. Then a return of a
+    /// commit that is not the last of its submission (a present between two) raises nothing.
+    /// Faults seen failing: the floor ignored, `completed` reaches the value with the event; every
+    /// return raising the floor, the floor passes the value of a commit not the last.
+    #[test]
+    fn metal4_completion_waits_for_the_commit_feedback() {
+        use core::sync::atomic::Ordering::SeqCst;
+        let Some(opened) = metal4() else {
+            return;
+        };
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let mut pool = device.take_background_pool(queue).must();
+        let marks = device.timelines().marks(queue).must();
+        let place = pool.place_index().must();
+        marks[place].delay.armed.store(true, SeqCst);
+        let batch = device.open_batch(&mut pool, BatchKind::Background).must();
+        let sent = send(device, batch, &[]);
+        let value = sent.value;
+        let start = std::time::Instant::now();
+        while device.completed_parts(queue).0 < value {
+            assert!(
+                start.elapsed() < FAULT_DELAY,
+                "the GPU never reached {value}"
+            );
+            std::thread::yield_now();
+        }
+        assert!(
+            device.completed(queue) < value,
+            "not done while its return is held"
+        );
+        // The watcher awaits it, reads the floor again, then sleeps on its bell.
+        opened.watcher.bind_to_this_thread().must();
+        device.await_return(queue, value);
+        assert!(device.completed_parts(queue).1 < value);
+        let letting_go = {
+            let marks = Arc::clone(&marks);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                marks[place].delay.let_go.store(true, SeqCst);
+            })
+        };
+        assert_eq!(
+            opened.watcher.wait(FAULT_DELAY),
+            Ok(crate::WakeOutcome::Rung),
+            "the return rings the watcher"
+        );
+        letting_go.join().must();
+        device.await_return(queue, u64::MAX);
+        assert!(device.completed(queue) >= value, "done at its return");
+        pool.recycle(sent.spent).must();
+        // A commit before a present, not the last of its submission: its return raises nothing.
+        let floor = device.completed_parts(queue).1;
+        let other = (0..marks.len()).find(|index| *index != place).must();
+        marks[other].arm(value + 10, false);
+        crate::queue::feedback_block_work(&marks, other);
+        assert_eq!(device.completed_parts(queue).1, floor, "the floor kept");
+        marks[other].arm(value + 10, true);
+        crate::queue::feedback_block_work(&marks, other);
+        assert_eq!(
+            device.completed_parts(queue).1,
+            value + 10,
+            "the last raises it"
+        );
+    }
+
     /// `close_past_its_deadline_keeps_what_awaits_feedback` (F3, P4, §3.10): under Metal 4, a
     /// device destroyed while the GPU holds a commit past the test's short deadline keeps what
     /// awaits the feedback of that commit: the parts of a pool that outlives the device, let go
@@ -5263,9 +5580,11 @@ pub(crate) mod tests {
         for (pool, done) in pools.iter_mut().zip(spent) {
             pool.recycle(done).must();
         }
-        // The value reached on the queue's event, as by the GPU; the GPU still held.
+        // The value reached on the queue's event, as by the GPU; the GPU still held: the queue is
+        // not done for the layer before the feedback (`docs/design/gpu.md` amendment 27 line 6).
         device.events().event(queue).must().setSignaledValue(value);
-        assert!(device.completed(queue) >= value);
+        assert!(device.completed_parts(queue).0 >= value);
+        assert!(device.completed(queue) < value);
         for pool in &mut pools {
             assert!(!pool.is_free(), "free before the feedback of its commit");
             assert_eq!(

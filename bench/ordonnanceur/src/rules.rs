@@ -63,8 +63,8 @@ impl Summary {
             q1: q(Q1),
             q3: q(Q3),
             iqr: q(Q3) - q(Q1),
-            min: sorted.first().copied().unwrap_or(0.0),
-            max: sorted.last().copied().unwrap_or(0.0),
+            min: sorted.first().copied().unwrap_or(f64::NAN),
+            max: sorted.last().copied().unwrap_or(f64::NAN),
         }
     }
 
@@ -1163,6 +1163,13 @@ mod tests {
     fn a_summary_reads_its_values_sorted() {
         let s = Summary::of(&[5.0, 1.0, 3.0, 2.0, 4.0]);
         assert_eq!((s.p50, s.iqr, s.count), (3.0, 2.0, 5));
+        assert_eq!((s.min, s.max), (1.0, 5.0));
+        // None: every figure but the count written `null`, never 0.
+        let written = Summary::of(&[]).written();
+        assert_eq!(written["count"], json!(0));
+        for figure in ["p50_ns", "p99_ns", "iqr_ns", "min_ns", "max_ns"] {
+            assert_eq!(written[figure], json!(null), "{figure}");
+        }
     }
 
     /// The same values on both sides: in the noise, issue 1.

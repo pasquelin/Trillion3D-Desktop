@@ -35,11 +35,10 @@
 //! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 
 use bench_runner::{
-    Bench, Context, Gap, IN_THE_NOISE, SplitMix64, Stop, noise_rule_text, text_in, whole_setting,
+    Bench, Context, Gap, IN_THE_NOISE, SplitMix64, Stop, noise_rule_text, pinned_release_stripped,
+    text_in, whole_setting,
 };
-use prep_commandes_common::{
-    self as common, EmptyList, Level, PINNED_RELEASE, Scratch, list_setting,
-};
+use prep_commandes_common::{self as common, EmptyList, Level, Scratch, list_setting};
 use serde_json::{Map, Value, json};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -163,18 +162,6 @@ const COPY_REMAPPED: &str = "/copy";
 const TOOLCHAIN_FILE: &str = "rust-toolchain.toml";
 /// What Cargo writes when it waits for the lock of its package cache (another Cargo runs).
 const LOCK_WAIT: &str = "Blocking waiting for file lock";
-
-/// The symbols are removed as the release profile of the repository does.
-const RELEASE_STRIP: &str = "profile.release.strip=\"symbols\"";
-
-/// The release profile a build gives by `--config`: the engine's, and its stripping.
-fn release_profile() -> Vec<&'static str> {
-    PINNED_RELEASE
-        .iter()
-        .copied()
-        .chain([RELEASE_STRIP])
-        .collect()
-}
 
 /// The source of a leaf, in its folder: a library's or an executable's.
 const LEAF_SOURCES: [&str; 2] = ["src/lib.rs", "src/main.rs"];
@@ -339,7 +326,7 @@ fn build_args(
     ];
     let mut profile: Vec<&str> = if release {
         args.push("--release".into());
-        release_profile()
+        pinned_release_stripped()
     } else {
         PINNED_DEV.to_vec()
     };
@@ -635,7 +622,7 @@ impl Bench for PrepCommandesCompilation {
             "release_cpu_level": p.levels.written,
             "dev_profile": PINNED_DEV,
             "echo_dev_profile": ECHO_DEV,
-            "release_profile": release_profile(),
+            "release_profile": pinned_release_stripped(),
             "copy_remapped_to": COPY_REMAPPED,
             "temporary_folder": p.temporary.display().to_string(),
             "build_environment": p.recorded,
@@ -1187,7 +1174,7 @@ mod tests {
         );
         assert!(line.contains("--remap-path-prefix=/c=/copy"));
         assert!(line.contains("--release"));
-        assert!(line.contains(RELEASE_STRIP));
+        assert!(line.contains(bench_runner::PINNED_RELEASE_STRIP));
         assert!(!line.contains("prep-commandes-echo"));
         let dev = build_args(Path::new("/c"), Path::new("/c/t"), "a-types", false, &at).join(" ");
         assert!(dev.contains("target-cpu=apple-m1") && !dev.contains("--release"));

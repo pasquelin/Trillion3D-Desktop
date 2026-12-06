@@ -706,7 +706,7 @@ mod tests {
     use crate::entity::EntityHandle;
     use crate::entity::world::StorageBinding;
     use crate::registry::error::BorrowNow;
-    use crate::registry::rules::{RuleField, RulesApplied, rows_per_chunk_rule};
+    use crate::registry::rules::{RuleField, RulesApplied, rows_per_chunk_rule, test_facts};
     use crate::storage::Tail;
     use crate::{
         Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, GroupKey,
@@ -978,7 +978,7 @@ mod tests {
                 settings
                     .chunk
                     .write(EcsChunkSettings::TARGET_BYTES.field, &target)?;
-                Ok(EcsRules::from_settings(&settings, facts()))
+                Ok(EcsRules::from_settings(&settings, test_facts()))
             };
         let by_rule = resolved(&registry(machine_facts()?)?)?;
         assert_eq!(by_rule.chunk_target(), 64 * KIB_32);
@@ -1225,26 +1225,13 @@ mod tests {
         );
     }
 
-    /// The facts of a machine of a cache of 128 KiB, of pages of 4 KiB.
-    fn facts() -> EcsFacts {
-        EcsFacts {
-            l1d_bytes: Some(128 * KIB_32),
-            page_bytes: 4 * KIB_32,
-            allowed_bytes: 16 * GIB,
-            returns_to_system: true,
-            memory_budget_bytes: 8 * GIB,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        }
-    }
-
     /// A world of the module `glow`, made of `settings`.
     fn world_of(settings: &EcsSettings) -> Result<World, EcsError> {
         let mut types = TypeRegistry::new();
         types.declare(&GLOW_TYPES);
         World::new(
             &types.freeze()?,
-            &EcsRules::from_settings(settings, facts()),
+            &EcsRules::from_settings(settings, test_facts()),
         )
     }
 
@@ -1298,7 +1285,7 @@ mod tests {
         settings.chunk.target_bytes = *EcsChunkSettings::TARGET_BYTES_RANGE.start();
         let facts = EcsFacts {
             page_bytes: 16 * KIB_32,
-            ..facts()
+            ..test_facts()
         };
         let mut types = TypeRegistry::new();
         types.declare(&GLOW_TYPES);
@@ -1335,7 +1322,7 @@ mod tests {
 
     /// A world of the sparks and the rings, made of `settings`.
     fn ring_world(settings: &EcsSettings) -> Result<World, EcsError> {
-        ring_world_of(&EcsRules::from_settings(settings, facts()))
+        ring_world_of(&EcsRules::from_settings(settings, test_facts()))
     }
 
     /// A world of the sparks and the rings made with `rules`.
@@ -1490,7 +1477,7 @@ mod tests {
         }
         assert_eq!(world.status()?.tail_fragmented_warnings, 0);
         settings.archetype.warn_tail_min_bytes = EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_DEFAULT;
-        world.apply_rules(&EcsRules::from_settings(&settings, facts()))?;
+        world.apply_rules(&EcsRules::from_settings(&settings, test_facts()))?;
         assert!(kept_tails(&world)?.empty() >= settings.archetype.warn_tail_min_bytes);
         let mut closed = Ok(());
         let allocations =
@@ -1618,7 +1605,7 @@ mod tests {
     /// destroyed, once `running` was applied to it while it ran.
     fn kept_once_applied(made: &EcsSettings, running: &EcsSettings) -> Result<u64, EcsError> {
         let mut world = world_of(made)?;
-        world.apply_rules(&EcsRules::from_settings(running, facts()))?;
+        world.apply_rules(&EcsRules::from_settings(running, test_facts()))?;
         let spark = Spark { heat: 1.0 };
         let mut sparks = Vec::new();
         for _ in 0..1024 {
@@ -1671,7 +1658,7 @@ mod tests {
         running.entity.block_entries = *EcsEntitySettings::BLOCK_ENTRIES_RANGE.start();
         running.events.retention_steps = 4;
         running.authority.check = AuthorityCheck::Remote;
-        let applied = world.apply_rules(&EcsRules::from_settings(&running, facts()))?;
+        let applied = world.apply_rules(&EcsRules::from_settings(&running, test_facts()))?;
         // At once: the reserve of the columns (read in parallel by the nodes of `trim`), the
         // budget of a batch of a service, the log and its window, the threshold, the mode (no
         // graph is bound).
@@ -1770,7 +1757,7 @@ mod tests {
             before.events_retention_steps
         );
         // A refusal leaves the world whole.
-        let mut wrong = EcsRules::from_settings(&running, facts());
+        let mut wrong = EcsRules::from_settings(&running, test_facts());
         wrong.chunk_min_rows = 0;
         let whole = *world.rules();
         assert!(matches!(
@@ -1801,7 +1788,7 @@ mod tests {
         let mut running = made.clone();
         running.authority.check = AuthorityCheck::Remote;
         running.chunk.spare_per_column = 3;
-        let rules = EcsRules::from_settings(&running, facts());
+        let rules = EcsRules::from_settings(&running, test_facts());
         let share = world.storage_binding()?.share();
         let applied = world.apply_rules(&rules)?;
         assert!(applied.at_graph_reload.contains(RuleField::AuthorityCheck));
@@ -1850,7 +1837,7 @@ mod tests {
         let mut world = world_of(&made)?;
         let mut running = made.clone();
         running.authority.check = AuthorityCheck::Remote;
-        let rules = EcsRules::from_settings(&running, facts());
+        let rules = EcsRules::from_settings(&running, test_facts());
         let bound = world.storage_binding()?.share();
         world.apply_rules(&rules)?;
         assert!(
@@ -1917,7 +1904,7 @@ mod tests {
             Ok(())
         };
         // The cache read: the share of it a chunk aims at.
-        let by_rule = EcsRules::with_rules(facts());
+        let by_rule = EcsRules::with_rules(test_facts());
         let mut world = ring_world_of(&by_rule)?;
         let mut quarter = by_rule;
         quarter.chunk_l1_fraction /= 2.0;
@@ -1930,7 +1917,7 @@ mod tests {
         // The cache unknown: the size that stands for it.
         let unknown = EcsRules::with_rules(EcsFacts {
             l1d_bytes: None,
-            ..facts()
+            ..test_facts()
         });
         let mut world = ring_world_of(&unknown)?;
         let mut wider = unknown;
@@ -1966,7 +1953,7 @@ mod tests {
         both(&world, None)?;
         let mut running = made.clone();
         running.authority.check = AuthorityCheck::Remote;
-        let rules = EcsRules::from_settings(&running, facts());
+        let rules = EcsRules::from_settings(&running, test_facts());
         // A mode received while a graph is bound waits.
         let bound = world.storage_binding()?.share();
         world.apply_rules(&rules)?;
@@ -1978,7 +1965,7 @@ mod tests {
         assert_eq!(world.authority_check(), AuthorityCheck::Remote);
         // Waiting again, then replaced by a direct call.
         let bound = world.storage_binding()?.share();
-        world.apply_rules(&EcsRules::from_settings(&made, facts()))?;
+        world.apply_rules(&EcsRules::from_settings(&made, test_facts()))?;
         both(&world, Some(AuthorityCheck::Off))?;
         drop(bound);
         world.set_authority_check(AuthorityCheck::Remote)?;
@@ -2029,7 +2016,7 @@ mod tests {
         let window = world.log_window;
         let mut running = made.clone();
         running.log.retained_ticks = Some(window.saturating_mul(2));
-        let rules = EcsRules::from_settings(&running, facts());
+        let rules = EcsRules::from_settings(&running, test_facts());
         let start = world.version().0.saturating_add(1);
         world.open_step(
             VersionRange {
@@ -2061,7 +2048,7 @@ mod tests {
         let mut running = made.clone();
         running.authority.check = AuthorityCheck::Remote;
         let bound = world.storage_binding()?.share();
-        world.apply_rules(&EcsRules::from_settings(&running, facts()))?;
+        world.apply_rules(&EcsRules::from_settings(&running, test_facts()))?;
         assert_eq!(
             world.status()?.authority_check_waiting,
             Some(AuthorityCheck::Remote)
@@ -2086,7 +2073,7 @@ mod tests {
         let mut running = made.clone();
         running.chunk.target_bytes *= 2;
         running.log.retained_ticks = Some(world.log_window.saturating_mul(8));
-        let rules = EcsRules::from_settings(&running, facts());
+        let rules = EcsRules::from_settings(&running, test_facts());
         let cells = world.cells.clone();
         let borrowed = cells.archetypes()?;
         assert_eq!(world.apply_rules(&rules).err(), Some(EcsError::Busy));
@@ -2106,7 +2093,7 @@ mod tests {
         let before = world.log_window;
         let mut running = made.clone();
         running.log.retained_backlog_factor = made.log.retained_backlog_factor.saturating_add(1);
-        let rules = EcsRules::from_settings(&running, facts());
+        let rules = EcsRules::from_settings(&running, test_facts());
         let applied = world.apply_rules(&rules)?;
         assert!(applied.now.contains(RuleField::LogRetainedBacklogFactor));
         let window = rules
@@ -2195,7 +2182,7 @@ mod tests {
         let mut running = made.clone();
         running.chunk.spare_per_column = 2;
         running.log.retained_ticks = Some(*EcsLogSettings::RETAINED_TICKS_RANGE.start());
-        let rules = EcsRules::from_settings(&running, facts());
+        let rules = EcsRules::from_settings(&running, test_facts());
         assert!(rules.log_window() < world.log_window);
         let mut applied = Ok(RulesApplied::default());
         let allocations =
@@ -2258,7 +2245,7 @@ mod tests {
         let (_, kept) = allocations_of_steps(&mut world, made_spark, first.saturating_mul(2))?;
         let mut running = made.clone();
         running.log.retained_ticks = Some(first.saturating_mul(2));
-        world.apply_rules(&EcsRules::from_settings(&running, facts()))?;
+        world.apply_rules(&EcsRules::from_settings(&running, test_facts()))?;
         let grown = world.log_window;
         assert_eq!(grown, first.saturating_mul(2));
         let (allocations, _) = allocations_of_steps(&mut world, kept, grown.saturating_mul(2))?;
@@ -2282,11 +2269,11 @@ mod tests {
     /// read, a size by the rule on the cache unknown (amendment 25 point 34 (e)).
     #[test]
     fn the_chunk_size_resolved_once_is_the_one_the_rule_gives() -> Outcome {
-        let given = EcsRules::from_settings(&EcsSettings::default(), facts());
-        let by_rule = EcsRules::with_rules(facts());
+        let given = EcsRules::from_settings(&EcsSettings::default(), test_facts());
+        let by_rule = EcsRules::with_rules(test_facts());
         let unknown = EcsRules::with_rules(EcsFacts {
             l1d_bytes: None,
-            ..facts()
+            ..test_facts()
         });
         assert!(!unknown.chunk_rule_read_the_cache());
         for rules in [given, by_rule, unknown] {
@@ -2308,7 +2295,7 @@ mod tests {
     /// `RulesApplied` does not name it; a size given stays given (amendment 25 point 34 (d)).
     #[test]
     fn a_chunk_size_left_to_the_rule_stays_so() -> Outcome {
-        let by_rule = EcsRules::with_rules(facts());
+        let by_rule = EcsRules::with_rules(test_facts());
         assert_eq!(by_rule.chunk_target_bytes, None);
         let mut world = ring_world_of(&by_rule)?;
         // The copies the registry publishes: the chunks as the rule resolves them, the events
@@ -2316,7 +2303,7 @@ mod tests {
         let chunk = EcsSettings::of_rules(&by_rule).chunk;
         let events = EcsEventsSettings { retention_steps: 4 };
         let copies: [&dyn SettingSetValue; 2] = [&chunk, &events];
-        let drawn = EcsSettings::rules_of_copies(&by_rule, facts(), copies.into_iter())?;
+        let drawn = EcsSettings::rules_of_copies(&by_rule, test_facts(), copies.into_iter())?;
         assert_eq!(drawn.chunk_target_bytes, None);
         let applied = world.apply_rules(&drawn)?;
         assert!(!applied.fields().contains(RuleField::ChunkTargetBytes));
@@ -2327,14 +2314,14 @@ mod tests {
             chunk_target_bytes: Some(by_rule.chunk_target()),
             ..by_rule
         };
-        let drawn = EcsSettings::rules_of_copies(&given, facts(), copies.into_iter())?;
+        let drawn = EcsSettings::rules_of_copies(&given, test_facts(), copies.into_iter())?;
         assert_eq!(drawn.chunk_target_bytes, given.chunk_target_bytes);
         // A copy that gives another size gives it.
         let mut other = chunk.clone();
         other.target_bytes = by_rule.chunk_target().saturating_mul(2);
         let drawn = EcsSettings::rules_of_copies(
             &by_rule,
-            facts(),
+            test_facts(),
             [&other as &dyn SettingSetValue].into_iter(),
         )?;
         assert_eq!(drawn.chunk_target_bytes, Some(other.target_bytes));
@@ -2355,16 +2342,16 @@ mod tests {
         running.archetype.warn_tail_min_bytes = 0;
         running.events.retention_steps = 4;
         running.authority.check = AuthorityCheck::Remote;
-        let rules = EcsRules::from_settings(&running, facts());
+        let rules = EcsRules::from_settings(&running, test_facts());
         // Read back from the rules alone: the same rules.
         let back = EcsSettings::of_rules(&rules);
-        assert_eq!(EcsRules::from_settings(&back, facts()), rules);
+        assert_eq!(EcsRules::from_settings(&back, test_facts()), rules);
         // A copy of a set written over them: its fields, and only them, move.
         let mut values = EcsSettings::of_rules(&rules);
         let mut chunk = running.chunk.clone();
         chunk.spare_per_column = 5;
         assert!(values.take_copy(&chunk)?);
-        let drawn = EcsRules::from_settings(&values, facts());
+        let drawn = EcsRules::from_settings(&values, test_facts());
         assert_eq!(drawn.chunk_spare_per_column, 5);
         assert_eq!(
             EcsRules {

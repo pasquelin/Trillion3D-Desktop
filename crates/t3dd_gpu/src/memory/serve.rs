@@ -1,15 +1,17 @@
 //! The service of the objects of the device of the module, at its service point (node S3 of
 //! the main track): the objects destroyed given back once every queue passed them, the budget
 //! read and the pressure classed, the fact `gpu.memory.budget_bytes` published again when the
-//! budget the system gives changes, and the events `gpu.memory.pressure_changed` and
+//! budget the system gives changes, the events `gpu.memory.pressure_changed` and
 //! `gpu.memory.trimmed`, at most three per service point: the pressure classed anew, the trim of
-//! a critical pressure, the trims of the command. It runs only when the service of the module
-//! is asked — by a destruction, by a service point that moved a request forward while some
-//! wait, by a trim of the command, by a buffer the upload ring left that waits for the card,
-//! by any other path that queues a request or puts one back aside outside a service point —,
-//! never per image and never at rest.
+//! a critical pressure, the trims of the command; and `gpu.epoch_stalled`, once per epoch held
+//! past its delay. It runs only when the service of the module is asked — by a destruction, by a
+//! service point that moved a request forward while some wait, by a trim of the command, by a
+//! buffer the upload ring left that waits for the card, by any other path that queues a request
+//! or puts one back aside outside a service point, by the watcher at most once per
+//! `gpu.epoch.stall_ms` while images pass and at the deadline of an epoch held —, never per image
+//! and never at rest.
 
-use t3dd_base::EngineError;
+use t3dd_base::{EngineError, NS_PER_MS};
 use t3dd_command::EVENT_PAYLOAD_WORDS;
 use t3dd_ecs::ResourceWrite;
 use t3dd_journal::journal;
@@ -17,7 +19,8 @@ use t3dd_module::{FactOutbox, PrepareContext, TopicEmitter};
 use t3dd_settings::FactValue;
 use t3dd_settings::fact_names::GPU_MEMORY_BUDGET_BYTES;
 
-use crate::commands::memory::{PRESSURE_CHANGED, TRIMMED};
+use crate::backend::objects::EpochHold;
+use crate::commands::memory::{EPOCH_STALLED, PRESSURE_CHANGED, TRIMMED};
 use crate::commands::status::GpuState;
 use crate::device::GpuDevice;
 use crate::memory::budget::MemoryPressure;
@@ -41,6 +44,8 @@ pub(crate) struct ObjectService {
     pressure_changed: TopicEmitter,
     /// What emits `gpu.memory.trimmed`.
     trimmed: TopicEmitter,
+    /// What emits `gpu.epoch_stalled`.
+    epoch_stalled: TopicEmitter,
 }
 
 impl ObjectService {
@@ -59,6 +64,7 @@ impl ObjectService {
     ) -> Result<Self, EngineError> {
         let pressure_changed = context.emitter(PRESSURE_CHANGED.name)?;
         let trimmed = context.emitter(TRIMMED.name)?;
+        let epoch_stalled = context.emitter(EPOCH_STALLED.name)?;
         device.set_service_requester(context.opener().service_requester());
         device.set_kept_service_requester(context.opener().service_requester());
         // The first service point opens the background regions of the upload ring.
@@ -67,6 +73,7 @@ impl ObjectService {
             facts: context.facts_out().clone(),
             pressure_changed,
             trimmed,
+            epoch_stalled,
         })
     }
 
@@ -125,6 +132,19 @@ impl ObjectService {
             self.trimmed
                 .emit(trimmed_words(report.trim, TRIMMED_UNDER_PRESSURE));
         }
+        if let Some(hold) = report.epoch_stalled {
+            let words = stalled_words(hold);
+            journal!(
+                warn,
+                GPU_CHANNEL,
+                "the epoch {} has been held for {} ms by {} batches open, {} of them background: a guard kept out of its batch holds the releases back; nothing is given back early",
+                hold.epoch,
+                words[3],
+                hold.open_batches,
+                hold.open_background
+            );
+            self.epoch_stalled.emit(words);
+        }
         let Some(state) = state else {
             return;
         };
@@ -153,6 +173,27 @@ fn pressure_words(pressure: MemoryPressure, device: &GpuDevice) -> EventWords {
     words[1] = status.budget_bytes;
     words[2] = status.used_bytes.unwrap_or(status.taken_bytes);
     words[3] = u64::from(status.used_bytes.is_some());
+    words
+}
+
+/// Fixed (format): the fifth word of `gpu.epoch_stalled` for a delay of the batches of an image.
+const STALLED_IMAGE_BATCH: u64 = 0;
+/// Fixed (format): the fifth word of `gpu.epoch_stalled` for a delay of background batches.
+const STALLED_BACKGROUND_BATCH: u64 = 1;
+
+/// The words of `gpu.epoch_stalled` for `hold`: the epoch, the batches open, those of the
+/// background, the milliseconds held, and the sort of its delay.
+fn stalled_words(hold: EpochHold) -> EventWords {
+    let mut words = [0; EVENT_PAYLOAD_WORDS];
+    words[0] = hold.epoch;
+    words[1] = hold.open_batches;
+    words[2] = hold.open_background;
+    words[3] = hold.held.0 / NS_PER_MS;
+    words[4] = if hold.by_an_image() {
+        STALLED_IMAGE_BATCH
+    } else {
+        STALLED_BACKGROUND_BATCH
+    };
     words
 }
 

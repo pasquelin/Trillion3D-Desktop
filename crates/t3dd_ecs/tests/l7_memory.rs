@@ -5,6 +5,9 @@
 #[path = "common/machine.rs"]
 mod machine;
 
+#[path = "common/page_rules.rs"]
+mod page_rules;
+
 #[path = "l7_spatial/shared.rs"]
 #[expect(
     dead_code,
@@ -16,7 +19,7 @@ use t3dd_alloc::{TrimReport, TrimScope, declare_account};
 use t3dd_ecs::spatial::{HIERARCHY_ACCOUNT, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{TestWorld, World};
 
-use shared::{placement, rules, spawn};
+use shared::{page_rules, placement, spawn};
 
 /// Ten thousand nodes attached under one root, then all destroyed and the world trimmed: the
 /// account of the hierarchy went up with them, and comes back near where it started — the pages
@@ -27,7 +30,7 @@ use shared::{placement, rules, spawn};
 fn the_table_gives_its_memory_back() -> Result<(), Box<dyn std::error::Error>> {
     let account = declare_account(HIERARCHY_ACCOUNT)?;
     let start = account.stats().reserved_bytes;
-    let mut world = TestWorld::new(&[&SPATIAL_TYPES], &[&SPATIAL_RESOURCES], &rules())?;
+    let mut world = TestWorld::new(&[&SPATIAL_TYPES], &[&SPATIAL_RESOURCES], &page_rules())?;
     world.keep_hierarchy()?;
     let world: &mut World = &mut world;
     let spare = u64::from(world.apply_spatial_rules()?.spare_pages);

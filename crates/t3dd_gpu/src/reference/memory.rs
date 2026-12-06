@@ -22,7 +22,7 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::backend::objects::{
     CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet,
-    ObjectBackend, RegionOutcome, Released, ResourceDesc,
+    ObjectBackend, RegionOutcome, Released, ResourceDesc, ServiceNote,
 };
 use crate::memory::upload_bytes::UploadBytes;
 use crate::model::capability::GpuCapabilities;
@@ -76,6 +76,9 @@ pub(super) struct ReferenceRing {
     /// The last buffer made with the mark of the upload ring, and its bytes: the only one a
     /// switch takes.
     marked: Mutex<Option<(NativeSlot, u64)>>,
+    /// The buffer the slices come from: the first one marked, then the one switched to last;
+    /// never switched to again.
+    serving: Mutex<Option<NativeSlot>>,
     /// The step of the offsets of its slices: `GpuLimits::upload_align_bytes` of its profile.
     align: u64,
     /// Per region: its state, its generation, the count of its live slices.
@@ -123,6 +126,7 @@ impl ReferenceRing {
         Self {
             region_bytes: AtomicU64::new(sizes.upload_bytes_per_image),
             marked: Mutex::new(None),
+            serving: Mutex::new(None),
             align: u64::from(align.max(1)),
             words: (0..regions)
                 .map(|_| AtomicU64::new(ring_word(CLOSED, 0)))
@@ -284,8 +288,13 @@ impl ReferenceRing {
     }
 
     /// Notes `slot`, a buffer of `bytes` made with the mark of the upload ring.
+    /// The first one is the buffer the slices come from.
     fn note_marked(&self, slot: NativeSlot, bytes: u64) {
         *self.marked.lock().unwrap_or_else(PoisonError::into_inner) = Some((slot, bytes));
+        self.serving
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(slot);
     }
 
     /// The bytes taken in the current turn of `region`.
@@ -307,6 +316,12 @@ impl ReferenceRing {
                 what: "a ring switched to a buffer without the mark of the upload ring",
             });
         };
+        let mut serving = self.serving.lock().unwrap_or_else(PoisonError::into_inner);
+        if *serving == Some(ring) {
+            return Err(GpuError::UsageMismatch {
+                what: "a switch to the upload ring in use",
+            });
+        }
         for (moved, word) in self.words.iter().enumerate() {
             let current = word.load(Ordering::Acquire);
             // Acquire on success: the end of every slice of the turn before happens before the
@@ -354,6 +369,7 @@ impl ReferenceRing {
                 Ordering::Release,
             );
         }
+        *serving = Some(ring);
         Ok(RegionOutcome::Opened)
     }
 }
@@ -375,7 +391,7 @@ pub(super) fn objects_of(
             &sizes,
             max_rings,
             profile.memory.budget_bytes,
-        ),
+        )?,
         ReferenceRing::new(&sizes, profile.limits.upload_align_bytes),
         sizes,
     ))
@@ -383,6 +399,18 @@ pub(super) fn objects_of(
 
 impl ObjectBackend for ReferenceDevice {
     fn create(&self, request: &CreateRequest<'_>) -> Result<NativeSlot, GpuError> {
+        #[cfg(test)]
+        if let CreateRequest::Heap(desc) = request {
+            // Made as a test set it: its footprint, then the bytes past it.
+            let bytes = self
+                .trial
+                .heap_footprint(desc.bytes)
+                .saturating_add(self.trial.heap_made_past());
+            let made = crate::memory::kinds::HeapDesc { bytes, ..**desc };
+            let slot = self.objects.create(&CreateRequest::Heap(&made))?;
+            self.execution.note_shape(slot, request);
+            return Ok(slot);
+        }
         let slot = self.objects.create(request)?;
         if let CreateRequest::Buffer {
             desc,
@@ -404,9 +432,10 @@ impl ObjectBackend for ReferenceDevice {
         self.execution.release(slot, &self.objects)
     }
 
-    fn service(&self) {
+    fn service(&self) -> ServiceNote {
         self.readback.service(&self.objects);
         self.settle_reserves();
+        self.service_note()
     }
 
     fn is_ready(&self, _slot: NativeSlot) -> bool {
@@ -418,7 +447,19 @@ impl ObjectBackend for ReferenceDevice {
     }
 
     fn footprint(&self, resource: ResourceDesc<'_>) -> Result<Footprint, GpuError> {
-        self.objects.footprint(resource)
+        let footprint = self.objects.footprint(resource)?;
+        #[cfg(test)]
+        if let ResourceDesc::Heap(desc) = resource {
+            return Ok(Footprint {
+                bytes: self.trial.heap_footprint(desc.bytes),
+                align: self.trial.heap_round(),
+            });
+        }
+        Ok(footprint)
+    }
+
+    fn heap_bytes(&self, heap: NativeSlot) -> Result<u64, GpuError> {
+        self.objects.heap_bytes(heap)
     }
 
     fn memory(&self) -> MemoryReading {

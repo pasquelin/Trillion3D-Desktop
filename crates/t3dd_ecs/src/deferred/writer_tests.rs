@@ -4,15 +4,21 @@
 use core::any::TypeId;
 use core::sync::atomic::Ordering;
 
+#[path = "../../tests/common/read_value.rs"]
+mod read_value;
+
+use read_value::read;
+
 use crate::deferred::SystemId;
 use crate::deferred::lanes::{BlockSpan, Writer, WriterId};
 use crate::deferred::writer::{CACHED_TYPES, KeyCache, ValueCache};
 use crate::entity::{BundleVisitor, ComponentBundle};
 use crate::registry::decl::BundleValue;
+use crate::registry::rules::test_facts;
 use crate::settings::CACHED_TYPES_MOST;
 use crate::{
-    Component, ComponentDecl, ComponentKey, ComponentSet, EcsError, EcsFacts, EcsRules,
-    ReflectedValues, TypeRegistry, World,
+    Component, ComponentDecl, ComponentKey, ComponentSet, EcsError, EcsRules, ReflectedValues,
+    TypeRegistry, World,
 };
 
 /// A position: a value of a column.
@@ -38,15 +44,7 @@ fn writes_world() -> Result<(World, WriterId), EcsError> {
 fn world_of(set: &'static ComponentSet) -> Result<(World, WriterId), EcsError> {
     let mut registry = TypeRegistry::new();
     registry.declare(set);
-    let facts = EcsFacts {
-        l1d_bytes: Some(128 * 1024),
-        page_bytes: 4 * 1024,
-        allowed_bytes: 16 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 8 << 30,
-        max_backlog_ticks: 16,
-        step_nanos: 8_333_333,
-    };
+    let facts = test_facts();
     let mut world = World::new(&registry.freeze()?, &EcsRules::with_rules(facts))?;
     world.set_lanes(1)?;
     let writer = world.add_writer(SystemId(t3dd_tasks::NodeRank(1)))?;
@@ -224,18 +222,6 @@ fn a_task_stops_at_the_first_block_that_fails() -> Result<(), EcsError> {
     assert_eq!(called, [2]);
     assert_eq!(world.write_queued_now()?.created, 3);
     Ok(())
-}
-
-/// The value of `T` of `entity`.
-fn read<T: Component + t3dd_reflect::Reflect + Copy>(
-    world: &World,
-    entity: crate::EntityHandle,
-) -> Result<T, EcsError> {
-    let key = world.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
-    let value = world.read_reflected(entity, key)?;
-    t3dd_reflect::value_as::<T>(&*value)
-        .copied()
-        .ok_or(EcsError::WrongType)
 }
 
 /// Whether the queue of the values of `T` in the lane 0 of `writer` is borrowed elsewhere.

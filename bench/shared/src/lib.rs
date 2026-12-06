@@ -62,7 +62,10 @@ mod cpu;
 mod date;
 mod load_limit;
 mod noise;
+mod profile;
 mod split_mix;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 mod thermal;
 mod variables;
 mod variant;
@@ -71,7 +74,7 @@ pub use clock::{
     DEFAULT_CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES, MOST_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR,
     clock_step_ns,
 };
-pub use cpu::{AtLevel, CpuLevel, at_level, machine_cpu};
+pub use cpu::{AtLevel, CpuLevel, at_level, check_no_debug_assertions, machine_cpu};
 pub use date::{rfc3339_utc, utc_now, utc_stamp};
 pub use load_limit::{
     CoreLevels, DEFAULT_SAME_LEVEL_PERCENT, DERIVED, LEAST_LOAD_LIMIT_PERCENT, LoadLimit,
@@ -82,6 +85,7 @@ pub use noise::{
     MOST_NOISE_IQR_PERMILLE, noise_gap, noise_gap_of_means, noise_iqrs, noise_rule_text,
     noise_rule_text_with_the_clock, noise_threshold,
 };
+pub use profile::{PINNED_RELEASE, PINNED_RELEASE_STRIP, pinned_release_stripped};
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
 pub use split_mix::SplitMix64;
@@ -89,7 +93,7 @@ pub use variables::{
     BUILD_CHANGING_VARIABLES, BUILD_LOG_VARIABLES, BUILD_SITUATING_VARIABLES,
     BUILD_VARIABLE_GROUPS, BUILD_VARIABLE_PREFIXES, C_BUILD_VARIABLES, GIT_REDIRECTING_VARIABLES,
     JOB_SHARING_VARIABLES, LEFT_OUT_BY_RUST_ONLY_BENCHES, SHELL_PLAIN_PUNCTUATION, VariableTest,
-    build_environment, changes_a_build, is_build_variable, situates_a_build, sort_environment,
+    changes_a_build, is_build_variable, situates_a_build, sort_environment,
 };
 pub use variant::{VariantOutput, variant_name};
 
@@ -593,6 +597,33 @@ pub struct MachineSettings {
     noise_iqr_permille: u64,
 }
 
+/// The environment of this process as a bench stops on it (`environment_or_stop`): what
+/// its builds would see.
+pub fn build_environment_or_stop(
+    refuses: VariableTest,
+    records: VariableTest,
+    what: &str,
+) -> Result<Map<String, Value>, Stop> {
+    environment_or_stop(variables::process_environment(), refuses, records, what)
+}
+
+/// [`sort_environment`] on `variables` as a bench stops on it: the variables `refuses` names
+/// stop the run, by name, as a usage error that says they would change `what` (the builds of
+/// the bench, in its words); those `records` names are recorded, sorted by name.
+fn environment_or_stop(
+    variables: Vec<(String, String)>,
+    refuses: VariableTest,
+    records: VariableTest,
+    what: &str,
+) -> Result<Map<String, Value>, Stop> {
+    sort_environment(variables, refuses, records).map_err(|changing| {
+        Stop::Usage(format!(
+            "these variables would change {what}; unset them: {}",
+            changing.join(", ")
+        ))
+    })
+}
+
 /// Where the settings are read: the text of a variable, `None` when it is unset. The
 /// environment for a run, the arguments of the build-time tool for its series, a table for a
 /// test.
@@ -610,6 +641,18 @@ pub fn setting_text(name: &str) -> Result<Option<String>, Stop> {
 /// A whole-number setting, at least `least`.
 pub fn whole_setting(name: &str, default: u64, least: u64) -> Result<u64, Stop> {
     whole_setting_in(&setting_text, name, default, least)
+}
+
+/// A whole-number setting whose default depends on the mode: `measure` for a measure,
+/// `in_trial` for a trial (`--trial`); at least `least`.
+pub fn mode_setting(
+    name: &str,
+    trial: bool,
+    measure: u64,
+    in_trial: u64,
+    least: u64,
+) -> Result<u64, Stop> {
+    whole_setting(name, if trial { in_trial } else { measure }, least)
 }
 
 /// [`whole_setting`], read from `lookup`.
@@ -2510,16 +2553,27 @@ fn declared<'a>(source: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// The `q` quantile of `sorted` values (`q` in [0, 1]), interpolated between the two nearest
-/// ranks; 0 when there is none.
+/// ranks. Not a number when there is none: an empty series has no quantile, and a figure of 0
+/// would read as one; a result writes it `null` (`serde_json` writes no number for it), beside
+/// the count of the series.
 pub fn quantile(sorted: &[f64], q: f64) -> f64 {
     if sorted.is_empty() {
-        return 0.0;
+        return f64::NAN;
     }
     let at = q * (sorted.len() - 1) as f64;
     // Whole numbers already, between 0 and the last rank (`q` is in [0, 1]): the conversions
     // drop nothing.
     let (low, high) = (at.floor() as usize, at.ceil() as usize);
     sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
+}
+
+/// The mean of `values`. Not a number when there is none, as [`quantile`]: a result writes it
+/// `null`, never a figure of 0.
+pub fn mean(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        return f64::NAN;
+    }
+    values.iter().sum::<f64>() / values.len() as f64
 }
 
 /// What the measured program of a bench was compiled for, as it describes itself
@@ -2552,8 +2606,9 @@ pub fn build_description() -> Value {
 pub struct ParamsReader<'a>(pub &'a Value);
 
 impl<'a> ParamsReader<'a> {
-    /// The field `key`, read by `read`; `kind` names what it must be, for the error.
-    fn one<T>(
+    /// The field `key`, read by `read`; `kind` names what it must be, for the error. A reading
+    /// of a type of the program's own goes through it.
+    pub fn field<T>(
         &self,
         key: &str,
         kind: &str,
@@ -2566,22 +2621,45 @@ impl<'a> ParamsReader<'a> {
         read(field).ok_or_else(|| format!("--params: '{key}' is not {kind}"))
     }
 
+    /// The list `key`, each value read by `read`; `kind` names what each must be, for the error.
+    pub fn list<T>(
+        &self,
+        key: &str,
+        kind: &str,
+        read: impl Fn(&'a Value) -> Option<T>,
+    ) -> Result<Vec<T>, String> {
+        self.field(key, "a list", Value::as_array)?
+            .iter()
+            .map(|v| {
+                read(v).ok_or_else(|| format!("--params: '{key}' holds a value that is not {kind}"))
+            })
+            .collect()
+    }
+
     /// A whole number.
     pub fn whole(&self, key: &str) -> Result<u64, String> {
-        self.one(key, "a whole number", Value::as_u64)
+        self.field(key, "a whole number", Value::as_u64)
+    }
+
+    /// A list of whole numbers.
+    pub fn wholes(&self, key: &str) -> Result<Vec<u64>, String> {
+        self.list(key, "whole", Value::as_u64)
+    }
+
+    /// A text.
+    pub fn text(&self, key: &str) -> Result<String, String> {
+        self.field(key, "text", owned_text)
     }
 
     /// A list of texts.
     pub fn texts(&self, key: &str) -> Result<Vec<String>, String> {
-        self.one(key, "a list", Value::as_array)?
-            .iter()
-            .map(|v| {
-                v.as_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| format!("--params: '{key}' holds a value that is not text"))
-            })
-            .collect()
+        self.list(key, "text", owned_text)
     }
+}
+
+/// The text of a value that is one.
+fn owned_text(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -2608,6 +2686,74 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_or_malformed_param_is_an_error() {
+        let v = json!({ "n": 3, "list": [1, 2], "name": "x", "names": ["a"], "bad": [-1] });
+        let r = ParamsReader(&v);
+        assert_eq!(r.whole("n"), Ok(3));
+        assert_eq!(r.wholes("list"), Ok(vec![1, 2]));
+        assert_eq!(r.text("name"), Ok("x".to_owned()));
+        assert_eq!(r.texts("names"), Ok(vec!["a".to_owned()]));
+        assert_eq!(
+            r.whole("missing"),
+            Err("--params lacks 'missing'".to_owned())
+        );
+        assert_eq!(
+            r.whole("name"),
+            Err("--params: 'name' is not a whole number".to_owned())
+        );
+        assert_eq!(
+            r.wholes("bad"),
+            Err("--params: 'bad' holds a value that is not whole".to_owned())
+        );
+        assert_eq!(
+            r.texts("list"),
+            Err("--params: 'list' holds a value that is not text".to_owned())
+        );
+        assert_eq!(r.texts("n"), Err("--params: 'n' is not a list".to_owned()));
+        assert_eq!(r.text("n"), Err("--params: 'n' is not text".to_owned()));
+    }
+
+    #[test]
+    fn a_mode_setting_takes_the_default_of_its_mode() {
+        // A name no run sets: each mode's default, then refused under its least.
+        let unset = "T3DD_BENCH_RUNNER_TEST_NEVER_SET";
+        assert!(matches!(mode_setting(unset, false, 30, 3, 1), Ok(30)));
+        assert!(matches!(mode_setting(unset, true, 30, 3, 1), Ok(3)));
+        assert!(matches!(
+            mode_setting(unset, true, 30, 3, 5),
+            Err(Stop::Usage(m)) if m == format!("{unset} must be at least 5, not 3")
+        ));
+    }
+
+    #[test]
+    fn a_variable_that_would_change_a_build_stops_the_run_by_name() {
+        // A table of its own: the names of the machine's environment differ by system.
+        let what = "the build behind the bench's level and profile";
+        let table = || {
+            [
+                ("RUSTFLAGS", "-Ctarget-cpu=native"),
+                ("HOME", "/h"),
+                ("CARGO_HOME", "/c"),
+            ]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .to_vec()
+        };
+        let refuses: VariableTest = |name| name == "RUSTFLAGS" || name == "CARGO_HOME";
+        assert_eq!(
+            environment_or_stop(table(), |_| false, |name| name == "HOME", what).ok(),
+            json!({ "HOME": "/h" }).as_object().cloned()
+        );
+        match environment_or_stop(table(), refuses, |_| true, what) {
+            Err(Stop::Usage(message)) => assert_eq!(
+                message,
+                format!("these variables would change {what}; unset them: CARGO_HOME, RUSTFLAGS")
+            ),
+            Err(stop) => panic!("not a usage error: {}", stop.message()),
+            Ok(recorded) => panic!("RUSTFLAGS and CARGO_HOME not refused: {recorded:?}"),
+        }
+    }
+
+    #[test]
     fn quantiles_are_interpolated_between_ranks() {
         let sorted = [1.0, 2.0, 3.0, 4.0, 5.0];
         assert_eq!(quantile(&sorted, 0.5), 3.0);
@@ -2615,19 +2761,23 @@ mod tests {
         assert!((quantile(&sorted, 0.99) - 4.96).abs() < 1e-9);
         assert_eq!(quantile(&[1.0, 2.0], 0.5), 1.5);
         assert_eq!(quantile(&[7.0], 0.99), 7.0);
-        assert_eq!(quantile(&[], 0.5), 0.0);
+        let thousand: Vec<f64> = (0..1000).map(f64::from).collect();
+        assert!((quantile(&thousand, 0.999) - 998.001).abs() < 1e-9);
     }
 
+    /// An empty series has no quantile and no mean: not a number, which a result writes
+    /// `null`, never a figure of 0.
     #[test]
-    fn a_missing_or_malformed_param_is_an_error() {
-        let params = json!({ "n": 3, "names": ["a", "b"], "bad": ["a", 2] });
-        let r = ParamsReader(&params);
-        assert_eq!(r.whole("n"), Ok(3));
-        assert!(r.whole("missing").is_err());
-        assert!(r.whole("names").is_err());
-        assert_eq!(r.texts("names"), Ok(vec!["a".to_owned(), "b".to_owned()]));
-        assert!(r.texts("bad").is_err());
-        assert!(r.texts("n").is_err());
+    fn an_empty_series_has_no_quantile_and_no_mean() {
+        for q in [0.0, 0.25, 0.5, 0.99, 1.0] {
+            assert!(quantile(&[], q).is_nan(), "{q}");
+        }
+        assert!(mean(&[]).is_nan());
+        assert_eq!(mean(&[1.0, 2.0, 6.0]), 3.0);
+        assert_eq!(
+            json!({ "p50": quantile(&[], 0.5), "mean": mean(&[]) }),
+            json!({ "p50": null, "mean": null })
+        );
     }
 
     /// The description names the build this test is: its debug assertions, its architecture,

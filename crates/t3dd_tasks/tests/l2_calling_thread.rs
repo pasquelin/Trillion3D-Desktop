@@ -137,7 +137,11 @@ fn a_frame_task_elsewhere_reads_as_a_frame_task() {
         }
         let mut readings = Vec::new();
         let came = until(|| {
-            me.pump(PUMP_BUDGET);
+            // A refused pump (it cannot be: this thread runs no task) never ends the wait,
+            // which then fails at its limit.
+            if me.pump(PUMP_BUDGET).is_err() {
+                return false;
+            }
             if let Ok(mut taken) = BOUND_READINGS.lock() {
                 readings.append(&mut taken);
             }

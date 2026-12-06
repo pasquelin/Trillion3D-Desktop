@@ -112,6 +112,8 @@ pub struct ResourceEntry {
     pub held_by: u32,
     /// For a heap, whether it is a block of the device's own.
     pub block: bool,
+    /// For a heap, the bytes the API made of it; `None` for a buffer or a texture.
+    pub taken_bytes: Option<u64>,
 }
 
 /// What the resources hold, by one key, as `gpu.memory.status` takes it (`by`).
@@ -164,6 +166,9 @@ pub struct MemoryReport {
     pub heaps: u32,
     /// The tables the limit of the card brought under the size asked, and what was asked.
     pub card_limited: CardLimited,
+    /// The heaps the API made of other bytes than their footprint since the opening, each said
+    /// in the journal.
+    pub heaps_past_footprint: u64,
 }
 
 /// Fixed (structure): where the sort starts in a cursor of `gpu.resource.list`, after the
@@ -191,6 +196,7 @@ impl GpuDevice {
             textures,
             heaps,
             card_limited: objects.sizes.card_limited,
+            heaps_past_footprint: objects.budget.heaps_past_footprint(),
         }
     }
 
@@ -455,6 +461,7 @@ impl GpuDevice {
                         retiring: held.retiring,
                         held_by: held.dependants,
                         block: held.info.block.is_some(),
+                        taken_bytes: Some(held.info.taken),
                     },
                     None,
                 ),
@@ -502,6 +509,7 @@ fn resource_entry(
         retiring: held.retiring,
         held_by: held.dependants,
         block: false,
+        taken_bytes: None,
     }
 }
 
@@ -695,6 +703,9 @@ pub(crate) struct MemoryStatusResult {
     pub(crate) heaps: u32,
     /// The tables the limit of the card brought under the size asked.
     pub(crate) card_limited: CardLimitedResult,
+    /// The heaps the API made of other bytes than their footprint since the opening, each said
+    /// in the journal (channel `gpu`).
+    pub(crate) heaps_past_footprint: u64,
     /// The upload ring.
     pub(crate) upload: UploadResult,
     /// The rings of reading back.
@@ -790,6 +801,9 @@ pub(crate) struct ResourceLine {
     pub(crate) held_by: u32,
     /// Whether it is a block of the device's own heaps.
     pub(crate) block: bool,
+    /// For a heap, the bytes the API made of it (`bytes`: those asked); absent for a buffer or
+    /// a texture.
+    pub(crate) taken_bytes: Option<u64>,
 }
 
 /// What `gpu.resource.list` answers.
@@ -948,6 +962,7 @@ pub(crate) fn memory_status_of(
             resource_slots: report.card_limited.resource_slots,
             sampler_slots: report.card_limited.sampler_slots,
         },
+        heaps_past_footprint: report.heaps_past_footprint,
         upload: UploadResult {
             regions: ring.regions(),
             region_bytes: ring.region_bytes(),
@@ -1014,6 +1029,7 @@ fn line_of(entry: &ResourceEntry) -> ResourceLine {
         .to_owned(),
         held_by: entry.held_by,
         block: entry.block,
+        taken_bytes: entry.taken_bytes,
     }
 }
 
@@ -1223,7 +1239,9 @@ mod set {
     /// pressure 0 normal, 1 warning, 2 critical, `bytes` the memory in use as the system says
     /// it when `used_read` is 1, else what the engine took itself; for `gpu.memory.trimmed`,
     /// `{given_back_bytes, refused_blocks, by_command, 0, 0, 0}`, `by_command` 0 for the trim of
-    /// a critical pressure and 1 for the trims of `gpu.memory.trim`.
+    /// a critical pressure and 1 for the trims of `gpu.memory.trim`; for `gpu.epoch_stalled`,
+    /// `{epoch, open_batches, open_background, held_ms, kind, 0}`, `kind` 0 for a delay of the
+    /// batches of an image and 1 for a delay of background batches.
     #[t3dd_command::command_result]
     #[reflect(name = "gpu.event_words", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
@@ -1254,6 +1272,18 @@ mod set {
     /// nothing.
     #[event_topic(name = "gpu.memory.trimmed")]
     pub(crate) type Trimmed = GpuEventWords;
+
+    /// An epoch of the device was held past its delay.
+    ///
+    /// A token kept out of its batch holds the releases back, and nothing is given back early.
+    /// Said once per epoch, at the first service point that reads it held past
+    /// `gpu.epoch.stall_ms` while a batch of an image is open, or past
+    /// `gpu.epoch.background_stall_ms` while only background batches are: the epoch, the batches
+    /// that hold it, how long, and the sort of the delay. A service point follows at most
+    /// `gpu.epoch.stall_ms` after another while images pass, with or without a destruction
+    /// waiting; `gpu.status` says the same under `epochs`.
+    #[event_topic(name = "gpu.epoch_stalled")]
+    pub(crate) type EpochStalled = GpuEventWords;
 
     /// Give back now the empty blocks of the device's own heaps; answers what was given back.
     ///
@@ -1327,4 +1357,4 @@ mod set {
     }
 }
 
-pub(crate) use set::{PRESSURE_CHANGED, SET, TRIMMED};
+pub(crate) use set::{EPOCH_STALLED, PRESSURE_CHANGED, SET, TRIMMED};

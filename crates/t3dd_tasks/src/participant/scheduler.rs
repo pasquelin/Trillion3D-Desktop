@@ -22,7 +22,7 @@ use t3dd_topology::{
 use super::attached::{AttachedRole, AttachedThread, attach};
 use super::perf_hint::{PerfHintMessage, PerfHintSession, PerfHintSink, PerfHintState};
 use super::post::{Placed, Poster, post, post_to_inbox};
-use super::rest::{at_rest, begin_wait, write_stop};
+use super::rest::{at_rest, end_wait, pose_wait, waiter_to_wake, write_stop};
 use super::take::{SleeperWork, sleeper_work};
 use super::throttle::{Throttle, ThrottleReading};
 use super::worker::spawn_worker;
@@ -132,6 +132,12 @@ pub struct SchedulerStatus {
     pub occupied_units: u32,
     /// Whether the counters count.
     pub counters_on: bool,
+    /// The panics of the application the frontiers of the workers caught (§3.24 « 1 bis »):
+    /// taken up, the worker went on, unless `task.panic.on_system` is `stop`. Always counted.
+    pub worker_panics_application: u64,
+    /// The panics of the engine, or of a site no guard covers, the frontiers of the workers
+    /// caught: never taken up, the worker left. Always counted.
+    pub worker_panics_engine: u64,
     /// The lists of waiting tasks of the graphs grown during a run, every queue full and the
     /// room reserved full too.
     pub graph_spill_growths: u64,
@@ -181,7 +187,8 @@ pub struct TaskHandle {
 /// The scheduler.
 pub struct Scheduler {
     pub(crate) shared: Arc<Shared>,
-    stopped: bool,
+    /// Whether the stop is written: swapped once, by the first stop.
+    stopped: AtomicBool,
 }
 
 /// `count`, or the rule's `auto`.
@@ -495,8 +502,7 @@ fn refresh_budgets(shared: &Shared) {
 /// measure read) before that read, as the waiter orders its flag before its look at the
 /// condition: one of the two always sees the other.
 pub(crate) fn wake_waiter(shared: &Shared) {
-    core::sync::atomic::fence(Ordering::SeqCst);
-    if shared.waiter_waits.load(Ordering::SeqCst) {
+    if waiter_to_wake::<Hardware>(&shared.waiter_waits) {
         unpark_waiter(shared);
     }
 }
@@ -509,11 +515,18 @@ pub(crate) fn unpark_waiter(shared: &Shared) {
     }
 }
 
-/// The calling thread waits for the workers from here on (the stop): written before it
-/// writes the stop, whose barrier orders it before every look at what it waits for.
-fn begin_waiting(shared: &Shared) {
-    *lock(&shared.waiter) = Some(std::thread::current());
-    begin_wait::<Hardware>(&shared.waiter_waits);
+/// The calling thread waits for the workers from here on (a stop), if no other thread waits
+/// already: its place of waiter, then its wait posed with its own barrier, before every look at
+/// what it waits for. Whether it waits: one thread waits at a time, under the ordinary lock of
+/// the place, off the frame.
+fn begin_waiting(shared: &Shared) -> bool {
+    let mut waiter = lock(&shared.waiter);
+    if shared.waiter_waits.load(Ordering::SeqCst) {
+        return false;
+    }
+    *waiter = Some(std::thread::current());
+    pose_wait::<Hardware>(&shared.waiter_waits);
+    true
 }
 
 /// A worker of `family` took its place and waits at the gate: the start waits for those of
@@ -558,6 +571,8 @@ pub(crate) fn calibrate(shared: &Shared, ponger: usize) {
         shared.rules.fallback_percentile,
         shared.rules.max_duration,
     );
+    #[cfg(test)]
+    shared.throttle.hold_calibration_point();
     shared.calibration_roles.store(0, Ordering::Release);
     wake_waiter(shared);
 }
@@ -566,6 +581,12 @@ pub(crate) fn calibrate(shared: &Shared, ponger: usize) {
 #[inline]
 fn perf_hint_live(shared: &Shared) -> bool {
     shared.perf_hint_state.load(Ordering::Acquire) == PerfHintState::Active.to_u8()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The stops of this thread that posed their wait.
+    static STOPS_THAT_WAITED: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
 
 /// Parks the calling thread until `done` says so, woken by `wake_waiter`.
@@ -602,6 +623,9 @@ impl Scheduler {
         provider: Box<dyn ThreadProvider>,
     ) -> Result<Scheduler, TaskError> {
         super::check::check_config(config)?;
+        // The hook of panics, always, whatever `task.panic.capture_backtrace` says: it counts
+        // the panics the frontier of a worker reads (§3.24 « 1 bis »). Once for the process.
+        crate::diagnostics::install_panic_hook();
         let (resolved, participants) = resolve_judged(
             config,
             &config.worker_rules,
@@ -746,7 +770,7 @@ impl Scheduler {
             lanes,
             timers: crate::timer::TimerTable::new(&config.timers),
             jobs: crate::job::JobTable::new(&config.jobs, places, reserved, lane_cases),
-            signals: crate::diagnostics::TaskSignals::new(config),
+            signals: crate::diagnostics::TaskSignals::new(config, places),
             priming: crate::priming::PrimingTable::new(config.priming_max_entries),
         });
         tune(&shared.tunables, config, &resolved);
@@ -754,13 +778,19 @@ impl Scheduler {
         shared.throttle.refresh_factor(&shared);
         let scheduler = Scheduler {
             shared,
-            stopped: false,
+            stopped: AtomicBool::new(false),
         };
         for (family, size) in [
             (Family::Frame, counts.frame),
             (Family::Service, counts.service),
         ] {
-            scheduler.grow(family, size, &resolved)?;
+            if let Err(error) = scheduler.grow(family, size, &resolved) {
+                // The start ends here, the waiter of its own wait: it takes it off, as a stop
+                // that posed its wait does, so that the stop of the drop that follows waits for
+                // the workers it started.
+                end_wait::<Hardware>(true, &scheduler.shared.waiter_waits);
+                return Err(error);
+            }
             set_wanted(&scheduler.shared.tunables, family, size, config);
         }
         scheduler.calibrate_at_start();
@@ -771,7 +801,8 @@ impl Scheduler {
 
     /// Opens the gate of the workers, calibrates the spinning on two of them, then — after
     /// it, never with it — calibrates the loop of the probe and measures the ratio of the
-    /// levels with every worker and this thread.
+    /// levels with every worker and this thread. A start that may not wait leaves the loop and
+    /// the measure to its workers of frame at rest, after the spinning.
     fn calibrate_at_start(&self) {
         let shared = &self.shared;
         // The workers of frame only: they calibrate the spinning. A worker of service joins
@@ -789,7 +820,13 @@ impl Scheduler {
             .filter(|place| shared.slots[*place].occupant() == Occupant::FrameWorker)
             .collect();
         let started = u32::try_from(frame.len()).unwrap_or(u32::MAX);
-        if shared.provider.caller_may_block() {
+        // The start waits as any wait of the scheduler: never inside a task nor on a worker,
+        // where it waits for none of its workers and leaves the calibration and the measure to
+        // them, at rest.
+        let may_block = shared.provider.caller_may_block();
+        let refused = may_block && super::caller::refuse_wait(None).is_err();
+        let may_wait = may_block && !refused;
+        if may_wait {
             park_until(|| shared.ready.load(Ordering::Acquire) >= started);
         }
         let calibrating = frame.len() > 1 && shared.rules.round_trips > 0;
@@ -803,16 +840,35 @@ impl Scheduler {
         for place in &workers {
             super::unpark_participant(shared, *place);
         }
-        if calibrating && shared.provider.caller_may_block() {
+        if calibrating && may_wait {
             park_until(|| shared.calibration_roles.load(Ordering::Acquire) == 0);
         }
-        shared.throttle.calibrate_length(shared);
+        if may_wait || frame.is_empty() {
+            shared.throttle.calibrate_length(shared);
+        } else {
+            // Not waited for, the spinning may be calibrated now between two workers of frame:
+            // the loop of the probe is calibrated after it, by one of them at rest, never with
+            // it, nor on this thread. The probe off, nothing is asked: a probe turned on later
+            // is calibrated by the settings that turn it on.
+            shared.throttle.ask_length();
+        }
         shared.throttle.refresh_factor(shared);
         shared.throttle.reserve_places();
-        if !workers.is_empty()
-            && shared.provider.caller_may_block()
-            && shared.throttle.measure_needed(shared)
-        {
+        if refused {
+            t3dd_journal::journal!(
+                info,
+                "task",
+                "the scheduler starts from a task or on a worker: it waits for none of its workers; the spinning and the loop of the probe are calibrated and the ratio of the levels measured later, at rest"
+            );
+        }
+        if workers.is_empty() {
+            return;
+        }
+        if !may_wait {
+            // Asked, never played here: a worker of frame at rest launches it once the
+            // calibration of the spinning ended, never with it.
+            shared.throttle.ask_measure(shared);
+        } else if shared.throttle.measure_needed(shared) {
             let wanted = level_ratio_participants(&lock(&shared.topology)).count;
             let joining = u32::try_from(workers.len() + 1).unwrap_or(u32::MAX);
             // This thread reads the measure itself: never a worker of a low class kept off the
@@ -1017,6 +1073,7 @@ impl Scheduler {
         shared.throttle.configure(shared, config.throttle);
         shared.graphs.tunables.apply(&config.graph);
         shared.timers.apply(&config.timers);
+        shared.lanes.apply(&config.lanes);
         crate::job::JobTable::apply(shared, &config.jobs);
         let after = resolved.counts;
         // Each family is applied, even when the other fails; a growth that fails part way
@@ -1295,7 +1352,7 @@ impl Scheduler {
     ///
     /// # Errors
     ///
-    /// `task.lane_table_full`, `task.stopping`.
+    /// `task.lane_table_full`, `task.lane_too_large`, `task.stopping`.
     pub fn open_lane(&self, spec: LaneSpec) -> Result<Lane, TaskError> {
         crate::lane::open_lane(&self.shared, spec)
     }
@@ -1416,6 +1473,7 @@ impl Scheduler {
             }
         }
         let level = shared.throttle.level_report();
+        let [worker_panics_application, worker_panics_engine] = shared.signals.all_worker_panics();
         SchedulerStatus {
             counts: self.worker_counts(),
             live_workers: shared.live_workers.load(Ordering::Acquire),
@@ -1439,6 +1497,8 @@ impl Scheduler {
             throttle: shared.throttle.reading(shared),
             occupied_units: shared.threads.occupying(),
             counters_on: shared.counting(),
+            worker_panics_application,
+            worker_panics_engine,
             graph_spill_growths: shared.graphs.spill_growths.load(Ordering::Relaxed),
             graph_tail_handoffs: shared.graphs.tail_handoffs.load(Ordering::Relaxed),
             inbox_waiting,
@@ -1464,42 +1524,68 @@ impl Scheduler {
     /// `StopReport::workers_left` counts it. The jobs in steps and the boxed tasks still
     /// queued are dropped by the stop, never run; the other tasks still queued, which hold
     /// only words, go with the last holder of the scheduler's state.
-    pub fn stop(mut self) -> StopReport {
-        self.stop_workers()
+    ///
+    /// Asked inside a task or on a worker — of this scheduler or another —, the stop never
+    /// waits for itself: it waits for no worker, returns at once, and `workers_left` counts each
+    /// worker still in place, the calling thread included when it is one; each leaves by its
+    /// own way at its next turn. Dropping the last handle of the scheduler stops it the same way.
+    pub fn stop(self) -> StopReport {
+        self.stop_here()
     }
 
-    /// Signals the stop, wakes everyone, waits when it may.
-    fn stop_workers(&mut self) -> StopReport {
+    /// Stops the scheduler from the calling thread, whatever other handles of it live: writes
+    /// the stop — again, if another thread wrote it — then, when this thread may wait, wakes the
+    /// workers and waits as `stop` does, even when another thread that did not wait wrote the
+    /// stop before; then drops what the stop drops. One thread waits at a time: a second call
+    /// during a wait returns its report at once. The drop of the scheduler after it has nothing
+    /// left to do.
+    pub fn stop_here(&self) -> StopReport {
         let shared = &self.shared;
-        if !self.stopped {
-            self.stopped = true;
-            // A thread that may not block waits for nobody: no wait said, no look.
-            let may_block = shared.provider.caller_may_block();
-            if may_block {
-                begin_waiting(shared);
-            }
-            write_stop::<Hardware>(&shared.stopping);
+        // The stop never waits for itself: inside a task or on a worker, it waits for nobody,
+        // as no wait of the scheduler is ever served there.
+        let may_block = shared.provider.caller_may_block();
+        let refused = may_block && super::caller::refuse_wait(None).is_err();
+        let waits = may_block && !refused && begin_waiting(shared);
+        #[cfg(test)]
+        if waits {
+            STOPS_THAT_WAITED.with(|count| count.set(count.get() + 1));
+        }
+        // Each call writes the stop before its first look, not the first alone: a stop that
+        // waits behind a first one kept off the cores between its turn and its write would else
+        // leave a worker of service seen at rest, which goes back to work not seeing the stop.
+        // Written again, it changes nothing.
+        write_stop::<Hardware>(&shared.stopping);
+        let first = !self.stopped.swap(true, Ordering::AcqRel);
+        if first {
             // After the stop and its barrier: the priming tasks leave the table.
             crate::priming::clear(shared);
             shared.gate_open.store(true, Ordering::Release);
-            // The first look, before the wakes below: a worker of service woken first would
-            // take its mark off, and be waited for until it leaves.
-            let left = may_block.then(|| {
-                let mut left = vec![false; shared.worker_places];
-                look_at_workers(shared, &mut left);
-                left
-            });
+        }
+        // The first look, before the wakes below: a worker of service woken first would take
+        // its mark off, and be waited for until it leaves.
+        let left = waits.then(|| {
+            let mut left = vec![false; shared.worker_places];
+            look_at_workers(shared, &mut left);
+            left
+        });
+        // A stop that waits wakes the workers itself, even behind a first one: that one may be
+        // kept off the cores before its wakes, and the wait would hang on it. Woken twice, a
+        // worker sees the same stop.
+        if first || waits {
             wake_all(shared);
             for place in 0..shared.worker_places {
                 super::unpark_participant(shared, place);
             }
-            if let Some(mut left) = left {
-                // Each wake looks again: a worker of service at work is waited for until its
-                // task ends — it then poses its mark and wakes this thread — not until it leaves.
-                park_until(|| look_at_workers(shared, &mut left));
-            }
-            // Nobody waits any more: a worker of service that leaves later wakes no one.
-            shared.waiter_waits.store(false, Ordering::SeqCst);
+        }
+        if let Some(mut left) = left {
+            // Each wake looks again: a worker of service at work is waited for until its task
+            // ends — it then poses its mark and wakes this thread — not until it leaves.
+            park_until(|| look_at_workers(shared, &mut left));
+        }
+        // Nobody waits any more, if this stop waited: a worker of service that leaves later
+        // wakes no one. A stop that did not wait leaves the wait of another as it is.
+        end_wait::<Hardware>(waits, &shared.waiter_waits);
+        if first || waits {
             // The jobs in steps left in the table, and the boxed tasks left queued, fall now,
             // not with the shared state, which one of them may hold; whoever waits for a boxed
             // task dropped is woken, and reads it finished.
@@ -1508,9 +1594,18 @@ impl Scheduler {
                 .pool
                 .drop_left(|waiter| super::unpark_participant(shared, waiter));
         }
-        StopReport {
+        let report = StopReport {
             workers_left: workers_in_place(shared),
+        };
+        if first && refused {
+            t3dd_journal::journal!(
+                info,
+                "task",
+                "the scheduler stops from one of its threads or from a task: it waits for no worker, {} still in place",
+                report.workers_left
+            );
         }
+        report
     }
 }
 
@@ -1550,7 +1645,10 @@ fn holds_worker(slot: &ParticipantSlot) -> bool {
 
 impl Drop for Scheduler {
     fn drop(&mut self) {
-        self.stop_workers();
+        // A stop already written (`stop`, `stop_here`) left nothing to do.
+        if !self.stopped.load(Ordering::Acquire) {
+            self.stop_here();
+        }
     }
 }
 
@@ -1592,7 +1690,7 @@ pub(crate) fn set_current_timer_slack(_ns: Option<NonZeroU64>) -> Result<(), Tas
 #[cfg(test)]
 mod tests {
     use core::num::NonZeroUsize;
-    use core::sync::atomic::{AtomicU64, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
     use std::sync::Arc;
 
     use t3dd_alloc::settings::ArenaRetention;
@@ -1604,10 +1702,10 @@ mod tests {
     use crate::participant::worker::tests::until;
     use crate::participant::{
         Count, Family, Occupant, OsThreadId, PerfHintSink, PerfHintState, SchedulerConfig,
-        TaskContext, given_machine, lock,
+        TaskContext, TaskError, given_machine, lock,
     };
     use crate::queue::Band;
-    use crate::threads::{DedicatedRole, NoThreads};
+    use crate::threads::{DedicatedRole, NativeThreads, NoThreads, ThreadProvider};
     use crate::timer::TimerSpec;
 
     /// A scheduler of `config` without any thread of its own, on one fast core.
@@ -2345,6 +2443,95 @@ mod tests {
         );
     }
 
+    /// The tasks a worker of service ran after a stop that waited behind a first stop: never
+    /// one.
+    static RAN_BEHIND_A_FIRST_STOP: AtomicU64 = AtomicU64::new(0);
+
+    fn count_behind_a_first_stop(_: &TaskContext<'_>, _: TaskPayload) {
+        RAN_BEHIND_A_FIRST_STOP.fetch_add(1, Ordering::AcqRel);
+    }
+
+    static COUNT_BEHIND_A_FIRST_STOP: TaskKind = TaskKind {
+        name: "test.count_behind_a_first_stop",
+        run: count_behind_a_first_stop,
+    };
+
+    /// Two stops cross: the first — a task's, which waits for nobody — has taken its turn and
+    /// is kept off the cores before it writes the stop; the second, the host's, waits. The
+    /// second writes the stop itself before it looks: the worker of service it sees at rest,
+    /// and does not wait for, leaves without running the task that waits for it. The test
+    /// takes the turn of the first stop by hand, and never writes it.
+    #[test]
+    fn a_stop_behind_a_first_one_not_written_writes_it_before_it_looks() {
+        stopped_while_held_at_rest(|scheduler| {
+            assert!(
+                scheduler
+                    .spawn_fixed(
+                        &COUNT_BEHIND_A_FIRST_STOP,
+                        TaskPayload::default(),
+                        Band::Service
+                    )
+                    .is_ok()
+            );
+            scheduler.stopped.store(true, Ordering::Release);
+        });
+        assert_eq!(
+            RAN_BEHIND_A_FIRST_STOP.load(Ordering::Acquire),
+            0,
+            "a worker of service a second stop left ran a task"
+        );
+    }
+
+    /// Two stops cross: the first, which waits for nobody, has taken its turn and is kept off
+    /// the cores before it wakes the workers; the second, the host's, waits. The second wakes
+    /// them itself: the worker of frame asleep leaves, and the second stop returns without
+    /// the first. The test takes the turn of the first stop by hand, and never wakes a worker.
+    #[test]
+    fn a_stop_behind_a_first_one_that_woke_nobody_wakes_the_workers() {
+        let mut config = alone();
+        config.frame_workers = Count::Set(1);
+        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
+            panic!("no topology");
+        };
+        let scheduler = match Scheduler::start(&config, &topology) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("no scheduler: {error}"),
+        };
+        let shared = &scheduler.shared;
+        assert!(
+            until(|| shared.sleep.sleepers[Family::Frame.index()].count() == 1),
+            "the worker of frame never slept"
+        );
+        scheduler.stopped.store(true, Ordering::Release);
+        let returned = AtomicBool::new(false);
+        let (report, woke) = std::thread::scope(|scope| {
+            let stop = scope.spawn(|| {
+                let report = scheduler.stop_here();
+                returned.store(true, Ordering::Release);
+                report
+            });
+            let woke = until(|| returned.load(Ordering::Acquire));
+            if !woke {
+                // Let the worker go, so that the test ends and says what it saw.
+                for place in 0..shared.worker_places {
+                    crate::participant::unpark_participant(shared, place);
+                }
+            }
+            match stop.join() {
+                Ok(report) => (report, woke),
+                Err(_) => panic!("the stop panicked"),
+            }
+        });
+        assert!(
+            woke,
+            "a stop behind a first one left the worker of frame asleep"
+        );
+        assert_eq!(
+            report.workers_left, 0,
+            "a worker of frame is still in place"
+        );
+    }
+
     /// The timers of the test of the stop that fired: never one.
     static FIRED_AFTER_THE_STOP: AtomicU64 = AtomicU64::new(0);
 
@@ -2398,6 +2585,146 @@ mod tests {
             FIRED_AFTER_THE_STOP.load(Ordering::Acquire),
             0,
             "a timer due at the stop fired after it"
+        );
+    }
+
+    /// `stop_here` from a thread outside every task waits for a task under way: one worker of
+    /// frame, none of service; a boxed task notes it began, then waits for a signal of the test.
+    /// The stop, asked from a thread of the test, poses its wait; the test reads it has not
+    /// returned, then lets the task go: the stop returns once the task ended and the worker
+    /// left.
+    #[test]
+    fn stop_here_waits_for_a_task_under_way() {
+        let mut config = alone();
+        config.frame_workers = Count::Set(1);
+        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
+            panic!("no topology");
+        };
+        let scheduler = match Scheduler::start(&config, &topology) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("no scheduler: {error}"),
+        };
+        let began = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        let returned = AtomicBool::new(false);
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let task = {
+            let began = Arc::clone(&began);
+            let finished = Arc::clone(&finished);
+            Box::new(move |_: &TaskContext<'_>| {
+                began.store(true, Ordering::Release);
+                let _ = released.recv();
+                finished.store(true, Ordering::Release);
+            })
+        };
+        assert!(
+            scheduler
+                .spawn_boxed(Band::Frame, TaskTraits::default(), task)
+                .is_ok()
+        );
+        assert!(
+            until(|| began.load(Ordering::Acquire)),
+            "the worker never took the task"
+        );
+        let (report, finished_at_return) = std::thread::scope(|scope| {
+            let stop = scope.spawn(|| {
+                let report = scheduler.stop_here();
+                returned.store(true, Ordering::Release);
+                (report, finished.load(Ordering::Acquire))
+            });
+            assert!(
+                until(|| scheduler.shared.waiter_waits.load(Ordering::SeqCst)
+                    || returned.load(Ordering::Acquire)),
+                "the stop neither waited nor returned"
+            );
+            assert!(
+                !returned.load(Ordering::Acquire),
+                "the stop returned with a task under way"
+            );
+            assert!(release.send(()).is_ok());
+            match stop.join() {
+                Ok(outcome) => outcome,
+                Err(_) => panic!("the stop panicked"),
+            }
+        });
+        assert!(
+            finished_at_return,
+            "the stop returned before the task ended"
+        );
+        assert_eq!(
+            report.workers_left, 0,
+            "a worker of frame is still in place"
+        );
+    }
+
+    /// The threads of the system for the first thread asked, refused for every other; each body
+    /// started counted as it ends.
+    struct FirstThreadOnly {
+        asked: AtomicU32,
+        ended: Arc<AtomicU32>,
+    }
+
+    impl ThreadProvider for FirstThreadOnly {
+        fn spawn(
+            &self,
+            name: &str,
+            stack_bytes: usize,
+            body: Box<dyn FnOnce() + Send>,
+        ) -> Result<(), TaskError> {
+            if self.asked.fetch_add(1, Ordering::AcqRel) > 0 {
+                return Err(TaskError::ThreadSpawnFailed {
+                    reason: "the provider of the test gives one thread",
+                });
+            }
+            let ended = Arc::clone(&self.ended);
+            NativeThreads.spawn(
+                name,
+                stack_bytes,
+                Box::new(move || {
+                    body();
+                    ended.fetch_add(1, Ordering::AcqRel);
+                }),
+            )
+        }
+
+        fn max_threads(&self) -> u32 {
+            NativeThreads.max_threads()
+        }
+
+        fn caller_may_block(&self) -> bool {
+            true
+        }
+    }
+
+    /// A start whose family fails to grow takes its own wait off before it returns its error:
+    /// the stop of its drop poses its wait — one stop on this thread — and every worker it
+    /// started ends.
+    #[test]
+    fn a_start_that_fails_to_grow_waits_for_the_workers_it_started() {
+        let mut config = alone();
+        config.frame_workers = Count::Set(2);
+        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
+            panic!("no topology");
+        };
+        let ended = Arc::new(AtomicU32::new(0));
+        let provider = FirstThreadOnly {
+            asked: AtomicU32::new(0),
+            ended: Arc::clone(&ended),
+        };
+        let before = super::STOPS_THAT_WAITED.with(core::cell::Cell::get);
+        let started = Scheduler::start_with(&config, &topology, Box::new(provider));
+        assert!(
+            matches!(started, Err(TaskError::ThreadSpawnFailed { .. })),
+            "the second worker was refused"
+        );
+        assert_eq!(
+            super::STOPS_THAT_WAITED.with(core::cell::Cell::get) - before,
+            1,
+            "the stop of the failed start did not wait"
+        );
+        assert!(
+            until(|| ended.load(Ordering::Acquire) == 1),
+            "the worker the start began never ended"
         );
     }
 

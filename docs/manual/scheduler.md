@@ -100,12 +100,29 @@ inside a task, a wait — or attaching the thread — is refused at once with th
 `task.wait_inside_task`; declare a dependency, a child task or a milestone instead. A
 worker thread is never attached: from code the scheduler calls on a worker outside a task
 (your sink of the performance hint), attaching it is refused at once with
-`task.wait_on_worker`. Neither refusal waits: the thread gets the error and goes on.
+`task.wait_on_worker`. Neither refusal waits: the thread gets the error and goes on. The
+same holds for `pump`: called from inside a task (a thread attached twice, pumping one
+attachment from a task of the other), it runs nothing and answers `task.wait_inside_task` —
+a task never runs other tasks inside it. Your sink of the performance hint, when an attached
+thread serves it (no worker of service), is a task too: a wait it asks is refused the same
+way.
+
 To know whether the current thread is working for an image, call `calling_thread`: it answers
 a frame worker, the conductor (a thread attached with the role `Conductor`), a task of the
 frame bands running on any other thread, or another thread (dedicated threads, your own
 threads, the main thread outside such a task); it only reads, on any thread, and no task
 pays anything for it.
+
+Stopping or starting a scheduler from inside a task, or on one of its workers, never waits
+either. A stop asked there returns at once: it writes the stop, wakes every worker and drops
+what the stop drops, but waits for no worker — its report counts the workers still in place,
+the calling one included — and each worker leaves at its next turn; the journal says it once
+(level `info`). A start asked there returns as soon as its workers are made: the calibration
+of the spinning finishes among them, and the loop of the speed probe is calibrated and the
+ratio of the levels measured later, after it, at the first rest of a worker of frame
+(`task.topology.get` shows the measure pending until then). The host
+stops its scheduler from its own thread (`Scheduler::stop_here`), and that stop waits as
+always for the tasks under way and the workers of frame, whatever other handles still live.
 
 ## When a system panics
 
@@ -130,6 +147,42 @@ failure and its step is never run again — its handle reads `Failed` with the c
 job since, and a job of a command answers its caller `command.internal` — and the worker
 goes on with the next job. `task.panic.on_system` does not apply to the step of a job.
 
+## When a task panics
+
+A task of yours that panics on a worker — a task you posted, a timer, your sink of the
+performance hint — does not take its worker with it. The scheduler gives back what the task
+held (its place in the reserve, its place of blocking task, the timer's place in the table),
+writes the panic to the journal (level `error`, with its stack when
+`task.panic.capture_backtrace` is on; at most one line per worker every
+`task.overflow_report_interval_ms`), and the worker goes on with its next task. Whoever waits
+for that task gets `task.task_panicked`. If, before you read the outcome, a later task in the
+same place of the reserve panicked too, you get `task.outcome_lost`: the task ended, but
+whether it panicked is no longer known — keep the outcome in the task itself if you need it
+longer. A wait that reads `Done` means the task ended; that includes a task dropped without
+running, at the stop or when the thread it was bound to left.
+
+A timer that panics stops no time: it is armed again (or its place is given back, for a timer
+of one due), and the other timers keep firing. A sink of the performance hint that panics as
+it opens or as it closes is never left said active: `task.status` gives the true state of the
+hint, and no report goes to a sink closed or never opened; a sink you set in place of one that
+panicked as it closed is not lost, and opens at a later rest. On an attached thread, a panic of a task it
+runs comes out of the call that ran it (`pump`, `wait_task`, `wait`), for you to catch or not;
+the thread stays attached and usable.
+
+Only a panic of your code is taken up. A panic of the scheduler itself, or one in a place the
+scheduler cannot yet clean after (the drain of a lane, the destructor of a graph replaced),
+is not: the worker gives its place back and leaves, and the scheduler counts one worker less.
+Under `task.panic.on_system = "stop"`, no panic is taken up: every worker that catches one
+leaves. Each panic caught is counted, always, in `worker_panics` — `application` and `engine`
+— per worker in `task.worker.list` and summed in `task.status`, and told by the topic
+`task.worker_panicked` (its place, family, origin, the head of its message, and the count so
+far).
+
+The scheduler tells your panics from its own by the hook of panics it installs at start. If
+you set your own hook, chain the one before it (`std::panic::take_hook`, then call it from
+yours): a hook that does not chain hides the panics from the scheduler, which then takes none
+up — every worker that catches one leaves — and says so once in the journal.
+
 ## Is the machine slowing the game down?
 
 Some systems slow a process down without saying so: a laptop on battery, a hot phone, a
@@ -147,7 +200,9 @@ it at start; you can give it yourself in the settings file of a platform,
 for instance, on Apple systems, a process kept on the slow cores from its launch looks like
 a healthy one.
 
-The probe costs nothing when it is off: `task.throttle.probe = "off"`. Setting
+The probe costs nothing when it is off: `task.throttle.probe = "off"`. Turned on later, it
+calibrates its loop as the setting is applied, off the frame — or, while the scheduler still
+calibrates its spinning at start, at the first rest of a frame worker after it. Setting
 `task.throttle.slowdown_factor` or `task.throttle.release_factor` to an empty value blocks
 it too, and `task.topology.get` says `value_posed_empty`: no rule gives it a number back. An
 empty `task.throttle.level_ratio` blocks it the same way, unless you set a slowdown factor
@@ -167,6 +222,13 @@ Every value is a setting of the domain `task`, read and written with `setting.ge
 | `task.background.respect_energy`, `task.background.pause_at_thermal` | on, `hot` | background jobs of priority `background` pause in low power mode or when the machine is hot |
 | `task.panic.on_system` | `suspend` | `stop` to fail at the first panic of a system |
 | `task.editor.class_while_playing` | `standard` | in the editor, the class of its own workers while your game runs in its own window |
+| `task.max_lane_capacity` | `1048576` | the most elements the queue of a lane may hold; raise it for a module that needs a longer queue; the lanes opened after a change take it |
+
+A lane's queue is reserved whole when it opens, so a lane asked with more elements than
+`task.max_lane_capacity`, or than the address space of the target holds, is refused with
+`task.lane_too_large`, which says the most admitted, before anything is reserved. An output
+ranged by block (`BlockOutput`) whose growth the target cannot give keeps its cases as they
+were: its next round answers `task.output_needs_growth`, never a crash.
 
 A setting whose default depends on the machine has a rule, not a number: `setting.get`
 shows the rule and the facts it reads. The scheduler applies the same rules on the

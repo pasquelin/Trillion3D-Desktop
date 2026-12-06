@@ -68,6 +68,7 @@ pub use lanes::WriterId;
 pub use nodes::{ApplyNodes, ApplyPoint, TrimNodes, apply_nodes, trim_nodes};
 pub use plan::ApplyReport;
 pub use reduce::{PairwiseSum, ReduceInOrder, pairwise, pairwise_present};
+pub(crate) use writer::HeldEvents;
 pub use writer::{DeferredWriter, EntityTarget, PendingRange, QueryFilter};
 
 /// The size of the cache of the deferred writer, for the test of its build setting.

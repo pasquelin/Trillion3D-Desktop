@@ -28,8 +28,43 @@ pub struct GpuLimits {
     pub descriptor_bytes: u32,
     /// The step a slice of the upload ring is aligned on, at least 1, not always a power of
     /// two: the smallest that makes a slice the valid source of any copy the realization
-    /// takes; its `upload_write` applies this same value.
+    /// takes; its `upload_write` applies this same value. A multiple of
+    /// `buffer_to_texture_align_bytes`: a slice of the ring is the source of a copy to a texture.
     pub upload_align_bytes: u32,
+    /// The step of the offset in the buffer of a copy from a texture to a buffer, at least 1: the
+    /// offset is a common multiple of it and of the texel of the format (16 under Metal; 512 under
+    /// Direct3D 12 without unrestricted pitches; 1 under Vulkan and WebGPU, the formats of depth
+    /// and stencil at 4).
+    pub texture_to_buffer_align_bytes: u32,
+    /// The step of the offset in the buffer of a copy from a buffer to a texture, at least 1, as
+    /// the step of the other way (1 under Metal; 512 under Direct3D 12 without unrestricted
+    /// pitches).
+    pub buffer_to_texture_align_bytes: u32,
+    /// The step of the rows of a copy between a buffer and a texture, both ways, at least 1: the
+    /// bytes from a row to the next are a common multiple of it and of the texel (1 under Metal and
+    /// Vulkan; 256 under Direct3D 12 without unrestricted pitches and under WebGPU).
+    pub copy_row_pitch_align_bytes: u32,
+}
+
+/// A limit of bytes as a step, at least 1.
+pub(crate) const fn widen_limit(limit: u32) -> u64 {
+    if limit == 0 { 1 } else { limit as u64 }
+}
+
+/// The least common multiple of `a` and `b`, both at least 1, by Euclid's algorithm: no power of
+/// two is assumed.
+pub(crate) const fn least_common_multiple(a: u64, b: u64) -> u64 {
+    let (mut x, mut y) = (a, b);
+    while y != 0 {
+        let rest = x % y;
+        x = y;
+        y = rest;
+    }
+    // `x` is 0 only when both are: their multiple is then 0 too.
+    match a.checked_div(x) {
+        Some(part) => part * b,
+        None => 0,
+    }
 }
 
 /// The memory of an adapter, read at the listing.

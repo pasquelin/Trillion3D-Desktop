@@ -6,6 +6,7 @@
 
 use bench_runner::{
     BELOW_THE_CLOCK, Gap, IN_THE_NOISE, noise_gap, noise_iqrs, noise_rule_text_with_the_clock,
+    quantile,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -112,17 +113,6 @@ const UNPOSED_WITNESS: &str = "scope-empty-unposed";
 /// The start of what the threads of a form made at each pass say of their pose (`when`, in
 /// `loops/src/part_a7.rs`).
 const POSED_AT_EACH_PASS: &str = "at each pass";
-
-/// The `q` quantile of sorted values, interpolated between the two nearest ranks.
-pub fn quantile(sorted: &[f64], q: f64) -> f64 {
-    if sorted.is_empty() {
-        return f64::NAN;
-    }
-    let at = q * (sorted.len() - 1) as f64;
-    // Whole numbers already, between 0 and the last rank (`q` is in [0, 1]).
-    let (low, high) = (at.floor() as usize, at.ceil() as usize);
-    sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
-}
 
 /// Median, quartiles and interquartile range of `samples`.
 pub fn summary(samples: &[f64]) -> Value {
@@ -1606,16 +1596,6 @@ mod tests {
             thread_classes(&[], &runs)["every_a7_thread_read_the_class_asked"],
             Value::Null
         );
-    }
-
-    #[test]
-    fn quantiles_of_one_an_even_count_and_twenty_one() {
-        assert_eq!(quantile(&[5.0], 0.5), 5.0);
-        let even = [1.0, 2.0, 3.0, 4.0];
-        assert_eq!(quantile(&even, 0.5), 2.5);
-        assert_eq!(quantile(&even, 0.25), 1.75);
-        let twenty_one: Vec<f64> = (0..21).map(f64::from).collect();
-        assert_eq!(quantile(&twenty_one, 0.75), 15.0);
     }
 
     #[test]

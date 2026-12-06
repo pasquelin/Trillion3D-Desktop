@@ -128,22 +128,18 @@ pub fn sort_environment(
     }
 }
 
-/// [`sort_environment`] on the environment of this process: what a bench's builds would see.
-/// A variable whose name is not text is in no list, and left out; a value that is not text is
-/// recorded as near as text writes it.
-pub fn build_environment(
-    refuses: VariableTest,
-    records: VariableTest,
-) -> Result<Map<String, Value>, Vec<String>> {
-    let variables = std::env::vars_os()
+/// The environment of this process, as [`sort_environment`] reads it: what a bench's builds
+/// would see. A variable whose name is not text is in no list, and left out; a value that is
+/// not text is kept as near as text writes it.
+pub(crate) fn process_environment() -> Vec<(String, String)> {
+    std::env::vars_os()
         .filter_map(|(name, value)| {
             Some((
                 name.into_string().ok()?,
                 value.to_string_lossy().into_owned(),
             ))
         })
-        .collect();
-    sort_environment(variables, refuses, records)
+        .collect()
 }
 
 /// Variables through which a caller, such as a git hook, can point git at another
@@ -276,7 +272,7 @@ mod tests {
     /// every name refused, sorted.
     #[test]
     fn the_environment_of_the_process_is_read_in_one_order() {
-        let recorded = build_environment(|_| false, |_| true);
+        let recorded = sort_environment(process_environment(), |_| false, |_| true);
         let names: Vec<String> = recorded
             .as_ref()
             .map(|map| map.keys().cloned().collect())
@@ -288,7 +284,7 @@ mod tests {
             .filter(|(name, _)| name.to_str().is_some())
             .count();
         assert_eq!(names.len(), text_names);
-        let refused = build_environment(|_| true, |_| true);
+        let refused = sort_environment(process_environment(), |_| true, |_| true);
         assert!(refused.is_err_and(|refused| refused == sorted));
     }
 

@@ -21,7 +21,7 @@ use super::body::{GraphBody, arm_past, hold_without_signals};
 use super::config::{GraphConfig, GraphTunables, MOST_GRAPHS};
 use super::error::GraphError;
 use super::run::{CompletionPort, RunOutcome};
-use super::spec::RunInput;
+use super::spec::{NodeOrigin, RunInput};
 use crate::atomics::{AtomicWord, Atomics, Hardware};
 use crate::participant::{Occupant, Shared, in_task_zone, lock, put_cell};
 use crate::queue::{Band, Shelf, TaskRef, Token};
@@ -145,8 +145,11 @@ pub(crate) struct OutcomeWords {
 const DONE: u32 = 0;
 /// Fixed (structure): the kind of an outcome ended early by a node.
 const ENDED: u32 = 1;
-/// Fixed (structure): the kind of an outcome that failed.
+/// Fixed (structure): the kind of an outcome that failed at a system of a module, or without a
+/// node.
 const FAILED: u32 = 2;
+/// Fixed (structure): the kind of an outcome that failed at a node of the template of the step.
+const FAILED_IN_TEMPLATE: u32 = 3;
 
 impl OutcomeWords {
     /// Every node ended.
@@ -165,10 +168,19 @@ impl OutcomeWords {
         }
     }
 
-    /// Failed at the node named `node`, with the code named `code`.
+    /// Failed at the node named `node`, a system, or without a node, with the code named `code`.
     pub(crate) const fn failed(node: u32, code: u32) -> Self {
+        Self::failed_at(node, code, NodeOrigin::System)
+    }
+
+    /// Failed at the node named `node`, of `origin`, with the code named `code`: the origin in
+    /// the kind, no word more.
+    pub(crate) const fn failed_at(node: u32, code: u32, origin: NodeOrigin) -> Self {
         Self {
-            kind: FAILED,
+            kind: match origin {
+                NodeOrigin::System => FAILED,
+                NodeOrigin::Template => FAILED_IN_TEMPLATE,
+            },
             node,
             detail: code,
         }
@@ -181,10 +193,15 @@ impl OutcomeWords {
                 node: text_of(self.node),
                 steps_completed: self.detail,
             },
-            FAILED => {
+            FAILED | FAILED_IN_TEMPLATE => {
                 let code = text_of(self.detail);
                 RunOutcome::Failed {
                     node: text_of(self.node),
+                    origin: if self.kind == FAILED_IN_TEMPLATE {
+                        NodeOrigin::Template
+                    } else {
+                        NodeOrigin::System
+                    },
                     code: if t3dd_base::is_valid_error_code(code) {
                         ErrorCode::declare(code)
                     } else {
@@ -885,6 +902,15 @@ impl GraphRuntime {
         }
     }
 
+    /// Tests only: the installation participant `place` last said its cache clean up to;
+    /// `u64::MAX` once it left by `at_rest(.., true)`.
+    #[cfg(test)]
+    pub(crate) fn announced_at(&self, place: usize) -> Option<u64> {
+        self.announced
+            .get(place)
+            .map(|announced| announced.load(Ordering::Acquire))
+    }
+
     /// The task of retirement, `task.graph.retire`: frees the bodies every occupied participant
     /// has said its cache is clean of; the others wait for the next rest. A body is out of the
     /// list while it is looked at, and a participant that announces its cache clean then finds
@@ -1056,8 +1082,10 @@ impl GraphRuntime {
             .ports
             .get(usize::from(port.0))
             .ok_or(GraphError::UnknownPort)?;
-        let mut place = cell.try_borrow_mut().map_err(|_| GraphError::Busy)?;
-        place.take().map(drop).ok_or(GraphError::UnknownPort)
+        // The port leaves its cell, the cell is given back, then the port is dropped: its
+        // destructor, code of the application, may read the cell again.
+        let taken = cell.try_borrow_mut().map_err(|_| GraphError::Busy)?.take();
+        taken.map(drop).ok_or(GraphError::UnknownPort)
     }
 
     /// Whether `port` is registered.
@@ -1448,7 +1476,7 @@ mod tests {
         let graphs = &scheduler.shared.graphs;
         assert_eq!(graphs.retired.len(), 1);
         // One task played, without a rest: the retirement, which finds this participant behind.
-        assert_eq!(me.pump(NanoDuration(0)).ran, 1);
+        assert_eq!(me.pump(NanoDuration(0)).map(|report| report.ran), Ok(1));
         assert_eq!(graphs.retired.len(), 1);
         // Filled until a post is refused.
         let most = scheduler.status().global_queue_slots;
@@ -1603,8 +1631,10 @@ mod tests {
                 [c.is_some(), started, finished, rested]
             });
             turn.wait();
-            // A batch of the run, without a rest: the graph in W's cache.
-            let ran = w.pump(NanoDuration(0)).ran;
+            // A batch of the run, without a rest: the graph in W's cache. A refusal cannot come
+            // (this thread runs no task) and reads as nothing ran: a panic here would hold the
+            // other threads behind their barriers.
+            let ran = w.pump(NanoDuration(0)).map_or(0, |report| report.ran);
             turn.wait();
             turn.wait();
             let replaced = install_blocks(&scheduler, slot);

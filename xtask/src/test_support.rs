@@ -122,6 +122,16 @@ impl TemporaryDirectory {
         let path = self.path.join(relative);
         fs::read_to_string(&path).map_err(Error::io("read", &path))
     }
+
+    /// Writes the lock file of the workspace the directory holds, offline.
+    pub fn generate_lock_file(&self) -> Result<()> {
+        tool_process::capture(
+            tool_process::cargo()
+                .args(["generate-lockfile", "--offline"])
+                .current_dir(&self.path),
+        )
+        .map(|_| ())
+    }
 }
 
 impl Drop for TemporaryDirectory {
