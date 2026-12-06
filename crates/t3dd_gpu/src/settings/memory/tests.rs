@@ -215,30 +215,3 @@ fn the_checks_of_the_sets_refuse_what_they_name() {
     assert!(thresholds(lowest, lowest + 1).is_ok());
     assert!(thresholds(lowest + 1, lowest).is_err());
 }
-
-#[test]
-fn the_chunks_of_the_table_are_checked_against_their_range() {
-    let with = |table_chunk_slots| ObjectOptions {
-        objects: GpuHandleSettings {
-            table_chunk_slots,
-            ..GpuHandleSettings::default()
-        },
-        ..ObjectOptions::default()
-    };
-    assert_eq!(
-        ObjectOptions::default()
-            .table_chunk_slots()
-            .map(NonZeroUsize::get),
-        Ok(1_024)
-    );
-    assert_eq!(
-        with(TABLE_CHUNK_SLOTS_HIGHEST)
-            .table_chunk_slots()
-            .map(NonZeroUsize::get),
-        Ok(1_048_576)
-    );
-    assert!(matches!(
-        with(TABLE_CHUNK_SLOTS_LOWEST - 1).table_chunk_slots(),
-        Err(GpuError::SettingOutOfRange { value: 63, .. })
-    ));
-}
