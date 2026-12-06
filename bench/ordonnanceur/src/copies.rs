@@ -215,19 +215,8 @@ mod tests {
     #[test]
     fn the_pinned_profile_is_the_one_of_the_measured_program() {
         let manifest = include_str!("../timed/Cargo.toml");
-        let section = |name: &str| -> Vec<(String, String)> {
-            manifest
-                .split(&format!("[profile.{name}]"))
-                .nth(1)
-                .and_then(|rest| rest.split("\n[").next())
-                .unwrap_or("")
-                .lines()
-                .map(|l| l.split('#').next().unwrap_or("").trim())
-                .filter(|l| !l.is_empty())
-                .filter_map(|l| l.split_once(" = "))
-                .map(|(k, v)| (k.to_owned(), v.to_owned()))
-                .collect()
-        };
+        let section =
+            |name: &str| test_support::profile_table(manifest, &format!("[profile.{name}]"));
         let game = section(PROFILE);
         assert!(game.contains(&("inherits".to_owned(), "\"release\"".to_owned())));
         let mut effective = section("release");

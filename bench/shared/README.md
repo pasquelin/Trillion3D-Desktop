@@ -77,9 +77,10 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   demande dans ses `[dev-dependencies]` : aucun build d'un banc ne la porte) :
   `pinned_profile_mismatch(manifeste, profil, épinglés)`, ce qui sépare les réglages épinglés
   de la table `[profile.<profil>]` d'un manifeste (`None` quand chaque clé écrite est épinglée
-  à sa valeur, `inherits` passé, `strip` passé quand il n'est pas épinglé, quatre clés au
-  moins), que l'essai de chaque banc appelle sur le manifeste de son programme mesuré ;
-  `profile_table`, les lignes d'une table de profil ; `cpu_level(hôte, niveau, arch,
+  à sa valeur, `strip` passé quand il n'est pas épinglé, quatre clés au moins), que l'essai
+  de chaque banc appelle sur le manifeste de son programme mesuré ; `profile_table`, les
+  lignes d'une table de profil, dont `ordonnanceur` compose le profil effectif de
+  `game-release` (ses lignes sur celles de `release`, dont il hérite) ; `cpu_level(hôte, niveau, arch,
   extensions)`, un niveau fait à la main (son nom et `native` aux mêmes extensions, aucune au
   défaut), et `described(arch, noms, posées, assertions)`, la description d'un build par son
   programme mesuré, auxquels un banc ajoute ses champs (`counts_allocations`, `panic`).

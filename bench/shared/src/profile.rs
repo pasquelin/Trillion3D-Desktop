@@ -57,8 +57,8 @@ pub fn profile_table(manifest: &str, header: &str) -> Vec<(String, String)> {
 
 /// Why the settings `pinned` do not give again the table `[profile.<profile>]` of `manifest`;
 /// `None` when they do: every key the table writes pinned with its value
-/// (`profile.<profile>.<key>=<value>`), four keys at least. `inherits` is not a setting of the
-/// build; `strip` is passed over unless `pinned` pins it, since it changes no instruction.
+/// (`profile.<profile>.<key>=<value>`), four keys at least. `strip` is passed over unless
+/// `pinned` pins it, since it changes no instruction.
 #[cfg(any(test, feature = "test-support"))]
 pub fn pinned_profile_mismatch(manifest: &str, profile: &str, pinned: &[&str]) -> Option<String> {
     let prefix = format!("profile.{profile}.");
@@ -70,7 +70,7 @@ pub fn pinned_profile_mismatch(manifest: &str, profile: &str, pinned: &[&str]) -
     let written = profile_table(manifest, &format!("[profile.{profile}]"));
     let mut checked = 0;
     for (key, value) in &written {
-        if key == "inherits" || (key == "strip" && !strip_pinned) {
+        if key == "strip" && !strip_pinned {
             continue;
         }
         if pins(key) != Some(value.as_str()) {
@@ -163,14 +163,5 @@ mod tests {
         // Too few keys written to tell: refused.
         let short = "[profile.release]\nopt-level = 3\n";
         assert!(pinned_profile_mismatch(short, "release", &PINNED_RELEASE).is_some());
-        // Another profile, inheriting: `inherits` is passed over.
-        let game = "[profile.game-release]\ninherits = \"release\"\nopt-level = 3\nlto = \"fat\"\n\
-                    codegen-units = 1\npanic = \"unwind\"\n";
-        let pinned = PINNED_RELEASE.map(|s| {
-            s.replace("release.", "game-release.")
-                .replace("\"abort\"", "\"unwind\"")
-        });
-        let pinned: Vec<&str> = pinned.iter().map(String::as_str).collect();
-        assert_eq!(pinned_profile_mismatch(game, "game-release", &pinned), None);
     }
 }
