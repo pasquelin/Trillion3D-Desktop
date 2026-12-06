@@ -52,46 +52,69 @@ use crate::ui::{Edge, Hit, Look};
 use crate::view_tools::{self, Bar};
 use t3dd_controls::widgets::{Cursor, Key, Mods};
 
-/// The rounds of sizes.
+/// Fixed (structure): the script of the self-test: the rows of the tree a search for « Light »
+/// finds (the two lights of the scene).
+const LIGHT_ROWS: usize = 2;
+
+/// Fixed (structure): the script of the self-test: the module of example another needs, and the
+/// one that needs it (their places in the window of the modules).
+const MODULE_NEEDED: usize = 4;
+/// Fixed (structure): the script of the self-test: the module of example that needs
+/// [`MODULE_NEEDED`].
+const MODULE_NEEDING: usize = 5;
+
+/// Fixed (structure): the script of the self-test: the third line of a list, a kind, a model or a
+/// tile it chooses.
+const THIRD: usize = 2;
+/// Fixed (structure): the script of the self-test: the fifth line of a list it chooses.
+const FIFTH: usize = 4;
+/// Fixed (structure): the script of the self-test: the sixth line of a list it chooses.
+const SIXTH: usize = 5;
+
+/// Fixed (structure): the rounds of sizes.
 const ROUNDS: usize = 3;
 
-/// The sizes tried, in points: smaller, larger, odd, very small.
+/// Fixed (structure): the sizes tried, in points: smaller, larger, odd, very small.
 const SMALLER_POINTS: (f64, f64) = (640.0, 400.0);
+/// Fixed (structure): the larger size tried, in points.
 const LARGER_POINTS: (f64, f64) = (1440.0, 900.0);
+/// Fixed (structure): the odd size tried, in points.
 const ODD_POINTS: (f64, f64) = (777.0, 555.0);
+/// Fixed (structure): the very small size tried, in points.
 const TINY_POINTS: (f64, f64) = (160.0, 100.0);
 
-/// Images to hold at a state before the step is done.
+/// Fixed (structure): images to hold at a state before the step is done.
 const HOLD_IMAGES: u32 = 30;
 
-/// How long a state may take to be shown.
+/// Fixed (structure): how long a state may take to be shown.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// How long a world may take to be made.
+/// Fixed (structure): how long a world may take to be made.
 const WORLD_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long the window stays hidden.
+/// Fixed (structure): how long the window stays hidden.
 const HIDDEN_HOLD: Duration = Duration::from_millis(1500);
 
-/// Fixed (count): the updates of the screen in a row that may give no image to present into.
+/// Fixed (structure): the updates of the screen in a row that may give no image to present into.
 const MAX_NO_IMAGES_IN_A_ROW: u64 = 3;
 
-/// Fixed (count): the images that may be composed in a row at a size the layer of the surface has
+/// Fixed (structure): the images that may be composed in a row at a size the layer of the surface has
 /// not taken yet: the surface is lent for it at the next turn of its thread and comes back at the
 /// next turn of the loop, an image or two later.
 const MAX_IMAGES_BEFORE_THE_SIZE_IS_TAKEN: u32 = 3;
 
-/// The most turns a second the loop may make while nothing shows.
+/// Fixed (structure): the most turns a second the loop may make while nothing shows.
 const MAX_IDLE_TURNS_PER_SECOND: f64 = 30.0;
 
-/// A drag in the view, in pixels across and down; turns of the wheel, in lines.
+/// Fixed (structure): a drag in the view, in pixels across and down; turns of the wheel, in lines.
 const DRAG_PIXELS: (f64, f64) = (120.0, 40.0);
+/// Fixed (structure): the turns of the wheel the test plays, in lines.
 const WHEEL_LINES: f32 = 2.0;
 
-/// How far the test drags the handle of an edge, in pixels.
+/// Fixed (structure): how far the test drags the handle of an edge, in pixels.
 const EDGE_DRAG: f64 = 40.0;
 
-/// The row of the tree the test clicks: the box of the scene, under the floor.
+/// Fixed (structure): the row of the tree the test clicks: the box of the scene, under the floor.
 const TREE_ROW: usize = 1;
 
 /// The shortcut of the undo, the one of the pause of the world, the two of removing, as their
@@ -872,7 +895,7 @@ impl SelfTest {
             step(Gesture::Field(0, "3"), Expect::ViewBack),
             step(Gesture::PositionLine(LinePart::Hold(0)), Expect::Calm),
             step(Gesture::PositionLine(LinePart::Name), Expect::Calm),
-            step(Gesture::BarSearch(BAR_SCENE, "Light"), Expect::Rows(2)),
+            step(Gesture::BarSearch(BAR_SCENE, "Light"), Expect::Rows(LIGHT_ROWS)),
             // Its words cut through the clipboard of the system, then pasted back; Tab passes to
             // the next field typed in: the name of the entity chosen, then its position.
             // Enter validated the search and left it (as a field of the main window ends its
@@ -881,9 +904,9 @@ impl SelfTest {
                 Gesture::ClickPiece(Hit::Bar(BAR_SCENE)),
                 Expect::Focus(Hit::Bar(BAR_SCENE)),
             ),
-            step(command(KeyCode::KeyA), Expect::Rows(2)),
+            step(command(KeyCode::KeyA), Expect::Rows(LIGHT_ROWS)),
             step(command(KeyCode::KeyX), Expect::Rows(entities as usize)),
-            step(command(KeyCode::KeyV), Expect::Rows(2)),
+            step(command(KeyCode::KeyV), Expect::Rows(LIGHT_ROWS)),
             // Tab passes to the next field typed in of the same panel: from the search of the
             // properties, to the name of the entity chosen, then to its position.
             step(
@@ -895,7 +918,7 @@ impl SelfTest {
                 key(KeyCode::Tab),
                 Expect::Focus(Hit::Vector(crate::panels::VECTOR_POSITION)),
             ),
-            step(key(KeyCode::Escape), Expect::Rows(2)),
+            step(key(KeyCode::Escape), Expect::Rows(LIGHT_ROWS)),
             step(
                 Gesture::BarSearch(BAR_SCENE, ""),
                 Expect::Rows(entities as usize),
@@ -1052,24 +1075,24 @@ impl SelfTest {
             // Off, a module the modules on need asks first, by an alert of the system: its
             // button that keeps keeps it, the one that acts switches it off with them.
             step(
-                Gesture::InWindow(WindowKind::Modules, Part::Switch(4)),
-                Expect::Module(4, true),
+                Gesture::InWindow(WindowKind::Modules, Part::Switch(MODULE_NEEDED)),
+                Expect::Module(MODULE_NEEDED, true),
             ),
             step(
-                Gesture::InWindow(WindowKind::Modules, Part::Switch(5)),
-                Expect::Module(5, true),
+                Gesture::InWindow(WindowKind::Modules, Part::Switch(MODULE_NEEDING)),
+                Expect::Module(MODULE_NEEDING, true),
             ),
             step(
-                Gesture::InWindow(WindowKind::Modules, Part::Switch(4)),
+                Gesture::InWindow(WindowKind::Modules, Part::Switch(MODULE_NEEDED)),
                 Expect::Dialog(true),
             ),
             step(Gesture::DialogButton(1), Expect::Dialog(false)),
             step(
-                Gesture::InWindow(WindowKind::Modules, Part::Switch(4)),
+                Gesture::InWindow(WindowKind::Modules, Part::Switch(MODULE_NEEDED)),
                 Expect::Dialog(true),
             ),
-            step(Gesture::DialogButton(0), Expect::Module(5, false)),
-            step(Gesture::Point(Target::Away), Expect::Module(4, false)),
+            step(Gesture::DialogButton(0), Expect::Module(MODULE_NEEDING, false)),
+            step(Gesture::Point(Target::Away), Expect::Module(MODULE_NEEDED, false)),
             step(
                 Gesture::CloseWindowBySystem(WindowKind::Modules),
                 Expect::Window(WindowKind::Modules, false),
@@ -1079,8 +1102,8 @@ impl SelfTest {
                 Expect::Window(WindowKind::NewDocument, true),
             ),
             step(
-                Gesture::InWindow(WindowKind::NewDocument, Part::Kind(2)),
-                Expect::Kind(2),
+                Gesture::InWindow(WindowKind::NewDocument, Part::Kind(THIRD)),
+                Expect::Kind(THIRD),
             ),
             // The place: the first folder of the project chosen in its first column.
             step(
@@ -1154,7 +1177,7 @@ impl SelfTest {
                 Expect::Surface(Some(Owner::List(1))),
             ),
             step(
-                Gesture::ChooseInSurface(2),
+                Gesture::ChooseInSurface(THIRD),
                 Expect::Played("preview.setting.set"),
             ),
             // The list gives the keys back at Escape; then nothing chosen.
@@ -1192,7 +1215,7 @@ impl SelfTest {
             ),
             step(Gesture::ChooseInSurface(1), Expect::List(GEN_FAMILY, 1)),
             // Closed with the focus, Down and Up change its value without opening it.
-            step(key(KeyCode::ArrowDown), Expect::List(GEN_FAMILY, 2)),
+            step(key(KeyCode::ArrowDown), Expect::List(GEN_FAMILY, THIRD)),
             step(key(KeyCode::ArrowUp), Expect::List(GEN_FAMILY, 1)),
             // A list open is closed by a press away in the view, and when the application passes
             // to the background.
@@ -1217,7 +1240,7 @@ impl SelfTest {
                 Gesture::BarMenu(BAR_SCENE),
                 Expect::Surface(Some(Owner::Bar(BAR_SCENE))),
             ),
-            step(Gesture::ChooseInSurface(2), Expect::List(SCENE_ORDER, 2)),
+            step(Gesture::ChooseInSurface(THIRD), Expect::List(SCENE_ORDER, THIRD)),
             step(
                 Gesture::BarMenu(BAR_SCENE),
                 Expect::Surface(Some(Owner::Bar(BAR_SCENE))),
@@ -1240,8 +1263,8 @@ impl SelfTest {
                 Gesture::ClickPiece(Hit::Model),
                 Expect::Surface(Some(Owner::Model)),
             ),
-            step(Gesture::PressInSurface(2), Expect::Model(0, true)),
-            step(Gesture::ReleaseInSurface(2), Expect::Model(2, false)),
+            step(Gesture::PressInSurface(THIRD), Expect::Model(0, true)),
+            step(Gesture::ReleaseInSurface(THIRD), Expect::Model(THIRD, false)),
             // The family of the generation, then what it makes: another family, its first
             // operation.
             step(
@@ -1253,7 +1276,7 @@ impl SelfTest {
                 Gesture::ClickPiece(Hit::List(GEN_OPERATION)),
                 Expect::Surface(Some(Owner::List(GEN_OPERATION))),
             ),
-            step(Gesture::ChooseInSurface(2), Expect::List(GEN_OPERATION, 2)),
+            step(Gesture::ChooseInSurface(THIRD), Expect::List(GEN_OPERATION, THIRD)),
             step(
                 Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
                 Expect::Surface(Some(Owner::List(GEN_FAMILY))),
@@ -1273,7 +1296,7 @@ impl SelfTest {
                 Expect::Panel(PanelId::Library, true),
             ),
             // The library: a kind chosen in its column, then its first template.
-            step(Gesture::LibraryTile(2), Expect::Library(2, Some(0))),
+            step(Gesture::LibraryTile(THIRD), Expect::Library(THIRD, Some(0))),
             step(
                 Gesture::Click(Action::Panel(PanelId::Problems, true)),
                 Expect::Panel(PanelId::Problems, true),
@@ -1329,7 +1352,7 @@ impl SelfTest {
             // A line of the menu of the project by its place among its lines and rules: the
             // project open, a rule, closing, a rule, then making one.
             step(
-                Gesture::ChooseInSurface(4),
+                Gesture::ChooseInSurface(FIFTH),
                 Expect::Window(WindowKind::NewDocument, true),
             ),
             step(
@@ -1342,7 +1365,7 @@ impl SelfTest {
                 Gesture::ClickPiece(Hit::Project),
                 Expect::Surface(Some(Owner::Project)),
             ),
-            step(Gesture::ChooseInSurface(5), Expect::Picking(false)),
+            step(Gesture::ChooseInSurface(SIXTH), Expect::Picking(false)),
             step(key(KeyCode::Escape), Expect::Surface(None)),
             // The field of the sky is among the properties of the scene, which the properties panel
             // shows while nothing is chosen: the box of the history let go.
@@ -1376,7 +1399,7 @@ impl SelfTest {
             step(key(KeyCode::Escape), Expect::Surface(None)),
             // The list of the categories of the panel of things to place: one chosen, then all.
             step(Gesture::Categories, Expect::Surface(Some(Owner::Shelves))),
-            step(Gesture::ChooseInSurface(2), Expect::Category(Some(1))),
+            step(Gesture::ChooseInSurface(THIRD), Expect::Category(Some(1))),
             step(Gesture::Categories, Expect::Surface(Some(Owner::Shelves))),
             step(key(KeyCode::Escape), Expect::Surface(None)),
             step(Gesture::Categories, Expect::Surface(Some(Owner::Shelves))),
