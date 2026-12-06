@@ -114,6 +114,34 @@ mod tests {
         assert!(!acts(&MessageDialogResult::Cancel, confirm));
     }
 
+    /// An alert open never holds the loop: reading its answer while none is given returns at
+    /// once, turn after turn, so that the images of every turn go on; the answer, once given, is
+    /// read at the next turn.
+    #[test]
+    fn images_go_on_while_an_alert_is_open() {
+        let (given, answer) = std::sync::mpsc::channel::<bool>();
+        // The system's answer: given by another thread, whenever the person clicks.
+        let mut pending = Pending(Box::pin(std::future::poll_fn(move |_| {
+            answer.try_recv().map_or(Poll::Pending, Poll::Ready)
+        })));
+        let mut images = 0_u32;
+        let started = std::time::Instant::now();
+        for _ in 0..1_000 {
+            assert_eq!(pending.answer(), None, "no answer yet: the turn goes on");
+            images += 1;
+        }
+        assert_eq!(
+            images, 1_000,
+            "an image at every turn while the alert is open"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "no turn waited for the alert"
+        );
+        let _ = given.send(true);
+        assert_eq!(pending.answer(), Some(true), "read at the next turn");
+    }
+
     #[test]
     fn an_answer_given_is_read_at_once() {
         let mut pending = Pending(Box::pin(async { 7 }));

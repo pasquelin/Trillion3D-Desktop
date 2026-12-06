@@ -10,12 +10,8 @@ pub(crate) const HALVES: i64 = 2;
 /// Fixed (math): the two halves of a length, in whole pixels of a window ([`HALVES`]).
 pub(crate) const HALVES_I32: i32 = 2;
 
-
-
-
 /// Fixed (math): a count taken twice ([`TWICE`]).
 pub(crate) const TWICE_USIZE: usize = 2;
-
 
 /// Fixed (math): the axes of space, x, y and z.
 pub(crate) const AXES: usize = 3;
