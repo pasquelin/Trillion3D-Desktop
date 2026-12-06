@@ -66,10 +66,16 @@ fn read(whole: &NSString, most: usize, past_blanks: bool) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// Fixed (format): the start of the name of the pasteboard of the tests, the system's general
-    /// one never touched; the number of the process that runs them follows it, so that two runs at
-    /// once never write each other's.
+    /// Fixed (format): the name of the one pasteboard of the tests, the system's general one never
+    /// touched. One name, reused by every run: a pasteboard named stays with the system's service
+    /// until the session ends, and the call that would let it go is not given by the bindings
+    /// without an unsafe call; so the runs share it, emptied after each, rather than leave one
+    /// behind per run.
     const TEST_BOARD: &str = "org.trillion3d.desktop.tests.clipboard";
+
+    /// Fixed (format): the name of the file, in the system's temporary folder, whose lock keeps
+    /// two runs of the test at once from writing the shared pasteboard together.
+    const TEST_BOARD_LOCK: &str = "org.trillion3d.desktop.tests.clipboard.lock";
 
     /// Empties the pasteboard of a test when the test ends, fallen or not: nothing it wrote stays
     /// on the machine's pasteboards.
@@ -103,8 +109,16 @@ mod tests {
     /// other than the general one.
     #[test]
     fn a_text_copied_is_read_by_another_application_and_the_other_way_round() {
-        let name = format!("{TEST_BOARD}.{}", std::process::id());
-        let board = NSPasteboard::pasteboardWithName(&NSString::from_str(&name));
+        // Held until the test ends, after the pasteboard is emptied: a run at once waits here.
+        let path = std::env::temp_dir().join(TEST_BOARD_LOCK);
+        let lock = match std::fs::File::create(&path) {
+            Ok(lock) => lock,
+            Err(error) => panic!("{}: {error}", path.display()),
+        };
+        if let Err(error) = lock.lock() {
+            panic!("{}: {error}", path.display());
+        }
+        let board = NSPasteboard::pasteboardWithName(&NSString::from_str(TEST_BOARD));
         let _emptied = Emptied(&board);
         let kind = NSString::from_str(PLAIN_TEXT);
         put_on(&board, "Cube 12");
