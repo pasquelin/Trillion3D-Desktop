@@ -551,6 +551,10 @@ pub(crate) struct ReadoutPlace {
     pub(crate) height: i64,
 }
 
+/// Fixed (structure): the parts of a figure of the readout: the words before its number, its
+/// number, the words after it.
+const FIGURE_PARTS: usize = 3;
+
 /// A figure of the readout of the header as laid: its words in three parts, before its number,
 /// its number and after it, each with its width, measured once (empty: its room kept, nothing
 /// written); where its room starts from the start of the figures and the room it takes; and
@@ -558,7 +562,7 @@ pub(crate) struct ReadoutPlace {
 /// the rule is kept before every figure but the first).
 #[derive(Debug, Clone, Copy, Default)]
 struct ReadoutFigure<'w> {
-    parts: [(&'w str, i64); crate::readout::FIGURES],
+    parts: [(&'w str, i64); FIGURE_PARTS],
     at: i64,
     room: i64,
     ruled: bool,
@@ -609,7 +613,7 @@ fn readout_figures<'w>(
 fn readout_parts<'w>(
     text: &t3dd_controls::text::Text,
     (line, (start, end)): crate::readout::Numbered<'w>,
-) -> [(&'w str, i64); crate::readout::FIGURES] {
+) -> [(&'w str, i64); FIGURE_PARTS] {
     [
         line.get(..start).unwrap_or_default(),
         line.get(start..end).unwrap_or_default(),
@@ -884,7 +888,7 @@ fn rail_places(
 /// Where the icon of `panel`, carried to the pointer at `at`, would land on the rails at `rails`
 /// (left, right): on the rail under the pointer, the place nearest it among those its halves
 /// offer (the two halves of a column holding icons, the first alone of an empty one, the low
-/// band's zone), if it lies within [`theme::chart().rail_aim_reach`] of the pointer; none off the rails
+/// band's zone), if it lies within `theme::chart().rail_aim_reach` of the pointer; none off the rails
 /// or farther, and none when the place nearest is the one the icon was carried from, which its
 /// ghost holds: let go there, nothing moves.
 pub(crate) fn rail_aim(

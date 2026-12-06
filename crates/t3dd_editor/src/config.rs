@@ -439,8 +439,8 @@ pub(crate) struct Config {
     skipped: Option<usize>,
 }
 
-/// Fixed (structure): the identity of the tooltip of a choice of where the values are written; of a line, from it;
-/// of the mark of a combination two commands hold, from it.
+/// Fixed (structure): the identity of the tooltip of a choice of where the values are written; of a
+/// line, from it; of the mark of a combination two commands hold, from it.
 const TIP_SCOPE: u64 = 1;
 /// Fixed (structure): its place or its count, in the group above.
 const TIP_ROW: u64 = 16;

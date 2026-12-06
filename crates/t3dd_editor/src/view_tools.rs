@@ -228,6 +228,8 @@ const FIELD_LIST: usize = 1;
 const GRID_LIST: usize = 2;
 /// Fixed (structure): its place or its count, in the group above.
 const UNUSED_LISTS: [usize; 2] = [3, 4];
+/// The list of the steps of an angle, the first of [`UNUSED_LISTS`].
+const ANGLE_LIST: usize = UNUSED_LISTS[0];
 
 /// Fixed (structure): the lists of numbers of the bar: the speed of the camera, the field of view, the steps of the
 /// grid, of an angle, of a scale.
@@ -304,7 +306,7 @@ fn numbers(list: usize, speeds: &Speeds) -> (&[f64], Unit, f64) {
             Unit::Metres,
             theme::chart().grid_step,
         ),
-        3 => (
+        ANGLE_LIST => (
             &theme::chart().angle_steps,
             Unit::Degrees,
             theme::chart().angle_step,
@@ -317,9 +319,6 @@ fn numbers(list: usize, speeds: &Speeds) -> (&[f64], Unit, f64) {
     }
 }
 
-/// Fixed (math): tenths in one.
-const TENTHS: f64 = 10.0;
-
 /// Fixed (structure): the most decimals a number of a list of the bar is written with.
 const MOST_PLACES: usize = 2;
 
@@ -328,7 +327,7 @@ fn places(value: f64) -> usize {
     let whole = |scaled: f64| (scaled - scaled.round()).abs() < theme::NUMBER_EPSILON;
     if whole(value) {
         0
-    } else if whole(value * TENTHS) {
+    } else if whole(value * crate::readout::TENTHS) {
         1
     } else {
         MOST_PLACES

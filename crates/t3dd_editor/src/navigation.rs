@@ -14,7 +14,7 @@
 //! a flight, never more. The rectangle that chooses (Control, Option and the left button) and the
 //! other profiles are not here yet.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use winit::keyboard::{KeyCode, ModifiersState};
 
@@ -249,7 +249,7 @@ impl Flight {
         let since = self.stepped.map_or(0.0, |last| {
             now.saturating_duration_since(last)
                 .as_secs_f64()
-                .min(Duration::from_millis(u64::from(rules.fly_step_most_ms)).as_secs_f64())
+                .min(f64::from(rules.fly_step_most_ms) / crate::readout::MILLI)
         });
         self.stepped = Some(now);
         let boost = if faster { rules.boost_factor } else { 1.0 };
@@ -264,6 +264,8 @@ impl Flight {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     /// The gestures of the profile `studio`: Option and the left button orbit, the left alone walks,
@@ -299,70 +301,37 @@ mod tests {
     fn a_drag_moves_the_camera_the_way_and_as_fast_as_the_web_editor() {
         let camera = Camera::start();
         let (scale, height) = (2.0, 800.0);
-        let Action::Camera(across, up, closer) = Gesture::Orbit.action(
-            (height, 0.0),
-            (scale, height),
-            &camera,
-            &NavigationSettings::default(),
-        ) else {
+        let rules = NavigationSettings::default();
+        let act = |gesture: Gesture, moved| gesture.action(moved, (scale, height), &camera, &rules);
+        let Action::Camera(across, up, closer) = act(Gesture::Orbit, (height, 0.0)) else {
             panic!("an orbit turns the camera");
         };
         assert!((f64::from(across) + std::f64::consts::TAU).abs() < 1e-4);
         assert_eq!((up, closer), (0.0, 0.0));
-        let Action::Camera(_, up, _) = Gesture::Orbit.action(
-            (0.0, 10.0),
-            (scale, height),
-            &camera,
-            &NavigationSettings::default(),
-        ) else {
+        let Action::Camera(_, up, _) = act(Gesture::Orbit, (0.0, 10.0)) else {
             panic!("an orbit turns the camera");
         };
         assert!(up > 0.0, "dragged down, the camera rises");
         // A hundred points up: a second of flight forward, at the speed of the camera.
-        let Action::Look(turn, raise, forward) = Gesture::Walk.action(
-            (0.0, -200.0),
-            (scale, height),
-            &camera,
-            &NavigationSettings::default(),
-        ) else {
+        let Action::Look(turn, raise, forward) = act(Gesture::Walk, (0.0, -200.0)) else {
             panic!("a walk");
         };
         assert_eq!((turn, raise), (0.0, 0.0));
         assert!((forward - camera.speed()).abs() < 1e-5, "{forward}");
-        let Action::Look(turn, raise, forward) = Gesture::Look.action(
-            (20.0, 20.0),
-            (scale, height),
-            &camera,
-            &NavigationSettings::default(),
-        ) else {
+        let Action::Look(turn, raise, forward) = act(Gesture::Look, (20.0, 20.0)) else {
             panic!("a look");
         };
         assert!(
             turn < 0.0 && raise < 0.0 && forward == 0.0,
             "right and down"
         );
-        assert!(
-            (f64::from(turn) + 10.0 * NavigationSettings::LOOK_TURN_PER_POINT_DEFAULT).abs() < 1e-6
-        );
-        let Action::Camera(_, _, closer) = Gesture::Dolly.action(
-            (120.0, 0.0),
-            (scale, height),
-            &camera,
-            &NavigationSettings::default(),
-        ) else {
+        assert!((f64::from(turn) + 10.0 * rules.look_turn_per_point).abs() < 1e-6);
+        let Action::Camera(_, _, closer) = act(Gesture::Dolly, (120.0, 0.0)) else {
             panic!("a dolly");
         };
-        assert!(
-            (f64::from(closer) - 60.0 / NavigationSettings::DOLLY_POINTS_PER_STEP_DEFAULT).abs()
-                < 1e-6
-        );
+        assert!((f64::from(closer) - 60.0 / rules.dolly_points_per_step).abs() < 1e-6);
         // A slide of the whole height moves the view by what it frames, against the hand.
-        let Action::Slide(right, up) = Gesture::Pan.action(
-            (height, 0.0),
-            (scale, height),
-            &camera,
-            &NavigationSettings::default(),
-        ) else {
+        let Action::Slide(right, up) = act(Gesture::Pan, (height, 0.0)) else {
             panic!("a slide");
         };
         assert!((right + camera.framed_height()).abs() < 1e-4 && up == 0.0);
@@ -376,33 +345,30 @@ mod tests {
     fn the_keys_fly_only_while_a_button_holds_the_flight() {
         let start = Instant::now();
         let later = |millis| start + Duration::from_millis(millis);
+        let rules = NavigationSettings::default();
         let mut flight = Flight::default();
         assert!(
             !flight.key_down(Way::Back, KeyCode::KeyS, start),
             "S is the tool's"
         );
-        assert_eq!(
-            flight.step(later(10), (4.0, false), &NavigationSettings::default()),
-            None
-        );
+        assert_eq!(flight.step(later(10), (4.0, false), &rules), None);
         flight.hold(ViewButton::Right);
         assert!(flight.key_down(Way::Forward, KeyCode::KeyW, start));
         assert!(flight.flies());
         let Some(Action::Fly(forward, right, rise, metres)) =
-            flight.step(later(50), (4.0, false), &NavigationSettings::default())
+            flight.step(later(50), (4.0, false), &rules)
         else {
             panic!("a step");
         };
         assert_eq!((forward, right, rise), (1.0, 0.0, 0.0));
         assert!((metres - 0.2).abs() < 1e-5, "{metres}");
         assert!(flight.key_down(Way::Down, KeyCode::KeyQ, later(50)));
-        let Some(Action::Fly(_, _, rise, metres)) =
-            flight.step(later(10_050), (4.0, true), &NavigationSettings::default())
+        let Some(Action::Fly(_, _, rise, metres)) = flight.step(later(10_050), (4.0, true), &rules)
         else {
             panic!("a step");
         };
-        let rules = NavigationSettings::default();
-        let most = 4.0 * rules.boost_factor * f64::from(rules.fly_step_most_ms) / 1000.0;
+        let most =
+            4.0 * rules.boost_factor * f64::from(rules.fly_step_most_ms) / crate::readout::MILLI;
         assert!(
             rise < 0.0 && (f64::from(metres) - most).abs() < 1e-4,
             "{metres}"
@@ -413,10 +379,7 @@ mod tests {
         assert!(flight.flies());
         flight.let_go(ViewButton::Right);
         assert!(!flight.held() && !flight.flies());
-        assert_eq!(
-            flight.step(later(10_100), (4.0, false), &NavigationSettings::default()),
-            None
-        );
+        assert_eq!(flight.step(later(10_100), (4.0, false), &rules), None);
     }
 
     /// Two keys held for one way (W and ↑ forward): one let go, the other still flies it; the
@@ -445,18 +408,16 @@ mod tests {
     fn two_opposite_keys_play_no_step_and_the_flight_starts_when_one_is_let_go() {
         let start = Instant::now();
         let later = |millis| start + Duration::from_millis(millis);
+        let rules = NavigationSettings::default();
         let mut flight = Flight::default();
         flight.hold(ViewButton::Left);
         assert!(flight.key_down(Way::Forward, KeyCode::KeyW, start));
         assert!(flight.key_down(Way::Back, KeyCode::KeyS, start));
         assert!(!flight.flies(), "forward and back cancel");
-        assert_eq!(
-            flight.step(later(500), (4.0, false), &NavigationSettings::default()),
-            None
-        );
+        assert_eq!(flight.step(later(500), (4.0, false), &rules), None);
         flight.key_up(KeyCode::KeyS, later(1_000));
         let Some(Action::Fly(forward, _, _, metres)) =
-            flight.step(later(1_050), (4.0, false), &NavigationSettings::default())
+            flight.step(later(1_050), (4.0, false), &rules)
         else {
             panic!("a step forward");
         };

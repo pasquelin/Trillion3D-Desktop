@@ -88,8 +88,8 @@ const KIBI: f64 = 1024.0;
 /// Fixed (math): milliseconds in a second (and millihertz in a hertz). The one writing of the
 /// thousand, read by the other modules.
 pub(crate) const MILLI: f64 = 1000.0;
-/// Fixed (math): tenths in one.
-const TENTHS: f64 = 10.0;
+/// Fixed (math): tenths in one, read by the other modules.
+pub(crate) const TENTHS: f64 = 10.0;
 /// Fixed (math): hundredths in one.
 const PERCENT: f64 = 100.0;
 
@@ -216,10 +216,10 @@ fn budget_ms(period_ms: f32, (gapped, seconds): (u32, f64)) -> f64 {
 /// the time of an image.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Budget {
-    /// Under [`theme::chart().readout_near_budget`] of it: the colour of text.
+    /// Under `theme::chart().readout_near_budget` of it: the colour of text.
     #[default]
     Within,
-    /// From it to [`theme::chart().readout_over_budget`] of it: the colour of a warning.
+    /// From it to `theme::chart().readout_over_budget` of it: the colour of a warning.
     Near,
     /// Past it: the screen waits for the image, the colour of a refusal.
     Over,
@@ -229,9 +229,10 @@ impl Budget {
     /// Where `work` stands against a budget of `budget_ms`, compared unrounded.
     fn of(work: Duration, budget_ms: f64) -> Self {
         let share = share_of(work, budget_ms);
-        if share > theme::chart().readout_over_budget {
+        let chart = theme::chart();
+        if share > chart.readout_over_budget {
             Self::Over
-        } else if share >= theme::chart().readout_near_budget {
+        } else if share >= chart.readout_near_budget {
             Self::Near
         } else {
             Self::Within
@@ -556,7 +557,7 @@ impl Readout {
 
     /// An image ended at `at`, its work timed by `parts`: measured if it drew the view, counted as
     /// shown if it was presented, late if the screen waited for it more than
-    /// [`theme::chart().readout_late_periods`] of its `period_ms` after the image before it (a pause left
+    /// `theme::chart().readout_late_periods` of its `period_ms` after the image before it (a pause left
     /// out). Its images a second: one over the time since the image presented before it, or
     /// since it was asked after a rest, never more than the screen shows. No allocation.
     pub(crate) fn measure(

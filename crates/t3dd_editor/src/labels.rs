@@ -82,7 +82,8 @@ impl Language {
         self == Self::Arabic
     }
 
-    /// Its rank in the order of the table, the one [`Self::of_rank`] reads.
+    /// Its rank in the order of the table, its column in the table of the words: the one
+    /// [`Self::of_rank`] reads.
     pub(crate) fn rank(self) -> usize {
         LANGUAGES
             .iter()
@@ -123,17 +124,9 @@ impl Language {
             .unwrap_or(FALLBACK)
     }
 
-    /// Its column in the table.
-    fn column(self) -> usize {
-        LANGUAGES
-            .iter()
-            .position(|(language, _)| *language == self)
-            .unwrap_or_default()
-    }
-
     /// Its code.
     pub(crate) fn code(self) -> &'static str {
-        LANGUAGES[self.column()].1
+        LANGUAGES[self.rank()].1
     }
 
     /// The sign that parts the whole of a number from its decimals where it is spoken: taken when
@@ -1473,7 +1466,7 @@ pub(crate) enum Label {
 impl Label {
     /// The words of this label in `language`.
     pub(crate) fn text(self, language: Language) -> &'static str {
-        self.row()[language.column()]
+        self.row()[language.rank()]
     }
 
     /// The words of this label in every language, in the order of [`LANGUAGES`].
@@ -4756,9 +4749,9 @@ pub(crate) const ENGINE_VIEW_FAMILY_COUNT: usize = 11;
 /// Fixed (structure): the count of the views of the engine its menu lists.
 pub(crate) const ENGINE_VIEW_COUNT: usize = 83;
 
-/// Fixed (structure): the words of each family of the views of the engine, in the order of its table: the render,
-/// geometry, materials, the temporal smoothing of edges, lighting, the atlas of surfaces,
-/// hair, volumes, the lights sampled, the paged shadows, the probes.
+/// Fixed (structure): the words of each family of the views of the engine, in the order of its
+/// table: the render, geometry, materials, the temporal smoothing of edges, lighting, the atlas of
+/// surfaces, hair, volumes, the lights sampled, the paged shadows, the probes.
 #[rustfmt::skip]
 const ENGINE_VIEW_FAMILIES: [[&str; LANGUAGE_COUNT]; ENGINE_VIEW_FAMILY_COUNT] = [
     ["Rendu", "Render", "Rendern", "Renderizado", "रेंडर", "Perenderan", "Rendering", "レンダリング", "렌더링", "Renderização", "Рендер", "Render", "Kết xuất", "渲染", "تصيير"],

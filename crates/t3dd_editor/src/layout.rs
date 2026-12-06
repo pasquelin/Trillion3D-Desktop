@@ -193,9 +193,9 @@ impl Layout {
 /// The first word of the file of the layout: what it is. Its version follows it on the line.
 const FILE_KIND: &str = "trillion3d-editor-layout";
 
-/// Fixed (format): the version of the writing of the file of the layout. A file of another version is refused,
-/// never read through old words: version 3 named the panels `scene_tree`, `properties` and
-/// `game_setup`.
+/// Fixed (format): the version of the writing of the file of the layout. A file of another version
+/// is refused, never read through old words: version 3 named the panels `scene_tree`, `properties`
+/// and `game_setup`.
 const FILE_VERSION: u32 = 3;
 
 /// The name of the file of the layout, in the folder of the person's preferences of the program.

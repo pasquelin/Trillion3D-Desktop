@@ -74,26 +74,24 @@ fn within_click(from: (f64, f64), to: (f64, f64), slop: f64) -> bool {
     (to.0 - from.0).hypot(to.1 - from.1) <= slop
 }
 
-/// Fixed (structure): the script of the self-test: where it points away from any button and from the box of the scene: these shares
-/// of the view across and down.
+/// Fixed (structure): the script of the self-test: where it points away from any button and from
+/// the box of the scene: these shares of the view across and down.
 const AWAY_SHARE: (f64, f64) = (0.3, 0.8);
 
-/// Fixed (structure): the script of the self-test: where it drags in the picker of a colour, from and to, as shares of the content of
-/// its window across and down: within its square, at its top.
+/// Fixed (structure): the script of the self-test: where it drags in the picker of a colour, from
+/// and to, as shares of the content of its window across and down: within its square, at its top.
 const PICKER_DRAG: ((f32, f32), (f32, f32)) = ((0.3, 0.15), (0.7, 0.3));
 
 /// The number of each value of a vector of the properties, as its events and the pointer over it
 /// read it.
 fn vector_spec() -> widgets::NumberSpec {
-    widgets::NumberSpec::new(
-        crate::theme::chart().position_step,
-        crate::theme::POSITION_DECIMALS,
-    )
+    panels::position_spec(crate::theme::POSITION_DECIMALS)
 }
 
-/// Fixed (structure): the fields typed in that edit the world: the name, the position and the colour of the entity
-/// chosen. Their typing is validated as a world is called ([`Running::leave_typed_edits`]), given
-/// up as it starts to be made ([`give_up_edits`]), their focus let go then. The one list.
+/// Fixed (structure): the fields typed in that edit the world: the name, the position and the
+/// colour of the entity chosen. Their typing is validated as a world is called
+/// ([`Running::leave_typed_edits`]), given up as it starts to be made ([`give_up_edits`]), their
+/// focus let go then. The one list.
 const WORLD_FIELDS: [Hit; 3] = [
     Hit::EntityName,
     Hit::Vector(panels::VECTOR_POSITION),
@@ -143,8 +141,8 @@ fn write_count(room: &mut [u8; COUNT_DIGITS], mut count: u64) -> &str {
     std::str::from_utf8(&room[at..]).unwrap_or_default()
 }
 
-/// Fixed (structure): the first room of each of the words of the readout, in bytes: its bubble, the longest, says a
-/// sentence a figure and four parts in any of the languages.
+/// Fixed (structure): the first room of each of the words of the readout, in bytes: its bubble, the
+/// longest, says a sentence a figure and four parts in any of the languages.
 const READOUT_BYTES: usize = 16 * TEXT_BYTES;
 
 /// Fixed (math): degrees in a radian.
@@ -161,8 +159,8 @@ pub(crate) enum Wake {
     Presentation,
 }
 
-/// Runs the editor: reads the arguments of its command line, opens the window, runs its loop until it
-/// closes.
+/// Runs the editor: reads the arguments of its command line, opens the window, runs its loop until
+/// it closes.
 pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
     let mut options = match args::parse(arguments) {
         Ok(Parsed::Run(options)) => *options,
@@ -1123,8 +1121,9 @@ impl Running {
         let zones = &self.zones;
         let scale = self.scale();
         let gutter = theme::px(theme::GUTTER, scale);
-        let column = theme::px(theme::chart().column_least, scale);
-        let document = theme::px(theme::chart().min_document_points, scale);
+        let chart = theme::chart();
+        let column = theme::px(chart.column_least, scale);
+        let document = theme::px(chart.min_document_points, scale);
         let place = |rect: Rect, axis, span, least, boundary: i64| {
             Some((
                 rect.control(),
@@ -1148,7 +1147,7 @@ impl Running {
             Edge::LeftSplit => {
                 let (first, second) = (zones.left?, zones.left_bottom?);
                 let whole = (second.bottom() - first.y - gutter) as f64;
-                let least = (whole * theme::chart().split_range.0) as i64;
+                let least = (whole * chart.split_range.0) as i64;
                 place(
                     Rect::new(first.x, first.bottom(), first.width, gutter),
                     SashAxis::Rows,
@@ -1174,7 +1173,7 @@ impl Running {
             Edge::Split => {
                 let (tree, properties) = (zones.right_top?, zones.right_bottom?);
                 let whole = (properties.bottom() - tree.y - gutter) as f64;
-                let least = (whole * theme::chart().split_range.0) as i64;
+                let least = (whole * chart.split_range.0) as i64;
                 place(
                     Rect::new(tree.x, tree.bottom(), tree.width, gutter),
                     SashAxis::Rows,
@@ -1219,7 +1218,7 @@ impl Running {
                     (zones.low_end?, zones.low_end_second?)
                 };
                 let whole = (second.right() - first.x - gutter) as f64;
-                let least = (whole * theme::chart().split_range.0) as i64;
+                let least = (whole * chart.split_range.0) as i64;
                 place(
                     Rect::new(first.right(), first.y, gutter, first.height),
                     SashAxis::Columns,
@@ -1323,6 +1322,7 @@ impl Running {
         let points = |pixels: f64| pixels / scale;
         let gutter = theme::px(theme::GUTTER, scale) as f64;
         let zones = self.zones;
+        let range = theme::chart().split_range;
         // The share of two halves `first` and `second` the boundary at `now` gives the first.
         let share = |first: Rect, second: Rect, across: bool| {
             let (start, end) = if across {
@@ -1331,7 +1331,7 @@ impl Running {
                 (first.y, second.bottom())
             };
             ((now - start as f64) / ((end - start) as f64 - gutter).max(1.0))
-                .clamp(theme::chart().split_range.0, theme::chart().split_range.1)
+                .clamp(range.0, range.1)
         };
         let sizes = &mut self.session.editor.layout.sizes;
         match edge {
@@ -1374,9 +1374,10 @@ impl Running {
                 }
             }
         }
-        sizes.left = sizes.left.max(theme::chart().column_least);
-        sizes.right = sizes.right.max(theme::chart().column_least);
-        sizes.low = sizes.low.max(theme::chart().column_least);
+        let column = theme::chart().column_least;
+        sizes.left = sizes.left.max(column);
+        sizes.right = sizes.right.max(column);
+        sizes.low = sizes.low.max(column);
         // The zones follow at once: the next event of the handle reads its boundary from them.
         self.place(self.frame.width(), self.frame.height());
     }
@@ -1932,14 +1933,10 @@ impl Running {
     /// window drawn again, what was laid out with the look laid out again.
     fn follow_look_values(&mut self) {
         let followed = self.session.settings.followed();
-        let version = followed.look_version();
-        if version == self.look_version {
+        if followed.look_version() == self.look_version {
             return;
         }
-        self.look_version = version;
-        self.look_values = followed.look_values(input::system_is_dark());
-        theme::set_light(followed.light(input::system_is_dark()));
-        self.reduce_motion = followed.reduce_motion(input::system_reduces_motion());
+        (self.look_version, self.look_values, self.reduce_motion) = read_look(followed);
         self.inputs.look = self.chart();
         self.text_laid_again();
     }
@@ -1989,12 +1986,13 @@ impl Running {
     /// The window of the system of the settings: its frame and its title the system's, its
     /// content the size of the style's window, centred over the editor.
     fn open_settings_pane(&mut self, event_loop: &ActiveEventLoop) -> Result<Pane, String> {
+        let chart = crate::theme::chart();
         let kind = PaneKind::Window {
             title: Label::SetTitle.text(self.language),
-            least: Some(crate::theme::chart().settings_window_least),
+            least: Some(chart.settings_window_least),
             under: self.system.buttons,
         };
-        let size = crate::theme::chart().settings_window;
+        let size = chart.settings_window;
         let zoom = self.zoom;
         Pane::open(
             (event_loop, &mut self.gpu),
@@ -2373,16 +2371,14 @@ impl Running {
         // shows none yet but the readout's.
         let host = self.session.settings.followed().tooltip.now().host;
         // A window of the editor under the pointer says its own, beside it.
-        let own = bubble_shown(host, false);
-        let window_tip =
-            self.windows
-                .iter()
-                .enumerate()
-                .filter(|_| own)
-                .find_map(|(index, window)| {
+        let window_tip = bubble_shown(host, false)
+            .then(|| {
+                self.windows.iter().enumerate().find_map(|(index, window)| {
                     let (anchor, tip) = window.tip((&self.text, &self.inputs.look))?;
                     Some((index, anchor, tip))
-                });
+                })
+            })
+            .flatten();
         if let Some((index, anchor, tip)) = window_tip {
             tooltip.follow(Some(anchor), now);
             let shown = if tooltip.shown(now, &self.inputs.look) {
@@ -3750,23 +3746,17 @@ impl Running {
             (at.x, at.y)
         });
         let points = |pixels: i64| pixels as f64 / scale;
-        let (least, offset) = (
-            theme::chart().panel_window_least,
-            theme::chart().panel_window_offset,
+        let chart = theme::chart();
+        let (least, offset, size) = (
+            chart.panel_window_least,
+            chart.panel_window_offset,
+            chart.panel_window,
         );
         let shown = self.zones.of(self.session.editor.layout.zone(panel));
-        let (x, y, width, height) = shown.map_or(
-            (
-                offset.0,
-                offset.1,
-                theme::chart().panel_window.0,
-                theme::chart().panel_window.1,
-            ),
-            |rect| {
-                let (x, y) = (points(rect.x), points(rect.y));
-                (x, y, points(rect.width), points(rect.height))
-            },
-        );
+        let (x, y, width, height) = shown.map_or((offset.0, offset.1, size.0, size.1), |rect| {
+            let (x, y) = (points(rect.x), points(rect.y));
+            (x, y, points(rect.width), points(rect.height))
+        });
         crate::layout::Frame {
             x: origin.0 + x,
             y: origin.1 + y,
@@ -6062,25 +6052,37 @@ impl App {
             given,
             "the clipboard of the system given once, at the opening"
         );
+        let settings = self
+            .settings
+            .take()
+            .ok_or("the engine's settings are taken once")?;
+        let followed = settings.followed();
+        // The chart of the editor, read once, before the window it bounds; its colours follow the
+        // theme of the window ([`read_look`]).
+        theme::open(
+            followed.chart.now(),
+            followed.chart_light.now(),
+            followed.look.now(),
+            followed.light.now(),
+        );
+        let present = followed.present.now();
+        let images = usize::try_from(present.images_in_flight).unwrap_or(1);
+        // The rate of the screen when it gives none (`editor.present.assumed_rate_hz`).
+        let assumed_rate_hz = present.assumed_rate_hz;
         // Where the system puts the buttons of a window in its head (macOS: at its start), the
         // header is the bar of the title of the window: its title hidden, the content under it
         // (winit says so without `unsafe`).
         let title_bar = system.buttons;
+        // The self-test shows every size, down to a pixel.
+        let least = if self.options.self_test {
+            (1.0, 1.0)
+        } else {
+            crate::theme::chart().window_least
+        };
         let attributes = opening_size(Window::default_attributes(), &self.options)
             .with_title(TITLE.text(language))
             .with_resizable(true)
-            .with_min_inner_size(LogicalSize::new(
-                if self.options.self_test {
-                    1.0
-                } else {
-                    crate::theme::chart().window_least.0
-                },
-                if self.options.self_test {
-                    1.0
-                } else {
-                    crate::theme::chart().window_least.1
-                },
-            ))
+            .with_min_inner_size(LogicalSize::new(least.0, least.1))
             .with_titlebar_transparent(title_bar)
             .with_title_hidden(title_bar)
             .with_fullsize_content_view(title_bar)
@@ -6089,17 +6091,7 @@ impl App {
             .create_window(hidden_until_ready(attributes))
             .map_err(|error| format!("the window: {error}"))?;
         let adapter = presenter::choose_adapter()?;
-        let present = self
-            .settings
-            .as_ref()
-            .map(|settings| settings.followed().present.now());
-        let images = present.map_or(1, |present| {
-            usize::try_from(present.images_in_flight).unwrap_or(1)
-        });
-        let assumed = crate::presenter::period_at(present.map_or(
-            crate::settings::PresentSettings::ASSUMED_RATE_HZ_DEFAULT,
-            |present| present.assumed_rate_hz,
-        ));
+        let assumed = crate::presenter::period_at(assumed_rate_hz);
         let mut gpu = Gpu::open(&adapter, self.proxy.clone(), (images, assumed))?;
         let extent = extent_of(window.inner_size())
             .ok_or_else(|| "the window opened without a size".to_owned())?;
@@ -6125,33 +6117,17 @@ impl App {
             .current_monitor()
             .and_then(|monitor| monitor.refresh_rate_millihertz())
             .map(|millihertz| (f64::from(millihertz) / crate::readout::MILLI).round() as u32);
-        let settings = self
-            .settings
-            .take()
-            .ok_or("the engine's settings are taken once")?;
-        // The rate of the screen, or the one `editor.present.assumed_rate_hz` assumes.
-        let assumed = settings.followed().present.now().assumed_rate_hz;
-        let rate_hz = rate_hz.filter(|hz| *hz > 0).unwrap_or(assumed);
+        let rate_hz = rate_hz.filter(|hz| *hz > 0).unwrap_or(assumed_rate_hz);
         let swarm = Swarm::new(self.options.swarm, Some(rate_hz))?;
         let (host, mut session) = Host::open(swarm, rate_hz, settings)?;
+        let followed = session.settings.followed();
         // The camera at the speed of its setting, and the list of the speeds of the bar.
-        let navigation = session.settings.followed().navigation.now();
+        let navigation = followed.navigation.now();
         session.editor.camera.set_speed(navigation.fly_speed as f32);
         let speeds = crate::view_tools::Speeds::of(navigation);
-        let navigation_version = session.settings.followed().navigation.version();
-        let space = Space::new(largest_pixels, session.settings.followed().view.now());
-        let followed = session.settings.followed();
-        let look_version = followed.look_version();
-        let look_values = followed.look_values(input::system_is_dark());
-        // The chart of the editor, read once; its colours follow the theme of the window.
-        theme::open(
-            followed.chart.now(),
-            followed.chart_light.now(),
-            followed.look.now(),
-            followed.light.now(),
-        );
-        theme::set_light(followed.light(input::system_is_dark()));
-        let reduce_motion = followed.reduce_motion(input::system_reduces_motion());
+        let navigation_version = followed.navigation.version();
+        let space = Space::new(largest_pixels, followed.view.now());
+        let (look_version, look_values, reduce_motion) = read_look(followed);
         // The bounds of the cache of icons the command line gave, for the session.
         let bounds = [
             (TextValues::CACHE_ICONS, self.options.icon_bounds.0),
@@ -9163,6 +9139,19 @@ struct TipSources<'a> {
     waiting: Option<(widgets::Rect, Label)>,
 }
 
+/// The look of the controls as its settings (`controls.look.*`, its variants, `editor.look.*`)
+/// and what the system says make it: their version, its values, whether the motions are cut; the
+/// chart of the editor set to the theme of the window. At the opening and at a change of one.
+fn read_look(followed: &crate::engine_settings::FollowedSets) -> (u64, LookValues, bool) {
+    let dark = input::system_is_dark();
+    theme::set_light(followed.light(dark));
+    (
+        followed.look_version(),
+        followed.look_values(dark),
+        followed.reduce_motion(input::system_reduces_motion()),
+    )
+}
+
 /// Whether a bubble of help shows with the host `host` (`editor.tooltip.host`): every bubble with
 /// the editor's own; with the system's, which the engine does not open yet (the step 8b of the
 /// editor), none but the readout's (`readout`), whose curves are always the editor's
@@ -9561,9 +9550,10 @@ fn look_in(ui: &Ui, frame: &Canvas, hit: Hit) -> Option<Look> {
         rect.x + rect.width / crate::numbers::HALVES,
         rect.y + PROBE_DOWN,
     )?;
-    Some(if pixel == crate::theme::chart().accent {
+    let chart = crate::theme::chart();
+    Some(if pixel == chart.accent {
         Look::Pressed
-    } else if pixel == crate::theme::chart().elevated {
+    } else if pixel == chart.elevated {
         Look::Hovered
     } else {
         Look::Resting
@@ -10123,11 +10113,12 @@ fn lines_moved(delta: MouseScrollDelta, (scale, points): (f64, f64)) -> f32 {
     }
 }
 
-/// The distance `delta` scrolls a window of `scale` pixels a point down by, a line `control`
-/// high: its lines ([`lines_moved`]: winit gives the move of two fingers in real pixels already,
-/// never to be multiplied by the scale again).
-fn wheel_down(delta: MouseScrollDelta, scale: (f64, f64), control: i64) -> f32 {
-    -lines_moved(delta, scale) * control as f32
+/// The distance `delta` scrolls a window down by, a line `control` high: its lines
+/// ([`lines_moved`], with the pixels a point of the window and the points of a line,
+/// `scale_points`: winit gives the move of two fingers in real pixels already, never to be
+/// multiplied by the scale again).
+fn wheel_down(delta: MouseScrollDelta, scale_points: (f64, f64), control: i64) -> f32 {
+    -lines_moved(delta, scale_points) * control as f32
 }
 
 /// The rows `delta`, `lines` lines, scrolls the tree of the scene down by: a notch of a wheel the
@@ -11659,7 +11650,7 @@ mod tests {
         inputs.entity_name.start_selected();
         inputs.rename.open("Box");
         inputs.renaming = Some(cube);
-        let spec = widgets::NumberSpec::new(theme::chart().position_step, theme::POSITION_DECIMALS);
+        let spec = vector_spec();
         inputs.vectors[usize::from(panels::VECTOR_POSITION)].start_typing(false, &spec, &look);
         let colour = &mut inputs.colours[usize::from(panels::ENTITY_COLOUR)];
         colour.set(t3dd_controls::canvas::rgb(tint.red, tint.green, tint.blue));
@@ -12135,98 +12126,33 @@ mod tests {
     #[test]
     fn the_tree_scrolls_by_its_setting_for_a_wheel_and_follows_the_fingers_on_a_trackpad() {
         let (rows_per_line, scale) = (3.0, 2.0);
+        let points = crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT;
         let notch = MouseScrollDelta::LineDelta(0.0, 1.0);
-        assert_eq!(
-            lines_moved(
-                notch,
-                (
-                    scale,
-                    crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT
-                )
-            ),
-            1.0,
-            "a notch, a line"
-        );
-        assert_eq!(
-            tree_rows(
-                notch,
-                lines_moved(
-                    notch,
-                    (
-                        scale,
-                        crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT
-                    )
-                ),
-                rows_per_line
-            ),
-            -3.0
-        );
+        let lines = lines_moved(notch, (scale, points));
+        assert_eq!(lines, 1.0, "a notch, a line");
+        assert_eq!(tree_rows(notch, lines, rows_per_line), -3.0);
         // The move of a line, in the pixels of a screen of two pixels a point.
-        let position = winit::dpi::PhysicalPosition::new(
-            0.0,
-            crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT * scale,
-        );
+        let position = winit::dpi::PhysicalPosition::new(0.0, points * scale);
         let fingers = MouseScrollDelta::PixelDelta(position);
-        assert_eq!(
-            lines_moved(
-                fingers,
-                (
-                    scale,
-                    crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT
-                )
-            ),
-            1.0,
-            "its points, a line"
-        );
-        assert_eq!(
-            tree_rows(
-                fingers,
-                lines_moved(
-                    fingers,
-                    (
-                        scale,
-                        crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT
-                    )
-                ),
-                rows_per_line
-            ),
-            -1.0
-        );
+        let lines = lines_moved(fingers, (scale, points));
+        assert_eq!(lines, 1.0, "its points, a line");
+        assert_eq!(tree_rows(fingers, lines, rows_per_line), -1.0);
     }
 
     /// The window of settings and the windows of the editor: a notch scrolls a line, `control`
-    /// high; two fingers scroll a line each `editor.wheel.points_per_step` points, the same on a screen
-    /// of one or two pixels a point (winit gives their move in real pixels).
+    /// high; two fingers scroll a line each `editor.wheel.points_per_step` points, the same on a
+    /// screen of one or two pixels a point (winit gives their move in real pixels).
     #[test]
     fn two_fingers_scroll_a_window_by_their_points_whatever_the_scale() {
         let control = 24;
+        let points = crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT;
         let notch = MouseScrollDelta::LineDelta(0.0, 1.0);
-        assert_eq!(
-            wheel_down(
-                notch,
-                (2.0, crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT),
-                control
-            ),
-            -24.0
-        );
+        assert_eq!(wheel_down(notch, (2.0, points), control), -24.0);
         for scale in [1.0, 2.0] {
-            let position = winit::dpi::PhysicalPosition::new(
-                0.0,
-                crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT * scale,
-            );
+            let position = winit::dpi::PhysicalPosition::new(0.0, points * scale);
             let fingers = MouseScrollDelta::PixelDelta(position);
-            assert_eq!(
-                wheel_down(
-                    fingers,
-                    (
-                        scale,
-                        crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT
-                    ),
-                    control
-                ),
-                -24.0,
-                "scale {scale}"
-            );
+            let down = wheel_down(fingers, (scale, points), control);
+            assert_eq!(down, -24.0, "scale {scale}");
         }
     }
 

@@ -1019,13 +1019,13 @@ const fn colour_field(name: Label, [red, green, blue]: Rgb) -> SampleField {
 
 /// Fixed (structure): data of example: white, black, and the greys of the albedo of the ground (0.402) and of the clouds (0.98) of
 /// the engine, as the web editor writes them (its colours in sRGB).
-const WHITE: [u8; 3] = [255, 255, 255];
+const WHITE: Rgb = [255, 255, 255];
 /// Fixed (structure): data of example, the values a panel of example shows.
-const BLACK: [u8; 3] = [0, 0, 0];
+const BLACK: Rgb = [0, 0, 0];
 /// Fixed (structure): data of example, the values a panel of example shows.
-const GROUND_GREY: [u8; 3] = [170, 170, 170];
+const GROUND_GREY: Rgb = [170, 170, 170];
 /// Fixed (structure): data of example, the values a panel of example shows.
-const CLOUD_GREY: [u8; 3] = [253, 253, 253];
+const CLOUD_GREY: Rgb = [253, 253, 253];
 
 /// Fixed (structure): data of example: a share from none to the whole.
 const SHARE: t3dd_controls::widgets::FormKind = bounded(0.01, 2, (0.0, 1.0));

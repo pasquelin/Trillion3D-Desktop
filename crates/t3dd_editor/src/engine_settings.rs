@@ -228,7 +228,7 @@ impl EngineSettings {
             })
             .collect();
         let followed = FollowedSets::of(&registry)?;
-        let settings = Self {
+        Ok(Self {
             registry,
             sources,
             applied,
@@ -236,8 +236,7 @@ impl EngineSettings {
             out: VersionOut::new(),
             invocation: 0,
             followed,
-        };
-        Ok(settings)
+        })
     }
 
     /// The settings of the editor of the domain `editor` as they stand: what the commands and the

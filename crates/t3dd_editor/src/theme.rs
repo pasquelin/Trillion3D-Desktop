@@ -15,6 +15,7 @@ use t3dd_controls::settings::LookValues;
 pub(crate) use t3dd_controls::theme::{
     CONTROL, EDGE, GAP, GUTTER, ICON_SMALL, ICON_TINY, RADIUS_LARGE, RAIL_BUTTON, TITLE_BAR, px,
 };
+use t3dd_controls::variants::LightValues as LookLightValues;
 
 use crate::settings::{ChartLightValues, ChartValues};
 
@@ -205,13 +206,18 @@ impl Chart {
     /// The chart of the values `v`, the light theme's colours `light` laid over them if it is
     /// light, and the colours of the controls of `look`. Off the images: it allocates its lists.
     pub(crate) fn of(v: &ChartValues, light: Option<&ChartLightValues>, look: &LookValues) -> Self {
-        let warning = rgb_word(look.warning);
+        let (warning, muted, danger, accent) = (
+            rgb_word(look.warning),
+            rgb_word(look.muted),
+            rgb_word(look.danger),
+            rgb_word(look.accent),
+        );
         let accent_ink = rgb_word(light.map_or(v.accent_ink, |light| light.accent_ink));
         Self {
             viewport: rgb_word(light.map_or(v.viewport, |light| light.viewport)),
             viewport_line: rgb_word(light.map_or(v.viewport_line, |light| light.viewport_line)),
             viewport_line_major: rgb_word(v.viewport_line_major),
-            accent_ink: rgb_word(light.map_or(v.accent_ink, |light| light.accent_ink)),
+            accent_ink,
             success: rgb_word(light.map_or(v.success, |light| light.success)),
             handle_x: rgb_word(v.handle_x),
             handle_y: rgb_word(v.handle_y),
@@ -366,18 +372,18 @@ impl Chart {
             scale_steps: v.scale_steps.iter().collect(),
             rail_aim_reach: crate::numbers::TWICE_F64 * (RAIL_BUTTON + v.rail_between),
             text: rgb_word(look.text),
-            muted: rgb_word(look.muted),
+            muted,
             elevated: rgb_word(look.elevated),
-            accent: rgb_word(look.accent),
-            danger: rgb_word(look.danger),
+            accent,
+            danger,
             warning,
             axis_x: rgb_word(look.axis_x),
             axis_z: rgb_word(look.axis_z),
             tint_light: warning,
             tint_player: accent_ink,
-            tint_group: rgb_word(look.muted),
-            tint_arm: rgb_word(look.danger),
-            tint_body: rgb_word(look.accent),
+            tint_group: muted,
+            tint_arm: danger,
+            tint_body: accent,
         }
     }
 }
@@ -450,7 +456,7 @@ static DEFAULTS: LazyLock<[Chart; THEMES]> = LazyLock::new(|| {
         &ChartValues::default(),
         &ChartLightValues::default(),
         &LookValues::default(),
-        &t3dd_controls::variants::LightValues::default(),
+        &LookLightValues::default(),
     )
 });
 
@@ -469,7 +475,7 @@ fn charts(
     values: &ChartValues,
     light: &ChartLightValues,
     look: &LookValues,
-    look_light: &t3dd_controls::variants::LightValues,
+    look_light: &LookLightValues,
 ) -> [Chart; THEMES] {
     [
         Chart::of(values, None, look),
@@ -483,7 +489,7 @@ pub(crate) fn open(
     values: &ChartValues,
     light: &ChartLightValues,
     look: &LookValues,
-    look_light: &t3dd_controls::variants::LightValues,
+    look_light: &LookLightValues,
 ) {
     let _ = CHARTS.set(charts(values, light, look, look_light));
 }
@@ -537,7 +543,7 @@ mod tests {
             &values,
             &light,
             &LookValues::default(),
-            &t3dd_controls::variants::LightValues::default(),
+            &LookLightValues::default(),
         );
         assert_eq!(dark.viewport, rgb_word(values.viewport));
         assert_eq!(lit.viewport, rgb_word(light.viewport));

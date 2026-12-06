@@ -36,12 +36,12 @@ pub(crate) struct Folds {
     folded: [u32; crate::session::PANEL_COUNT],
 }
 
-/// Fixed (structure): the sections of the properties with no entity chosen that are folded at the opening, as the
-/// web editor's: the five parts of the sky and the HLOD.
+/// Fixed (structure): the sections of the properties with no entity chosen that are folded at the
+/// opening, as the web editor's: the five parts of the sky and the HLOD.
 const PROPERTIES_FOLDED: u32 = 0b1111_1100;
 
-/// Fixed (structure): the first section of the panel of the game setup that is a group of the character: after the
-/// project and this scene.
+/// Fixed (structure): the first section of the panel of the game setup that is a group of the
+/// character: after the project and this scene.
 const GAME_GROUPS_FIRST: u8 = 2;
 
 /// The sections of the panel of the game setup folded at the opening: the groups of the character
@@ -290,7 +290,8 @@ const AUDIO_VOLUME: Placeable = placeable(
     crate::theme::Ink::Audio,
 );
 
-/// Fixed (structure): the groups of the palette and their rows: the box alone is placed by the engine now.
+/// Fixed (structure): the groups of the palette and their rows: the box alone is placed by the
+/// engine now.
 const PALETTE: [(Label, &[Placeable]); 7] = [
     (
         Label::GroupBasic,
@@ -469,8 +470,8 @@ pub(crate) fn empty_panel(
     empty(paint, body, icon, sentence);
 }
 
-/// Fixed (structure): the sections of the quality of the rendering, in the order of the editor of the style: the
-/// preset, the resolution, the groups, the diagnostics (folded at the opening).
+/// Fixed (structure): the sections of the quality of the rendering, in the order of the editor of
+/// the style: the preset, the resolution, the groups, the diagnostics (folded at the opening).
 const QUALITY_SECTIONS: [Label; 4] = [
     Label::RowQualityPreset,
     Label::QualityResolution,
@@ -735,16 +736,18 @@ impl Models for SampleModels {
     }
 }
 
-/// Fixed (structure): the place of the list of the background of the scene in [`crate::ui::Inputs::lists`]; those
-/// of the quality of the rendering follow it, a line of the settings of the quality each.
+/// Fixed (structure): the place of the list of the background of the scene in
+/// [`crate::ui::Inputs::lists`]; those of the quality of the rendering follow it, a line of the
+/// settings of the quality each.
 pub(crate) const LIST_BACKGROUND: u8 = 0;
 /// Fixed (structure): its place or its count, in the group above.
 const LIST_QUALITY_FIRST: u8 = 1;
 /// Fixed (structure): the place past the lists of the quality.
 const LIST_QUALITY_END: u8 = 10;
-/// Fixed (structure): the places of the lists the engine does not hold yet, whose choice the list keeps: the order
-/// of the tree of the scene (chosen in the bar of the tree, [`BAR_SCENE`]), the family and the
-/// operation of a generation, the view of the game of the project, then the view of the scene.
+/// Fixed (structure): the places of the lists the engine does not hold yet, whose choice the list
+/// keeps: the order of the tree of the scene (chosen in the bar of the tree, [`BAR_SCENE`]), the
+/// family and the operation of a generation, the view of the game of the project, then the view of
+/// the scene.
 pub(crate) const LIST_SCENE_ORDER: u8 = 10;
 /// Fixed (structure): its place or its count, in the group above.
 pub(crate) const LIST_GEN_FAMILY: u8 = 11;
@@ -754,14 +757,15 @@ pub(crate) const LIST_GEN_OPERATION: u8 = 12;
 pub(crate) const LIST_GAME_VIEW: u8 = 13;
 /// Fixed (structure): its place or its count, in the group above.
 const LIST_SCENE_VIEW: u8 = 14;
-/// Fixed (structure): the places of the lists of the quality of the rendering the engine does not hold yet: where
-/// its settings are written, the mode of its resolution.
+/// Fixed (structure): the places of the lists of the quality of the rendering the engine does not
+/// hold yet: where its settings are written, the mode of its resolution.
 const LIST_QUALITY_SCOPE: u8 = 15;
 /// Fixed (structure): its place or its count, in the group above.
 const LIST_QUALITY_MODE: u8 = 16;
 /// Fixed (structure): the place of the list of the curve of display of the grading of the scene.
 const LIST_TONE_MAPPING: u8 = 17;
-/// Fixed (structure): the place of the list of what follows the end of the sequence the game starts with.
+/// Fixed (structure): the place of the list of what follows the end of the sequence the game starts
+/// with.
 const LIST_SEQUENCE_THEN: u8 = 18;
 
 /// Fixed (structure): the names of the fields of a colour of the properties, by their places in
@@ -769,12 +773,13 @@ const LIST_SEQUENCE_THEN: u8 = 18;
 /// the scene. The title of the window of the picker of each too.
 pub(crate) const COLOUR_LABELS: [Label; 2] = [Label::FieldColour, Label::FieldBackgroundColour];
 
-/// Fixed (structure): the default of each field of a colour of the properties, by the same places, when it has one:
-/// the colour of an entity is its own and has none; the background's is the ground of the view.
+/// Fixed (structure): the default of each field of a colour of the properties, by the same places,
+/// when it has one: the colour of an entity is its own and has none; the background's is the ground
+/// of the view.
 const COLOUR_DEFAULTS: [Option<crate::theme::Ink>; 2] = [None, Some(crate::theme::Ink::Viewport)];
 
-/// Fixed (structure): the places of the colour of the entity chosen and of that of the viewport among the fields of
-/// colour ([`COLOUR_LABELS`]).
+/// Fixed (structure): the places of the colour of the entity chosen and of that of the viewport
+/// among the fields of colour ([`COLOUR_LABELS`]).
 pub(crate) const ENTITY_COLOUR: u8 = 0;
 /// Fixed (structure): its place or its count, in the group above.
 pub(crate) const VIEWPORT_COLOUR: u8 = 1;
@@ -796,7 +801,8 @@ const SCENE_ORDERS: [Label; 3] = [
     Label::SortDescending,
 ];
 
-/// Fixed (structure): the families of a generation, with what each makes (as the editor of the style names them).
+/// Fixed (structure): the families of a generation, with what each makes (as the editor of the
+/// style names them).
 const GEN_FAMILIES: [(Label, &[Label]); 7] = [
     (
         Label::GenFamilyImage,
@@ -857,7 +863,8 @@ const GEN_FAMILIES: [(Label, &[Label]); 7] = [
 /// Fixed (structure): where the settings of the quality are written.
 const QUALITY_SCOPES: [Label; 2] = [Label::ScopeProject, Label::ScopeThisScene];
 
-/// Fixed (structure): the modes of the resolution, the engine's own first, in the order of the editor of the style.
+/// Fixed (structure): the modes of the resolution, the engine's own first, in the order of the
+/// editor of the style.
 const RESOLUTION_MODES: [Label; 6] = [
     Label::ModeStandard,
     Label::ModeNative,
@@ -867,17 +874,18 @@ const RESOLUTION_MODES: [Label; 6] = [
     Label::ModeTurbo,
 ];
 
-/// Fixed (structure): the share of the view per side, in whole percent, each mode of [`RESOLUTION_MODES`] draws, in
-/// their order: none for the engine's own, which follows the size of the view; then the web
-/// editor's fractions, native 1, then 1/1.5, 1/1.7, 1/2 and 1/3, rounded to the whole percent it
-/// compares a scale in.
+/// Fixed (structure): the share of the view per side, in whole percent, each mode of
+/// [`RESOLUTION_MODES`] draws, in their order: none for the engine's own, which follows the size of
+/// the view; then the web editor's fractions, native 1, then 1/1.5, 1/1.7, 1/2 and 1/3, rounded to
+/// the whole percent it compares a scale in.
 const RESOLUTION_SHARES: [Option<i64>; 6] =
     [None, Some(100), Some(67), Some(59), Some(50), Some(33)];
 
 /// Fixed (structure): the curves of display of the grading of a scene, the engine's own first.
 const TONE_MAPPINGS: [Label; 2] = [Label::PostFilmic, Label::PostToneNone];
 
-/// Fixed (structure): what may follow the end of a sequence played: nothing, a scene opened, another sequence.
+/// Fixed (structure): what may follow the end of a sequence played: nothing, a scene opened,
+/// another sequence.
 const SEQUENCE_ENDS: [Label; 3] = [
     Label::SeqEndNothing,
     Label::SeqEndOpenScene,
@@ -893,8 +901,8 @@ const GAME_VIEWS: [Label; 5] = [
     Label::SetupAircraft,
 ];
 
-/// Fixed (structure): the glyph of each mode of [`GAME_VIEWS`], in their order, worn wherever a mode is drawn: one
-/// glyph a mode, worn by no other control nor kind of file.
+/// Fixed (structure): the glyph of each mode of [`GAME_VIEWS`], in their order, worn wherever a
+/// mode is drawn: one glyph a mode, worn by no other control nor kind of file.
 const MODE_GLYPHS: [Icon; 5] = [
     Icon::PersonEye,
     Icon::CameraPerson,
@@ -1095,9 +1103,9 @@ const ASSET_KINDS: [AssetKind; crate::sample_data::ASSET_FIELDS] = [
     ),
 ];
 
-/// Fixed (structure): the place of the field of the sky of the scene, then those of the game setup: the scene the game
-/// starts on, the avatar, the interface, the keys, the scene the editor opens, the sequence the
-/// game starts with, the avatar, the keys and the interface of this scene.
+/// Fixed (structure): the place of the field of the sky of the scene, then those of the game setup:
+/// the scene the game starts on, the avatar, the interface, the keys, the scene the editor opens,
+/// the sequence the game starts with, the avatar, the keys and the interface of this scene.
 const ASSET_SKY: u8 = 0;
 /// Fixed (structure): its place or its count, in the group above.
 const ASSET_GAME_FIRST: u8 = 1;
@@ -1152,11 +1160,12 @@ pub(crate) fn asset_spec(
 /// Fixed (structure): the most fields a form of example has.
 pub(crate) const FORM_FIELDS_MOST: usize = 12;
 
-/// Fixed (structure): the place of the form of the panel of generation in [`crate::ui::Inputs::forms`].
+/// Fixed (structure): the place of the form of the panel of generation in
+/// [`crate::ui::Inputs::forms`].
 pub(crate) const FORM_GENERATION: u8 = 0;
 
-/// Fixed (structure): the place of the form of the first group of the character of the panel of the game setup in
-/// [`crate::ui::Inputs::forms`]; the others follow it.
+/// Fixed (structure): the place of the form of the first group of the character of the panel of the
+/// game setup in [`crate::ui::Inputs::forms`]; the others follow it.
 const FORM_CHARACTER_FIRST: u8 = 1;
 
 /// The places of the forms of the quality of the rendering, after those of the character: its
@@ -1197,10 +1206,11 @@ const FORM_WHILE_PLAYING: u8 = FORM_PLAYBACK + 1;
 
 /// How many forms the panels hold: the last is what the start sequence does while it plays.
 pub(crate) const FORM_COUNT: usize = FORM_WHILE_PLAYING as usize + 1;
-/// Fixed (structure): the groups of each part of the sky, after its lines, folded, in the web editor's order: the
-/// form of the part, the title of each of its groups and what the group holds. The preview has
-/// none of their lines yet: each is greyed and cannot open (`unbuilt`), and the sentence the web
-/// editor writes under its open head is said by its tooltip, after « Not developed yet ».
+/// Fixed (structure): the groups of each part of the sky, after its lines, folded, in the web
+/// editor's order: the form of the part, the title of each of its groups and what the group holds.
+/// The preview has none of their lines yet: each is greyed and cannot open (`unbuilt`), and the
+/// sentence the web editor writes under its open head is said by its tooltip, after « Not developed
+/// yet ».
 const SKY_GROUPS: [(u8, &[(Label, Label)]); 5] = [
     (
         FORM_ATMOSPHERE,
@@ -1258,8 +1268,8 @@ fn sky_groups(form: u8) -> &'static [(Label, Label)] {
         .map_or(&[], |(_, titles)| titles)
 }
 
-/// Fixed (structure): the fields of the HLOD: its switch « At any distance », and its last stage, whose far end that
-/// switch opens.
+/// Fixed (structure): the fields of the HLOD: its switch « At any distance », and its last stage,
+/// whose far end that switch opens.
 const HLOD_FOREVER: usize = 6;
 /// Fixed (structure): its place or its count, in the group above.
 const HLOD_LAST_STAGE: usize = 5;
@@ -1321,10 +1331,10 @@ fn form_section(place: u8) -> Option<(PanelId, Label, bool)> {
 /// section, its name, and what the setting does, when the line has words for it.
 type UnbuiltLine = (PanelId, Label, Label, Option<Label>);
 
-/// Fixed (structure): the lines drawn outside a form that the preview cannot apply yet (`unbuilt`): a setting is
-/// applied only when changing it has an effect in the preview today. A line of a list, a file or
-/// a colour here is drawn greyed at its place and played by nothing, its tooltip saying so first,
-/// then what the setting does; the others are greyed by their own control.
+/// Fixed (structure): the lines drawn outside a form that the preview cannot apply yet (`unbuilt`):
+/// a setting is applied only when changing it has an effect in the preview today. A line of a list,
+/// a file or a colour here is drawn greyed at its place and played by nothing, its tooltip saying
+/// so first, then what the setting does; the others are greyed by their own control.
 const UNBUILT_LINES: [UnbuiltLine; 24] = [
     (
         PanelId::Properties,
@@ -2019,8 +2029,9 @@ pub(crate) fn game_setup(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scrol
 /// the project, its groups and this scene.
 const GAME_START_SEQUENCE: u8 = GAME_GROUPS_FIRST + CHARACTER_HEADS.len() as u8;
 
-/// Fixed (structure): the groups of the sequence the game starts with, after its line, each folding as the section
-/// after the one before: how it plays, what it does while it plays, what follows its end.
+/// Fixed (structure): the groups of the sequence the game starts with, after its line, each folding
+/// as the section after the one before: how it plays, what it does while it plays, what follows its
+/// end.
 const START_SEQUENCE_GROUPS: [Label; 3] =
     [Label::SeqPlayback, Label::SeqWhilePlaying, Label::SeqAtEnd];
 
@@ -2668,7 +2679,8 @@ struct TreeWalk {
 /// The room of a name, in bytes: the longest a rename gives, and the room of a number after it.
 const NAME_BYTES: usize = swarm::NAME_BYTES + NUMBER_BYTES;
 
-/// Fixed (structure): the room of a number after a name, in bytes: a space and the ten digits of the largest.
+/// Fixed (structure): the room of a number after a name, in bytes: a space and the ten digits of
+/// the largest.
 const NUMBER_BYTES: usize = 11;
 
 impl TreeRows {
@@ -3037,11 +3049,11 @@ pub(crate) fn part_title(part: u32) -> Option<Label> {
     section.1.map(|_| section.0)
 }
 
-/// Fixed (structure): the sections of the properties with no entity chosen, in the order of the web editor's, each
-/// with its switch if it has one, and the form of example of its lines if it has one: the scene,
-/// its background, the five parts of the sky, the HLOD, the world, then the image (its grading,
-/// its vignette, its sharpening, its bloom, its depth of field), with the sentence that says what
-/// the section does, when it has one.
+/// Fixed (structure): the sections of the properties with no entity chosen, in the order of the web
+/// editor's, each with its switch if it has one, and the form of example of its lines if it has
+/// one: the scene, its background, the five parts of the sky, the HLOD, the world, then the image
+/// (its grading, its vignette, its sharpening, its bloom, its depth of field), with the sentence
+/// that says what the section does, when it has one.
 const SCENE_SECTIONS: [SceneSection; 14] = [
     (Label::SectionScene, None, None, None),
     (Label::SectionBackground, None, None, None),
@@ -3089,13 +3101,13 @@ const SCENE_SECTIONS: [SceneSection; 14] = [
     ),
 ];
 
-/// Fixed (structure): the place of the first section of the properties of an entity among the sections of the
-/// properties, after those of the scene.
+/// Fixed (structure): the place of the first section of the properties of an entity among the
+/// sections of the properties, after those of the scene.
 const ENTITY_FIRST: u8 = 16;
 
-/// Fixed (structure): the sections of the properties of an entity, in order, as the web editor's: the transform
-/// first, its name heading it; no line of its kind nor of its visibility (the eye of the scene tree
-/// says it).
+/// Fixed (structure): the sections of the properties of an entity, in order, as the web editor's:
+/// the transform first, its name heading it; no line of its kind nor of its visibility (the eye of
+/// the scene tree says it).
 const ENTITY_SECTIONS: [Label; 3] = [
     Label::SectionTransform,
     Label::SectionLook,
@@ -3273,7 +3285,8 @@ pub(crate) fn properties(
     texts.scroll.end_seen = lines.ended();
 }
 
-/// Fixed (structure): the places of the vectors of the entity chosen in [`crate::ui::Inputs::vectors`].
+/// Fixed (structure): the places of the vectors of the entity chosen in
+/// [`crate::ui::Inputs::vectors`].
 pub(crate) const VECTOR_POSITION: u8 = 0;
 /// Fixed (structure): its place or its count, in the group above.
 pub(crate) const VECTOR_ROTATION: u8 = 1;
@@ -3305,6 +3318,12 @@ pub(crate) fn vector_field(place: usize) -> t3dd_controls::widgets::VectorField 
     } else {
         VectorField::new(STILL_PLACE, false)
     }
+}
+
+/// The number of each value of a vector of the properties, written with `decimals`: the step of
+/// a position (`editor.chart.position_step`).
+pub(crate) fn position_spec(decimals: usize) -> t3dd_controls::widgets::NumberSpec {
+    t3dd_controls::widgets::NumberSpec::new(theme::chart().position_step, decimals)
 }
 
 /// The first line of the vector noted at `block` (as [`Lines::transform`] notes it): its row
@@ -3364,9 +3383,9 @@ struct Lines<'f> {
     cut: bool,
 }
 
-/// Fixed (structure): the sections a line of which wears a glyph of its own (a field of a file, a list of the modes
-/// of play): each list of them keeps the column of the glyph, so that all start at the same place;
-/// in any other, a list fills its control.
+/// Fixed (structure): the sections a line of which wears a glyph of its own (a field of a file, a
+/// list of the modes of play): each list of them keeps the column of the glyph, so that all start
+/// at the same place; in any other, a list fills its control.
 const GLYPH_SECTIONS: [Label; 4] = [
     Label::SectionBackground,
     Label::SetupProject,
@@ -3859,7 +3878,7 @@ impl Lines<'_> {
             (true, Some(why)) => paint.note(controls, Hit::Refused(why)),
             (true, None) => {}
         }
-        let spec = t3dd_controls::widgets::NumberSpec::new(theme::chart().position_step, decimals);
+        let spec = position_spec(decimals);
         let words = paint.word(name);
         if let Some(field) = paint.inputs.vectors.get_mut(usize::from(place)) {
             field.set(values);
@@ -3881,7 +3900,7 @@ impl Lines<'_> {
             return;
         };
         paint.note_inert(row);
-        let spec = t3dd_controls::widgets::NumberSpec::new(theme::chart().position_step, decimals);
+        let spec = position_spec(decimals);
         if let Some(field) = paint.inputs.vectors.get_mut(place) {
             field.set(values);
             field.draw(
@@ -3954,8 +3973,8 @@ pub(crate) fn folder_icon(name: &str) -> (Icon, Pixel) {
     }
 }
 
-/// Fixed (structure): the row of the collections in the column of folders of the file browser: its « + » makes
-/// one.
+/// Fixed (structure): the row of the collections in the column of folders of the file browser: its
+/// « + » makes one.
 pub(crate) const FOLDER_COLLECTIONS: usize = 1;
 
 /// Whether a list of the file browser (its folders, its files) took an event: it changed, or
@@ -3979,8 +3998,8 @@ pub(crate) struct FolderBranches<'a> {
     pub(crate) open: [bool; crate::session::FOLDER_BRANCHES],
 }
 
-/// Fixed (structure): the number of the branch of the collections, and of the project, among the branches of the
-/// column of folders.
+/// Fixed (structure): the number of the branch of the collections, and of the project, among the
+/// branches of the column of folders.
 const BRANCH_COLLECTIONS: u32 = 0;
 /// Fixed (structure): its place or its count, in the group above.
 const BRANCH_PROJECT: u32 = 1;
@@ -4221,9 +4240,9 @@ fn files_as_tiles(
     );
 }
 
-/// Fixed (structure): the places of the bars of the collections in [`crate::ui::Inputs::bars`]: the file
-/// browser's, in its line of title; the tree of the scene's, on a line of its own; the library's,
-/// in its line of title.
+/// Fixed (structure): the places of the bars of the collections in [`crate::ui::Inputs::bars`]: the
+/// file browser's, in its line of title; the tree of the scene's, on a line of its own; the
+/// library's, in its line of title.
 pub(crate) const BAR_FILES: u8 = 0;
 /// Fixed (structure): its place or its count, in the group above.
 pub(crate) const BAR_SCENE: u8 = 1;
@@ -4436,10 +4455,10 @@ fn draw_bar(paint: &mut Paint<'_>, rect: Rect, place: u8, descending: bool) -> B
 /// folds as the bar narrows (none: never); whether it is a switch, and on.
 type BrowserTool = (Icon, Option<Label>, bool, Option<u8>, Option<bool>);
 
-/// Fixed (structure): the file browser's own tools on its bar, as the web editor's: add, throw away, back,
-/// forward, up and the filters before the search, the eye of the trash (the trash hidden) after
-/// it. Throw away folds at 4, the steps back and forward at 3, the eye at 2 (the order and the
-/// sizes at 1, the views last); add, up and the filters never leave the bar.
+/// Fixed (structure): the file browser's own tools on its bar, as the web editor's: add, throw
+/// away, back, forward, up and the filters before the search, the eye of the trash (the trash
+/// hidden) after it. Throw away folds at 4, the steps back and forward at 3, the eye at 2 (the
+/// order and the sizes at 1, the views last); add, up and the filters never leave the bar.
 const BROWSER_TOOLS: [BrowserTool; 7] = [
     (Icon::Plus, None, false, None, None),
     (Icon::Trash, Some(Label::BrowserTrash), false, Some(4), None),
@@ -6023,10 +6042,7 @@ mod tests {
         let line = vector_line(&look, block);
         assert_eq!(line, PropertyLine::at(&look, row.control()));
         let (link, reset) = (line.action(&look, 0), line.action(&look, 1));
-        let spec = t3dd_controls::widgets::NumberSpec::new(
-            theme::chart().position_step,
-            theme::POSITION_DECIMALS,
-        );
+        let spec = position_spec(theme::POSITION_DECIMALS);
         let over = |field: &t3dd_controls::widgets::VectorField,
                     rect: t3dd_controls::widgets::Rect| {
             field.cursor_line(&look, (&line, &spec), rect.middle())

@@ -225,6 +225,11 @@ pub(crate) fn usage() -> &'static str {
 }
 
 impl Options {
+    /// Writes the setting `name` with `words` for the session, from the command line.
+    fn give(&mut self, name: &'static str, words: impl std::fmt::Display) {
+        self.given.push((name, words.to_string()));
+    }
+
     /// Takes the values of the settings of the editor the run reads at the opening from
     /// `settings`, where the command line wrote what it gave (`given`) for the session, over the
     /// file of the user, over the defaults.
@@ -308,15 +313,11 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                     return Err(format!("{name} needs a whole number up to {most}"));
                 }
                 options.swarm = value as u64;
-                options
-                    .given
-                    .push(("editor.swarm", options.swarm.to_string()));
+                options.give("editor.swarm", options.swarm);
             }
             "--history" => {
                 options.history = whole(&name, arguments.next())?;
-                options
-                    .given
-                    .push(("editor.history.depth", options.history.to_string()));
+                options.give("editor.history.depth", options.history);
             }
             "--icons" => {
                 let bounds = TextValues::CACHE_ICONS_RANGE;
@@ -328,9 +329,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
             }
             "--zoom" => {
                 options.zoom = positive(&name, arguments.next())?;
-                options
-                    .given
-                    .push(("editor.zoom", options.zoom.to_string()));
+                options.give("editor.zoom", options.zoom);
             }
             "--settings" => {
                 let page = arguments
@@ -387,25 +386,21 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                     return Err(format!("{name} needs a share from 0 to 1, not {share}"));
                 }
                 options.cadence.least_presented = share;
-                options
-                    .given
-                    .push(("editor.measure.least_presented", share.to_string()));
+                options.give("editor.measure.least_presented", share);
             }
             "--most-idle-wakes" => {
                 options.cadence.most_idle_wakes = whole(&name, arguments.next())?;
-                let wakes = options.cadence.most_idle_wakes.to_string();
-                options
-                    .given
-                    .push(("editor.measure.most_idle_wakes", wakes));
+                options.give(
+                    "editor.measure.most_idle_wakes",
+                    options.cadence.most_idle_wakes,
+                );
             }
             "--language" => {
                 let code = arguments
                     .next()
                     .ok_or_else(|| format!("{name} needs a code"))?;
                 let code = code.to_string_lossy();
-                options
-                    .given
-                    .push(("editor.language", code.clone().into_owned()));
+                options.give("editor.language", &code);
                 options.language = match code.as_ref() {
                     "system" => None,
                     other => Some(
@@ -418,35 +413,28 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 let path = arguments
                     .next()
                     .ok_or_else(|| format!("{name} needs a path"))?;
-                options
-                    .given
-                    .push(("editor.project.path", path.to_string_lossy().into_owned()));
+                options.give("editor.project.path", path.to_string_lossy());
                 options.project = PathBuf::from(path);
             }
             "--seconds" => options.seconds = Some(positive(&name, arguments.next())?),
             "--width" => {
                 options.width_points = positive(&name, arguments.next())?;
                 options.size_given = true;
-                let width = options.width_points.to_string();
-                options
-                    .given
-                    .push(("editor.window.default_size_pt.width", width));
+                options.give("editor.window.default_size_pt.width", options.width_points);
             }
             "--height" => {
                 options.height_points = positive(&name, arguments.next())?;
                 options.size_given = true;
-                let height = options.height_points.to_string();
-                options
-                    .given
-                    .push(("editor.window.default_size_pt.height", height));
+                options.give(
+                    "editor.window.default_size_pt.height",
+                    options.height_points,
+                );
             }
             "--font" => {
                 let path = arguments
                     .next()
                     .ok_or_else(|| format!("{name} needs a path"))?;
-                options
-                    .given
-                    .push(("editor.font.path", path.to_string_lossy().into_owned()));
+                options.give("editor.font.path", path.to_string_lossy());
                 options.font = Some(PathBuf::from(path));
             }
             "--snapshot" => {
@@ -463,29 +451,22 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
             }
             "--readout-period" => {
                 options.readout_period_ms = positive(&name, arguments.next())?;
-                let period = options.readout_period_ms.to_string();
-                options.given.push(("editor.readout.period_ms", period));
+                options.give("editor.readout.period_ms", options.readout_period_ms);
             }
             "--hold-head" => {
                 let on = on_off(&name, arguments.next())?;
                 options.full_screen_head.hold_head = on;
-                options
-                    .given
-                    .push(("system_ui.full_screen.hold_head", on.to_string()));
+                options.give("system_ui.full_screen.hold_head", on);
             }
             "--reserve-menu-band" => {
                 let on = on_off(&name, arguments.next())?;
                 options.full_screen_head.reserve_menu_band = on;
-                options
-                    .given
-                    .push(("system_ui.full_screen.reserve_menu_band", on.to_string()));
+                options.give("system_ui.full_screen.reserve_menu_band", on);
             }
             "--hover-signs" => {
                 let on = on_off(&name, arguments.next())?;
                 options.full_screen_head.hover_signs = on;
-                options
-                    .given
-                    .push(("system_ui.full_screen.hover_signs", on.to_string()));
+                options.give("system_ui.full_screen.hover_signs", on);
             }
             "--band-fill" => {
                 let value = arguments
@@ -499,27 +480,25 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                     .iter()
                     .position(|(named, _)| *named == fill)
                     .unwrap_or_default();
-                options
-                    .given
-                    .push(("system_ui.full_screen.band_fill", rank.to_string()));
+                options.give("system_ui.full_screen.band_fill", rank);
             }
             "--exit-answer-wait" => {
                 let range = crate::settings::FullScreenSettings::EXIT_ANSWER_WAIT_MS_RANGE;
                 let wait = millis_within(&name, arguments.next(), (*range.start(), *range.end()))?;
                 options.full_screen_head.exit_answer_wait = wait;
-                let millis = wait.as_millis().to_string();
-                options
-                    .given
-                    .push(("system_ui.full_screen.exit_answer_wait_ms", millis));
+                options.give(
+                    "system_ui.full_screen.exit_answer_wait_ms",
+                    wait.as_millis(),
+                );
             }
             "--exit-resend-span" => {
                 let range = crate::settings::FullScreenSettings::EXIT_RESEND_SPAN_MS_RANGE;
                 let span = millis_within(&name, arguments.next(), (*range.start(), *range.end()))?;
                 options.full_screen_head.exit_resend_span = span;
-                let millis = span.as_millis().to_string();
-                options
-                    .given
-                    .push(("system_ui.full_screen.exit_resend_span_ms", millis));
+                options.give(
+                    "system_ui.full_screen.exit_resend_span_ms",
+                    span.as_millis(),
+                );
             }
             "--events-log" => {
                 let path = arguments

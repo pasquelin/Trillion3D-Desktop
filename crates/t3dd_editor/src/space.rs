@@ -27,6 +27,7 @@ use t3dd_math::transcendental::{atan_f32, pow_f32, sin_f32, tan_f32};
 use t3dd_math::{Aabb, Affine, Mat4, Plane, Quat, Ray, Vec3, Vec4};
 
 use crate::bands::Bands;
+use crate::numbers::{HALVES, HALVES_F64, TWICE_F64};
 use crate::swarm::Swarm;
 use crate::theme;
 use t3dd_controls::canvas::{Canvas, Pixel};
@@ -227,10 +228,12 @@ pub(crate) struct FloorGrid {
     steps: [f32; GRID_SIZES_MOST],
     sizes: usize,
     /// What the chart of the editor gives the floor, read once an image: the faintest line laid,
-    /// the lines of a size per line of the next, the inks of a line and of a major line.
+    /// the lines of a size per line of the next, the inks of a line and of a major line, the axes
+    /// of the floor and their inks.
     faintest: f32,
     major: i64,
     inks: (Pixel, Pixel),
+    axes: [(Vec3, Pixel); ENDS],
     /// The rows of the view, the first and the one past the end.
     rows: (i64, i64),
 }
@@ -607,17 +610,8 @@ const COLOUR: usize = 3;
 /// Fixed (math): the two ends of a span, its start and its end.
 const ENDS: usize = 2;
 
-/// Fixed (math): a length taken twice, in fractions of a pixel.
+/// Fixed (math): a length taken twice, in fractions of a pixel ([`crate::numbers::TWICE`]).
 const TWICE: f32 = 2.0;
-
-/// Fixed (math): a length taken twice, in whole pixels.
-const TWICE_I64: i64 = 2;
-
-/// Fixed (math): the two halves of a length, in double precision.
-const HALVES_F64: f64 = 2.0;
-
-/// Fixed (math): the two halves of a length, in whole pixels.
-const HALVES_I64: i64 = 2;
 
 /// Fixed (math): the way back along an axis.
 const BACK: f32 = -1.0;
@@ -1165,8 +1159,8 @@ fn line_runs(
     } else {
         (top, bottom, viewport.left, viewport.right())
     };
-    let mut first = (along(start).floor() as i64 - size / HALVES_I64).max(first_along);
-    let mut last = (along(end).floor() as i64 + size - size / HALVES_I64 - 1).min(last_along - 1);
+    let mut first = (along(start).floor() as i64 - size / HALVES).max(first_along);
+    let mut last = (along(end).floor() as i64 + size - size / HALVES - 1).min(last_along - 1);
     // The share of the way per pixel along, and where the runs start, a share of the way.
     let per_pixel = if span > 0.0 { 1.0 / span } else { 0.0 };
     let (offset, base, rise, deepen) = (
@@ -1196,7 +1190,7 @@ fn line_runs(
     for at in first..=last {
         let share = ((at as f32 + offset) * per_pixel).clamp(0.0, 1.0);
         let centre = base + rise * share;
-        let middle = centre.floor() as i64 - thick / HALVES_I64;
+        let middle = centre.floor() as i64 - thick / HALVES;
         let (low, high) = (middle.max(first_aside), (middle + thick).min(last_aside));
         if low >= high {
             continue;
@@ -1453,7 +1447,7 @@ impl<'a> Target<'a> {
     /// drawn already.
     fn plot(&mut self, x: i64, y: i64, depth: f32, color: Pixel, size: i64) {
         let within = self.within;
-        let (left, top) = (x - size / HALVES_I64, y - size / HALVES_I64);
+        let (left, top) = (x - size / HALVES, y - size / HALVES);
         let (first, end) = (left.max(within.left), (left + size).min(within.right()));
         if first >= end {
             return;
@@ -1602,7 +1596,7 @@ impl<'a> Target<'a> {
         }
         // The axes over the grid: the line across x through the origin, then the one across z;
         // each where it reaches the piece.
-        for (way, (_, ink)) in floor_axes().into_iter().enumerate() {
+        for (way, (_, ink)) in grid.axes.into_iter().enumerate() {
             let width = grid.widths.1;
             let (low, high) = bounds[way];
             let reach = reach(width, way);
@@ -1753,7 +1747,7 @@ impl Mark {
         let line = |(from, to): (ScreenPoint, ScreenPoint), size: i64| {
             // A line is at most its thickness times the square root of two thick down a column,
             // and reaches half its thickness past its ends.
-            let reach = (TWICE_I64 * size + 1) as f32;
+            let reach = (crate::numbers::TWICE * size + 1) as f32;
             (from.y.min(to.y) - reach, from.y.max(to.y) + reach)
         };
         match self {
@@ -1935,6 +1929,7 @@ impl Scene {
             faintest: grid_faintest(),
             major: grid_major(),
             inks: (grid_ink(), grid_major_ink()),
+            axes: floor_axes(),
             rows: (viewport.top, viewport.bottom()),
         }
     }
@@ -2152,8 +2147,8 @@ fn to_pixels(points: f64, scale: f64) -> i64 {
 /// world, through its field of view: what a click there points at.
 pub(crate) fn ray_through(camera: &Camera, viewport: Viewport, (x, y): (f64, f64)) -> Ray {
     let (width, height) = (viewport.width.max(1) as f64, viewport.height.max(1) as f64);
-    let across = ((x - viewport.left as f64) / width * HALVES_F64 - 1.0) as f32;
-    let up = (1.0 - (y - viewport.top as f64) / height * HALVES_F64) as f32;
+    let across = ((x - viewport.left as f64) / width * TWICE_F64 - 1.0) as f32;
+    let up = (1.0 - (y - viewport.top as f64) / height * TWICE_F64) as f32;
     let reach = tan_f32(camera.field() * HALF);
     let aspect = (width / height) as f32;
     let direction = camera

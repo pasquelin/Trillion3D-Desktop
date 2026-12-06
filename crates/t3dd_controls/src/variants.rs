@@ -13,7 +13,7 @@ use crate::settings::LookValues;
 
 /// Fixed (standard): the contrast a word needs over what it is written on, WCAG 2.2 level AA for
 /// a text of a normal size (success criterion 1.4.3).
-pub const AA_NORMAL_TEXT: f64 = 4.5;
+const AA_NORMAL_TEXT: f64 = 4.5;
 
 /// Fixed (standard): the value of a channel of sRGB below which it is linear (WCAG 2.2, the
 /// relative luminance, after IEC 61966-2-1).
@@ -37,17 +37,11 @@ const CONTRAST_FLARE: f64 = 0.05;
 
 /// Fixed (format): the highest value of a channel of eight bits.
 const CHANNEL_MOST: f64 = 255.0;
-/// Fixed (math): the half of a luminance, which parts a dark backdrop from a light one.
-const LUMINANCE_HALF: f64 = 0.5;
 
 /// Fixed (format): white, written `0xRRGGBB`.
 const WHITE: u32 = 0xff_ff_ff;
 /// Fixed (format): black, written `0xRRGGBB`.
 const BLACK: u32 = 0x00_00_00;
-
-/// Fixed (format): the steps an ink walks from the accent towards white or black, the last one
-/// reaching it.
-const INK_STEPS: u32 = 100;
 
 /// The values of the light theme (`controls.look_light.*`): the colours the chart restates for it,
 /// each laid over the dark one of [`LookValues`] when a host chooses the light theme. A colour the
@@ -227,12 +221,11 @@ pub struct CompactValues {
 impl LookValues {
     /// These values with the variants a host chose laid over them: the light theme's colours
     /// (`light`), the compact density's measures (`compact`); then, an accent picked that is not
-    /// the one of the theme, its family derived as the web editor derives it ([`content_for`],
-    /// [`hover_for`], the row chosen at the share of the theme). Off the images.
+    /// the one of the theme, its family derived as the web editor derives it (`content_for`,
+    /// `hover_for`, the row chosen at the share of the theme). Off the images.
     pub fn themed(&self, light: Option<&LightValues>, compact: Option<&CompactValues>) -> Self {
         let mut values = self.clone();
         let mut soft_share = self.accent_soft_share;
-        let mut soft = self.accent_soft;
         if let Some(light) = light {
             values.chassis = light.chassis;
             values.panel = light.panel;
@@ -246,10 +239,9 @@ impl LookValues {
             values.create = light.create;
             values.create_hover = light.create_hover;
             values.create_content = light.create_content;
-            soft = light.accent_soft;
+            values.accent_soft = light.accent_soft;
             soft_share = light.accent_soft_share;
         }
-        values.accent_soft = soft;
         if let Some(compact) = compact {
             values.control = compact.control;
             values.tick = compact.tick;
@@ -266,7 +258,7 @@ impl LookValues {
         if self.accent != Self::ACCENT_DEFAULT {
             let rules = (self.accent_hover_step, self.hover_seen_ratio);
             values.accent_content = content_for(self.accent);
-            values.accent_hover = hover_for(self.accent, rules);
+            values.accent_hover = hover_for(self.accent, values.accent_content, rules);
             values.accent_soft = blend(self.accent, values.panel, soft_share);
         }
         values
@@ -298,14 +290,14 @@ fn luminance(color: u32) -> f64 {
 }
 
 /// The contrast ratio of `a` and `b`, from 1 to 21 (WCAG 2.2).
-pub fn contrast(a: u32, b: u32) -> f64 {
+fn contrast(a: u32, b: u32) -> f64 {
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + CONTRAST_FLARE) / (a.min(b) + CONTRAST_FLARE)
 }
 
 /// What is written on a fill `fill`: white while it reads at [`AA_NORMAL_TEXT`], else the better
 /// of white and black.
-pub fn content_for(fill: u32) -> u32 {
+fn content_for(fill: u32) -> u32 {
     let on_white = contrast(WHITE, fill);
     if on_white >= AA_NORMAL_TEXT || contrast(BLACK, fill) <= on_white {
         WHITE
@@ -316,32 +308,15 @@ pub fn content_for(fill: u32) -> u32 {
 
 /// The fill of `fill` under the pointer: moved by `step` towards black, or towards white when
 /// darker would not be read, as long as the words on it still read and the move is seen (a
-/// contrast of `seen` at least between the two fills); else `fill` itself.
-pub fn hover_for(fill: u32, (step, seen): (f64, f64)) -> u32 {
-    let ink = content_for(fill);
+/// contrast of `seen` at least between the two fills); else `fill` itself. `ink` is what is
+/// written on `fill`, its [`content_for`].
+fn hover_for(fill: u32, ink: u32, (step, seen): (f64, f64)) -> u32 {
     let share = (step.clamp(0.0, 1.0) * CHANNEL_MOST).round() as u8;
     [BLACK, WHITE]
         .into_iter()
         .map(|target| blend(target, fill, share))
         .find(|moved| contrast(ink, *moved) >= AA_NORMAL_TEXT && contrast(fill, *moved) >= seen)
         .unwrap_or(fill)
-}
-
-/// The accent `accent` written as text on `backdrop`: moved towards white on a dark backdrop, or
-/// towards black on a light one, the first step that reads at [`AA_NORMAL_TEXT`].
-pub fn ink_for(accent: u32, backdrop: u32) -> u32 {
-    let target = if luminance(backdrop) < LUMINANCE_HALF {
-        WHITE
-    } else {
-        BLACK
-    };
-    (0..=INK_STEPS)
-        .map(|step| {
-            let share = (f64::from(step) / f64::from(INK_STEPS) * CHANNEL_MOST).round() as u8;
-            blend(target, accent, share)
-        })
-        .find(|moved| contrast(*moved, backdrop) >= AA_NORMAL_TEXT)
-        .unwrap_or(target)
 }
 
 #[cfg(test)]
@@ -370,8 +345,5 @@ mod tests {
         assert!(contrast(family.accent_content, family.accent_hover) >= AA_NORMAL_TEXT);
         // The chart's blue keeps white on it, as the web editor's.
         assert_eq!(content_for(LookValues::ACCENT_DEFAULT), WHITE);
-        // The ink of an accent reads on the frame.
-        let ink = ink_for(0x00_00_ff, dark.chassis);
-        assert!(contrast(ink, dark.chassis) >= AA_NORMAL_TEXT);
     }
 }

@@ -38,15 +38,16 @@ pub(crate) struct Sizes {
 impl Sizes {
     /// The sizes at the opening.
     pub(crate) fn opening() -> Self {
+        let chart = theme::chart();
         Self {
-            left: theme::chart().left_column,
-            right: theme::chart().right_column,
-            low: theme::chart().low_zone,
-            split: theme::chart().right_split,
-            low_split: theme::chart().low_split,
-            left_split: theme::chart().left_split,
-            start_split: theme::chart().low_half_split,
-            end_split: theme::chart().low_half_split,
+            left: chart.left_column,
+            right: chart.right_column,
+            low: chart.low_zone,
+            split: chart.right_split,
+            low_split: chart.low_split,
+            left_split: chart.left_split,
+            start_split: chart.low_half_split,
+            end_split: chart.low_half_split,
         }
     }
 }
@@ -202,11 +203,8 @@ fn side_by_side(
 ) -> (Option<Rect>, Option<Rect>) {
     match (first_open, second_open) {
         (true, true) => {
-            let first = ((whole.width - gutter) as f64
-                * share.clamp(
-                    crate::theme::chart().split_range.0,
-                    crate::theme::chart().split_range.1,
-                )) as i64;
+            let (least, most) = theme::chart().split_range;
+            let first = ((whole.width - gutter) as f64 * share.clamp(least, most)) as i64;
             (
                 Some(Rect::new(whole.x, whole.y, first, whole.height)),
                 Some(Rect::new(
@@ -254,24 +252,25 @@ fn arrange_open(
 ) -> Zones {
     let (width, height) = (i64::from(width), i64::from(height));
     let p = |points: f64| px(points, scale);
+    let chart = theme::chart();
     let gutter = p(theme::GUTTER);
     let header = Rect::new(0, 0, width, theme::header_band(scale).min(height));
-    let status_height = p(theme::chart().status_bar).min((height - header.height).max(0));
+    let status_height = p(chart.status_bar).min((height - header.height).max(0));
     let status = Rect::new(0, height - status_height, width, status_height);
-    let rail = p(theme::chart().rail).min(width / crate::numbers::HALVES);
+    let rail = p(chart.rail).min(width / crate::numbers::HALVES);
     let rails_height = (status.y - header.bottom()).max(0);
     let left_rail = Rect::new(0, header.bottom(), rail, rails_height);
     let right_rail = Rect::new(width - rail, header.bottom(), rail, rails_height);
     // The panels start right under the band of the header (its own air under its line is their
     // room), and keep a gutter from the status bar.
-    let padding = p(theme::chart().columns_padding).min(rails_height / crate::numbers::QUARTERS);
+    let padding = p(chart.columns_padding).min(rails_height / crate::numbers::QUARTERS);
     let top = header.bottom();
     let bottom = status.y - padding;
     let middle_height = (bottom - top).max(0);
     let (inner_left, inner_right) = (left_rail.right(), right_rail.x);
     let room = (inner_right - inner_left).max(0);
-    let least = p(crate::theme::chart().min_document_points);
-    let column = |points: f64| p(points.max(theme::chart().column_least));
+    let least = p(chart.min_document_points);
+    let column = |points: f64| p(points.max(chart.column_least));
     // The right column first, then the left one, each when the document keeps its least width.
     let right_open = open(PanelZone::RightTop) || open(PanelZone::RightBottom);
     let right_width = column(sizes.right);
@@ -293,7 +292,7 @@ fn arrange_open(
         end_halves.0 || end_halves.1,
     );
     let low_height =
-        p(sizes.low.max(theme::chart().column_least)).min(middle_height / crate::numbers::HALVES);
+        p(sizes.low.max(chart.column_least)).min(middle_height / crate::numbers::HALVES);
     let band_y = bottom - low_height;
     let right_height = if end_open {
         (band_y - gutter - top).max(0)
@@ -306,11 +305,8 @@ fn arrange_open(
         bottom_open,
     ) {
         (true, true) => {
-            let first = ((whole.height - gutter) as f64
-                * split.clamp(
-                    crate::theme::chart().split_range.0,
-                    crate::theme::chart().split_range.1,
-                )) as i64;
+            let (least, most) = chart.split_range;
+            let first = ((whole.height - gutter) as f64 * split.clamp(least, most)) as i64;
             (
                 Some(Rect::new(whole.x, whole.y, whole.width, first)),
                 Some(Rect::new(
@@ -372,7 +368,7 @@ fn arrange_open(
         (centre_right - document_x).max(0),
         upper_height,
     );
-    let tab = p(theme::chart().tab).min(document.height);
+    let tab = p(chart.tab).min(document.height);
     let view = Rect::new(
         document.x,
         document.y + tab,

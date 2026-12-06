@@ -2424,9 +2424,10 @@ const CLOSER: Action = Action::Camera(0.0, 0.0, 1.0);
 /// Fixed (math): a step of the camera farther.
 const FARTHER: Action = Action::Camera(0.0, 0.0, -1.0);
 
-/// Fixed (math): the shortcuts of the flight of the camera, each a way and its action: a flight that way, of no
-/// length (the flight measures its steps at each image, `navigation.rs`). Their keys fly while a
-/// button of the mouse holds the flight, and are no command's then ([`KeyContext::Flight`]).
+/// Fixed (math): the shortcuts of the flight of the camera, each a way and its action: a flight
+/// that way, of no length (the flight measures its steps at each image, `navigation.rs`). Their
+/// keys fly while a button of the mouse holds the flight, and are no command's then
+/// ([`KeyContext::Flight`]).
 const FLY_WAYS: [(Way, Action); 6] = [
     (Way::Forward, Action::Fly(1.0, 0.0, 0.0, 0.0)),
     (Way::Back, Action::Fly(-1.0, 0.0, 0.0, 0.0)),
@@ -3463,12 +3464,12 @@ impl Log {
         }
     }
 
-    /// An empty log that keeps the lines `preview` says.
+    /// An empty log that keeps the lines `editor` says.
     pub(crate) fn of(editor: &crate::settings::EditorSettings) -> Self {
         Self::new(Self::lines_of(editor))
     }
 
-    /// The lines `preview` says a log keeps (`editor.log_lines`).
+    /// The lines `editor` says a log keeps (`editor.log_lines`).
     fn lines_of(editor: &crate::settings::EditorSettings) -> usize {
         usize::try_from(editor.log_lines).unwrap_or(LOG_ROOM)
     }
@@ -3478,7 +3479,7 @@ impl Log {
         self.lines.len()
     }
 
-    /// Keeps from now the lines `preview` says ([`Self::resize`]): read after each command, at
+    /// Keeps from now the lines `editor` says ([`Self::resize`]): read after each command, at
     /// no cost while the setting stands.
     pub(crate) fn follow(&mut self, editor: &crate::settings::EditorSettings) {
         self.resize(Self::lines_of(editor));
