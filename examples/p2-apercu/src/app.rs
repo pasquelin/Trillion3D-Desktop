@@ -1868,34 +1868,17 @@ impl Running {
             bring_front(&pane.window, self.quiet);
         }
         self.follow_language();
-        self.follow_text_scale();
         self.follow_text_values();
     }
 
-    /// The text of the whole interface follows the line of its size in the window of settings:
-    /// the controls keep their sizes, and every place that lays text out does it again.
-    fn follow_text_scale(&mut self) {
-        let Some(asked) = self.session.samples.text_scale() else {
-            return;
-        };
-        if !self.text.set_text_scale(asked) {
-            return;
-        }
-        self.text_laid_again();
-    }
-
     /// The text of the whole interface follows the settings of the text of the controls
-    /// (`controls.text.*`) when one changed, with no restart: the texts at the other densities
-    /// with it, and every place that lays text out does it again.
+    /// (`controls.text.*`, its scale among them, which the line « Text size » writes) when one
+    /// changed, with no restart: the texts at the other densities with it, and every place that
+    /// lays text out does it again; the controls keep their sizes.
     fn follow_text_values(&mut self) {
         let settings = &self.session.settings;
-        if settings.text_version() == self.text_version {
-            return;
-        }
-        self.text_version = settings.text_version();
-        let values = settings.text();
-        self.densities.apply(values);
-        if self.text.apply(values) {
+        let (text, densities) = (&mut self.text, &mut self.densities);
+        if take_text_settings(settings, &mut self.text_version, text, densities) {
             self.text_laid_again();
         }
     }
@@ -5802,6 +5785,24 @@ struct PanelSources<'a> {
     items: &'a mut String,
     /// The size of the view, in pixels.
     view: (i64, i64),
+}
+
+/// The text of the editor and the texts at the other densities take the settings of the text of
+/// the controls when they changed since `seen`, the version they were taken at last: the one place
+/// they are taken, the scale of the text among them. Whether the text is to be laid out again.
+fn take_text_settings(
+    settings: &crate::engine_settings::EngineSettings,
+    seen: &mut u64,
+    text: &mut Text,
+    densities: &mut Densities,
+) -> bool {
+    if settings.text_version() == *seen {
+        return false;
+    }
+    *seen = settings.text_version();
+    let values = settings.text();
+    densities.apply(values);
+    text.apply(values)
 }
 
 /// Paints `panel` at `rect`: the one writing of each panel, in the main window or in its own.
@@ -11949,5 +11950,57 @@ mod tests {
         );
         let failures = widgets::bit(2);
         assert_eq!(activity((failures, 0)), ["c · 2 · d"], "the failures alone");
+    }
+
+    /// The scale of the text is the registry's alone: written by its name, the text of the editor
+    /// takes it once, laid out once, and keeps it at the passes after; written by the line « Text
+    /// size », the same; the line shows it either way, and its default once put back (lot E1b).
+    #[test]
+    fn the_scale_of_the_text_written_is_taken_once_and_kept() {
+        /// Two passes of the editor over the settings: how many laid the text out again.
+        fn passes(
+            session: &Session,
+            seen: &mut u64,
+            text: &mut Text,
+            densities: &mut Densities,
+        ) -> usize {
+            (0..2)
+                .filter(|_| take_text_settings(&session.settings, seen, text, densities))
+                .count()
+        }
+        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(message) => panic!("{message}"),
+        };
+        let (_host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(message) => panic!("{message}"),
+        };
+        let Some(line) = crate::sample_data::Samples::text_size() else {
+            panic!("the line of the size of the text");
+        };
+        let shown = |session: &Session| session.samples.value(line).cloned();
+        let near = |text: &Text, scale: f32| (text.text_scale() - scale).abs() < 1e-6;
+        let mut text = crate::test_kit::text(1.0);
+        let mut densities = Densities::new();
+        let mut seen = session.settings.text_version();
+        assert_eq!(session.set_setting("controls.text.scale", "1.2"), Ok(()));
+        assert_eq!(passes(&session, &mut seen, &mut text, &mut densities), 1);
+        assert!(near(&text, 1.2), "{}", text.text_scale());
+        assert_eq!(
+            shown(&session),
+            Some(crate::sample_data::Value::Number(1.2))
+        );
+        assert_eq!(session.set_setting("appearance.font_scale", "1.3"), Ok(()));
+        assert_eq!(session.settings.text().scale, 1.3);
+        assert_eq!(passes(&session, &mut seen, &mut text, &mut densities), 1);
+        assert!(near(&text, 1.3), "{}", text.text_scale());
+        assert!(session.set_setting("appearance.font_scale", "9").is_err());
+        assert_eq!(passes(&session, &mut seen, &mut text, &mut densities), 0);
+        assert!(near(&text, 1.3), "a value refused leaves the scale");
+        assert_eq!(session.reset_setting("appearance.font_scale"), Ok(()));
+        assert_eq!(passes(&session, &mut seen, &mut text, &mut densities), 1);
+        assert!(near(&text, 1.0), "{}", text.text_scale());
+        assert!(!session.samples.changed(line), "the line at its default");
     }
 }

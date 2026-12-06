@@ -582,21 +582,53 @@ impl Session {
     }
 
     /// Gives the setting `name` the value `words`: a line of example, or a setting of the
-    /// engine read as its kind holds it.
+    /// engine read as its kind holds it. A line that writes a setting of the engine writes it in
+    /// the registry, the one source, and shows what it holds.
     pub(crate) fn set_setting(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
-        if let Some(rank) = Samples::rank(name) {
-            return self.samples.set(rank, words).map_err(|_| Refusal::Unfit);
-        }
-        self.settings.set(name, words)
+        let name = match Samples::rank(name) {
+            Some(rank) => match Samples::engine_setting(rank) {
+                Some(setting) => setting,
+                None => return self.samples.set(rank, words).map_err(|_| Refusal::Unfit),
+            },
+            None => name,
+        };
+        let scale = self.settings.text().scale;
+        self.settings.set(name, words)?;
+        self.text_size_follows(scale);
+        Ok(())
     }
 
     /// Puts the setting `name` back to its default.
     pub(crate) fn reset_setting(&mut self, name: &str) -> Result<(), Refusal> {
-        if let Some(rank) = Samples::rank(name) {
-            self.samples.reset(rank);
-            return Ok(());
+        let name = match Samples::rank(name) {
+            Some(rank) => match Samples::engine_setting(rank) {
+                Some(setting) => setting,
+                None => {
+                    self.samples.reset(rank);
+                    return Ok(());
+                }
+            },
+            None => name,
+        };
+        let scale = self.settings.text().scale;
+        self.settings.reset(name)?;
+        self.text_size_follows(scale);
+        Ok(())
+    }
+
+    /// The line « Text size » shows the scale of the text the registry holds, once it moved from
+    /// `before`: written by the line or by its name, the scale is the registry's alone, and the
+    /// text of the interface takes it from there.
+    fn text_size_follows(&mut self, before: f32) {
+        let scale = self.settings.text().scale;
+        if scale == before {
+            return;
         }
-        self.settings.reset(name)
+        if let Some(rank) = Samples::text_size() {
+            // The shortest words that give the scale back: what was written, not its float.
+            let shown = self.samples.set(rank, &scale.to_string());
+            debug_assert!(shown.is_ok(), "the line has the bounds of the setting");
+        }
     }
 }
 

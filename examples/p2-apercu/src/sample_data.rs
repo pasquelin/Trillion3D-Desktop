@@ -6,6 +6,7 @@
 
 use crate::labels::{Label, Language};
 use t3dd_controls::canvas::{Pixel, rgb};
+use t3dd_controls::settings::TextValues;
 
 /// The pages of the window of settings, in the order of its list (the editor of the style's).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1298,13 +1299,19 @@ impl Samples {
         self.values.get(rank)
     }
 
-    /// The scale of the text the line « Text size » of the page Appearance holds: the text of the
-    /// whole interface follows it.
-    pub(crate) fn text_scale(&self) -> Option<f32> {
-        match self.value(Self::rank(TEXT_SIZE)?)? {
-            Value::Number(scale) => Some(*scale as f32),
-            _ => None,
+    /// The setting of the engine the line of rank `rank` writes, if it writes one: the line
+    /// « Text size » of the page Appearance writes `controls.text.scale`, the one scale the text
+    /// of the whole interface follows, and shows it.
+    pub(crate) fn engine_setting(rank: usize) -> Option<&'static str> {
+        if ROWS.get(rank)?.name != TEXT_SIZE {
+            return None;
         }
+        TextValues::SCALE.decl().map(|setting| setting.name)
+    }
+
+    /// The rank of the line « Text size », which shows the scale of the text the registry holds.
+    pub(crate) fn text_size() -> Option<usize> {
+        Self::rank(TEXT_SIZE)
     }
 
     /// Whether the line of rank `rank` holds another value than its default.
@@ -1559,15 +1566,32 @@ mod tests {
         );
     }
 
+    /// The line of the size of the text writes the scale of the text of the controls, and has its
+    /// bounds and its default: whatever the setting holds, the line shows it.
     #[test]
-    fn the_line_of_the_size_of_the_text_gives_the_scale_the_text_follows() {
-        let mut samples = Samples::new();
-        assert_eq!(samples.text_scale(), Some(1.0));
-        let Some(rank) = Samples::rank(TEXT_SIZE) else {
+    fn the_line_of_the_size_of_the_text_writes_the_scale_the_text_follows() {
+        let Some(rank) = Samples::text_size() else {
             panic!("the line of the size of the text");
         };
-        assert_eq!(samples.set(rank, "1.2"), Ok(()));
-        assert_eq!(samples.text_scale(), Some(1.2));
+        assert_eq!(
+            Samples::engine_setting(rank),
+            TextValues::SCALE.decl().map(|setting| setting.name)
+        );
+        assert!(
+            (0..ROWS.len())
+                .filter(|other| *other != rank)
+                .all(|other| Samples::engine_setting(other).is_none()),
+            "the other lines write no setting of the engine"
+        );
+        let Kind::Slider { min, max, .. } = ROWS[rank].kind else {
+            panic!("the line of the size of the text is a slider");
+        };
+        let range = TextValues::SCALE_RANGE;
+        assert_eq!((min as f32, max as f32), (*range.start(), *range.end()));
+        assert_eq!(
+            Samples::new().value(rank),
+            Some(&Value::Number(f64::from(TextValues::SCALE_DEFAULT)))
+        );
     }
 
     #[test]
