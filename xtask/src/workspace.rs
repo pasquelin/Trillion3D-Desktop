@@ -26,7 +26,7 @@ pub const PROJECT_METADATA_TABLE: &str = "t3dd";
 const LAYER_KEY: &str = "couche";
 
 /// The manifest of a package, or of the workspace, in its directory.
-pub const MANIFEST: &str = "Cargo.toml";
+pub use conformity_check::layout::MANIFEST;
 
 /// The git command that lists, NUL-separated, every file git tracks or would track: the
 /// files of the repository, what a copy of the workspace holds.

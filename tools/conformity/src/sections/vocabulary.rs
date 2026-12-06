@@ -14,6 +14,7 @@
 
 use super::{DOCS, Found, MANIFEST, in_bench_results, is_manifest};
 use crate::crate_map::{CRATE_TABLE, table_rows};
+use crate::layout::BENCH_FOLDER;
 use crate::maintainer_rules::{ADMITTED_WORDS, OTHER_LANGUAGE_EXTENSIONS};
 use crate::repository::File;
 use crate::text::numbered_lines;
@@ -32,7 +33,7 @@ const CODE_EXTENSIONS: &[&str] = &["rs", "slang", "toml"];
 /// documentation, where the studied engine is studied and compared.
 const MANUAL: &str = "docs/manual";
 /// The folder of the benches, whose sheets (`.md`) may compare.
-const BENCH: &str = "bench";
+const BENCH: &str = BENCH_FOLDER;
 const SHEET_EXTENSION: &str = "md";
 
 /// How a text is read: as the text of a file, or as a name (of a file, a folder, a package,

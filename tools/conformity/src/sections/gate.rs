@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Found, OWN_EXTENSIONS, in_crate, is_manifest};
-use crate::crate_map::{CRATE_TABLE, table_rows};
+use crate::crate_map::{CRATE_TABLE, NO_DESIGN, table_rows};
 use crate::maintainer_rules::GATE_EXEMPT;
 use crate::repository::File;
 use crate::text::{is_blank_or_comment, numbered_lines};
@@ -23,8 +23,6 @@ use crate::toml_document::Document;
 
 /// The work package of the crates without a design.
 const DESIGNLESS_WORK_PACKAGE: &str = "P0";
-/// What the table writes for a crate without a design.
-const NO_DESIGN: &str = "-";
 /// The keys of a manifest that name the work package and the design of its crate.
 const WORK_PACKAGE_KEY: &[&str] = &["package", "metadata", "t3dd", "chantier"];
 const DESIGN_KEY: &[&str] = &["package", "metadata", "t3dd", "design"];
