@@ -1880,9 +1880,22 @@ fn engine_stop_ends_a_host_without_a_track_in_success() {
     let project = Project::new(None);
     let host = project.launch(&[], &[]);
     let (code, _report) = host.serve_and_report(Box::new(|served| {
-        let _stop = served
-            .commands()
-            .call(&mut person(), CallRequest::json("engine.stop", "{}"));
+        let commands = served.commands();
+        let asked = commands.call(&mut person(), CallRequest::json("engine.stop", "{}"));
+        // The stop asked, once its lot answered it: the loop takes it at the end of that lot.
+        if let CallTicket::Queued(invocation) = asked {
+            let began = std::time::Instant::now();
+            loop {
+                if commands
+                    .take_outbound()
+                    .is_some_and(|answer| answer.invocation == invocation)
+                    || began.elapsed() > DRIVER_LIMIT
+                {
+                    break;
+                }
+                std::thread::sleep(DRIVER_LOOK);
+            }
+        }
         // What a server stopped from outside gives back: nothing finished, an error.
         Err(std::io::Error::other("stopped from outside"))
     }));
