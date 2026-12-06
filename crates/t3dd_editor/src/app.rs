@@ -2320,11 +2320,20 @@ impl Running {
         // pointer that has one.
         let now = self.now_ms();
         let mut tooltip = std::mem::replace(&mut self.tooltip, widgets::Tooltip::ASIDE);
+        // Who shows the bubbles (`editor.tooltip.host`): the editor's own, or the system's, which
+        // shows none yet but the readout's.
+        let host = self.session.settings.followed().tooltip.now().host;
         // A window of the editor under the pointer says its own, beside it.
-        let window_tip = self.windows.iter().enumerate().find_map(|(index, window)| {
-            let (anchor, tip) = window.tip((&self.text, &self.inputs.look))?;
-            Some((index, anchor, tip))
-        });
+        let own = bubble_shown(host, false);
+        let window_tip =
+            self.windows
+                .iter()
+                .enumerate()
+                .filter(|_| own)
+                .find_map(|(index, window)| {
+                    let (anchor, tip) = window.tip((&self.text, &self.inputs.look))?;
+                    Some((index, anchor, tip))
+                });
         if let Some((index, anchor, tip)) = window_tip {
             tooltip.follow(Some(anchor), now);
             let shown = if tooltip.shown(now, &self.inputs.look) {
@@ -2361,6 +2370,10 @@ impl Running {
                 Some(Owner::SceneMenu) => running.scene_menu_tip(),
                 Some(_) => None,
             };
+            let over_readout = running.ui.hovered == Some(Hit::Readout)
+                && running.surface.owner().is_none()
+                && !running.tip_sources().over_settings;
+            let asked = asked.filter(|_| bubble_shown(host, over_readout));
             tooltip.follow(asked.map(|(anchor, ..)| anchor), now);
             let look = &running.inputs.look;
             let shown = asked.and_then(|(_, placement, tip, in_settings)| {
@@ -9069,6 +9082,17 @@ struct TipSources<'a> {
     waiting: Option<(widgets::Rect, Label)>,
 }
 
+/// Whether a bubble of help shows with the host `host` (`editor.tooltip.host`): every bubble with
+/// the editor's own; with the system's, which the engine does not open yet (the step 8b of the
+/// editor), none but the readout's (`readout`), whose curves are always the editor's
+/// (docs/design/editeur.md §3.3).
+fn bubble_shown(host: crate::settings::TooltipHost, readout: bool) -> bool {
+    match host {
+        crate::settings::TooltipHost::Own => true,
+        crate::settings::TooltipHost::System => readout,
+    }
+}
+
 /// The list of the categories at the end of the bar of the panel of things to place, as `ui` last
 /// laid it with `look`, if the pointer at `at` is over it.
 fn categories_under(
@@ -10769,6 +10793,34 @@ fn api_name(api: ApiPath) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The editor's own bubbles show by default, on macOS as elsewhere, until the engine opens
+    /// those of the system (`editor.tooltip.host`, `own`; the answer of the maintainer of
+    /// 2026-12-03).
+    #[test]
+    fn own_tooltips_under_macos_by_default_until_the_system_ones() {
+        let host = crate::settings::TooltipSettings::default().host;
+        assert_eq!(host, crate::settings::TooltipHost::Own);
+        assert!(bubble_shown(host, false), "a control's bubble");
+        assert!(bubble_shown(host, true), "the readout's");
+        let settings = crate::test_kit::settings();
+        assert_eq!(settings.followed().tooltip.now().host, host);
+    }
+
+    /// The host `system` chosen before the engine opens the bubbles of the system shows none but
+    /// the readout's, the capacity blocked; the setting is written like any other.
+    #[test]
+    fn the_system_host_before_its_service_shows_only_the_readout_curves() {
+        let mut settings = crate::test_kit::settings();
+        assert_eq!(settings.set("editor.tooltip.host", "1"), Ok(()));
+        let host = settings.followed().tooltip.now().host;
+        assert_eq!(host, crate::settings::TooltipHost::System);
+        assert!(!bubble_shown(host, false), "no bubble of a control");
+        assert!(
+            bubble_shown(host, true),
+            "the readout's, always the editor's"
+        );
+    }
 
     /// The height of a bar of title the probe reads, in points: another than the default of macOS,
     /// so that what was read shows.
