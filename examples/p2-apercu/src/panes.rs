@@ -66,12 +66,17 @@ fn head_of_the_system(attributes: WindowAttributes, under: bool) -> WindowAttrib
         .with_fullsize_content_view(under)
 }
 
+/// Fixed (platform): the height, in points, of the bar of title macOS draws over a window with a
+/// title and no toolbar (its standard frame since macOS 11, as the system lays a titled window),
+/// taken only when the probe of the system reads no height.
+const MACOS_TITLE_BAR: f64 = 28.0;
+
 /// What macOS is to the head of a window other than the main one, before anything is read: it
-/// puts the buttons of the window in the head, at its start, under its own bar of title, 28 points
-/// high (the bar of a window with a title and no toolbar) when it cannot be read.
+/// puts the buttons of the window in the head, at its start, under its own bar of title,
+/// [`MACOS_TITLE_BAR`] high when it cannot be read.
 pub(crate) const MACOS_HEAD: SystemLook = SystemLook {
     buttons: true,
-    title_bar: 28.0,
+    title_bar: MACOS_TITLE_BAR,
 };
 
 /// What a system that puts no button in the head of a window is to it: the head draws its own, at
@@ -82,7 +87,10 @@ pub(crate) const OWN_BUTTONS_HEAD: SystemLook = SystemLook {
 };
 
 /// What the system the editor runs on is to the head of a window, before anything is read: a fact
-/// of the platform, which no probe changes.
+/// of the platform, which no probe changes (the probe reads a height, never where the buttons
+/// are). The branch for another system than macOS is never taken today: this file draws through
+/// the bridge to Metal and the window extensions of macOS, so the editor builds for macOS alone; it
+/// says what the head is on a system that puts no button in it, once the editor runs there.
 const PLATFORM_HEAD: SystemLook = if cfg!(target_os = "macos") {
     MACOS_HEAD
 } else {
