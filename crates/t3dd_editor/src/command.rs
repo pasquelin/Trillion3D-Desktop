@@ -112,9 +112,19 @@ const TURN_MOST: f32 = std::f32::consts::TAU;
 const TRAVEL_LEAST: f32 = -TRAVEL_MOST;
 const TRAVEL_MOST: f32 = *CameraSettings::TRAVEL_MOST_M_RANGE.end() as f32;
 
-/// The least and the most a way of a flight weighs, each way.
+/// Fixed (math): the least a way of a flight weighs: wholly back.
 const WAY_LEAST: f32 = -1.0;
+/// Fixed (math): the most a way of a flight weighs: wholly forward.
 const WAY_MOST: f32 = 1.0;
+
+/// Fixed (format): the most bytes a character takes in UTF-8.
+const UTF8_MOST: usize = 4;
+
+/// A colour, its red, green and blue.
+pub(crate) type Rgb = [u8; RGB_CHANNELS];
+
+/// Fixed (format): the channels of a colour, red, green and blue.
+const RGB_CHANNELS: usize = 3;
 
 /// The least and the most speed of the camera, in metres a second: the bounds of
 /// `editor.navigation.fly_speed`, one source.
@@ -767,7 +777,7 @@ pub mod preview {
     #[command(name = "preview.camera.step", effect = control, errors(codes::NO_WAY, codes::TOO_FAR),
               example(args = r#"{"forward": 1.0, "right": 0.0, "rise": 0.0, "metres": 2.0}"#))]
     fn camera_fly(args: &FlyArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        if [args.forward, args.right, args.rise] == [0.0; 3] {
+        if [args.forward, args.right, args.rise] == [0.0; crate::numbers::AXES] {
             return Err(refuse(
                 &codes::NO_WAY,
                 t3dd_base::message!("no way to fly: forward, right and up are naught"),
@@ -1974,9 +1984,9 @@ pub(crate) enum Action {
     /// The entity chosen removed.
     Remove,
     /// An entity given a colour: its red, green and blue.
-    Colour(EntityHandle, [u8; 3]),
+    Colour(EntityHandle, Rgb),
     /// An entity shown in a colour during a gesture, no step of undo.
-    ColourShown(EntityHandle, [u8; 3]),
+    ColourShown(EntityHandle, Rgb),
     /// The tool that chooses, or the tool that moves.
     ToolSelect,
     ToolMove,
@@ -2050,7 +2060,7 @@ pub(crate) enum Action {
 }
 
 /// The arguments of `entity` and of the colour of red, green and blue `colour`.
-fn colour_args(entity: EntityHandle, [red, green, blue]: [u8; 3]) -> Box<dyn Reflect> {
+fn colour_args(entity: EntityHandle, [red, green, blue]: Rgb) -> Box<dyn Reflect> {
     Box::new(ColourArgs {
         entity: entity_args(entity),
         red: u32::from(red),
@@ -2396,7 +2406,8 @@ impl KeyMatch {
 /// A combination of keys, as a capture reads it and as a shortcut keeps it.
 pub(crate) type Combination = (t3dd_controls::widgets::Key, t3dd_controls::widgets::Mods);
 
-/// The places of the shortcut of an action, side by side on the page of the shortcuts.
+/// Fixed (structure): the places of the shortcut of an action, side by side on the page of the
+/// shortcuts.
 pub(crate) const SLOTS: usize = 2;
 
 /// A step of the camera a key plays, each way: one `editor.key_turn` across or up, one
@@ -2404,13 +2415,16 @@ pub(crate) const SLOTS: usize = 2;
 /// the left hand fly the camera while a button holds it, and are the tools' otherwise): the page
 /// of the shortcuts gives them one.
 const TURN_LEFT: Action = Action::Camera(1.0, 0.0, 0.0);
+/// Fixed (math): a step of the camera to the right.
 const TURN_RIGHT: Action = Action::Camera(-1.0, 0.0, 0.0);
 const TURN_UP: Action = Action::Camera(0.0, 1.0, 0.0);
+/// Fixed (math): a step of the camera down.
 const TURN_DOWN: Action = Action::Camera(0.0, -1.0, 0.0);
 const CLOSER: Action = Action::Camera(0.0, 0.0, 1.0);
+/// Fixed (math): a step of the camera farther.
 const FARTHER: Action = Action::Camera(0.0, 0.0, -1.0);
 
-/// The shortcuts of the flight of the camera, each a way and its action: a flight that way, of no
+/// Fixed (math): the shortcuts of the flight of the camera, each a way and its action: a flight that way, of no
 /// length (the flight measures its steps at each image, `navigation.rs`). Their keys fly while a
 /// button of the mouse holds the flight, and are no command's then ([`KeyContext::Flight`]).
 const FLY_WAYS: [(Way, Action); 6] = [
@@ -2903,7 +2917,7 @@ fn pressable((key, mods): Combination) -> bool {
     modifiers.set(ModifiersState::SHIFT, mods.shift);
     modifiers.set(ModifiersState::SUPER, mods.command);
     modifiers.set(ModifiersState::ALT, mods.alt);
-    let mut sign = [0; 4];
+    let mut sign = [0; UTF8_MOST];
     let logical = match key {
         Read::Letter(letter) => {
             let typed = if mods.shift {
@@ -2936,7 +2950,7 @@ pub(crate) fn plays(action: Action) -> bool {
     bound_rank(action).is_some()
 }
 
-/// The keys of a name a control reads, by their names on the keyboard.
+/// Fixed (structure): the keys of a name a control reads, by their names on the keyboard.
 const NAMED_KEYS: [(NamedKey, t3dd_controls::widgets::Key); 14] = [
     (NamedKey::Enter, t3dd_controls::widgets::Key::Enter),
     (NamedKey::Escape, t3dd_controls::widgets::Key::Escape),
@@ -3107,7 +3121,7 @@ pub(crate) enum KeyContext {
 }
 
 impl KeyContext {
-    /// Every context.
+    /// Fixed (structure): every context.
     pub(crate) const ALL: [Self; 3] = [Self::Everywhere, Self::View, Self::Flight];
 
     /// The context it lies in, if any.
@@ -3281,7 +3295,10 @@ impl Source {
 /// them.
 pub(crate) const LOG_ROOM: usize = *crate::settings::EditorSettings::LOG_LINES_RANGE.end() as usize;
 
-/// The room of a line of the log, in bytes.
+/// Fixed (structure): the parts of a line noted in the log: its head, its words, its end.
+pub(crate) const NOTE_PARTS: usize = 3;
+
+/// Fixed (structure): the first room of a line of the log, in bytes: it grows past it.
 const LINE_BYTES: usize = 160;
 
 /// How grave a line of the log is.
@@ -3296,7 +3313,8 @@ pub(crate) enum LogLevel {
 }
 
 impl LogLevel {
-    /// Every level, in the order of the menu of the log and of the bits of its filter.
+    /// Fixed (structure): every level, in the order of the menu of the log and of the bits of its
+    /// filter.
     pub(crate) const ALL: [Self; 3] = [Self::Info, Self::Warning, Self::Error];
 
     /// Its name, as the menu of the log writes it.
@@ -3331,7 +3349,8 @@ pub(crate) enum LogTopic {
 }
 
 impl LogTopic {
-    /// Every subject, in the order of the menu of the log and of the bits of its filter.
+    /// Fixed (structure): every subject, in the order of the menu of the log and of the bits of its
+    /// filter.
     pub(crate) const ALL: [Self; 8] = [
         Self::Document,
         Self::Library,
@@ -3570,7 +3589,11 @@ impl Log {
 
     /// Writes a line of `parts` parted by a dot, of `level`, about `topic`: what the editor did
     /// without a command (a box of the system answered).
-    pub(crate) fn noted(&mut self, parts: [&str; 3], (level, topic): (LogLevel, LogTopic)) {
+    pub(crate) fn noted(
+        &mut self,
+        parts: [&str; NOTE_PARTS],
+        (level, topic): (LogLevel, LogTopic),
+    ) {
         let text = self.start(level, topic);
         for (rank, part) in parts.iter().enumerate() {
             if rank > 0 {

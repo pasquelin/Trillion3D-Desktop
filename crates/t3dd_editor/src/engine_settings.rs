@@ -26,7 +26,6 @@ const ENGINE_MODULE: ModuleName = ModuleName("engine");
 const ECS_MODULE: ModuleName = ModuleName("ecs");
 const FRAME_MODULE: ModuleName = ModuleName("frame");
 const CONTROLS_MODULE: ModuleName = ModuleName("controls");
-const EDITOR_MODULE: ModuleName = ModuleName("editor");
 
 /// The module `gpu`, for its declarations alone: no realization, the editor opens no device
 /// through it.
@@ -88,7 +87,11 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
     ];
     let mut sets: Vec<(ModuleName, &'static SettingSetDecl)> = each(t3dd_settings::SETTING_SETS, SETTING_MODULE)
             // The editor's own first: on the page General, its section comes first, open.
-            .chain(each(crate::settings::SETTING_SETS, EDITOR_MODULE))
+            .chain(
+                crate::settings::SETTING_SETS
+                    .iter()
+                    .map(|set| (module_of(set), *set)),
+            )
             .chain(each(t3dd_tasks::TASK_SETS, t3dd_tasks::TASK_MODULE))
             .chain(each(
                 t3dd_engine::settings::memory::MEMORY_SETS,
@@ -526,6 +529,7 @@ pub(crate) struct FollowedSets {
     pub(crate) measure: Followed<crate::settings::MeasureSettings>,
     pub(crate) navigation: Followed<crate::settings::NavigationSettings>,
     pub(crate) camera: Followed<crate::settings::CameraSettings>,
+    pub(crate) full_screen: Followed<crate::settings::FullScreenSettings>,
     pub(crate) appearance: Followed<crate::settings::LookSettings>,
     pub(crate) look: Followed<LookValues>,
     pub(crate) light: Followed<t3dd_controls::variants::LightValues>,
@@ -553,6 +557,7 @@ impl FollowedSets {
             measure: Followed::of(registry, own::MeasureSettings::DECL)?,
             navigation: Followed::of(registry, own::NavigationSettings::DECL)?,
             camera: Followed::of(registry, own::CameraSettings::DECL)?,
+            full_screen: Followed::of(registry, own::FullScreenSettings::DECL)?,
             appearance: Followed::of(registry, own::LookSettings::DECL)?,
             look: Followed::of(registry, LookValues::DECL)?,
             light: Followed::of(registry, t3dd_controls::variants::LightValues::DECL)?,
@@ -622,6 +627,7 @@ impl FollowedSets {
             &mut self.measure,
             &mut self.navigation,
             &mut self.camera,
+            &mut self.full_screen,
             &mut self.appearance,
             &mut self.look,
             &mut self.light,

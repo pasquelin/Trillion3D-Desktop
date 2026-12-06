@@ -255,6 +255,8 @@ impl Options {
         let font = &followed.font.now().path;
         self.font = (!font.is_empty()).then(|| PathBuf::from(font));
         self.language = Language::from_code(&settings.editor().language);
+        self.full_screen_head =
+            crate::system_buttons::FullScreenSettings::of(followed.full_screen.now());
     }
 
     /// Whether the run closes by itself (the self-test, a snapshot, a run of seconds): it then
@@ -461,34 +463,60 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 let period = options.readout_period_ms.to_string();
                 options.given.push(("editor.readout.period_ms", period));
             }
-            "--hold-head" => options.full_screen_head.hold_head = on_off(&name, arguments.next())?,
+            "--hold-head" => {
+                let on = on_off(&name, arguments.next())?;
+                options.full_screen_head.hold_head = on;
+                options
+                    .given
+                    .push(("system_ui.full_screen.hold_head", on.to_string()));
+            }
             "--reserve-menu-band" => {
-                options.full_screen_head.reserve_menu_band = on_off(&name, arguments.next())?;
+                let on = on_off(&name, arguments.next())?;
+                options.full_screen_head.reserve_menu_band = on;
+                options
+                    .given
+                    .push(("system_ui.full_screen.reserve_menu_band", on.to_string()));
             }
             "--hover-signs" => {
-                options.full_screen_head.hover_signs = on_off(&name, arguments.next())?;
+                let on = on_off(&name, arguments.next())?;
+                options.full_screen_head.hover_signs = on;
+                options
+                    .given
+                    .push(("system_ui.full_screen.hover_signs", on.to_string()));
             }
             "--band-fill" => {
                 let value = arguments
                     .next()
                     .ok_or_else(|| format!("{name} needs black or header"))?;
                 let value = value.to_string_lossy();
-                options.full_screen_head.band_fill = crate::system_buttons::BandFill::named(&value)
+                let fill = crate::system_buttons::BandFill::named(&value)
                     .ok_or_else(|| format!("{name} needs black or header, not {value}"))?;
+                options.full_screen_head.band_fill = fill;
+                let rank = crate::system_buttons::BandFill::NAMED
+                    .iter()
+                    .position(|(named, _)| *named == fill)
+                    .unwrap_or_default();
+                options
+                    .given
+                    .push(("system_ui.full_screen.band_fill", rank.to_string()));
             }
             "--exit-answer-wait" => {
-                options.full_screen_head.exit_answer_wait = millis_within(
-                    &name,
-                    arguments.next(),
-                    crate::system_buttons::EXIT_ANSWER_WAIT_BOUNDS_MS,
-                )?;
+                let range = crate::settings::FullScreenSettings::EXIT_ANSWER_WAIT_MS_RANGE;
+                let wait = millis_within(&name, arguments.next(), (*range.start(), *range.end()))?;
+                options.full_screen_head.exit_answer_wait = wait;
+                let millis = wait.as_millis().to_string();
+                options
+                    .given
+                    .push(("system_ui.full_screen.exit_answer_wait_ms", millis));
             }
             "--exit-resend-span" => {
-                options.full_screen_head.exit_resend_span = millis_within(
-                    &name,
-                    arguments.next(),
-                    crate::system_buttons::EXIT_RESEND_SPAN_BOUNDS_MS,
-                )?;
+                let range = crate::settings::FullScreenSettings::EXIT_RESEND_SPAN_MS_RANGE;
+                let span = millis_within(&name, arguments.next(), (*range.start(), *range.end()))?;
+                options.full_screen_head.exit_resend_span = span;
+                let millis = span.as_millis().to_string();
+                options
+                    .given
+                    .push(("system_ui.full_screen.exit_resend_span_ms", millis));
             }
             "--events-log" => {
                 let path = arguments

@@ -895,7 +895,10 @@ impl SelfTest {
             step(Gesture::Field(0, "3"), Expect::ViewBack),
             step(Gesture::PositionLine(LinePart::Hold(0)), Expect::Calm),
             step(Gesture::PositionLine(LinePart::Name), Expect::Calm),
-            step(Gesture::BarSearch(BAR_SCENE, "Light"), Expect::Rows(LIGHT_ROWS)),
+            step(
+                Gesture::BarSearch(BAR_SCENE, "Light"),
+                Expect::Rows(LIGHT_ROWS),
+            ),
             // Its words cut through the clipboard of the system, then pasted back; Tab passes to
             // the next field typed in: the name of the entity chosen, then its position.
             // Enter validated the search and left it (as a field of the main window ends its
@@ -1091,8 +1094,14 @@ impl SelfTest {
                 Gesture::InWindow(WindowKind::Modules, Part::Switch(MODULE_NEEDED)),
                 Expect::Dialog(true),
             ),
-            step(Gesture::DialogButton(0), Expect::Module(MODULE_NEEDING, false)),
-            step(Gesture::Point(Target::Away), Expect::Module(MODULE_NEEDED, false)),
+            step(
+                Gesture::DialogButton(0),
+                Expect::Module(MODULE_NEEDING, false),
+            ),
+            step(
+                Gesture::Point(Target::Away),
+                Expect::Module(MODULE_NEEDED, false),
+            ),
             step(
                 Gesture::CloseWindowBySystem(WindowKind::Modules),
                 Expect::Window(WindowKind::Modules, false),
@@ -1240,7 +1249,10 @@ impl SelfTest {
                 Gesture::BarMenu(BAR_SCENE),
                 Expect::Surface(Some(Owner::Bar(BAR_SCENE))),
             ),
-            step(Gesture::ChooseInSurface(THIRD), Expect::List(SCENE_ORDER, THIRD)),
+            step(
+                Gesture::ChooseInSurface(THIRD),
+                Expect::List(SCENE_ORDER, THIRD),
+            ),
             step(
                 Gesture::BarMenu(BAR_SCENE),
                 Expect::Surface(Some(Owner::Bar(BAR_SCENE))),
@@ -1264,7 +1276,10 @@ impl SelfTest {
                 Expect::Surface(Some(Owner::Model)),
             ),
             step(Gesture::PressInSurface(THIRD), Expect::Model(0, true)),
-            step(Gesture::ReleaseInSurface(THIRD), Expect::Model(THIRD, false)),
+            step(
+                Gesture::ReleaseInSurface(THIRD),
+                Expect::Model(THIRD, false),
+            ),
             // The family of the generation, then what it makes: another family, its first
             // operation.
             step(
@@ -1276,7 +1291,10 @@ impl SelfTest {
                 Gesture::ClickPiece(Hit::List(GEN_OPERATION)),
                 Expect::Surface(Some(Owner::List(GEN_OPERATION))),
             ),
-            step(Gesture::ChooseInSurface(THIRD), Expect::List(GEN_OPERATION, THIRD)),
+            step(
+                Gesture::ChooseInSurface(THIRD),
+                Expect::List(GEN_OPERATION, THIRD),
+            ),
             step(
                 Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
                 Expect::Surface(Some(Owner::List(GEN_FAMILY))),

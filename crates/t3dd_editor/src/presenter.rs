@@ -490,7 +490,11 @@ impl Presenter {
         // The regions of a window alive at once: those of its ring, and as many of the ring before
         // a growth, given back by the thread after it.
         let images = gpu.images;
-        let mut handoff = Handoff::spawn(PRESENT_THREAD, images.saturating_mul(crate::numbers::TWICE_USIZE), wake)?;
+        let mut handoff = Handoff::spawn(
+            PRESENT_THREAD,
+            images.saturating_mul(crate::numbers::TWICE_USIZE),
+            wake,
+        )?;
         let times = SurfaceTimes {
             history_images: PRESENTED_HISTORY,
             mode: PresentedTimesMode::Keep,

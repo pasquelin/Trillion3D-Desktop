@@ -520,7 +520,11 @@ impl Swarm {
             let share = Vec3::new(draw(), draw(), draw());
             let mut speed = || {
                 let magnitude = MIN_SPEED + (MAX_SPEED - MIN_SPEED) * draw();
-                if draw() < HALF_A_DRAW { -magnitude } else { magnitude }
+                if draw() < HALF_A_DRAW {
+                    -magnitude
+                } else {
+                    magnitude
+                }
             };
             let velocity = Velocity {
                 per_step: side * Vec3::new(speed(), speed(), speed()),

@@ -38,7 +38,8 @@ use t3dd_controls::widgets::{
     TileIntent, TileLay, TileSpec, Tiles, Toggle, WindowHead,
 };
 
-/// The room of the words of a search and of a name, in bytes.
+/// Fixed (structure): the first room of the words of a search and of a name, in bytes: it grows
+/// past it.
 const FIELD_BYTES: usize = 64;
 
 /// The button that makes a project, at the head of the column of the kinds: its own kind, as the
@@ -437,7 +438,7 @@ impl SceneQuestion {
     }
 
     /// Its answers, in `language`.
-    fn rounds(&self, language: Language) -> [Round<'_>; 2] {
+    fn rounds(&self, language: Language) -> [Round<'_>; ROUNDS] {
         scene_rounds(&self.words, language)
     }
 }
@@ -473,7 +474,7 @@ enum Content {
         /// The button that makes a project.
         project: ButtonState,
         /// The buttons of the foot: a new folder, cancel, create.
-        buttons: [ButtonState; 3],
+        buttons: [ButtonState; FOOT_BUTTONS],
     },
     Licences {
         table: Table,
@@ -505,7 +506,7 @@ enum Face {
         templates: Tiles,
         scene: RadioList,
         project: ButtonState,
-        buttons: [ButtonState; 3],
+        buttons: [ButtonState; FOOT_BUTTONS],
     },
     Licences(Table),
     About(ButtonState),
@@ -720,7 +721,7 @@ fn licences_table(look: &Look, body: Rect, top: i64) -> Rect {
     Rect::new(
         body.x - pad,
         top,
-        body.w + 2 * pad,
+        body.w + crate::numbers::TWICE * pad,
         (body.bottom() - top).max(0),
     )
 }
@@ -759,13 +760,13 @@ struct Layout {
     /// The button that makes a project, over the list of the kinds (a new document).
     project: Rect,
     /// The tops of the captions of the templates, of the scene and of the place (a new document).
-    captions: [i64; 3],
+    captions: [i64; FOOT_BUTTONS],
     /// The answers of the scene a new sequence works with; none on another page.
     scene: Rect,
     /// The path and the folders in columns under it (a new document).
     folders: Rect,
     /// The buttons of the foot, by their places: a new folder, cancel, create (a new document).
-    buttons: [Rect; 3],
+    buttons: [Rect; FOOT_BUTTONS],
 }
 
 /// What the places of the parts of a window follow: its size, its language, its zoom, the height
@@ -820,13 +821,24 @@ impl Laid {
     }
 }
 
-/// The places of the buttons of the foot of a new document that it reads: a new folder, cancel.
+/// Fixed (structure): the place of the button « New folder » of the foot of a new document.
 const NEW_FOLDER: usize = 0;
+/// Fixed (structure): the place of the button « Cancel » of the foot of a new document.
 const CANCEL: usize = 1;
+
+/// Fixed (structure): the buttons of the foot of a window: a new folder, cancel, and the one that
+/// acts.
+const FOOT_BUTTONS: usize = 3;
+
+/// Fixed (structure): the answers of a question: the one that keeps, the one that acts.
+const ROUNDS: usize = 2;
+
+/// Fixed (structure): the columns of the window of the licences: the name, the licence, the words.
+const LICENCE_COLUMNS: usize = 3;
 
 /// The states of the buttons of the foot of a new document at its opening: the engine makes no
 /// document, no project and no folder yet, so the new folder and create wait; cancel plays.
-fn foot_states() -> [ButtonState; 3] {
+fn foot_states() -> [ButtonState; FOOT_BUTTONS] {
     let waiting = || {
         let mut state = ButtonState::default();
         state.disabled = true;
@@ -840,7 +852,7 @@ fn foot_states() -> [ButtonState; 3] {
 /// make: its button is not drawn then.
 fn waiting_at(
     kind: usize,
-    (rects, states): (&[Rect; 3], &[ButtonState; 3]),
+    (rects, states): (&[Rect; FOOT_BUTTONS], &[ButtonState; FOOT_BUTTONS]),
     point: (f32, f32),
 ) -> Option<Rect> {
     (0..)
@@ -879,7 +891,7 @@ fn linked_words(language: Language) -> String {
 
 /// The answers of the scene a new sequence works with, in `language`: linked to the scene open
 /// (`linked`, its words), or none; each with what it does.
-fn scene_rounds(linked: &str, language: Language) -> [Round<'_>; 2] {
+fn scene_rounds(linked: &str, language: Language) -> [Round<'_>; ROUNDS] {
     [
         (linked, Label::SequenceSceneLinkedHelp.text(language)),
         (
@@ -1088,8 +1100,8 @@ impl EditorWindow {
         let body = Rect::new(
             pad,
             head.bottom() + pad,
-            (bounds.w - 2 * pad).max(0),
-            (bounds.h - head.h - 2 * pad).max(0),
+            (bounds.w - crate::numbers::TWICE * pad).max(0),
+            (bounds.h - head.h - crate::numbers::TWICE * pad).max(0),
         );
         let mut layout = Layout {
             head,
@@ -1121,9 +1133,9 @@ impl EditorWindow {
                 // The column of the kinds: the button that makes a project, then the list.
                 let (column, inset, _) = look.nav;
                 layout.project = Rect::new(
-                    2 * inset,
+                    crate::numbers::TWICE * inset,
                     head.bottom() + above,
-                    (column - 4 * inset).max(0),
+                    (column - crate::numbers::QUARTERS * inset).max(0),
                     look.control,
                 );
                 let top = layout.project.bottom() + under_button - inset;
@@ -1214,7 +1226,7 @@ impl EditorWindow {
     }
 
     /// The columns of the table of the licences.
-    fn columns(&self, look: &Look) -> [Column<'static>; 3] {
+    fn columns(&self, look: &Look) -> [Column<'static>; LICENCE_COLUMNS] {
         let px = |points| theme::px(points, look.scale);
         let [version, licence] = theme::LICENCE_COLUMNS;
         [

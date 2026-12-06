@@ -6054,7 +6054,10 @@ impl App {
             .create_window(hidden_until_ready(attributes))
             .map_err(|error| format!("the window: {error}"))?;
         let adapter = presenter::choose_adapter()?;
-        let present = self.settings.as_ref().map(|settings| settings.followed().present.now());
+        let present = self
+            .settings
+            .as_ref()
+            .map(|settings| settings.followed().present.now());
         let images = present.map_or(1, |present| {
             usize::try_from(present.images_in_flight).unwrap_or(1)
         });

@@ -29,6 +29,7 @@ pub(crate) const SETTING_SETS: &[&SettingSetDecl] = &[
     NavigationSettings::DECL,
     CameraSettings::DECL,
     LookSettings::DECL,
+    FullScreenSettings::DECL,
 ];
 
 /// The settings of the editor of the domain `editor`: the size of the swarm, the keys of the
@@ -577,4 +578,75 @@ pub(crate) struct LookSettings {
               origin = "reasoning: the option of the accessibility of the system, as its applications follow it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) reduce_motion: ReduceMotion,
+}
+
+/// What the band at the top of the window is painted with in full screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "system_ui.band_fill", version = 1, default)]
+pub(crate) enum BandFillChoice {
+    /// Black, as the band the system leaves on a screen with a housing of a camera.
+    #[default]
+    Black,
+    /// The ground of the header.
+    Header,
+}
+
+/// The head of the window in the full screen of the system (`system_ui.full_screen.*`,
+/// presentation.md 16.7 and 16.17), served by the editor until the service of the system of the
+/// engine serves it, which then declares this set, one name; the command line is one of their
+/// sources (`--hold-head`, `--reserve-menu-band`, `--hover-signs`, `--band-fill`,
+/// `--exit-answer-wait`, `--exit-resend-span`).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "system_ui.full_screen_settings",
+    version = 1,
+    default,
+    editor(title = "Full screen", category = "general")
+)]
+#[settings(domain = "system_ui.full_screen", group = none)]
+pub(crate) struct FullScreenSettings {
+    /// The head held whole in full screen: the band of the menu bar kept free at the top, the
+    /// header under it with the three buttons of the window on its line.
+    #[reflect(editor(title = "Hold the head", category = "general"))]
+    #[setting(default = true, machine = none,
+              origin = "reasoning: the ask of the maintainer (presentation.md 16.7)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) hold_head: bool,
+
+    /// The band of the menu bar kept free where the system leaves none.
+    #[reflect(editor(title = "Keep the band of the menu bar", category = "general"))]
+    #[setting(default = true, machine = none,
+              origin = "reasoning: the ask of the maintainer (presentation.md 16.7)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) reserve_menu_band: bool,
+
+    /// Close and zoom show their signs while the pointer is over the three buttons.
+    #[reflect(editor(title = "Signs of the buttons", category = "general"))]
+    #[setting(default = true, machine = none,
+              origin = "reasoning: the ask of the maintainer (presentation.md 16.7)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) hover_signs: bool,
+
+    /// What the band is painted with: `black` or `header`.
+    #[reflect(editor(title = "Fill of the band", category = "general"))]
+    #[setting(default = BandFillChoice::Black, machine = none,
+              origin = "reasoning: the ask of the maintainer (presentation.md 16.7)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) band_fill: BandFillChoice,
+
+    /// How long an exit asked holds « exit under way » while the window keeps the full screen,
+    /// in milliseconds; past it, the exit is sent again.
+    #[reflect(range(100..=5000), unit = "ms", editor(title = "Wait of an exit", category = "general"))]
+    #[setting(default = 500, machine = none,
+              origin = "to_measure: a wide margin over the time the style of the window takes to lose the full screen, for a slower machine (presentation.md 16.17 (d)); the benches of the editor, step 1",
+              scope = global, sources = "user, session", writer = player)]
+    pub(crate) exit_answer_wait_ms: u64,
+
+    /// How long after its first send an exit the system did not take is sent again, in
+    /// milliseconds; 0, never.
+    #[reflect(range(0..=10_000), unit = "ms", editor(title = "Span of the resends of an exit", category = "general"))]
+    #[setting(default = 2000, machine = none,
+              origin = "reasoning: four resends at the default wait (presentation.md 16.17 (n))",
+              scope = global, sources = "user, session", writer = player)]
+    pub(crate) exit_resend_span_ms: u64,
 }

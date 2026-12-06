@@ -59,14 +59,16 @@ pub(crate) fn row(scale: f64, left: Option<f64>) -> SystemButtonsRow {
     }
 }
 
+/// Fixed (format): the four numbers of a frame, `[left, top, width, height]`.
+const FRAME_SIDES: usize = 4;
+
+/// A frame in points, `[left, top, width, height]`.
+type Frame = [f64; FRAME_SIDES];
+
 /// The margin the first button wants from the window's starting side once the buttons are at
 /// `group_pt` (`[left, top, width, height]`, points), asked `row`: as much as the room over them,
 /// so that the corner is even; `None` when it is so already, within `tolerance_pt`.
-pub(crate) fn even_left(
-    group_pt: [f64; 4],
-    row: &SystemButtonsRow,
-    tolerance_pt: f64,
-) -> Option<f64> {
+pub(crate) fn even_left(group_pt: Frame, row: &SystemButtonsRow, tolerance_pt: f64) -> Option<f64> {
     let over = group_pt[1];
     ((row.left_pt - over).abs() > tolerance_pt).then_some(over)
 }
@@ -230,7 +232,7 @@ pub(crate) enum BandFill {
 }
 
 impl BandFill {
-    /// Each fill, and its name on the command line.
+    /// Fixed (format): each fill, and its name on the command line.
     pub(crate) const NAMED: [(Self, &'static str); 2] =
         [(Self::Black, "black"), (Self::Header, "header")];
 
@@ -264,32 +266,36 @@ pub(crate) struct FullScreenSettings {
     pub(crate) exit_resend_span: Duration,
 }
 
-/// Default of `system_ui.full_screen.exit_answer_wait_ms` (16.17 (d)): a wide margin over the time
-/// the style of the window takes to lose the full screen after the message of the system's menu,
-/// for a slower machine; not measured by a bench (the benches of the editor, step 1, will).
-pub(crate) const EXIT_ANSWER_WAIT_MS: u64 = 500;
-/// Its bounds: 100, above the answers of the system seen in the runs of the window (not measured
-/// by a bench); 5000, past which an exit ignored would leave the commands without effect for
-/// seconds.
-pub(crate) const EXIT_ANSWER_WAIT_BOUNDS_MS: (u64, u64) = (100, 5000);
-/// Default of `system_ui.full_screen.exit_resend_span_ms` (16.17 (n)): twice the second winit
-/// writes a passage of spaces takes; four resends at the default bound.
-pub(crate) const EXIT_RESEND_SPAN_MS: u64 = 2000;
-/// Its bounds: 0, no resend (the bound of the first send still reads the style, and gives up);
-/// 10 000, past which a window could leave long after the person moved on.
-pub(crate) const EXIT_RESEND_SPAN_BOUNDS_MS: (u64, u64) = (0, 10_000);
-
 impl FullScreenSettings {
     /// The defaults of 16.7: the maintainer's ask, the head held, the band kept, the signs shown,
-    /// the band black; and those of the exit of 16.17.
-    pub(crate) const DEFAULT: Self = Self {
-        hold_head: true,
-        reserve_menu_band: true,
-        hover_signs: true,
-        band_fill: BandFill::Black,
-        exit_answer_wait: Duration::from_millis(EXIT_ANSWER_WAIT_MS),
-        exit_resend_span: Duration::from_millis(EXIT_RESEND_SPAN_MS),
+    /// the band black; and those of the exit of 16.17: those of the settings
+    /// `system_ui.full_screen.*`.
+    pub(crate) const DEFAULT: Self = {
+        use crate::settings::FullScreenSettings as Declared;
+        Self {
+            hold_head: Declared::HOLD_HEAD_DEFAULT,
+            reserve_menu_band: Declared::RESERVE_MENU_BAND_DEFAULT,
+            hover_signs: Declared::HOVER_SIGNS_DEFAULT,
+            band_fill: BandFill::Black,
+            exit_answer_wait: Duration::from_millis(Declared::EXIT_ANSWER_WAIT_MS_DEFAULT),
+            exit_resend_span: Duration::from_millis(Declared::EXIT_RESEND_SPAN_MS_DEFAULT),
+        }
     };
+
+    /// The values of the settings `declared`.
+    pub(crate) fn of(declared: &crate::settings::FullScreenSettings) -> Self {
+        Self {
+            hold_head: declared.hold_head,
+            reserve_menu_band: declared.reserve_menu_band,
+            hover_signs: declared.hover_signs,
+            band_fill: match declared.band_fill {
+                crate::settings::BandFillChoice::Black => BandFill::Black,
+                crate::settings::BandFillChoice::Header => BandFill::Header,
+            },
+            exit_answer_wait: Duration::from_millis(declared.exit_answer_wait_ms),
+            exit_resend_span: Duration::from_millis(declared.exit_resend_span_ms),
+        }
+    }
 
     /// The resends an exit is allowed, fixed at its first send: the span over the bound, rounded
     /// down (16.17 (n) (2)).
@@ -322,17 +328,19 @@ fn band_height(band: Option<ReservedBand>) -> f64 {
     band.map_or(0.0, |band| band.pt)
 }
 
-/// Fixed (rule of 16.6): the calls the pointer may make, crossing the top of the header while
+/// Fixed (structure): the rule of 16.6: the calls the pointer may make, crossing the top of the header while
 /// the detached bar is not hidden yet, before the full screen is left or a new row is asked: one
 /// going up, one coming down.
 const POINTER_RECALLS: u8 = 2;
 
-/// Fixed (rule of the full screen's settling): after a change of the window's flag of the full
+/// Fixed (structure): the rule of the full screen's settling: after a change of the window's flag of the full
 /// screen, the system is looked at again every [`SETTLE_EVERY`], [`SETTLE_LOOKS`] times at most,
 /// while its style of the window does not say the same yet or the head is not held: the looks
 /// span its animation (half a second to a second), which ends with no event of the window, and
 /// never one image more than what they find changed asks.
 const SETTLE_LOOKS: u8 = 15;
+/// Fixed (structure): the rule of the full screen's settling: how often the system is looked at
+/// again ([`SETTLE_LOOKS`]).
 const SETTLE_EVERY: Duration = Duration::from_millis(100);
 
 /// What the editor asks of the bridge for the head of its window: what [`Follow`] calls, the
@@ -412,7 +420,7 @@ enum ExitState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Answer {
     /// At the row: the rectangle of the three, and whether the call moved them.
-    Placed([f64; 4], bool),
+    Placed(Frame, bool),
     /// Where the system put them (full screen, the head not held).
     System,
     /// No buttons to place.
@@ -421,7 +429,7 @@ enum Answer {
     Unplaced(bool),
     /// In full screen, the head held: the rectangle of the three, the detached bar, the band kept
     /// (none, the setting off).
-    Held([f64; 4], BarState, Option<ReservedBand>),
+    Held(Frame, BarState, Option<ReservedBand>),
     /// In full screen, the head not held, and why (the window's own buttons let go by the system
     /// among the reasons): whatever the call wrote is undone.
     Unheld(UnheldWhy),
@@ -446,7 +454,7 @@ pub(crate) struct Follow {
     /// Whether a head is held, the rectangle of its buttons, and whether the pointer is over it
     /// (its signs shown).
     held: bool,
-    group_pt: [f64; 4],
+    group_pt: Frame,
     inside: bool,
     /// The scale of the row the head was refused or not held at: nothing is asked again at it
     /// before the full screen is left or a new row comes.
@@ -489,7 +497,7 @@ impl Follow {
             left_pt: None,
             full_screen: false,
             held: false,
-            group_pt: [0.0; 4],
+            group_pt: [0.0; FRAME_SIDES],
             inside: false,
             held_out: None,
             seen: Vec::new(),
@@ -1408,14 +1416,14 @@ mod tests {
 
     /// The window's own three buttons as the system lays them out from the left: 14 by 16, 6
     /// points down, at gaps of 20 then 22 points.
-    const SYSTEM_BUTTONS: [[f64; 4]; 3] = [
+    const SYSTEM_BUTTONS: [Frame; 3] = [
         [7.0, 6.0, 14.0, 16.0],
         [27.0, 6.0, 14.0, 16.0],
         [49.0, 6.0, 14.0, 16.0],
     ];
 
     /// `buttons`, each at the origin `origins` gives it, if one.
-    fn moved_to(mut buttons: [[f64; 4]; 3], origins: [Option<[f64; 2]>; 3]) -> [[f64; 4]; 3] {
+    fn moved_to(mut buttons: [Frame; 3], origins: [Option<[f64; 2]>; 3]) -> [Frame; 3] {
         for (button, origin) in buttons.iter_mut().zip(origins) {
             if let Some([left, top]) = origin {
                 (button[0], button[1]) = (left, top);
@@ -1585,7 +1593,7 @@ mod tests {
 
     /// The frames of three buttons 14 points wide and high, 23 points apart, the first with its
     /// top-left corner at `left`, `top`: their group is 60 by 14.
-    const fn three_at(left: f64, top: f64) -> [[f64; 4]; 3] {
+    const fn three_at(left: f64, top: f64) -> [Frame; 3] {
         [
             [left, top, 14.0, 14.0],
             [left + 23.0, top, 14.0, 14.0],
@@ -1594,8 +1602,8 @@ mod tests {
     }
 
     /// The frames of the three buttons of the head the double answers, and their group, in points.
-    const HELD: [[f64; 4]; 3] = three_at(12.0, 30.0);
-    const GROUP: [f64; 4] = [12.0, 30.0, 60.0, 14.0];
+    const HELD: [Frame; 3] = three_at(12.0, 30.0);
+    const GROUP: Frame = [12.0, 30.0, 60.0, 14.0];
 
     impl Bridge for Double {
         fn band(&mut self) -> Option<MenuBand> {
@@ -2063,7 +2071,8 @@ mod tests {
         let at = Instant::now();
         let (mut follow, mut bridge) = held_in_full_screen(at);
         let mut events = events();
-        let wait = Duration::from_millis(EXIT_ANSWER_WAIT_MS);
+        let wait =
+            Duration::from_millis(crate::settings::FullScreenSettings::EXIT_ANSWER_WAIT_MS_DEFAULT);
         let asked = follow.leave_asked(&mut bridge, (true, at), &mut events);
         assert_eq!(asked, ExitAnswer::Sent);
         assert_eq!(bridge.leaves, 1);
@@ -2086,7 +2095,11 @@ mod tests {
                 assert_eq!(follow.exit_due(), Some(now + wait), "the next turn asked");
             }
         }
-        let resends = usize::try_from(EXIT_RESEND_SPAN_MS / EXIT_ANSWER_WAIT_MS).unwrap_or(0);
+        let resends = usize::try_from(
+            crate::settings::FullScreenSettings::EXIT_RESEND_SPAN_MS_DEFAULT
+                / crate::settings::FullScreenSettings::EXIT_ANSWER_WAIT_MS_DEFAULT,
+        )
+        .unwrap_or(0);
         assert_eq!(sends_at.len(), 1 + resends, "{sends_at:?}");
         for pair in sends_at.windows(2) {
             let gap = pair[1] - pair[0];
@@ -2116,7 +2129,10 @@ mod tests {
         let (mut follow, mut bridge) = held_in_full_screen(at);
         follow.leave_asked(&mut bridge, (true, at), &mut events);
         bridge.leave_refused = true;
-        let bound = at + Duration::from_millis(EXIT_ANSWER_WAIT_MS);
+        let bound = at
+            + Duration::from_millis(
+                crate::settings::FullScreenSettings::EXIT_ANSWER_WAIT_MS_DEFAULT,
+            );
         assert!(follow.exit_turn(&mut bridge, (true, bound), &mut events));
         assert_eq!(follow.exit_due(), None);
     }
@@ -2152,7 +2168,12 @@ mod tests {
         follow.leave_asked(&mut bridge, (true, at), &mut events);
         follow.exit_turn(
             &mut bridge,
-            (true, at + Duration::from_millis(EXIT_ANSWER_WAIT_MS)),
+            (
+                true,
+                at + Duration::from_millis(
+                    crate::settings::FullScreenSettings::EXIT_ANSWER_WAIT_MS_DEFAULT,
+                ),
+            ),
             &mut events,
         );
         assert_eq!(follow.exit_due(), None, "under way: no turn asked");
@@ -2203,7 +2224,12 @@ mod tests {
         assert_eq!(bridge.leaves, 1, "sent once, at the entry posed");
         assert_eq!(
             follow.exit_due(),
-            Some(posed + Duration::from_millis(EXIT_ANSWER_WAIT_MS))
+            Some(
+                posed
+                    + Duration::from_millis(
+                        crate::settings::FullScreenSettings::EXIT_ANSWER_WAIT_MS_DEFAULT
+                    )
+            )
         );
         // Dropped: (0) the « out » of winit (an entry failed), (1) the close, (2) an entry asked.
         for end in 0..3 {
