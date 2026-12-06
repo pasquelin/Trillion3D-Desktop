@@ -51,14 +51,14 @@ pub const WHOLE_PERCENT: usize = 100;
 /// is not free of bias: with no call preempted, it lowers the mean by at most that share of the
 /// spread of the calls (highest less lowest); that is 1 % of a tick at the default share when
 /// every call reads within one tick (the call of a conductor awake), more when they spread
-/// wider. 0 when there is none.
+/// wider. Not a number when none is kept, as [`mean`]: a result writes it `null` (not
+/// measured), never a figure of 0, which the rules would read as under the clock's resolution.
 pub fn lowest_mean(sorted: &[u64], kept_percent: usize) -> f64 {
     let kept = (sorted.len() * kept_percent.min(WHOLE_PERCENT)).div_ceil(WHOLE_PERCENT);
     if kept == 0 {
-        0.0
-    } else {
-        sorted[..kept].iter().map(|&x| x as f64).sum::<f64>() / kept as f64
+        return f64::NAN;
     }
+    sorted[..kept].iter().map(|&x| x as f64).sum::<f64>() / kept as f64
 }
 
 #[cfg(test)]
@@ -89,10 +89,11 @@ mod tests {
         let s = durations(&mut calls);
         assert!(s["mean"].as_f64().is_some_and(|m| m > 59.0));
         assert_eq!(lowest_mean(&calls, 99), 10.0);
-        // Every call kept: the mean; the count kept rounded up; none: 0.
+        // Every call kept: the mean; the count kept rounded up; none: not a number.
         assert_eq!(lowest_mean(&[10, 20, 30], 100), 20.0);
         assert_eq!(lowest_mean(&[10, 20, 30], 50), 15.0);
         assert_eq!(lowest_mean(&[7], 1), 7.0);
-        assert_eq!(lowest_mean(&[], 99), 0.0);
+        assert!(lowest_mean(&[], 99).is_nan());
+        assert_eq!(json!(lowest_mean(&[], 99)), json!(null));
     }
 }
