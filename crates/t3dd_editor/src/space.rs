@@ -77,8 +77,9 @@ const GRID_SIZES: u32 = theme::FLOOR_SIZES;
 const FLOOR_FAR: (f64, f64) = theme::FLOOR_FAR;
 const FLOOR_FAR_LEAST: f64 = theme::FLOOR_FAR_LEAST;
 
-/// The share of their ink the lines of the floor lay, at most; the axes lay theirs whole.
+/// The share of their ink the lines of the floor lay, at most.
 const GRID_INK_SHARE: f32 = theme::FLOOR_INK_SHARE as f32;
+/// Fixed (math): the axes lay their ink whole.
 const AXIS_INK_SHARE: f32 = 1.0;
 
 /// A line of the floor, and a brighter one.
@@ -106,7 +107,7 @@ const AXIS_LIFT: f32 = theme::FLOOR_LIFT as f32;
 /// The axes of the floor and their colours, as the web editor draws them: two lines across the
 /// whole floor through the origin, none standing up. Each is the line at zero of a way of the
 /// lines of the floor (across x, then across z): the direction it runs along, and its colour.
-const FLOOR_AXES: [(Vec3, Pixel); 2] = [(Vec3::Z, theme::AXIS_Z), (Vec3::X, theme::AXIS_X)];
+const FLOOR_AXES: [(Vec3, Pixel); ENDS] = [(Vec3::Z, theme::AXIS_Z), (Vec3::X, theme::AXIS_X)];
 
 /// Fixed (format): a row of the floor is laid in pieces of so many columns: what the floor shows at
 /// the two edges of a piece (what a pixel spans there, how much each size of cells shows, how far
@@ -128,6 +129,7 @@ const LAY_ONE: f32 = (1 << LAY_SHIFT) as f32;
 /// Fixed (format): the bytes of a pixel taken two at a time, a byte at the bottom of each half of
 /// a word (the first and third, then shifted a byte, the second and fourth).
 const PAIRS: u32 = 0x00ff_00ff;
+/// Fixed (format): a byte, the shift from one of the pair to the other.
 const PAIR_SHIFT: u32 = 8;
 
 /// The floor drawn pixel by pixel, as a grid is drawn without fault today: for each pixel of the
@@ -217,9 +219,9 @@ struct Paint {
 /// does not lean: its rows are level on the floor, at one depth).
 #[derive(Debug, Clone, Copy)]
 struct FloorSample {
-    places: [f32; 2],
+    places: [f32; ENDS],
     depth: f32,
-    spreads: [f32; 2],
+    spreads: [f32; ENDS],
     shows: [f32; GRID_SIZES as usize],
     haze: f32,
 }
@@ -230,7 +232,7 @@ struct FloorSample {
 struct FloorLine {
     at: f32,
     width: f32,
-    looks: [Look; 2],
+    looks: [Look; ENDS],
 }
 
 /// A piece of a row of the floor being laid: its pixels and their depths, from its first column
@@ -248,7 +250,7 @@ struct FloorPiece<'p> {
 /// How a line of the floor looks somewhere: its ink (blue, green, red) and its opacity.
 #[derive(Debug, Clone, Copy, Default)]
 struct Look {
-    ink: [f32; 3],
+    ink: [f32; COLOUR],
     opacity: f32,
 }
 
@@ -375,7 +377,7 @@ impl FloorGrid {
             LineKind::Axis(ink) => ([ink[0], ink[1], ink[2]].map(f32::from), self.shares.1),
             LineKind::Grid { size } => {
                 let bright = size.checked_sub(1).map_or(0.0, |finer| at.shows[finer]);
-                let ink = [0, 1, 2].map(|k| {
+                let ink = std::array::from_fn::<_, COLOUR, _>(|k| {
                     let (dim, lit) = (f32::from(GRID_INK[k]), f32::from(GRID_MAJOR_INK[k]));
                     dim + (lit - dim) * bright
                 });
@@ -401,14 +403,15 @@ impl FloorGrid {
 
     /// What a line that looks `looks` at the two edges of its piece lays a share `share` of the
     /// way between them: its ink and its opacity; none where it lays nothing that shows.
-    fn paint(looks: &[Look; 2], share: f32) -> Option<Paint> {
+    fn paint(looks: &[Look; ENDS], share: f32) -> Option<Paint> {
         let between = |start: f32, end: f32| start + (end - start) * share;
         let opacity = between(looks[0].opacity, looks[1].opacity);
         if opacity < GRID_FAINTEST {
             return None;
         }
-        let [blue, green, red] =
-            [0, 1, 2].map(|k| (between(looks[0].ink[k], looks[1].ink[k]) + HALF) as u8);
+        let [blue, green, red] = std::array::from_fn::<_, COLOUR, _>(|k| {
+            (between(looks[0].ink[k], looks[1].ink[k]) + HALF) as u8
+        });
         let word = u32::from_le_bytes([blue, green, red, u8::MAX]);
         Some(Paint {
             ink: (word & PAIRS, (word >> PAIR_SHIFT) & PAIRS),
@@ -427,21 +430,27 @@ impl FloorGrid {
     }
 }
 
-/// The handles that move the entity chosen, as the web editor's (its unit handle, an arrow, is a
-/// shaft to its tip and a cone): the share of the height of the view a handle stands, far from
+/// Fixed (structure): data of drawing, the shape of the web editor's handle, as the shapes of the
+/// icons (docs/design/editeur.md §9, the constants kept). The handles that move the entity
+/// chosen, as the web editor's (its unit handle, an arrow, is a shaft to its tip and a cone): the
+/// share of the height of the view a handle stands, far from
 /// a small entity, seen straight ahead (a gizmo of the size the handles prefer, a quarter of it
 /// times 1.9 times 0.6 over the height of the view, halved); at most this many times the half
 /// diagonal of the entity, so that the handles of a small entity reach no farther than it (the tip
 /// at 0.6 where the farthest handle stands at 0.5); the length of a tip, the radius of its cone at
 /// its base, and the radius of a shaft, in lengths of a handle.
 const HANDLE_SHARE: f32 = 1.9 * 0.6 / 8.0 * theme::HANDLE_SIZE as f32;
+/// Fixed (structure): data of drawing: the most half diagonals of the entity a handle reaches.
 const HANDLE_REACH: f32 = 1.2;
+/// Fixed (structure): data of drawing: the length of a tip, in lengths of a handle.
 const HANDLE_TIP: f32 = 0.2 * 5.0 / 6.0;
+/// Fixed (structure): data of drawing: the radius of the cone of a tip at its base.
 const HANDLE_TIP_RADIUS: f32 = HANDLE_TIP / 2.0 * 0.8;
+/// Fixed (structure): data of drawing: the radius of a shaft.
 const HANDLE_SHAFT_RADIUS: f32 = 0.04 * 0.55;
 
 /// The colour of the handle of each axis, x, y and z, and of the one under the pointer or dragged.
-const HANDLE_INKS: [Pixel; 3] = [theme::HANDLE_X, theme::HANDLE_Y, theme::HANDLE_Z];
+const HANDLE_INKS: [Pixel; AXES] = [theme::HANDLE_X, theme::HANDLE_Y, theme::HANDLE_Z];
 const HANDLE_LIT: Pixel = theme::HANDLE_LIT;
 
 /// Where the fixed light comes from (towards it), in the world; made of unit length at its use.
@@ -474,18 +483,54 @@ const CHOSEN_POINTS: f64 = theme::VIEW_CHOSEN_POINTS;
 /// corner. The largest, so that it passes every test; never infinite, whose sums are not numbers.
 const ON_TOP: f32 = f32::MAX;
 
-/// The fingerprint of the view reads one pixel in so many, across and down.
+/// Fixed (structure): the fingerprint of the view (what tells a view drawn again from one kept)
+/// reads one pixel in so many, across and down.
 const FINGERPRINT_STRIDE: usize = 5;
 
 /// Fixed (format): the start and the factor of the hash of a fingerprint (64-bit FNV-1a).
 const FINGERPRINT_START: u64 = 0xcbf2_9ce4_8422_2325;
+/// Fixed (format): the factor of the hash of a fingerprint (64-bit FNV-1a).
 const FINGERPRINT_FACTOR: u64 = 0x0100_0000_01b3;
 
-/// The depth of the background: as far as can be (the depth is reversed, nearer is larger).
+/// Fixed (math): the depth of the background: as far as can be (the depth is reversed, nearer is larger).
 const FAR: f32 = 0.0;
 
-/// A triangle whose area on the screen is less than this, in square pixels, covers nothing.
+/// Fixed (math): a triangle whose area on the screen is less than this, in square pixels, covers
+/// nothing.
 const MIN_AREA: f32 = 1.0e-6;
+
+/// Fixed (math): the axes of space, x, y and z.
+const AXES: usize = crate::numbers::AXES;
+
+/// Fixed (format): the channels of a colour of the view, blue, green and red.
+const COLOUR: usize = 3;
+
+/// Fixed (math): the two ends of a span, its start and its end.
+const ENDS: usize = 2;
+
+/// Fixed (math): a length taken twice, in fractions of a pixel.
+const TWICE: f32 = 2.0;
+
+/// Fixed (math): a length taken twice, in whole pixels.
+const TWICE_I64: i64 = 2;
+
+/// Fixed (math): the two halves of a length, in double precision.
+const HALVES_F64: f64 = 2.0;
+
+/// Fixed (math): the two halves of a length, in whole pixels.
+const HALVES_I64: i64 = 2;
+
+/// Fixed (math): the way back along an axis.
+const BACK: f32 = -1.0;
+
+/// Fixed (math): the corners of a triangle, and of a face of a cube.
+const TRIANGLE: usize = 3;
+/// Fixed (math): the corners of a face of a cube, and the sides of a field of view (right, left,
+/// top, bottom).
+const QUAD: usize = 4;
+
+/// Fixed (math): the bit of a corner of a cube on the side of plus of each axis, x, y and z.
+const CORNER_BITS: [usize; AXES] = [1, 2, 4];
 
 /// Fixed (math): a half, and the square root of three (the half diagonal of a cube of half side 1).
 const HALF: f32 = 0.5;
@@ -497,6 +542,7 @@ const CUT_MAX: usize = 5;
 
 /// Fixed (format): the corners and the faces of a cube.
 const CORNERS: usize = 8;
+/// Fixed (format): the faces of a cube.
 const FACES: usize = 6;
 
 /// A face of a cube: its normal, outwards, and its four corners in turn (a corner `k` is on the
@@ -504,10 +550,10 @@ const FACES: usize = 6;
 #[derive(Debug, Clone, Copy)]
 struct Face {
     normal: Vec3,
-    corners: [usize; 4],
+    corners: [usize; QUAD],
 }
 
-/// The six faces of a cube.
+/// Fixed (math): the six faces of a cube.
 const CUBE_FACES: [Face; FACES] = [
     Face {
         normal: Vec3::X,
@@ -593,7 +639,7 @@ impl Camera {
     /// The height of the world its view frames at its target, in metres: what a slide of the
     /// whole height of the view moves it by, a point taken keeping under the pointer.
     pub(crate) fn framed_height(&self) -> f32 {
-        2.0 * self.distance * tan_f32(self.lens.0 * HALF)
+        TWICE * self.distance * tan_f32(self.lens.0 * HALF)
     }
 
     /// Turns its head where it stands, by `across` radians around the vertical axis (to the left
@@ -763,8 +809,8 @@ impl Viewport {
     /// Its middle, in pixels.
     pub(crate) fn middle(&self) -> (f64, f64) {
         (
-            self.left as f64 + self.width as f64 / 2.0,
-            self.top as f64 + self.height as f64 / 2.0,
+            self.left as f64 + self.width as f64 / HALVES_F64,
+            self.top as f64 + self.height as f64 / HALVES_F64,
         )
     }
 }
@@ -793,7 +839,7 @@ impl ScreenPoint {
 /// The near plane of the view: a point of the view is in front of it when its signed distance is
 /// not negative.
 fn near_plane() -> Plane {
-    Plane::new(Vec3::new(0.0, 0.0, -1.0), -NEAR)
+    Plane::new(Vec3::new(0.0, 0.0, BACK), -NEAR)
 }
 
 /// The point `point` of the view through `projection`, onto `viewport`: `None` when it is not in
@@ -931,8 +977,8 @@ fn fade_opacity(share: f32) -> f32 {
 /// first row and how much it changes a row down, channel by channel (blue, green, red), and the
 /// middle of its first row.
 struct Sky {
-    top: [f32; 3],
-    step: [f32; 3],
+    top: [f32; COLOUR],
+    step: [f32; COLOUR],
     first: f32,
 }
 
@@ -944,20 +990,20 @@ impl Sky {
         let rows = viewport.height.max(1) as f32;
         Self {
             top,
-            step: [0, 1, 2].map(|k| (horizon[k] - top[k]) / rows),
+            step: std::array::from_fn::<_, COLOUR, _>(|k| (horizon[k] - top[k]) / rows),
             first: viewport.top as f32 + HALF,
         }
     }
 
     /// Its colour at the height `y` of the image, in pixels, channel by channel.
-    fn at(&self, y: f32) -> [f32; 3] {
+    fn at(&self, y: f32) -> [f32; COLOUR] {
         let down = y - self.first;
         std::array::from_fn(|k| self.top[k] + self.step[k] * down)
     }
 }
 
 /// The pixel of the channels `channels` (blue, green, red), opaque.
-fn to_pixel(channels: [f32; 3]) -> Pixel {
+fn to_pixel(channels: [f32; COLOUR]) -> Pixel {
     let channel = |value: f32| (value + HALF) as u8;
     [
         channel(channels[0]),
@@ -1011,8 +1057,8 @@ fn line_runs(
     } else {
         (top, bottom, viewport.left, viewport.right())
     };
-    let mut first = (along(start).floor() as i64 - size / 2).max(first_along);
-    let mut last = (along(end).floor() as i64 + size - size / 2 - 1).min(last_along - 1);
+    let mut first = (along(start).floor() as i64 - size / HALVES_I64).max(first_along);
+    let mut last = (along(end).floor() as i64 + size - size / HALVES_I64 - 1).min(last_along - 1);
     // The share of the way per pixel along, and where the runs start, a share of the way.
     let per_pixel = if span > 0.0 { 1.0 / span } else { 0.0 };
     let (offset, base, rise, deepen) = (
@@ -1042,7 +1088,7 @@ fn line_runs(
     for at in first..=last {
         let share = ((at as f32 + offset) * per_pixel).clamp(0.0, 1.0);
         let centre = base + rise * share;
-        let middle = centre.floor() as i64 - thick / 2;
+        let middle = centre.floor() as i64 - thick / HALVES_I64;
         let (low, high) = (middle.max(first_aside), (middle + thick).min(last_aside));
         if low >= high {
             continue;
@@ -1299,7 +1345,7 @@ impl<'a> Target<'a> {
     /// drawn already.
     fn plot(&mut self, x: i64, y: i64, depth: f32, color: Pixel, size: i64) {
         let within = self.within;
-        let (left, top) = (x - size / 2, y - size / 2);
+        let (left, top) = (x - size / HALVES_I64, y - size / HALVES_I64);
         let (first, end) = (left.max(within.left), (left + size).min(within.right()));
         if first >= end {
             return;
@@ -1364,7 +1410,7 @@ impl<'a> Target<'a> {
         grid: &FloorGrid,
         (line, row): (&FloorRow, i64),
         (from, to): (i64, i64),
-        ends: [FloorSample; 2],
+        ends: [FloorSample; ENDS],
     ) {
         let length = (to - from) as f32;
         let per_length = 1.0 / length;
@@ -1410,7 +1456,7 @@ impl<'a> Target<'a> {
         let looks_of = |kind: LineKind| ends.each_ref().map(|end| grid.look(kind, end));
         if let Some(finest) = (0..grid.steps.len()).find(|size| shown(*size)) {
             // The sizes it lays: the finest it shows and the larger.
-            let mut looks = [[Look::default(); 2]; GRID_SIZES as usize];
+            let mut looks = [[Look::default(); ENDS]; GRID_SIZES as usize];
             for (size, look) in looks.iter_mut().enumerate().skip(finest) {
                 *look = looks_of(LineKind::Grid { size });
             }
@@ -1583,7 +1629,7 @@ pub(crate) enum Mark {
         size: i64,
     },
     Floor,
-    Triangle([ScreenPoint; 3], Pixel),
+    Triangle([ScreenPoint; TRIANGLE], Pixel),
     Dot {
         at: (i64, i64),
         depth: f32,
@@ -1599,7 +1645,7 @@ impl Mark {
         let line = |(from, to): (ScreenPoint, ScreenPoint), size: i64| {
             // A line is at most its thickness times the square root of two thick down a column,
             // and reaches half its thickness past its ends.
-            let reach = (2 * size + 1) as f32;
+            let reach = (TWICE_I64 * size + 1) as f32;
             (from.y.min(to.y) - reach, from.y.max(to.y) + reach)
         };
         match self {
@@ -1641,12 +1687,12 @@ pub(crate) struct Scene {
     viewport: Viewport,
     /// The axes of the world, in the view: a corner of a box is its centre plus each, times
     /// its half size on that axis and its side.
-    basis: [Vec3; 3],
+    basis: [Vec3; AXES],
     /// The light of each face of [`CUBE_FACES`].
     shades: [f32; FACES],
     /// The planes of the sides of the field of view, through the eye, in the view: the outward
     /// normal of each, of length one (right, left, top, bottom).
-    sides: [Vec3; 4],
+    sides: [Vec3; QUAD],
     /// The tangent of half the field of view from top to bottom.
     reach: f32,
 }
@@ -1671,9 +1717,9 @@ impl Scene {
             shades: CUBE_FACES.map(|face| AMBIENT + DIFFUSE * face.normal.dot(light).max(0.0)),
             sides: [
                 Vec3::new(1.0, 0.0, across),
-                Vec3::new(-1.0, 0.0, across),
+                Vec3::new(BACK, 0.0, across),
                 Vec3::new(0.0, 1.0, down),
-                Vec3::new(0.0, -1.0, down),
+                Vec3::new(0.0, BACK, down),
             ]
             .map(Vec3::normalize),
         }
@@ -1761,7 +1807,7 @@ impl Scene {
             z_of: at_origin.cross(along_x),
             weight_of: along_x.cross(along_z),
             ahead: along_x.dot(along_z.cross(at_origin)),
-            depth_at_one: project(&self.projection, viewport, Vec3::new(0.0, 0.0, -1.0))
+            depth_at_one: project(&self.projection, viewport, Vec3::new(0.0, 0.0, BACK))
                 .map_or(FAR, |point| point.depth),
             haze: ((FLOOR_FAR.0 * height) as f32, (FLOOR_FAR.1 * height) as f32),
             widths: (line.0, axis.0),
@@ -1776,7 +1822,7 @@ impl Scene {
     fn chosen(&self, target: &mut impl Draw, (at, half): (Vec3, Vec3), scale: f64) {
         let size = to_pixels(CHOSEN_POINTS, scale);
         for corner in 0..CORNERS {
-            for bit in [1, 2, 4] {
+            for bit in CORNER_BITS {
                 if corner & bit == 0 {
                     let edge = (
                         at + corner_offset(corner) * half,
@@ -1792,7 +1838,7 @@ impl Scene {
     /// there.
     fn height_at(&self, at: Vec3) -> (f32, f32) {
         let depth = (-self.in_view(at).z).max(NEAR);
-        let height = 2.0 * depth * self.reach;
+        let height = TWICE * depth * self.reach;
         (height, self.viewport.height.max(1) as f32 / height)
     }
 
@@ -1837,13 +1883,13 @@ impl Scene {
     fn handles(&self, target: &mut impl Draw, (at, half): (Vec3, Vec3), lit: Option<usize>) {
         let length = self.handle_length((at, half));
         let (_, per_metre) = self.height_at(at);
-        let shaft = ((2.0 * HANDLE_SHAFT_RADIUS * length * per_metre).round() as i64).max(1);
+        let shaft = ((TWICE * HANDLE_SHAFT_RADIUS * length * per_metre).round() as i64).max(1);
         let radius = HANDLE_TIP_RADIUS * length * per_metre;
         let base = length * (1.0 - HANDLE_TIP);
         for (index, (axis, ink)) in AXIS_DIRECTIONS.into_iter().zip(HANDLE_INKS).enumerate() {
             let ink = if lit == Some(index) { HANDLE_LIT } else { ink };
             self.segment(target, (at, at + axis * base), ink, shaft, true);
-            for side in [1.0, -1.0] {
+            for side in [1.0, BACK] {
                 self.tip(
                     target,
                     (at + axis * (side * base), at + axis * (side * length)),
@@ -1880,7 +1926,7 @@ impl Scene {
         };
         target.fill_triangle(
             corner(base.0, base.1, 1.0),
-            corner(base.0, base.1, -1.0),
+            corner(base.0, base.1, BACK),
             peak,
             ink,
         );
@@ -1949,7 +1995,7 @@ impl Scene {
                 *point = project(&self.projection, self.viewport, *vertex);
             }
             if let Some(first) = points[0] {
-                for pair in points[1..count].windows(2) {
+                for pair in points[1..count].windows(ENDS) {
                     if let [Some(b), Some(c)] = pair {
                         target.fill_triangle(first, *b, *c, color);
                     }
@@ -1981,13 +2027,13 @@ fn to_pixels(points: f64, scale: f64) -> i64 {
 /// world, through its field of view: what a click there points at.
 pub(crate) fn ray_through(camera: &Camera, viewport: Viewport, (x, y): (f64, f64)) -> Ray {
     let (width, height) = (viewport.width.max(1) as f64, viewport.height.max(1) as f64);
-    let across = ((x - viewport.left as f64) / width * 2.0 - 1.0) as f32;
-    let up = (1.0 - (y - viewport.top as f64) / height * 2.0) as f32;
+    let across = ((x - viewport.left as f64) / width * HALVES_F64 - 1.0) as f32;
+    let up = (1.0 - (y - viewport.top as f64) / height * HALVES_F64) as f32;
     let reach = tan_f32(camera.field() * HALF);
     let aspect = (width / height) as f32;
     let direction = camera
         .rotation()
-        .rotate(Vec3::new(across * reach * aspect, up * reach, -1.0));
+        .rotate(Vec3::new(across * reach * aspect, up * reach, BACK));
     Ray::new(camera.eye(), direction, f32::INFINITY)
 }
 
@@ -2000,15 +2046,17 @@ pub(crate) fn hit(ray: &Ray, (at, half): (Vec3, Vec3)) -> Option<f32> {
 
 /// Where an entity is in the view, in pixels, and for each of its three axes the end of its arrow,
 /// the base and the end of its tip on the other side (`None` behind the eye).
-pub(crate) type AxisHandles = ((f64, f64), [Option<[(f64, f64); 3]>; 3]);
+pub(crate) type AxisHandles = ((f64, f64), [Option<[(f64, f64); TRIANGLE]>; AXES]);
 
 /// The three axes of the world, x, y and z: those an entity is moved along.
-pub(crate) const AXIS_DIRECTIONS: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
+/// Fixed (math): the directions of the axes x, y and z.
+pub(crate) const AXIS_DIRECTIONS: [Vec3; AXES] = [Vec3::X, Vec3::Y, Vec3::Z];
 
 /// How near a handle of the entity chosen the mouse takes it, in points, as the web editor's.
 const GRAB_POINTS: f64 = theme::HANDLE_GRAB_POINTS;
 
-/// Below this, a ray runs along an axis: no point of the axis is nearer it than another.
+/// Fixed (math): below this, a ray runs along an axis: no point of the axis is nearer it than
+/// another.
 const PARALLEL: f32 = 1.0e-6;
 
 /// The axis of the entity chosen under `point`, in pixels, if any: `centre` is where the entity is
@@ -2016,7 +2064,7 @@ const PARALLEL: f32 = 1.0e-6;
 /// nearest handle within [`GRAB_POINTS`] at `scale`, its arrow or its tip on the other side.
 pub(crate) fn axis_under(
     centre: (f64, f64),
-    ends: [Option<[(f64, f64); 3]>; 3],
+    ends: [Option<[(f64, f64); TRIANGLE]>; AXES],
     point: (f64, f64),
     scale: f64,
 ) -> Option<usize> {
@@ -2063,8 +2111,9 @@ pub(crate) fn along_axis(ray: &Ray, origin: Vec3, axis: Vec3) -> Option<f32> {
 /// The side of the corner `corner` of a box on each axis, minus or plus one: times the half
 /// size of the box, its offset from its centre.
 fn corner_offset(corner: usize) -> Vec3 {
-    let side = |bit: usize| if corner & bit == 0 { -1.0 } else { 1.0 };
-    Vec3::new(side(1), side(2), side(4))
+    let side = |bit: usize| if corner & bit == 0 { BACK } else { 1.0 };
+    let [x, y, z] = CORNER_BITS;
+    Vec3::new(side(x), side(y), side(z))
 }
 
 /// What the view draws, besides the world: the camera, the entity chosen (its centre and half
@@ -2082,12 +2131,12 @@ pub(crate) struct Shot<'a> {
 
 /// The axes x, y and z of the world as `camera` sees them: right, up, towards the eye; for the
 /// mark of the axes over the view.
-pub(crate) fn axes_seen(camera: &Camera) -> [[f32; 3]; 3] {
+pub(crate) fn axes_seen(camera: &Camera) -> [[f32; AXES]; AXES] {
     axes_in_view(&camera.view()).map(|seen| [seen.x, seen.y, seen.z])
 }
 
 /// The axes x, y and z of the world through `view`.
-fn axes_in_view(view: &Affine) -> [Vec3; 3] {
+fn axes_in_view(view: &Affine) -> [Vec3; AXES] {
     AXIS_DIRECTIONS.map(|axis| view.transform_vector(axis.to_aligned()).store())
 }
 
