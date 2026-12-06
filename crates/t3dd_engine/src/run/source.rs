@@ -1156,7 +1156,18 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{} is made: {error}", path.display()));
             path.display().to_string()
         };
-        let mut arguments = vec![format!("--project={}", made("project"))];
+        let project = made("project");
+        // The workers of service at the class `standard`: the tests read the logic of the
+        // facade, which a machine loaded by other work must not starve at the lowest class.
+        let settings = folder.join("project").join("settings");
+        std::fs::create_dir_all(&settings)
+            .unwrap_or_else(|error| panic!("{} is made: {error}", settings.display()));
+        std::fs::write(
+            settings.join("project.toml"),
+            "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_class\" = \"standard\"\n",
+        )
+        .unwrap_or_else(|error| panic!("the file of the project is written: {error}"));
+        let mut arguments = vec![format!("--project={project}")];
         for name in ["config", "data", "cache"] {
             arguments.push(format!("--fact=os.user_{name}_dir=\"{}\"", made(name)));
         }
