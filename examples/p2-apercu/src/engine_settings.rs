@@ -1,6 +1,6 @@
 //! The engine's settings, as the window of settings shows them: the registry of settings
 //! (`t3dd_settings`) with every set the engine's crates declare ([`inscribed`], the one list; a
-//! set left out is said with its reason in [`LEFT_OUT`]), inscribed as the engine inscribes them
+//! set left out is said with its reason in `LEFT_OUT`), inscribed as the engine inscribes them
 //! at its start (the registry's own, the scheduler's, the engine's, the world's, the conductor's,
 //! those of the modules of the engine, then the program's as a host passes them), frozen once at
 //! the opening, with the settings of the text of the controls (`controls.text.*`, which the
@@ -34,7 +34,8 @@ static GPU_MODULE: t3dd_gpu::GpuModule = t3dd_gpu::GpuModule::new(&[], None);
 
 /// The sets of settings the crates of the engine declare that the editor does not inscribe, each
 /// by its stable name, with its reason: every other set is in [`inscribed`], which the guard
-/// `every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out` holds to.
+/// `every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out` holds to, the one reader.
+#[cfg(test)]
 pub(crate) const LEFT_OUT: [(&str, &str); 1] = [(
     "controls.look_values",
     "the look of the controls follows its settings with the lot E2 (docs/design/editeur.md §14.1)",
