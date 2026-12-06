@@ -36,6 +36,7 @@ pub mod rules;
 pub mod settings;
 mod status;
 mod trim;
+mod zeroed;
 
 pub use account::{
     AccountStats, AccountsFull, MemoryAccount, account_events, accounts, declare_account,
@@ -68,3 +69,4 @@ pub use trim::{
     AllocatorRelease, NudgeReport, ReleaseUnavailable, TrimReport, TrimScope,
     check_allocator_release, memory_returns_to_system, request_trim, trim_requested_epoch,
 };
+pub use zeroed::{ZeroedRefused, zeroed_atomics_u32, zeroed_atomics_u64};

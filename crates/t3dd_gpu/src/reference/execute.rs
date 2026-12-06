@@ -39,6 +39,8 @@
 
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::ops::Range;
+#[cfg(test)]
+use core::sync::atomic::AtomicU8;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -52,11 +54,12 @@ use crate::backend::objects::{
     CreateRequest, NativeQueue, NativeSlot, NativeWait, NotYet, Released,
 };
 use crate::backend::submit::{
-    BatchKind, BatchList, EncodeReport, KeptBatch, KeptStale, NativeBatch, ReadRingId, SkipReason,
-    SlotRead, SubmitBackend, WaitOutcome,
+    BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, KeptStale, NativeBatch, ReadRingId,
+    SkipReason, SlotRead, SubmitBackend, WaitOutcome,
 };
 use crate::handle_table::{HandleTable, Resolved};
 use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
+use crate::model::capability::widen_limit;
 use crate::model::error::GpuError;
 use crate::queue::QueueRole;
 use crate::reference::open::ReferenceDevice;
@@ -66,11 +69,14 @@ use crate::reference::surface::CasePresent;
 #[cfg(test)]
 use crate::reference::surface::{COPY_STEPS, CopyStep};
 use crate::retire::widen;
+#[cfg(test)]
+use crate::tape::cut::PassKinds;
 use crate::tape::format::{
     CHANNELS, CommandWords, CopyKind, EXTENT_AXES, HandleKind, HandleWord, LoadAction, Opcode,
     PLACE_FIELDS, ReadKind, WordSink, header, read_header,
 };
 use crate::tape::recorder::CommandTape;
+use crate::watch::ReserveCount;
 
 /// Fixed (format): why the reference skips a command it does not execute.
 const NOT_TRACED: &str = "the reference traces nothing: it executes copies, fills and clears";
@@ -285,10 +291,14 @@ impl ReserveBook {
         {
             self.in_flight.pop_front();
         }
-        let free = u64::from(self.capacity).saturating_sub(self.held());
-        let out = self.owed.min(u32::try_from(free).unwrap_or(u32::MAX));
+        let out = self.owed.min(self.free());
         self.capacity -= out;
         self.owed -= out;
+    }
+
+    /// The reserves free now: the places less those held.
+    fn free(&self) -> u32 {
+        u32::try_from(u64::from(self.capacity).saturating_sub(self.held())).unwrap_or(u32::MAX)
     }
 
     /// Takes a reserve, the book settled first, the main queue at `completed`.
@@ -699,9 +709,30 @@ pub(super) struct ReferenceExecution {
     /// For the tests: per native queue, whether `submit` refuses its next submission.
     #[cfg(test)]
     refused_next: Box<[AtomicBool]>,
+    /// For the tests: what `reserve_image_pools` gives, `RESERVE_ALL` (what it is asked),
+    /// `RESERVE_REFUSED` (`gpu.pool_exhausted`), or the most parts it takes.
+    #[cfg(test)]
+    reserved_at_most: AtomicU32,
+    /// For the tests: the parts the last `reserve_image_pools` was asked.
+    #[cfg(test)]
+    parts_asked: AtomicU32,
+    /// For the tests: whether a fill of a word whose four bytes differ is skipped by its path,
+    /// as a realization that fills by bytes does until the kernel that writes it.
+    #[cfg(test)]
+    fills_by_bytes: AtomicBool,
     /// For the tests: the steps the last present submitted noted in the case of its batch.
     #[cfg(test)]
     last_copy: Mutex<Option<[CopyStep; COPY_STEPS]>>,
+    /// For the tests: the marks of a head cut `encode` received; running in order, the
+    /// reference writes nothing for them.
+    #[cfg(test)]
+    head_cuts: AtomicU64,
+    /// For the tests: per native queue, the marks of a head cut `encode` received, and the sorts
+    /// they held back since the last taking.
+    #[cfg(test)]
+    head_cuts_by_queue: [AtomicU64; QueueRole::COUNT],
+    #[cfg(test)]
+    head_cut_afters: [AtomicU8; QueueRole::COUNT],
     /// The cases of the kept forms, `gpu.kept.max_tapes`.
     kept: Box<[Mutex<KeptCase>]>,
     /// The free cases of the kept forms.
@@ -839,7 +870,19 @@ impl ReferenceExecution {
             #[cfg(test)]
             refused_next: (0..queues).map(|_| AtomicBool::new(false)).collect(),
             #[cfg(test)]
+            reserved_at_most: AtomicU32::new(ReferenceDevice::RESERVE_ALL),
+            #[cfg(test)]
+            parts_asked: AtomicU32::new(0),
+            #[cfg(test)]
+            fills_by_bytes: AtomicBool::new(false),
+            #[cfg(test)]
             last_copy: Mutex::new(None),
+            #[cfg(test)]
+            head_cuts: AtomicU64::new(0),
+            #[cfg(test)]
+            head_cuts_by_queue: core::array::from_fn(|_| AtomicU64::new(0)),
+            #[cfg(test)]
+            head_cut_afters: core::array::from_fn(|_| AtomicU8::new(0)),
             kept: (0..kept_tapes)
                 .map(|_| {
                     Mutex::new(KeptCase {
@@ -1312,6 +1355,30 @@ const fn faulty(error: GpuError) -> Skip {
     (SkipReason::Faulty, error)
 }
 
+/// The way of a copy between the rows of a buffer and a texture, whose offset step it names.
+#[derive(Clone, Copy, Debug)]
+enum TexelWay {
+    /// From the rows of a buffer into a texture.
+    ToTexture,
+    /// From a texture into the rows of a buffer.
+    FromTexture,
+}
+
+/// An offset of rows off the step of a copy from a texture to a buffer.
+const OFF_THE_STEP_FROM_TEXTURE: GpuError = GpuError::OutOfBounds {
+    what: "an offset of rows off the step of a copy from a texture",
+};
+
+/// An offset of rows off the step of a copy from a buffer to a texture.
+const OFF_THE_STEP_TO_TEXTURE: GpuError = GpuError::OutOfBounds {
+    what: "an offset of rows off the step of a copy to a texture",
+};
+
+/// A step of rows off the step of the rows of a copy between a buffer and a texture.
+const OFF_THE_PITCH: GpuError = GpuError::OutOfBounds {
+    what: "a step of rows off the pitch of a copy",
+};
+
 /// A range outside its resource.
 const OUTSIDE: GpuError = GpuError::OutOfBounds {
     what: "a range or a place outside its resource",
@@ -1383,11 +1450,52 @@ impl ReferenceDevice {
         }
     }
 
+    /// For the tests: `reserve_image_pools` takes the parts it is asked.
+    #[cfg(test)]
+    pub(crate) const RESERVE_ALL: u32 = u32::MAX;
+    /// For the tests: `reserve_image_pools` refuses, `gpu.pool_exhausted`. Not a count a test
+    /// gives otherwise, so that 0 stays one: a realization that takes no part.
+    #[cfg(test)]
+    pub(crate) const RESERVE_REFUSED: u32 = u32::MAX - 1;
+
+    /// For the tests: what `reserve_image_pools` gives from now on: `RESERVE_ALL`, the parts it
+    /// is asked; `RESERVE_REFUSED`, `gpu.pool_exhausted`; any other count, at most that many
+    /// parts, as a realization whose cases are not all made yet.
+    #[cfg(test)]
+    pub(crate) fn reserve_at_most(&self, parts: u32) {
+        self.execution
+            .reserved_at_most
+            .store(parts, Ordering::SeqCst);
+    }
+
+    /// For the tests: from now on, a fill of a word whose four bytes differ is skipped by its
+    /// path (`gpu.path_blocked`) when `by_bytes` says so, as a realization that fills by bytes
+    /// does; executed otherwise.
+    #[cfg(test)]
+    pub(crate) fn fill_by_bytes(&self, by_bytes: bool) {
+        self.execution
+            .fills_by_bytes
+            .store(by_bytes, Ordering::SeqCst);
+    }
+
+    /// For the tests: the parts the last `reserve_image_pools` was asked; 0 before any.
+    #[cfg(test)]
+    pub(crate) fn parts_asked(&self) -> u32 {
+        self.execution.parts_asked.load(Ordering::SeqCst)
+    }
+
     /// For the tests: the places of the background reservoir of the main queue, the reserves
     /// of its surfaces included.
     #[cfg(test)]
     pub(crate) fn background_reserves(&self) -> u32 {
         self.execution.book().capacity
+    }
+
+    /// For the tests: the reserves of the background reservoir of the main queue held now, by a
+    /// batch opened or by a submission whose value is not known reached at the last settling.
+    #[cfg(test)]
+    pub(crate) fn background_reserves_held(&self) -> u64 {
+        self.execution.book().held()
     }
 
     /// For the tests: the next submission on `queue` whose token is free is refused by
@@ -1408,6 +1516,71 @@ impl ReferenceDevice {
             .last_copy
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// For the tests: where the case `slot` of the ring `ring` starts in its native object.
+    #[cfg(test)]
+    pub(crate) fn readback_slot_start(&self, ring: ReadRingId, slot: u32) -> Option<u64> {
+        self.readback.slot_start(ring, slot)
+    }
+
+    /// For the tests: the marks of a head cut `encode` received since the opening.
+    #[cfg(test)]
+    pub(crate) fn head_cuts_received(&self) -> u64 {
+        self.execution.head_cuts.load(Ordering::Relaxed)
+    }
+
+    /// For the tests: notes the marks `cuts` received on `queue`, and their sorts.
+    #[cfg(test)]
+    fn note_head_cuts(&self, queue: NativeQueue, cuts: HeadCuts) {
+        if cuts.is_empty() {
+            return;
+        }
+        let place = widen(queue.0);
+        let execution = &self.execution;
+        execution.head_cuts.fetch_add(
+            u64::try_from(cuts.ranks().len()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        if let (Some(count), Some(afters)) = (
+            execution.head_cuts_by_queue.get(place),
+            execution.head_cut_afters.get(place),
+        ) {
+            count.fetch_add(
+                u64::try_from(cuts.ranks().len()).unwrap_or(u64::MAX),
+                Ordering::Relaxed,
+            );
+            for rank in cuts.ranks() {
+                let after = cuts.after_of(*rank).unwrap_or(PassKinds::NONE);
+                afters.fetch_or(after.bits(), Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Outside the tests, the marks of a head cut are not counted: nothing is done.
+    #[cfg(not(test))]
+    #[inline]
+    const fn note_head_cuts(&self, _queue: NativeQueue, _cuts: HeadCuts) {}
+
+    /// For the tests: the marks of a head cut `encode` received on `queue` since the opening.
+    #[cfg(test)]
+    pub(crate) fn head_cuts_on(&self, queue: NativeQueue) -> u64 {
+        self.execution
+            .head_cuts_by_queue
+            .get(widen(queue.0))
+            .map_or(0, |count| count.load(Ordering::Relaxed))
+    }
+
+    /// For the tests: the sorts the marks received on `queue` held back since the last taking,
+    /// taken.
+    #[cfg(test)]
+    pub(crate) fn take_head_cut_afters(&self, queue: NativeQueue) -> PassKinds {
+        self.execution
+            .head_cut_afters
+            .get(widen(queue.0))
+            .map_or(PassKinds::NONE, |afters| {
+                PassKinds::of_bits(afters.swap(0, Ordering::Relaxed))
+            })
     }
 
     /// For the tests: whether a thread sleeps in `wait_any` now.
@@ -1532,19 +1705,46 @@ impl ReferenceDevice {
     }
 
     /// The rows `rows` of a buffer checked to hold `extent` texels of `texel` bytes, and the
-    /// shape of the buffer.
+    /// shape of the buffer: the range inside the buffer, each row as long as a row of the region,
+    /// the rows inside the range, their start and their step on a texel; then the steps of the
+    /// limits of its profile (`docs/design/gpu.md` amendment 29 line 2), as a realization checks
+    /// them, at the same rank: the offset on the step of the copy `way`, the rows on the step of
+    /// the rows.
     fn native_rows(
         &self,
         handles: &HandleTable<'_>,
         rows: Rows,
         extent: [u32; EXTENT_AXES],
         texel: u64,
+        way: TexelWay,
     ) -> Result<(HandleWord, Shape), Skip> {
         let (native, shape) = self.native_range(handles, (rows.buffer, rows.offset, rows.bytes))?;
         let row = u64::from(extent[0]) * texel;
         let needed = u64::from(extent[1].saturating_sub(1)) * u64::from(rows.row_bytes) + row;
-        if u64::from(rows.row_bytes) < row || rows.bytes < needed {
+        // The start and the step of the rows multiples of the texel, as a realization asks.
+        let texel = texel.max(1);
+        let off_the_texel =
+            !u64::from(rows.row_bytes).is_multiple_of(texel) || !rows.offset.is_multiple_of(texel);
+        if u64::from(rows.row_bytes) < row || off_the_texel || rows.bytes < needed {
             return Err(faulty(OUTSIDE));
+        }
+        let limits = self.capabilities().profile().limits;
+        let (offset_step, off_the_step) = match way {
+            TexelWay::ToTexture => (
+                limits.buffer_to_texture_align_bytes,
+                OFF_THE_STEP_TO_TEXTURE,
+            ),
+            TexelWay::FromTexture => (
+                limits.texture_to_buffer_align_bytes,
+                OFF_THE_STEP_FROM_TEXTURE,
+            ),
+        };
+        if !rows.offset.is_multiple_of(widen_limit(offset_step)) {
+            return Err(faulty(off_the_step));
+        }
+        let pitch = widen_limit(limits.copy_row_pitch_align_bytes);
+        if !u64::from(rows.row_bytes).is_multiple_of(pitch) {
+            return Err(faulty(OFF_THE_PITCH));
         }
         Ok((native, shape))
     }
@@ -1613,6 +1813,18 @@ impl ReferenceDevice {
                         what: "a fill into a buffer without copy_destination",
                     }));
                 }
+                #[cfg(test)]
+                if self.execution.fills_by_bytes.load(Ordering::SeqCst)
+                    && value.rotate_left(u8::BITS) != value
+                {
+                    return Err((
+                        SkipReason::PathBlocked,
+                        GpuError::PathBlocked {
+                            capability: opcode.as_str(),
+                            reason: "a fill of a word whose bytes differ, under a test that fills by bytes",
+                        },
+                    ));
+                }
                 let mut sink = Recorded(out);
                 sink.word(header(opcode, length));
                 sink.handle(target);
@@ -1632,8 +1844,13 @@ impl ReferenceDevice {
                 match copy {
                     TexelCopy::BufferToTexture(from, to) => {
                         let (target, shape) = self.native_place(handles, to, extent)?;
-                        let (source, rows_shape) =
-                            self.native_rows(handles, from, extent, shape.texel())?;
+                        let (source, rows_shape) = self.native_rows(
+                            handles,
+                            from,
+                            extent,
+                            shape.texel(),
+                            TexelWay::ToTexture,
+                        )?;
                         copy_usages(Some(&rows_shape), Some(&shape))?;
                         sink.word(header(opcode, length));
                         sink.word(CopyKind::BufferToTexture as u32);
@@ -1642,8 +1859,13 @@ impl ReferenceDevice {
                     }
                     TexelCopy::TextureToBuffer(from, to) => {
                         let (source, shape) = self.native_place(handles, from, extent)?;
-                        let (target, rows_shape) =
-                            self.native_rows(handles, to, extent, shape.texel())?;
+                        let (target, rows_shape) = self.native_rows(
+                            handles,
+                            to,
+                            extent,
+                            shape.texel(),
+                            TexelWay::FromTexture,
+                        )?;
                         copy_usages(Some(&shape), Some(&rows_shape))?;
                         sink.word(header(opcode, length));
                         sink.word(CopyKind::TextureToBuffer as u32);
@@ -1874,7 +2096,19 @@ impl ReferenceDevice {
                     }));
                 }
                 let row = u64::from(extent[0]) * shape.texel();
-                if row_bytes < row {
+                // The step a multiple of the texel and of the step of the rows of its profile,
+                // with the rows and before the case, as for the copies of rows: a defense the
+                // recording, which computes it, makes unreachable.
+                let pitch = widen_limit(
+                    self.capabilities()
+                        .profile()
+                        .limits
+                        .copy_row_pitch_align_bytes,
+                );
+                if row_bytes < row
+                    || !row_bytes.is_multiple_of(shape.texel().max(1))
+                    || !row_bytes.is_multiple_of(pitch)
+                {
                     return Err(faulty(OUTSIDE));
                 }
                 let bytes = u64::from(extent[1]).saturating_mul(row_bytes);
@@ -2253,8 +2487,11 @@ impl SubmitBackend for ReferenceDevice {
         block: &[&CommandTape],
         handles: &HandleTable<'_>,
         _part: u32,
+        cuts: HeadCuts,
         out: &mut NativeBatch,
     ) -> EncodeReport {
+        // Running in order, it has no cut to write: the tests count the marks.
+        self.note_head_cuts(out.queue(), cuts);
         let mut report = EncodeReport::default();
         // A background batch opened on the main queue takes a reserve of its reservoir.
         let reserve = out.is_empty() && takes_reserve(out);
@@ -2534,6 +2771,25 @@ impl SubmitBackend for ReferenceDevice {
         }
     }
 
+    fn reserve_image_pools(&self, _region: u32, parts: u32) -> Result<u32, GpuError> {
+        // The reference has no reserve of its own: it takes what it is asked, and keeps
+        // nothing; a test may make it take fewer, or refuse, as a realization does.
+        #[cfg(test)]
+        self.execution.parts_asked.store(parts, Ordering::SeqCst);
+        #[cfg(test)]
+        match self.execution.reserved_at_most.load(Ordering::SeqCst) {
+            Self::RESERVE_ALL => {}
+            Self::RESERVE_REFUSED => {
+                return Err(GpuError::PoolExhausted {
+                    reservoir: "spare",
+                    size: 0,
+                });
+            }
+            most => return Ok(parts.min(most)),
+        }
+        Ok(parts)
+    }
+
     fn cut_wait(&self) {
         // SeqCst, then the wake and its fence: a wait that put its thread in the box before
         // reads the cut after its own fence, so one of the two sees the other.
@@ -2548,7 +2804,13 @@ impl SubmitBackend for ReferenceDevice {
     }
 
     fn create_readback_ring(&self, slots: u32, slot_bytes: u64) -> Result<ReadRingId, GpuError> {
-        self.readback.create(&self.objects, slots, slot_bytes)
+        let step = self
+            .capabilities()
+            .profile()
+            .limits
+            .texture_to_buffer_align_bytes;
+        self.readback
+            .create(&self.objects, slots, slot_bytes, u64::from(step))
     }
 
     fn release_readback_ring(&self, ring: ReadRingId) -> Result<(), GpuError> {
@@ -2566,6 +2828,27 @@ impl SubmitBackend for ReferenceDevice {
 
     fn abandon_slot(&self, ring: ReadRingId, slot: u32) -> Result<(), GpuError> {
         self.readback.abandon(ring, slot)
+    }
+
+    fn ring_ready(&self, ring: ReadRingId) -> bool {
+        // Its objects are ready at their creation: a live ring is.
+        self.readback.is_live(ring)
+    }
+
+    fn count_background_reserves(&self, queue: NativeQueue) -> ReserveCount {
+        // Only its main queue has a background reservoir: its places less the reserves held.
+        // Its places are its whole capacity from the start (`gpu.pools.background` ×
+        // `gpu.pools.max_growth_factor`, and the reserves of the surfaces), where Metal counts
+        // its starting size and the growths made; either way, `free == places` says every
+        // reserve came back.
+        if queue != REFERENCE_MAIN {
+            return ReserveCount { free: 0, places: 0 };
+        }
+        let book = self.execution.book();
+        ReserveCount {
+            free: book.free(),
+            places: book.capacity,
+        }
     }
 }
 

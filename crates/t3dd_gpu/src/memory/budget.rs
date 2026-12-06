@@ -109,6 +109,8 @@ pub(crate) struct MemoryBudget {
     used: AtomicU64,
     /// The bytes the engine took itself.
     taken: AtomicU64,
+    /// The heaps the API made of other bytes than their footprint since the opening.
+    heaps_past_footprint: AtomicU64,
     pressure: AtomicU8,
     /// The warning threshold in the low 32 bits, the critical one in the high: written and
     /// read as one, so that a service point never classes on an old one and a new one.
@@ -128,6 +130,7 @@ impl MemoryBudget {
             budget: AtomicU64::new(budget_bytes),
             used: AtomicU64::new(UNREAD),
             taken: AtomicU64::new(0),
+            heaps_past_footprint: AtomicU64::new(0),
             pressure: AtomicU8::new(MemoryPressure::Normal as u8),
             thresholds: AtomicU64::new(thresholds_of(settings)),
             list_limit: AtomicU32::new(settings.list_limit),
@@ -155,6 +158,18 @@ impl MemoryBudget {
     /// The engine took `bytes` more: a heap or a resource of its own allocation made.
     pub(crate) fn take(&self, bytes: u64) {
         self.taken.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// Counts a heap the API made of other bytes than its footprint.
+    pub(crate) fn note_heap_past_footprint(&self) {
+        // Relaxed: a count shown, never a proof.
+        self.heaps_past_footprint.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The heaps the API made of other bytes than their footprint since the opening.
+    pub(crate) fn heaps_past_footprint(&self) -> u64 {
+        // Relaxed: a count shown, never a proof.
+        self.heaps_past_footprint.load(Ordering::Relaxed)
     }
 
     /// The engine gave `bytes` back: a heap or a resource of its own allocation released, the

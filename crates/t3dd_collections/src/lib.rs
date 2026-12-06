@@ -20,6 +20,7 @@ mod hash;
 mod inline_vec;
 mod names;
 mod queue;
+mod rank_stock;
 pub mod rules;
 mod sequenced;
 pub mod settings;
@@ -37,6 +38,7 @@ pub use names::{
     name_status, name_text,
 };
 pub use queue::BoundedQueue;
+pub use rank_stock::RankStock;
 pub use sequenced::{FixedRecord, ReadAfter, RingRead, RingReader, SequencedRing};
 pub use settings::{DEFAULT_NAME_MAX_BYTES, NameSettingsValues};
 pub use spsc::{SpscConsumer, SpscRing};

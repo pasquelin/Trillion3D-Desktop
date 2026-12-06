@@ -14,7 +14,7 @@
 //! who pushes its kept tapes again at the next image: nothing is allocated per image.
 
 use core::ops::Range;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
@@ -22,9 +22,10 @@ use t3dd_base::{ErrorCode, HasErrorCode};
 use t3dd_journal::journal;
 use t3dd_tasks::{BlockOutput, FrameTask, PlanInput, TaskContext, TaskFault, WorkPlan};
 
-use crate::backend::objects::{NativeQueue, NativeSlot, NativeWait};
+use crate::backend::DeviceOptions;
+use crate::backend::objects::{GrowthRefusal, NativeQueue, NativeSlot, NativeWait};
 use crate::backend::submit::{
-    BatchKind, BatchList, EncodeReport, KeptBatch, NativeBatch, SkipReason,
+    BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, NativeBatch, SkipReason,
 };
 use crate::device::GpuDevice;
 use crate::model::error::{GpuError, codes};
@@ -33,7 +34,8 @@ use crate::queue::timeline::TimelinePoint;
 use crate::queue::{QueueMap, QueueRole};
 use crate::retire::widen;
 use crate::settings::memory::within;
-use crate::settings::tape::{GpuTapeSettings, TapeOptions};
+use crate::settings::tape::GpuTapeSettings;
+use crate::tape::cut::PassKinds;
 use crate::tape::kept::KeptTape;
 use crate::tape::recorder::CommandTape;
 
@@ -48,19 +50,70 @@ pub enum ImageTape {
     Kept(KeptTape),
 }
 
-/// The tapes of an image in their order of submission, and the wait of each logical queue on
+/// The tapes of an image in their order of submission, and the waits of each logical queue on
 /// the others: its places reserved off the image, never grown.
 #[derive(Debug)]
 pub struct ImageTapes {
     tapes: Vec<ImageTape>,
+    /// Its waits and what the plan reads of its logical queues, apart: reserved with its places,
+    /// so that the list moves in a few words.
+    waits: Box<ImageWaits>,
+}
+
+/// The waits of the tapes of an image, and the logical queues they hold.
+#[derive(Debug)]
+struct ImageWaits {
     /// Per pair of two logical queues, the value the second must reach before the submission
     /// of the first in this image (`wait_place`): the highest kept, 0 for none.
-    waits: [u64; WAIT_PAIRS],
+    values: [u64; WAIT_PAIRS],
+    /// One bit per pair of two logical queues (`wait_place`): the first waits for the
+    /// submission of the second in this image (`ImageTapes::wait_this_image`).
+    this_image: u16,
+    /// One bit per logical queue that holds a tape of at least one word.
+    present: u8,
+    /// The logical queues present in the order of their first tape, two bits each: the
+    /// first at the lowest bits.
+    arrival: u8,
+}
+
+impl ImageWaits {
+    /// No wait, no tape.
+    const NONE: Self = Self {
+        values: [0; WAIT_PAIRS],
+        this_image: 0,
+        present: 0,
+        arrival: 0,
+    };
 }
 
 /// Fixed (structure): the pairs of two different logical queues; a queue never waits for
 /// itself, the order of its submissions holds it.
 const WAIT_PAIRS: usize = QueueRole::COUNT * (QueueRole::COUNT - 1);
+
+/// Fixed (structure): a wait of this image per pair holds in the bits of a `u16`, a set of
+/// logical or native queues in those of a byte, and the order of the first tapes of the logical
+/// queues in two bits each of a byte.
+const _: () = assert!(
+    WAIT_PAIRS <= u16::BITS as usize
+        && QueueRole::COUNT <= (u8::BITS / ARRIVAL_BITS) as usize
+        && QueueRole::COUNT <= 1 << ARRIVAL_BITS
+);
+
+/// Fixed (structure): the bits of a logical queue in the order of the first tapes.
+const ARRIVAL_BITS: u32 = 2;
+/// Fixed (structure): the mask of a logical queue in the order of the first tapes.
+const ARRIVAL_MASK: u8 = (1 << ARRIVAL_BITS) - 1;
+/// Fixed (structure): the fewest groups of a native queue that are ordered and shared apart.
+const GROUPS_APART: usize = 2;
+
+/// The bit of the queue of rank `rank` in a set of queues: none past them.
+const fn bit(rank: usize) -> u8 {
+    if rank < QueueRole::COUNT {
+        1 << rank
+    } else {
+        0
+    }
+}
 
 /// The place of the wait of `on` on `of` among the pairs, `None` when they are one queue.
 const fn wait_place(on: QueueRole, of: QueueRole) -> Option<usize> {
@@ -70,6 +123,15 @@ const fn wait_place(on: QueueRole, of: QueueRole) -> Option<usize> {
     }
     // The queues other than `on`, in their order, `of` among them.
     Some(on * (QueueRole::COUNT - 1) + of - (of > on) as usize)
+}
+
+/// The bit of the wait of `on` on `of` among the waits of this image: none when they are one
+/// queue.
+fn pair_bit(on: QueueRole, of: QueueRole) -> u16 {
+    wait_place(on, of)
+        .and_then(|place| u32::try_from(place).ok())
+        .and_then(|place| 1_u16.checked_shl(place))
+        .unwrap_or(0)
 }
 
 impl ImageTapes {
@@ -83,16 +145,72 @@ impl ImageTapes {
         if self.tapes.len() >= self.tapes.capacity() {
             return Err(tape);
         }
+        let command = tape.command();
+        let role = command.header().queue.rank();
+        let waits = &mut self.waits;
+        if command.words() > 0 && waits.present & bit(role) == 0 {
+            let place = waits.present.count_ones() * ARRIVAL_BITS;
+            waits.arrival |= u8::try_from(role).unwrap_or(0) << place;
+            waits.present |= bit(role);
+        }
         self.tapes.push(tape);
         Ok(())
     }
 
-    /// The submission of `on` in this image waits for `point`: the highest value is kept. A
-    /// point of `on` itself is left out: the order of its submissions holds it.
+    /// The submission of `on` in this image waits for `point`, a value already submitted on
+    /// the queue of its role: the highest value is kept. A point of `on` itself is left out:
+    /// the order of its submissions holds it. A value not submitted yet is refused at the
+    /// submission of the image (`gpu.wait_not_submitted`): a wait on the submission of this
+    /// image is named by its queue, `wait_this_image`.
+    ///
+    /// A wait by value orders nothing of this image: on a queue folded with `on`, the tapes of
+    /// `on` begin with a cut all the same, but their order and the order of the submissions are
+    /// left as they are.
     pub fn wait(&mut self, on: QueueRole, point: TimelinePoint) {
-        if let Some(wait) = wait_place(on, point.role).and_then(|place| self.waits.get_mut(place)) {
+        if let Some(wait) =
+            wait_place(on, point.role).and_then(|place| self.waits.values.get_mut(place))
+        {
             *wait = (*wait).max(point.value);
         }
+    }
+
+    /// The submission of `on` in this image waits for the submission of `of` in this image,
+    /// whatever its value, which no caller knows before it: on separate native queues, `on` is
+    /// submitted after the value `of` received; folded on one native queue, the tapes of `of`
+    /// come before those of `on` in its list, and the first tape of `on` begins with a cut, so
+    /// that the same structure gives the same image on every machine.
+    ///
+    /// `on == of` poses nothing: a queue keeps the order of its tapes. A queue `of` without a
+    /// tape in the image, or whose list is refused, gives no wait.
+    ///
+    /// # A cycle is refused
+    ///
+    /// The waits of this image make no cycle, directly or through a third queue: an image whose
+    /// waits make one would block on separate queues too, and is refused on every realization
+    /// alike, never encoded (`gpu.usage_mismatch`, counted by `encode.wait_cycles` of
+    /// `gpu.status`, said once in the journal until an image passes). A cycle that only the
+    /// folding of the queues of the machine makes, between native queues, is refused the same
+    /// way and counted apart (`encode.folded_wait_cycles`): the one refusal that depends on the
+    /// machine. A wait by value (`wait`) never takes part in a cycle.
+    pub fn wait_this_image(&mut self, on: QueueRole, of: QueueRole) {
+        self.waits.this_image |= pair_bit(on, of);
+    }
+
+    /// Whether `on` waits for the submission of `of` in this image.
+    pub(crate) fn waits_this_image(&self, on: QueueRole, of: QueueRole) -> bool {
+        self.waits.this_image & pair_bit(on, of) != 0
+    }
+
+    /// Whether `on` waits for a value of `of` already submitted.
+    fn waits_by_value(&self, on: QueueRole, of: QueueRole) -> bool {
+        wait_place(on, of)
+            .and_then(|place| self.waits.values.get(place))
+            .is_some_and(|value| *value > 0)
+    }
+
+    /// Whether `role` holds a tape of at least one word in this image.
+    pub(crate) fn holds(&self, role: QueueRole) -> bool {
+        self.waits.present & bit(role.rank()) != 0
     }
 
     /// Its tapes.
@@ -107,7 +225,7 @@ impl ImageTapes {
 
     /// Gives its tapes back to their owner, in their order, and sets its waits back to none.
     pub fn drain(&mut self) -> std::vec::Drain<'_, ImageTape> {
-        self.waits = [0; WAIT_PAIRS];
+        *self.waits = ImageWaits::NONE;
         self.tapes.drain(..)
     }
 }
@@ -162,7 +280,7 @@ impl ImageTapes {
             }
             for of in QueueRole::ALL {
                 let value = wait_place(on, of)
-                    .and_then(|place| self.waits.get(place).copied())
+                    .and_then(|place| self.waits.values.get(place).copied())
                     .unwrap_or(0);
                 let native = queues.native(of);
                 if value == 0 || native == queue {
@@ -201,6 +319,187 @@ pub(crate) fn note_wait(
     }
 }
 
+/// Sorts the queues of `nodes` (one bit each) so that each comes after those of `after` it
+/// waits for (`after[q]`: one bit per queue `q` comes after), ties broken by the smallest
+/// `key`; the order written at the head of `out`, its length returned. `None` for a cycle: no
+/// queue left is free to come. At most `QueueRole::COUNT` queues: a few dozen comparisons, no
+/// allocation.
+fn sort_by_waits(
+    nodes: u8,
+    after: &[u8; QueueRole::COUNT],
+    key: impl Fn(usize) -> u32,
+    out: &mut [u8; QueueRole::COUNT],
+) -> Option<u8> {
+    let mut placed = 0_u8;
+    let mut len = 0_u8;
+    while placed != nodes {
+        let mut next: Option<usize> = None;
+        for (queue, waits) in after.iter().enumerate() {
+            let free =
+                nodes & bit(queue) != 0 && placed & bit(queue) == 0 && waits & nodes & !placed == 0;
+            if free && next.is_none_or(|best| key(queue) < key(best)) {
+                next = Some(queue);
+            }
+        }
+        let queue = next?;
+        placed |= bit(queue);
+        if let Some(slot) = out.get_mut(usize::from(len)) {
+            *slot = u8::try_from(queue).unwrap_or(u8::MAX);
+        }
+        len += 1;
+    }
+    Some(len)
+}
+
+/// Why the waits of an image give no order.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum WaitCycle {
+    /// A cycle of the waits of this image between logical queues: it would block on separate
+    /// queues too.
+    OfTheImage,
+    /// A cycle between native queues that the folding of the queues alone makes.
+    OfTheFolding,
+}
+
+/// The order of an image, made by its plan from the waits of this image
+/// (`ImageTapes::wait_this_image`), before anything is chosen or shared: per native queue, its
+/// logical queues present in the order of their groups; every native queue in the order of
+/// their submissions; the logical queues whose first tape begins with a cut. Fixed arrays.
+#[derive(Clone, Copy, Debug, Default)]
+struct ImageOrder {
+    /// Per native queue, its logical queues present, in the order of their groups.
+    groups: [[u8; QueueRole::COUNT]; QueueRole::COUNT],
+    /// Per native queue, its groups.
+    group_count: [u8; QueueRole::COUNT],
+    /// Every native queue, in the order of their submissions: those that hold a tape by the
+    /// waits of this image, then the others by their rank; `u8::MAX` past them.
+    natives: [u8; QueueRole::COUNT],
+    /// One bit per logical queue whose first tape begins with a cut: it waits for another
+    /// folded on its native queue, by value or in this image.
+    marked: u8,
+}
+
+impl ImageOrder {
+    /// The order of `tapes` on the first `natives` native queues of `queues`.
+    fn of(tapes: &ImageTapes, queues: &QueueMap, natives: u32) -> Result<Self, WaitCycle> {
+        let present = tapes.waits.present;
+        let native_of = |rank: usize| {
+            QueueRole::ALL
+                .get(rank)
+                .map_or(usize::MAX, |role| widen(queues.native(*role).0))
+        };
+        // Per logical queue, the place of its first tape among those of the others: read once,
+        // the sorts below compare them many times.
+        let mut firsts = [u32::MAX; QueueRole::COUNT];
+        for place in 0..present.count_ones() {
+            let rank = usize::from((tapes.waits.arrival >> (place * ARRIVAL_BITS)) & ARRIVAL_MASK);
+            if let Some(first) = firsts.get_mut(rank) {
+                *first = place;
+            }
+        }
+        let first = |rank: usize| firsts.get(rank).copied().unwrap_or(u32::MAX);
+        // Per logical queue present, those present whose submission of this image it waits for.
+        let mut after = [0_u8; QueueRole::COUNT];
+        for (on, after) in QueueRole::ALL.iter().zip(after.iter_mut()) {
+            if present & bit(on.rank()) == 0 {
+                continue;
+            }
+            for of in QueueRole::ALL {
+                if present & bit(of.rank()) != 0 && tapes.waits_this_image(*on, of) {
+                    *after |= bit(of.rank());
+                }
+            }
+        }
+        // The places past the native queues name none (`u8::MAX`), never the queue of rank 0.
+        let mut order = Self {
+            natives: [u8::MAX; QueueRole::COUNT],
+            ..Self::default()
+        };
+        let mut sorted = [0_u8; QueueRole::COUNT];
+        sort_by_waits(present, &after, first, &mut sorted).ok_or(WaitCycle::OfTheImage)?;
+        // The same waits between the native queues: a cycle there is the folding's alone.
+        let mut native_nodes = 0_u8;
+        let mut native_after = [0_u8; QueueRole::COUNT];
+        for (on, waits) in after.iter().enumerate() {
+            let native = native_of(on);
+            if present & bit(on) == 0 || native >= widen(natives) {
+                continue;
+            }
+            native_nodes |= bit(native);
+            for of in (0..QueueRole::COUNT).filter(|of| waits & bit(*of) != 0) {
+                if native_of(of) != native
+                    && let Some(slot) = native_after.get_mut(native)
+                {
+                    *slot |= bit(native_of(of));
+                }
+            }
+        }
+        let held = sort_by_waits(
+            native_nodes,
+            &native_after,
+            |rank| u32::try_from(rank).unwrap_or(u32::MAX),
+            &mut order.natives,
+        )
+        .ok_or(WaitCycle::OfTheFolding)?;
+        // The native queues without a tape after, by their rank.
+        let mut len = usize::from(held);
+        for native in 0..QueueRole::COUNT.min(widen(natives)) {
+            if native_nodes & bit(native) == 0
+                && let Some(slot) = order.natives.get_mut(len)
+            {
+                *slot = u8::try_from(native).unwrap_or(u8::MAX);
+                len += 1;
+            }
+        }
+        for (native, (groups, count)) in order
+            .groups
+            .iter_mut()
+            .zip(order.group_count.iter_mut())
+            .enumerate()
+        {
+            let roles = (0..QueueRole::COUNT)
+                .filter(|role| native_of(*role) == native)
+                .fold(0_u8, |roles, role| roles | bit(role));
+            // A part of an order without a cycle has none.
+            *count = sort_by_waits(present & roles, &after, first, groups).unwrap_or(0);
+            for on in QueueRole::ALL
+                .iter()
+                .filter(|on| present & roles & bit(on.rank()) != 0)
+            {
+                let waits_folded = QueueRole::ALL.iter().any(|of| {
+                    of != on
+                        && roles & bit(of.rank()) != 0
+                        && (tapes.waits_by_value(*on, *of)
+                            || after
+                                .get(on.rank())
+                                .is_some_and(|after| after & bit(of.rank()) != 0))
+                });
+                if waits_folded {
+                    order.marked |= bit(on.rank());
+                }
+            }
+        }
+        Ok(order)
+    }
+
+    /// The logical queues of the native queue `native`, in the order of their groups.
+    fn groups_of(&self, native: usize) -> &[u8] {
+        let count = self.group_count.get(native).copied().unwrap_or(0);
+        self.groups
+            .get(native)
+            .and_then(|groups| groups.get(..usize::from(count)))
+            .unwrap_or(&[])
+    }
+
+    /// The place of the group of `role` in the list of its native queue `native`.
+    fn place_of(&self, native: usize, role: usize) -> usize {
+        self.groups_of(native)
+            .iter()
+            .position(|held| usize::from(*held) == role)
+            .unwrap_or(QueueRole::COUNT)
+    }
+}
+
 /// Gives back the right to encode `tapes`, nothing encoded.
 pub(crate) fn give_encoding_back(tapes: &[&CommandTape]) {
     for tape in tapes {
@@ -214,13 +513,26 @@ pub(crate) fn queue_at(rank: usize) -> NativeQueue {
 }
 
 /// A block of an image (§3.10 points 2 and 3): its batch, the ranks in the image of its first
-/// and of its last tape, and what its encoding did. Written by the part that encodes it, read
-/// in the order of the blocks by the submission.
+/// and of its last tape, the logical queues of its tapes (one group, or several whole groups
+/// that follow each other), the tapes that begin with a cut and the sorts each holds back, and
+/// what its encoding did. Written by the plan, then by the part that encodes it, read in the
+/// order of the blocks by the submission.
 #[derive(Debug)]
 pub(crate) struct ImageBlock {
     batch: NativeBatch,
     first: u32,
     last: u32,
+    /// One bit per logical queue with tapes in it.
+    mask: u8,
+    /// Its logical queues, in the order of their groups, and their count.
+    roles: [u8; QueueRole::COUNT],
+    role_count: u8,
+    /// Per logical queue, the ranks in the image of its first and of its last tape here.
+    spans: [(u32, u32); QueueRole::COUNT],
+    /// The ranks in the image of the tapes that begin with a cut, and its sorts: the first tape
+    /// of a logical queue that waits for another folded on its native queue (every sort); the
+    /// first tape that enters a batch while a cut is owed to its native queue (the sorts owed).
+    marks: HeadCuts,
     report: EncodeReport,
 }
 
@@ -231,8 +543,33 @@ impl ImageBlock {
             batch: NativeBatch::empty(BatchKind::Image, NativeQueue(0)),
             first: 0,
             last: 0,
+            mask: 0,
+            roles: [0; QueueRole::COUNT],
+            role_count: 0,
+            spans: [(0, 0); QueueRole::COUNT],
+            marks: HeadCuts::NONE,
             report: EncodeReport::default(),
         }
+    }
+
+    /// Opens it for the plan of an image, on `queue`: no tape, no mark.
+    fn open(&mut self, queue: NativeQueue) {
+        self.batch = NativeBatch::empty(BatchKind::Image, queue);
+        self.first = u32::MAX;
+        self.last = 0;
+        self.mask = 0;
+        self.role_count = 0;
+        self.marks = HeadCuts::NONE;
+    }
+
+    /// Adds the tapes of `role` from `first` to `last`, ranks in the image.
+    fn hold(&mut self, role: usize, first: u32, last: u32) {
+        self.mask |= bit(role);
+        if let Some(span) = self.spans.get_mut(role) {
+            *span = (first, last);
+        }
+        self.first = self.first.min(first);
+        self.last = self.last.max(last);
     }
 
     /// Takes its batch and its report, leaving an empty batch of the same queue and kind and
@@ -272,6 +609,21 @@ pub(crate) struct ImageWork {
     refused_images: AtomicU64,
     /// `gpu.pools.max_per_queue`: the bound of the parts of the encoding.
     max_per_queue: u32,
+    /// The bound of the cases of image, B (`DeviceOptions::image_case_bound`), fixed for the
+    /// life of the device: the most parts `claim_image_cases` asks reserves for.
+    pub(crate) case_bound: u32,
+    /// `gpu.pools.image_cases` at the opening, as `gpu.status` says it.
+    pub(crate) image_cases: u32,
+    /// The parts the plan of the last image wanted, min(participants, `max_per_queue`), taken
+    /// before its bringing down to `reserved_parts`: written by the plan, read by
+    /// `claim_image_cases`, which takes as many reserves for the next image, at most
+    /// `case_bound`. A thin image narrows the one image claimed after it, never the ones after:
+    /// its plan sees the participants again. `gpu.pools.image_cases` at the opening.
+    pub(crate) last_parts: AtomicU32,
+    /// The parts whose reserves `claim_image_cases` took for the image in progress: written by
+    /// it, read by the plan, which never shares the image in more parts. `gpu.pools.image_cases`
+    /// at the opening.
+    pub(crate) reserved_parts: AtomicU32,
     /// Per native queue, its first block in the round, then the end of the last one: the
     /// blocks of the queue `q` are `starts[q]` to `starts[q + 1]` − 1.
     pub(crate) starts: Box<[AtomicU32]>,
@@ -291,7 +643,88 @@ pub(crate) struct ImageWork {
     /// The kept tapes encoded in an image instead of resubmitted since the opening:
     /// `encode.kept_reencoded` of `gpu.status`.
     kept_reencoded: AtomicU64,
+    /// `encode.image_case_growth_refused` of `gpu.status`: the growths of the cases of image
+    /// refused at the service point since the opening.
+    image_case_growth_refused: AtomicU64,
+    /// The native queues of the image in progress, by their rank, in the order of their
+    /// submissions: written by the plan, read by the submission, which the graph orders after.
+    native_order: [AtomicU8; QueueRole::COUNT],
+    /// `encode.wait_cycles` of `gpu.status`: the images refused for a cycle of their waits.
+    wait_cycles: AtomicU64,
+    /// `encode.folded_wait_cycles` of `gpu.status`: the images refused for a cycle the folding
+    /// of the queues alone makes.
+    folded_wait_cycles: AtomicU64,
+    /// Whether a cycle of waits was said in the journal since an image last passed its plan.
+    cycle_said: AtomicBool,
+    /// Whether the refusal of the image in progress was said by its plan already: the
+    /// submission counts it without a second line.
+    refusal_said: AtomicBool,
+    /// The cuts owed to each native queue of the device (§3.9, `docs/design/gpu.md` amendment
+    /// 29 line 1 (c)): in its twelve low bits, three per native queue, the sorts of the cuts no
+    /// command of their sort followed in the lists that took their place in it; in its
+    /// thirty-two high bits, the count of the lifts, wrapped, which every write that adds bits
+    /// outside the publication of an image raises (the lift of a background batch, the giving
+    /// back of a deposit refused). Written only by complete operations (`fetch_update`,
+    /// `AcqRel`), read in `Acquire`. Never at the plan: always when a list takes its place in
+    /// the order of its native queue (submitted or deposited), after it took it. Invariant:
+    /// the images are planned in the order of their sends, one list of tapes lent at a time
+    /// (`lend_image_tapes`), the plan of an image after the send of the one before.
+    owed_cuts: AtomicU64,
+    /// The word of the cuts owed the plan of the image in progress read, whole: its count of
+    /// lifts is compared by its publications.
+    owed_seen: AtomicU64,
+    /// Per native queue, the sorts owed the plan of the image in progress read (the word, or the
+    /// bits of the images deposited and not submitted), and those its lists leave owed: written
+    /// by the plan, read by the submission, which the graph orders after.
+    owed_read: [AtomicU8; QueueRole::COUNT],
+    owed_out: [AtomicU8; QueueRole::COUNT],
+    /// Per tape of the image in progress that enters its block, the sorts owed before it on its
+    /// native queue, folded before the choice of the forms: one byte per place of a list of
+    /// tapes, reserved at the opening, read again by the marks.
+    tape_owed: Box<[AtomicU8]>,
+    /// For the tests: called at the points of stop of the cuts owed.
+    #[cfg(test)]
+    pub(crate) owed_stop: AtomicRefCell<Option<OwedStopHook>>,
 }
+
+/// Fixed (structure): where the count of the lifts starts in the word of the cuts owed.
+const LIFTS_SHIFT: u32 = 32;
+/// Fixed (structure): the bits of the cuts owed in their word, three per native queue.
+const OWED_BITS: u64 = (1 << (PassKinds::BITS * QueueRole::COUNT as u32)) - 1;
+// The bits owed of every native queue hold under the count of the lifts.
+const _: () = assert!(PassKinds::BITS * QueueRole::COUNT as u32 <= LIFTS_SHIFT);
+
+/// Where the sorts owed to `queue` lie in the word of the cuts owed.
+fn owed_shift(queue: NativeQueue) -> u32 {
+    queue.0.saturating_mul(PassKinds::BITS).min(LIFTS_SHIFT)
+}
+
+/// The sorts owed to `queue` in the word `word`.
+fn owed_in_word(word: u64, queue: NativeQueue) -> PassKinds {
+    let bits = (word & OWED_BITS) >> owed_shift(queue);
+    PassKinds::of_bits(u8::try_from(bits & u64::from(PassKinds::ALL.bits())).unwrap_or(0))
+}
+
+/// For the tests: the points where a write or a reading of the cuts owed stops.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum OwedStop {
+    /// Between the place a list took and its publication: after the `Ok` of its submission, or
+    /// after its deposit entered its queue.
+    BeforePublication,
+    /// In a drain, a deposit of image refused: its bits given back, before its count goes down.
+    BeforeCountDown,
+    /// The same, after its count went down.
+    AfterCountDown,
+    /// In a background batch, after its count went up, before its lift.
+    BeforeLift,
+    /// In a reading, between the cases of the deposits and the word.
+    BeforeWord,
+}
+
+/// For the tests: what a point of stop of the cuts owed calls, with the device and the queue.
+#[cfg(test)]
+pub(crate) type OwedStopHook = fn(&GpuDevice, NativeQueue, OwedStop);
 
 impl core::fmt::Debug for ImageWork {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -303,12 +736,15 @@ impl core::fmt::Debug for ImageWork {
 }
 
 impl ImageWork {
-    /// The work of a device opened with `options`, on `natives` native queues.
+    /// The work of a device opened with `device_options`, on `natives` native queues.
     ///
     /// # Errors
     ///
-    /// `gpu.setting_out_of_range` for a value of `options` outside its range.
-    pub(crate) fn new(options: &TapeOptions, natives: u32) -> Result<Self, GpuError> {
+    /// `gpu.setting_out_of_range` for a value of `device_options` outside its range, or places
+    /// of reserves that `DeviceOptions::image_case_bound` refuses.
+    pub(crate) fn new(device_options: &DeviceOptions, natives: u32) -> Result<Self, GpuError> {
+        let case_bound = device_options.image_case_bound()?.get();
+        let options = &device_options.tapes;
         let per_image = within(
             GpuTapeSettings::TAPES_PER_IMAGE,
             GpuTapeSettings::TAPES_PER_IMAGE_RANGE,
@@ -316,11 +752,13 @@ impl ImageWork {
         )?;
         let growth = options.sizes()?.growth_factor;
         let max_per_queue = options.max_per_queue()?.get();
+        let image_cases = options.image_cases()?.get();
         let places = widen(max_per_queue);
         let kept_places = widen(options.kept_tapes()?);
+        let tape_places = usize::try_from(per_image.saturating_mul(growth)).unwrap_or(usize::MAX);
         Ok(Self {
             tapes: AtomicRefCell::new(None),
-            tape_places: usize::try_from(per_image.saturating_mul(growth)).unwrap_or(usize::MAX),
+            tape_places,
             blocks: BlockOutput::with_capacity(
                 max_per_queue.saturating_add(natives),
                 ImageBlock::empty,
@@ -332,19 +770,289 @@ impl ImageWork {
             refusal: AtomicRefCell::new(None),
             refused_images: AtomicU64::new(0),
             max_per_queue,
+            case_bound,
+            image_cases,
+            last_parts: AtomicU32::new(image_cases),
+            reserved_parts: AtomicU32::new(image_cases),
             starts: (0..=natives).map(|_| AtomicU32::new(0)).collect(),
             min_block_words: AtomicU32::new(options.encode.min_block_words),
             region: AtomicU32::new(0),
             skipped: core::array::from_fn(|_| AtomicU64::new(0)),
             kept: AtomicRefCell::new(Vec::with_capacity(kept_places)),
             kept_reencoded: AtomicU64::new(0),
+            image_case_growth_refused: AtomicU64::new(0),
+            // Before the first plan: the native queues by their rank, none past them.
+            native_order: core::array::from_fn(|rank| {
+                AtomicU8::new(
+                    u8::try_from(rank)
+                        .ok()
+                        .filter(|_| rank < widen(natives))
+                        .unwrap_or(u8::MAX),
+                )
+            }),
+            wait_cycles: AtomicU64::new(0),
+            folded_wait_cycles: AtomicU64::new(0),
+            cycle_said: AtomicBool::new(false),
+            refusal_said: AtomicBool::new(false),
+            owed_cuts: AtomicU64::new(0),
+            owed_seen: AtomicU64::new(0),
+            owed_read: core::array::from_fn(|_| AtomicU8::new(0)),
+            owed_out: core::array::from_fn(|_| AtomicU8::new(0)),
+            tape_owed: (0..tape_places).map(|_| AtomicU8::new(0)).collect(),
+            #[cfg(test)]
+            owed_stop: AtomicRefCell::new(None),
         })
+    }
+
+    /// For the tests: calls the hook of the points of stop of the cuts owed, if one is set.
+    #[cfg(test)]
+    pub(crate) fn stop_owed(&self, device: &GpuDevice, queue: NativeQueue, stop: OwedStop) {
+        let hook = self.owed_stop.try_borrow().ok().and_then(|hook| *hook);
+        if let Some(hook) = hook {
+            hook(device, queue, stop);
+        }
+    }
+
+    /// The sorts owed to `queue` now, read in the order that loses no cut (`docs/design/gpu.md`
+    /// amendment 29 line 1 (c), order (3)): the bits of the images deposited on it and not
+    /// submitted first, then the word (`Acquire`). What a background batch reads at its
+    /// encoding; it never erases anything.
+    pub(crate) fn owed_now(&self, device: &GpuDevice, queue: NativeQueue) -> PassKinds {
+        let deposited = device.owed_in_deposits(queue);
+        #[cfg(test)]
+        self.stop_owed(device, queue, OwedStop::BeforeWord);
+        deposited.with(owed_in_word(self.owed_cuts.load(Ordering::Acquire), queue))
+    }
+
+    /// The sorts owed to each of the first `natives` native queues, as the plan of an image reads
+    /// them once, before the choice of the forms: the bits of the images deposited and not
+    /// submitted of every queue, then the word (`Acquire`), kept whole and per queue for the
+    /// publications of the image.
+    fn read_owed(&self, device: &GpuDevice, natives: usize) -> [PassKinds; QueueRole::COUNT] {
+        let mut owed = [PassKinds::NONE; QueueRole::COUNT];
+        for (rank, owed) in owed.iter_mut().enumerate().take(natives) {
+            *owed = device.owed_in_deposits(queue_at(rank));
+        }
+        #[cfg(test)]
+        self.stop_owed(device, queue_at(0), OwedStop::BeforeWord);
+        let seen = self.owed_cuts.load(Ordering::Acquire);
+        // Relaxed: read by the submission of this image, which the graph orders after.
+        self.owed_seen.store(seen, Ordering::Relaxed);
+        for (rank, (owed, read)) in owed.iter_mut().zip(&self.owed_read).enumerate() {
+            *owed = owed.with(owed_in_word(seen, queue_at(rank)));
+            read.store(owed.bits(), Ordering::Relaxed);
+        }
+        owed
+    }
+
+    /// The sorts owed to `queue` the plan of the image in progress read: what a deposit of its
+    /// list keeps in its case.
+    pub(crate) fn owed_read_of(&self, queue: NativeQueue) -> PassKinds {
+        self.owed_read
+            .get(widen(queue.0))
+            // Relaxed: written by the plan, which the graph orders before the submission.
+            .map_or(PassKinds::NONE, |read| {
+                PassKinds::of_bits(read.load(Ordering::Relaxed))
+            })
+    }
+
+    /// Publishes the cuts the list of `queue` of the image in progress leaves owed, once the list
+    /// took its place in its queue (submitted, or its deposit in the queue of deposits), by one
+    /// complete operation (`AcqRel`): when the count of the lifts is still the one the plan read,
+    /// the bits the plan read are erased and those the list leaves added; otherwise those are
+    /// added alone, nothing erased (a cut too many at worst, never one lost).
+    pub(crate) fn publish_owed(&self, queue: NativeQueue) {
+        let rank = widen(queue.0);
+        let (Some(read), Some(out)) = (self.owed_read.get(rank), self.owed_out.get(rank)) else {
+            return;
+        };
+        let shift = owed_shift(queue);
+        // Relaxed: written by the plan, which the graph orders before the submission.
+        let read = u64::from(read.load(Ordering::Relaxed)) << shift;
+        let out = u64::from(out.load(Ordering::Relaxed)) << shift;
+        let seen = self.owed_seen.load(Ordering::Relaxed) >> LIFTS_SHIFT;
+        self.owed_cuts
+            .update(Ordering::AcqRel, Ordering::Acquire, |word| {
+                let kept = if word >> LIFTS_SHIFT == seen {
+                    word & !read
+                } else {
+                    word
+                };
+                kept | out
+            });
+    }
+
+    /// Adds `owed` to the cuts owed to `queue` outside the publication of an image (the lift of a
+    /// background batch as it enters the queue of deposits, the giving back of a deposit of image
+    /// refused at its drain), by one complete operation (`AcqRel`) that raises the count of the
+    /// lifts, wrapped; nothing for no sort.
+    pub(crate) fn lift_owed(&self, queue: NativeQueue, owed: PassKinds) {
+        if owed.is_empty() {
+            return;
+        }
+        let bits = u64::from(owed.bits()) << owed_shift(queue);
+        self.owed_cuts
+            .update(Ordering::AcqRel, Ordering::Acquire, |word| {
+                let lifts = (word >> LIFTS_SHIFT).wrapping_add(1) << LIFTS_SHIFT;
+                lifts | (word & OWED_BITS) | bits
+            });
+    }
+
+    /// For the tests: the sorts owed to `queue` in the word, the deposits apart.
+    #[cfg(test)]
+    pub(crate) fn owed_in_the_word(&self, queue: NativeQueue) -> PassKinds {
+        owed_in_word(self.owed_cuts.load(Ordering::Acquire), queue)
+    }
+
+    /// The sorts owed before the tape of rank `rank` of the image in progress, as the fold before
+    /// the choice of the forms left them; every sort for a rank past the places, a cut too many
+    /// and never one lost.
+    fn tape_owed(&self, rank: usize) -> PassKinds {
+        self.tape_owed
+            .get(rank)
+            // Relaxed: written and read by the plan alone.
+            .map_or(PassKinds::ALL, |owed| {
+                PassKinds::of_bits(owed.load(Ordering::Relaxed))
+            })
+    }
+
+    /// The fold of the cuts owed of the image in progress (`docs/design/gpu.md` amendment 29
+    /// line 1 (b)), before the choice of the forms, without allocation: the tapes that enter
+    /// folded per logical queue into the sorts they serve and owe, the groups composed in the
+    /// order of each native queue from the sorts `owed` the plan read, then one byte per tape that
+    /// enters, the sorts owed before it; the sorts each native queue leaves owed kept for the
+    /// publications. A kept tape folds as its tape, chosen or not.
+    fn fold_owed(
+        &self,
+        tapes: &[ImageTape],
+        order: &ImageOrder,
+        owed: &[PassKinds; QueueRole::COUNT],
+        natives: usize,
+    ) {
+        let entering = |tape: &ImageTape| {
+            let command = tape.command();
+            (command.words() > 0 && enters(command))
+                .then(|| (command.header().queue.rank(), command.kinds()))
+        };
+        // Per logical queue, what its tapes that enter serve and owe, composed.
+        let mut folded = [(PassKinds::NONE, PassKinds::NONE); QueueRole::COUNT];
+        for (role, (serves, owes)) in tapes.iter().filter_map(entering) {
+            if let Some((all_serve, all_owe)) = folded.get_mut(role) {
+                *all_owe = all_owe.followed_by(serves, owes);
+                *all_serve = all_serve.with(serves);
+            }
+        }
+        // Per logical queue, the sorts owed before its group, in the order of its native queue.
+        let mut running = [PassKinds::NONE; QueueRole::COUNT];
+        for (native, (owed, out)) in owed.iter().zip(&self.owed_out).enumerate() {
+            let mut debt = *owed;
+            if native < natives {
+                for role in order.groups_of(native) {
+                    let role = usize::from(*role);
+                    if let (Some(before), Some((serves, owes))) =
+                        (running.get_mut(role), folded.get(role))
+                    {
+                        *before = debt;
+                        debt = debt.followed_by(*serves, *owes);
+                    }
+                }
+            }
+            // Relaxed: read by the submission of this image, which the graph orders after.
+            out.store(debt.bits(), Ordering::Relaxed);
+        }
+        for (tape, place) in tapes.iter().zip(self.tape_owed.iter()) {
+            let before = entering(tape).map_or(PassKinds::NONE, |(role, (serves, owes))| {
+                running.get_mut(role).map_or(PassKinds::NONE, |debt| {
+                    let before = *debt;
+                    *debt = before.followed_by(serves, owes);
+                    before
+                })
+            });
+            // Relaxed: written and read by the plan alone.
+            place.store(before.bits(), Ordering::Relaxed);
+        }
     }
 
     /// The kept tapes encoded in an image instead of resubmitted since the opening.
     pub(crate) fn kept_reencoded(&self) -> u64 {
         // Relaxed: a count shown, never a proof.
         self.kept_reencoded.load(Ordering::Relaxed)
+    }
+
+    /// Counts a growth of the cases of image the realization refused at the service point, and
+    /// says it in the journal, channel `gpu`: once per note, the realization trying it again
+    /// only once something changed.
+    pub(crate) fn say_growth_refused(&self, refusal: GrowthRefusal) {
+        // Relaxed: a count shown, never a proof.
+        self.image_case_growth_refused
+            .fetch_add(1, Ordering::Relaxed);
+        journal!(
+            warn,
+            GPU_CHANNEL,
+            "the reserves of image of {} parts were refused at the service point ({}); the next images take the parts reserved",
+            refusal.wanted,
+            refusal.error.code()
+        );
+    }
+
+    /// The growths of the cases of image refused at the service point since the opening.
+    pub(crate) fn image_case_growth_refused(&self) -> u64 {
+        // Relaxed: a count shown, never a proof.
+        self.image_case_growth_refused.load(Ordering::Relaxed)
+    }
+
+    /// The images refused since the opening for a cycle of the waits of this image.
+    pub(crate) fn wait_cycles(&self) -> u64 {
+        // Relaxed: a count shown, never a proof.
+        self.wait_cycles.load(Ordering::Relaxed)
+    }
+
+    /// The images refused since the opening for a cycle the folding of the queues alone makes.
+    pub(crate) fn folded_wait_cycles(&self) -> u64 {
+        // Relaxed: a count shown, never a proof.
+        self.folded_wait_cycles.load(Ordering::Relaxed)
+    }
+
+    /// The native queues of the image in progress, by their rank, in the order of their
+    /// submissions.
+    pub(crate) fn native_order(&self) -> [u8; QueueRole::COUNT] {
+        // Relaxed: written by the plan, which the graph orders before the submission.
+        core::array::from_fn(|place| {
+            self.native_order
+                .get(place)
+                .map_or(u8::MAX, |rank| rank.load(Ordering::Relaxed))
+        })
+    }
+
+    /// Refuses the image in progress for `cycle`, never encoded: counted, and said once in the
+    /// journal until an image passes its plan.
+    fn refuse_cycle(&self, cycle: WaitCycle) {
+        let (count, what) = match cycle {
+            WaitCycle::OfTheImage => (
+                &self.wait_cycles,
+                "a cycle of waits between the queues of an image",
+            ),
+            WaitCycle::OfTheFolding => (
+                &self.folded_wait_cycles,
+                "a cycle of waits made by the folding of the queues",
+            ),
+        };
+        // Relaxed: a count shown, never a proof.
+        let refused = count.fetch_add(1, Ordering::Relaxed) + 1;
+        let error = GpuError::UsageMismatch { what };
+        self.refuse(error.code());
+        // Relaxed: read by the submission after the plan, which the graph orders.
+        self.refusal_said.store(true, Ordering::Relaxed);
+        if !self.cycle_said.swap(true, Ordering::Relaxed) {
+            journal!(
+                warn,
+                GPU_CHANNEL,
+                "an image refused by {}: {}, never encoded ({} since the opening); said once until an image passes",
+                error.code(),
+                what,
+                refused
+            );
+        }
     }
 
     /// Puts each kept form of `notes` into the list of its queue, then discards the lists:
@@ -430,7 +1138,8 @@ impl ImageWork {
         self.refused.load(Ordering::Relaxed)
     }
 
-    /// Counts the image in progress refused and says it in the journal, channel `gpu`.
+    /// Counts the image in progress refused and says it in the journal, channel `gpu`, unless
+    /// its plan said it already.
     pub(crate) fn say_refused(&self) {
         let code = self
             .refusal
@@ -439,6 +1148,10 @@ impl ImageWork {
             .and_then(|mut first| first.take())
             .unwrap_or(codes::USAGE_MISMATCH);
         let count = self.refused_images.fetch_add(1, Ordering::Relaxed) + 1;
+        // Relaxed: written by the plan, which the graph orders before.
+        if self.refusal_said.load(Ordering::Relaxed) {
+            return;
+        }
         journal!(
             warn,
             GPU_CHANNEL,
@@ -528,11 +1241,16 @@ impl ImageWork {
         self.push_or_discard(device, &mut list, batch, None);
     }
 
-    /// The plan of the encoding: throws what a round before left, then shares the tapes in
-    /// blocks queue by queue and starts the round. The most blocks of a queue.
+    /// The plan of the encoding: throws what a round before left, orders the queues by the
+    /// waits of this image (a cycle refuses the image, never encoded), reads the cuts owed to
+    /// each native queue and folds them tape by tape, then shares the tapes in blocks queue by
+    /// queue, the tapes of a native queue in the order of its groups, marks the tapes that begin
+    /// with a cut, and starts the round. It writes no cut owed: the submission publishes them.
+    /// The most blocks of a queue.
     fn plan(&self, device: &GpuDevice, participants: u32) -> u32 {
         // Relaxed: the plan runs before the parts and the submission, ordered by the graph.
         self.refused.store(false, Ordering::Relaxed);
+        self.refusal_said.store(false, Ordering::Relaxed);
         if let Ok(mut first) = self.refusal.try_borrow_mut() {
             *first = None;
         }
@@ -568,24 +1286,57 @@ impl ImageWork {
         let Some(tapes) = self.lent() else {
             return 0;
         };
-        let workers = participants.clamp(1, self.max_per_queue.max(1));
         let queues = device.queues();
-        let native_of = |tape: &CommandTape| queues.native(tape.header().queue).0;
+        let natives = u32::try_from(self.lists.len()).unwrap_or(u32::MAX);
+        let order = match ImageOrder::of(&tapes, queues, natives) {
+            Ok(order) => order,
+            Err(cycle) => {
+                self.refuse_cycle(cycle);
+                return 0;
+            }
+        };
+        // Relaxed: a flag of the journal, read by the next plan alone.
+        self.cycle_said.store(false, Ordering::Relaxed);
+        for (kept, rank) in self.native_order.iter().zip(order.natives) {
+            // Relaxed: read by the submission, which the graph orders after.
+            kept.store(rank, Ordering::Relaxed);
+        }
+        // The cuts owed, read once, then folded tape by tape before the forms are chosen.
+        let owed = self.read_owed(device, widen(natives));
+        self.fold_owed(&tapes.tapes, &order, &owed, widen(natives));
+        // The parts the plan wants, noted before their bringing down to the reserves taken, so
+        // that the next image takes as many; a part past the reserves taken never exists:
+        // workers come since the reservation help elsewhere in this image.
+        let wanted = participants.clamp(1, self.max_per_queue.max(1));
+        // Relaxed: read by `claim_image_cases` of the next image, which the graph orders after.
+        self.last_parts.store(wanted, Ordering::Relaxed);
+        // Relaxed: written by `claim_image_cases` before the image, which the graph orders.
+        let workers = wanted
+            .min(self.reserved_parts.load(Ordering::Relaxed))
+            .max(1);
+        // Per native queue, whether its groups are more than the parts: packed whole.
+        let packed: [bool; QueueRole::COUNT] =
+            core::array::from_fn(|native| order.groups_of(native).len() > widen(workers));
         // Three passes over the tapes in all: the forms chosen and the words to encode summed,
-        // the blocks of every queue counted, then written.
-        let words = self.choose_forms(device, &tapes.tapes, workers, &mut notes);
+        // the blocks of every logical queue counted, then written.
+        let role_words =
+            self.choose_forms(device, &tapes.tapes, workers, &order, &packed, &mut notes);
+        let words = role_words
+            .iter()
+            .fold(0_u64, |sum, more| sum.saturating_add(*more));
         // Relaxed: a value of a setting, read alone.
         let floor = self.min_block_words.load(Ordering::Relaxed);
         let target = block_target(words, workers, floor).unwrap_or(u64::MAX);
-        let natives = u32::try_from(self.lists.len()).unwrap_or(u32::MAX);
-        let counts = share(
+        let layout = Layout::new(&order, &role_words, workers, target, &packed);
+        let shared = share(
             &tapes.tapes,
-            (device, native_of),
+            device,
             natives,
-            target,
+            &layout.targets,
             |_, _, _, _| {},
-            |_, _| {},
+            |_, _, _| {},
         );
+        let (bases, counts) = layout.place(&order, &shared, natives);
         // The starts of the blocks of each queue, summed.
         let mut starts = [0_u32; QueueRole::COUNT];
         let mut total = 0_u32;
@@ -604,74 +1355,206 @@ impl ImageWork {
             self.refuse(error.code());
             return 0;
         }
-        // Each block's tapes and queue written into its case, and each form chosen its blocks
-        // before it: the notes come in the order of submission, as the forms do.
+        for (native, (start, count)) in starts.iter().zip(&counts).enumerate() {
+            for block in *start..start.saturating_add(*count) {
+                if let Err(error) = self.blocks.write(block, |case| case.open(queue_at(native))) {
+                    self.refuse(error.code());
+                }
+            }
+        }
+        // Each block's tapes written into its case, by logical queue, and each form chosen its
+        // blocks before it, in the order of its native queue.
+        let native_of = |role: usize| {
+            QueueRole::ALL
+                .get(role)
+                .map_or(0, |role| widen(queues.native(*role).0))
+        };
+        let block_of = |role: usize, local: u32| {
+            let start = starts.get(native_of(role)).copied().unwrap_or(u32::MAX);
+            let base = bases.get(role).copied().unwrap_or(u32::MAX);
+            start.saturating_add(base).saturating_add(local)
+        };
         let mut cursor = 0;
         share(
             &tapes.tapes,
-            (device, native_of),
+            device,
             natives,
-            target,
-            |queue, rank, first, last| {
-                let at = starts
-                    .get(widen(queue))
-                    .map_or(u32::MAX, |start| start.saturating_add(rank));
-                let written = self.blocks.write(at, |case| {
-                    case.batch = NativeBatch::empty(BatchKind::Image, NativeQueue(queue));
-                    case.first = first;
-                    case.last = last;
-                });
-                if let Err(error) = written {
+            &layout.targets,
+            |role, local, first, last| {
+                if let Err(error) = self
+                    .blocks
+                    .write(block_of(role, local), |case| case.hold(role, first, last))
+                {
                     self.refuse(error.code());
                 }
             },
-            |rank, before| {
+            |role, rank, local| {
                 while let Some(note) = notes.get_mut(cursor) {
                     cursor += 1;
                     if note.rank == rank {
-                        note.before = before;
+                        note.before = bases.get(role).copied().unwrap_or(0).saturating_add(local);
                         break;
                     }
                 }
             },
         );
+        // The kept forms in the order of their native queue: by the blocks before them, then by
+        // their group, then by their rank.
+        let role_of = |rank: u32| {
+            tapes
+                .tapes
+                .get(widen(rank))
+                .map_or(0, |tape| tape.command().header().queue.rank())
+        };
+        notes.sort_unstable_by_key(|note| {
+            let role = role_of(note.rank);
+            (
+                note.queue.0,
+                note.before,
+                order.place_of(native_of(role), role),
+                note.rank,
+            )
+        });
+        self.mark(
+            device,
+            &tapes.tapes,
+            &order,
+            &shared,
+            (&starts, &counts),
+            &block_of,
+        );
         if self.is_refused() { 0 } else { most }
+    }
+
+    /// Writes, into the cases of the blocks of the round, their logical queues in the order of
+    /// their groups and their marks: the first tape of each logical queue `order` marks, in the
+    /// block that holds it, towards every sort; the first tape that enters each batch (the first
+    /// of a block, or the first after a kept form resubmitted) towards the sorts owed before it,
+    /// read in the byte the fold left (`docs/design/gpu.md` amendment 29 line 1 (c)), nothing
+    /// folded again. A pass over the blocks and their tapes.
+    fn mark(
+        &self,
+        device: &GpuDevice,
+        tapes: &[ImageTape],
+        order: &ImageOrder,
+        shared: &[Shared; QueueRole::COUNT],
+        (starts, counts): (&[u32; QueueRole::COUNT], &[u32; QueueRole::COUNT]),
+        block_of: &impl Fn(usize, u32) -> u32,
+    ) {
+        for (native, (start, count)) in starts.iter().zip(counts).enumerate() {
+            let groups = order.groups_of(native);
+            for block in *start..start.saturating_add(*count) {
+                let written = self.blocks.write(block, |case| {
+                    let mut held = 0_u8;
+                    for role in groups
+                        .iter()
+                        .filter(|role| case.mask & bit(usize::from(**role)) != 0)
+                    {
+                        if let Some(slot) = case.roles.get_mut(usize::from(held)) {
+                            *slot = *role;
+                            held += 1;
+                        }
+                        let role = usize::from(*role);
+                        if order.marked & bit(role) == 0 {
+                            continue;
+                        }
+                        if let Some(Some((local, rank))) =
+                            shared.get(role).map(|shared| shared.first_in)
+                            && block_of(role, local) == block
+                        {
+                            // At most a mark per logical queue: never full.
+                            let _ = case.marks.add(rank, PassKinds::ALL);
+                        }
+                    }
+                    case.role_count = held;
+                    // The first tape that enters each batch of the block, in its order.
+                    let (roles, spans) = (case.roles, case.spans);
+                    let mut opens = true;
+                    for role in roles.get(..usize::from(held)).unwrap_or(&[]) {
+                        let role = usize::from(*role);
+                        let (from, to) = spans.get(role).copied().unwrap_or((1, 0));
+                        let spanned = tapes.get(widen(from)..=widen(to)).unwrap_or(&[]);
+                        for (rank, tape) in (from..).zip(spanned) {
+                            let command = tape.command();
+                            if command.header().queue.rank() != role || command.words() == 0 {
+                                continue;
+                            }
+                            if tape.resubmitted(device) {
+                                opens = true;
+                            } else if enters(command) {
+                                if opens {
+                                    // A mark at the head of each batch: never full.
+                                    let _ = case.marks.add(rank, self.tape_owed(widen(rank)));
+                                }
+                                opens = false;
+                            }
+                        }
+                    }
+                });
+                if let Err(error) = written {
+                    self.refuse(error.code());
+                }
+            }
+        }
     }
 
     /// The first pass of the plan over the kept tapes, in the order of submission: each asks its
     /// form when it is to ask; a form made is chosen, a closure of a block reserved from the
-    /// budget (`gpu.pools.max_per_queue` − W') when it closes the current block of its queue
-    /// that holds tapes, then verified, and noted in `notes`; the others are encoded in their
-    /// block and counted. The service of the module asked once when a request entered. The
-    /// words of the tapes to encode, a form chosen counting for none.
+    /// budget (`gpu.pools.max_per_queue` − W') when it closes the current block of its group
+    /// that holds tapes (or, its groups packed, may close the block of the group before it),
+    /// then verified, and noted in `notes`; the others are encoded in their block and counted.
+    /// The form of a tape that is to begin with a cut is not chosen at this image, by a folded
+    /// wait or by a cut owed before it, which the fold read: a form takes no new cut. The service
+    /// of the module asked once when a request entered. The words of the tapes to encode per
+    /// logical queue, a form chosen counting for none.
     fn choose_forms(
         &self,
         device: &GpuDevice,
         tapes: &[ImageTape],
         workers: u32,
+        order: &ImageOrder,
+        packed: &[bool; QueueRole::COUNT],
         notes: &mut Vec<KeptNote>,
-    ) -> u64 {
+    ) -> [u64; QueueRole::COUNT] {
         let queues = device.queues();
         let mut closures = self.max_per_queue.saturating_sub(workers);
-        // Per native queue, whether its current block holds a tape.
+        // Per logical queue, whether its current block holds a tape, and whether it had any.
         let mut open = [false; QueueRole::COUNT];
+        let mut started = [false; QueueRole::COUNT];
+        // The logical queues whose first tape encoded is still to come, to begin with a cut.
+        let mut to_mark = order.marked;
         let mut asked = false;
         let mut reencoded = 0_u64;
-        let mut words = 0_u64;
+        let mut words = [0_u64; QueueRole::COUNT];
         for (rank, tape) in tapes.iter().enumerate() {
             let command = tape.command();
             if command.words() == 0 {
                 continue;
             }
+            let role = command.header().queue.rank();
             let queue = queues.native(command.header().queue);
-            let Some(open) = open.get_mut(widen(queue.0)) else {
-                words = words.saturating_add(command.words());
+            let (Some(open), Some(started), Some(words)) = (
+                open.get_mut(role),
+                started.get_mut(role),
+                words.get_mut(role),
+            ) else {
                 continue;
             };
             if let ImageTape::Kept(kept) = tape {
-                if let Some((part, slot)) =
-                    kept.choose(device, queue, *open, &mut closures, &mut asked)
-                {
+                // Packed, its first form may close the block of the group before it.
+                let first_of_packed = packed.get(widen(queue.0)).copied().unwrap_or(false)
+                    && !*started
+                    && order.place_of(widen(queue.0), role) > 0;
+                // A tape to mark, by a folded wait or by a cut owed before it: the form is not
+                // chosen, its part told so (a form takes no new cut).
+                let mut none = 0;
+                let owed = !self.tape_owed(rank).is_empty();
+                let (closes, budget) = if to_mark & bit(role) != 0 || owed {
+                    (true, &mut none)
+                } else {
+                    (*open || first_of_packed, &mut closures)
+                };
+                if let Some((part, slot)) = kept.choose(device, queue, closes, budget, &mut asked) {
                     let note = KeptNote {
                         queue,
                         part,
@@ -686,13 +1569,18 @@ impl ImageWork {
                         self.refuse(codes::TABLE_FULL);
                     }
                     *open = false;
+                    *started = true;
                     continue;
                 }
                 reencoded += 1;
             }
             // Encoded in its block.
             *open = true;
-            words = words.saturating_add(command.words());
+            *started = true;
+            if enters(command) {
+                to_mark &= !bit(role);
+            }
+            *words = words.saturating_add(command.words());
         }
         if reencoded > 0 {
             // Relaxed: a count shown, never a proof.
@@ -704,65 +1592,80 @@ impl ImageWork {
         words
     }
 
-    /// Encodes, for each part of `parts`, the block of that rank of each native queue.
+    /// Encodes, for each part of `parts`, the block of that rank of each native queue: its
+    /// tapes group by group, in the order of the image within a group, each that the plan
+    /// marked beginning with a cut towards the sorts of its mark.
     fn encode_parts(&self, device: &GpuDevice, ctx: &TaskContext<'_>, parts: Range<u32>) {
         let Some(tapes) = self.lent() else {
             return;
         };
         let handles = device.handles();
-        let queues = device.queues();
         for part in parts {
             let ends = self.starts.iter().skip(1);
-            for (queue, (start, end)) in self.starts.iter().zip(ends).enumerate() {
+            for (start, end) in self.starts.iter().zip(ends) {
                 // Relaxed: written by the plan, which the scheduler orders before the parts.
                 let block = start.load(Ordering::Relaxed).saturating_add(part);
                 if block >= end.load(Ordering::Relaxed) {
                     continue;
                 }
-                let native = queue_at(queue);
                 let written = self.blocks.write(block, |case| {
                     let first = widen(case.first);
                     let last = widen(case.last);
                     let mut run = ctx
                         .scratch()
                         .vec_with_capacity(last.saturating_sub(first).saturating_add(1));
-                    let encode = |run: &[&CommandTape], case: &mut ImageBlock| {
+                    let mut cuts = HeadCuts::NONE;
+                    let encode = |run: &[&CommandTape], cuts: HeadCuts, case: &mut ImageBlock| {
                         let report =
                             device
                                 .backend_ref()
-                                .encode(run, &handles, part, &mut case.batch);
+                                .encode(run, &handles, part, cuts, &mut case.batch);
                         if report.refused.is_some() {
                             // Nothing encoded: the retry encodes them as the first time.
                             give_encoding_back(run);
                         }
                         add(&mut case.report, &report);
                     };
-                    // The tapes of the queue of the block, in the order of the image, in one
+                    let (roles, spans, marks) = (case.roles, case.spans, case.marks);
+                    // A mark waits for the next tape encoded: one of a tape not encoded moves on.
+                    let mut pending = PassKinds::NONE;
+                    // The tapes of each group of the block, in the order of the image, in one
                     // call: those of the other queues and the empty ones are passed over without
                     // cutting the run, which only a kept form resubmitted cuts (never in the
                     // middle of a block, which closes at each).
-                    for image_tape in tapes.tapes.get(first..=last).unwrap_or(&[]) {
-                        let tape = image_tape.command();
-                        if queues.native(tape.header().queue) != native || tape.words() == 0 {
-                            continue;
-                        }
-                        if image_tape.resubmitted(device) {
-                            if !run.is_empty() {
-                                encode(&run, case);
-                                run.clear();
+                    for role in roles.get(..usize::from(case.role_count)).unwrap_or(&[]) {
+                        let role = usize::from(*role);
+                        let (from, to) = spans.get(role).copied().unwrap_or((1, 0));
+                        let held = tapes.tapes.get(widen(from)..=widen(to)).unwrap_or(&[]);
+                        for (rank, image_tape) in (from..).zip(held) {
+                            let tape = image_tape.command();
+                            if tape.header().queue.rank() != role || tape.words() == 0 {
+                                continue;
                             }
-                        } else if tape.header().region.lease().is_some() {
-                            // The region of a lease is the background's alone: in every build,
-                            // the tape is skipped and said.
-                            skip_faulty(&mut case.report, tape, LEASE_IN_IMAGE);
-                        } else if tape.take_encoding() {
-                            run.push(tape);
-                        } else {
-                            skip_faulty(&mut case.report, tape, ENCODED_AGAIN);
+                            pending = pending.with(marks.after_of(rank).unwrap_or_default());
+                            if image_tape.resubmitted(device) {
+                                if !run.is_empty() {
+                                    encode(&run, cuts, case);
+                                    run.clear();
+                                    cuts = HeadCuts::NONE;
+                                }
+                            } else if tape.header().region.lease().is_some() {
+                                // The region of a lease is the background's alone: in every
+                                // build, the tape is skipped and said.
+                                skip_faulty(&mut case.report, tape, LEASE_IN_IMAGE);
+                            } else if tape.take_encoding() {
+                                // At most a mark per group and one at the head: never full.
+                                let _ =
+                                    cuts.add(u32::try_from(run.len()).unwrap_or(u32::MAX), pending);
+                                pending = PassKinds::NONE;
+                                run.push(tape);
+                            } else {
+                                skip_faulty(&mut case.report, tape, ENCODED_AGAIN);
+                            }
                         }
                     }
                     if !run.is_empty() {
-                        encode(&run, case);
+                        encode(&run, cuts, case);
                     }
                 });
                 if let Err(error) = written {
@@ -771,6 +1674,12 @@ impl ImageWork {
             }
         }
     }
+}
+
+/// Whether `tape`, not resubmitted, is encoded in its block: it names no lease and was not
+/// encoded already. What the plan reads to place a mark on it, before any part takes it.
+fn enters(tape: &CommandTape) -> bool {
+    tape.header().region.lease().is_none() && !tape.encoded_already()
 }
 
 /// A tape that writes a case of reading back and was encoded already: encoded again, it would
@@ -818,75 +1727,211 @@ fn block_target(total: u64, workers: u32, floor: u32) -> Option<u64> {
     })
 }
 
-/// The sharing of one native queue on the way: its blocks closed, the words of its current
-/// block, and the ranks of the first and of the last tape of that block.
+/// The sharing of one logical queue on the way: its blocks closed, the words of its current
+/// block, the ranks of the first and of the last tape of that block, and what the plan reads of
+/// it once shared.
 #[derive(Clone, Copy, Default)]
 struct Sharing {
     count: u32,
     words: u64,
     open: Option<(u32, u32)>,
+    /// Whether a tape or a form of it came already.
+    seen: bool,
+    shared: Shared,
+}
+
+/// What the sharing of one logical queue gave.
+#[derive(Clone, Copy, Debug, Default)]
+struct Shared {
+    /// Its blocks.
+    count: u32,
+    /// Whether its first tape is not a kept form resubmitted: its first block opens with it.
+    leading: bool,
+    /// Whether its last tape is in a block, not a kept form resubmitted: its last block stays
+    /// open to the group after it, when packed with it.
+    trailing: bool,
+    /// Its block and the rank of its first tape encoded (`enters`), local to the logical
+    /// queue: what a mark names.
+    first_in: Option<(u32, u32)>,
+}
+
+/// How the tapes of each native queue are cut in blocks: per logical queue, the words a block
+/// aims at, and per native queue whose groups are more than the parts, the pack of each group.
+struct Layout {
+    targets: [u64; QueueRole::COUNT],
+    packs: [u8; QueueRole::COUNT],
+    packed: [bool; QueueRole::COUNT],
+}
+
+impl Layout {
+    /// The layout of an image of `words` per logical queue, in `workers` parts, a block aiming
+    /// at `target` words: one group alone is cut as before; G groups under the parts give each
+    /// group at least one block, the blocks left shared in proportion of their words; G groups
+    /// past the parts are packed whole in at most `workers` blocks, in their order. Never more
+    /// than `workers` blocks per native queue but the closures of the kept forms.
+    fn new(
+        order: &ImageOrder,
+        words: &[u64; QueueRole::COUNT],
+        workers: u32,
+        target: u64,
+        packed: &[bool; QueueRole::COUNT],
+    ) -> Self {
+        let mut layout = Self {
+            targets: [target; QueueRole::COUNT],
+            packs: [0; QueueRole::COUNT],
+            packed: *packed,
+        };
+        let words_of = |role: u8| words.get(usize::from(role)).copied().unwrap_or(0);
+        for native in 0..QueueRole::COUNT {
+            let groups = order.groups_of(native);
+            if groups.len() < GROUPS_APART {
+                continue;
+            }
+            let all = groups
+                .iter()
+                .fold(0_u64, |sum, role| sum.saturating_add(words_of(*role)));
+            if layout.packed.get(native).copied().unwrap_or(false) {
+                // Whole groups: a pack closes once it holds its share of the words.
+                let share = all.div_ceil(u64::from(workers.max(1))).max(1);
+                let (mut pack, mut held) = (0_u8, 0_u64);
+                for role in groups {
+                    let role = usize::from(*role);
+                    if let (Some(target), Some(slot)) =
+                        (layout.targets.get_mut(role), layout.packs.get_mut(role))
+                    {
+                        *target = u64::MAX;
+                        *slot = pack;
+                    }
+                    held = held.saturating_add(words_of(u8::try_from(role).unwrap_or(u8::MAX)));
+                    if held >= share {
+                        pack = pack.saturating_add(1);
+                        held = 0;
+                    }
+                }
+            } else {
+                let spare = u64::from(workers)
+                    .saturating_sub(u64::try_from(groups.len()).unwrap_or(u64::MAX));
+                for role in groups {
+                    let held = words_of(*role);
+                    let blocks = 1 + spare.saturating_mul(held).checked_div(all).unwrap_or(0);
+                    if let Some(aim) = layout.targets.get_mut(usize::from(*role)) {
+                        *aim = held.div_ceil(blocks).max(target);
+                    }
+                }
+            }
+        }
+        layout
+    }
+
+    /// The first block of each logical queue in its native queue, and the blocks of each of the
+    /// first `natives` native queues: the groups one after the other, two whole groups of one
+    /// pack sharing the block where the first ends open and the second begins with a tape.
+    fn place(
+        &self,
+        order: &ImageOrder,
+        shared: &[Shared; QueueRole::COUNT],
+        natives: u32,
+    ) -> ([u32; QueueRole::COUNT], [u32; QueueRole::COUNT]) {
+        let mut bases = [0_u32; QueueRole::COUNT];
+        let mut counts = [0_u32; QueueRole::COUNT];
+        for (native, count) in counts.iter_mut().enumerate().take(widen(natives)) {
+            let packed = self.packed.get(native).copied().unwrap_or(false);
+            let mut blocks = 0_u32;
+            let mut before: Option<usize> = None;
+            for role in order
+                .groups_of(native)
+                .iter()
+                .map(|role| usize::from(*role))
+            {
+                let (Some(own), Some(base)) = (shared.get(role), bases.get_mut(role)) else {
+                    continue;
+                };
+                let joined = packed
+                    && own.leading
+                    && before.is_some_and(|before| {
+                        self.packs.get(before) == self.packs.get(role)
+                            && shared.get(before).is_some_and(|before| before.trailing)
+                    });
+                *base = blocks.saturating_sub(u32::from(joined));
+                blocks = base.saturating_add(own.count);
+                before = Some(role);
+            }
+            *count = blocks;
+        }
+        (bases, counts)
+    }
 }
 
 /// Shares the tapes of the first `natives` native queues in blocks (§3.10 point 3), every
-/// queue in the same pass: the tapes of a queue, in the order of submission, are added to its
-/// current block while it stays under `target`. Calls `block` with the queue, the rank of the
-/// block in its queue, and the ranks of its first and of its last tape; returns the blocks of
-/// each queue. A tape without a word enters no block. A kept form resubmitted on the device
-/// enters none either: it closes the current block of its queue, and `form` is called with the
-/// rank of its tape and the blocks of its queue before it, in the order of submission. One
-/// pass, no allocation.
+/// logical queue in the same pass: the tapes of a logical queue, in the order of submission,
+/// are added to its current block while it stays under its target. Calls `block` with the
+/// logical queue, the rank of the block among its own, and the ranks of its first and of its
+/// last tape; returns what each logical queue gave. A tape without a word enters no block. A
+/// kept form resubmitted on the device enters none either: it closes the current block of its
+/// logical queue, and `form` is called with the logical queue, the rank of its tape and the
+/// blocks of that queue before it, in the order of submission. One pass, no allocation.
 fn share(
     tapes: &[ImageTape],
-    (device, native_of): (&GpuDevice, impl Fn(&CommandTape) -> u32),
+    device: &GpuDevice,
     natives: u32,
-    target: u64,
-    mut block: impl FnMut(u32, u32, u32, u32),
-    mut form: impl FnMut(u32, u32),
-) -> [u32; QueueRole::COUNT] {
+    targets: &[u64; QueueRole::COUNT],
+    mut block: impl FnMut(usize, u32, u32, u32),
+    mut form: impl FnMut(usize, u32, u32),
+) -> [Shared; QueueRole::COUNT] {
+    let queues = device.queues();
     let mut sharing = [Sharing::default(); QueueRole::COUNT];
     for (rank, image_tape) in tapes.iter().enumerate() {
         let tape = image_tape.command();
-        let queue = native_of(tape);
-        let Some(on) = sharing
-            .get_mut(widen(queue))
-            .filter(|_| tape.words() > 0 && queue < natives)
+        let role = tape.header().queue;
+        let (Some(on), Some(target)) = (sharing.get_mut(role.rank()), targets.get(role.rank()))
         else {
             continue;
         };
+        if tape.words() == 0 || queues.native(role).0 >= natives {
+            continue;
+        }
         let rank = u32::try_from(rank).unwrap_or(u32::MAX);
         if image_tape.resubmitted(device) {
             if let Some((first, last)) = on.open.take() {
-                block(queue, on.count, first, last);
+                block(role.rank(), on.count, first, last);
                 on.count += 1;
                 on.words = 0;
             }
-            form(rank, on.count);
+            on.seen = true;
+            form(role.rank(), rank, on.count);
+            on.shared.trailing = false;
             continue;
         }
+        if !on.seen {
+            on.seen = true;
+            on.shared.leading = true;
+        }
+        if on.shared.first_in.is_none() && enters(tape) {
+            on.shared.first_in = Some((on.count, rank));
+        }
+        on.shared.trailing = true;
         let (first, _) = on.open.unwrap_or((rank, rank));
         on.open = Some((first, rank));
         on.words = on.words.saturating_add(tape.words());
-        if on.words >= target {
-            block(queue, on.count, first, rank);
+        if on.words >= *target {
+            block(role.rank(), on.count, first, rank);
             on.count += 1;
             on.words = 0;
             on.open = None;
         }
     }
-    let mut counts = [0; QueueRole::COUNT];
-    for (queue, (on, count)) in sharing.iter_mut().zip(&mut counts).enumerate() {
+    let mut shared = [Shared::default(); QueueRole::COUNT];
+    for (role, (on, out)) in sharing.iter_mut().zip(&mut shared).enumerate() {
         if let Some((first, last)) = on.open {
-            block(
-                u32::try_from(queue).unwrap_or(u32::MAX),
-                on.count,
-                first,
-                last,
-            );
+            block(role, on.count, first, last);
             on.count += 1;
         }
-        *count = on.count;
+        *out = Shared {
+            count: on.count,
+            ..on.shared
+        };
     }
-    counts
+    shared
 }
 
 /// The node that encodes the tapes of an image (§3.10, §13): its plan shares them in blocks,
@@ -924,12 +1969,12 @@ impl FrameTask for NativeEncodeTask {
 }
 
 impl GpuDevice {
-    /// A list of the tapes of an image, its places reserved now: off the image, one
-    /// allocation.
+    /// A list of the tapes of an image, its places and its waits reserved now: off the image,
+    /// two allocations.
     pub fn new_image_tapes(&self) -> ImageTapes {
         ImageTapes {
             tapes: Vec::with_capacity(self.image.tape_places),
-            waits: [0; WAIT_PAIRS],
+            waits: Box::new(ImageWaits::NONE),
         }
     }
 
@@ -961,13 +2006,17 @@ impl GpuDevice {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::backend::DeviceOptions;
     use crate::backend::submit::{BatchKind, BatchList, NativeBatch};
     use crate::handle_table::Resolved;
     use crate::memory::kinds::{BufferDesc, BufferUsage};
     use crate::model::handles::BufferId;
     use crate::readback::{ReadOutcome, ReadSource, ReadTicket, ReadbackRing};
     use crate::retire::tests::{buffer_desc, device, reference};
+    use crate::settings::memory::setting_key;
+    use crate::settings::surface::SURFACE_MAX_LOWEST;
+    use crate::settings::tape::{
+        GpuPoolSettings, POOL_BACKGROUND_LOWEST, POOL_GROWTH_LOWEST, POOL_SPARE_LOWEST,
+    };
     use crate::tape::format::{BufferRange, BufferRef, HandleKind, HandleWord};
     use crate::tape::recorder::{PassHeader, PassRegion};
     use t3dd_base::ModuleName;
@@ -1209,6 +2258,28 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// `options` with `image_cases` cases of image, the reservoirs and the surfaces at their
+    /// lowest bounds, and `gpu.pools.max_per_queue` at its floor, the fewest places that hold
+    /// them all: B is `image_cases`. The floor read from the refusal of
+    /// `gpu.pools.max_per_queue` one place under it; any other answer is a fault of the test.
+    pub(crate) fn at_the_case_floor(mut options: DeviceOptions, image_cases: u32) -> DeviceOptions {
+        let pools = &mut options.tapes.pools;
+        pools.spare = POOL_SPARE_LOWEST;
+        pools.background = POOL_BACKGROUND_LOWEST;
+        pools.max_growth_factor = POOL_GROWTH_LOWEST;
+        pools.image_cases = image_cases;
+        options.surfaces.surface.max = SURFACE_MAX_LOWEST;
+        options.tapes.pools.max_per_queue = 1;
+        let max_per_queue = setting_key(GpuPoolSettings::MAX_PER_QUEUE);
+        match options.image_case_bound() {
+            Err(GpuError::SettingOutOfRange { key, lowest, .. }) if key == max_per_queue => {
+                options.tapes.pools.max_per_queue = u32::try_from(lowest).unwrap_or(u32::MAX);
+            }
+            other => panic!("one place is under the floor of {max_per_queue}: {other:?}"),
+        }
+        options
+    }
+
     /// The images refused since the opening.
     pub(crate) fn refused_images(device: &GpuDevice) -> u64 {
         device.image.refused_images.load(Ordering::Relaxed)
@@ -1216,33 +2287,74 @@ pub(crate) mod tests {
 
     #[test]
     fn parts_stay_under_max_per_queue() {
-        let mut options = DeviceOptions::default();
-        options.tapes.pools.max_per_queue = 2;
-        let device = Arc::new(device(&options));
+        // Reserves and participants both past `gpu.pools.max_per_queue`: the plan shares the
+        // image in `max_per_queue` parts, never more.
+        let device = Arc::new(device(&at_the_case_floor(DeviceOptions::default(), 2)));
+        let most = device.image.max_per_queue;
+        let past = most + 2;
+        // `past` tapes per part: shared among `past` parts, a block would hold fewer, and the
+        // blocks would pass `most`.
+        let tapes = most * past;
+        let (last, each) = (buffer(&device, 1), buffer(&device, u64::from(tapes)));
+        lend_ranked(&device, tapes, last, each);
+        // No floor of words: only the parts bound the blocks.
+        device.image.min_block_words.store(1, Ordering::Relaxed);
+        device.image.reserved_parts.store(past, Ordering::Relaxed);
+        assert_eq!(
+            device.image.plan(&device, past),
+            most,
+            "the blocks of the queue"
+        );
+        assert!(!device.image.is_refused());
+        assert_eq!(
+            device.image.last_parts.load(Ordering::Relaxed),
+            most,
+            "the parts the plan wanted"
+        );
+        assert_eq!(blocks_of(&device).len(), widen(most));
+        assert!(device.take_back_image_tapes().is_some());
+    }
+
+    #[test]
+    fn a_plan_never_passes_the_reserved_parts() {
+        let device = Arc::new(device(&at_the_case_floor(DeviceOptions::default(), 4)));
+        // The realization takes two parts: its other cases are not made yet.
+        reference(&device).reserve_at_most(2);
         let (last, each) = (buffer(&device, 1), buffer(&device, 8));
         let mut images = Images::new(&device, 4);
+        assert_eq!(device.claim_image_cases(0), Ok(()));
         lend_ranked(&device, 8, last, each);
         images.run();
         assert!(device.take_back_image_tapes().is_some());
-        assert_eq!(refused_images(&device), 0, "no refusal of place");
+        assert_eq!(refused_images(&device), 0);
         assert_eq!(
             blocks_of(&device),
             [(0, 3), (4, 7)],
-            "two parts, two batches"
-        );
-        assert_eq!(
-            words(&device, last),
-            [8],
-            "the queue ran its tapes in their order"
+            "four workers, two parts reserved, two blocks"
         );
         assert_eq!(words(&device, each), [1, 2, 3, 4, 5, 6, 7, 8]);
     }
 
     #[test]
+    fn a_thin_image_does_not_narrow_the_next_ones() {
+        let device = device(&at_the_case_floor(DeviceOptions::default(), 4));
+        let (last, each) = (buffer(&device, 1), buffer(&device, 8));
+        // One image at one participant, then three at four: each claimed before its plan.
+        let mut parts = Vec::new();
+        for participants in [1, 4, 4, 4] {
+            assert_eq!(device.claim_image_cases(0), Ok(()));
+            lend_ranked(&device, 8, last, each);
+            parts.push(device.image.plan(&device, participants));
+            assert!(device.take_back_image_tapes().is_some());
+        }
+        // The thin image takes one part; the next one, claimed with its plan, still one; then
+        // as many as the workers.
+        assert_eq!(parts, [1, 1, 4, 4]);
+    }
+
+    #[test]
     fn encode_blocks_follow_worker_count() {
-        let mut options = DeviceOptions::default();
-        options.tapes.pools.max_per_queue = 64;
-        let device = device(&options);
+        let device = device(&at_the_case_floor(DeviceOptions::default(), 64));
         let (last, each) = (buffer(&device, 1), buffer(&device, 12));
         lend_ranked(&device, 12, last, each);
         for (workers, expected) in [
@@ -1378,7 +2490,7 @@ pub(crate) mod tests {
     }
 
     /// A tape of a pass of copies on the main queue, what `record` writes.
-    fn copy_pass(
+    pub(crate) fn copy_pass(
         device: &GpuDevice,
         record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
     ) -> CommandTape {
@@ -1397,7 +2509,7 @@ pub(crate) mod tests {
     }
 
     /// A tape that reads the word of `buffer` back into `ring`, and its ticket.
-    fn read_word(
+    pub(crate) fn read_word(
         device: &GpuDevice,
         ring: &ReadbackRing,
         buffer: BufferId,
@@ -1415,7 +2527,7 @@ pub(crate) mod tests {
     }
 
     /// Lends `tapes` to `device` for its next image.
-    fn lend(device: &GpuDevice, tapes: Vec<CommandTape>) {
+    pub(crate) fn lend(device: &GpuDevice, tapes: Vec<CommandTape>) {
         let mut lent = device.new_image_tapes();
         for tape in tapes {
             assert!(lent.push(ImageTape::Recorded(tape)).is_ok());
@@ -1424,7 +2536,7 @@ pub(crate) mod tests {
     }
 
     /// Takes the tapes of the last image back, recorded ones in their order.
-    fn taken_back(device: &GpuDevice) -> Vec<CommandTape> {
+    pub(crate) fn taken_back(device: &GpuDevice) -> Vec<CommandTape> {
         let mut tapes = device
             .take_back_image_tapes()
             .unwrap_or_else(|| panic!("the tapes given back"));
@@ -1507,7 +2619,7 @@ pub(crate) mod tests {
     }
 
     /// A tape of the main queue that fills the word of `buffer` with `value`.
-    fn fill_word(device: &GpuDevice, buffer: BufferId, value: u32) -> CommandTape {
+    pub(crate) fn fill_word(device: &GpuDevice, buffer: BufferId, value: u32) -> CommandTape {
         copy_pass(device, |pass| {
             let whole = BufferRange {
                 buffer: BufferRef::Buffer(buffer),
@@ -1539,7 +2651,7 @@ pub(crate) mod tests {
     }
 
     /// Lends `tapes` to `device`, in their order.
-    fn lend_all(device: &GpuDevice, tapes: Vec<ImageTape>) {
+    pub(crate) fn lend_all(device: &GpuDevice, tapes: Vec<ImageTape>) {
         let mut lent = device.new_image_tapes();
         for tape in tapes {
             assert!(lent.push(tape).is_ok());
@@ -1604,7 +2716,7 @@ pub(crate) mod tests {
     }
 
     /// Takes the tapes of the last image back: its kept tape.
-    fn kept_back(device: &GpuDevice) -> KeptTape {
+    pub(crate) fn kept_back(device: &GpuDevice) -> KeptTape {
         device
             .take_back_image_tapes()
             .and_then(|mut tapes| {
@@ -1709,9 +2821,11 @@ pub(crate) mod tests {
     #[test]
     fn kept_closures_stay_within_the_table() {
         let workers = 2;
-        let mut options = DeviceOptions::default();
-        options.tapes.pools.max_per_queue = workers + 1;
+        let mut options = at_the_case_floor(DeviceOptions::default(), workers);
         options.tapes.kept.max_tapes = 64;
+        let max_per_queue = options.tapes.pools.max_per_queue;
+        // The closures the budget holds, `gpu.pools.max_per_queue` − W'.
+        let budget = max_per_queue - workers;
         let device = device(&options);
         let target = buffer(&device, 1);
         // A still scene: forty forms and no recorded tape, all resubmitted, no block closed.
@@ -1725,31 +2839,29 @@ pub(crate) mod tests {
         assert_eq!(noted(&device), 40, "every form chosen");
         assert_eq!(device.image.kept_reencoded(), 0);
         drop(device.take_back_image_tapes());
-        // Forms between recorded tapes: one closure in the budget, the others encoded.
-        let recorded = |value| ImageTape::Recorded(fill_word(&device, target, value));
-        lend_all(
-            &device,
-            vec![
-                recorded(1),
-                kept_fill_word(&device, target, 2),
-                recorded(3),
-                kept_fill_word(&device, target, 4),
-                recorded(5),
-                kept_fill_word(&device, target, 6),
-                recorded(7),
-            ],
-        );
+        // Forms between recorded tapes, two more than the budget: as many closures as it
+        // holds, the two others encoded.
+        let mut tapes = vec![ImageTape::Recorded(fill_word(&device, target, 1))];
+        for value in 0..budget + 2 {
+            tapes.push(kept_fill_word(&device, target, 2 * value + 2));
+            tapes.push(ImageTape::Recorded(fill_word(
+                &device,
+                target,
+                2 * value + 3,
+            )));
+        }
+        lend_all(&device, tapes);
         let parts = device.image.plan(&device, workers);
         assert!(!device.image.is_refused(), "no refusal of place");
-        assert!(parts > 0 && parts <= workers + 1, "{parts}");
+        assert!(parts > 0 && parts <= max_per_queue, "{parts}");
         let blocks = blocks_of(&device);
-        assert!(blocks.len() <= widen(workers + 1), "{blocks:?}");
+        assert!(blocks.len() <= widen(max_per_queue), "{blocks:?}");
         assert_eq!(
             blocks.first(),
             Some(&(0, 0)),
             "the first form closes its block"
         );
-        assert_eq!(noted(&device), 1, "one closure in the budget");
+        assert_eq!(noted(&device), widen(budget), "the closures of the budget");
         assert_eq!(device.image.kept_reencoded(), 2, "the others encoded");
         drop(device.take_back_image_tapes());
     }
@@ -1834,9 +2946,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_read_refused_for_room_is_encoded_on_its_retry() {
-        let mut options = DeviceOptions::default();
-        options.tapes.pools.max_per_queue = 1;
-        let device = Arc::new(device(&options));
+        // The fewest cases of image: the places of one part beside the reservoirs.
+        let device = Arc::new(device(&at_the_case_floor(DeviceOptions::default(), 1)));
         let source = buffer(&device, 1);
         let mut images = Images::new(&device, 1);
         let ring = device
@@ -1847,9 +2958,10 @@ pub(crate) mod tests {
         let mut held = BatchList::with_capacity(64);
         loop {
             let mut batch = NativeBatch::empty(BatchKind::Image, main);
-            let report = device
-                .backend_ref()
-                .encode(&[], &device.handles(), 0, &mut batch);
+            let report =
+                device
+                    .backend_ref()
+                    .encode(&[], &device.handles(), 0, HeadCuts::NONE, &mut batch);
             if report.refused.is_some() {
                 break;
             }
@@ -1984,7 +3096,7 @@ pub(crate) mod tests {
             .unwrap_or_else(|| panic!("the tapes come back"));
         let waited = |tapes: &ImageTapes| {
             wait_place(QueueRole::Main, QueueRole::Copy)
-                .and_then(|place| tapes.waits.get(place).copied())
+                .and_then(|place| tapes.waits.values.get(place).copied())
         };
         assert_eq!(back.len(), 3);
         assert_eq!(
@@ -2035,7 +3147,7 @@ pub(crate) mod tests {
                 value: 9,
             },
         );
-        assert_eq!(tapes.waits, [0; WAIT_PAIRS], "no place changed");
+        assert_eq!(tapes.waits.values, [0; WAIT_PAIRS], "no place changed");
     }
 
     #[test]
@@ -2056,4 +3168,676 @@ pub(crate) mod tests {
         assert!(tapes.push(over).is_err());
         assert_eq!(tapes.tapes.capacity(), capacity);
     }
+
+    /// A tape on `role`, pass `pass`, recorded by `record`.
+    pub(crate) fn tape_on(
+        device: &GpuDevice,
+        role: QueueRole,
+        pass: u32,
+        record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
+    ) -> CommandTape {
+        let header = PassHeader {
+            pass,
+            queue: role,
+            region: PassRegion::without(),
+            accesses: &[],
+        };
+        let mut recorder = device
+            .begin_copy(&header)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        record(&mut recorder);
+        recorder
+            .finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}"))
+    }
+
+    /// The word of `buffer`, whole.
+    pub(crate) fn word_of(buffer: BufferId) -> BufferRange {
+        BufferRange {
+            buffer: BufferRef::Buffer(buffer),
+            offset: 0,
+            bytes: 4,
+        }
+    }
+
+    /// A tape on `role` that fills the word of `buffer` with `value`.
+    pub(crate) fn fill_on(
+        device: &GpuDevice,
+        role: QueueRole,
+        buffer: BufferId,
+        value: u32,
+    ) -> ImageTape {
+        ImageTape::Recorded(tape_on(device, role, value, |pass| {
+            pass.fill_buffer(word_of(buffer), value);
+        }))
+    }
+
+    /// A tape on `role` that copies the word of `from` into `to`.
+    pub(crate) fn copy_on(
+        device: &GpuDevice,
+        role: QueueRole,
+        from: BufferId,
+        to: BufferId,
+    ) -> ImageTape {
+        ImageTape::Recorded(tape_on(device, role, 1, |pass| {
+            pass.copy_buffer(&crate::tape::format::BufferCopy {
+                from: word_of(from),
+                to,
+                to_offset: 0,
+            });
+        }))
+    }
+
+    /// Options whose every logical queue is folded on the main one.
+    pub(crate) fn every_queue_folded() -> DeviceOptions {
+        use crate::model::path::{PathForce, Technique};
+        let mut options = DeviceOptions::default();
+        for technique in [
+            Technique::AsyncCompute,
+            Technique::CopyQueue,
+            Technique::BackgroundQueue,
+        ] {
+            assert!(options.paths.set(technique, PathForce::Fallback).is_ok());
+        }
+        options
+    }
+
+    /// The options of these tests: the default one (the compute queue folded on the main one,
+    /// the copy queue apart), then every queue native.
+    fn folded_then_separate() -> [DeviceOptions; 2] {
+        [
+            DeviceOptions::default(),
+            crate::retire::tests::every_queue_native(),
+        ]
+    }
+
+    /// Runs one image of `tapes` on `device`, the waits of this image `waits` posed.
+    pub(crate) fn run_waiting(
+        device: &Arc<GpuDevice>,
+        images: &mut Images,
+        tapes: Vec<ImageTape>,
+        waits: &[(QueueRole, QueueRole)],
+    ) {
+        assert_eq!(device.claim_image_cases(0), Ok(()));
+        let mut lent = device.new_image_tapes();
+        for tape in tapes {
+            assert!(lent.push(tape).is_ok());
+        }
+        for (on, of) in waits {
+            lent.wait_this_image(*on, *of);
+        }
+        assert!(device.lend_image_tapes(lent).is_ok());
+        images.run();
+        assert!(device.take_back_image_tapes().is_some());
+    }
+
+    /// The marks of the blocks of the last round: their image ranks, each with its sorts.
+    pub(crate) fn marks_of(device: &GpuDevice) -> Vec<Vec<(u32, PassKinds)>> {
+        device
+            .image
+            .blocks
+            .read_in_order()
+            .filter_map(|case| {
+                case.value().map(|block| {
+                    block
+                        .marks
+                        .ranks()
+                        .iter()
+                        .map(|rank| (*rank, block.marks.after_of(*rank).unwrap_or_default()))
+                        .collect()
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn folded_tapes_follow_the_order_of_the_waits() {
+        for options in folded_then_separate() {
+            let device = Arc::new(device(&options));
+            let mut images = Images::new(&device, 2);
+            let (from, to) = (buffer(&device, 1), buffer(&device, 1));
+            // The tape of `on` pushed before the one of `of` it waits for.
+            let tapes = vec![
+                copy_on(&device, QueueRole::Main, from, to),
+                fill_on(&device, QueueRole::Compute, from, 7),
+            ];
+            run_waiting(
+                &device,
+                &mut images,
+                tapes,
+                &[(QueueRole::Main, QueueRole::Compute)],
+            );
+            assert_eq!(refused_images(&device), 0);
+            assert_eq!(
+                words(&device, to),
+                [7],
+                "the copy after the fill it waits for"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wait_on_a_past_value_makes_no_cycle() {
+        for options in folded_then_separate() {
+            let device = Arc::new(device(&options));
+            let mut images = Images::new(&device, 2);
+            let (from, to, other) = (buffer(&device, 1), buffer(&device, 1), buffer(&device, 1));
+            run_waiting(
+                &device,
+                &mut images,
+                vec![fill_on(&device, QueueRole::Main, other, 1)],
+                &[],
+            );
+            let past = TimelinePoint {
+                role: QueueRole::Main,
+                value: device.last_submitted(device.queues().native(QueueRole::Main)),
+            };
+            assert!(past.value > 0);
+            assert_eq!(device.claim_image_cases(0), Ok(()));
+            let mut lent = device.new_image_tapes();
+            assert!(
+                lent.push(copy_on(&device, QueueRole::Main, from, to))
+                    .is_ok()
+            );
+            assert!(
+                lent.push(fill_on(&device, QueueRole::Compute, from, 5))
+                    .is_ok()
+            );
+            lent.wait(QueueRole::Compute, past);
+            lent.wait_this_image(QueueRole::Main, QueueRole::Compute);
+            assert!(device.lend_image_tapes(lent).is_ok());
+            images.run();
+            assert!(device.take_back_image_tapes().is_some());
+            assert_eq!(refused_images(&device), 0, "no cycle");
+            assert_eq!(device.image.wait_cycles(), 0);
+            assert_eq!(device.image.folded_wait_cycles(), 0);
+            // Ordered by the wait of this image alone: the fill of the compute queue first.
+            assert_eq!(words(&device, to), [5]);
+        }
+    }
+
+    /// The order of the native queues names each queue once, and no queue past those the device
+    /// has: with every logical queue folded on one native queue, the places past it name none.
+    /// Fault seen failing: the places past the queues left at 0, the main queue named four times.
+    #[test]
+    fn the_native_order_names_each_queue_once() {
+        for options in folded_then_separate() {
+            let device = Arc::new(device(&options));
+            let mut images = Images::new(&device, 2);
+            let target = buffer(&device, 1);
+            run_waiting(
+                &device,
+                &mut images,
+                vec![fill_on(&device, QueueRole::Main, target, 1)],
+                &[],
+            );
+            let natives = device.queues().native_count();
+            let order = device.image.native_order();
+            let named: Vec<u8> = order.into_iter().filter(|rank| *rank != u8::MAX).collect();
+            assert_eq!(named.len(), widen(natives), "{order:?}");
+            assert!(
+                (0..natives).all(|rank| named.contains(&u8::try_from(rank).unwrap_or(u8::MAX))),
+                "{order:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cycle_made_by_folding_is_refused_and_counted() {
+        for (options, refused) in folded_then_separate().into_iter().zip([true, false]) {
+            let device = Arc::new(device(&options));
+            let mut images = Images::new(&device, 2);
+            let words_of = [buffer(&device, 1), buffer(&device, 1), buffer(&device, 1)];
+            let tapes = vec![
+                fill_on(&device, QueueRole::Main, words_of[0], 1),
+                fill_on(&device, QueueRole::Compute, words_of[1], 2),
+                fill_on(&device, QueueRole::Copy, words_of[2], 3),
+            ];
+            run_waiting(
+                &device,
+                &mut images,
+                tapes,
+                &[
+                    (QueueRole::Compute, QueueRole::Copy),
+                    (QueueRole::Copy, QueueRole::Main),
+                ],
+            );
+            let written: Vec<u32> = words_of
+                .iter()
+                .flat_map(|buffer| words(&device, *buffer))
+                .collect();
+            if refused {
+                assert_eq!(refused_images(&device), 1, "folded: refused");
+                assert_eq!(device.image.folded_wait_cycles(), 1);
+                assert_eq!(device.image.wait_cycles(), 0, "not a cycle of the caller");
+                assert_eq!(written, [0, 0, 0], "never encoded");
+            } else {
+                assert_eq!(refused_images(&device), 0, "separate: it passes");
+                assert_eq!(written, [1, 2, 3]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_cycle_of_waits_is_refused_everywhere() {
+        for options in folded_then_separate() {
+            let device = Arc::new(device(&options));
+            let mut images = Images::new(&device, 2);
+            let (one, two) = (buffer(&device, 1), buffer(&device, 1));
+            let tapes = vec![
+                fill_on(&device, QueueRole::Main, one, 1),
+                fill_on(&device, QueueRole::Compute, two, 2),
+            ];
+            let cycle = [
+                (QueueRole::Main, QueueRole::Compute),
+                (QueueRole::Compute, QueueRole::Main),
+            ];
+            run_waiting(&device, &mut images, tapes, &cycle);
+            assert_eq!(refused_images(&device), 1);
+            assert_eq!(device.image.wait_cycles(), 1);
+            assert_eq!(device.image.folded_wait_cycles(), 0);
+            assert_eq!(
+                (words(&device, one), words(&device, two)),
+                (vec![0], vec![0])
+            );
+            // An image that passes ends the refusal: the next cycle is said again.
+            run_waiting(
+                &device,
+                &mut images,
+                vec![fill_on(&device, QueueRole::Main, one, 3)],
+                &[],
+            );
+            assert!(!device.image.cycle_said.load(Ordering::Relaxed));
+        }
+    }
+
+    #[test]
+    fn a_wait_on_this_image_survives_a_background_submission() {
+        for options in folded_then_separate() {
+            let device = Arc::new(device(&options));
+            let mut images = Images::new(&device, 2);
+            let (from, to, aside) = (buffer(&device, 1), buffer(&device, 1), buffer(&device, 1));
+            assert_eq!(device.claim_image_cases(0), Ok(()));
+            let mut lent = device.new_image_tapes();
+            assert!(
+                lent.push(copy_on(&device, QueueRole::Main, from, to))
+                    .is_ok()
+            );
+            assert!(
+                lent.push(fill_on(&device, QueueRole::Compute, from, 7))
+                    .is_ok()
+            );
+            lent.wait_this_image(QueueRole::Main, QueueRole::Compute);
+            // A background submission on the native queue of `of` between the recording and the
+            // submission of the image.
+            let ImageTape::Recorded(background) = fill_on(&device, QueueRole::Compute, aside, 4)
+            else {
+                panic!("a recorded tape");
+            };
+            assert!(
+                device
+                    .submit_background(QueueRole::Compute, &[&background], &[], None)
+                    .is_ok()
+            );
+            let (on, of) = (
+                device.queues().native(QueueRole::Main),
+                device.queues().native(QueueRole::Compute),
+            );
+            let aside_value = device.last_submitted(of);
+            assert!(device.lend_image_tapes(lent).is_ok());
+            images.run();
+            assert!(device.take_back_image_tapes().is_some());
+            assert_eq!(refused_images(&device), 0);
+            assert_eq!(words(&device, to), [7]);
+            // The waits the last submission of the native queue of `on` received.
+            let mut received = [NativeWait {
+                queue: on,
+                value: 0,
+            }; QueueRole::COUNT];
+            let count = reference(&device).last_waits(on, &mut received);
+            let received = received.get(..count).unwrap_or(&[]);
+            if on == of {
+                // Folded: the mark at the head of `on` takes the place of the wait.
+                assert!(
+                    received.iter().all(|wait| wait.queue != on),
+                    "no wait towards its own native queue: {received:?}"
+                );
+            } else {
+                // Separate: the value the submission of `of` of this image received, past
+                // that of the background submission.
+                let image_value = device.last_submitted(of);
+                assert!(image_value > aside_value);
+                assert_eq!(
+                    received,
+                    [NativeWait {
+                        queue: of,
+                        value: image_value,
+                    }],
+                    "the wait names the submission of `of` of this image"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_wait_on_this_image_follows_a_deposited_list() {
+        let device = Arc::new(device(&crate::retire::tests::every_queue_native()));
+        let mut images = Images::new(&device, 2);
+        let compute = device.queues().native(QueueRole::Compute);
+        let copy = device.queues().native(QueueRole::Copy);
+        let (from, to) = (buffer(&device, 1), buffer(&device, 1));
+        reference(&device).hold_token(compute, true);
+        let tapes = vec![
+            copy_on(&device, QueueRole::Copy, from, to),
+            fill_on(&device, QueueRole::Compute, from, 7),
+        ];
+        run_waiting(
+            &device,
+            &mut images,
+            tapes,
+            &[(QueueRole::Copy, QueueRole::Compute)],
+        );
+        assert_eq!(
+            refused_images(&device),
+            0,
+            "never a wait on a value not submitted"
+        );
+        assert_eq!(
+            device.image_case_word(compute, 0),
+            Some(u64::MAX),
+            "deposited"
+        );
+        assert_eq!(
+            device.image_case_word(copy, 0),
+            Some(u64::MAX),
+            "deposited behind it"
+        );
+        assert_eq!(words(&device, to), [0]);
+        // The token given back: both submitted by the drain of the compute queue, without
+        // another image nor a service point.
+        reference(&device).hold_token(compute, false);
+        device.reread_after_token(compute);
+        assert_ne!(
+            device.image_case_word(copy, 0),
+            Some(u64::MAX),
+            "the copy submitted"
+        );
+        assert_eq!(words(&device, to), [7]);
+    }
+
+    #[test]
+    fn grouped_blocks_never_pass_the_reserved_parts() {
+        let device = Arc::new(device(&at_the_case_floor(DeviceOptions::default(), 4)));
+        reference(&device).reserve_at_most(1);
+        device.image.min_block_words.store(1, Ordering::Relaxed);
+        let mut images = Images::new(&device, 4);
+        let (from, to) = (buffer(&device, 1), buffer(&device, 1));
+        let tapes = vec![
+            copy_on(&device, QueueRole::Main, from, to),
+            fill_on(&device, QueueRole::Compute, from, 7),
+        ];
+        run_waiting(
+            &device,
+            &mut images,
+            tapes,
+            &[(QueueRole::Main, QueueRole::Compute)],
+        );
+        assert_eq!(refused_images(&device), 0);
+        assert_eq!(blocks_of(&device), [(0, 1)], "one block, two groups");
+        assert_eq!(words(&device, to), [7]);
+    }
+
+    #[test]
+    fn ordering_the_folded_tapes_allocates_nothing() {
+        let device = Arc::new(device(&every_queue_folded()));
+        let buffers: Vec<BufferId> = (0..4).map(|_| buffer(&device, 1)).collect();
+        assert_eq!(device.claim_image_cases(0), Ok(()));
+        let mut lent = device.new_image_tapes();
+        for (role, buffer) in QueueRole::ALL.into_iter().zip(&buffers) {
+            assert!(lent.push(fill_on(&device, role, *buffer, 1)).is_ok());
+        }
+        // A chain: each queue waits for the one before it.
+        for pair in QueueRole::ALL.windows(2) {
+            if let [of, on] = pair {
+                lent.wait_this_image(*on, *of);
+            }
+        }
+        assert!(device.lend_image_tapes(lent).is_ok());
+        let counted = allocation_counter::measure(|| {
+            assert!(device.image.plan(&device, 2) > 0);
+        });
+        assert_eq!(counted.count_total, 0, "the plan allocates nothing");
+        assert!(!device.image.is_refused());
+        assert!(device.take_back_image_tapes().is_some());
+    }
+
+    #[test]
+    fn folded_wait_cuts_before_the_first_tape_of_its_role() {
+        for (options, waits, marked) in [
+            (DeviceOptions::default(), true, true),
+            (DeviceOptions::default(), false, false),
+            (crate::retire::tests::every_queue_native(), true, false),
+        ] {
+            let device = Arc::new(device(&options));
+            let mut images = Images::new(&device, 1);
+            let buffers = [buffer(&device, 1), buffer(&device, 1), buffer(&device, 1)];
+            let tapes = vec![
+                fill_on(&device, QueueRole::Main, buffers[0], 1),
+                fill_on(&device, QueueRole::Compute, buffers[1], 2),
+                fill_on(&device, QueueRole::Compute, buffers[2], 3),
+            ];
+            let wait = [(QueueRole::Compute, QueueRole::Main)];
+            let before = reference(&device).head_cuts_received();
+            run_waiting(&device, &mut images, tapes, if waits { &wait } else { &[] });
+            let marks: Vec<u32> = marks_of(&device)
+                .into_iter()
+                .flat_map(|marks| marks.into_iter().map(|(rank, _)| rank))
+                .collect();
+            if marked {
+                assert_eq!(marks, [1], "the first tape of the compute queue");
+                assert_eq!(reference(&device).head_cuts_received(), before + 1);
+            } else {
+                assert!(marks.is_empty(), "no mark without a folding and a wait");
+                assert_eq!(reference(&device).head_cuts_received(), before);
+            }
+            assert_eq!(refused_images(&device), 0);
+        }
+    }
+
+    #[test]
+    fn a_mark_on_a_skipped_tape_moves_to_the_next() {
+        use crate::retire::tests::device_noting_cuts;
+
+        let (device, passes) = device_noting_cuts(&DeviceOptions::default());
+        let device = Arc::new(device);
+        let mut images = Images::new(&device, 1);
+        let (first, next) = (buffer(&device, 1), buffer(&device, 1));
+        // The first tape of the queue that waits is empty; then, another time, a tape of a lease.
+        crate::submit::tests::service_point(&device);
+        let leased = device
+            .begin_background_region()
+            .unwrap_or_else(|error| panic!("a lease: {error}"));
+        let lease = {
+            let header = PassHeader {
+                pass: 40,
+                queue: QueueRole::Main,
+                region: leased.pass_region(),
+                accesses: &[],
+            };
+            let mut pass = device
+                .begin_copy(&header)
+                .unwrap_or_else(|error| panic!("a pass: {error}"));
+            pass.fill_buffer(word_of(first), 40);
+            ImageTape::Recorded(
+                pass.finish()
+                    .unwrap_or_else(|error| panic!("a tape: {error}")),
+            )
+        };
+        for skipped in [
+            ImageTape::Recorded(empty_tape(&device, QueueRole::Main)),
+            lease,
+        ] {
+            let tapes = vec![
+                fill_on(&device, QueueRole::Compute, first, 30),
+                skipped,
+                fill_on(&device, QueueRole::Main, next, 50),
+            ];
+            passes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+            run_waiting(
+                &device,
+                &mut images,
+                tapes,
+                &[(QueueRole::Main, QueueRole::Compute)],
+            );
+            assert_eq!(
+                *passes
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                [50],
+                "the cut moves to the next tape of the queue that waits"
+            );
+            assert_eq!(words(&device, next), [50]);
+        }
+        drop(leased);
+    }
+
+    /// `an_encoded_tape_pushed_again_keeps_the_order_of_its_queue` (`docs/design/gpu.md`
+    /// amendment 28 line 7): queues folded, `Main` waits for `Compute` by `wait_this_image`; the
+    /// first tape of `Main` is a tape that reads back, encoded at the image before and pushed
+    /// again, alone in its block: it is skipped and said, and the mark moves to the rank 0 of the
+    /// next block of the native queue, whose pass begins with a cut; the copy of `Main` reads what
+    /// `Compute` wrote. Fault seen failing: `enters` that ignores `encoded_already`, the mark stays
+    /// on the tape skipped and falls at the end of its block, no pass of `Main` begins with a cut.
+    #[test]
+    fn an_encoded_tape_pushed_again_keeps_the_order_of_its_queue() {
+        use crate::retire::tests::device_noting_cuts;
+
+        /// Fixed (test): the pass of the copy of the queue that waits.
+        const COPY_PASS: u32 = 60;
+        let (device, passes) = device_noting_cuts(&at_the_case_floor(DeviceOptions::default(), 6));
+        let device = Arc::new(device);
+        device.image.min_block_words.store(1, Ordering::Relaxed);
+        let mut images = Images::new(&device, 6);
+        let (first, next) = (buffer(&device, 1), buffer(&device, 1));
+        let ring = device
+            .create_readback_ring(1, 4)
+            .unwrap_or_else(|error| panic!("a ring: {error}"));
+        // The image before: the read encoded once.
+        let (read, _ticket) = read_word(&device, &ring, first);
+        lend(&device, vec![read]);
+        images.run();
+        let read = taken_back(&device)
+            .pop()
+            .unwrap_or_else(|| panic!("the read given back"));
+        let faulty = || device.image.skipped()[SkipReason::Faulty as usize];
+        let before = faulty();
+        passes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        let copy = tape_on(&device, QueueRole::Main, COPY_PASS, |pass| {
+            pass.copy_buffer(&crate::tape::format::BufferCopy {
+                from: word_of(first),
+                to: next,
+                to_offset: 0,
+            });
+        });
+        run_waiting(
+            &device,
+            &mut images,
+            vec![
+                fill_on(&device, QueueRole::Compute, first, 30),
+                ImageTape::Recorded(read),
+                ImageTape::Recorded(copy),
+            ],
+            &[(QueueRole::Main, QueueRole::Compute)],
+        );
+        assert_eq!(refused_images(&device), 0);
+        assert_eq!(
+            blocks_of(&device),
+            [(0, 0), (1, 1), (2, 2)],
+            "one tape a block"
+        );
+        assert_eq!(faulty(), before + 1, "the read skipped and said");
+        assert_eq!(
+            *passes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            [COPY_PASS],
+            "the mark moves to the rank 0 of the next block of the queue"
+        );
+        assert_eq!(
+            words(&device, next),
+            [30],
+            "the copy reads what Compute wrote"
+        );
+    }
+
+    #[test]
+    fn a_trailing_cut_marks_the_next_block() {
+        let device = Arc::new(device(&at_the_case_floor(DeviceOptions::default(), 2)));
+        device.image.min_block_words.store(1, Ordering::Relaxed);
+        let mut images = Images::new(&device, 2);
+        let (one, two) = (buffer(&device, 1), buffer(&device, 1));
+        let owes_a_cut = tape_on(&device, QueueRole::Main, 1, |pass| {
+            pass.fill_buffer(word_of(one), 1);
+            pass.cuts(&[crate::tape::cut::SyncCut::Stages {
+                before: crate::tape::cut::StageMask::COPY,
+                after: crate::tape::cut::StageMask::COPY,
+                before_access: crate::tape::cut::AccessMask::COPY_WRITE,
+                after_access: crate::tape::cut::AccessMask::COPY_READ,
+            }]);
+        });
+        assert_eq!(owes_a_cut.kinds().1, PassKinds::COPY, "it owes the copies");
+        let tapes = vec![
+            ImageTape::Recorded(owes_a_cut),
+            copy_on(&device, QueueRole::Main, one, two),
+        ];
+        run_waiting(&device, &mut images, tapes, &[]);
+        assert_eq!(blocks_of(&device), [(0, 0), (1, 1)], "two blocks");
+        assert_eq!(
+            marks_of(&device),
+            [vec![], vec![(1, PassKinds::COPY)]],
+            "the head of the next block begins with a cut towards the copies"
+        );
+        assert_eq!(words(&device, two), [1]);
+    }
+
+    #[test]
+    fn head_cuts_hold_every_folded_role_and_a_trailing_cut() {
+        // Every logical queue and a trailing cut: never full.
+        let mut cuts = HeadCuts::NONE;
+        for rank in 0..=u32::try_from(QueueRole::COUNT).unwrap_or(u32::MAX) {
+            assert!(
+                cuts.add(rank, PassKinds::ALL),
+                "the mark {rank} has its place"
+            );
+        }
+        assert_eq!(cuts.ranks().len(), QueueRole::COUNT + 1);
+        // On a device that folds every queue, four queues that wait for each other in a chain:
+        // three marks of the plan, each kept, and the reference counts them.
+        let device = Arc::new(device(&every_queue_folded()));
+        let mut images = Images::new(&device, 1);
+        let buffers: Vec<BufferId> = (0..4).map(|_| buffer(&device, 1)).collect();
+        let tapes = QueueRole::ALL
+            .into_iter()
+            .zip(&buffers)
+            .map(|(role, buffer)| fill_on(&device, role, *buffer, 1))
+            .collect();
+        let chain = [
+            (QueueRole::Compute, QueueRole::Main),
+            (QueueRole::Copy, QueueRole::Compute),
+            (QueueRole::Background, QueueRole::Copy),
+        ];
+        let before = reference(&device).head_cuts_received();
+        run_waiting(&device, &mut images, tapes, &chain);
+        assert_eq!(refused_images(&device), 0);
+        assert_eq!(reference(&device).head_cuts_received(), before + 3);
+    }
 }
+
+#[cfg(test)]
+mod owed_tests;

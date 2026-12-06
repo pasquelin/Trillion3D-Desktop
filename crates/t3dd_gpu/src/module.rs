@@ -14,6 +14,7 @@ use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{
     EngineError, ErrorMessage, HasErrorCode, HostProfile, MessageTemplate, MonotonicClock, NameKey,
 };
+use t3dd_collections::NameId;
 use t3dd_ecs::World;
 use t3dd_journal::{JournalLevel, journal};
 use t3dd_module::{
@@ -51,8 +52,8 @@ use crate::settings::tape::{
 };
 use crate::settings::timing::GpuTimingSettings;
 use crate::settings::watch::{
-    GpuDeviceSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings, GpuWatchSettings,
-    WatchOptions, carry_watch_setting,
+    GpuDeviceSettings, GpuEpochSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings,
+    GpuWatchSettings, WatchOptions, carry_watch_setting,
 };
 use crate::system::{AdapterChoice, GpuSystem};
 
@@ -91,6 +92,7 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
     GpuReadbackSettings::DECL,
     GpuWatchSettings::DECL,
     GpuDeviceSettings::DECL,
+    GpuEpochSettings::DECL,
     GpuWaitSettings::DECL,
     GpuReadSettings::DECL,
     GpuSurfaceSettings::DECL,
@@ -302,10 +304,10 @@ fn say_lists_none(realization: BackendChoice, reason: &str) {
 const NONE_LISTED: &str = "the system lists none";
 
 /// Says in the journal of the module why `realization` took none of the adapters of `system`:
-/// none listed, that the system lists none; else, for each, at its rank as
+/// none listed, that the system lists none; else, for each it refused, at its rank as
 /// `gpu.adapter.choice` writes it, what it misses under the floor, or that it runs on the
-/// processor and `allow_software` refuses it, from the verdict `gpu.adapter.list` shows. Off
-/// the frame, as a preparation blocks.
+/// processor and `allow_software` refuses it, from the verdict `gpu.adapter.list` shows
+/// (`say_refused_adapter`). Off the frame, as a preparation blocks.
 fn say_unchosen(realization: BackendChoice, system: &GpuSystem, allow_software: bool) {
     if system.adapters().is_empty() {
         say_lists_none(realization, NONE_LISTED);
@@ -313,30 +315,64 @@ fn say_unchosen(realization: BackendChoice, system: &GpuSystem, allow_software: 
     }
     let realization = realization.as_str();
     for (rank, adapter) in system.adapters().iter().enumerate() {
-        match adapter.floor {
-            FloorVerdict::Below { missing, reason } => journal!(
-                warn,
-                GPU_CHANNEL,
-                "the realization {} did not take the adapter rank:{} ({}): it misses {} ({})",
-                realization,
-                rank,
-                adapter.name,
-                missing,
-                reason
-            ),
+        let why = match adapter.floor {
+            FloorVerdict::Below { missing, reason } => RefusedWhy::Below { missing, reason },
             FloorVerdict::Meets if adapter.kind == AdapterKind::Software && !allow_software => {
-                journal!(
-                    warn,
-                    GPU_CHANNEL,
-                    "the realization {} did not take the adapter rank:{} ({}): it runs on the processor, and gpu.adapter.allow_software refuses it",
-                    realization,
-                    rank,
-                    adapter.name
-                );
+                RefusedWhy::Software
             }
-            FloorVerdict::Meets => {}
-        }
+            FloorVerdict::Meets => continue,
+        };
+        say_refused_adapter(realization, rank, adapter.name, why);
     }
+}
+
+/// Why a realization refused an adapter, as `say_refused_adapter` says it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RefusedWhy<'a> {
+    /// Under the floor: what it misses (a dotted path, `gpu.family.apple7`), and why in words.
+    Below {
+        /// What it misses.
+        missing: &'a str,
+        /// Why, in words.
+        reason: &'a str,
+    },
+    /// It runs on the processor, and `gpu.adapter.allow_software` refuses it.
+    Software,
+}
+
+/// Says in the journal of the module, channel `gpu`, that `realization` did not take its
+/// adapter at `rank` (as `gpu.adapter.choice` writes it), named `name`, and why: two records,
+/// the verdict first, whole, without the name; then the name, in its own record, after the
+/// realization and the rank that tie it to its verdict. The name is interned: it takes one
+/// place of its record and the reader writes it whole, however long; a verdict is never cut.
+/// The one place that orders them. No allocation; off the frame, as a preparation blocks.
+pub fn say_refused_adapter(realization: &str, rank: usize, name: NameId, why: RefusedWhy<'_>) {
+    match why {
+        RefusedWhy::Below { missing, reason } => journal!(
+            warn,
+            GPU_CHANNEL,
+            "the realization {} did not take the adapter rank:{}: it misses {} ({})",
+            realization,
+            rank,
+            missing,
+            reason
+        ),
+        RefusedWhy::Software => journal!(
+            warn,
+            GPU_CHANNEL,
+            "the realization {} did not take the adapter rank:{}: it runs on the processor, and gpu.adapter.allow_software refuses it",
+            realization,
+            rank
+        ),
+    }
+    journal!(
+        warn,
+        GPU_CHANNEL,
+        "the realization {} names the adapter rank:{} {}",
+        realization,
+        rank,
+        name
+    );
 }
 
 /// Fixed (format): what the refusal of a realization absent says when the binary holds none.
@@ -491,6 +527,7 @@ impl Values {
                 device: copy_of(context, GpuDeviceSettings::DECL),
                 wait: copy_of(context, GpuWaitSettings::DECL),
                 read: copy_of(context, GpuReadSettings::DECL),
+                epoch: copy_of(context, GpuEpochSettings::DECL),
             },
             surfaces: SurfaceOptions {
                 surface: copy_of(context, GpuSurfaceSettings::DECL),
@@ -526,8 +563,7 @@ impl Values {
             capability,
             reason: BlockReason::ForcedNotCarried.text(),
         })?;
-        self.tapes.pool_counts()?;
-        Ok(DeviceOptions {
+        let options = DeviceOptions {
             paths,
             metal_api: self.metal.api,
             vulkan_binding: self.vulkan.binding,
@@ -536,7 +572,11 @@ impl Values {
             tapes: self.tapes.clone(),
             watch: self.watch.clone(),
             surfaces: self.surfaces.clone(),
-        })
+        };
+        // The places of the reserves checked before any opening: refused here by the name of
+        // the setting to change, as every opening refuses them again.
+        options.image_case_bound()?;
+        Ok(options)
     }
 }
 

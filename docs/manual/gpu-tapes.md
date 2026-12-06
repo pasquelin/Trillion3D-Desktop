@@ -1,0 +1,75 @@
+# The tapes of an image and their waits
+
+The passes of an image are recorded into command tapes, one per pass, each on a logical queue:
+`main`, `compute`, `copy` or `background`. The tapes of an image are pushed in their order into
+an `ImageTapes`, lent to the device before the image is encoded, and taken back after its
+submission.
+
+A machine does not always have a native queue per logical queue. Under Metal, the compute and
+background queues are folded into the main one by default (`gpu.queue.compute`,
+`gpu.queue.background`). The engine gives the same image either way.
+
+## Two ways of waiting
+
+A logical queue waits for another in one of two ways.
+
+- **By value**, `ImageTapes::wait(on, point)`: the submission of `on` in this image waits until
+  the card reaches `point`, a value **already submitted** on the queue of its role (a past image,
+  a background submission). A value not submitted yet refuses the image
+  (`gpu.wait_not_submitted`). A wait by value orders nothing of this image: it never takes part
+  in the order of the tapes, nor in a cycle.
+- **On this image**, `ImageTapes::wait_this_image(on, of)`: the submission of `on` in this image
+  waits for the submission of `of` in this same image, whatever its value, which no caller knows
+  before it. On separate native queues, `on` is submitted after the value `of` received; if the
+  list of `of` waits behind a busy queue, the list of `on` waits behind it, and both leave
+  together, without waiting for the next image. Folded on one native queue, the tapes of `of`
+  come before those of `on` in its list.
+
+`on == of` poses nothing: a queue keeps the order of its tapes. A queue `of` without a tape in
+the image gives no wait.
+
+## Folded queues
+
+On a native queue that holds several logical queues, the tapes of each logical queue keep their
+order, and the groups of logical queues follow the waits of this image; without a wait between
+two of them, the order of their first tapes in the image. The native queues are submitted in the
+order of the waits of this image too. The first tape of a logical queue that waits for another
+folded with it begins with a cut that orders everything before it. This costs nothing when no
+queue waits.
+
+A tape that writes a case of reading back is encoded once: pushed again after it was encoded, it
+is skipped and said (`gpu.usage_mismatch`, "a tape that reads back, encoded again"), and the
+order of the tapes of its queue stays that of the waits. A list of an image takes its tapes by
+value, and one tape enters it once.
+
+## A cut owed
+
+A cut that no command of its sort follows holds until the next command of that sort on the same
+queue, in the next image or in a background batch. The sorts are the render passes, the compute
+passes and the copies: a cut towards the stages of one sort is owed to that sort alone; a cut
+towards the reading of indirect arguments is owed to the render and the compute passes. A
+reading back, a copy and a fill serve the copies, whatever the pass they are recorded in; a
+command that touches nothing (a copy, a reading or a fill of no byte or of no texel, a render
+pass that clears nothing, a direct draw or dispatch of no element) and a range of timing serve
+nothing, so the cut stays owed. The engine carries the cut owed from a block to the next, across
+images and to background batches, and the batch that follows on the queue begins with it; a cut
+too many is never wrong. A kept tape that a cut is owed to before it is encoded at that image
+instead of resubmitted, counted by `encode.kept_reencoded` of `gpu.status`.
+
+A background batch and an image, one of which takes its place in its queue between the start of the
+call of the other and the other taking its place (an image takes its place when its submission
+returns), are ordered by their caller alone: the cut one owes the other may then be missing; order
+them by a wait, or call the one after the other has returned.
+
+## A cycle is refused
+
+Waits of this image that make a cycle (`main` waits for `copy`, and `copy` for `main`, directly
+or through a third queue) would block on separate queues too: the image is refused on every
+machine alike, never encoded, counted by `encode.wait_cycles` of `gpu.status`, and said once in
+the journal (channel `gpu`) until an image passes.
+
+One refusal depends on the machine: a cycle that only the folding of its queues makes, between
+native queues, while the logical queues have none (for example `compute` folded into `main` and
+`copy` apart, `compute` waiting for `copy` and `copy` for `main`). The image is refused the same
+way, counted apart by `encode.folded_wait_cycles`, and said once in the journal. Waiting on the
+other queue instead (`copy` waiting for `compute`) passes on every machine.

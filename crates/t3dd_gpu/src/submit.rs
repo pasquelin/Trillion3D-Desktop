@@ -32,9 +32,17 @@
 //! the background region it seals and its case of ticket, and tries the flag: a background
 //! submission never passes a deposit made before it on its queue. Its batch left during its own
 //! drain, the call gives its point; otherwise its ticket, which `background_state` reads.
+//!
+//! **The cuts owed** (§3.9, `docs/design/gpu.md` amendment 29 line 1). A list publishes the cuts
+//! it leaves owed to its native queue once it took its place there, submitted or its deposit in
+//! the queue of deposits, never before; a deposit keeps in its case the bits its plan read, and
+//! a deposit refused at its drain gives them back before its case is freed and its count goes
+//! down; a reader reads the count of the images deposited, then their cases, then the word. A
+//! background batch reads the cuts owed to its queue at its encoding, counts itself, then lifts
+//! the cuts its tapes leave owed, before its own drain; it never erases any.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Weak};
 
 use atomic_refcell::{AtomicRefCell, AtomicRefMut};
@@ -44,15 +52,22 @@ use t3dd_journal::journal;
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use crate::backend::objects::{NativeQueue, NativeWait};
-use crate::backend::submit::{BatchKind, BatchList, EncodeReport, KeptBatch, NativeBatch};
+use crate::backend::submit::{
+    BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, NativeBatch,
+};
 use crate::device::GpuDevice;
-use crate::encode::{ENCODED_AGAIN, KeptNote, add, give_encoding_back, note_wait, queue_at};
+#[cfg(test)]
+use crate::encode::OwedStop;
+use crate::encode::{
+    ENCODED_AGAIN, ImageTapes, KeptNote, add, give_encoding_back, note_wait, queue_at,
+};
 use crate::memory::upload_ring::{BackgroundRegion, Lease};
 use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
 use crate::queue::QueueRole;
 use crate::queue::timeline::TimelinePoint;
 use crate::retire::widen;
+use crate::tape::cut::PassKinds;
 use crate::tape::recorder::CommandTape;
 use crate::watch::image_thread;
 
@@ -211,6 +226,10 @@ struct ImageCase {
     /// batches signal once submitted (0 before any deposit): written last by whoever submits
     /// them, which frees the case.
     word: AtomicU64,
+    /// The sorts of the cuts owed the plan of its image read on its queue, while it is
+    /// deposited; 0 when free: written before the count of the images deposited goes up, set
+    /// back to 0 (`Release`) once given back, read (`Acquire`) after that count.
+    owed: AtomicU8,
 }
 
 /// The deposits of one native queue.
@@ -253,6 +272,10 @@ pub(crate) struct BackgroundWork {
     queues: Box<[QueueDeposits]>,
     /// The images skipped since the opening because a case of image was still taken.
     skipped_images: AtomicU64,
+    /// Whether a service point played outside the module runs (`conformance::service_point`):
+    /// taken by a compare-exchange, never waited for.
+    #[cfg(any(test, feature = "conformance"))]
+    pub(crate) outside_point: AtomicBool,
     /// For the tests: called by a drainer between its refusal and the giving back of its flag.
     #[cfg(test)]
     pub(crate) after_refusal: AtomicRefCell<Option<StopHook>>,
@@ -306,6 +329,7 @@ impl BackgroundWork {
                 parts: Vec::with_capacity(widen(kept_tapes)),
             }),
             word: AtomicU64::new(0),
+            owed: AtomicU8::new(0),
         };
         Self {
             queues: (0..natives)
@@ -325,6 +349,8 @@ impl BackgroundWork {
                 })
                 .collect(),
             skipped_images: AtomicU64::new(0),
+            #[cfg(any(test, feature = "conformance"))]
+            outside_point: AtomicBool::new(false),
             #[cfg(test)]
             after_refusal: AtomicRefCell::new(None),
             #[cfg(test)]
@@ -340,15 +366,22 @@ impl BackgroundWork {
 
 impl GpuDevice {
     /// Claims the cases of image of `region` on every native queue for the image about to be
-    /// recorded, just before the pools of the image are reserved (§3.10 point 3): one atomic
-    /// load per native queue, no wait, no allocation.
+    /// recorded, then takes the reserves of the image (§3.10): to call before anything of the
+    /// image is recorded and before any image of a surface is acquired. One atomic load per
+    /// native queue, then one call of the realization, which takes the reserves of as many
+    /// parts as the plan of the last image wanted, at most the bound of the cases of image
+    /// (`DeviceOptions::image_case_bound`); no wait, no allocation. Fewer reserves taken
+    /// than asked (cases a growth of the workers asks, not made yet) ask the service point, which
+    /// makes them: the plan of this image never shares it in more parts than were taken.
     ///
     /// # Errors
     ///
     /// `gpu.pool_exhausted` (`reservoir: image_case`) when a case still holds the image of its
-    /// turn before, which the rhythm of the images in flight never lets happen: the image is
-    /// skipped before anything is recorded, counted and said, and nothing grows.
-    /// `gpu.out_of_bounds` for a region outside the ring.
+    /// turn before, which the rhythm of the images in flight never lets happen;
+    /// `gpu.pool_exhausted` (`reservoir: spare`) when the realization found no free reserve to
+    /// exchange for a busy one, or took none: either way the image is skipped before anything
+    /// is recorded, counted and said, and the region is not written. `gpu.out_of_bounds` for a
+    /// region outside the ring; what else the realization refused, counted the same way.
     pub fn claim_image_cases(&self, region: u32) -> Result<(), GpuError> {
         let background = &self.background;
         for deposits in &background.queues {
@@ -373,6 +406,54 @@ impl GpuDevice {
                     size,
                 });
             }
+        }
+        // Relaxed: written by the plan of the image before, which the graph orders before. At
+        // most B: a part past the cells of cases would never find its reserve.
+        let parts = self
+            .image
+            .last_parts
+            .load(Ordering::Relaxed)
+            .min(self.image.case_bound)
+            .max(1);
+        // A realization that takes no part is read as its refusal: a part of the plan never
+        // runs without its reserve.
+        let reserved = match self.backend_ref().reserve_image_pools(region, parts) {
+            Ok(0) => Err(GpuError::PoolExhausted {
+                reservoir: "spare",
+                size: 0,
+            }),
+            reserved => reserved,
+        };
+        let taken = match reserved {
+            Ok(taken) => taken,
+            Err(error) => {
+                let count = background.skipped_images.fetch_add(1, Ordering::Relaxed) + 1;
+                if let GpuError::PoolExhausted { reservoir, .. } = error {
+                    journal!(
+                        warn,
+                        GPU_CHANNEL,
+                        "an image skipped before its recording: the reservoir {} had no free reserve for the reserves of the image of region {} ({} images skipped since the opening)",
+                        reservoir,
+                        region,
+                        count
+                    );
+                } else {
+                    journal!(
+                        warn,
+                        GPU_CHANNEL,
+                        "an image skipped before its recording: its reserves were refused ({}) ({} images skipped since the opening)",
+                        error.code().as_str(),
+                        count
+                    );
+                }
+                return Err(error);
+            }
+        };
+        // Relaxed: read by the plan of this image, which the graph orders after.
+        self.image.reserved_parts.store(taken, Ordering::Relaxed);
+        if taken < parts {
+            // The cases of the workers come since are made at the next service point.
+            self.objects.ask_service();
         }
         // Relaxed: read by the submission of this image, which the graph orders after.
         self.image.region.store(region, Ordering::Relaxed);
@@ -438,18 +519,26 @@ impl GpuDevice {
         let mut values = [None; QueueRole::COUNT];
         // One bit per native queue whose list is deposited.
         let (mut on_main, mut deposited) = (false, 0_u32);
-        for (queue, list) in lists.iter_mut().enumerate() {
-            let Some(list) = list.as_mut().filter(|list| !list.holds_nothing()) else {
+        // In the order of the waits of this image, which the plan made: a queue after those it
+        // waits for.
+        for rank in work.native_order() {
+            let Some(list) = lists
+                .get_mut(usize::from(rank))
+                .and_then(Option::as_mut)
+                .filter(|list| !list.holds_nothing())
+            else {
                 continue;
             };
-            let queue = queue_at(queue);
+            let queue = queue_at(usize::from(rank));
             on_main |= queue == main;
             // What was deposited on the queue before goes first.
             self.drain_deposits(queue);
             let mut waits = [NativeWait { queue, value: 0 }; QueueRole::COUNT];
             let count = tapes.native_waits(self.queues(), queue, &mut waits);
+            let (count, cases) =
+                self.this_image_waits(&tapes, queue, (&values, deposited), (&mut waits, count));
             let waits = waits.get(..count).unwrap_or(&[]);
-            match self.send(queue, region, list, waits, &notes) {
+            match self.send(queue, region, list, (waits, cases), &notes) {
                 Sent::Value(value) => {
                     if let Some(sent) = values.get_mut(widen(queue.0)) {
                         *sent = Some(value);
@@ -563,15 +652,58 @@ impl GpuDevice {
         }
     }
 
-    /// Submits `list` on `queue` after `waits`, or deposits it behind a held token, or behind a
-    /// deposit still in the queue, with the parts of the kept forms `notes` names on `queue`: a
-    /// list never passes a deposit. A refusal discards it and refuses the image.
+    /// Adds to the waits of `queue`, after its `count` waits by value, those of the waits of
+    /// this image of its logical queues (`ImageTapes::wait_this_image`) on other native queues:
+    /// the value a list of the image received there (`values`), or, the list deposited there
+    /// (`deposited`, one bit per native queue), a wait by case. A queue whose list holds no tape
+    /// of the queue waited for, or whose list was refused, gives none. The count of the waits and
+    /// the bits of the waits by case.
+    fn this_image_waits(
+        &self,
+        tapes: &ImageTapes,
+        queue: NativeQueue,
+        (values, deposited): (&[Option<u64>; QueueRole::COUNT], u32),
+        (waits, mut count): (&mut [NativeWait; QueueRole::COUNT], usize),
+    ) -> (usize, u32) {
+        let queues = self.queues();
+        let mut cases = 0_u32;
+        for on in QueueRole::ALL
+            .into_iter()
+            .filter(|on| queues.native(*on) == queue)
+        {
+            for of in QueueRole::ALL {
+                let native = queues.native(of);
+                if native == queue || !tapes.holds(of) || !tapes.waits_this_image(on, of) {
+                    continue;
+                }
+                if let Some(value) = values.get(widen(native.0)).copied().flatten() {
+                    count = note_wait(
+                        waits,
+                        count,
+                        NativeWait {
+                            queue: native,
+                            value,
+                        },
+                    );
+                } else if deposited & queue_bit(native) != 0 {
+                    cases |= queue_bit(native);
+                }
+            }
+        }
+        (count, cases)
+    }
+
+    /// Submits `list` on `queue` after `waits`, by value, or deposits it behind a held token, or
+    /// behind a deposit still in the queue, or when it waits by case for a list of the image
+    /// deposited on another queue (the bits of the second of `waits`), with the parts of the
+    /// kept forms `notes` names on `queue`: a list never passes a deposit, nor waits for a value
+    /// not submitted yet. A refusal discards it and refuses the image.
     fn send(
         &self,
         queue: NativeQueue,
         region: u32,
         list: &mut BatchList,
-        waits: &[NativeWait],
+        (waits, cases): (&[NativeWait], u32),
         notes: &[KeptNote],
     ) -> Sent {
         let work = &self.image;
@@ -579,20 +711,25 @@ impl GpuDevice {
             .background
             .queue(queue)
             .is_some_and(|deposits| deposits.pending.load(Ordering::SeqCst) != 0);
-        if behind {
+        if behind || cases != 0 {
             // A deposit left after the drain (its token held, or a case it waits for not
-            // written yet): the list goes behind it.
-            return self.deposit_or_refuse(queue, region, list, (waits, 0), notes);
+            // written yet), or a list it waits for deposited: the list goes behind it.
+            return self.deposit_or_refuse(queue, region, list, (waits, cases), notes);
         }
         match self.backend_ref().submit(queue, list, waits) {
             Ok(value) => {
+                // The cuts owed published once the list took its place, before anything reads
+                // the value of the image.
+                #[cfg(test)]
+                work.stop_owed(self, queue, OwedStop::BeforePublication);
+                work.publish_owed(queue);
                 self.seal_image_region(queue, region, value);
                 self.arm_submitted(queue, value);
                 Sent::Value(value)
             }
             // The token held: the batches wait behind it, never thrown.
             Err(GpuError::QueueBusy) => {
-                self.deposit_or_refuse(queue, region, list, (waits, 0), notes)
+                self.deposit_or_refuse(queue, region, list, (waits, cases), notes)
             }
             Err(error) => {
                 work.discard_list(self, list);
@@ -667,7 +804,7 @@ impl GpuDevice {
         self.drain_deposits(main);
         let waits = waits.get(..count).unwrap_or(&[]);
         if deposited == 0 {
-            self.send(main, region, list, waits, &[]);
+            self.send(main, region, list, (waits, 0), &[]);
         } else {
             self.deposit_or_refuse(main, region, list, (waits, deposited), &[]);
         }
@@ -756,11 +893,17 @@ impl GpuDevice {
         // Relaxed: published to the drainer by the queue, to `claim_image_cases` by the order
         // of the graph.
         case.word.store(PENDING, Ordering::Relaxed);
+        // The bits of the cuts owed its plan read, before the count goes up: a reader that
+        // counts it reads them.
+        let work = &self.image;
+        case.owed
+            .store(work.owed_read_of(queue).bits(), Ordering::Release);
         // Counted before it enters the queue: a count never under what the queue holds.
         deposits.pending.fetch_add(1, Ordering::SeqCst);
         deposits.pending_images.fetch_add(1, Ordering::SeqCst);
         if deposits.deposits.push(Deposit::Image(region)).is_err() {
             // Never: the queue has a place per case of image; undone all the same.
+            case.owed.store(0, Ordering::Release);
             deposits.pending.fetch_sub(1, Ordering::SeqCst);
             deposits.pending_images.fetch_sub(1, Ordering::SeqCst);
             if let Ok(mut load) = case.load.try_borrow_mut() {
@@ -772,6 +915,10 @@ impl GpuDevice {
             case.word.store(0, Ordering::Release);
             return false;
         }
+        // The cuts owed published once the deposit took its place in the queue.
+        #[cfg(test)]
+        work.stop_owed(self, queue, OwedStop::BeforePublication);
+        work.publish_owed(queue);
         // The barrier before the flag: whoever gives the flag or the token back passes its own
         // before rereading, so one of the two sees the other.
         fence(Ordering::SeqCst);
@@ -905,10 +1052,10 @@ impl GpuDevice {
 
     /// Submits the deposit of the case `index` of `queue`, then does what the node does around
     /// its submission: the seal of the region of the image, the word of the case written
-    /// last, which frees it, the counts, the ask of service; on a queue other than the main
-    /// one, it then resumes the main queue when an image is deposited there, which may wait for
-    /// this case. `false` when the token is held, or when a case the deposit waits for still
-    /// holds its list deposited: nothing changed.
+    /// last, which frees it, the counts, the ask of service; then it resumes every other native
+    /// queue, the main one or not, that holds a deposit of image, which may wait for this case.
+    /// `false` when the token is held, or when a case the deposit waits for still holds its list
+    /// deposited: nothing changed.
     fn submit_deposit(&self, queue: NativeQueue, deposits: &QueueDeposits, index: u32) -> bool {
         let Some(case) = deposits.images.get(widen(index)) else {
             return true;
@@ -947,33 +1094,43 @@ impl GpuDevice {
                 value
             }
             // The realization discarded the list: on the main queue, the region of its image is
-            // sealed as a list thrown.
+            // sealed as a list thrown; the cuts owed its plan read are given back first, before
+            // the case is freed and the count goes down, the count of the lifts raised.
             Err(error) => {
                 if queue == self.queues().native(QueueRole::Main) {
                     self.seal_thrown_region(index);
                 }
+                // Acquire: written before its count went up (release).
+                let owed = PassKinds::of_bits(case.owed.load(Ordering::Acquire));
+                self.image.lift_owed(queue, owed);
                 self.image.say_deposit_refused(error.code());
                 REFUSED
             }
         };
+        // Release: a reader that reads the case empty after the count reads the word after the
+        // giving back.
+        case.owed.store(0, Ordering::Release);
         // Release: whoever reads the case free (acquire) finds it given back, and the drainer
         // of the main queue its value or its refusal; the drainer touches it no more.
         case.word.store(word, Ordering::Release);
+        #[cfg(test)]
+        self.image.stop_owed(self, queue, OwedStop::BeforeCountDown);
         deposits.pending.fetch_sub(1, Ordering::SeqCst);
         deposits.pending_images.fetch_sub(1, Ordering::SeqCst);
+        #[cfg(test)]
+        self.image.stop_owed(self, queue, OwedStop::AfterCountDown);
         // Submitted or refused, the service is asked: what this case held is to give back.
         self.objects.ask_service();
-        let main = self.queues().native(QueueRole::Main);
-        if queue != main
-            && let Some(main_deposits) = self.background.queue(main)
-        {
-            // The barrier after the word: a drainer of the main queue that read the case still
-            // deposited passes its own before reading the mark, so one of the two sees the
-            // other.
-            fence(Ordering::SeqCst);
-            if main_deposits.pending_images.load(Ordering::SeqCst) != 0 {
-                main_deposits.resume.store(true, Ordering::SeqCst);
-                self.drain(main, main_deposits);
+        // The barrier after the word: a drainer of another queue that read the case still
+        // deposited passes its own before reading the mark, so one of the two sees the other.
+        fence(Ordering::SeqCst);
+        // Every other native queue that holds a deposit of image may wait for this case: it is
+        // resumed now, never left for the next image nor a service point.
+        for (rank, other) in self.background.queues.iter().enumerate() {
+            let other_queue = queue_at(rank);
+            if other_queue != queue && other.pending_images.load(Ordering::SeqCst) != 0 {
+                other.resume.store(true, Ordering::SeqCst);
+                self.drain(other_queue, other);
             }
         }
         true
@@ -1163,9 +1320,27 @@ impl GpuDevice {
         };
         let ticket = self.take_ticket(role, queue, deposits, case);
         let mut batch = NativeBatch::empty(BatchKind::Background, queue);
+        // A wait on its own native queue (a logical queue folded on it): the first pass begins
+        // with a cut, which the boundary lets the wait go for; the wait is kept all the same, for
+        // an empty batch or a first command of another kind (§3.9).
+        let own = waits
+            .get(..count)
+            .unwrap_or(&[])
+            .iter()
+            .any(|wait| wait.queue == queue);
+        let mut cuts = if own {
+            HeadCuts::AT_HEAD
+        } else {
+            HeadCuts::NONE
+        };
+        // The cuts owed to its queue, at its encoding (`docs/design/gpu.md` amendment 29 line 1
+        // (c)): its first tape marked towards the sorts owed; nothing erased.
+        let owed = self.image.owed_now(self, queue);
+        // One rank at most: never full.
+        let _ = cuts.add(0, owed);
         let report = self
             .backend_ref()
-            .encode(tapes, &self.handles(), 0, &mut batch);
+            .encode(tapes, &self.handles(), 0, cuts, &mut batch);
         if let Some(error) = report.refused {
             give_encoding_back(tapes);
             // A place per case: never full.
@@ -1183,6 +1358,11 @@ impl GpuDevice {
             region: lease,
             case,
         };
+        // What its tapes leave owed to its queue, lifted once it entered the queue of deposits.
+        let leaves = tapes.iter().fold(PassKinds::NONE, |owed, tape| {
+            let (serves, owes) = tape.kinds();
+            owed.followed_by(serves, owes)
+        });
         // Counted before it enters the queue: a count never under what the queue holds.
         deposits.pending.fetch_add(1, Ordering::SeqCst);
         if let Err(deposit) = deposits.deposits.push(Deposit::Background(deposit)) {
@@ -1206,6 +1386,11 @@ impl GpuDevice {
             let _ = deposits.free_tickets.push(case);
             return Err(GpuError::QueueBusy);
         }
+        // Counted first, lifted before its own drain: an image whose plan sees the lift finds the
+        // batch counted at its send and takes its place behind it.
+        #[cfg(test)]
+        self.image.stop_owed(self, queue, OwedStop::BeforeLift);
+        self.image.lift_owed(queue, leaves);
         // The barrier before the flag: whoever gives the flag or the token back passes its own
         // before rereading, so one of the two sees the other.
         fence(Ordering::SeqCst);
@@ -1370,6 +1555,22 @@ impl GpuDevice {
         }
     }
 
+    /// The sorts of the cuts owed the images deposited on `queue` and not submitted read, as a
+    /// reader reads them before the word (`docs/design/gpu.md` amendment 29 line 1 (c), order
+    /// (3)): the count of the images deposited (`Acquire`), then, when it is not zero, the case of
+    /// each region (`Acquire`). One atomic load when none is deposited.
+    pub(crate) fn owed_in_deposits(&self, queue: NativeQueue) -> PassKinds {
+        let Some(deposits) = self.background.queue(queue) else {
+            return PassKinds::NONE;
+        };
+        if deposits.pending_images.load(Ordering::Acquire) == 0 {
+            return PassKinds::NONE;
+        }
+        deposits.images.iter().fold(PassKinds::NONE, |owed, case| {
+            owed.with(PassKinds::of_bits(case.owed.load(Ordering::Acquire)))
+        })
+    }
+
     /// For the tests: the word of the case of image `region` of `queue`.
     #[cfg(test)]
     pub(crate) fn image_case_word(&self, queue: NativeQueue, region: u32) -> Option<u64> {
@@ -1532,6 +1733,67 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_claim_asks_no_more_than_the_case_bound() {
+        let options = crate::encode::tests::at_the_case_floor(DeviceOptions::default(), 3);
+        let device = device(&options);
+        let bound = device.image.case_bound;
+        // The bound `gpu.status` says, that of the options.
+        let status = crate::commands::status::encode_status_of(&device);
+        assert_eq!(status.case_bound, bound);
+        assert_eq!(
+            options.image_case_bound().map(core::num::NonZeroU32::get),
+            Ok(bound)
+        );
+        assert_eq!(status.image_cases, 3);
+        // A plan that wanted more parts than B: the claim asks B, no more.
+        device.image.last_parts.store(bound + 5, Ordering::Relaxed);
+        assert_eq!(device.claim_image_cases(0), Ok(()));
+        assert_eq!(reference(&device).parts_asked(), bound);
+        assert_eq!(device.image.reserved_parts.load(Ordering::Relaxed), bound);
+    }
+
+    #[test]
+    fn a_reservation_of_no_part_skips_the_image() {
+        let device = device(&DeviceOptions::default());
+        // The realization takes no part: the image is skipped as for a refusal, never
+        // planned on a part without its reserve.
+        reference(&device).reserve_at_most(0);
+        assert_eq!(
+            device.claim_image_cases(1),
+            Err(GpuError::PoolExhausted {
+                reservoir: "spare",
+                size: 0,
+            })
+        );
+        assert_eq!(device.background.skipped_images.load(Ordering::Relaxed), 1);
+        assert_eq!(device.image.region.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_refused_reservation_skips_the_image_before_its_recording() {
+        let device = device(&DeviceOptions::default());
+        assert_eq!(device.claim_image_cases(0), Ok(()));
+        // The realization finds no free reserve to exchange for a busy one.
+        reference(&device).reserve_at_most(crate::reference::ReferenceDevice::RESERVE_REFUSED);
+        assert_eq!(
+            device.claim_image_cases(1),
+            Err(GpuError::PoolExhausted {
+                reservoir: "spare",
+                size: 0,
+            })
+        );
+        assert_eq!(device.background.skipped_images.load(Ordering::Relaxed), 1);
+        // The region of the image refused is not written, and nothing was lent nor recorded.
+        assert_eq!(device.image.region.load(Ordering::Relaxed), 0);
+        assert!(device.take_back_image_tapes().is_none());
+        // Reserves free again: the next image is claimed.
+        reference(&device).reserve_at_most(crate::reference::ReferenceDevice::RESERVE_ALL);
+        assert_eq!(device.claim_image_cases(1), Ok(()));
+        assert_eq!(device.image.region.load(Ordering::Relaxed), 1);
+        assert_eq!(device.background.skipped_images.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn an_image_deposit_always_finds_its_case() {
         let options = DeviceOptions::default();
         let cases = options.objects.flight.images_in_flight_capacity;
@@ -1625,8 +1887,13 @@ pub(crate) mod tests {
             // Batches of the main queue take and give back every other case meanwhile.
             for _ in 0..rounds {
                 let mut batch = NativeBatch::empty(BatchKind::Image, main);
-                let report =
-                    reference(&device).encode(&[&transit], &device.handles(), 0, &mut batch);
+                let report = reference(&device).encode(
+                    &[&transit],
+                    &device.handles(),
+                    0,
+                    HeadCuts::NONE,
+                    &mut batch,
+                );
                 assert_eq!(report.refused, None);
                 let mut list = BatchList::with_capacity(1);
                 assert!(list.push(batch).is_ok());
@@ -1659,9 +1926,10 @@ pub(crate) mod tests {
         assert_eq!(device.drain_before_own(main), Ok(()));
         let tape = copy_tape(&device, each, copied);
         let mut batch = NativeBatch::empty(BatchKind::Image, main);
-        let report = device
-            .backend_ref()
-            .encode(&[&tape], &device.handles(), 0, &mut batch);
+        let report =
+            device
+                .backend_ref()
+                .encode(&[&tape], &device.handles(), 0, HeadCuts::NONE, &mut batch);
         assert_eq!(report.refused, None);
         let mut list = BatchList::with_capacity(1);
         assert!(list.push(batch).is_ok());
@@ -2112,15 +2380,12 @@ pub(crate) mod tests {
         assert_eq!(refused_images(&device), 0);
     }
 
-    /// One service point of `device`, in the order of that of the module: the deposits drained,
-    /// the objects served, the upload ring served (its background regions opened), the
-    /// deposits reread, its end.
+    /// One service point of `device`, outside the module (`conformance::service_point`), on a
+    /// device no module serves.
     pub(crate) fn service_point(device: &GpuDevice) {
-        device.drain_every_queue();
-        let _ = device.serve_objects();
-        let _ = device.serve_upload_ring(false);
-        device.reread_every_queue();
-        device.end_service_point();
+        if let Err(error) = crate::conformance::service_point(device) {
+            panic!("a service point outside the module: {error}");
+        }
     }
 
     /// The background submission of `tapes` on the main queue, without waits nor lease.
@@ -2425,8 +2690,13 @@ pub(crate) mod tests {
             let mut taken = BatchList::with_capacity(widen(image_cases));
             for _ in 0..image_cases {
                 let mut batch = NativeBatch::empty(BatchKind::Image, copy);
-                let report =
-                    reference(&device).encode(&[&transit], &device.handles(), 0, &mut batch);
+                let report = reference(&device).encode(
+                    &[&transit],
+                    &device.handles(),
+                    0,
+                    HeadCuts::NONE,
+                    &mut batch,
+                );
                 assert_eq!(
                     report.refused, None,
                     "every image case of the copy queue is free"

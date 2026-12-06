@@ -50,29 +50,28 @@ impl<D> Default for FrozenTable<D> {
 }
 
 impl<D: Declared> FrozenTable<D> {
-    /// The declarations of `entries` (declaration, module), in this order.
+    /// The declarations of `entries` (declaration, module), in this order. A type or a stable
+    /// name met twice is refused (`DuplicateType`), each found in a table filled on the way.
     pub(crate) fn new(entries: Vec<(&'static D, &'static str)>) -> Result<Self, EcsError> {
         let mut by_type: FastMap<TypeId, u16> = FastMap::default();
+        by_type.reserve(entries.len());
+        let mut by_name: FastMap<&'static str, u16> = FastMap::default();
+        by_name.reserve(entries.len());
         for (rank, &(decl, module)) in entries.iter().enumerate() {
             let at = u16::try_from(rank).map_err(|_| EcsError::Full)?;
-            let first = by_type
-                .get(&decl.value_type())
-                .map(|&first| usize::from(first))
-                .or_else(|| {
-                    let name = decl.desc().stable_name;
-                    entries
-                        .iter()
-                        .take(rank)
-                        .position(|(other, _)| other.desc().stable_name == name)
-                });
-            if let Some(first) = first {
+            let name = decl.desc().stable_name;
+            // Inserted at once: a refusal ends the table, the rank left in it does not matter.
+            let same_type = by_type.insert(decl.value_type(), at);
+            let same_name = by_name.insert(name, at);
+            if let Some(first) = same_type.or(same_name) {
                 return Err(EcsError::DuplicateType {
-                    name: decl.desc().stable_name,
-                    first: entries.get(first).map_or("", |(_, module)| module),
+                    name,
+                    first: entries
+                        .get(usize::from(first))
+                        .map_or("", |(_, module)| module),
                     second: module,
                 });
             }
-            by_type.insert(decl.value_type(), at);
         }
         Ok(Self { entries, by_type })
     }
@@ -153,5 +152,103 @@ impl<D: Declared> FrozenTable<D> {
                 Ok(())
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::any::TypeId;
+
+    use t3dd_reflect::{TypeDesc, ValueKind};
+
+    use super::{Declared, FrozenTable};
+    use crate::registry::error::EcsError;
+
+    /// A declaration of a test: a stable name and a type.
+    struct TestDecl {
+        desc: &'static TypeDesc,
+        value_type: fn() -> TypeId,
+    }
+
+    impl Declared for TestDecl {
+        fn desc(&self) -> &'static TypeDesc {
+            self.desc
+        }
+
+        fn value_type(&self) -> TypeId {
+            (self.value_type)()
+        }
+
+        fn same_declaration(&self, _other: &Self) -> bool {
+            true
+        }
+    }
+
+    static FIRST_DESC: TypeDesc = TypeDesc::opaque("test.first", ValueKind::Composite, None);
+    static SECOND_DESC: TypeDesc = TypeDesc::opaque("test.second", ValueKind::Composite, None);
+
+    static FIRST: TestDecl = TestDecl {
+        desc: &FIRST_DESC,
+        value_type: TypeId::of::<u8>,
+    };
+    static SECOND: TestDecl = TestDecl {
+        desc: &SECOND_DESC,
+        value_type: TypeId::of::<u16>,
+    };
+    /// Another type under the name of `FIRST`.
+    static FIRST_NAME_AGAIN: TestDecl = TestDecl {
+        desc: &FIRST_DESC,
+        value_type: TypeId::of::<u32>,
+    };
+    /// The type of `SECOND` under another name.
+    static SECOND_TYPE_AGAIN: TestDecl = TestDecl {
+        desc: &FIRST_DESC,
+        value_type: TypeId::of::<u16>,
+    };
+
+    #[test]
+    fn a_type_or_a_name_declared_twice_is_refused() -> Result<(), EcsError> {
+        let table = FrozenTable::new(vec![(&FIRST, "one"), (&SECOND, "two")])?;
+        assert_eq!(table.rank_of(TypeId::of::<u16>()), Some(1));
+        // The same name for another type, far from the first: the module of each named.
+        let refused = FrozenTable::new(vec![
+            (&FIRST, "one"),
+            (&SECOND, "two"),
+            (&FIRST_NAME_AGAIN, "three"),
+        ]);
+        assert_eq!(
+            refused.err(),
+            Some(EcsError::DuplicateType {
+                name: "test.first",
+                first: "one",
+                second: "three",
+            })
+        );
+        // The same type under another name: found by its type, first.
+        let refused = FrozenTable::new(vec![(&SECOND, "two"), (&SECOND_TYPE_AGAIN, "four")]);
+        assert_eq!(
+            refused.err(),
+            Some(EcsError::DuplicateType {
+                name: "test.first",
+                first: "two",
+                second: "four",
+            })
+        );
+        // The type of one declaration under the name of another: the type is found before
+        // the name, so the first is the module of the same type.
+        let refused = FrozenTable::new(vec![
+            (&FIRST, "one"),
+            (&SECOND, "two"),
+            (&SECOND_TYPE_AGAIN, "three"),
+        ]);
+        assert_eq!(
+            refused.err(),
+            Some(EcsError::DuplicateType {
+                name: "test.first",
+                first: "two",
+                second: "three",
+            })
+        );
+        Ok(())
     }
 }

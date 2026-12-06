@@ -29,7 +29,7 @@ use crate::change::log::{LOG_ACCOUNT, StructureLog};
 use crate::change::step::{NodeWrites, RunVersions};
 use crate::change::{VersionRange, WorldVersion};
 use crate::deferred::AuthorityCheck;
-use crate::deferred::batch::BatchCounters;
+use crate::deferred::batch::{BatchCounters, batch_budget_of};
 use crate::deferred::hooks::Hooks;
 use crate::deferred::lanes::{DeferredCells, RekeyedDeferred};
 use crate::deferred::plan::{ApplyRoom, ApplyState, MovedEntities};
@@ -154,6 +154,10 @@ pub(crate) struct WorldCells {
     /// The same, with the authority and the switch of the predicted entities, which a world in
     /// `remote` reads in its plan too.
     pub(crate) replayed_remote: BitSet,
+    /// The keys of `Authority` and of `Predicted` in this build: what the plan of a world in
+    /// `remote` reads, found once.
+    pub(crate) authority_key: Option<ComponentKey>,
+    pub(crate) predicted_key: Option<ComponentKey>,
     /// The key of the companion of each type, by key (docs/design/ecs.md amendment 27 point
     /// 15): `None` for a type without one, read only for a type whose declaration has one.
     pub(crate) companions: Box<[Option<ComponentKey>]>,
@@ -289,6 +293,10 @@ pub struct World {
     /// The steps the structure log keeps: the window of the rules applied, the value written
     /// or the rule `auto` on the backlog of the track (`EcsRules::log_window`).
     pub(crate) log_window: u32,
+    /// The budget of the clock of a creation batch, in nanoseconds
+    /// (`ecs.apply.batch_budget_fraction` of the nominal step of the rules applied): computed
+    /// each time the world takes rules (`World::new`, `take_rules`), read by each batch.
+    pub(crate) batch_budget: u64,
     observers: Vec<Registered>,
     /// The versions of the step open, if one is: shares are refused inside one.
     pub(crate) step: Option<VersionRange>,
@@ -313,8 +321,14 @@ pub struct World {
     /// an observer that destroys works on its own list. One destroyed is no longer live, so
     /// that a second mention of it is skipped.
     cascade: Vec<EntityHandle>,
-    /// The sources of a target being destroyed, for the cleaning of its links.
-    sources: Vec<EntityHandle>,
+    /// The types of link whose store holds something when a destruction or a passage starts:
+    /// the only ones it asks about its entities.
+    pub(crate) live_relations: Vec<ComponentKey>,
+    /// Of `live_relations`, the types of link that destroy their source with their target,
+    /// judged once: the only ones a cascade is found by.
+    live_destroying: Vec<ComponentKey>,
+    /// The keyed types whose store holds something when a destruction or a passage starts.
+    pub(crate) live_keyed: Vec<ComponentKey>,
     /// The records of a destruction or of a batch, taken out of the world while the observers
     /// read them.
     pub(crate) records: Vec<StructureRecord>,
@@ -504,6 +518,8 @@ impl World {
             declare_account(ENTITIES_ACCOUNT).map_err(|_| EcsError::NoMemoryAccount)?;
         let log_account = declare_account(LOG_ACCOUNT).map_err(|_| EcsError::NoMemoryAccount)?;
         let tables = TypeTables::of(types)?;
+        let relation_count = tables.relations_by_name.len();
+        let keyed_count = tables.keyed_keys.len();
         let mut keyed = Vec::with_capacity(types.len());
         let mut pairs = Vec::with_capacity(types.len());
         for key in types.keys() {
@@ -541,6 +557,8 @@ impl World {
             keyed_keys: tables.keyed_keys,
             replayed_remote: tables.replayed_remote,
             replayed: tables.replayed,
+            authority_key: tables.authority_key,
+            predicted_key: tables.predicted_key,
             companions: tables.companions,
             outside_by_name: tables.outside_by_name,
             identity_order: AtomicRefCell::new(Vec::new()),
@@ -572,6 +590,7 @@ impl World {
             rules,
             given: rules,
             log_window: rules.log_window(),
+            batch_budget: batch_budget_of(&rules),
             observers: Vec::new(),
             step: None,
             version: 0,
@@ -585,7 +604,11 @@ impl World {
             wanting: Vec::with_capacity(types.len()),
             inserting: Vec::with_capacity(types.len()),
             cascade: Vec::new(),
-            sources: Vec::new(),
+            // Of the types of link and the keyed types at most: room made once, made again
+            // by `rekey`.
+            live_relations: Vec::with_capacity(relation_count),
+            live_destroying: Vec::with_capacity(relation_count),
+            live_keyed: Vec::with_capacity(keyed_count),
             records: Vec::new(),
             doomed: BitSet::with_capacity(0),
             apply: ApplyState::default(),
@@ -1178,7 +1201,9 @@ impl World {
     ) -> Result<(), EcsError> {
         let Self {
             cells,
-            sources,
+            live_relations,
+            live_destroying,
+            live_keyed,
             doomed,
             version,
             apply,
@@ -1186,6 +1211,29 @@ impl World {
         } = self;
         let cells: &WorldCells = cells;
         let mut change = cells.stores.begin_change(*version)?;
+        // The types of link and the keyed types whose store holds something, judged once for
+        // the cascade: a destruction never fills an empty store, so an empty one is never
+        // asked about an entity. Of the links, those that destroy their source, judged once
+        // as well: the only ones the cascade is found by.
+        live_relations.clear();
+        live_destroying.clear();
+        for &relation in cells.relations_by_name.iter() {
+            if cells.pairs(relation)?.shared()?.len() != 0 {
+                live_relations.push(relation);
+                let destroys = cells.types.decl(relation)?.relation.is_some_and(|rule| {
+                    rule.on_target_destroyed == OnTargetDestroyed::DestroySource
+                });
+                if destroys {
+                    live_destroying.push(relation);
+                }
+            }
+        }
+        live_keyed.clear();
+        for &key in cells.keyed_keys.iter() {
+            if cells.keyed(key)?.shared()?.len() != 0 {
+                live_keyed.push(key);
+            }
+        }
         let end = usize::try_from(cells.entities()?.end()).unwrap_or(usize::MAX);
         if doomed.capacity() < end {
             *doomed = BitSet::with_capacity(end.next_power_of_two());
@@ -1195,13 +1243,9 @@ impl World {
         let mut next = 0;
         while let Some(&source_of_cascade) = cascade.get(next) {
             next += 1;
-            for &relation in cells.relations_by_name.iter() {
-                let rule = cells.types.decl(relation)?.relation;
-                if rule.map(|rule| rule.on_target_destroyed)
-                    != Some(OnTargetDestroyed::DestroySource)
-                {
-                    continue;
-                }
+            for &relation in live_destroying.iter() {
+                #[cfg(test)]
+                destroy_counts::add_cascade_link();
                 cells
                     .pairs(relation)?
                     .shared()?
@@ -1219,59 +1263,74 @@ impl World {
             change.hold(archetypes.get(location.archetype)?.columns())?;
         }
         let mut lists = Leaving {
-            sources,
             records,
             moved: &mut apply.moved,
         };
+        let asked = Asked {
+            relations: live_relations,
+            keyed: live_keyed,
+        };
         for &doomed in cascade.iter() {
-            destroy_one(cells, &mut change, &archetypes, &mut lists, doomed, None)?;
+            destroy_one(
+                cells,
+                &mut change,
+                &archetypes,
+                &mut lists,
+                asked,
+                doomed,
+                None,
+            )?;
         }
         Ok(())
     }
 
     /// Takes the entities of `all` out of the world without their cascade, under one change
-    /// for them all, the columns of an archetype held once: their links cleaned, their values
-    /// moved into the columns their target gives (dropped for a type it has none for), their
-    /// indexes freed; their records added to `records`, for one notice of the whole passage
-    /// (`World::extract`).
+    /// for them all: their links cleaned, their values moved into the columns their target
+    /// gives (dropped for a type it has none for), their indexes freed; their records added to
+    /// `records`, for one notice of the whole passage (`World::extract`). The columns of each
+    /// archetype of `archetypes`, every archetype of the entities of `all` named once, are held
+    /// once, before the first entity leaves: a store borrowed elsewhere refuses the passage
+    /// (`Busy`) before anything moves. Of the keyed stores and the stores of links, only those
+    /// of `keyed` and `relations` are asked about each entity: those the caller found holding
+    /// something, the links in the order of the names (a passage never fills an empty store).
     pub(crate) fn take_out_all(
         &mut self,
         all: &mut dyn TakeOutAll,
+        archetypes: &[ArchetypeId],
+        relations: &[ComponentKey],
+        keyed: &[ComponentKey],
         records: &mut Vec<StructureRecord>,
     ) -> Result<(), EcsError> {
         let Self {
             cells,
-            sources,
             version,
             apply,
             ..
         } = self;
         let cells: &WorldCells = cells;
         let mut change = cells.stores.begin_change(*version)?;
-        let archetypes = cells.archetypes()?;
+        let graph = cells.archetypes()?;
+        for &archetype in archetypes {
+            change.hold(graph.get(archetype)?.columns())?;
+        }
+        let asked = Asked { relations, keyed };
         let mut lists = Leaving {
-            sources,
             records,
             moved: &mut apply.moved,
         };
-        let mut held = None;
         for at in 0..all.count() {
             let entity = all.entity(at).ok_or(EcsError::NoSuchRow)?;
-            let location = cells.entities()?.locate(entity)?;
-            if held != Some(location.archetype) {
-                change.hold(archetypes.get(location.archetype)?.columns())?;
-                held = Some(location.archetype);
-            }
             let target = all.target(at)?;
             destroy_one(
                 cells,
                 &mut change,
-                &archetypes,
+                &graph,
                 &mut lists,
+                asked,
                 entity,
                 Some(target),
             )?;
-            all.left(cells)?;
+            all.left()?;
         }
         Ok(())
     }
@@ -1561,14 +1620,10 @@ impl World {
     /// creation, sized once by the count of types, stays: a creation never allocates it.
     fn trim_buffers(&mut self) -> Result<u64, EcsError> {
         let handle = size_of::<EntityHandle>();
-        let mut given_back = capacity_bytes(self.cascade.capacity(), handle)
-            .saturating_add(capacity_bytes(self.sources.capacity(), handle))
-            .saturating_add(capacity_bytes(
-                self.records.capacity(),
-                size_of::<StructureRecord>(),
-            ));
+        let mut given_back = capacity_bytes(self.cascade.capacity(), handle).saturating_add(
+            capacity_bytes(self.records.capacity(), size_of::<StructureRecord>()),
+        );
         self.cascade = Vec::new();
-        self.sources = Vec::new();
         self.records = Vec::new();
         let mut order = self.cells.identity_order.exclusive()?;
         given_back = given_back.saturating_add(capacity_bytes(
@@ -1713,11 +1768,12 @@ impl World {
         Ok(())
     }
 
-    /// The rules `rules` become the world's: the window of its log, and the two values a
-    /// share reads in parallel, written here, at the boundary.
+    /// The rules `rules` become the world's: the window of its log, the budget of a creation
+    /// batch, and the two values a share reads in parallel, written here, at the boundary.
     fn take_rules(&mut self, rules: EcsRules) {
         self.rules = rules;
         self.log_window = rules.log_window();
+        self.batch_budget = batch_budget_of(&rules);
         self.cells
             .spare_per_column
             .store(rules.chunk_spare_per_column, Ordering::Relaxed);
@@ -1798,28 +1854,69 @@ impl World {
     }
 }
 
-/// The lists a destruction writes: the sources of a target (kept between two), the records,
-/// and the entities that changed place.
+/// The lists a destruction writes: the records, and the entities that changed place.
 struct Leaving<'a> {
-    sources: &'a mut Vec<EntityHandle>,
     records: &'a mut Vec<StructureRecord>,
     moved: &'a mut MovedEntities,
 }
 
+/// The stores outside the archetypes a destruction asks about each entity that leaves: of the
+/// types of link and the keyed types of the world, only those whose store holds something
+/// when the destruction or the passage starts (neither ever fills an empty store).
+#[derive(Clone, Copy)]
+struct Asked<'a> {
+    relations: &'a [ComponentKey],
+    keyed: &'a [ComponentKey],
+}
+
+/// The stores a destruction asks about an entity that leaves, on the thread that destroys:
+/// what the tests count.
+#[cfg(test)]
+pub(crate) mod destroy_counts {
+    use core::cell::Cell;
+
+    thread_local! {
+        /// The keyed stores and stores of links asked about an entity that leaves.
+        static STORES_ASKED: Cell<u64> = const { Cell::new(0) };
+        /// The types of link asked about an entity of a cascade to find the cascade.
+        static CASCADE_LINKS_ASKED: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// One more store asked.
+    pub(super) fn add() {
+        STORES_ASKED.with(|count| count.set(count.get().saturating_add(1)));
+    }
+
+    /// The count of stores asked, set back to zero.
+    pub(crate) fn take() -> u64 {
+        STORES_ASKED.with(|count| count.replace(0))
+    }
+
+    /// One more type of link asked to find a cascade.
+    pub(super) fn add_cascade_link() {
+        CASCADE_LINKS_ASKED.with(|count| count.set(count.get().saturating_add(1)));
+    }
+
+    /// The count of types of link asked to find a cascade, set back to zero.
+    pub(super) fn take_cascade_links() -> u64 {
+        CASCADE_LINKS_ASKED.with(|count| count.replace(0))
+    }
+}
+
 /// Destroys one entity of a cascade held by `change`: its records written into the records of
 /// `lists`, the entity that takes its row into its moves. Of the stores outside the archetype,
-/// only the keyed stores and the stores of links are read, never the other types; each in
-/// shared mode, and borrowed to write only when the entity is in it.
+/// only those of `asked` are read, never the other types; each in shared mode, and borrowed to
+/// write only when the entity is in it.
 fn destroy_one(
     cells: &WorldCells,
     change: &mut Change<'_>,
     archetypes: &ArchetypeGraph,
     lists: &mut Leaving<'_>,
+    asked: Asked<'_>,
     entity: EntityHandle,
     mut target: Option<&mut dyn RowTarget>,
 ) -> Result<(), EcsError> {
     let Leaving {
-        sources,
         records,
         moved: moved_list,
     } = lists;
@@ -1833,8 +1930,10 @@ fn destroy_one(
         0,
     ));
     // First every pair the entity is the source of, type by type in the order of the names.
-    for &relation in cells.relations_by_name.iter() {
+    for &relation in asked.relations {
         let cell = cells.pairs(relation)?;
+        #[cfg(test)]
+        destroy_counts::add();
         if !cell.shared()?.has_targets(entity) {
             continue;
         }
@@ -1851,14 +1950,13 @@ fn destroy_one(
     }
     // Then, type by type, the pairs that target it: the rule of the type applies (a source to
     // destroy is in the cascade already).
-    for &relation in cells.relations_by_name.iter() {
+    for &relation in asked.relations {
         let cell = cells.pairs(relation)?;
+        #[cfg(test)]
+        destroy_counts::add();
         if !cell.shared()?.has_sources(entity) {
             continue;
         }
-        let mut pairs = cell.exclusive()?;
-        sources.clear();
-        pairs.sources_of(entity, &mut |source, _| sources.push(source));
         let rule = cells
             .types
             .decl(relation)?
@@ -1866,27 +1964,23 @@ fn destroy_one(
             .map_or(OnTargetDestroyed::Remove, |relation| {
                 relation.on_target_destroyed
             });
-        for &source in sources.iter() {
-            match rule {
-                OnTargetDestroyed::Remove | OnTargetDestroyed::DestroySource => {
-                    pairs.unlink(source, entity);
-                }
-                OnTargetDestroyed::KeepDangling => {
-                    pairs.dangle(source, entity);
-                }
-            }
-            records.extend(link_records(
-                source,
-                entity,
-                relation,
-                StructureKind::Unrelate,
-            ));
-        }
+        // Each pair taken out of the ring of the target, in its order.
+        cell.exclusive()?
+            .release_target(entity, rule, &mut |source| {
+                records.extend(link_records(
+                    source,
+                    entity,
+                    relation,
+                    StructureKind::Unrelate,
+                ));
+            });
         change.touch(&[relation]);
     }
     // The keyed stores: an empty one is skipped, the others read in shared mode first.
-    for &key in cells.keyed_keys.iter() {
+    for &key in asked.keyed {
         let cell = cells.keyed(key)?;
+        #[cfg(test)]
+        destroy_counts::add();
         {
             let store = cell.shared()?;
             if store.len() == 0 || store.value(entity).is_none() {
@@ -2995,12 +3089,13 @@ fn unstage_all(cells: &WorldCells, change: &mut Change<'_>, staged: &[ComponentK
 
 /// The types a world in `remote` replays at once (`WorldCells::replayed_remote`): those of
 /// `replayed`, the authority and the switch of the predicted entities.
-fn replayed_remote(replayed: &BitSet, types: &FrozenTypes) -> BitSet {
+fn replayed_remote(
+    replayed: &BitSet,
+    authority: Option<ComponentKey>,
+    predicted: Option<ComponentKey>,
+) -> BitSet {
     let mut remote = replayed.clone();
-    for key in [types.key_of::<Authority>(), types.key_of::<Predicted>()]
-        .into_iter()
-        .flatten()
-    {
+    for key in authority.into_iter().chain(predicted) {
         remote.insert(key.index());
     }
     remote
@@ -3015,6 +3110,8 @@ struct TypeTables {
     keyed_keys: Box<[ComponentKey]>,
     replayed: BitSet,
     replayed_remote: BitSet,
+    authority_key: Option<ComponentKey>,
+    predicted_key: Option<ComponentKey>,
     companions: Box<[Option<ComponentKey>]>,
     outside_by_name: Box<[ComponentKey]>,
 }
@@ -3062,12 +3159,16 @@ impl TypeTables {
         relations.sort_unstable_by_key(|key| types.name_of(*key));
         let mut outside: Vec<ComponentKey> = keyed_keys.iter().chain(&relations).copied().collect();
         outside.sort_unstable_by_key(|key| types.name_of(*key));
+        let authority_key = types.key_of::<Authority>();
+        let predicted_key = types.key_of::<Predicted>();
         Ok(Self {
             stable_key,
             relations_by_name: relations.into_boxed_slice(),
             keyed_keys: keyed_keys.into_boxed_slice(),
-            replayed_remote: replayed_remote(&replayed, types),
+            replayed_remote: replayed_remote(&replayed, authority_key, predicted_key),
             replayed,
+            authority_key,
+            predicted_key,
             companions: companions.into_boxed_slice(),
             outside_by_name: outside.into_boxed_slice(),
         })
@@ -3080,6 +3181,8 @@ impl TypeTables {
         cells.keyed_keys = self.keyed_keys;
         cells.replayed = self.replayed;
         cells.replayed_remote = self.replayed_remote;
+        cells.authority_key = self.authority_key;
+        cells.predicted_key = self.predicted_key;
         cells.companions = self.companions;
         cells.outside_by_name = self.outside_by_name;
     }
@@ -3118,6 +3221,11 @@ struct Rekeyed {
     staged: Vec<ComponentKey>,
     wanting: Vec<(ComponentKey, &'static ComponentDecl)>,
     inserting: Vec<Inserting>,
+    /// The room of the lists a destruction fills, for the count of the new types of link and
+    /// keyed types.
+    live_relations: Vec<ComponentKey>,
+    live_destroying: Vec<ComponentKey>,
+    live_keyed: Vec<ComponentKey>,
     /// The room of the lists of the plan of application at the new keys, for a world that
     /// applied deferred changes already.
     apply_room: Option<ApplyRoom>,
@@ -3157,6 +3265,9 @@ impl Rekeyed {
             world.rules.events_retention_steps,
         )?;
         let tables = TypeTables::of(types)?;
+        let live_relations = Vec::with_capacity(tables.relations_by_name.len());
+        let live_destroying = Vec::with_capacity(tables.relations_by_name.len());
+        let live_keyed = Vec::with_capacity(tables.keyed_keys.len());
         let page_bytes = world.rules.facts.page_bytes;
         let account = cells.stores.account();
         let mut keyed = Vec::with_capacity(types.len());
@@ -3182,6 +3293,9 @@ impl Rekeyed {
             staged: Vec::with_capacity(types.len()),
             wanting: Vec::with_capacity(types.len()),
             inserting: Vec::with_capacity(types.len()),
+            live_relations,
+            live_destroying,
+            live_keyed,
             apply_room: world.apply.room_for(types.len()),
         })
     }
@@ -3258,6 +3372,9 @@ impl World {
             staged,
             wanting,
             inserting,
+            live_relations,
+            live_destroying,
+            live_keyed,
             apply_room,
         } = made;
         let archetype_count = u32::try_from(archetypes.len()).unwrap_or(u32::MAX);
@@ -3281,6 +3398,9 @@ impl World {
         self.staged = staged;
         self.wanting = wanting;
         self.inserting = inserting;
+        self.live_relations = live_relations;
+        self.live_destroying = live_destroying;
+        self.live_keyed = live_keyed;
         if let Some(room) = apply_room {
             self.apply.rekey(&map, room);
         }
@@ -3742,9 +3862,11 @@ mod tests {
     use crate::change::step::{NodeRewind, next_test_time};
     use crate::change::{VersionRange, WorldVersion};
     use crate::registry::error::RekeyRefusal;
+    use crate::registry::rules::test_facts;
     use crate::{
-        Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, GroupKey,
-        ReflectedValues, TypeRegistry, World,
+        Component, ComponentDecl, ComponentSet, EcsError, EcsRules, EntityHandle, GroupKey,
+        OnTargetDestroyed, ReflectedValues, RelationDecl, RelationTargets, Storage, TypeRegistry,
+        World,
     };
 
     /// A position: a value of a column.
@@ -3788,17 +3910,16 @@ mod tests {
 
     /// A world of the module `move`, on a machine of a cache of 128 KiB.
     fn move_world() -> Result<World, EcsError> {
+        world_of(&[&MOVE_TYPES])
+    }
+
+    /// A world of the modules `sets`, on a machine of a cache of 128 KiB.
+    fn world_of(sets: &[&'static ComponentSet]) -> Result<World, EcsError> {
         let mut registry = TypeRegistry::new();
-        registry.declare(&MOVE_TYPES);
-        let facts = EcsFacts {
-            l1d_bytes: Some(128 * 1024),
-            page_bytes: 4 * 1024,
-            allowed_bytes: 16 << 30,
-            returns_to_system: true,
-            memory_budget_bytes: 8 << 30,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        };
+        for &set in sets {
+            registry.declare(set);
+        }
+        let facts = test_facts();
         World::new(&registry.freeze()?, &EcsRules::with_rules(facts))
     }
 
@@ -3934,6 +4055,29 @@ mod tests {
         Ok(())
     }
 
+    /// The budget of a creation batch follows the step and the fraction the world takes: a new
+    /// rate moves it, and new rules of another share move it too.
+    #[test]
+    fn the_budget_of_a_batch_follows_the_step_taken() -> Result<(), EcsError> {
+        let mut world = move_world()?;
+        let rules = *world.rules();
+        let fraction = rules.apply_batch_budget_fraction;
+        let step = rules.facts.step_nanos;
+        let budget_at = crate::registry::rules::fraction_of;
+        assert_eq!(world.batch_budget, budget_at(step, fraction));
+        // Another rate: the budget follows it.
+        let half = step / 2;
+        world.apply_step_facts(t3dd_base::NanoDuration(half), rules.facts.max_backlog_ticks)?;
+        assert_eq!(world.batch_budget, budget_at(half, fraction));
+        assert_ne!(world.batch_budget, budget_at(step, fraction));
+        // Another share of the step, through the rules: the budget follows it.
+        let mut wider = *world.rules();
+        wider.apply_batch_budget_fraction = 0.5;
+        world.apply_rules(&wider)?;
+        assert_eq!(world.batch_budget, budget_at(half, 0.5));
+        Ok(())
+    }
+
     /// A node bound before the types took new keys, and kept, is forgotten by the world: a
     /// step abandoned after tells it nothing (what it gives back is of the old keys), and it
     /// cannot be bound again (`ecs.types_changed`).
@@ -3957,13 +4101,21 @@ mod tests {
     }
 
     /// An application begun waits for its end before new keys: refused `DeferredPending`
-    /// while its plan waits for its node "entities and log", whatever the lanes hold.
+    /// while its plan waits for its node "entities and log", whatever the lanes hold. The
+    /// record planned leaves nothing in the lanes nor in the stores: the destruction of an
+    /// entity already gone (a point with nothing recorded has no plan, and begins nothing).
     #[test]
     fn a_rekey_waits_for_an_application_begun() -> Result<(), EcsError> {
         let mut world = move_world()?;
         let mut registry = TypeRegistry::new();
         registry.declare(&MOVE_TYPES);
         let types = registry.freeze()?;
+        world.set_lanes(1)?;
+        let writer = world.add_writer(crate::deferred::SystemId(t3dd_tasks::NodeRank(1)))?;
+        let gone = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(1.0))]))?;
+        world.destroy_now(gone)?;
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| deferred.destroy(gone))?;
         world.plan_application()?;
         assert!(!world.cells.deferred.pending());
         assert_eq!(
@@ -3975,6 +4127,195 @@ mod tests {
         );
         world.end_application(false)?;
         world.rekey(&types)?;
+        Ok(())
+    }
+
+    /// A link that destroys its source with its target.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "fall.hold")]
+    struct Hold;
+
+    impl Component for Hold {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Hold>().with_relation(
+            RelationDecl::unordered(RelationTargets::Many, OnTargetDestroyed::DestroySource),
+        );
+    }
+
+    /// A link that is only removed with its target, whose store stays empty here.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "fall.tie")]
+    struct Tie;
+
+    impl Component for Tie {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Tie>().with_relation(
+            RelationDecl::unordered(RelationTargets::Many, OnTargetDestroyed::Remove),
+        );
+    }
+
+    /// A keyed type, whose store stays empty unless a test fills it.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "fall.memo")]
+    struct Memo(u32);
+
+    impl Component for Memo {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Memo>().with_storage(Storage::Keyed);
+    }
+
+    static FALL_TYPES: ComponentSet = ComponentSet {
+        module: "fall",
+        components: &[Hold::DECL, Tie::DECL, Memo::DECL],
+    };
+
+    /// A cascade of `count` entities, each the source of a link of holding to the one before:
+    /// the first, destroyed, takes all the others with it.
+    fn chain(world: &mut World, count: u32) -> Result<Vec<EntityHandle>, EcsError> {
+        let hold = world
+            .types()
+            .key_of::<Hold>()
+            .ok_or(EcsError::UnknownType)?;
+        let mut chain: Vec<EntityHandle> = Vec::new();
+        for _ in 0..count {
+            let entity = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(1.0))]))?;
+            if let Some(&target) = chain.last() {
+                world.relate_now(hold, entity, target, &Hold)?;
+            }
+            chain.push(entity);
+        }
+        Ok(chain)
+    }
+
+    /// A destruction asks about the entities of its cascade only the stores that hold
+    /// something when it starts: never an empty keyed store or store of links, however many
+    /// types the world has.
+    #[test]
+    fn a_cascade_never_asks_an_empty_store() -> Result<(), EcsError> {
+        let count = 12_u32;
+        for filled in [false, true] {
+            let mut world = world_of(&[&MOVE_TYPES, &FALL_TYPES])?;
+            let cascade = chain(&mut world, count)?;
+            // An entity out of the cascade: the memos hold something only on it.
+            let besides = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(2.0))]))?;
+            if filled {
+                world.insert_now(besides, Memo(1))?;
+            }
+            super::destroy_counts::take();
+            if let Some(&root) = cascade.first() {
+                world.destroy_now(root)?;
+            }
+            // The links of holding, asked twice about each entity (as a source, as a
+            // target); the memos once, when they hold something; the ties never.
+            let asked = if filled { 3 } else { 2 } * u64::from(count);
+            assert_eq!(super::destroy_counts::take(), asked, "filled {filled}");
+            for &entity in &cascade {
+                assert!(world.cells.entities()?.locate(entity).is_err());
+            }
+            assert!(world.cells.entities()?.locate(besides).is_ok());
+        }
+        Ok(())
+    }
+
+    /// A second link that destroys its source with its target.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "bind.clasp")]
+    struct Clasp;
+
+    impl Component for Clasp {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Clasp>().with_relation(
+            RelationDecl::unordered(RelationTargets::Many, OnTargetDestroyed::DestroySource),
+        );
+    }
+
+    /// A second link that is only removed with its target.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "bind.strap")]
+    struct Strap;
+
+    impl Component for Strap {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Strap>().with_relation(
+            RelationDecl::unordered(RelationTargets::Many, OnTargetDestroyed::Remove),
+        );
+    }
+
+    /// A second keyed type.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "bind.mark")]
+    struct Mark(u32);
+
+    impl Component for Mark {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Mark>().with_storage(Storage::Keyed);
+    }
+
+    static BIND_TYPES: ComponentSet = ComponentSet {
+        module: "bind",
+        components: &[Clasp::DECL, Strap::DECL, Mark::DECL],
+    };
+
+    /// A chain of `count` entities (`chain`), each also tied to the one before and holding a
+    /// memo; with `bound`, each also clasped and strapped to the one before and holding a mark.
+    /// The first, destroyed, takes all the others with it.
+    fn knot(world: &mut World, count: u32, bound: bool) -> Result<EntityHandle, EcsError> {
+        let types = world.types().clone();
+        let key = |decl| types.key_of_decl(decl).ok_or(EcsError::UnknownType);
+        let chain = chain(world, count)?;
+        let tie = key(Tie::DECL)?;
+        for (at, &entity) in chain.iter().enumerate() {
+            world.insert_now(entity, Memo(1))?;
+            if bound {
+                world.insert_now(entity, Mark(1))?;
+            }
+            let Some(&target) = at.checked_sub(1).and_then(|before| chain.get(before)) else {
+                continue;
+            };
+            world.relate_now(tie, entity, target, &Tie)?;
+            if bound {
+                world.relate_now(key(Clasp::DECL)?, entity, target, &Clasp)?;
+                world.relate_now(key(Strap::DECL)?, entity, target, &Strap)?;
+            }
+        }
+        chain.first().copied().ok_or(EcsError::NoSuchRow)
+    }
+
+    /// A cascade is found by the links that destroy their source alone, their rule judged once
+    /// for the destruction: a link that is only removed with its target, though its store
+    /// holds something, is never asked about an entity to find the cascade.
+    #[test]
+    fn a_cascade_is_found_by_the_links_that_destroy_alone() -> Result<(), EcsError> {
+        let mut world = world_of(&[&MOVE_TYPES, &FALL_TYPES])?;
+        let count = 8_u32;
+        let root = knot(&mut world, count, false)?;
+        super::destroy_counts::take_cascade_links();
+        world.destroy_now(root)?;
+        // The links of holding, asked once about each entity of the cascade; the ties never.
+        assert_eq!(
+            super::destroy_counts::take_cascade_links(),
+            u64::from(count)
+        );
+        assert!(world.cells.entities()?.locate(root).is_err());
+        Ok(())
+    }
+
+    /// The lists a destruction fills are made again for the types of link and the keyed types
+    /// of new keys: the first destruction after a rekey that adds such types, with something
+    /// in each of their stores, allocates nothing.
+    #[test]
+    fn a_destruction_after_a_rekey_that_adds_types_allocates_nothing() -> Result<(), EcsError> {
+        let mut world = world_of(&[&MOVE_TYPES, &FALL_TYPES])?;
+        // Every other list of a destruction given its room, by a larger knot.
+        let root = knot(&mut world, 16, false)?;
+        world.destroy_now(root)?;
+        let mut registry = TypeRegistry::new();
+        registry.declare(&MOVE_TYPES);
+        registry.declare(&FALL_TYPES);
+        registry.declare(&BIND_TYPES);
+        world.rekey(&registry.freeze()?)?;
+        let root = knot(&mut world, 4, true)?;
+        let mut outcome = Ok(());
+        let counted = allocation_counter::measure(|| outcome = world.destroy_now(root));
+        outcome?;
+        assert_eq!(counted.count_total, 0);
+        assert!(world.cells.entities()?.locate(root).is_err());
         Ok(())
     }
 }

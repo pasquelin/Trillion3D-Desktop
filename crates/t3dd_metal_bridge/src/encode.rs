@@ -35,6 +35,7 @@ use crossbeam_queue::ArrayQueue;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
+use objc2_foundation::NSRange;
 use objc2_metal::{
     MTL4CommandAllocator, MTL4CommandBuffer, MTL4CommandEncoder, MTL4CommandQueue,
     MTL4CommitFeedback, MTL4CommitOptions, MTL4ComputeCommandEncoder, MTL4RenderCommandEncoder,
@@ -70,13 +71,26 @@ pub(crate) const APPLE_BUFFER_COPY_ALIGNMENT: u64 = 4;
 /// Fixed (standard): the multiple of bytes the offset in the buffer of a copy from a texture to a
 /// buffer keeps, on top of the size of a pixel (`docs/design/gpu.md` §9; *Metal Feature Set
 /// Tables*, page 8, "Buffer alignment for copying an existing texture to a buffer": 16 bytes,
-/// Apple3 to Apple11, read).
-pub(crate) const APPLE_TEXTURE_TO_BUFFER_ALIGNMENT: u64 = 16;
+/// Apple3 to Apple11, read). Public: the backend gives it as the step of the offset of a copy from
+/// a texture to a buffer of its limits (`docs/design/gpu.md` amendment 29 line 2).
+pub const APPLE_TEXTURE_TO_BUFFER_ALIGNMENT: u64 = 16;
+
+/// Fixed (standard): the multiple of bytes the start and the length of the range of a fill keep
+/// (`docs/design/gpu.md` amendment 10 line 206; page `fillBuffer(_:range:value:)`: "on macOS … a
+/// multiple of 4", read on 2026-12-01). The strictest value holds everywhere: a binary built for
+/// iOS may run on macOS.
+const APPLE_BUFFER_FILL_ALIGNMENT: u64 = 4;
 
 /// Fixed (standard): the color targets of one render pass descriptor (`docs/design/gpu.md` §9;
 /// *Metal Feature Set Tables*, page 8, "Maximum number of color render targets per render pass
-/// descriptor": 8, Apple2 to Apple11, read); it bounds the index of an attachment (P40).
-const APPLE_COLOR_TARGETS_PER_PASS: usize = 8;
+/// descriptor": 8, Apple2 to Apple11, read); it bounds the index of an attachment (P40). Public:
+/// the backend bounds the color attachments of a pass by it (`docs/design/gpu.md` amendment 21
+/// line 4).
+pub const APPLE_COLOR_TARGETS_PER_PASS: usize = 8;
+
+/// Fixed (structure): the axes of a texel of a 2D texture, column then row: the length of an
+/// origin and of an extent of a copy.
+const TEXEL_AXES: usize = 2;
 
 /// Fixed (structure): the color attachment a clearing pass writes: the first.
 const CLEARED_ATTACHMENT: usize = 0;
@@ -357,6 +371,12 @@ struct BatchParts {
     /// counts (`gpu.pool_dropped_in_flight` in play, the objects kept at close once its
     /// destruction began), reached by their death alone.
     in_flight_parts: Arc<InFlightParts>,
+    /// The event a hold of a test of another crate makes the batch of these parts wait for
+    /// ([`NativeBatch::hold_until_released`]): kept until the parts reopen, the GPU past it, or
+    /// with them until the end of the process if the destruction of the device keeps them, since
+    /// nothing written says a queue of Metal 4 retains it (P184).
+    #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+    held: Option<Retained<ProtocolObject<dyn MTLSharedEvent>>>,
 }
 
 impl BatchParts {
@@ -366,6 +386,11 @@ impl BatchParts {
     /// waits are given at the submission (P74).
     fn begin(&mut self) -> Result<(), BridgeError> {
         self.native.reset();
+        // The GPU passed the wait of the hold: its event may go.
+        #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+        {
+            self.held = None;
+        }
         // The GPU reached the value of the submission that presented it: back to its surface.
         if let Some(shown) = self.shown.take() {
             shown.done();
@@ -718,6 +743,8 @@ impl Drop for BatchParts {
             event: Retained::clone(&self.event),
             value: self.value,
             shown: self.shown.take(),
+            #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+            held: self.held.take(),
         };
         self.in_flight_parts.hold(awaited);
     }
@@ -734,6 +761,9 @@ pub(crate) struct AwaitedParts {
     event: Retained<ProtocolObject<dyn MTLSharedEvent>>,
     value: u64,
     shown: Option<PresentedImage>,
+    /// The event of a hold of a test their last batch waited for, kept with them.
+    #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+    held: Option<Retained<ProtocolObject<dyn MTLSharedEvent>>>,
 }
 
 impl AwaitedParts {
@@ -769,6 +799,12 @@ impl AwaitedParts {
             .free_to_reopen_with(self.value, self.shown.is_some(), || reached)
         {
             kept += self.native.parts.keep_commands();
+            // The event of a hold their batch may still wait for, kept with them (P184).
+            #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+            if let Some(held) = self.held.take() {
+                keep_forever(&held);
+                kept += 1;
+            }
         }
         if let Some(shown) = self.shown.take() {
             if reached {
@@ -1030,7 +1066,7 @@ pub struct BufferCopy {
     pub bytes: u64,
 }
 
-/// A copy of rows of a buffer into a whole 2D texture.
+/// A copy of rows of a buffer into a region of a 2D texture (F16h; P53, P56).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BufferToTexture {
     /// The buffer read.
@@ -1039,8 +1075,57 @@ pub struct BufferToTexture {
     pub source_offset: u64,
     /// The bytes from one row to the next.
     pub bytes_per_row: u64,
-    /// The texture written, whole.
+    /// The texture written.
     pub destination: NativeSlot,
+    /// The first texel written, column then row: `[0, 0]` for the whole texture.
+    pub origin: [u32; TEXEL_AXES],
+    /// The texels written, columns then rows: the sides of the texture for the whole texture.
+    pub extent: [u32; TEXEL_AXES],
+}
+
+/// A fill of a range of a buffer with one byte (F16h; P212 under Metal 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BufferFill {
+    /// The buffer written.
+    pub buffer: NativeSlot,
+    /// Where the range starts, a multiple of four bytes.
+    pub offset: u64,
+    /// How many bytes, a multiple of four, never none.
+    pub bytes: u64,
+    /// The byte written in each byte of the range.
+    pub byte: u8,
+}
+
+/// A copy of a region of a 2D texture into a region of another (F16h; P54, P55, P213).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextureCopy {
+    /// The texture read.
+    pub source: NativeSlot,
+    /// Its first texel read, column then row.
+    pub source_origin: [u32; TEXEL_AXES],
+    /// The texture written: of the format of the source.
+    pub destination: NativeSlot,
+    /// Its first texel written, column then row.
+    pub destination_origin: [u32; TEXEL_AXES],
+    /// The texels copied, columns then rows.
+    pub extent: [u32; TEXEL_AXES],
+}
+
+/// A copy of a region of a 2D texture into rows of a buffer (F16h; P53, P56).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextureToBuffer {
+    /// The texture read.
+    pub source: NativeSlot,
+    /// Its first texel read, column then row.
+    pub origin: [u32; TEXEL_AXES],
+    /// The texels read, columns then rows.
+    pub extent: [u32; TEXEL_AXES],
+    /// The buffer written.
+    pub destination: NativeSlot,
+    /// Where the first row starts in it.
+    pub destination_offset: u64,
+    /// The bytes from one row to the next in it.
+    pub bytes_per_row: u64,
 }
 
 /// What a readback copies into a readback slot.
@@ -1055,10 +1140,16 @@ pub enum ReadSource {
         /// How many bytes.
         bytes: u64,
     },
-    /// A whole 2D texture, its rows packed one after the other.
+    /// A region of a 2D texture, its rows `bytes_per_row` apart in the slot from its start.
     Texture {
         /// The texture.
         texture: NativeSlot,
+        /// Its first texel read, column then row: `[0, 0]` for the whole texture.
+        origin: [u32; TEXEL_AXES],
+        /// The texels read, columns then rows: the sides of the texture for the whole texture.
+        extent: [u32; TEXEL_AXES],
+        /// The bytes from one row to the next in the slot.
+        bytes_per_row: u64,
     },
 }
 
@@ -1095,58 +1186,102 @@ fn as_texture(object: &NativeObject) -> Result<&TextureObject, BridgeError> {
     }
 }
 
-/// The size of a whole 2D texture, in the units of the copy commands.
-fn texture_size(texture: &TextureObject) -> MTLSize {
-    MTLSize {
-        width: texture.width as usize,
-        height: texture.height as usize,
-        depth: ONE_DEEP,
+/// A region of a 2D texture, in the units of the copy commands: its first texel and its size.
+#[derive(Debug, Clone, Copy)]
+struct TexelRegion {
+    origin: MTLOrigin,
+    size: MTLSize,
+}
+
+impl TexelRegion {
+    /// The region of `extent` texels from `origin` in `texture` (P53): an extent of no texel, or a
+    /// region past a side, is refused (`gpu.out_of_bounds`), in checked arithmetic. Four
+    /// comparisons.
+    fn of(
+        texture: &TextureObject,
+        origin: [u32; TEXEL_AXES],
+        extent: [u32; TEXEL_AXES],
+    ) -> Result<Self, BridgeError> {
+        let inside = |from: u32, texels: u32, side: u32| {
+            texels != 0 && from.checked_add(texels).is_some_and(|end| end <= side)
+        };
+        if !inside(origin[0], extent[0], texture.width)
+            || !inside(origin[1], extent[1], texture.height)
+        {
+            return Err(BridgeError::OutOfBounds);
+        }
+        Ok(Self {
+            origin: MTLOrigin {
+                x: origin[0] as usize,
+                y: origin[1] as usize,
+                z: 0,
+            },
+            size: MTLSize {
+                width: extent[0] as usize,
+                height: extent[1] as usize,
+                depth: ONE_DEEP,
+            },
+        })
+    }
+
+    /// Whether this region and `other`, of one texture, share no texel (P55): apart on one axis.
+    fn apart_from(&self, other: &Self) -> bool {
+        let apart = |from: usize, size: usize, other_from: usize, other_size: usize| {
+            from + size <= other_from || other_from + other_size <= from
+        };
+        apart(
+            self.origin.x,
+            self.size.width,
+            other.origin.x,
+            other.size.width,
+        ) || apart(
+            self.origin.y,
+            self.size.height,
+            other.origin.y,
+            other.size.height,
+        )
     }
 }
 
-/// P53 for a copy between a buffer and a whole 2D texture (pages of the two copies, read on
-/// 2026-11-27): the offset in the buffer and the bytes of a row are multiples of the size of a
-/// pixel, the bytes of a row at most that size times the largest side of a texture; towards a
-/// buffer, the offset is a multiple of [`APPLE_TEXTURE_TO_BUFFER_ALIGNMENT`] too. The bytes of an
-/// image are given as zero, as the pages ask of a 2D texture. Four comparisons.
-fn texture_copy_layout(
+/// P53 for the three copies between a buffer and a region of a 2D texture (pages of the two
+/// copies, read on 2026-11-27; `docs/design/gpu.md` amendment 21 line 2): the offset in the buffer
+/// and the bytes of a row are multiples of the size of a pixel, the bytes of a row at least the
+/// region's row and at most a pixel times the largest side of a texture; towards a buffer, the
+/// offset is a multiple of [`APPLE_TEXTURE_TO_BUFFER_ALIGNMENT`] too. Gives the bytes the rows
+/// span from the offset, the last row packed, `(h − 1) × bytes_per_row + ℓ` (ℓ the bytes of the
+/// region's row), in checked arithmetic: the caller checks them inside its buffer. The bytes of an
+/// image are given as zero, as the pages ask of a 2D texture. Six comparisons, two products.
+fn rows_span(
     texture: &TextureObject,
+    region: &TexelRegion,
     offset: u64,
     bytes_per_row: u64,
     largest_side: u32,
     to_buffer: bool,
-) -> Result<(), BridgeError> {
+) -> Result<u64, BridgeError> {
     let texel = texture.format.texel_bytes();
     let longest_row = texel.saturating_mul(u64::from(largest_side));
+    // The width of a region is at most a side, a `u32`: the product holds in 64 bits.
+    let row = texel * region.size.width as u64;
     let layout = offset.is_multiple_of(texel)
         && bytes_per_row.is_multiple_of(texel)
+        && bytes_per_row >= row
         && bytes_per_row <= longest_row
         && (!to_buffer || offset.is_multiple_of(APPLE_TEXTURE_TO_BUFFER_ALIGNMENT));
-    if layout {
-        Ok(())
-    } else {
-        Err(BridgeError::OutOfBounds)
+    if !layout {
+        return Err(BridgeError::OutOfBounds);
     }
+    // The height of a region is at least one texel.
+    let rows_before_last = region.size.height as u64 - 1;
+    bytes_per_row
+        .checked_mul(rows_before_last)
+        .and_then(|before| before.checked_add(row))
+        .ok_or(BridgeError::OutOfBounds)
 }
 
 /// Fixed (format): the bytes of an image of a copy between a buffer and a 2D texture: none, as the
 /// pages of the two copies ask (P53).
 const BYTES_PER_IMAGE_2D: usize = 0;
-
-/// The bytes of the packed rows of a whole 2D texture, and of one row.
-fn packed_bytes(texture: &TextureObject) -> Result<(u64, u64), BridgeError> {
-    let row = u64::from(texture.width)
-        .checked_mul(texture.format.texel_bytes())
-        .ok_or(BridgeError::OutOfBounds)?;
-    let all = row
-        .checked_mul(u64::from(texture.height))
-        .ok_or(BridgeError::OutOfBounds)?;
-    Ok((all, row))
-}
-
-/// Fixed (structure): the origin of a texture, where every copy between a buffer and a whole
-/// texture starts.
-const ORIGIN: MTLOrigin = MTLOrigin { x: 0, y: 0, z: 0 };
 
 /// The order a copy keeps with the other commands of its batch on the same resources: held by the
 /// cut the caller gives between them, which the boundary writes (P139); without one, two such
@@ -1355,9 +1490,13 @@ impl BatchNative {
         match self.copy_encoder()? {
             CopyEncoder::Metal4(encoder) => {
                 // SAFETY: P53 — both ranges are inside their buffers and aligned (checked by
-                // `copy_buffer` and `read_back`); P55 — in one buffer they do not overlap; P56 —
-                // the uses are present; P68 — both buffers are live slots of this device, read in
-                // the batch's open guard, so alive until the GPU is done (invariant 1).
+                // `copy_buffer` and `read_back`); P55 — in one buffer they do not overlap; two
+                // buffers placed in one heap may share its memory (the boundary keeps no map of
+                // the placements): their overlap is the caller's charge, bytes Metal leaves
+                // undefined, never an access outside the heap, each range being inside its buffer
+                // and each buffer inside its heap (P10); P56 — the uses are present; P68 — both
+                // buffers are live slots of this device, read in the batch's open guard, so alive
+                // until the GPU is done (invariant 1).
                 // P139 — the order with the other commands on the same resources is given by the
                 // cuts of the caller, which the boundary writes (see `impl BatchNative`): without
                 // one, a wrong image, never an access outside these ranges.
@@ -1373,7 +1512,8 @@ impl BatchNative {
             }
             CopyEncoder::Metal3(encoder) => {
                 // SAFETY: P53, P55, P56, P68, P139 — held as for the copy of Metal 4 just above,
-                // by the same checks, on the blit encoder of Metal 3.
+                // by the same checks, the overlap of two buffers of one heap the caller's charge
+                // as there, on the blit encoder of Metal 3.
                 unsafe {
                     encoder.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
                         source,
@@ -1388,42 +1528,52 @@ impl BatchNative {
         Ok(())
     }
 
-    /// Copies a whole 2D texture into packed rows of a buffer, every precondition checked by the
-    /// caller.
+    /// Copies a region of a 2D texture into rows of a buffer, every precondition checked by the
+    /// caller: the one native call of [`NativeBatch::copy_texture_to_buffer`] and of the reading
+    /// of a texture into a readback slot.
     fn copy_texture_to_buffer(
         &mut self,
         texture: &TextureObject,
+        region: TexelRegion,
         destination: &ProtocolObject<dyn MTLBuffer>,
         destination_offset: usize,
         bytes_per_row: usize,
-        bytes_per_image: usize,
     ) -> Result<(), BridgeError> {
         let source: &ProtocolObject<dyn MTLTexture> = &texture.native.0;
-        let size = texture_size(texture);
+        let TexelRegion { origin, size } = region;
         match self.copy_encoder()? {
             CopyEncoder::Metal4(encoder) => {
-                // SAFETY: P53 — the size is the texture's own, slice and level its only ones; the
-                // destination range holds the packed rows (checked by `read_back`); P56 — the
-                // texture has the use; P68 — the texture is a live slot read in the open guard,
-                // the destination buffer the device's readback ring, alive with its slots, which
-                // the batch holds.
+                // SAFETY: P53 — the region (`origin`, `size`) is inside the texture, its extent
+                // not empty, slice and level its only ones; the offset and the bytes of a row are
+                // multiples of the pixel, the offset of `APPLE_TEXTURE_TO_BUFFER_ALIGNMENT`, the
+                // bytes of a row at least the region's row and at most a pixel times the largest
+                // side; every row is inside the destination, the last one packed, `offset +
+                // (h − 1) × bytes_per_row + ℓ` at most its bytes (all checked by `rows_span` and
+                // its caller); P55 — a texture and a buffer placed in one heap may share its
+                // memory: their overlap is the caller's charge, bytes Metal leaves undefined,
+                // never an access outside the heap (P10); P56 — the texture has the use of a copy
+                // source, the buffer that of a copy destination, or it is the device's readback
+                // ring, made for this; P68 — the texture is a live slot read in the open guard,
+                // the buffer a live slot read in it too, or the readback ring, alive with its
+                // slots, which the batch holds.
                 // P139 — the order with the other commands on the same resources is given by the
                 // cuts of the caller, which the boundary writes (see `impl BatchNative`): without
                 // one, a wrong image, never an access outside these ranges.
                 unsafe {
                     encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
-                        source, ONLY_SLICE, ONLY_LEVEL, ORIGIN, size, destination,
-                        destination_offset, bytes_per_row, bytes_per_image,
+                        source, ONLY_SLICE, ONLY_LEVEL, origin, size, destination,
+                        destination_offset, bytes_per_row, BYTES_PER_IMAGE_2D,
                     );
                 }
             }
             CopyEncoder::Metal3(encoder) => {
-                // SAFETY: P53, P56, P68, P139 — held as for the copy of Metal 4 just above, by the
-                // same checks, on the blit encoder of Metal 3.
+                // SAFETY: P53, P55, P56, P68, P139 — held as for the copy of Metal 4 just above,
+                // by the same checks, the overlap in one heap the caller's charge as there, on the
+                // blit encoder of Metal 3.
                 unsafe {
                     encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
-                        source, ONLY_SLICE, ONLY_LEVEL, ORIGIN, size, destination,
-                        destination_offset, bytes_per_row, bytes_per_image,
+                        source, ONLY_SLICE, ONLY_LEVEL, origin, size, destination,
+                        destination_offset, bytes_per_row, BYTES_PER_IMAGE_2D,
                     );
                 }
             }
@@ -1431,43 +1581,126 @@ impl BatchNative {
         Ok(())
     }
 
-    /// Copies packed rows of a buffer into a whole 2D texture, every precondition checked by the
+    /// Copies rows of a buffer into a region of a 2D texture, every precondition checked by the
     /// caller.
     fn copy_buffer_to_texture(
         &mut self,
         source: &ProtocolObject<dyn MTLBuffer>,
         source_offset: usize,
         bytes_per_row: usize,
-        bytes_per_image: usize,
         texture: &TextureObject,
+        region: TexelRegion,
     ) -> Result<(), BridgeError> {
         let destination: &ProtocolObject<dyn MTLTexture> = &texture.native.0;
-        let size = texture_size(texture);
+        let TexelRegion { origin, size } = region;
         match self.copy_encoder()? {
             CopyEncoder::Metal4(encoder) => {
-                // SAFETY: P53 — the source range holds every row of the texture at the given
-                // pitch, and the size is the texture's own (checked by `copy_buffer_to_texture`);
+                // SAFETY: P53 — the region (`origin`, `size`) is inside the texture, its extent not
+                // empty, slice and level its only ones; the offset and the bytes of a row are
+                // multiples of the pixel, the bytes of a row at least the region's row and at most
+                // a pixel times the largest side; every row is inside the source, the last one
+                // packed, `offset + (h − 1) × bytes_per_row + ℓ` at most its bytes (checked by
+                // `rows_span` and `NativeBatch::copy_buffer_to_texture`); P55 — a buffer and a
+                // texture placed in one heap may share its memory: their overlap is the caller's
+                // charge, bytes Metal leaves undefined, never an access outside the heap (P10);
                 // P56 — the uses are present; P68 — both are live slots read in the open guard.
                 // P139 — the order with the other commands on the same resources is given by the
                 // cuts of the caller, which the boundary writes (see `impl BatchNative`): without
                 // one, a wrong image, never an access outside these ranges.
                 unsafe {
                     encoder.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
-                        source, source_offset, bytes_per_row, bytes_per_image, size,
-                        destination, ONLY_SLICE, ONLY_LEVEL, ORIGIN,
+                        source, source_offset, bytes_per_row, BYTES_PER_IMAGE_2D, size,
+                        destination, ONLY_SLICE, ONLY_LEVEL, origin,
                     );
                 }
             }
             CopyEncoder::Metal3(encoder) => {
-                // SAFETY: P53, P56, P68, P139 — held as for the copy of Metal 4 just above, by the
-                // same checks, on the blit encoder of Metal 3.
+                // SAFETY: P53, P55, P56, P68, P139 — held as for the copy of Metal 4 just above,
+                // by the same checks, the overlap in one heap the caller's charge as there, on the
+                // blit encoder of Metal 3.
                 unsafe {
                     encoder.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
-                        source, source_offset, bytes_per_row, bytes_per_image, size,
-                        destination, ONLY_SLICE, ONLY_LEVEL, ORIGIN,
+                        source, source_offset, bytes_per_row, BYTES_PER_IMAGE_2D, size,
+                        destination, ONLY_SLICE, ONLY_LEVEL, origin,
                     );
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Copies a region of a 2D texture into a region of another, every precondition checked by
+    /// the caller.
+    fn copy_texture(
+        &mut self,
+        source: &TextureObject,
+        from: TexelRegion,
+        destination: &TextureObject,
+        to: MTLOrigin,
+    ) -> Result<(), BridgeError> {
+        let read: &ProtocolObject<dyn MTLTexture> = &source.native.0;
+        let written: &ProtocolObject<dyn MTLTexture> = &destination.native.0;
+        let TexelRegion { origin, size } = from;
+        match self.copy_encoder()? {
+            CopyEncoder::Metal4(encoder) => {
+                // SAFETY: P213 — neither texture is `framebufferOnly`: the boundary makes no such
+                // texture, and the image of a layer is never a slot of the table, so never a
+                // texture of this call; both have the same format (checked) and one sample, one
+                // level and one slice (all the boundary makes: slice and level 0 here); no format
+                // the boundary makes is compressed; both regions are inside their textures, their
+                // extent not empty, and apart in one texture (checked by `TexelRegion::of`,
+                // `TexelRegion::apart_from` and `NativeBatch::copy_texture`); two textures placed
+                // in one heap may share its memory (the boundary keeps no map of the placements):
+                // their overlap is the caller's charge, texels Metal leaves undefined, never an
+                // access outside the heap, each region being inside its texture and each texture
+                // inside its heap (P10); P54 — the same format and the same count of samples; P56
+                // — the uses are present; P68 — both are live slots read in the open guard.
+                // P139 — the order with the other commands on the same resources is given by the
+                // cuts of the caller, which the boundary writes (see `impl BatchNative`): without
+                // one, a wrong image, never an access outside the two regions.
+                unsafe {
+                    encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                        read, ONLY_SLICE, ONLY_LEVEL, origin, size, written, ONLY_SLICE,
+                        ONLY_LEVEL, to,
+                    );
+                }
+            }
+            CopyEncoder::Metal3(encoder) => {
+                // SAFETY: P213, P54, P56, P68, P139 — held as for the copy of Metal 4 just above,
+                // by the same checks, the overlap of two textures of one heap the caller's charge
+                // as there, on the blit encoder of Metal 3.
+                unsafe {
+                    encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                        read, ONLY_SLICE, ONLY_LEVEL, origin, size, written, ONLY_SLICE,
+                        ONLY_LEVEL, to,
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes `byte` in each byte of `range` of `buffer`, every precondition checked by the
+    /// caller.
+    fn fill(
+        &mut self,
+        buffer: &ProtocolObject<dyn MTLBuffer>,
+        range: NSRange,
+        byte: u8,
+    ) -> Result<(), BridgeError> {
+        match self.copy_encoder()? {
+            CopyEncoder::Metal4(encoder) => {
+                // SAFETY: P212 — the range is inside the buffer, not empty, its start and its
+                // length multiples of four bytes; the buffer has the use of a copy destination and
+                // is never memory the processor writes for upload (all checked by
+                // `NativeBatch::fill_buffer`); P68 — it is a live slot of this device read in the
+                // open guard. P139 — the order with the other commands on the buffer is given by
+                // the cuts of the caller, which the boundary writes (see `impl BatchNative`):
+                // without one, a wrong image, never an access outside the range.
+                unsafe { encoder.fillBuffer_range_value(buffer, range, byte) };
+            }
+            // A safe function of the binding on the encoder of copies of Metal 3.
+            CopyEncoder::Metal3(encoder) => encoder.fillBuffer_range_value(buffer, range, byte),
         }
         Ok(())
     }
@@ -1559,6 +1792,33 @@ impl BatchNative {
     }
 }
 
+/// A batch held on the GPU by a test of another crate ([`NativeBatch::hold_until_released`]):
+/// the batch waits until [`GpuHold::release`], or until the hold is let go, so that a test that
+/// fails never leaves the GPU held until the end of the process. For the tests alone (the option
+/// `hold-on-gpu`, built with the debug assertions alone).
+#[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+#[must_use]
+#[derive(Debug)]
+pub struct GpuHold {
+    /// The event the batch waits for the value 1 of; `objc2-metal` marks it `Send` and `Sync`.
+    event: Retained<ProtocolObject<dyn MTLSharedEvent>>,
+}
+
+#[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+impl GpuHold {
+    /// Lets the batch go: the value 1 set on the event. Nothing more a second time.
+    pub fn release(&self) {
+        self.event.setSignaledValue(1);
+    }
+}
+
+#[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+impl Drop for GpuHold {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 impl NativeBatch {
     /// The device of the batch.
     pub fn device(&self) -> DeviceId {
@@ -1572,24 +1832,73 @@ impl NativeBatch {
 
     /// Makes the batch wait, on the GPU, for the value 1 of a new event that the test signals
     /// from the processor (`setSignaledValue`): until then, the batch is in flight and not done,
-    /// whatever the load of the machine. The test keeps the event until the GPU is done: nothing
-    /// written says a queue of Metal 4 retains it.
+    /// whatever the load of the machine. The one writing of the brake: a new event refused, or a
+    /// batch of Metal 3 without its command buffer, is `gpu.native_refused`, never a panic.
+    #[cfg(any(test, all(feature = "hold-on-gpu", debug_assertions)))]
+    fn hold_event(
+        &self,
+        device: &BridgeDevice,
+    ) -> Result<Retained<ProtocolObject<dyn MTLSharedEvent>>, BridgeError> {
+        let event = device
+            .native()
+            .newSharedEvent()
+            .ok_or(BridgeError::NativeRefused)?;
+        let held: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(&*event);
+        match &self.parts.native.parts {
+            // The queue waits before the command buffers committed after this call.
+            Parts::Metal4 { queue, .. } => queue.waitForEvent_value(held, 1),
+            Parts::Metal3 { buffer, .. } => buffer
+                .as_ref()
+                .ok_or(BridgeError::NativeRefused)?
+                .encodeWaitForEvent_value(held, 1),
+        }
+        Ok(event)
+    }
+
+    /// The brake of the tests of this crate ([`NativeBatch::hold_event`]). The test keeps the
+    /// event until the GPU is done: nothing written says a queue of Metal 4 retains it.
     #[cfg(test)]
     pub(crate) fn hold_on_gpu(
         &self,
         device: &BridgeDevice,
     ) -> Retained<ProtocolObject<dyn MTLSharedEvent>> {
         use crate::test_support::Must;
-        let event = device.native().newSharedEvent().must();
-        let held: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(&*event);
-        match &self.parts.native.parts {
-            // The queue waits before the command buffers committed after this call.
-            Parts::Metal4 { queue, .. } => queue.waitForEvent_value(held, 1),
-            Parts::Metal3 { buffer, .. } => {
-                buffer.as_ref().must().encodeWaitForEvent_value(held, 1)
-            }
-        }
-        event
+        self.hold_event(device).must()
+    }
+
+    /// For the tests of the other crates only (the option `hold-on-gpu`, built with the debug
+    /// assertions alone): makes the batch wait, on the GPU, until the hold it gives is released,
+    /// so that it stays in flight whatever the load of the machine. Called once on an open batch,
+    /// before its submission. The parts of the batch keep the event until they reopen, the GPU
+    /// past it (P184).
+    ///
+    /// A batch held and never submitted: under Metal 3 the wait is written in its command buffer,
+    /// which never runs; under Metal 4 it is posed on the queue at this call, so every later
+    /// command buffer of the queue waits until the hold is released or let go. The [`GpuHold`]
+    /// signals in its `drop`, before it lets its own reference to the event go: the signal comes
+    /// before the release of the event whatever the order of destruction. A test keeps its hold
+    /// to the end of its body, declared after the device, so that the hold is let go, and the
+    /// queue released, before the device closes.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.native_refused` when Metal makes no event, or for a batch of Metal 3 without its
+    /// command buffer.
+    ///
+    /// # Panics
+    ///
+    /// On a second hold of the same batch (a debug assertion, which this call is always built
+    /// with): its parts keep one event, and under Metal 4 the first wait would stay posed on the
+    /// queue.
+    #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+    pub fn hold_until_released(&mut self, device: &BridgeDevice) -> Result<GpuHold, BridgeError> {
+        debug_assert!(
+            self.parts.held.is_none(),
+            "a batch is held once: a second hold of the same batch"
+        );
+        let event = self.hold_event(device)?;
+        self.parts.held = Some(Retained::clone(&event));
+        Ok(GpuHold { event })
     }
 
     /// The native messages written so far for the cuts of the batch, for the tests.
@@ -1694,7 +2003,9 @@ impl NativeBatch {
     /// the ranges inside them and aligned, disjoint in one buffer, the destination never memory
     /// the processor writes for upload (invariant 2): never `Upload`, and never a buffer marked as
     /// an upload ring, which has no use of destination (F6). An unmarked `DeviceVisible` buffer
-    /// may be one: the processor writes no slice of it. Two reads of the table, held for the
+    /// may be one: the processor writes no slice of it. Two buffers placed in one heap may share
+    /// its memory, which the boundary does not check: their overlap is the caller's charge, bytes
+    /// left undefined, never an access outside the heap. Two reads of the table, held for the
     /// native call.
     pub fn copy_buffer(
         &mut self,
@@ -1735,10 +2046,14 @@ impl NativeBatch {
             .copy_buffers(&source.native.0, from, &destination.native.0, to, bytes)
     }
 
-    /// Copies packed rows of a buffer into a whole 2D texture (F16h; P53, P56): the rows at least
-    /// as long as the texture's, a multiple of a texel, every row inside the buffer; the texture
-    /// not a depth one, and never one the processor writes for upload (invariant 2). Two reads of
-    /// the table.
+    /// Copies rows of a buffer into a region of a 2D texture (F16h; P53, P56): the region inside
+    /// the texture, its extent not empty; the rows at least as long as the region's, a multiple of
+    /// a texel, every row inside the buffer, the last one packed (`offset + (h − 1) ×
+    /// bytes_per_row + ℓ` at most its bytes); the texture not a depth one, and never one the
+    /// processor writes for upload (invariant 2). The whole texture is the origin `[0, 0]` and the
+    /// extent of its sides. A buffer and a texture placed in one heap may share its memory, which
+    /// the boundary does not check: their overlap is the caller's charge, texels left undefined,
+    /// never an access outside the heap. Two reads of the table.
     pub fn copy_buffer_to_texture(
         &mut self,
         device: &BridgeDevice,
@@ -1756,40 +2071,152 @@ impl NativeBatch {
         {
             return Err(BridgeError::UsageMismatch);
         }
-        let (_, row) = packed_bytes(texture)?;
-        if copy.bytes_per_row < row {
-            return Err(BridgeError::OutOfBounds);
-        }
-        texture_copy_layout(
+        let region = TexelRegion::of(texture, copy.origin, copy.extent)?;
+        let span = rows_span(
             texture,
+            &region,
             copy.source_offset,
             copy.bytes_per_row,
             device.largest_texture_side(),
             false,
         )?;
-        let image = copy
-            .bytes_per_row
-            .checked_mul(u64::from(texture.height))
-            .ok_or(BridgeError::OutOfBounds)?;
-        range_inside(copy.source_offset, image, source.bytes)?;
+        range_inside(copy.source_offset, span, source.bytes)?;
         let (offset, pitch) = (
             to_native(copy.source_offset)?,
             to_native(copy.bytes_per_row)?,
         );
-        self.parts.native.copy_buffer_to_texture(
-            &source.native.0,
+        self.parts
+            .native
+            .copy_buffer_to_texture(&source.native.0, offset, pitch, texture, region)
+    }
+
+    /// Copies a region of a 2D texture into rows of a buffer (F16h; P53, P56): the region inside
+    /// the texture, its extent not empty; the offset a multiple of
+    /// `APPLE_TEXTURE_TO_BUFFER_ALIGNMENT` (16 bytes) and of a texel, the rows at least as long as
+    /// the region's, a multiple of a texel, every row inside the buffer, the last one packed; the
+    /// texture not a depth one; the buffer with the use of a copy destination, never one the
+    /// processor writes for upload (invariant 2). The same native call as the reading of a texture
+    /// into a readback slot. A texture and a buffer placed in one heap may share its memory, which
+    /// the boundary does not check: their overlap is the caller's charge, bytes left undefined,
+    /// never an access outside the heap. Two reads of the table.
+    pub fn copy_texture_to_buffer(
+        &mut self,
+        device: &BridgeDevice,
+        copy: &TextureToBuffer,
+    ) -> Result<(), BridgeError> {
+        self.check(device)?;
+        let table = device.table();
+        let source = table.read(&self.guard, copy.source)?;
+        let destination = table.read(&self.guard, copy.destination)?;
+        let (texture, destination) = (as_texture(&source)?, as_buffer(&destination)?);
+        if !texture.usage.contains(TextureUsage::COPY_SOURCE)
+            || texture.format.is_depth()
+            || !destination.usage.contains(BufferUsage::COPY_DESTINATION)
+            || destination.kind == MemoryKind::Upload
+        {
+            return Err(BridgeError::UsageMismatch);
+        }
+        let region = TexelRegion::of(texture, copy.origin, copy.extent)?;
+        let span = rows_span(
+            texture,
+            &region,
+            copy.destination_offset,
+            copy.bytes_per_row,
+            device.largest_texture_side(),
+            true,
+        )?;
+        range_inside(copy.destination_offset, span, destination.bytes)?;
+        let (offset, pitch) = (
+            to_native(copy.destination_offset)?,
+            to_native(copy.bytes_per_row)?,
+        );
+        self.parts.native.copy_texture_to_buffer(
+            texture,
+            region,
+            &destination.native.0,
             offset,
             pitch,
-            BYTES_PER_IMAGE_2D,
-            texture,
         )
+    }
+
+    /// Copies a region of a 2D texture into a region of another (F16h; P54, P55, P56, P213): two
+    /// live 2D textures of this device, of one level, one slice and one sample, of the same format
+    /// (`gpu.usage_mismatch`), the source with the use of a copy source, the destination with that
+    /// of a copy destination and never one the processor writes for upload (invariant 2), neither a
+    /// depth one until the boundary holds the states of depth (`gpu.usage_mismatch`); each region
+    /// inside its texture, the extent not empty, two regions of one texture apart
+    /// (`gpu.out_of_bounds`). Two textures placed in one heap may share its memory, which the
+    /// boundary does not check: their overlap is the caller's charge, texels left undefined, never
+    /// an access outside the heap. Two reads of the table.
+    pub fn copy_texture(
+        &mut self,
+        device: &BridgeDevice,
+        copy: &TextureCopy,
+    ) -> Result<(), BridgeError> {
+        self.check(device)?;
+        let table = device.table();
+        let source = table.read(&self.guard, copy.source)?;
+        let destination = table.read(&self.guard, copy.destination)?;
+        let (source, destination) = (as_texture(&source)?, as_texture(&destination)?);
+        if !source.usage.contains(TextureUsage::COPY_SOURCE)
+            || !destination.usage.contains(TextureUsage::COPY_DESTINATION)
+            || destination.kind == MemoryKind::Upload
+            || source.format.is_depth()
+            || destination.format != source.format
+        {
+            return Err(BridgeError::UsageMismatch);
+        }
+        let from = TexelRegion::of(source, copy.source_origin, copy.extent)?;
+        let to = TexelRegion::of(destination, copy.destination_origin, copy.extent)?;
+        if copy.source == copy.destination && !from.apart_from(&to) {
+            return Err(BridgeError::OutOfBounds);
+        }
+        self.parts
+            .native
+            .copy_texture(source, from, destination, to.origin)
+    }
+
+    /// Writes `fill.byte` in each byte of a range of a buffer (F16h; P212 under Metal 4): a live
+    /// buffer of this device with the use of a copy destination, never memory the processor writes
+    /// for upload, nor an upload ring (invariant 2; `gpu.usage_mismatch`); the range not empty and
+    /// inside the buffer, its start and its length multiples of four bytes (the rule of macOS,
+    /// which holds everywhere; `gpu.out_of_bounds`). One read of the table.
+    pub fn fill_buffer(
+        &mut self,
+        device: &BridgeDevice,
+        fill: &BufferFill,
+    ) -> Result<(), BridgeError> {
+        self.check(device)?;
+        let read = device.table().read(&self.guard, fill.buffer)?;
+        let buffer = as_buffer(&read)?;
+        if !buffer.usage.contains(BufferUsage::COPY_DESTINATION)
+            || buffer.kind == MemoryKind::Upload
+        {
+            return Err(BridgeError::UsageMismatch);
+        }
+        range_inside(fill.offset, fill.bytes, buffer.bytes)?;
+        let fill_aligned = fill.offset.is_multiple_of(APPLE_BUFFER_FILL_ALIGNMENT)
+            && fill.bytes.is_multiple_of(APPLE_BUFFER_FILL_ALIGNMENT);
+        if fill.bytes == 0 || !fill_aligned {
+            return Err(BridgeError::OutOfBounds);
+        }
+        let range = NSRange::new(to_native(fill.offset)?, to_native(fill.bytes)?);
+        self.parts.native.fill(&buffer.native.0, range, fill.byte)
     }
 
     /// Copies into the readback slot `slot` (F16o; P67): marks the slot written by this batch
     /// first (`Free → Writing`, refused while it is borrowed or written), then encodes the copy,
-    /// the range inside the slot, then links the slot in the batch's chain: the submission turns
-    /// it `Written`, a batch thrown away frees it. No capacity, no refusal for the count of the
-    /// slots a batch writes; no count is touched.
+    /// the range inside the slot (for a texture, its region's rows `bytes_per_row` apart from the
+    /// start of the slot, the last one packed, as [`Self::copy_texture_to_buffer`] checks them;
+    /// the borrow gives the bytes from the first row to the end of the last), then links the slot
+    /// in the batch's chain: the submission turns it `Written`, a batch thrown away frees it. No
+    /// capacity, no refusal for the count of the slots a batch writes; no count is touched.
+    ///
+    /// An empty source (a buffer of zero bytes, or a region with no texel on an axis) is a read of
+    /// nothing (`docs/design/gpu.md` amendment 29 line 3): after the checks that do not depend on
+    /// its extent, the slot is taken for zero bytes and linked in the chain, no copy encoded; the
+    /// submission turns it `Written` and its borrow gives an empty slice. The origin of an empty
+    /// region stays inside the texture on each axis.
     pub fn read_back(
         &mut self,
         device: &BridgeDevice,
@@ -1821,8 +2248,13 @@ impl NativeBatch {
                     return Err(BridgeError::UsageMismatch);
                 }
                 range_inside(from_offset, bytes, source.bytes)?;
-                if bytes == 0 || bytes > room || !aligned(from_offset) || !aligned(bytes) {
+                if bytes > room || !aligned(from_offset) || !aligned(bytes) {
                     return Err(BridgeError::OutOfBounds);
+                }
+                if bytes == 0 {
+                    let mark = ring.begin_write(slot, 0, device)?;
+                    parts.readbacks.keep(mark);
+                    return Ok(());
                 }
                 let (from_offset, to_offset, length) = (
                     to_native(from_offset)?,
@@ -1839,25 +2271,46 @@ impl NativeBatch {
                 );
                 (mark, copied)
             }
-            ReadSource::Texture { texture } => {
+            ReadSource::Texture {
+                texture,
+                origin,
+                extent,
+                bytes_per_row,
+            } => {
                 let read = table.read(&self.guard, texture)?;
                 let source = as_texture(&read)?;
                 if !source.usage.contains(TextureUsage::COPY_SOURCE) || source.format.is_depth() {
                     return Err(BridgeError::UsageMismatch);
                 }
-                let (all, row) = packed_bytes(source)?;
-                if all > room {
+                if extent.contains(&0) {
+                    if origin[0] > source.width || origin[1] > source.height {
+                        return Err(BridgeError::OutOfBounds);
+                    }
+                    let mark = ring.begin_write(slot, 0, device)?;
+                    parts.readbacks.keep(mark);
+                    return Ok(());
+                }
+                let region = TexelRegion::of(source, origin, extent)?;
+                let span = rows_span(
+                    source,
+                    &region,
+                    offset,
+                    bytes_per_row,
+                    device.largest_texture_side(),
+                    true,
+                )?;
+                // The rows inside the slot, the last one packed (P53).
+                if span > room {
                     return Err(BridgeError::OutOfBounds);
                 }
-                texture_copy_layout(source, offset, row, device.largest_texture_side(), true)?;
-                let (to_offset, row_bytes) = (to_native(offset)?, to_native(row)?);
-                let mark = ring.begin_write(slot, all, device)?;
+                let (to_offset, pitch) = (to_native(offset)?, to_native(bytes_per_row)?);
+                let mark = ring.begin_write(slot, span, device)?;
                 let copied = parts.native.copy_texture_to_buffer(
                     source,
+                    region,
                     slots_buffer,
                     to_offset,
-                    row_bytes,
-                    BYTES_PER_IMAGE_2D,
+                    pitch,
                 );
                 (mark, copied)
             }
@@ -2098,6 +2551,8 @@ impl BridgeDevice {
             presenting: None,
             shown: None,
             in_flight_parts: self.pool_home().in_flight_parts(),
+            #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+            held: None,
         }))
     }
 
@@ -2164,8 +2619,8 @@ impl BridgeDevice {
     /// a queue has as many places as its array. Then: the waits (Metal 4: the queue's; Metal 3: a
     /// command buffer of them, committed first and kept by the first batch); each batch ended;
     /// Metal 4: the batches committed by one call per run, a batch that presents cutting the runs
-    /// (the batches before it; the wait for its drawable, its own call, the signal of the drawable and
-    /// its presentation; the batches after it), each call with the options of the parts of its
+    /// (the batches before it; the wait for its drawable, its own call, the signal of the drawable
+    /// and its presentation; the batches after it), each call with the options of the parts of its
     /// run's first batch, whose mark is armed and whose block is set just before it, each batch of
     /// the run noting that mark (§3.10), then the queue signals the value the boundary gives;
     /// Metal 3: each batch committed, the last signaling that value. The value is recorded;
@@ -2290,12 +2745,14 @@ fn commit_metal4(
         match batch.parts.presented() {
             Some((drawable, at)) => {
                 if let Some(run) = first.take() {
-                    commit_run(queue, token, run, signal);
+                    commit_run(queue, token, run, (signal, false));
                 }
                 queue.waitForDrawable(drawable);
                 token.array().push(address);
                 feedback.noted.set(feedback.index);
-                commit_run(queue, token, feedback, signal);
+                // The last commit of the submission when no batch follows it.
+                let last = core::ptr::eq(batch, batches.last().unwrap_or(batch));
+                commit_run(queue, token, feedback, (signal, last));
                 queue.signalDrawable(drawable);
                 match at {
                     Some(time) => drawable.presentAtTime(time),
@@ -2310,7 +2767,7 @@ fn commit_metal4(
         }
     }
     if let Some(run) = first {
-        commit_run(queue, token, run, signal);
+        commit_run(queue, token, run, (signal, true));
     }
     if let Some(batch) = batches.first() {
         queue.signalEvent_value(batch.parts.event(), signal);
@@ -2320,17 +2777,19 @@ fn commit_metal4(
 /// Commits the run of command buffers of Metal 4 the array of `token` holds, by one call with the
 /// options of `first`, the commit feedback of its first batch, and empties the array. Just before
 /// the call, with nothing between that may fail or give the thread back: the mark of `first` is
-/// armed with `signal` (one atomic store), then its block is set on its options (one message):
+/// armed with `signal`, saying whether this commit is the `last` of its submission, whose
+/// feedback alone raises the floor of the returns of the queue (two atomic stores), then its
+/// block is set on its options (one message):
 /// Metal empties the blocks of an options object when it commits it, so each commit that takes
 /// them sets the block again, once. Every refusal of the submission came before.
 fn commit_run(
     queue: &ProtocolObject<dyn MTL4CommandQueue>,
     token: &mut SubmitToken<'_>,
     first: &CommitFeedback,
-    signal: u64,
+    (signal, last): (u64, bool),
 ) {
     if let Some(mark) = first.mark() {
-        mark.arm(signal);
+        mark.arm(signal, last);
         #[cfg(test)]
         mark.count_set();
     }
@@ -2384,5 +2843,693 @@ fn commit_feedback(place: &Arc<PoolPlace>) -> CommitFeedback {
         marks: Arc::clone(place.marks()),
         index,
         noted: Cell::new(index),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::paths;
+    use crate::cut::{Cut, PassStages};
+    use crate::device::OpenedDevice;
+    use crate::device::tests::{open_on, send, wait_done};
+    use crate::memory::{BufferDesc, TextureDesc, TextureFormat};
+    use crate::queue::ApiPath;
+    use crate::readback::{ReadOutcome, ReadSlot};
+    use crate::test_support::Must;
+    use crate::upload::{RegionOutcome, UploadRing};
+
+    /// The format of the textures of these tests, and the bytes of its texel.
+    const FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
+    const TEXEL: u64 = FORMAT.texel_bytes();
+
+    /// The bytes of the upload ring of these tests, in its one region.
+    const RING_BYTES: u64 = 4096;
+
+    /// A cut from the copies to the copies: what a copy wrote, the next one reads.
+    const COPY_TO_COPY: Cut = Cut {
+        before: PassStages::COPY,
+        after: PassStages::COPY,
+    };
+
+    /// The texel the tests paint at column `x` and row `y`: each tells its place.
+    fn texel(x: u32, y: u32) -> [u8; 4] {
+        let (x, y) = (x as u8, y as u8);
+        [x, y, 0x80 | (x << 3) | y, 0xFF]
+    }
+
+    /// The texels of row `y` of a painted texture `width` texels wide.
+    fn painted_row(width: u32, y: u32) -> Vec<u8> {
+        (0..width).flat_map(|x| texel(x, y)).collect()
+    }
+
+    /// The texels of a texture of `width` × `height` painted by [`texel`], rows packed.
+    fn painting(width: u32, height: u32) -> Vec<u8> {
+        (0..height).flat_map(|y| painted_row(width, y)).collect()
+    }
+
+    /// A device of the path `api` with what the copies need: a pool on its first queue and an
+    /// upload ring, its one region open from the first service point.
+    struct Stage {
+        opened: OpenedDevice,
+        pool: CommandPool,
+        ring: UploadRing,
+    }
+
+    impl Stage {
+        fn new(api: ApiPath) -> Self {
+            let opened = open_on(api);
+            let device = &opened.device;
+            let pool = device.create_pool(device.queue(0).must()).must();
+            let ring = device
+                .create_upload_ring(
+                    &BufferDesc {
+                        bytes: RING_BYTES,
+                        kind: MemoryKind::Upload,
+                        usage: BufferUsage::COPY_SOURCE,
+                        upload_ring: true,
+                    },
+                    core::num::NonZeroUsize::MIN,
+                )
+                .must();
+            Self { opened, pool, ring }
+        }
+
+        fn device(&self) -> &BridgeDevice {
+            &self.opened.device
+        }
+
+        /// A texture of `width` × `height` texels of [`FORMAT`], a source and a destination of
+        /// copies.
+        fn texture(&self, width: u32, height: u32) -> NativeSlot {
+            self.device()
+                .create_texture(&TextureDesc {
+                    width,
+                    height,
+                    format: FORMAT,
+                    usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+                    kind: MemoryKind::Device,
+                })
+                .must()
+        }
+
+        /// A buffer of `bytes` bytes, a source and a destination of copies.
+        fn buffer(&self, bytes: u64) -> NativeSlot {
+            self.device()
+                .create_buffer(&BufferDesc {
+                    bytes,
+                    kind: MemoryKind::Device,
+                    usage: BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION),
+                    upload_ring: false,
+                })
+                .must()
+        }
+
+        /// The service point that makes what was created resident, and the region of the ring
+        /// open.
+        fn ready(&mut self) {
+            self.opened.service.service(&self.opened.device).must();
+            assert_eq!(
+                self.ring.begin_region(self.device(), 0, None),
+                Ok(RegionOutcome::Opened)
+            );
+        }
+
+        fn batch(&mut self) -> NativeBatch {
+            self.opened
+                .device
+                .open_batch(&mut self.pool, BatchKind::Frame)
+                .must()
+        }
+
+        /// `bytes` written in a slice of the ring: its offset in the ring's buffer.
+        fn upload(&self, bytes: &[u8]) -> u64 {
+            let mut slice = self.ring.upload_slice(0, bytes.len()).must();
+            for (to, from) in slice.bytes().iter_mut().zip(bytes) {
+                to.write(*from);
+            }
+            slice.offset()
+        }
+
+        /// Writes `bytes` at the start of `buffer`, in `batch`, then cuts: the next copy reads
+        /// them.
+        fn write_buffer(&self, batch: &mut NativeBatch, buffer: NativeSlot, bytes: &[u8]) {
+            let copy = BufferCopy {
+                source: self.ring.slot(),
+                source_offset: self.upload(bytes),
+                destination: buffer,
+                destination_offset: 0,
+                bytes: bytes.len() as u64,
+            };
+            batch.copy_buffer(self.device(), &copy).must();
+            batch.cut(self.device(), &COPY_TO_COPY).must();
+        }
+
+        /// Writes `bytes`, rows packed, into the whole of `texture` of `sides`, in `batch`, then
+        /// cuts.
+        fn write_texture(
+            &self,
+            batch: &mut NativeBatch,
+            texture: NativeSlot,
+            sides: [u32; TEXEL_AXES],
+            bytes: &[u8],
+        ) {
+            let copy = BufferToTexture {
+                source: self.ring.slot(),
+                source_offset: self.upload(bytes),
+                bytes_per_row: u64::from(sides[0]) * TEXEL,
+                destination: texture,
+                origin: [0, 0],
+                extent: sides,
+            };
+            batch.copy_buffer_to_texture(self.device(), &copy).must();
+            batch.cut(self.device(), &COPY_TO_COPY).must();
+        }
+
+        /// Submits `batch`, waits until the GPU is done, and gives its parts back to the pool.
+        fn run(&mut self, batch: NativeBatch) {
+            let queue = batch.queue();
+            let sent = send(&self.opened.device, batch, &[]);
+            wait_done(&self.opened, queue, sent.value);
+            self.pool.recycle(sent.spent).must();
+        }
+
+        /// The bytes of `slot`, written by a batch the GPU is done with; the slot is free again.
+        fn read(&self, slot: ReadSlot) -> Vec<u8> {
+            let ReadOutcome::Ready(borrow) = self.device().try_take(slot).must() else {
+                panic!("the slot is written and its writer done");
+            };
+            borrow.bytes().to_vec()
+        }
+
+        /// The whole of `texture` of `sides` read into `slot`, rows packed, in a batch of its
+        /// own.
+        fn read_texture(
+            &mut self,
+            texture: NativeSlot,
+            sides: [u32; TEXEL_AXES],
+            slot: ReadSlot,
+        ) -> Vec<u8> {
+            let mut batch = self.batch();
+            let whole = ReadSource::Texture {
+                texture,
+                origin: [0, 0],
+                extent: sides,
+                bytes_per_row: u64::from(sides[0]) * TEXEL,
+            };
+            batch.read_back(self.device(), whole, slot).must();
+            self.run(batch);
+            self.read(slot)
+        }
+
+        /// The first `bytes` bytes of `buffer` read into `slot`, in a batch of its own.
+        fn read_buffer(&mut self, buffer: NativeSlot, bytes: u64, slot: ReadSlot) -> Vec<u8> {
+            let mut batch = self.batch();
+            let from = ReadSource::Buffer {
+                buffer,
+                offset: 0,
+                bytes,
+            };
+            batch.read_back(self.device(), from, slot).must();
+            self.run(batch);
+            self.read(slot)
+        }
+    }
+
+    /// `a_fill_writes_its_byte_on_both_paths` (F16h, P212): a buffer written to zero, then filled
+    /// with one byte over its whole length, reads that byte in every byte; a range not aligned,
+    /// empty or past the buffer, a buffer without the use of a copy destination, or an upload
+    /// ring, is refused before any native call. On each path. Fault seen failing: the range given
+    /// to Metal in words (`bytes / 4`), the last three quarters of the buffer keep their zeros.
+    #[test]
+    fn a_fill_writes_its_byte_on_both_paths() {
+        const BYTES: u64 = 64;
+        const BYTE: u8 = 0xA5;
+        for (_, api) in paths() {
+            let mut stage = Stage::new(api);
+            let buffer = stage.buffer(BYTES);
+            let source_only = stage
+                .device()
+                .create_buffer(&BufferDesc {
+                    bytes: BYTES,
+                    kind: MemoryKind::Device,
+                    usage: BufferUsage::COPY_SOURCE,
+                    upload_ring: false,
+                })
+                .must();
+            stage.ready();
+            let mut batch = stage.batch();
+            stage.write_buffer(&mut batch, buffer, &[0; BYTES as usize]);
+            let fill = |offset, bytes| BufferFill {
+                buffer,
+                offset,
+                bytes,
+                byte: BYTE,
+            };
+            let device = stage.device();
+            for refused in [fill(2, 8), fill(0, 6), fill(0, 0), fill(4, BYTES)] {
+                assert_eq!(
+                    batch.fill_buffer(device, &refused),
+                    Err(BridgeError::OutOfBounds),
+                    "{api:?}: {refused:?}"
+                );
+            }
+            for not_a_destination in [source_only, stage.ring.slot()] {
+                let refused = BufferFill {
+                    buffer: not_a_destination,
+                    ..fill(0, BYTES)
+                };
+                assert_eq!(
+                    batch.fill_buffer(device, &refused),
+                    Err(BridgeError::UsageMismatch),
+                    "{api:?}"
+                );
+            }
+            batch.fill_buffer(device, &fill(0, BYTES)).must();
+            stage.run(batch);
+            let slot = stage.device().readback_slot(0).must();
+            let read = stage.read_buffer(buffer, BYTES, slot);
+            assert_eq!(read, [BYTE; BYTES as usize], "{api:?}");
+        }
+    }
+
+    /// `a_texture_region_copy_keeps_its_texels` (F16h, P213): a square of 2 × 2 texels copied
+    /// from the corner of a painted texture of 4 × 4 into the middle of a texture of 4 × 4 written
+    /// to zero, read back whole: the square holds the texels of the source, every other texel its
+    /// zero. On each path. Fault seen failing: the origin of the destination ignored, the square
+    /// lands in the corner.
+    #[test]
+    fn a_texture_region_copy_keeps_its_texels() {
+        const SIDES: [u32; 2] = [4, 4];
+        for (_, api) in paths() {
+            let mut stage = Stage::new(api);
+            let (source, destination) = (stage.texture(4, 4), stage.texture(4, 4));
+            stage.ready();
+            let mut batch = stage.batch();
+            stage.write_texture(&mut batch, source, SIDES, &painting(4, 4));
+            stage.write_texture(&mut batch, destination, SIDES, &[0; 64]);
+            let copy = TextureCopy {
+                source,
+                source_origin: [0, 0],
+                destination,
+                destination_origin: [1, 1],
+                extent: [2, 2],
+            };
+            batch.copy_texture(stage.device(), &copy).must();
+            stage.run(batch);
+            let slot = stage.device().readback_slot(0).must();
+            let read = stage.read_texture(destination, SIDES, slot);
+            for y in 0..4 {
+                for x in 0..4 {
+                    let at = ((y * 4 + x) * 4) as usize;
+                    let inside = (1..3).contains(&x) && (1..3).contains(&y);
+                    let expected = if inside { texel(x - 1, y - 1) } else { [0; 4] };
+                    assert_eq!(read[at..at + 4], expected, "{api:?}: texel ({x}, {y})");
+                }
+            }
+        }
+    }
+
+    /// `overlapping_regions_of_one_texture_are_refused` (P55, P54, P53): in one texture, two
+    /// regions that share a texel are refused, two apart are copied; a region past a side, an
+    /// extent of no texel and two formats are refused, each before any native call. Fault seen
+    /// failing: the check of P55 taken out, the overlapping copy passes.
+    #[test]
+    fn overlapping_regions_of_one_texture_are_refused() {
+        for (_, api) in paths() {
+            let mut stage = Stage::new(api);
+            let texture = stage.texture(4, 4);
+            let other_format = stage
+                .device()
+                .create_texture(&TextureDesc {
+                    width: 4,
+                    height: 4,
+                    format: TextureFormat::R32Float,
+                    usage: TextureUsage::COPY_DESTINATION,
+                    kind: MemoryKind::Device,
+                })
+                .must();
+            stage.ready();
+            let mut batch = stage.batch();
+            let device = stage.device();
+            let copy = |destination, destination_origin, extent| TextureCopy {
+                source: texture,
+                source_origin: [0, 0],
+                destination,
+                destination_origin,
+                extent,
+            };
+            for refused in [
+                copy(texture, [1, 1], [2, 2]),
+                copy(texture, [1, 0], [2, 1]),
+                copy(texture, [3, 3], [2, 2]),
+                copy(texture, [2, 2], [0, 2]),
+                copy(texture, [u32::MAX, 0], [2, 2]),
+            ] {
+                assert_eq!(
+                    batch.copy_texture(device, &refused),
+                    Err(BridgeError::OutOfBounds),
+                    "{api:?}: {refused:?}"
+                );
+            }
+            assert_eq!(
+                batch.copy_texture(device, &copy(other_format, [0, 0], [2, 2])),
+                Err(BridgeError::UsageMismatch),
+                "{api:?}"
+            );
+            for apart in [copy(texture, [2, 2], [2, 2]), copy(texture, [0, 2], [2, 2])] {
+                assert_eq!(batch.copy_texture(device, &apart), Ok(()), "{api:?}");
+            }
+            stage.run(batch);
+        }
+    }
+
+    /// `a_part_of_a_texture_is_read_back` (F16o, P53): the square of 2 × 2 texels from (1, 2) of
+    /// a painted texture of 4 × 4, read into a slot with rows of its own width: the slot holds its
+    /// texels, the borrow its bytes alone; a region past a side is refused. On each path. Fault
+    /// seen failing: the size of the texture taken for the extent, the rows of the whole texture
+    /// pass the region's and the read is refused.
+    #[test]
+    fn a_part_of_a_texture_is_read_back() {
+        for (_, api) in paths() {
+            let mut stage = Stage::new(api);
+            let texture = stage.texture(4, 4);
+            stage.ready();
+            let mut batch = stage.batch();
+            stage.write_texture(&mut batch, texture, [4, 4], &painting(4, 4));
+            let slot = stage.device().readback_slot(0).must();
+            let part = |origin, extent| ReadSource::Texture {
+                texture,
+                origin,
+                extent,
+                bytes_per_row: 2 * TEXEL,
+            };
+            let device = stage.device();
+            assert_eq!(
+                batch.read_back(device, part([3, 2], [2, 2]), slot),
+                Err(BridgeError::OutOfBounds),
+                "{api:?}"
+            );
+            batch.read_back(device, part([1, 2], [2, 2]), slot).must();
+            stage.run(batch);
+            let expected: Vec<u8> = [(1, 2), (2, 2), (1, 3), (2, 3)]
+                .into_iter()
+                .flat_map(|(x, y)| texel(x, y))
+                .collect();
+            assert_eq!(stage.read(slot), expected, "{api:?}");
+        }
+    }
+
+    /// `an_empty_read_back_is_written_empty` (F16o; `docs/design/gpu.md` amendment 29 line 3): a
+    /// read of a buffer of zero bytes and one of a region of width zero, alone in their batch: no
+    /// pass is opened, and after the submission each slot is written, its borrow an empty slice.
+    /// On each path. Fault seen failing: the slot not taken for an empty source, the slot stays
+    /// free and its reading says it was never written.
+    #[test]
+    fn an_empty_read_back_is_written_empty() {
+        for (_, api) in paths() {
+            let mut stage = Stage::new(api);
+            let texture = stage.texture(4, 4);
+            let buffer = stage.buffer(16);
+            stage.ready();
+            let (from_buffer, from_texture) = (
+                stage.device().readback_slot(0).must(),
+                stage.device().readback_slot(1).must(),
+            );
+            let mut batch = stage.batch();
+            let device = stage.device();
+            let empty_buffer = ReadSource::Buffer {
+                buffer,
+                offset: 0,
+                bytes: 0,
+            };
+            let empty_region = ReadSource::Texture {
+                texture,
+                origin: [1, 2],
+                extent: [0, 2],
+                bytes_per_row: 0,
+            };
+            batch.read_back(device, empty_buffer, from_buffer).must();
+            batch.read_back(device, empty_region, from_texture).must();
+            assert!(
+                !batch.parts.native.opened_a_pass,
+                "{api:?}: no copy encoded"
+            );
+            stage.run(batch);
+            for slot in [from_buffer, from_texture] {
+                assert_eq!(stage.read(slot), Vec::<u8>::new(), "{api:?}");
+            }
+        }
+    }
+
+    /// `a_texture_is_copied_into_a_buffer` (F16h, P53): the square of 2 × 2 texels from (2, 1) of
+    /// a painted texture of 4 × 4 copied into a buffer from the offset 16, its rows 16 bytes
+    /// apart, then the buffer read back: each row at its place, the bytes around them kept; an
+    /// offset not a multiple of 16, a region past a side, an upload ring as the destination, are
+    /// refused. On each path. Fault seen failing: the size of the texture taken for the extent,
+    /// the rows of the whole texture pass the region's and the copy is refused.
+    #[test]
+    fn a_texture_is_copied_into_a_buffer() {
+        const BYTES: u64 = 48;
+        const MARK: u8 = 0x3C;
+        for (_, api) in paths() {
+            let mut stage = Stage::new(api);
+            let texture = stage.texture(4, 4);
+            let buffer = stage.buffer(BYTES);
+            stage.ready();
+            let mut batch = stage.batch();
+            stage.write_texture(&mut batch, texture, [4, 4], &painting(4, 4));
+            stage.write_buffer(&mut batch, buffer, &[MARK; BYTES as usize]);
+            let copy = |destination, destination_offset, origin| TextureToBuffer {
+                source: texture,
+                origin,
+                extent: [2, 2],
+                destination,
+                destination_offset,
+                bytes_per_row: 16,
+            };
+            let device = stage.device();
+            for refused in [copy(buffer, 8, [2, 1]), copy(buffer, 16, [3, 1])] {
+                assert_eq!(
+                    batch.copy_texture_to_buffer(device, &refused),
+                    Err(BridgeError::OutOfBounds),
+                    "{api:?}: {refused:?}"
+                );
+            }
+            assert_eq!(
+                batch.copy_texture_to_buffer(device, &copy(stage.ring.slot(), 16, [2, 1])),
+                Err(BridgeError::UsageMismatch),
+                "{api:?}"
+            );
+            batch
+                .copy_texture_to_buffer(device, &copy(buffer, 16, [2, 1]))
+                .must();
+            stage.run(batch);
+            let slot = stage.device().readback_slot(0).must();
+            let read = stage.read_buffer(buffer, BYTES, slot);
+            let mut expected = vec![MARK; BYTES as usize];
+            for (row, y) in [1, 2].into_iter().enumerate() {
+                let at = 16 + row * 16;
+                expected[at..at + 4].copy_from_slice(&texel(2, y));
+                expected[at + 4..at + 8].copy_from_slice(&texel(3, y));
+            }
+            assert_eq!(read, expected, "{api:?}");
+        }
+    }
+
+    /// `a_whole_texture_is_read_with_spaced_rows` (F16o, P53; `docs/design/gpu.md` amendment 22
+    /// line 3): a painted texture of 3 × 3 `rgba8_unorm` read whole into a slot that holds a mark,
+    /// its rows 16 bytes apart: row i is at the bytes [16 i, 16 i + 12) with its texels, the four
+    /// bytes after each of the first two rows keep the mark, and the borrow ends with the last
+    /// row. On each path. Fault seen failing: `bytes_per_row` ignored, the rows packed 12 bytes
+    /// apart.
+    #[test]
+    fn a_whole_texture_is_read_with_spaced_rows() {
+        const STEP: u64 = 16;
+        const MARK: u8 = 0xEE;
+        for (_, api) in paths() {
+            let mut stage = Stage::new(api);
+            let texture = stage.texture(3, 3);
+            let marks = stage.buffer(3 * STEP);
+            stage.ready();
+            let slot = stage.device().readback_slot(0).must();
+            // The mark in the slot, by a fill read back into it.
+            let mut batch = stage.batch();
+            let fill = BufferFill {
+                buffer: marks,
+                offset: 0,
+                bytes: 3 * STEP,
+                byte: MARK,
+            };
+            batch.fill_buffer(stage.device(), &fill).must();
+            batch.cut(stage.device(), &COPY_TO_COPY).must();
+            stage.write_texture(&mut batch, texture, [3, 3], &painting(3, 3));
+            let marked = ReadSource::Buffer {
+                buffer: marks,
+                offset: 0,
+                bytes: 3 * STEP,
+            };
+            batch.read_back(stage.device(), marked, slot).must();
+            stage.run(batch);
+            assert_eq!(stage.read(slot), [MARK; 3 * STEP as usize], "{api:?}");
+            let mut batch = stage.batch();
+            let spaced = ReadSource::Texture {
+                texture,
+                origin: [0, 0],
+                extent: [3, 3],
+                bytes_per_row: STEP,
+            };
+            batch.read_back(stage.device(), spaced, slot).must();
+            stage.run(batch);
+            let read = stage.read(slot);
+            assert_eq!(read.len(), 2 * STEP as usize + 12, "{api:?}");
+            for y in 0..3 {
+                let at = y as usize * STEP as usize;
+                assert_eq!(read[at..at + 12], painted_row(3, y), "{api:?}: row {y}");
+                if y < 2 {
+                    assert_eq!(read[at + 12..at + 16], [MARK; 4], "{api:?}: after row {y}");
+                }
+            }
+        }
+    }
+
+    /// `a_packed_last_row_is_copied` (P53; `docs/design/gpu.md` amendment 21 line 2): the three
+    /// copies between a buffer and a texture take rows `step` apart whose last one holds only the
+    /// texels of its row: a buffer of exactly `(h − 1) × step + ℓ` bytes copied into a texture
+    /// of 3 × 3, read back; the texture copied into such a buffer, read back; two rows of it read
+    /// into a slot of `(h − 1) × step + ℓ` bytes. On each path. Fault seen failing: the bound
+    /// `h × step`, each copy refused.
+    #[test]
+    fn a_packed_last_row_is_copied() {
+        const STEP: u64 = 16;
+        const ROW: u64 = 3 * TEXEL;
+        const PACKED: u64 = 2 * STEP + ROW;
+        // Two rows 36 bytes apart fill a slot of 48 bytes, the last one packed.
+        const SLOT_STEP: u64 = 36;
+        const SLOT_BYTES: u64 = SLOT_STEP + ROW;
+        for (_, api) in paths() {
+            let mut stage = Stage::new(api);
+            let texture = stage.texture(3, 3);
+            let (rows_in, rows_out) = (stage.buffer(PACKED), stage.buffer(PACKED));
+            let ring = stage.device().create_readback_ring(1, SLOT_BYTES).must();
+            stage.ready();
+            let small = stage.device().readback_slot_in(ring, 0).must();
+            let mut spaced = vec![0; PACKED as usize];
+            for y in 0..3 {
+                let at = y as usize * STEP as usize;
+                spaced[at..at + ROW as usize].copy_from_slice(&painted_row(3, y));
+            }
+            let mut batch = stage.batch();
+            stage.write_buffer(&mut batch, rows_in, &spaced);
+            let into_texture = BufferToTexture {
+                source: rows_in,
+                source_offset: 0,
+                bytes_per_row: STEP,
+                destination: texture,
+                origin: [0, 0],
+                extent: [3, 3],
+            };
+            batch
+                .copy_buffer_to_texture(stage.device(), &into_texture)
+                .must();
+            batch.cut(stage.device(), &COPY_TO_COPY).must();
+            let out_of_texture = TextureToBuffer {
+                source: texture,
+                origin: [0, 0],
+                extent: [3, 3],
+                destination: rows_out,
+                destination_offset: 0,
+                bytes_per_row: STEP,
+            };
+            batch
+                .copy_texture_to_buffer(stage.device(), &out_of_texture)
+                .must();
+            let two_rows = ReadSource::Texture {
+                texture,
+                origin: [0, 1],
+                extent: [3, 2],
+                bytes_per_row: SLOT_STEP,
+            };
+            batch.read_back(stage.device(), two_rows, small).must();
+            stage.run(batch);
+            let slot = stage.device().readback_slot(0).must();
+            let whole = stage.read_texture(texture, [3, 3], slot);
+            assert_eq!(whole, painting(3, 3), "{api:?}");
+            let read = stage.read_buffer(rows_out, PACKED, slot);
+            for y in 0..3 {
+                let at = y as usize * STEP as usize;
+                assert_eq!(
+                    read[at..at + ROW as usize],
+                    painted_row(3, y),
+                    "{api:?}: row {y}"
+                );
+            }
+            let read = stage.read(small);
+            let last = SLOT_STEP as usize;
+            assert_eq!(read.len(), SLOT_BYTES as usize, "{api:?}");
+            assert_eq!(read[..ROW as usize], painted_row(3, 1), "{api:?}");
+            assert_eq!(read[last..], painted_row(3, 2), "{api:?}");
+        }
+    }
+
+    /// `a_last_row_past_the_buffer_is_refused` (P53): the same three copies, the buffer one byte
+    /// short of `(h − 1) × step + ℓ`, or, for the slot, whose bytes are a multiple of 16, the
+    /// rows four bytes further apart than those that fill it: each is refused
+    /// (`gpu.out_of_bounds`), before any native call. On each path. Fault seen failing: the last
+    /// row not counted (`(h − 1) × step`), the copies pass.
+    #[test]
+    fn a_last_row_past_the_buffer_is_refused() {
+        const STEP: u64 = 16;
+        const ROW: u64 = 3 * TEXEL;
+        const SHORT: u64 = 2 * STEP + ROW - 1;
+        const SLOT_BYTES: u64 = 48;
+        for (_, api) in paths() {
+            let mut stage = Stage::new(api);
+            let texture = stage.texture(3, 3);
+            let short = stage.buffer(SHORT);
+            let ring = stage.device().create_readback_ring(1, SLOT_BYTES).must();
+            stage.ready();
+            let mut batch = stage.batch();
+            let device = stage.device();
+            let small = device.readback_slot_in(ring, 0).must();
+            let into_texture = BufferToTexture {
+                source: short,
+                source_offset: 0,
+                bytes_per_row: STEP,
+                destination: texture,
+                origin: [0, 0],
+                extent: [3, 3],
+            };
+            assert_eq!(
+                batch.copy_buffer_to_texture(device, &into_texture),
+                Err(BridgeError::OutOfBounds),
+                "{api:?}"
+            );
+            let out_of_texture = TextureToBuffer {
+                source: texture,
+                origin: [0, 0],
+                extent: [3, 3],
+                destination: short,
+                destination_offset: 0,
+                bytes_per_row: STEP,
+            };
+            assert_eq!(
+                batch.copy_texture_to_buffer(device, &out_of_texture),
+                Err(BridgeError::OutOfBounds),
+                "{api:?}"
+            );
+            let two_rows = ReadSource::Texture {
+                texture,
+                origin: [0, 1],
+                extent: [3, 2],
+                bytes_per_row: SLOT_BYTES - ROW + TEXEL,
+            };
+            assert_eq!(
+                batch.read_back(device, two_rows, small),
+                Err(BridgeError::OutOfBounds),
+                "{api:?}"
+            );
+            stage.pool.discard(batch).must();
+        }
     }
 }

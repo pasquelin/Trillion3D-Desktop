@@ -5,7 +5,7 @@
 | **Chantier** | P3 |
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
-| **Date** | 2026-11-16 |
+| **Date** | 2026-11-16 ; § 17 ajoutée le 2026-12-05 (DEC-290) |
 | **Modules UE parcourus** | Renderer (visibilité, scène, GPU Scene, commandes de dessin de mesh, culling d'instances, culling de scène, HZB et occlusion), Engine (représentants de rendu des primitives, données d'instance, composants de primitive, mise à jour de fin de frame), shaders de culling d'instances |
 | **Design associé** | `docs/design/renderer.md` |
 
@@ -233,7 +233,7 @@ Constats de lecture, aucune mesure.
 
 ## 15. Limites de cette spec
 
-- Non lu en détail : construction de la HZB et son shader de test d'occlusion ; corps des constructeurs du culling de scène (lu par blocs de commentaires et structures) ; historique d'occlusion et son stockage par vue ; culling par vue de lumière et cartes d'ombre virtuelles (autre spec) ; internes de Nanite (autre spec) ; implémentations concrètes des représentants (maillage statique, instancié, squelettique, terrain) `[à vérifier]`.
+- Non lu en détail : corps des constructeurs du culling de scène (lu par blocs de commentaires et structures) ; la construction de la HZB, son shader de test et l'historique d'occlusion par vue sont lus depuis le 5 décembre 2026 (section 17) ; culling par vue de lumière et cartes d'ombre virtuelles (autre spec) ; internes de Nanite (autre spec) ; implémentations concrètes des représentants (maillage statique, instancié, squelettique, terrain) `[à vérifier]`.
 - Le sélecteur de système d'occlusion : valeur initiale lue (requêtes matérielles), aide annonçant le contraire ; la valeur effective après configuration du moteur et profils d'appareil est établie (requêtes matérielles par défaut, y compris sur Mac) ; seule la configuration d'un projet de jeu reste inconnue `[à vérifier]`.
 - Le comportement exact des représentants qui demandent « nombre d'instances lu dans la scène » et le détail des cas où la recréation des commandes cachées est évitée sont décrits d'après le flux de mise à jour, non d'après chaque représentant `[à vérifier]`.
 - Aucune mesure : les coûts sont des mécanismes lus. L'ordre de grandeur du coût de la boucle séquentielle d'ajout et retrait sur de très grands lots n'est pas établi.
@@ -276,3 +276,10 @@ Règle : `docs/regles/09-tout-pilotable.md`. L'inventaire ci-dessous décrit ce 
 | Forcer le rechargement de toutes les commandes cachées | action | indirect (changement de réglage ou de lumière) | non | pas de commande directe |
 
 Constat : presque tout est réglage par console, donc scriptable, mais **aucune action de scène de rendu** n'est exposée comme commande typée (ajouter, retirer, interroger une primitive côté rendu, vider le cache de commandes, lire le nombre de draws et d'instances d'une vue) ; la lecture de l'état se fait par statistiques d'outils ou par débogueur. Ce sont les trous à ne pas reproduire.
+
+## 17. Lectures complémentaires du 5 décembre 2026 (DEC-290) : pyramide de profondeur, test d'occlusion par pyramide, historique d'occlusion
+
+- **Construction de la pyramide.** Le premier niveau a la moitié de la taille de la vue arrondie à la puissance de deux supérieure (par défaut) ; les niveaux descendent jusqu'à un pixel, soit le logarithme entier de la plus grande dimension (au moins 1). Format : flottant 16 bits par défaut. Construction par calcul (réglage actif par défaut ; le chemin par pixels existe), par lots de quatre niveaux par dispatch ; la pyramide « la plus lointaine » et la « plus proche » sont deux textures séparées, parce que la plupart des usages n'en veulent qu'une et que les doubler ferait perdre du cache. Quand la plateforme limite les accès non ordonnés simultanés, le premier lot est réduit à trois niveaux. Elle peut aussi être construite en calcul asynchrone.
+- **Test d'occlusion par pyramide (système sans requêtes).** Les boîtes des primitives sont écrites dans deux textures (centre, étendue) de 256 × 256, soit **65 536 primitives au plus par vue** ; une passe de pixels, un pixel par primitive, fait le test de champ de vision puis la comparaison du rectangle d'écran à la pyramide (niveau choisi selon la taille du rectangle `[à vérifier]`) ; la sortie est un pixel de 0 ou 1. Le résultat revient au CPU par relecture asynchrone et n'est valide que s'il porte le numéro de la frame attendue (sinon la frame est déclarée invalide et tout reste visible).
+- **Historique d'occlusion par vue.** Pour chaque primitive : jusqu'à quatre requêtes en vol (une par frame tamponnée), les numéros de frame de ces requêtes, la dernière frame testée et considérée, le dernier instant où elle a été prouvée visible, la part de pixels visibles au dernier dessin. Nombre de frames tamponnées : une par défaut (valeur du code) ; le profil d'appareil iOS bas en demande deux ; sur mobile, une ou deux de plus pour ne pas bloquer. Les requêtes plus vieilles qu'une tolérance sont ignorées. Une primitive qui redevient candidate après cinq frames sans test garde deux frames de répit avec une boîte agrandie, pour éviter le clignotement à l'entrée dans le champ ; l'historique des primitives disparues est purgé toutes les six frames.
+- **Pas lu ici.** Le détail du test de rectangle d'écran (choix du niveau de la pyramide) et le comportement des requêtes matérielles sur Metal au-delà de ce que `rhi` établit.

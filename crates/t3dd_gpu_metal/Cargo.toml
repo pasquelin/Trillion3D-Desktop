@@ -13,5 +13,49 @@ chantier = "P2"
 couche = 2
 design = "docs/design/gpu.md"
 
+# The realization exists only on the Apple systems that have Metal, as its boundary does: the
+# target alone chooses (DEC-117), and the crate is empty everywhere else.
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
+# The contract the realization fills.
+t3dd_gpu = { path = "../t3dd_gpu" }
+# Every native call goes through the boundary: this crate holds no `unsafe` (§10).
+t3dd_metal_bridge = { path = "../t3dd_metal_bridge" }
+# The durations of the contract.
+t3dd_base = { path = "../t3dd_base" }
+# The cells taken and given back by possession, without a lock (§3.10): a batch open, the
+# service point, the watcher, the scratch of a submission.
+crossbeam-queue = { workspace = true }
+# The objects of the table, read on the path of an image without a lock (§3.12).
+arc-swap = { workspace = true }
+# The handle of the window a surface is made on, read once, at its making (§3.20).
+raw-window-handle = { workspace = true }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dev-dependencies]
+# The conformance suite of the contract (§3.23), played on this realization.
+t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance"] }
+# The brake that holds a batch on the GPU, for the tests of a stop in slices
+# (`src/tests/stop_in_slices.rs`; `docs/design/gpu.md` amendment 30 line 6): a dev-dependency
+# alone asks it, never a shipped build.
+t3dd_metal_bridge = { path = "../t3dd_metal_bridge", features = ["hold-on-gpu"] }
+# The allocations counted on the path of an image.
+allocation-counter = { workspace = true }
+# The accounts and the names of the objects the tests make.
+t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_collections = { path = "../t3dd_collections" }
+# The history of the journal the line of a refused adapter is read in.
+t3dd_journal = { path = "../t3dd_journal" }
+# The scheduler the images of the tests run on: their encoding node and their submission node.
+t3dd_tasks = { path = "../t3dd_tasks" }
+t3dd_topology = { path = "../t3dd_topology" }
+# The window of the test of the surface on the main thread (`tests/surface_on_main.rs`).
+winit = { workspace = true }
+
+# The test of the surface needs the main thread, which the standard harness does not give: its
+# `main` runs on it (`docs/design/gpu.md` amendment 27 line 5).
+[[test]]
+name = "surface_on_main"
+path = "tests/surface_on_main.rs"
+harness = false
+
 [lints]
 workspace = true

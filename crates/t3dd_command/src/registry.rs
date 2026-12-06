@@ -6,7 +6,7 @@
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::OnceLock;
 
 use t3dd_base::{HostKind, HostProfile, KnownModule, MonotonicClock, SessionSeed, TrackId};
@@ -109,9 +109,17 @@ pub(crate) struct TrackSlots<T> {
     segments: [OnceLock<Box<[OnceLock<T>]>>; TRACK_SEGMENTS],
 }
 
+/// Fixed (structure): the bits of a word of `TrackInbound::sleepers_listed`.
+pub(crate) const SLEEPERS_LISTED_BITS: usize = u64::BITS as usize;
+
 /// Fixed (structure): the segments of the table of tracks, each twice the one before: one
 /// more than the bits of a `TrackId`, enough for every number of a track.
 const TRACK_SEGMENTS: usize = u16::BITS as usize + 1;
+
+/// Fixed (structure): no sleeper due, the step of the sleepers of a track at its birth and
+/// once its boundary raised it, and the state of a place of job that sleeps until no step
+/// (`JobSlot::asleep_until`).
+pub(crate) const NO_SLEEPER_DUE: u64 = u64::MAX;
 
 impl<T> TrackSlots<T> {
     fn new() -> Self {
@@ -167,11 +175,10 @@ pub(crate) struct TrackInbound {
     /// its node 1 from the budget of the version applied to its world when it changes, read
     /// by the gate when its queue is full.
     pub(crate) retry_after_ms: AtomicU64,
-    /// A wake of the service is asked for what entered a queue the boundary of the track
-    /// reads (its inbound queue; for the main track, the global queue too, read by node S2
-    /// after it), or for what the lot of the track left, since that boundary last began to
-    /// read: raised by the one that wakes (a deposit, an end of a job, or what a boundary,
-    /// node 2 or a pass of node S2 leaves), lowered just before the read
+    /// A wake of the service is asked for what entered the queue the boundary of the track
+    /// reads, or for what the lot of the track left, since that boundary last began to read:
+    /// raised by the one that wakes (a deposit, an end of a job of the track, or what its
+    /// boundary or its node 2 leaves), lowered just before the read
     /// (`calls_about_to_be_read`). One wake at most between two reads, whatever the number
     /// of those.
     pub(crate) wake_asked: AtomicBool,
@@ -180,6 +187,24 @@ pub(crate) struct TrackInbound {
     /// boundary alone (`wake_ends_waiting_room`), never by another track. A place per job of
     /// the table, reserved with the place of the track, never at a boundary.
     pub(crate) ends_waiting_room: BoundedQueue<crate::ids::JobId>,
+    /// No arrival of `sleepers_arrived` is due before this step: `NO_SLEEPER_DUE` when none
+    /// waits. Lowered by the job that sleeps (`Registry::sleep_until`), after its deposit or
+    /// after it found its place listed; raised only by the boundary of the track, by an
+    /// exchange, before it takes the arrivals (`Registry::wake_due_sleepers`), so that a
+    /// boundary before it takes none.
+    pub(crate) sleepers_due: AtomicU64,
+    /// The places of jobs that slept until a step of the track since its boundary last took
+    /// them: filled by the jobs that sleep, emptied by the boundary of the track alone, into
+    /// its heap of sleepers (`TrackCommands`). A place per place of job, reserved with the
+    /// place of the track, never at a boundary: a place has one arrival at most here, so that
+    /// it is never full.
+    pub(crate) sleepers_arrived: BoundedQueue<u32>,
+    /// A bit per place of job: up while `sleepers_arrived` holds an arrival of that place.
+    /// Raised by the job that sleeps (`fetch_or`), which deposits only when it raised it;
+    /// lowered only by the boundary of the track, as it takes the arrival out (`fetch_and`).
+    /// Neither the end of the job nor the taking of its place touches it: the arrival is the
+    /// place's, and the boundary that takes it reads the state of the place then.
+    pub(crate) sleepers_listed: Box<[AtomicU64]>,
     /// The reader of the record of the track, set at each opening; read by the commands
     /// of the session, never by a frame.
     pub(crate) record:
@@ -254,6 +279,13 @@ pub struct Registry {
     /// Room was made for what waits for it: node S2 has work. Raised by the entry point,
     /// lowered at the start of a pass of node S2.
     pub(crate) room_made: AtomicBool,
+    /// A wake of the service is asked for the work of node S2 (an end of a global job, room
+    /// made, a pass cut by its budget) since its last pass began: raised by the one that wakes
+    /// (`wake_service`), lowered at the head of each pass of node S2 (`global_pass_begins`), and
+    /// by the conductor when it finds it raised without work (`global_wake_taken`). Its own
+    /// mark, never the one of the main track: the service lot of the main track serves that
+    /// work, never the simulation of that track. One wake at most between two lowerings.
+    pub(crate) global_wake_asked: AtomicBool,
     /// The boundary or node 2 of a track ended with answers waiting for room in the outbound
     /// queue: raised by them, lowered by the one take of an envelope that wakes the service
     /// for them (`outbound_room_made`). One wake per take at most, never a lot for nothing.
@@ -289,9 +321,11 @@ pub struct Registry {
     pub(crate) overflow: std::sync::Mutex<std::collections::VecDeque<Box<Envelope>>>,
     /// How many envelopes wait in `overflow`: the endpoint takes its lock only then.
     pub(crate) overflowed: AtomicUsize,
-    /// Jobs asleep until a step of a track (a script waiting for its next line): woken by the
-    /// beginning of the boundary of that step.
-    pub(crate) sleepers: BoundedQueue<(crate::ids::JobId, TrackId, u64)>,
+    /// Taken by each opening of a track as it publishes its place (`open_inbound`), and by a
+    /// job that sleeps until a step of a track not born yet as it looks for that place again
+    /// (`Registry::sleep_until`): whichever takes it first, the other sees what it wrote. It
+    /// guards no data; never taken by a boundary nor on the path of a frame.
+    pub(crate) track_births: std::sync::Mutex<()>,
     /// The jobs the runner refused to take again, waiting for the service to end them:
     /// a place per job.
     pub(crate) refused: BoundedQueue<Box<crate::jobs::SpawnRefused>>,
@@ -325,6 +359,10 @@ pub struct Registry {
     pub(crate) player_add: Option<CommandId>,
     pub(crate) player_remove: Option<CommandId>,
     pub(crate) clock: MonotonicClock,
+    /// For the tests: what each read of the clock by a boundary adds to the clock
+    /// (`boundary_clock`), raised by a fixed step at each read once a test set it; 0, nothing.
+    #[cfg(test)]
+    pub(crate) boundary_clock_advance: AtomicU64,
     pub(crate) error_codes: Box<[t3dd_base::ErrorCode]>,
     /// The rank of each code in `error_codes`, made at the freeze: one lookup, at a
     /// boundary too.
@@ -747,6 +785,7 @@ impl RegistryBuilder {
             held_starts: BoundedQueue::new(slot_places),
             room_wanted: AtomicBool::new(false),
             room_made: AtomicBool::new(false),
+            global_wake_asked: AtomicBool::new(false),
             tracks_want_room: AtomicBool::new(false),
             retry_carried: AtomicBool::new(false),
             retry_left: AtomicUsize::new(0),
@@ -757,7 +796,7 @@ impl RegistryBuilder {
             global_record: std::sync::Mutex::new(None),
             poses: BoundedQueue::new(slot_places),
             ends_from_workers: BoundedQueue::new(slot_places),
-            sleepers: BoundedQueue::new(running_places),
+            track_births: std::sync::Mutex::new(()),
             refused: BoundedQueue::new(running_places),
             overflow: std::sync::Mutex::new(std::collections::VecDeque::new()),
             overflowed: AtomicUsize::new(0),
@@ -782,6 +821,8 @@ impl RegistryBuilder {
             player_add,
             player_remove,
             clock: MonotonicClock::start(),
+            #[cfg(test)]
+            boundary_clock_advance: AtomicU64::new(0),
             code_ranks: error_codes
                 .iter()
                 .enumerate()
@@ -1371,6 +1412,13 @@ impl Registry {
         limits: &PlayLimits,
         places: NonZeroUsize,
     ) -> Option<&TrackInbound> {
+        // The place published under the lock of the births, then the lock let go, before the
+        // track is open: a job that slept until one of its steps before saw no place and left
+        // its state for the sweep of `open_track`; one that sleeps after sees the place.
+        let births = self
+            .track_births
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let inbound = self
             .tracks
             .get_or_init(usize::from(track.to_raw()), || TrackInbound {
@@ -1385,7 +1433,14 @@ impl Registry {
                 retry_after_ms: AtomicU64::new(self.new_track_retry_after_ms()),
                 wake_asked: AtomicBool::new(false),
                 ends_waiting_room: BoundedQueue::new(self.jobs.places()),
-            })?;
+                sleepers_due: AtomicU64::new(NO_SLEEPER_DUE),
+                sleepers_arrived: BoundedQueue::new(self.jobs.places()),
+                sleepers_listed: (0..self.jobs.places().get().div_ceil(SLEEPERS_LISTED_BITS))
+                    .map(|_| AtomicU64::new(0))
+                    .collect(),
+            });
+        drop(births);
+        let inbound = inbound?;
         // A track opened again: a wake asked for its old queue, whose calls answer that it
         // closed, is no wake its new boundary owes.
         inbound.wake_asked.store(false, Ordering::Relaxed);
@@ -1481,10 +1536,63 @@ impl Registry {
         self.service_waker.set(waker).is_ok()
     }
 
-    /// Wakes the service for work of node S2 (an end of a global job, room made): through the
-    /// mark of the main track, whose boundary node S2 follows in the service lot.
-    pub(crate) fn wake_service(&self) {
-        self.wake_service_on(crate::gate::MAIN_TRACK);
+    /// Wakes the service for work of node S2 (an end of a global job, room made, a pass cut by
+    /// its budget): through the mark of the global work, which wakes the conductor; the service
+    /// lot of the main track serves it, never the simulation of that track. Without a waker set,
+    /// nothing. With one: a barrier, then one read of the mark when a wake is asked already;
+    /// otherwise one exchange that raises it, and the one that raised it calls the waker.
+    /// Lock-free, allocates nothing. Whether it called the waker.
+    ///
+    /// Why no wake is lost: the proof of `wake_service_for`, word for word, node S2 taking the
+    /// place of the boundary (`global_pass_begins` lowers the mark, passes a barrier, then reads
+    /// every source of the global work), and the conductor when it lowers a mark it found raised
+    /// without work (`global_wake_taken`).
+    pub(crate) fn wake_service(&self) -> bool {
+        let Some(waker) = self.service_waker.get() else {
+            return false;
+        };
+        // The work is in its list; against node S2 and the conductor, which lower the mark then
+        // read the lists: one of the two sees the other.
+        core::sync::atomic::fence(Ordering::SeqCst);
+        if self.global_wake_asked.load(Ordering::Relaxed)
+            || self.global_wake_asked.swap(true, Ordering::Relaxed)
+        {
+            return false;
+        }
+        waker.wake();
+        true
+    }
+
+    /// Whether the work of node S2 asks for the service lot of the main track, for the
+    /// conductor, at each cycle where that track is home (never during a pass of node S2): the
+    /// mark of the global work read once, `Acquire`. Down: `false`, no other read. Raised:
+    /// `global_work`. Raised without work (an end deposited and read by a pass before its
+    /// deposit raised the mark): the conductor takes the place of a pass, lowers the mark,
+    /// passes a barrier and reads `global_work` again, so that the next deposit wakes again.
+    pub fn global_wake_taken(&self) -> bool {
+        if !self.global_wake_asked.load(Ordering::Acquire) {
+            return false;
+        }
+        if self.global_work() {
+            return true;
+        }
+        self.global_wake_asked.store(false, Ordering::Relaxed);
+        core::sync::atomic::fence(Ordering::SeqCst);
+        self.global_work()
+    }
+
+    /// A pass of node S2 begins, before it reads any source of the global work (`room_made`,
+    /// the retry carried, the ends from the workers, the ends in slices, the starts held, the
+    /// global queue): the wake asked is spent, and the next work asks a new one. The mark comes
+    /// down first, then the barrier, then room made is taken: lowered later, room made between
+    /// the read of `room_made` and the lowering would be swallowed. A mark already down costs
+    /// one read, and no barrier.
+    pub(crate) fn global_pass_begins(&self) {
+        if self.global_wake_asked.load(Ordering::Relaxed) {
+            self.global_wake_asked.store(false, Ordering::Relaxed);
+            core::sync::atomic::fence(Ordering::SeqCst);
+        }
+        self.room_made.store(false, Ordering::Release);
     }
 
     /// Wakes the service for what entered a queue the boundary of `track` reads, through
@@ -1517,8 +1625,8 @@ impl Registry {
     }
 
     /// Wakes the service for what the lot of the track of `inbound` reads or goes on with (a call
-    /// or an end of a job that entered its queue, what its boundary, its node 2 or, for the main
-    /// track, a pass of node S2 left), once between two reads of its queue. Without a waker set,
+    /// or an end of a job that entered its queue, what its boundary or its node 2 left), once
+    /// between two reads of its queue; the work of node S2 has its own mark (`wake_service`). Without a waker set,
     /// one read. With one: a barrier, then one read of the mark when a wake is asked already;
     /// otherwise one exchange that raises it, and the one that raised it calls the waker.
     /// Lock-free, allocates nothing.
@@ -1548,10 +1656,9 @@ impl Registry {
         waker.wake();
     }
 
-    /// The boundary of the track of `inbound` is about to read its queue (and, for the main
-    /// track, node S2 the global queue after it): the wake asked is spent, and the next
-    /// deposit asks a new one. Called just before the read; a mark already down costs one
-    /// read, and no barrier.
+    /// The boundary of the track of `inbound` is about to read its queue: the wake asked is
+    /// spent, and the next deposit asks a new one. Called just before the read; a mark already
+    /// down costs one read, and no barrier.
     pub(crate) fn calls_about_to_be_read(&self, inbound: &TrackInbound) {
         // The proof is with `wake_service_for`: only a mark written down needs the barrier,
         // against a deposit that puts its call then reads the mark. Without a waker, the mark
@@ -1632,12 +1739,13 @@ impl Registry {
 
     /// A pass of node S2 ends: what the budget of its lot cut (the global queue, the ends in
     /// slices, the starts held, a retry of the commands that wait for what a job holds, each
-    /// left at the head of its list and counted under the budget) goes on at the next lot,
-    /// which begins an element whatever its budget: the pass asks now, through the mark of the
-    /// main track, whose boundary node S2 follows. What waits for room is asked by the take
-    /// of an envelope (`wait_for_room`). Nothing left by the budget: no atomic read.
-    pub(crate) fn service_pass_ended(&self, left_by_budget: bool) {
-        if left_by_budget {
+    /// left at the head of its list and counted under the budget), and the ends whose next
+    /// slice is due, go on at the next lot, which begins an element whatever its budget: when
+    /// `goes_on`, the pass asks now, through the mark of the global work (`wake_service`), which
+    /// the service lot of the main track serves. What waits for room is asked by the take of an
+    /// envelope (`wait_for_room`). Nothing left: no atomic read.
+    pub(crate) fn service_pass_ended(&self, goes_on: bool) {
+        if goes_on {
             self.wake_service();
         }
     }
@@ -1673,21 +1781,28 @@ impl Registry {
     /// node 2 of a track left something that waits for room there, it has work, and the
     /// service is woken: once until node S2 runs; once for all the boundaries and nodes 2 that
     /// asked since the last take that woke for them (one flag for every track).
+    ///
+    /// Why no wake is lost: a sequentially consistent barrier here, after the pop, against the
+    /// end of a pass of node S2 (`wait_for_room`) and the end of a boundary or of a node 2 of a
+    /// track (`want_room_for_tracks`), which write what they want, pass a barrier, then read
+    /// the room: one of the two sees the other. The proof asks nothing of the inner orders of
+    /// the queue.
     pub(crate) fn outbound_room_made(&self) {
         // Against the end of a pass of node S2 and the end of a boundary of a track, which
         // write what they want then read the room: one of the two sees the other.
-        core::sync::atomic::fence(Ordering::SeqCst);
+        fence(Ordering::SeqCst);
         // Answers a boundary of a track left waiting: the service is woken as it is (the
-        // track that waits is not known here), once for each time a boundary asked; node S2
+        // track that waits is not known here), this take waking it at most once; node S2
         // learns of the room all the same.
         let for_tracks = self.tracks_want_room.load(Ordering::Relaxed)
             && self.tracks_want_room.swap(false, Ordering::Relaxed);
         let for_service = self.room_wanted.load(Ordering::Relaxed)
             && !self.room_made.swap(true, Ordering::AcqRel);
-        if for_tracks {
+        // Both at once: the mark of the global work is raised all the same, or node S2 would
+        // never get the pass the room was made for; the conductor is woken once.
+        let woke = for_service && self.wake_service();
+        if for_tracks && !woke {
             self.wake_service_now();
-        } else if for_service {
-            self.wake_service();
         }
     }
 
@@ -1727,7 +1842,7 @@ static UNKNOWN_COMMAND: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate:
     "{what}",
     &["what"],
     Some("look for the command by what it does"),
-    Some("command.search"),
+    Some(crate::COMMAND_SEARCH),
 );
 
 /// The distance of edition between two names, for the near names.

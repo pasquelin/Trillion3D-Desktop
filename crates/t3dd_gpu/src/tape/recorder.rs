@@ -33,7 +33,9 @@ use crate::readback::{ReadSource, ReadTicket, ReadbackRing};
 use crate::retire::widen;
 use crate::settings::tape::WORD_BYTES;
 use crate::tape::chunk_pool::ChunkPool;
-use crate::tape::cut::{AccessMask, StageMask, object_of, object_word, raw_of};
+use crate::tape::cut::{
+    AccessMask, PassKinds, StageMask, command_kinds, object_of, object_word, raw_of,
+};
 use crate::tape::format::{
     ATTACHMENT_WORDS, AccelBuild, BufferCopy, BufferRange, BufferRef, CommandWords, DrawArgs,
     EXTENT_AXES, GROUP_AXES, HandleWord, INDIRECT_WORDS, IndirectBatch, MAX_COMMAND_WORDS, Opcode,
@@ -227,6 +229,20 @@ const COPY_BUFFER_WORDS: u32 = RANGE_WORDS + HandleWord::WORDS + WIDE_WORDS;
 /// stages, its accesses and whether it writes.
 const ACCESS_WORDS: u32 = 6;
 
+/// Hands `word` the words of `bytes` pushed to the shaders, each read little-endian: the full
+/// words as they are, then a last word short of bytes, if any, filled with zeros.
+fn pushed_words(bytes: &[u8], mut word: impl FnMut(u32)) {
+    let (full, rest) = bytes.as_chunks::<WORD_LEN>();
+    for &full in full {
+        word(u32::from_le_bytes(full));
+    }
+    if !rest.is_empty() {
+        let mut packed = [0_u8; WORD_LEN];
+        packed[..rest.len()].copy_from_slice(rest);
+        word(u32::from_le_bytes(packed));
+    }
+}
+
 /// The tape being written: its chunks, where it is, and what it counted.
 #[derive(Debug)]
 struct Writing<'d> {
@@ -283,6 +299,10 @@ pub struct PassRecorder<'d> {
     kind: PassKind,
     writes_readback: bool,
     names_upload_ring: bool,
+    /// The sorts its commands serve, and the sorts of the cuts no command of their sort follows
+    /// yet (§3.9, `docs/design/gpu.md` amendment 29 line 1 (a)).
+    serves: PassKinds,
+    owes: PassKinds,
 }
 
 /// The words of a command being written into a chunk.
@@ -355,6 +375,8 @@ impl<'d> PassRecorder<'d> {
             kind,
             writes_readback: false,
             names_upload_ring: false,
+            serves: PassKinds::NONE,
+            owes: PassKinds::NONE,
         };
         recorder.write_accesses(header.accesses)?;
         Ok(recorder)
@@ -437,6 +459,15 @@ impl<'d> PassRecorder<'d> {
         };
         sink.word(header(opcode, words));
         write(&mut sink);
+        // The sorts of the command, read in its words, from the table of the layer: a cut is
+        // served by the first command of each sort of its `after`.
+        let written = writing
+            .words
+            .get(widen(writing.at) + 1..widen(sink.at))
+            .unwrap_or(&[]);
+        let (serves, owes) = command_kinds(opcode, CommandWords::new(written));
+        self.owes = self.owes.followed_by(serves, owes);
+        self.serves = self.serves.with(serves);
         writing.at = sink.at;
         self.names_upload_ring |= sink.names_upload_ring;
         self.words += u64::from(1 + words);
@@ -512,11 +543,7 @@ impl<'d> PassRecorder<'d> {
         let length = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
         self.command(Opcode::PushData, 1 + words, |sink| {
             sink.word(length);
-            for word in bytes.chunks(WORD_LEN) {
-                let mut packed = [0_u8; WORD_LEN];
-                packed[..word.len()].copy_from_slice(word);
-                sink.word(u32::from_le_bytes(packed));
-            }
+            pushed_words(bytes, |word| sink.word(word));
         });
         Ok(())
     }
@@ -815,10 +842,13 @@ impl<'d> PassRecorder<'d> {
             ReadSource::Buffer(range) => (range.bytes, range.bytes, RANGE_WORDS),
             ReadSource::Texture { extent, format, .. } => {
                 // The bytes of a texel from the format its caller declares: no lock, no table.
+                // The step of the rows, which the caller does not choose: the least multiple of
+                // the copy step and of the step of the rows of the device that holds a row.
                 let texel = format.texel_bytes();
+                let step = self.device.read_row_step();
                 let row = u64::from(extent[0])
                     .checked_mul(texel)
-                    .and_then(|row| row.checked_next_multiple_of(self.device.upload_align()))
+                    .and_then(|row| row.checked_next_multiple_of(step))
                     .ok_or(past)?;
                 let bytes = u64::from(extent[1]).checked_mul(row).ok_or(past)?;
                 (bytes, row, READ_TEXTURE_WORDS)
@@ -921,6 +951,8 @@ impl<'d> PassRecorder<'d> {
                 kind: self.kind,
                 writes_readback: self.writes_readback,
                 names_upload_ring: self.names_upload_ring,
+                serves: self.serves,
+                owes: self.owes,
             },
             owns_chunks: true,
             encoded: AtomicBool::new(false),
@@ -1035,6 +1067,13 @@ pub(crate) struct TapeShape {
     pub(crate) writes_readback: bool,
     /// Whether it names the buffer of the upload ring.
     pub(crate) names_upload_ring: bool,
+    /// The sorts its commands serve, noted at `finish` (§3.9, `docs/design/gpu.md` amendment 29
+    /// line 1 (a)): the cuts owed to its native queue before it that it pays.
+    pub(crate) serves: PassKinds,
+    /// The sorts of the `after` of its cuts that no command of the same sort follows in it: what
+    /// it owes to the work after it on its native queue, in its image, the next one or a
+    /// background batch.
+    pub(crate) owes: PassKinds,
 }
 
 /// A finished tape: its chunks, its words and its pass. Thrown away, it gives its chunks back,
@@ -1091,6 +1130,18 @@ impl CommandTape {
                 .encoded
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
                 .is_ok()
+    }
+
+    /// Whether it writes a case of reading back and was encoded already: `take_encoding` would
+    /// refuse it. A read, nothing taken.
+    pub(crate) fn encoded_already(&self) -> bool {
+        self.shape.writes_readback && self.encoded.load(Ordering::Acquire)
+    }
+
+    /// The sorts its commands serve, and those of its cuts no command of their sort follows.
+    #[inline]
+    pub(crate) fn kinds(&self) -> (PassKinds, PassKinds) {
+        (self.shape.serves, self.shape.owes)
     }
 
     /// Gives back the right `take_encoding` took, the encoding refused with nothing encoded:
@@ -1524,6 +1575,47 @@ mod tests {
         assert_eq!(counted.count_total, 0);
     }
 
+    /// The words of pushed bytes packed one by one, each in a word of zeros: the reference the
+    /// packing by full words must match.
+    fn pushed_words_one_by_one(bytes: &[u8]) -> Vec<u32> {
+        bytes
+            .chunks(WORD_LEN)
+            .map(|word| {
+                let mut packed = [0_u8; WORD_LEN];
+                packed[..word.len()].copy_from_slice(word);
+                u32::from_le_bytes(packed)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pushed_words_are_those_packed_one_by_one() {
+        const LONGEST: usize = 17;
+        // Contents of all kinds: zeros, all ones, counting, and a mix of high and low bits.
+        let contents: [fn(usize) -> u8; 4] = [
+            |_| 0,
+            |_| u8::MAX,
+            |at| u8::try_from(at + 1).unwrap_or(0),
+            |at| u8::try_from((at * 37 + 11) % 256).unwrap_or(0),
+        ];
+        let mut tried = 0_usize;
+        for content in contents {
+            for length in 0..=LONGEST {
+                let bytes: Vec<u8> = (0..length).map(content).collect();
+                let mut packed = Vec::new();
+                pushed_words(&bytes, |word| packed.push(word));
+                assert_eq!(
+                    packed,
+                    pushed_words_one_by_one(&bytes),
+                    "the words of {bytes:?}"
+                );
+                tried += 1;
+            }
+        }
+        // Every content at every length from 0 to LONGEST.
+        assert_eq!(tried, contents.len() * (LONGEST + 1));
+    }
+
     #[test]
     fn pushed_data_over_its_block_is_refused() {
         let device = device_of(CHUNKS_LOWEST);
@@ -1890,6 +1982,7 @@ mod tests {
             &[&tape],
             &device.handles(),
             0,
+            crate::HeadCuts::NONE,
             &mut batch,
         );
         assert_eq!(report.refused, None);
@@ -1999,13 +2092,14 @@ mod tests {
         };
         // The ranges aligned on a power of two that divides the copy step.
         let align = 1 << step.trailing_zeros();
-        // A span smaller than the room, then one of ten steps.
+        // A span smaller than the room, half a step its range rounds up to a step, then one of
+        // ten steps.
         let small = taken(ranges.take_range(step / 2, align));
         let large = taken(ranges.take_range(10 * step, align));
-        let marked = step / 2 + 10 * step;
+        let marked = step + 10 * step;
         assert_eq!(ranges.pending_bytes(), marked);
         assert!(device.begin_upload_region(0).is_ok());
-        // The region keeps three steps; the small span leaves two and a half.
+        // The region keeps three steps; the small span leaves two.
         assert!(
             device
                 .take_upload_chunk(0, region - 3 * step, &mut |_| {})
@@ -2025,7 +2119,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("a tape: {error}"));
         assert_eq!(
             copies_of(&tape),
-            [(small.offset(), step / 2), (large.offset(), 2 * step)],
+            [(small.offset(), step), (large.offset(), 2 * step)],
             "each copy at the offset of its span"
         );
         // An empty reservoir of chunks: `gpu.tape_full`, the span whole, the tape not refused.
@@ -2165,5 +2259,60 @@ mod tests {
         let most = vec![accesses[1]; past - 1];
         let tape = recorded(&most).unwrap_or_else(|error| panic!("a tape: {error}"));
         assert_eq!(tape.accesses().collect::<Vec<_>>(), most);
+    }
+
+    #[test]
+    fn a_read_past_its_case_is_refused_at_the_recording() {
+        use crate::memory::kinds::{TextureDesc, TextureFormat, TextureUsage};
+        use crate::readback::ReadSource;
+        use crate::retire::tests::texture_desc;
+        use crate::tape::format::TextureRegion;
+
+        let device = device_of(CHUNKS_LOWEST);
+        let format = TextureFormat::Rgba8Unorm;
+        let [width, height] = [3, 2];
+        let texture = device
+            .create_texture(
+                &TextureDesc {
+                    width,
+                    height,
+                    format,
+                    usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+                    ..texture_desc(1)
+                },
+                None,
+            )
+            .unwrap_or_else(|error| panic!("a texture: {error}"));
+        let row = u64::from(width) * format.texel_bytes();
+        let step = row.next_multiple_of(device.read_row_step());
+        assert!(step > row, "a step past the row of texels");
+        let source = ReadSource::Texture {
+            from: TextureRegion::corner(texture),
+            extent: [width, height],
+            format,
+        };
+        let ring_of = |bytes| {
+            device
+                .create_readback_ring(1, bytes)
+                .unwrap_or_else(|error| panic!("a ring of reading back: {error}"))
+        };
+        // A case that holds the last row packed, (h − 1) × step + row: the reader would receive
+        // h × step bytes, so the reading is refused, no case taken.
+        let packed = ring_of(u64::from(height - 1) * step + row);
+        let whole = ring_of(u64::from(height) * step);
+        let mut recorder = device
+            .begin_copy(&HEADER)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        assert!(matches!(
+            recorder.read_back(&packed, source),
+            Err(GpuError::OutOfBounds { .. })
+        ));
+        assert_eq!(packed.free_slots(), 1, "no case taken");
+        // A case of h × step bytes: the ticket is given.
+        let ticket = recorder
+            .read_back(&whole, source)
+            .unwrap_or_else(|error| panic!("a reading of h × step bytes: {error}"));
+        assert_eq!(ticket.bytes(), u64::from(height) * step);
+        assert_eq!(whole.free_slots(), 0);
     }
 }

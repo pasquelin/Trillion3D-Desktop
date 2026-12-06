@@ -1,0 +1,2753 @@
+//! Tests of the realization on the card of the machine: what reaches the card through the layer
+//! and is seen only in the bytes read back, and what the layer cannot show from outside (the
+//! rings let go, the service point held, a retirement being marked, the upload ring switched
+//! under a slice).
+
+use core::sync::atomic::{AtomicU32, Ordering};
+use core::time::Duration;
+use std::sync::{Arc, Barrier};
+use std::time::Instant;
+
+use t3dd_alloc::{MemoryAccount, declare_account};
+use t3dd_base::{ModuleName, NanoDuration};
+use t3dd_collections::{NameId, intern};
+use t3dd_gpu::{
+    AccessMask, AdapterChoice, BackendOptions, BackgroundSubmit, BlockReason, BufferDesc, BufferId,
+    BufferRange, BufferRef, BufferTexels, BufferUsage, ColorAttachment, CommandTape, CreateRequest,
+    DeviceObject, DeviceOptions, EncodeReport, GpuDevice, GpuError, GpuSystem, HeapDesc,
+    LoadAction, MemoryKind, NativeEncodeTask, NativePlacement, NativeQueue, NativeSlot, NativeWait,
+    NotYet, ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome,
+    ReadSource, ReadTicket, ReadbackRing, RegionOutcome, Released, RenderPassDesc, ResourceDesc,
+    ResourceState, SkipReason, StageMask, StoreAction, SubmitBackend, SubmitTask, SyncCut,
+    Technique, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
+    WaitOutcome,
+};
+
+use t3dd_metal_bridge as bridge;
+use t3dd_tasks::{
+    AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, Count, ExclusiveTask, GraphSlot,
+    GraphSpec, NativeThreads, NodeKind, NodeSpec, RunWait, Scheduler, SchedulerConfig, VersionBase,
+};
+use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+
+use crate::device::MetalDevice;
+use crate::table::{BufferShape, Found, Native};
+
+// Bounds of time on the card, the brake of the boundary built with the debug assertions alone
+// (`docs/design/gpu.md` amendment 30 line 6).
+#[cfg(debug_assertions)]
+mod stop_in_slices;
+
+/// How long a step waits for the card.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
+/// The texels of the textures: a row of 16 bytes in `rgba8_unorm`.
+const EXTENT: [u32; 2] = [4, 4];
+/// The bytes of a row of the textures.
+const ROW_BYTES: u32 = 16;
+/// The bytes of the buffers of the copies.
+const BUFFER_BYTES: u64 = 256;
+/// The cases of a ring of reading back, and the bytes of each.
+const READ_SLOTS: u32 = 4;
+/// See [`READ_SLOTS`].
+const READ_SLOT_BYTES: u64 = 4096;
+/// The colour of a first clear, and its texels in `rgba8_unorm`.
+const FIRST: ([f32; 4], [u8; 4]) = ([1.0, 0.0, 1.0, 1.0], [255, 0, 255, 255]);
+/// The colour of a second clear.
+const SECOND: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+/// The deadline of a wait a cut or a wake from another thread ends: a minute, far past what
+/// the test allows the end to take.
+const CUT_DEADLINE: Duration = Duration::from_secs(60);
+/// The deadline of a wait for a value never submitted.
+const SHORT_DEADLINE: Duration = Duration::from_millis(20);
+/// How soon a notification ends a wait, its scheduling included: far before its deadline.
+const WOKEN_WITHIN: Duration = Duration::from_secs(1);
+/// The rounds that warm the pools before the round counted.
+const WARM_ROUNDS: usize = 8;
+/// The bytes of a slice of the upload ring written by the test of the allocations.
+const UPLOAD_BYTES: u64 = 64;
+/// How long service points give the pool of a round back.
+const SETTLE: Duration = Duration::from_millis(20);
+
+/// The writes of colour made visible to the copies that follow.
+const AFTER_COLOUR: SyncCut = SyncCut::Stages {
+    before: StageMask::COLOR_OUTPUT,
+    after: StageMask::COPY,
+    before_access: AccessMask::COLOR_WRITE,
+    after_access: AccessMask(AccessMask::COPY_READ.0 | AccessMask::COPY_WRITE.0),
+};
+/// The copies written made visible to the copies that follow.
+pub(crate) const AFTER_COPY: SyncCut = SyncCut::Stages {
+    before: StageMask::COPY,
+    after: StageMask::COPY,
+    before_access: AccessMask::COPY_WRITE,
+    after_access: AccessMask(AccessMask::COPY_READ.0 | AccessMask::COPY_WRITE.0),
+};
+
+/// `chosen`, the adapter `auto` chose, or `None` when no adapter of this machine meets the floor,
+/// said on the error output as the tests of the boundary say it: a test of the card is then
+/// skipped, never failed (`docs/design/gpu.md` amendment 22 line 2 (b)).
+fn skipped_without_card<T>(chosen: Result<T, GpuError>) -> Option<T> {
+    match chosen {
+        Ok(chosen) => Some(chosen),
+        Err(GpuError::NoUsableAdapter { .. }) => {
+            eprintln!("skipped: no adapter of this machine meets the floor");
+            None
+        }
+        Err(error) => panic!("an adapter of Metal is chosen: {error:?}"),
+    }
+}
+
+/// A device of Metal on the adapter `auto` chooses, opened with `options`; `None`, said
+/// "skipped", on a machine without an adapter at the floor, and for Metal 4 asked of an adapter
+/// that does not take it: a test of both paths then plays Metal 3 alone.
+pub(crate) fn open(options: &DeviceOptions) -> Option<GpuDevice> {
+    let mut system = (crate::REALIZATION.make)(&BackendOptions::default())
+        .and_then(|backend| GpuSystem::new(backend, None))
+        .unwrap_or_else(|error| panic!("the adapters of Metal are listed: {error:?}"));
+    let adapter = skipped_without_card(system.choose(AdapterChoice::Auto, false, None))?;
+    let takes_metal4 = || {
+        system.adapters().iter().any(|listed| {
+            listed.id == adapter && listed.driver.api == t3dd_gpu::GpuApiLevel::Metal4
+        })
+    };
+    if options.metal_api == t3dd_gpu::MetalApi::Metal4 && !takes_metal4() {
+        eprintln!("skipped: no Metal 4 on this adapter");
+        return None;
+    }
+    let opened = system.open(adapter, options);
+    Some(opened.unwrap_or_else(|error| panic!("a device of Metal opens: {error:?}")))
+}
+
+/// The realization under `device`.
+pub(crate) fn metal(device: &GpuDevice) -> &MetalDevice {
+    device
+        .realization()
+        .downcast_ref()
+        .unwrap_or_else(|| panic!("the realization is Metal"))
+}
+
+/// `duration` as the deadline of a wait of the realization.
+fn nanos(duration: Duration) -> NanoDuration {
+    NanoDuration(u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX))
+}
+
+/// Waits until the card reached `value` on `role` of `device`, at most [`PATIENCE`].
+pub(crate) fn reach(device: &GpuDevice, role: QueueRole, value: u64) {
+    let deadline = Instant::now() + PATIENCE;
+    while device.completed(role) < value {
+        assert!(
+            Instant::now() < deadline,
+            "the card reaches {value} on {role:?}"
+        );
+        std::thread::yield_now();
+    }
+}
+
+/// Service points of `device` until `done`, at most [`PATIENCE`]; past it, the test fails on
+/// `what`.
+pub(crate) fn serve_until(device: &GpuDevice, what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let _ = device.serve_objects();
+        if done() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::yield_now();
+    }
+}
+
+/// `tapes` submitted in the background on `role` after `waits`, a service point while the pools
+/// of the background run short, at most [`PATIENCE`]: the value of the submission.
+fn submit_in_background(
+    device: &GpuDevice,
+    role: QueueRole,
+    tapes: &[&CommandTape],
+    waits: &[t3dd_gpu::TimelinePoint],
+) -> u64 {
+    let deadline = Instant::now() + PATIENCE;
+    let submitted = loop {
+        match device.submit_background(role, tapes, waits, None) {
+            Err(GpuError::PoolExhausted { .. }) if Instant::now() < deadline => {
+                let _ = device.serve_objects();
+                std::thread::yield_now();
+            }
+            submitted => break submitted,
+        }
+    };
+    let Ok(BackgroundSubmit::Submitted(point)) = submitted else {
+        panic!("the tapes are submitted on {role:?}: {submitted:?}");
+    };
+    point.value
+}
+
+/// What `ticket` of `ring` gives once its writer is done, at most [`PATIENCE`], and the bytes
+/// it read.
+pub(crate) fn read_ticket(
+    device: &GpuDevice,
+    ring: &ReadbackRing,
+    mut ticket: ReadTicket,
+) -> (ReadOutcome, Vec<u8>) {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let mut read = Vec::new();
+        let outcome = ring.try_take(device, ticket, &mut |bytes| read = bytes.to_vec());
+        match outcome {
+            Ok(ReadOutcome::NotYet(again)) if Instant::now() < deadline => ticket = again,
+            Ok(outcome) => return (outcome, read),
+            Err(refused) => panic!("a reading is taken: {:?}", refused.error),
+        }
+        std::thread::yield_now();
+    }
+}
+
+/// The header of the pass `pass` on the main queue.
+pub(crate) const fn header(pass: u32) -> PassHeader<'static> {
+    PassHeader {
+        pass,
+        queue: QueueRole::Main,
+        region: PassRegion::without(),
+        accesses: &[],
+    }
+}
+
+/// The first texel of `texture`.
+const fn corner(texture: TextureId) -> TextureRegion {
+    TextureRegion {
+        texture,
+        mip: 0,
+        layer: 0,
+        x: 0,
+        y: 0,
+    }
+}
+
+/// The description of a buffer of `bytes` for `usage`.
+pub(crate) fn buffer_desc(bytes: u64, kind: MemoryKind, usage: BufferUsage) -> BufferDesc {
+    BufferDesc {
+        bytes,
+        kind,
+        usage,
+        account: account(),
+        name: name(),
+    }
+}
+
+/// The account of the objects of these tests.
+fn account() -> MemoryAccount {
+    declare_account("test.metal_realization")
+        .unwrap_or_else(|error| panic!("an account: {error:?}"))
+}
+
+/// The name of the objects of these tests.
+pub(crate) fn name() -> NameId {
+    intern("metal_realization").unwrap_or_else(|error| panic!("a name: {error:?}"))
+}
+
+/// The description of a texture of [`EXTENT`] in `format` for `usage`.
+fn texture_desc(format: TextureFormat, usage: TextureUsage) -> TextureDesc {
+    TextureDesc {
+        width: EXTENT[0],
+        height: EXTENT[1],
+        mips: 1,
+        layers: 1,
+        samples: 1,
+        format,
+        usage,
+        kind: MemoryKind::Device,
+        account: account(),
+        name: name(),
+    }
+}
+
+/// A scheduler of one worker of frame, whose service never helps the frame, running the graph of
+/// an image of one device: its encoding, then its submission.
+pub(crate) struct Images {
+    me: AttachedThread,
+    slot: GraphSlot,
+    // Dropped last: the thread attached and the graph go before it.
+    _scheduler: Scheduler,
+}
+
+impl Images {
+    pub(crate) fn new(device: &Arc<GpuDevice>) -> Self {
+        let description = TopologyDescription::of_levels(
+            vec![LevelDescription::cores("Performance", 2)],
+            128,
+            16_384,
+        );
+        let topology = CpuTopology::from_description(&description)
+            .unwrap_or_else(|error| panic!("a topology: {error}"));
+        let config = SchedulerConfig {
+            frame_workers: Count::Set(1),
+            service_workers: Count::Set(1),
+            max_participants: Count::Set(2),
+            service_helps_frame: Choice::Off,
+            stack_bytes_frame: 256 << 10,
+            stack_bytes_service: 256 << 10,
+            arena_initial_bytes: Some(64 << 10),
+            ..SchedulerConfig::default()
+        };
+        let scheduler = Scheduler::start_with(&config, &topology, Box::new(NativeThreads))
+            .unwrap_or_else(|error| panic!("a scheduler: {error}"));
+        let me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
+            .unwrap_or_else(|error| panic!("attached: {error}"));
+        let module = ModuleName("gpu");
+        let submit: Box<dyn ExclusiveTask> = Box::new(SubmitTask::new(device));
+        let nodes = vec![
+            NodeSpec::new(
+                "encode",
+                module,
+                NodeKind::Parallel(Box::new(NativeEncodeTask::new(device))),
+            ),
+            NodeSpec::new("submit", module, NodeKind::Exclusive(submit)),
+        ];
+        let slot = scheduler
+            .reserve_graph_slot()
+            .unwrap_or_else(|error| panic!("a slot: {error}"));
+        let compiled = scheduler
+            .compile_graph(GraphSpec::new("image", nodes))
+            .unwrap_or_else(|error| panic!("compiled: {error}"));
+        let Ok(bound) = compiled.bind(&mut ()) else {
+            panic!("the graph of an image is bound");
+        };
+        if let Err(refused) = scheduler.install_graph(slot, bound) {
+            panic!("installed: {}", refused.error);
+        }
+        Self {
+            me,
+            slot,
+            _scheduler: scheduler,
+        }
+    }
+
+    /// Runs the graph of one image, to its end.
+    pub(crate) fn run(&mut self) {
+        let ticket = self
+            .me
+            .run_graph(self.slot, Band::Frame, VersionBase(0))
+            .unwrap_or_else(|error| panic!("a run: {error}"));
+        loop {
+            match self.me.wait(ticket) {
+                Ok(RunWait::Finished(_)) => break,
+                Ok(RunWait::NotYet) => {}
+                Err(error) => panic!("a wait: {error}"),
+            }
+        }
+    }
+}
+
+/// A render pass on `role` of `device` on `colors`, with nothing in it.
+fn render_pass(device: &GpuDevice, role: QueueRole, colors: &[ColorAttachment]) -> CommandTape {
+    let pass = RenderPassDesc {
+        colors,
+        depth: None,
+        resumes: false,
+        suspends: false,
+    };
+    device
+        .begin_render(
+            &pass,
+            &PassHeader {
+                queue: role,
+                ..header(1)
+            },
+        )
+        .and_then(|recorder| recorder.finish())
+        .unwrap_or_else(|error| panic!("a render pass: {error:?}"))
+}
+
+/// A pass of copies on `role` of `device`, recorded by `record`.
+fn copy_pass(
+    device: &GpuDevice,
+    role: QueueRole,
+    record: impl FnOnce(&mut PassRecorder<'_>),
+) -> CommandTape {
+    let mut pass = device
+        .begin_copy(&PassHeader {
+            queue: role,
+            ..header(2)
+        })
+        .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+    record(&mut pass);
+    pass.finish()
+        .unwrap_or_else(|error| panic!("a pass ends: {error:?}"))
+}
+
+/// A device, a ring of reading back, and the objects made, resident before a batch names them.
+struct Card {
+    device: GpuDevice,
+    ring: ReadbackRing,
+    textures: Vec<TextureId>,
+    buffers: Vec<BufferId>,
+}
+
+impl Card {
+    /// `None`, said "skipped", on a machine without an adapter at the floor.
+    fn open() -> Option<Self> {
+        let device = open(&DeviceOptions::default())?;
+        let ring = device
+            .create_readback_ring(READ_SLOTS, READ_SLOT_BYTES)
+            .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
+        Some(Self {
+            device,
+            ring,
+            textures: Vec::new(),
+            buffers: Vec::new(),
+        })
+    }
+
+    fn texture(&mut self, format: TextureFormat, usage: TextureUsage) -> TextureId {
+        let desc = texture_desc(format, usage);
+        let texture = self
+            .device
+            .create_texture(&desc, None)
+            .unwrap_or_else(|error| panic!("a texture: {error:?}"));
+        self.textures.push(texture);
+        texture
+    }
+
+    fn buffer(&mut self, usage: BufferUsage) -> BufferId {
+        let desc = buffer_desc(BUFFER_BYTES, MemoryKind::Device, usage);
+        let buffer = self
+            .device
+            .create_buffer(&desc, None)
+            .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
+        self.buffers.push(buffer);
+        buffer
+    }
+
+    /// Service points until every object made is resident.
+    fn settle(&self) {
+        serve_until(&self.device, "the objects become resident", || {
+            self.textures
+                .iter()
+                .all(|texture| self.device.texture_state(*texture) == ResourceState::Ready)
+                && self
+                    .buffers
+                    .iter()
+                    .all(|buffer| self.device.buffer_state(*buffer) == ResourceState::Ready)
+        });
+    }
+
+    /// A render pass on `colors`, with nothing in it.
+    fn render(&self, colors: &[ColorAttachment]) -> CommandTape {
+        render_pass(&self.device, QueueRole::Main, colors)
+    }
+
+    /// A pass of copies: `cut` first, then `copy` if any, then a read back of `texture` taken as
+    /// `format`: the tape and the ticket.
+    fn read_texture(
+        &self,
+        cut: SyncCut,
+        copy: Option<&TextureCopy>,
+        texture: TextureId,
+        format: TextureFormat,
+    ) -> (CommandTape, ReadTicket) {
+        let mut pass = self
+            .device
+            .begin_copy(&header(2))
+            .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+        pass.cuts(&[cut]);
+        if let Some(copy) = copy {
+            pass.copy_texture(copy);
+            pass.cuts(&[AFTER_COPY]);
+        }
+        let ticket = pass
+            .read_back(
+                &self.ring,
+                ReadSource::Texture {
+                    from: corner(texture),
+                    extent: EXTENT,
+                    format,
+                },
+            )
+            .unwrap_or_else(|error| panic!("a read back: {error:?}"));
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
+        (tape, ticket)
+    }
+
+    /// The report of a pass of copies that `record` fills, encoded alone into a background batch
+    /// of the main queue and thrown away; the pool of that batch back to its reservoir after.
+    fn encode_alone(&self, record: impl FnOnce(&mut PassRecorder<'_>)) -> EncodeReport {
+        let tape = copy_pass(&self.device, QueueRole::Main, record);
+        let metal = metal(&self.device);
+        let report = metal.encode_report(
+            &[&tape],
+            &self.device.handles(),
+            self.device.queues().native(QueueRole::Main),
+        );
+        let _ = metal.service();
+        report
+    }
+
+    /// Submits `tapes` in the background on the main queue, and waits for their value.
+    fn run(&self, tapes: &[&CommandTape]) {
+        let value = submit_in_background(&self.device, QueueRole::Main, tapes, &[]);
+        reach(&self.device, QueueRole::Main, value);
+        let _ = self.device.serve_objects();
+    }
+
+    /// What `ticket` gives once its writer is done, and the bytes it read.
+    fn read(&self, ticket: ReadTicket) -> (ReadOutcome, Vec<u8>) {
+        read_ticket(&self.device, &self.ring, ticket)
+    }
+}
+
+/// Whether `read` holds the texels of a texture of [`EXTENT`] all `texel`.
+fn all_texels(read: &[u8], texel: [u8; 4]) -> bool {
+    let texels = usize::try_from(EXTENT[0] * EXTENT[1]).unwrap_or(0);
+    read.len() == texels * texel.len() && read.chunks(texel.len()).all(|seen| seen == texel)
+}
+
+#[test]
+fn a_read_back_skipped_reads_unwritten() {
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    let bgra = card.texture(
+        TextureFormat::Bgra8Unorm,
+        TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+    );
+    card.settle();
+    let clear = card.render(&[ColorAttachment {
+        target: corner(bgra),
+        load: LoadAction::Clear(FIRST.0),
+        store: StoreAction::Store,
+    }]);
+    // Read as another format than its own: skipped, never read with its channels swapped.
+    let (reads, ticket) = card.read_texture(AFTER_COLOUR, None, bgra, TextureFormat::Rgba8Unorm);
+    let (abandoned, given_up) =
+        card.read_texture(AFTER_COLOUR, None, bgra, TextureFormat::Rgba8Unorm);
+    card.run(&[&clear, &reads, &abandoned]);
+    // The tapes live on: the answer is the realization's, not the one of a tape ended.
+    let (outcome, read) = card.read(ticket);
+    assert_eq!(outcome, ReadOutcome::Unwritten, "{read:?}");
+    // Its mark is given once: the case is free again.
+    assert_eq!(card.ring.abandon(&card.device, given_up), Ok(()));
+    drop((reads, abandoned));
+}
+
+/// `readback_slots_start_on_the_texture_copy_step` (`docs/design/gpu.md` amendment 29 line 2):
+/// on the card, a ring of three cases a texel past a row of a reading, then a reading of one texel
+/// into each: each arrives, the boundary refusing a copy from a texture into a case that starts
+/// off the step of its offset. Fault seen failing: the step of the cases of the boundary at 4, the
+/// second case starts at a row and a texel and its reading is never written.
+#[test]
+fn readback_slots_start_on_the_texture_copy_step() {
+    /// Fixed (test): the cases of the ring.
+    const SLOTS: usize = 3;
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    let format = TextureFormat::Rgba8Unorm;
+    let texel = format.texel_bytes();
+    let texture = card.texture(
+        format,
+        TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+    );
+    card.settle();
+    let limits = card.device.capabilities().profile().limits;
+    // The rows of a reading under Metal: on the copy step alone, its rows on the texel.
+    assert_eq!(limits.copy_row_pitch_align_bytes, 1);
+    // The step of the rows of a reading, as the recording computes it from the public limits:
+    // the least common multiple of the step of the slices of the upload ring and of the step of
+    // the rows of a copy of texels, each one at least.
+    let (upload, rows) = (
+        u64::from(limits.upload_align_bytes.max(1)),
+        u64::from(limits.copy_row_pitch_align_bytes.max(1)),
+    );
+    let (mut divisor, mut rest) = (upload, rows);
+    while rest != 0 {
+        (divisor, rest) = (rest, divisor % rest);
+    }
+    let row = texel.next_multiple_of(upload / divisor * rows);
+    let ring = card
+        .device
+        .create_readback_ring(SLOTS as u32, row + texel)
+        .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
+    serve_until(&card.device, "the ring becomes resident", || {
+        ring.is_ready(&card.device)
+    });
+    let clear = card.render(&[ColorAttachment {
+        target: corner(texture),
+        load: LoadAction::Clear(FIRST.0),
+        store: StoreAction::Store,
+    }]);
+    let mut tickets = Vec::with_capacity(SLOTS);
+    let reads = copy_pass(&card.device, QueueRole::Main, |pass| {
+        pass.cuts(&[AFTER_COLOUR]);
+        for _ in 0..SLOTS {
+            let ticket = pass
+                .read_back(
+                    &ring,
+                    ReadSource::Texture {
+                        from: corner(texture),
+                        extent: [1, 1],
+                        format,
+                    },
+                )
+                .unwrap_or_else(|error| panic!("a read back: {error:?}"));
+            tickets.push(ticket);
+        }
+    });
+    card.run(&[&clear, &reads]);
+    for (slot, ticket) in tickets.into_iter().enumerate() {
+        let (outcome, read) = read_ticket(&card.device, &ring, ticket);
+        assert_eq!(outcome, ReadOutcome::Ready, "the case {slot}");
+        assert_eq!(read.get(..4), Some(&FIRST.1[..]), "the case {slot}");
+    }
+}
+
+/// A pass that clears a target already cleared, then names `refused`, which refuses the whole
+/// pass: the target keeps its first clear.
+fn a_refused_pass_clears_nothing(refused_format: TextureFormat, refused_usage: TextureUsage) {
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    let cleared = card.texture(
+        TextureFormat::Rgba8Unorm,
+        TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+    );
+    let refused = card.texture(refused_format, refused_usage);
+    card.settle();
+    let first = card.render(&[ColorAttachment {
+        target: corner(cleared),
+        load: LoadAction::Clear(FIRST.0),
+        store: StoreAction::Store,
+    }]);
+    let second = card.render(&[
+        ColorAttachment {
+            target: corner(cleared),
+            load: LoadAction::Clear(SECOND),
+            store: StoreAction::Store,
+        },
+        ColorAttachment {
+            target: corner(refused),
+            load: LoadAction::Clear(SECOND),
+            store: StoreAction::Store,
+        },
+    ]);
+    let (reads, ticket) = card.read_texture(AFTER_COLOUR, None, cleared, TextureFormat::Rgba8Unorm);
+    card.run(&[&first, &second, &reads]);
+    let (outcome, read) = card.read(ticket);
+    assert_eq!(outcome, ReadOutcome::Ready);
+    assert!(
+        all_texels(&read, FIRST.1),
+        "the first clear stays: {read:?}"
+    );
+}
+
+/// `a_pass_past_the_colour_targets_clears_nothing` (P40; `docs/design/gpu.md` amendment 21 line
+/// 4): a pass of nine colour attachments, the first eight valid, is a fault, and none of them is
+/// cleared, read back. Fault posed: the bound taken away, the first eight cleared, the test
+/// fails.
+#[test]
+fn a_pass_past_the_colour_targets_clears_nothing() {
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    let usage = TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE);
+    let targets: Vec<TextureId> = (0..=bridge::APPLE_COLOR_TARGETS_PER_PASS)
+        .map(|_| card.texture(TextureFormat::Rgba8Unorm, usage))
+        .collect();
+    card.settle();
+    let attachment = |texture: &TextureId, colour: [f32; 4]| ColorAttachment {
+        target: corner(*texture),
+        load: LoadAction::Clear(colour),
+        store: StoreAction::Store,
+    };
+    let first = card.render(&[attachment(&targets[0], FIRST.0)]);
+    let nine: Vec<ColorAttachment> = targets
+        .iter()
+        .map(|texture| attachment(texture, SECOND))
+        .collect();
+    let past = card.render(&nine);
+    let metal = metal(&card.device);
+    let report = metal.encode_report(
+        &[&past],
+        &card.device.handles(),
+        card.device.queues().native(QueueRole::Main),
+    );
+    assert!(
+        matches!(report.first_skip, Some(GpuError::OutOfBounds { .. })),
+        "{report:?}"
+    );
+    let (reads, ticket) =
+        card.read_texture(AFTER_COLOUR, None, targets[0], TextureFormat::Rgba8Unorm);
+    card.run(&[&first, &past, &reads]);
+    let (outcome, read) = card.read(ticket);
+    assert_eq!(outcome, ReadOutcome::Ready);
+    assert!(all_texels(&read, FIRST.1), "nothing is cleared: {read:?}");
+}
+
+/// `a_row_step_past_the_largest_side_is_a_fault_before_a_blocked_path` (P53; `docs/design/gpu.md`
+/// amendment 21 line 5): a copy of rows into a texture of depth, a path blocked, whose step is a
+/// texel past a row of the largest side, is a fault `gpu.out_of_bounds`, not the path blocked.
+/// Fault posed: the check taken away, or the limit left at the widest number, the copy says
+/// `gpu.path_blocked`, the test fails.
+#[test]
+fn a_row_step_past_the_largest_side_is_a_fault_before_a_blocked_path() {
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    let side = card
+        .device
+        .capabilities()
+        .profile()
+        .limits
+        .max_texture_2d_side;
+    assert!(side < u32::MAX, "the largest side is read: {side}");
+    let texel = TextureFormat::Depth32Float.texel_bytes();
+    let usage = TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_DESTINATION);
+    let depth = card.texture(TextureFormat::Depth32Float, usage);
+    let step = u32::try_from((u64::from(side) + 1) * texel).unwrap_or(u32::MAX);
+    let bytes = u64::from(step) * u64::from(EXTENT[1]);
+    let desc = buffer_desc(bytes, MemoryKind::Device, BufferUsage::COPY_SOURCE);
+    let rows = card
+        .device
+        .create_buffer(&desc, None)
+        .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
+    card.buffers.push(rows);
+    card.settle();
+    let copy = TextureCopy::BufferToTexture {
+        from: BufferTexels {
+            range: BufferRange {
+                buffer: BufferRef::Buffer(rows),
+                offset: 0,
+                bytes,
+            },
+            row_bytes: step,
+        },
+        to: corner(depth),
+        extent: EXTENT,
+    };
+    let report = card.encode_alone(|pass| pass.copy_texture(&copy));
+    assert!(
+        report.skipped[SkipReason::Faulty as usize] == 1
+            && matches!(report.first_skip, Some(GpuError::OutOfBounds { .. })),
+        "{report:?}"
+    );
+}
+
+/// `the_copies_of_a_depth_texture_are_blocked_under_metal` (`docs/design/gpu.md` amendment 22
+/// line 6): on the card, `depth_texture_copy` and `depth_texture_read` are blocked, not carried,
+/// until `metal-L2`. Fault posed: a lack taken out of `links_of`, its state taken, the test fails.
+#[test]
+fn the_copies_of_a_depth_texture_are_blocked_under_metal() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    for technique in [Technique::DepthTextureCopy, Technique::DepthTextureRead] {
+        assert_eq!(
+            device.capabilities().path(technique),
+            PathState::Blocked(BlockReason::NotCarried),
+            "{}",
+            technique.name()
+        );
+    }
+}
+
+#[test]
+fn a_render_pass_refused_clears_nothing() {
+    // Its second attachment is not a target.
+    a_refused_pass_clears_nothing(TextureFormat::Rgba8Unorm, TextureUsage::COPY_SOURCE);
+}
+
+#[test]
+fn a_colour_attachment_of_a_depth_format_clears_nothing() {
+    // Its second attachment is a target, of a format no colour is written to.
+    a_refused_pass_clears_nothing(TextureFormat::Depth32Float, TextureUsage::RENDER_TARGET);
+}
+
+#[test]
+fn a_copy_into_a_texture_reads_only_its_declared_rows() {
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    let texture = card.texture(
+        TextureFormat::Rgba8Unorm,
+        TextureUsage::RENDER_TARGET
+            .with(TextureUsage::COPY_SOURCE)
+            .with(TextureUsage::COPY_DESTINATION),
+    );
+    let rows = card.buffer(BufferUsage::COPY_SOURCE);
+    card.settle();
+    let first = card.render(&[ColorAttachment {
+        target: corner(texture),
+        load: LoadAction::Clear(FIRST.0),
+        store: StoreAction::Store,
+    }]);
+    // One byte short of its last row: the buffer holds it, the range declared does not.
+    let tight = u64::from(EXTENT[1]) * u64::from(ROW_BYTES);
+    let copy = TextureCopy::BufferToTexture {
+        from: BufferTexels {
+            range: BufferRange {
+                buffer: BufferRef::Buffer(rows),
+                offset: 0,
+                bytes: tight - 1,
+            },
+            row_bytes: ROW_BYTES,
+        },
+        to: corner(texture),
+        extent: EXTENT,
+    };
+    let (reads, ticket) = card.read_texture(
+        AFTER_COLOUR,
+        Some(&copy),
+        texture,
+        TextureFormat::Rgba8Unorm,
+    );
+    card.run(&[&first, &reads]);
+    let (outcome, read) = card.read(ticket);
+    assert_eq!(outcome, ReadOutcome::Ready);
+    assert!(all_texels(&read, FIRST.1), "the copy is skipped: {read:?}");
+}
+
+#[test]
+fn a_copy_into_a_part_of_a_texture_checks_its_rows_first() {
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    let texture = card.texture(TextureFormat::Rgba8Unorm, TextureUsage::COPY_DESTINATION);
+    let unwritable = card.texture(TextureFormat::Rgba8Unorm, TextureUsage::COPY_SOURCE);
+    let mut shared = texture_desc(TextureFormat::Rgba8Unorm, TextureUsage::COPY_DESTINATION);
+    shared.kind = MemoryKind::Upload;
+    let uploaded = card
+        .device
+        .create_texture(&shared, None)
+        .unwrap_or_else(|error| panic!("a texture in upload memory: {error:?}"));
+    card.textures.push(uploaded);
+    let rows = card.buffer(BufferUsage::COPY_SOURCE);
+    let unreadable = card.buffer(BufferUsage::COPY_DESTINATION);
+    card.settle();
+    // A part of a texture, which the boundary does not copy yet: everything the layer checks
+    // first is a fault, not a path blocked.
+    let part = [EXTENT[0] / 2, EXTENT[1] / 2];
+    let row = u64::from(part[0]) * TextureFormat::Rgba8Unorm.texel_bytes();
+    let needed = u64::from(part[1] - 1) * u64::from(ROW_BYTES) + row;
+    let skip_of = |buffer: BufferId, offset: u64, bytes: u64, row_bytes: u32, into: TextureId| {
+        let copy = TextureCopy::BufferToTexture {
+            from: BufferTexels {
+                range: BufferRange {
+                    buffer: BufferRef::Buffer(buffer),
+                    offset,
+                    bytes,
+                },
+                row_bytes,
+            },
+            to: corner(into),
+            extent: part,
+        };
+        let report = card.encode_alone(|pass| pass.copy_texture(&copy));
+        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{report:?}");
+        report.first_skip
+    };
+    // A range one byte short of its last row.
+    let short = skip_of(rows, 0, needed - 1, ROW_BYTES, texture);
+    assert!(
+        matches!(short, Some(GpuError::OutOfBounds { .. })),
+        "{short:?}"
+    );
+    // A range long enough that ends past its buffer.
+    let past = skip_of(rows, BUFFER_BYTES - needed + 1, needed, ROW_BYTES, texture);
+    assert!(
+        matches!(past, Some(GpuError::OutOfBounds { .. })),
+        "{past:?}"
+    );
+    // Rows that start or step off a texel, inside their buffer: outside, as the boundary has it.
+    let off_texel = skip_of(rows, 1, needed, ROW_BYTES, texture);
+    assert!(
+        matches!(off_texel, Some(GpuError::OutOfBounds { .. })),
+        "{off_texel:?}"
+    );
+    let pitch = ROW_BYTES + 1;
+    let stepped = u64::from(part[1] - 1) * u64::from(pitch) + row;
+    let off_step = skip_of(rows, 0, stepped, pitch, texture);
+    assert!(
+        matches!(off_step, Some(GpuError::OutOfBounds { .. })),
+        "{off_step:?}"
+    );
+    // A buffer a copy may not read, a texture a copy may not write, a texture in upload memory.
+    for (buffer, into) in [(unreadable, texture), (rows, unwritable), (rows, uploaded)] {
+        let refused = skip_of(buffer, 0, needed, ROW_BYTES, into);
+        assert!(
+            matches!(refused, Some(GpuError::UsageMismatch { .. })),
+            "{refused:?}"
+        );
+    }
+}
+
+/// `a_copy_of_rows_into_a_depth_texture_is_a_blocked_path` (`docs/design/gpu.md` amendment 21
+/// line 6, amendment 22 line 6): a copy of rows into a texture of depth is a path blocked named
+/// `depth_texture_copy`; a copy out of one, into a buffer, a slot or another texture of depth, a
+/// path blocked named `depth_texture_read`; each only once its faults are checked: the same copy
+/// without its use is a fault. Fault posed: the depth refused by `copy_uses`, the first copy
+/// returns a fault, the test fails.
+#[test]
+fn a_copy_of_rows_into_a_depth_texture_is_a_blocked_path() {
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    // A texture of depth is made as a target, as the boundary takes it.
+    let target = TextureUsage::RENDER_TARGET;
+    let both = target
+        .with(TextureUsage::COPY_DESTINATION)
+        .with(TextureUsage::COPY_SOURCE);
+    let depth = card.texture(TextureFormat::Depth32Float, both);
+    let other = card.texture(TextureFormat::Depth32Float, both);
+    let unwritable = card.texture(
+        TextureFormat::Depth32Float,
+        target.with(TextureUsage::COPY_SOURCE),
+    );
+    let unreadable = card.texture(
+        TextureFormat::Depth32Float,
+        target.with(TextureUsage::COPY_DESTINATION),
+    );
+    let rows = card.buffer(BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION));
+    card.settle();
+    let texels = BufferTexels {
+        range: BufferRange {
+            buffer: BufferRef::Buffer(rows),
+            offset: 0,
+            bytes: u64::from(EXTENT[1]) * u64::from(ROW_BYTES),
+        },
+        row_bytes: ROW_BYTES,
+    };
+    let copy = |copy: TextureCopy| card.encode_alone(|pass| pass.copy_texture(&copy));
+    let copy_into = |into: TextureId| {
+        copy(TextureCopy::BufferToTexture {
+            from: texels,
+            to: corner(into),
+            extent: EXTENT,
+        })
+    };
+    let copy_out = |from: TextureId| {
+        copy(TextureCopy::TextureToBuffer {
+            from: corner(from),
+            to: texels,
+            extent: EXTENT,
+        })
+    };
+    let copy_between = |from: TextureId| {
+        copy(TextureCopy::TextureToTexture {
+            from: corner(from),
+            to: corner(other),
+            extent: EXTENT,
+        })
+    };
+    let read_of = |from: TextureId| {
+        let mut ticket = None;
+        let report = card.encode_alone(|pass| {
+            ticket = pass
+                .read_back(
+                    &card.ring,
+                    ReadSource::Texture {
+                        from: corner(from),
+                        extent: EXTENT,
+                        format: TextureFormat::Depth32Float,
+                    },
+                )
+                .ok();
+        });
+        // The slot was never written: given up, free for the next read.
+        let ticket = ticket.unwrap_or_else(|| panic!("a read of a texture of depth is recorded"));
+        assert_eq!(card.ring.abandon(&card.device, ticket), Ok(()));
+        report
+    };
+    let blocked = |report: &EncodeReport, named: &str| {
+        report.skipped[SkipReason::PathBlocked as usize] == 1
+            && matches!(
+                report.first_skip,
+                Some(GpuError::PathBlocked { capability, .. }) if capability == named
+            )
+    };
+    let faulty = |report: &EncodeReport| {
+        report.skipped[SkipReason::Faulty as usize] == 1
+            && matches!(report.first_skip, Some(GpuError::UsageMismatch { .. }))
+    };
+    // Every fault checked first: a path blocked only once the copy is right.
+    let rows_in = copy_into(depth);
+    assert!(blocked(&rows_in, "depth_texture_copy"), "{rows_in:?}");
+    let not_written = copy_into(unwritable);
+    assert!(faulty(&not_written), "{not_written:?}");
+    for (made, refused) in [
+        (read_of(depth), read_of(unreadable)),
+        (copy_out(depth), copy_out(unreadable)),
+        (copy_between(depth), copy_between(unreadable)),
+    ] {
+        assert!(blocked(&made, "depth_texture_read"), "{made:?}");
+        assert!(faulty(&refused), "{refused:?}");
+    }
+}
+
+/// A read of a texture with several faults says the first in the order of the reference: its
+/// region, its use `copy_source`, its format. Fault posed: the format checked first, and the test
+/// falls. The two checks of the encoding that come after (the step of the rows, the case of the
+/// ring) are out of reach of a tape recorded: the recording computes the step and checks the
+/// case (`docs/design/gpu.md` amendment 22 line 9 (d)); the encoding keeps them as a defense.
+#[test]
+fn a_read_of_a_texture_says_its_faults_in_the_order_of_the_reference() {
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    let unreadable = card.texture(TextureFormat::Rgba8Unorm, TextureUsage::RENDER_TARGET);
+    let readable = card.texture(
+        TextureFormat::Rgba8Unorm,
+        TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+    );
+    card.settle();
+    // Each read declares a format of the same texel that is not its texture's.
+    let first_fault = |from: TextureId, extent: [u32; 2]| {
+        let mut ticket = None;
+        let report = card.encode_alone(|pass| {
+            ticket = pass
+                .read_back(
+                    &card.ring,
+                    ReadSource::Texture {
+                        from: corner(from),
+                        extent,
+                        format: TextureFormat::Bgra8Unorm,
+                    },
+                )
+                .ok();
+        });
+        // The slot was never written: given up, free for the next read.
+        let ticket = ticket.unwrap_or_else(|| panic!("a read of a texture is recorded"));
+        assert_eq!(card.ring.abandon(&card.device, ticket), Ok(()));
+        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{report:?}");
+        report.first_skip
+    };
+    let past = [EXTENT[0] + 1, EXTENT[1]];
+    let outside = first_fault(unreadable, past);
+    assert!(
+        matches!(outside, Some(GpuError::OutOfBounds { .. })),
+        "the region first: {outside:?}"
+    );
+    let unused = first_fault(unreadable, EXTENT);
+    assert!(
+        matches!(unused, Some(GpuError::UsageMismatch { .. })),
+        "the use before the format: {unused:?}"
+    );
+    let other = first_fault(readable, EXTENT);
+    assert!(
+        matches!(other, Some(GpuError::InvalidDescription { .. })),
+        "the format: {other:?}"
+    );
+}
+
+#[test]
+fn rings_let_go_keep_their_rank_until_their_buffer_is_given_back() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let mut released = 0_usize;
+    for _ in 0..2 {
+        let mut made = Vec::new();
+        while let Ok(ring) = metal.create_readback_ring(1, READ_SLOT_BYTES) {
+            made.push(ring);
+        }
+        for ring in made {
+            assert_eq!(metal.release_readback_ring(ring), Ok(()));
+            released += 1;
+        }
+        // Every ring let go waits for its buffer to be given back: none is lost.
+        assert_eq!(metal.rings.pending(), released);
+    }
+    assert!(released > 0, "a ring is made");
+    // Their buffers given back by the service points, their ranks are free again.
+    let deadline = Instant::now() + PATIENCE;
+    while metal.rings.pending() != 0 {
+        assert!(Instant::now() < deadline, "the buffers are given back");
+        let _ = metal.service();
+        std::thread::yield_now();
+    }
+    assert!(metal.create_readback_ring(1, READ_SLOT_BYTES).is_ok());
+}
+
+/// A slot of a buffer of `bytes` made on `metal` for `usage`, of its own allocation.
+fn native_buffer(metal: &MetalDevice, bytes: u64, usage: BufferUsage) -> NativeSlot {
+    let desc = buffer_desc(bytes, MemoryKind::Device, usage);
+    metal
+        .create(&CreateRequest::Buffer {
+            desc: &desc,
+            at: None,
+            upload_ring: false,
+        })
+        .unwrap_or_else(|error| panic!("a buffer: {error:?}"))
+}
+
+#[test]
+fn the_upload_ring_switches_only_without_a_live_slice() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let regions = u64::try_from(metal.upload_regions.get()).unwrap_or(u64::MAX);
+    let desc = buffer_desc(
+        regions * READ_SLOT_BYTES,
+        MemoryKind::Upload,
+        BufferUsage::COPY_SOURCE,
+    );
+    let new_ring = metal
+        .create(&CreateRequest::Buffer {
+            desc: &desc,
+            at: None,
+            upload_ring: true,
+        })
+        .unwrap_or_else(|error| panic!("an upload ring: {error:?}"));
+    assert_eq!(metal.open_upload_region(0, None), Ok(RegionOutcome::Opened));
+    let (alive, done) = (Barrier::new(2), Barrier::new(2));
+    let under_the_slice = std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            metal.upload_write(0, 16, &mut |_| {
+                alive.wait();
+                done.wait();
+            })
+        });
+        alive.wait();
+        let switched = metal.switch_upload_ring(new_ring);
+        done.wait();
+        assert!(writer.join().is_ok_and(|written| written.is_ok()));
+        switched
+    });
+    // Nothing changed under the live slice.
+    assert_eq!(under_the_slice, Ok(RegionOutcome::NotYet));
+    assert!(metal.upload_taken(0).is_ok_and(|taken| taken >= 16));
+    // The slice ended: the ring changes, its regions closed and never submitted.
+    assert_eq!(
+        metal.switch_upload_ring(new_ring),
+        Ok(RegionOutcome::Opened)
+    );
+    assert_eq!(metal.upload_taken(0), Ok(0));
+    // A region closed is not a region full.
+    assert!(matches!(
+        metal.upload_write(0, 1, &mut |_| {}),
+        Err(GpuError::UsageMismatch { .. })
+    ));
+    assert_eq!(metal.open_upload_region(0, None), Ok(RegionOutcome::Opened));
+    assert!(metal.upload_write(0, 1, &mut |_| {}).is_ok());
+}
+
+/// A ring switched out is retired and never opens again: a switch back to it is refused by
+/// `gpu.usage_mismatch`, nothing changed, and the ring in use still gives its slices, as the
+/// reference refuses it. Fault seen failing: the retired ring switched to, every region of it
+/// refused from then on.
+#[test]
+fn a_switch_back_to_a_retired_ring_is_refused() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let regions = u64::try_from(metal.upload_regions.get()).unwrap_or(u64::MAX);
+    let desc = buffer_desc(
+        regions * READ_SLOT_BYTES,
+        MemoryKind::Upload,
+        BufferUsage::COPY_SOURCE,
+    );
+    let make = || {
+        metal
+            .create(&CreateRequest::Buffer {
+                desc: &desc,
+                at: None,
+                upload_ring: true,
+            })
+            .unwrap_or_else(|error| panic!("an upload ring: {error:?}"))
+    };
+    let (first, second) = (make(), make());
+    assert_eq!(metal.switch_upload_ring(first), Ok(RegionOutcome::Opened));
+    assert_eq!(metal.switch_upload_ring(second), Ok(RegionOutcome::Opened));
+    assert!(
+        matches!(
+            metal.switch_upload_ring(first),
+            Err(GpuError::UsageMismatch { .. })
+        ),
+        "a ring retired is never switched to"
+    );
+    assert_eq!(metal.open_upload_region(0, None), Ok(RegionOutcome::Opened));
+    assert!(metal.upload_write(0, 1, &mut |_| {}).is_ok());
+}
+
+/// `a_switch_to_the_ring_in_use_is_refused` (`docs/design/gpu.md` amendment 25 line 3): the ring
+/// in use is never switched to, refused by `gpu.usage_mismatch` with nothing changed: a next slice
+/// is still taken from it. Fault seen failing: the refusal taken out, the ring retired and
+/// published retired, the next slice refused.
+#[test]
+fn a_switch_to_the_ring_in_use_is_refused() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let regions = u64::try_from(metal.upload_regions.get()).unwrap_or(u64::MAX);
+    let desc = buffer_desc(
+        regions * READ_SLOT_BYTES,
+        MemoryKind::Upload,
+        BufferUsage::COPY_SOURCE,
+    );
+    let ring = metal
+        .create(&CreateRequest::Buffer {
+            desc: &desc,
+            at: None,
+            upload_ring: true,
+        })
+        .unwrap_or_else(|error| panic!("an upload ring: {error:?}"));
+    assert_eq!(metal.switch_upload_ring(ring), Ok(RegionOutcome::Opened));
+    assert_eq!(metal.open_upload_region(0, None), Ok(RegionOutcome::Opened));
+    assert_eq!(metal.upload_write(0, 16, &mut |_| {}), Ok(0));
+    assert_eq!(
+        metal.switch_upload_ring(ring),
+        Err(GpuError::UsageMismatch {
+            what: "a switch to the upload ring in use"
+        })
+    );
+    let next = metal.upload_write(0, 16, &mut |_| {});
+    assert!(next.is_ok_and(|offset| offset > 0), "{next:?}");
+}
+
+/// `a_heap_footprint_is_what_metal_makes` (`docs/design/gpu.md` amendment 21 line 8 (d), amendment
+/// 25 line 1), through the layer: for heaps of one byte, a page less one, a page more one and
+/// 64 MiB more one, the footprint is the bytes Metal made, the budget takes them and gets them back
+/// at the release, and no heap is made past its footprint. Fault seen failing: the footprint
+/// without its rounding.
+#[test]
+fn a_heap_footprint_is_what_metal_makes() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let page = metal.bridge().heap_round_bytes();
+    for bytes in [1, page - 1, page + 1, (64 << 20) + 1] {
+        let desc = heap_desc(bytes);
+        let footprint = metal
+            .footprint(ResourceDesc::Heap(&desc))
+            .unwrap_or_else(|error| panic!("the footprint of a heap: {error:?}"));
+        let before = device.memory_status().taken_bytes;
+        let heap = device
+            .create_heap(&desc)
+            .unwrap_or_else(|error| panic!("a heap of {bytes} bytes: {error:?}"));
+        let made = device
+            .resource(DeviceObject::Heap(heap))
+            .and_then(|entry| entry.taken_bytes);
+        assert_eq!(made, Some(footprint.bytes), "{bytes} bytes asked");
+        assert_eq!(device.memory_status().taken_bytes, before + footprint.bytes);
+        assert_eq!(device.destroy(DeviceObject::Heap(heap)), Ok(()));
+        serve_until(&device, "the heap is given back", || {
+            device.resource(DeviceObject::Heap(heap)).is_none()
+        });
+        assert_eq!(device.memory_status().taken_bytes, before, "given back");
+    }
+    assert_eq!(device.memory_report().heaps_past_footprint, 0);
+}
+
+/// The description of a heap of `bytes`.
+fn heap_desc(bytes: u64) -> HeapDesc {
+    HeapDesc {
+        bytes,
+        kind: MemoryKind::Device,
+        account: account(),
+        name: name(),
+    }
+}
+
+/// `a_heap_creation_sleeps_while_the_service_point_is_held` (`docs/design/gpu.md` amendment 22
+/// line 7): a thread holds the service point for 200 ms, another makes a heap: the heap is made
+/// at most two slices after the point comes back, and the time a loaded machine takes to run a
+/// thread woken; the wait turns at most once per slice of the time it really waited, and twice
+/// more. Fault posed: the wait that yields instead of sleeping, thousands of turns, the test
+/// fails.
+#[test]
+fn a_heap_creation_sleeps_while_the_service_point_is_held() {
+    const HELD: Duration = Duration::from_millis(200);
+    /// The time a machine under the load of the whole suite may take to run a thread woken, past
+    /// the slices of its wait: a wait that slept through the point given back (the whole of
+    /// `HELD` again, or more) still shows.
+    const WAKE_SLACK: Duration = Duration::from_millis(50);
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let desc = heap_desc(BUFFER_BYTES * 256);
+    let slice = Duration::from_micros(metal.watch.slice_us());
+    let held = metal.hold_service_point();
+    assert!(held.point.is_some(), "the test holds the service point");
+    let (made, given_back) = std::thread::scope(|scope| {
+        let maker = scope.spawn(|| {
+            crate::memory::SERVICE_WAIT_TURNS.with(|turns| turns.set(0));
+            let started = Instant::now();
+            let made = metal.create(&CreateRequest::Heap(&desc));
+            let turns = crate::memory::SERVICE_WAIT_TURNS.with(core::cell::Cell::get);
+            (made, started, Instant::now(), turns)
+        });
+        std::thread::sleep(HELD);
+        let given_back = Instant::now();
+        drop(held);
+        (maker.join(), given_back)
+    });
+    let Ok((made, started, at, turns)) = made else {
+        panic!("the maker ends");
+    };
+    assert!(made.is_ok(), "the heap is made: {made:?}");
+    let late = at.checked_duration_since(given_back);
+    assert!(
+        late.is_some_and(|late| late <= slice * 2 + WAKE_SLACK),
+        "made within two slices of the point given back: {late:?}"
+    );
+    // Counted on the time the maker really waited: a machine that runs it late makes it turn
+    // fewer times, never more.
+    let waited = at.saturating_duration_since(started);
+    let most = u32::try_from(waited.as_micros() / slice.as_micros().max(1))
+        .unwrap_or(u32::MAX)
+        .saturating_add(2);
+    assert!(
+        turns <= most,
+        "the wait turns {turns} times in {waited:?}, at most {most}"
+    );
+}
+
+/// `a_heap_dropped_before_its_residency_comes_back` (`docs/design/gpu.md` amendment 21 line 1):
+/// a panic between the making of a heap and its residency gives the heap back to its device at
+/// once, its count of heaps with it: every heap of `gpu.objects.max_heaps` is made after. Fault
+/// posed: the guard taken away, the heap counted for ever, the last creation refused by
+/// `gpu.table_full`, the test fails.
+#[test]
+fn a_heap_dropped_before_its_residency_comes_back() {
+    const HEAPS: u32 = 64;
+    let mut options = DeviceOptions::default();
+    options.objects.objects.max_heaps = Some(HEAPS);
+    let Some(device) = open(&options) else {
+        return;
+    };
+    let metal = metal(&device);
+    let desc = heap_desc(BUFFER_BYTES * 256);
+    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::memory::PANIC_BEFORE_RESIDENCY.with(|posed| posed.set(true));
+        metal.create(&CreateRequest::Heap(&desc))
+    }));
+    assert!(made.is_err(), "the panic posed came");
+    for made in 0..HEAPS {
+        let heap = metal.create(&CreateRequest::Heap(&desc));
+        assert!(heap.is_ok(), "the heap {made} is made: {heap:?}");
+    }
+}
+
+#[test]
+fn the_service_point_comes_back_after_a_panic_that_held_it() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let held = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        metal.wait_with_service_point(|_| panic!("a panic while the service point is held"));
+    }));
+    assert!(held.is_err());
+    assert_eq!(metal.service.len(), 1, "the service point is back");
+}
+
+/// Fault posed: the lock of the placer replaced by a take that refuses while the placer is held;
+/// one of the two placements is refused, and the test falls.
+#[test]
+fn two_placements_into_one_heap_both_land() {
+    const PER_THREAD: u64 = 100;
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let desc = buffer_desc(BUFFER_BYTES, MemoryKind::Device, BufferUsage::COPY_SOURCE);
+    let room = metal
+        .footprint(ResourceDesc::Buffer(&desc))
+        .unwrap_or_else(|error| panic!("a footprint: {error:?}"));
+    let step = room.bytes.next_multiple_of(room.align.max(1));
+    let heap = metal
+        .create(&CreateRequest::Heap(&heap_desc(step * PER_THREAD * 2)))
+        .unwrap_or_else(|error| panic!("a heap: {error:?}"));
+    let placed = std::thread::scope(|scope| {
+        let threads = [0, 1].map(|thread| {
+            scope.spawn(move || {
+                (0..PER_THREAD)
+                    .map(|at| {
+                        metal.create(&CreateRequest::Buffer {
+                            desc: &desc,
+                            at: Some(NativePlacement {
+                                heap,
+                                offset: (at * 2 + thread) * step,
+                            }),
+                            upload_ring: false,
+                        })
+                    })
+                    .filter(Result::is_err)
+                    .count()
+            })
+        });
+        threads.map(|thread| thread.join().unwrap_or(usize::MAX))
+    });
+    assert_eq!(placed, [0, 0], "placements refused, by thread");
+}
+
+/// Fault posed: the release of the heap that takes the lock of its placer by `lock` instead of
+/// `try_lock`; the release waits for the placement, past its deadline, and the test falls.
+#[test]
+fn a_heap_retire_never_waits_for_a_placement() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let heap = metal
+        .create(&CreateRequest::Heap(&heap_desc(BUFFER_BYTES * 256)))
+        .unwrap_or_else(|error| panic!("a heap: {error:?}"));
+    assert_eq!(metal.retire(heap), Ok(()));
+    let Found::Live(held) = metal.objects().find(heap) else {
+        panic!("the heap is live");
+    };
+    let Some(Native::Heap { creator, .. }) = held.as_deref() else {
+        panic!("the object is a heap");
+    };
+    // A placement in progress, held in the lock of the placer by this thread.
+    let placing = creator
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (said, heard) = std::sync::mpsc::channel();
+    let released = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let _ = said.send(metal.release(heap));
+        });
+        let released = heard.recv_timeout(PATIENCE);
+        // The placement ends: a release that waited for it ends too.
+        drop(placing);
+        released
+    });
+    assert_eq!(released, Ok(Err(NotYet)), "the release comes again at once");
+    drop(held);
+    // The placement ended, the heap is given back at a service point.
+    let deadline = Instant::now() + PATIENCE;
+    while metal.release(heap) != Ok(Released::Gone) {
+        assert!(Instant::now() < deadline, "the heap is given back");
+        let _ = metal.service();
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_placement_into_a_full_table_names_its_kind() {
+    let mut options = DeviceOptions::default();
+    let buffers = 64;
+    options.objects.objects.max_buffers = Some(buffers);
+    let Some(device) = open(&options) else {
+        return;
+    };
+    let metal = metal(&device);
+    let desc = buffer_desc(BUFFER_BYTES, MemoryKind::Device, BufferUsage::COPY_SOURCE);
+    let room = metal
+        .footprint(ResourceDesc::Buffer(&desc))
+        .unwrap_or_else(|error| panic!("a footprint: {error:?}"));
+    let step = room.bytes.next_multiple_of(room.align.max(1));
+    let places = u64::from(buffers) + 1;
+    let heap = metal
+        .create(&CreateRequest::Heap(&heap_desc(step * places)))
+        .unwrap_or_else(|error| panic!("a heap: {error:?}"));
+    let full = (0..places)
+        .map(|at| {
+            metal.create(&CreateRequest::Buffer {
+                desc: &desc,
+                at: Some(NativePlacement {
+                    heap,
+                    offset: at * step,
+                }),
+                upload_ring: false,
+            })
+        })
+        .find_map(Result::err);
+    assert_eq!(
+        full,
+        Some(GpuError::TableFull {
+            table: "buffers",
+            capacity: buffers,
+            setting: "gpu.objects.max_buffers",
+        })
+    );
+}
+
+#[test]
+fn a_release_waits_for_the_retirement_the_boundary_took() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let slot = native_buffer(metal, BUFFER_BYTES, BufferUsage::COPY_SOURCE);
+    // The retirement is being marked: the boundary is not asked yet.
+    assert_eq!(metal.objects().mark_retiring(slot), Ok(()));
+    assert_eq!(metal.release(slot), Err(NotYet));
+    assert!(matches!(metal.objects().find(slot), Found::Live(_)));
+    metal.objects().end_marking(slot, false);
+    assert_eq!(metal.retire(slot), Ok(()));
+    let deadline = Instant::now() + PATIENCE;
+    while metal.release(slot) != Ok(Released::Gone) {
+        assert!(Instant::now() < deadline, "the buffer is given back");
+        let _ = metal.service();
+        std::thread::yield_now();
+    }
+}
+
+/// Releases `slot`, retired, at service points until it is gone: the slot of the boundary it
+/// held, given back.
+fn release_to_the_end(metal: &MetalDevice, slot: NativeSlot) -> bridge::NativeSlot {
+    let Found::Live(held) = metal.objects().find(slot) else {
+        panic!("the object is live");
+    };
+    let Some(native) = held.as_deref().and_then(Native::bridge_slot) else {
+        panic!("the object has a slot of the boundary");
+    };
+    drop(held);
+    assert_eq!(metal.retire(slot), Ok(()));
+    let deadline = Instant::now() + PATIENCE;
+    while metal.release(slot) != Ok(Released::Gone) {
+        assert!(Instant::now() < deadline, "the object is given back");
+        let _ = metal.service();
+        std::thread::yield_now();
+    }
+    native
+}
+
+#[test]
+fn an_object_the_boundary_gave_back_already_is_gone() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let first = native_buffer(metal, BUFFER_BYTES, BufferUsage::COPY_SOURCE);
+    let given_back = release_to_the_end(metal, first);
+    // A cell that still names it, retired: the boundary refuses it as stale, and it is gone.
+    let Some(rank) = metal.objects().reserve() else {
+        panic!("a cell is free");
+    };
+    let stale = metal.objects().fill(
+        rank,
+        Native::Buffer {
+            slot: given_back,
+            shape: BufferShape {
+                bytes: BUFFER_BYTES,
+                usage: BufferUsage::COPY_SOURCE,
+            },
+        },
+    );
+    assert_eq!(metal.objects().mark_retiring(stale), Ok(()));
+    metal.objects().end_marking(stale, true);
+    assert_eq!(metal.release(stale), Ok(Released::Gone));
+    assert!(matches!(metal.objects().find(stale), Found::Stale));
+    // The same for the buffer of a ring let go: its rank is free again.
+    assert!(metal.rings.hold_back(given_back));
+    let _ = metal.service();
+    assert_eq!(metal.rings.pending(), 0);
+    // A buffer the boundary did not retire stays held back, its rank with it.
+    let live = metal
+        .bridge()
+        .create_buffer(&bridge::BufferDesc {
+            bytes: BUFFER_BYTES,
+            kind: bridge::MemoryKind::Device,
+            usage: bridge::BufferUsage::COPY_SOURCE,
+            upload_ring: false,
+        })
+        .unwrap_or_else(|error| panic!("a buffer of the boundary: {error:?}"));
+    assert!(metal.rings.hold_back(live));
+    let _ = metal.service();
+    assert_eq!(metal.rings.pending(), 1);
+    // Retired, it is given back at a service point, and nothing is left held back.
+    assert_eq!(metal.bridge().retire(live), Ok(()));
+    let deadline = Instant::now() + PATIENCE;
+    while metal.rings.pending() != 0 {
+        assert!(Instant::now() < deadline, "the buffer is given back");
+        let _ = metal.service();
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn refusals_say_what_only_their_caller_knows() {
+    let mut options = DeviceOptions::default();
+    let textures = 64;
+    options.objects.objects.max_textures = Some(textures);
+    let Some(device) = open(&options) else {
+        return;
+    };
+    let metal = metal(&device);
+    // A queue the device has not.
+    let unknown = NativeWait {
+        queue: NativeQueue(u32::MAX),
+        value: 1,
+    };
+    assert!(matches!(
+        metal.open_upload_region(0, Some(unknown)),
+        Err(GpuError::OutOfBounds { .. })
+    ));
+    // A value past the last one submitted: both said.
+    let queue = device.queues().native(QueueRole::Main);
+    let submitted = metal
+        .native_queue(queue)
+        .map_or(0, |native| metal.bridge().submitted(native));
+    let past = submitted + 1_000;
+    let refused = metal.open_upload_region(0, Some(NativeWait { queue, value: past }));
+    assert_eq!(
+        refused,
+        Err(GpuError::WaitNotSubmitted {
+            value: past,
+            submitted,
+        })
+    );
+    // The table of its kind, its size and its setting.
+    let desc = texture_desc(TextureFormat::Rgba8Unorm, TextureUsage::COPY_SOURCE);
+    let full = (0..=textures)
+        .map(|_| {
+            metal.create(&CreateRequest::Texture {
+                desc: &desc,
+                at: None,
+            })
+        })
+        .find_map(Result::err);
+    assert_eq!(
+        full,
+        Some(GpuError::TableFull {
+            table: "textures",
+            capacity: textures,
+            setting: "gpu.objects.max_textures",
+        })
+    );
+}
+
+/// `a_refusal_without_its_caller_names_no_value` (`docs/design/gpu.md` amendment 22 line 9 (a)): a
+/// full table, an unknown queue and an exhausted reservoir refused by the boundary are said
+/// without a size, a rank or a table when no call says them, and with them by the call that
+/// knows them. Fault posed: `refusal` saying a full table with a size made up, the test falls.
+#[test]
+fn a_refusal_without_its_caller_names_no_value() {
+    use bridge::BridgeError as B;
+    // A full table, an unknown queue, a reservoir exhausted: without the call that met them, no
+    // size, no rank and no table is known, and none is made up.
+    for error in [B::TableFull, B::UnknownQueue, B::PoolExhausted] {
+        let said = crate::device::refusal(error);
+        assert!(
+            !matches!(
+                said,
+                GpuError::TableFull { .. }
+                    | GpuError::UnknownQueue { .. }
+                    | GpuError::PoolExhausted { .. }
+            ),
+            "{error:?} is said {said:?}"
+        );
+    }
+    // The pools of a queue say them, as they know them.
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let queue = device.queues().native(QueueRole::Main);
+    assert_eq!(
+        metal.pool_refusal(queue, B::TableFull),
+        GpuError::TableFull {
+            table: "command pools of a native queue",
+            capacity: metal.pools_per_queue.get(),
+            setting: "gpu.pools.max_per_queue",
+        }
+    );
+    assert_eq!(
+        metal.pool_refusal(queue, B::UnknownQueue),
+        GpuError::UnknownQueue { queue: queue.0 }
+    );
+}
+
+#[test]
+fn a_wait_refused_names_the_one_furthest_past_its_queue_or_none() {
+    let Some(card) = Card::open() else {
+        return;
+    };
+    let empty = card
+        .device
+        .begin_copy(&header(2))
+        .and_then(|pass| pass.finish())
+        .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+    card.run(&[&empty]);
+    let metal = metal(&card.device);
+    let native = metal
+        .native_queue(card.device.queues().native(QueueRole::Main))
+        .unwrap_or_else(|error| panic!("the main queue: {error:?}"));
+    let other = metal
+        .queues
+        .iter()
+        .copied()
+        .find(|queue| *queue != native)
+        .unwrap_or_else(|| panic!("a second native queue"));
+    let submitted = metal.bridge().submitted(native);
+    let other_submitted = metal.bridge().submitted(other);
+    assert!(submitted > 0, "a value is submitted");
+    let wait = |queue, value| bridge::NativeWait { queue, value };
+    // Of the waits past their queues, on two queues, the one furthest past its own is said,
+    // though it stands between the two others.
+    let furthest = other_submitted + 3;
+    let near = submitted + 2;
+    assert_eq!(
+        metal.wait_refusal(
+            bridge::BridgeError::WaitNotSubmitted,
+            &[
+                wait(native, submitted + 1),
+                wait(other, furthest),
+                wait(native, near),
+            ],
+        ),
+        GpuError::WaitNotSubmitted {
+            value: furthest,
+            submitted: other_submitted,
+        }
+    );
+    // Submitted between the refusal of the boundary and the reading of its queue: no wait read
+    // is the cause, none is named, and no value is said.
+    let refused = metal.wait_refusal(
+        bridge::BridgeError::WaitNotSubmitted,
+        &[wait(native, submitted), wait(other, other_submitted)],
+    );
+    assert!(
+        matches!(refused, GpuError::InvalidDescription { .. }),
+        "{refused:?}"
+    );
+}
+
+/// A value reached is said at once, even with no time left; a value never submitted lets the
+/// deadline pass, and never before it, though each piece of the wait is far shorter. Faults
+/// posed: the deadline read before the values, or a piece ended taken for the deadline; the test
+/// falls.
+#[test]
+fn a_wait_is_reached_at_once_and_times_out_never_before_its_deadline() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let queue = device.queues().native(QueueRole::Main);
+    let value = submit_in_background(&device, QueueRole::Main, &[], &[]);
+    reach(&device, QueueRole::Main, value);
+    let deadline = Instant::now() + PATIENCE;
+    let reached = metal.wait_any(&[NativeWait { queue, value }], NanoDuration(0));
+    assert_eq!(
+        reached,
+        WaitOutcome::Reached,
+        "a value reached is said at once"
+    );
+    // A wake a submission posed ends a wait first: the wait is taken again, measured from its
+    // own start.
+    let never = [NativeWait {
+        queue,
+        value: value + 1_000,
+    }];
+    let short = nanos(SHORT_DEADLINE);
+    let (late, took) = loop {
+        let start = Instant::now();
+        let outcome = metal.wait_any(&never, short);
+        if outcome != WaitOutcome::Woken || Instant::now() >= deadline {
+            break (outcome, start.elapsed());
+        }
+    };
+    assert!(
+        late == WaitOutcome::TimedOut && took >= SHORT_DEADLINE,
+        "the deadline passes, never before: {late:?} after {took:?}"
+    );
+}
+
+/// The watch of `device` waiting on its main queue for a value never reached, a deadline of a
+/// minute, while this thread poses `pose` once the watch thread holds the watcher: the outcome
+/// and the time from the pose to the end of the wait.
+fn posed_from_another_thread(
+    metal: &MetalDevice,
+    armed: &[NativeWait],
+    pose: &(dyn Fn() + Sync),
+) -> (WaitOutcome, Option<Duration>) {
+    let long = nanos(CUT_DEADLINE);
+    let ended = std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            let outcome = metal.wait_any(armed, long);
+            (outcome, Instant::now())
+        });
+        let in_the_box = Instant::now() + PATIENCE;
+        while !metal.watch.is_waiting() {
+            assert!(Instant::now() < in_the_box, "the watch thread waits");
+            std::thread::yield_now();
+        }
+        let posed = Instant::now();
+        pose();
+        waiter
+            .join()
+            .map(|(outcome, at)| (outcome, at.checked_duration_since(posed)))
+    });
+    ended.unwrap_or_else(|_| panic!("the watch thread ends"))
+}
+
+/// A wait for a value never submitted on the main queue of `device`.
+fn never_reached(device: &GpuDevice) -> [NativeWait; 1] {
+    [NativeWait {
+        queue: device.queues().native(QueueRole::Main),
+        value: u64::MAX,
+    }]
+}
+
+/// `a_cut_wait_returns_at_once` (`docs/design/gpu.md` amendment 21 line 8 (c)), the form of the
+/// reference: a deadline of a minute, cut from another thread: `Cut` within a second; a cut with
+/// no wait in progress: the next wait, and each one after, returns `Cut` at once. Fault posed: a
+/// cut the wait does not read (its mark posed without the bell, or never read), the wait lasts
+/// its minute, the test fails.
+#[test]
+fn a_cut_wait_returns_at_once() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let armed = never_reached(&device);
+    let (outcome, took) = posed_from_another_thread(metal, &armed, &|| metal.cut_wait());
+    assert!(
+        outcome == WaitOutcome::Cut && took.is_some_and(|took| took < WOKEN_WITHIN),
+        "a cut ends the wait at once: {outcome:?} after {took:?}"
+    );
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = self::metal(&device);
+    let armed = never_reached(&device);
+    let long = nanos(CUT_DEADLINE);
+    metal.cut_wait();
+    let started = Instant::now();
+    for _ in 0..2 {
+        assert_eq!(metal.wait_any(&armed, long), WaitOutcome::Cut);
+    }
+    assert!(started.elapsed() < WOKEN_WITHIN, "{:?}", started.elapsed());
+}
+
+/// `a_wake_wait_returns_at_once` (`docs/design/gpu.md` amendment 21 line 8 (c)): a wake from
+/// another thread ends a wait of a minute: `Woken` within a second; a wake with no wait in
+/// progress: the one next wait returns `Woken`, the one after waits for its deadline. Fault
+/// posed: the wake kept after it is read, the second wait returns `Woken`, the test fails.
+#[test]
+fn a_wake_wait_returns_at_once() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let armed = never_reached(&device);
+    let (outcome, took) = posed_from_another_thread(metal, &armed, &|| metal.wake_wait());
+    assert!(
+        outcome == WaitOutcome::Woken && took.is_some_and(|took| took < WOKEN_WITHIN),
+        "a wake ends the wait at once: {outcome:?} after {took:?}"
+    );
+    // On a device of its own, whose watcher this thread binds.
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = self::metal(&device);
+    let armed = never_reached(&device);
+    let short = nanos(SHORT_DEADLINE);
+    metal.wake_wait();
+    assert_eq!(metal.wait_any(&armed, short), WaitOutcome::Woken);
+    let started = Instant::now();
+    assert_eq!(metal.wait_any(&armed, short), WaitOutcome::TimedOut);
+    assert!(
+        started.elapsed() >= SHORT_DEADLINE,
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// The copy queue wakes the watch while the main queue is still short of its value: one
+/// notification armed per queue, the first reached wakes it. In `notify`, the wait sleeps in one
+/// piece to its deadline, so nothing but a notification ends it before. Fault posed: only the
+/// first queue of the list armed; the wait sleeps to its deadline, and the test falls.
+#[test]
+fn metal_watch_wakes_on_first_queue() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let queues = device.queues();
+    let (main, copy) = (
+        queues.native(QueueRole::Main),
+        queues.native(QueueRole::Copy),
+    );
+    assert_ne!(main, copy, "the copy queue has a native queue of its own");
+    let native = |queue| {
+        metal
+            .native_queue(queue)
+            .unwrap_or_else(|error| panic!("a native queue: {error:?}"))
+    };
+    let submitted = |queue| metal.bridge().submitted(native(queue));
+    // The main queue waits for a value never submitted during the test; the copy queue for the
+    // value of its next submission.
+    let never = submitted(main) + 1_000;
+    let next_copy = submitted(copy) + 1;
+    let armed = [
+        NativeWait {
+            queue: main,
+            value: never,
+        },
+        NativeWait {
+            queue: copy,
+            value: next_copy,
+        },
+    ];
+    let watch = &metal.watch;
+    let deadline = nanos(PATIENCE);
+    let ready = Barrier::new(2);
+    let (ended, posed, value) = std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            ready.wait();
+            // The wake the submission poses ends a wait first: the wait is taken again.
+            loop {
+                let outcome = watch.wait_any(metal, &armed, deadline);
+                if outcome != WaitOutcome::Woken {
+                    break (outcome, Instant::now());
+                }
+            }
+        });
+        ready.wait();
+        // The value is submitted once the notification of the copy queue is armed.
+        let armed_by = Instant::now() + PATIENCE;
+        while watch.armed_at(copy) != Some(next_copy) {
+            assert!(Instant::now() < armed_by, "the copy queue is armed");
+            std::thread::yield_now();
+        }
+        let posed = Instant::now();
+        let value = match device.submit_background(QueueRole::Copy, &[], &[], None) {
+            Ok(BackgroundSubmit::Submitted(point)) => point.value,
+            other => panic!("the copy queue submits: {other:?}"),
+        };
+        (waiter.join(), posed, value)
+    });
+    assert_eq!(value, next_copy, "the value armed is the one submitted");
+    let Ok((outcome, at)) = ended else {
+        panic!("the watch thread ends");
+    };
+    let took = at.checked_duration_since(posed);
+    assert!(
+        outcome == WaitOutcome::Reached && took.is_some_and(|took| took < WOKEN_WITHIN),
+        "the copy queue wakes the watch: {outcome:?} after {took:?}"
+    );
+    assert!(
+        metal.bridge().completed(native(main)) < never,
+        "the main queue is still short of its value"
+    );
+}
+
+/// `a_late_feedback_never_spins_the_watcher` (`docs/design/gpu.md` amendment 27 line 6, amendment
+/// 28 line 2), on Metal 4 (skipped under Metal 3, which has no return): a value submitted and
+/// reached by the event of its queue, the floor of the returns held under it on the side of the
+/// realization; during the hold, at most two turns of the wait, and the value awaited at a return
+/// is that of the wait; once the floor is let go and the bell rung, as the return does, `Reached`
+/// before half the deadline of the wait, `gpu.watch.hang_ms`. Faults seen failing: the value armed
+/// again on the event (thousands of turns); the call with the value awaited taken out of the wait
+/// (the value read during the hold stays none).
+#[test]
+fn a_late_feedback_never_spins_the_watcher() {
+    /// Fixed (test): how long the floor is held while the turns are counted.
+    const HOLD: Duration = Duration::from_millis(100);
+    /// Fixed (test): the turns of the wait allowed during the hold.
+    const MOST_TURNS: u64 = 2;
+    let options = DeviceOptions::default();
+    let Some(device) = open(&options) else {
+        return;
+    };
+    let metal = metal(&device);
+    if metal.bridge().api() == bridge::ApiPath::Metal3 {
+        eprintln!("skipped: Metal 3 has no return of its commits");
+        return;
+    }
+    let hang = Duration::from_millis(u64::from(
+        options
+            .watch
+            .hang_ms()
+            .unwrap_or_else(|error| panic!("gpu.watch.hang_ms: {error:?}")),
+    ));
+    assert!(HOLD < hang / 2, "the hold fits in the deadline");
+    let queue = device.queues().native(QueueRole::Main);
+    let value = submit_in_background(&device, QueueRole::Main, &[], &[]);
+    reach(&device, QueueRole::Main, value);
+    let watch = &metal.watch;
+    watch.hold_floor_under(value);
+    let armed = [NativeWait { queue, value }];
+    let never = never_reached(&device);
+    let started = Barrier::new(2);
+    let (during, awaited, ended, released) = std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            // The wake of the submission and a ring left before are taken first, on this thread,
+            // the one the watcher is bound to.
+            let drain = NanoDuration(1_000_000);
+            while metal.wait_any(&never, drain) != WaitOutcome::TimedOut {}
+            watch.turns.store(0, Ordering::Relaxed);
+            started.wait();
+            let outcome = loop {
+                let outcome = metal.wait_any(&armed, nanos(hang));
+                if outcome != WaitOutcome::Woken {
+                    break outcome;
+                }
+            };
+            (outcome, Instant::now())
+        });
+        started.wait();
+        std::thread::sleep(HOLD);
+        let during = watch.turns.load(Ordering::Relaxed);
+        let awaited = watch.awaited();
+        let released = Instant::now();
+        watch.let_the_floor_go();
+        (during, awaited, waiter.join(), released)
+    });
+    let Ok((outcome, at)) = ended else {
+        panic!("the watch thread ends");
+    };
+    assert!(
+        during <= MOST_TURNS,
+        "{during} turns of the wait while the return is late"
+    );
+    assert_eq!(awaited, Some(value), "the value awaited at the return");
+    let took = at.checked_duration_since(released);
+    assert!(
+        outcome == WaitOutcome::Reached && took.is_some_and(|took| took < hang / 2),
+        "the return ends the wait: {outcome:?} after {took:?}"
+    );
+}
+
+/// `background_wait_on_its_own_queue_begins_with_a_cut` (`docs/design/gpu.md` amendment 27 line
+/// 1 (g), amendment 28 line 3), on Metal 4 and on Metal 3 forced: a background submission on a
+/// logical queue folded on the main queue (the main queue itself when none is), its first command
+/// a copy, waiting for a value of the main queue; its first pass begins with a cut, which the
+/// boundary lets the wait go for: the waits kept on their own queue stay at zero. Fault seen
+/// failing: `HeadCuts::NONE` passed on the background path, the count rises to 1.
+#[test]
+fn background_wait_on_its_own_queue_begins_with_a_cut() {
+    for api in [t3dd_gpu::MetalApi::Metal4, t3dd_gpu::MetalApi::Metal3] {
+        let options = DeviceOptions {
+            metal_api: api,
+            ..DeviceOptions::default()
+        };
+        let Some(device) = open(&options) else {
+            continue;
+        };
+        let queues = device.queues();
+        let main = queues.native(QueueRole::Main);
+        let role = [QueueRole::Compute, QueueRole::Background, QueueRole::Copy]
+            .into_iter()
+            .find(|role| queues.native(*role) == main)
+            .unwrap_or(QueueRole::Main);
+        let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+        let made = [(); 2].map(|()| {
+            device
+                .create_buffer(&buffer_desc(BUFFER_BYTES, MemoryKind::Device, both), None)
+                .unwrap_or_else(|error| panic!("a buffer: {error:?}"))
+        });
+        serve_until(&device, "the buffers become resident", || {
+            made.iter()
+                .all(|buffer| device.buffer_state(*buffer) == ResourceState::Ready)
+        });
+        let value = submit_in_background(&device, QueueRole::Main, &[], &[]);
+        let mut pass = device
+            .begin_copy(&PassHeader {
+                queue: role,
+                ..header(2)
+            })
+            .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+        pass.copy_buffer(&t3dd_gpu::BufferCopy {
+            from: BufferRange {
+                buffer: BufferRef::Buffer(made[0]),
+                offset: 0,
+                bytes: BUFFER_BYTES,
+            },
+            to: made[1],
+            to_offset: 0,
+        });
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
+        let waits = [t3dd_gpu::TimelinePoint {
+            role: QueueRole::Main,
+            value,
+        }];
+        let copied = submit_in_background(&device, role, &[&tape], &waits);
+        reach(&device, role, copied);
+        assert_eq!(
+            metal(&device).bridge().own_queue_waits_kept(),
+            0,
+            "{api:?}: the wait of {role:?} on its own queue let go for the cut at its head"
+        );
+        for buffer in made {
+            assert_eq!(device.destroy(DeviceObject::Buffer(buffer)), Ok(()));
+        }
+    }
+}
+
+/// `export_after_a_fresh_ring_is_read_whole` (`docs/design/gpu.md` amendment 27 line 7): a
+/// hundred reads of a texture, each by a ring made fresh, recorded and submitted as soon as the
+/// realization says the ring may be named (`ReadbackRing::is_ready`, its `ring_ready`), the way
+/// the read of a tool does, its only waits the service points it asks while the ring is not
+/// ready: every read comes back written, whole and right. Fault seen failing: `ring_ready` that
+/// says true at once, a read is skipped at its encoding and comes back unwritten.
+#[test]
+fn export_after_a_fresh_ring_is_read_whole() {
+    /// Fixed (test): the reads, each by a fresh ring.
+    const READS: usize = 100;
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    let texture = card.texture(
+        TextureFormat::Rgba8Unorm,
+        TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+    );
+    card.settle();
+    let clear = card.render(&[ColorAttachment {
+        target: corner(texture),
+        load: LoadAction::Clear(FIRST.0),
+        store: StoreAction::Store,
+    }]);
+    card.run(&[&clear]);
+    let mut waited = 0_usize;
+    for read in 0..READS {
+        let ring = card
+            .device
+            .create_readback_ring(1, READ_SLOT_BYTES)
+            .unwrap_or_else(|error| panic!("a fresh ring: {error:?}"));
+        let deadline = Instant::now() + PATIENCE;
+        while !ring.is_ready(&card.device) {
+            assert!(Instant::now() < deadline, "the ring becomes ready");
+            waited += 1;
+            let _ = card.device.serve_objects();
+        }
+        let mut pass = card
+            .device
+            .begin_copy(&header(2))
+            .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+        pass.cuts(&[AFTER_COLOUR]);
+        let ticket = pass
+            .read_back(
+                &ring,
+                ReadSource::Texture {
+                    from: corner(texture),
+                    extent: EXTENT,
+                    format: TextureFormat::Rgba8Unorm,
+                },
+            )
+            .unwrap_or_else(|error| panic!("a read back: {error:?}"));
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
+        card.run(&[&tape]);
+        let mut bytes = Vec::new();
+        let outcome = ring.try_take(&card.device, ticket, &mut |case| bytes = case.to_vec());
+        assert_eq!(outcome, Ok(ReadOutcome::Ready), "read {read} written");
+        assert!(all_texels(&bytes, FIRST.1), "read {read} whole and right");
+        assert_eq!(card.device.release_readback_ring(&ring), Ok(()));
+    }
+    assert!(waited > 0, "a fresh ring waits for its service point");
+}
+
+/// The bytes of the buffer `a_cut_owed_orders_the_next_image` fills: large, so that a fill the
+/// cut does not order is still running when the reading of the next image starts.
+const OWED_FILL_BYTES: u64 = 16 << 20;
+/// The images each path of `a_cut_owed_orders_the_next_image` plays.
+const OWED_ROUNDS: u8 = 32;
+
+/// `a_cut_owed_orders_the_next_image` (`docs/design/gpu.md` amendment 29 line 1 (g)), on the
+/// card, Metal 4 and Metal 3: image N fills a large buffer, then cuts towards the copies at the
+/// end of its tape; image N + 1 reads the last word of the buffer back. The word read is right,
+/// thirty-two rounds, and the cuts a tape begins with the realization wrote rise by one at each
+/// image N + 1, none at an image N. Fault seen failing: the cut owed ignored, the count does not
+/// rise, whatever the word says (a race does not show at each run).
+#[test]
+fn a_cut_owed_orders_the_next_image() {
+    for api in [t3dd_gpu::MetalApi::Metal4, t3dd_gpu::MetalApi::Metal3] {
+        let options = DeviceOptions {
+            metal_api: api,
+            ..DeviceOptions::default()
+        };
+        let Some(device) = open(&options) else {
+            continue;
+        };
+        let device = Arc::new(device);
+        let desc = buffer_desc(
+            OWED_FILL_BYTES,
+            MemoryKind::Device,
+            BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION),
+        );
+        let filled = device
+            .create_buffer(&desc, None)
+            .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
+        let ring = device
+            .create_readback_ring(READ_SLOTS, READ_SLOT_BYTES)
+            .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
+        serve_until(&device, "the objects become resident", || {
+            device.buffer_state(filled) == ResourceState::Ready && ring.is_ready(&device)
+        });
+        let mut images = Images::new(&device);
+        let head_cuts = || {
+            metal(&device)
+                .batches()
+                .head_cuts
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let run = |images: &mut Images, tape: CommandTape| {
+            assert_eq!(device.claim_image_cases(0), Ok(()));
+            let mut lent = device.new_image_tapes();
+            assert!(lent.push(t3dd_gpu::ImageTape::Recorded(tape)).is_ok());
+            assert!(device.lend_image_tapes(lent).is_ok());
+            let before = head_cuts();
+            images.run();
+            assert!(device.take_back_image_tapes().is_some());
+            head_cuts() - before
+        };
+        for round in 1..=OWED_ROUNDS {
+            // A word of four alike bytes: a fill of Metal writes it.
+            let word = u32::from_ne_bytes([round; 4]);
+            let fill = copy_pass(&device, QueueRole::Main, |pass| {
+                pass.fill_buffer(
+                    BufferRange {
+                        buffer: BufferRef::Buffer(filled),
+                        offset: 0,
+                        bytes: OWED_FILL_BYTES,
+                    },
+                    word,
+                );
+                pass.cuts(&[AFTER_COPY]);
+            });
+            assert_eq!(run(&mut images, fill), 0, "{api:?}: image N owes, unmarked");
+            let mut ticket = None;
+            let read = copy_pass(&device, QueueRole::Main, |pass| {
+                let last = BufferRange {
+                    buffer: BufferRef::Buffer(filled),
+                    offset: OWED_FILL_BYTES - 4,
+                    bytes: 4,
+                };
+                ticket = pass.read_back(&ring, ReadSource::Buffer(last)).ok();
+            });
+            assert_eq!(
+                run(&mut images, read),
+                1,
+                "{api:?}: image N + 1 begins with the cut owed"
+            );
+            let ticket = ticket.unwrap_or_else(|| panic!("a ticket"));
+            let (outcome, bytes) = read_ticket(&device, &ring, ticket);
+            assert_eq!(outcome, ReadOutcome::Ready, "{api:?}");
+            assert_eq!(bytes, word.to_ne_bytes(), "{api:?}: round {round}");
+            let _ = device.serve_objects();
+        }
+    }
+}
+
+/// The side of the textures of `folded_queue_wait_orders_the_tape_that_waits`: large, so that a
+/// write the cut does not order is still running when the tape that waits starts.
+const FOLDED_SIDE: u32 = 2048;
+/// The images each case of `folded_queue_wait_orders_the_tape_that_waits` plays.
+const FOLDED_ROUNDS: usize = 32;
+
+/// The objects of `folded_queue_wait_orders_the_tape_that_waits`, on one device.
+struct Folded {
+    device: Arc<GpuDevice>,
+    ring: ReadbackRing,
+    /// The texture both queues write, then read back.
+    shared: TextureId,
+    /// The texture the queue waited for copies from.
+    source: TextureId,
+    /// A small texture the tape that waits copies first.
+    small: TextureId,
+    images: Images,
+}
+
+impl Folded {
+    /// `None`, said "skipped", without an adapter at the floor or with the compute queue on a
+    /// native queue of its own.
+    fn open(api: t3dd_gpu::MetalApi) -> Option<Self> {
+        let options = DeviceOptions {
+            metal_api: api,
+            ..DeviceOptions::default()
+        };
+        let device = Arc::new(open(&options)?);
+        let queues = device.queues();
+        if queues.native(QueueRole::Compute) != queues.native(QueueRole::Main) {
+            eprintln!("skipped: the compute queue is not folded on the main one");
+            return None;
+        }
+        let large = |usage| {
+            let desc = TextureDesc {
+                width: FOLDED_SIDE,
+                height: FOLDED_SIDE,
+                ..texture_desc(TextureFormat::Rgba8Unorm, usage)
+            };
+            device
+                .create_texture(&desc, None)
+                .unwrap_or_else(|error| panic!("a texture: {error:?}"))
+        };
+        let every = TextureUsage::RENDER_TARGET
+            .with(TextureUsage::COPY_SOURCE)
+            .with(TextureUsage::COPY_DESTINATION);
+        let (shared, source) = (large(every), large(every));
+        let small = device
+            .create_texture(&texture_desc(TextureFormat::Rgba8Unorm, every), None)
+            .unwrap_or_else(|error| panic!("a texture: {error:?}"));
+        let ring = device
+            .create_readback_ring(READ_SLOTS, READ_SLOT_BYTES)
+            .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
+        serve_until(&device, "the objects become resident", || {
+            [shared, source, small]
+                .iter()
+                .all(|texture| device.texture_state(*texture) == ResourceState::Ready)
+                && ring.is_ready(&device)
+        });
+        let images = Images::new(&device);
+        Some(Self {
+            device,
+            ring,
+            shared,
+            source,
+            small,
+            images,
+        })
+    }
+
+    /// A tape on `role` that clears `texture` to `color` by a render pass.
+    fn clear(&self, role: QueueRole, texture: TextureId, color: [f32; 4]) -> CommandTape {
+        let colors = [ColorAttachment {
+            target: corner(texture),
+            load: LoadAction::Clear(color),
+            store: StoreAction::Store,
+        }];
+        render_pass(&self.device, role, &colors)
+    }
+
+    /// A pass of copies on `role`, recorded by `record`.
+    fn copies(&self, role: QueueRole, record: impl FnOnce(&mut PassRecorder<'_>)) -> CommandTape {
+        copy_pass(&self.device, role, record)
+    }
+
+    /// The copy of the whole source into the shared texture.
+    fn source_copy(&self) -> TextureCopy {
+        TextureCopy::TextureToTexture {
+            from: corner(self.source),
+            to: corner(self.shared),
+            extent: [FOLDED_SIDE, FOLDED_SIDE],
+        }
+    }
+
+    /// A pass of copies of the main queue that reads the corner of the shared texture back,
+    /// after its writes of colour; its ticket.
+    fn read_shared(&self) -> (CommandTape, ReadTicket) {
+        let mut ticket = None;
+        let tape = self.copies(QueueRole::Main, |pass| {
+            pass.cuts(&[AFTER_COLOUR, AFTER_COPY]);
+            ticket = pass
+                .read_back(
+                    &self.ring,
+                    ReadSource::Texture {
+                        from: corner(self.shared),
+                        extent: EXTENT,
+                        format: TextureFormat::Rgba8Unorm,
+                    },
+                )
+                .ok();
+        });
+        (tape, ticket.unwrap_or_else(|| panic!("a ticket")))
+    }
+
+    /// Clears the shared texture to `shared` and the source to `source`, in the background, and
+    /// waits for the card.
+    fn prepare(&self, shared: [f32; 4], source: [f32; 4]) {
+        let tapes = [
+            self.clear(QueueRole::Main, self.shared, shared),
+            self.clear(QueueRole::Main, self.source, source),
+        ];
+        let value =
+            submit_in_background(&self.device, QueueRole::Main, &[&tapes[0], &tapes[1]], &[]);
+        reach(&self.device, QueueRole::Main, value);
+        let _ = self.device.serve_objects();
+    }
+
+    /// One image: the tapes of `Main` pushed first, then those of `Compute`, `Main` waiting for
+    /// the submission of `Compute` of this image; the texels read back by `ticket`.
+    fn image(
+        &mut self,
+        main: Vec<CommandTape>,
+        compute: Vec<CommandTape>,
+        ticket: ReadTicket,
+    ) -> Vec<u8> {
+        assert_eq!(self.device.claim_image_cases(0), Ok(()));
+        let mut lent = self.device.new_image_tapes();
+        for tape in main.into_iter().chain(compute) {
+            assert!(lent.push(t3dd_gpu::ImageTape::Recorded(tape)).is_ok());
+        }
+        lent.wait_this_image(QueueRole::Main, QueueRole::Compute);
+        assert!(self.device.lend_image_tapes(lent).is_ok());
+        self.images.run();
+        assert!(self.device.take_back_image_tapes().is_some());
+        let (outcome, read) = read_ticket(&self.device, &self.ring, ticket);
+        assert_eq!(
+            outcome,
+            ReadOutcome::Ready,
+            "the shared texture is read back"
+        );
+        let _ = self.device.serve_objects();
+        read
+    }
+}
+
+/// `folded_queue_wait_orders_the_tape_that_waits` (`docs/design/gpu.md` amendment 27 line 1 (g),
+/// amendment 28 line 4: render and copy here, the cases of compute at `metal-L2`), on the card,
+/// Metal 4 and Metal 3, the compute queue folded on the main one, `Main` waiting for the
+/// submission of `Compute` of the image, its tapes pushed first: (a) render then copy, the queue
+/// waited for clears the shared texture by a render pass, the tape that waits copies it; (b) copy
+/// then render, the queue waited for copies into it, the tape that waits clears it by a render
+/// pass of another colour, then copies it; (c) the tape that waits begins with a copy followed by
+/// a render pass that clears what a render pass of the queue waited for cleared. Every colour
+/// read back is right, round after round. Faults seen failing, each by the colour of case (b):
+/// the mark ignored by the realization; the cut at the head reduced to the stage of the copy.
+/// Case (c) alone did not show the second fault on the card it was written on (its two render
+/// passes ran in their order); it stays, for a card that runs them otherwise.
+#[test]
+fn folded_queue_wait_orders_the_tape_that_waits() {
+    const OTHER: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    for api in [t3dd_gpu::MetalApi::Metal4, t3dd_gpu::MetalApi::Metal3] {
+        let Some(mut folded) = Folded::open(api) else {
+            continue;
+        };
+        for round in 0..FOLDED_ROUNDS {
+            // (a) Render then copy.
+            folded.prepare(SECOND, OTHER);
+            let (read, ticket) = folded.read_shared();
+            let cleared = folded.clear(QueueRole::Compute, folded.shared, FIRST.0);
+            let texels = folded.image(vec![read], vec![cleared], ticket);
+            assert!(
+                all_texels(&texels, FIRST.1),
+                "{api:?} {round} (a): the copy reads what the render pass waited for wrote"
+            );
+            // (b) Copy then render.
+            folded.prepare(OTHER, SECOND);
+            let cleared = folded.clear(QueueRole::Main, folded.shared, FIRST.0);
+            let (read, ticket) = folded.read_shared();
+            let copy = folded.source_copy();
+            let copied = folded.copies(QueueRole::Compute, |pass| pass.copy_texture(&copy));
+            let texels = folded.image(vec![cleared, read], vec![copied], ticket);
+            assert!(
+                all_texels(&texels, FIRST.1),
+                "{api:?} {round} (b): the clear of the tape that waits comes after the copy"
+            );
+            // (c) A copy, then a render pass, after a render pass of the queue waited for.
+            folded.prepare(OTHER, OTHER);
+            let (small, source) = (folded.small, folded.source);
+            let leading = folded.copies(QueueRole::Main, |pass| {
+                pass.copy_texture(&TextureCopy::TextureToTexture {
+                    from: corner(small),
+                    to: corner(source),
+                    extent: [1, 1],
+                });
+            });
+            let cleared = folded.clear(QueueRole::Main, folded.shared, FIRST.0);
+            let (read, ticket) = folded.read_shared();
+            let waited = folded.clear(QueueRole::Compute, folded.shared, SECOND);
+            let texels = folded.image(vec![leading, cleared, read], vec![waited], ticket);
+            assert!(
+                all_texels(&texels, FIRST.1),
+                "{api:?} {round} (c): the render pass after the leading copy is ordered too"
+            );
+        }
+    }
+}
+
+/// A round on the path of an image allocates nothing: a clear by a render pass, a copy between
+/// buffers, a copy of rows into a texture, a read back, each encoded (none skipped, the read
+/// comes back written), their submission, the value read, a wait reached; then the reading
+/// taken (`read_slot`), and a region of the upload ring opened again and a slice written into it
+/// (`open_upload_region`, `upload_write`; `docs/design/gpu.md` amendment 21 line 9).
+///
+/// With debug assertions on, `objc2` checks the signature of every message it sends, and that
+/// check allocates for a message that takes a structure (a size, an origin, a colour): what is
+/// counted then is `objc2`'s, the submission's one included. As the test of the boundary, it runs
+/// without them, in the step `bridge-alloc` of `tools/check.sh`, under the profile of that name
+/// (`docs/design/gpu.md` amendment 21 lines 8 (a) and 9); run with debug assertions on, it falls
+/// rather than count nothing.
+#[test]
+#[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
+fn a_background_round_allocates_nothing() {
+    if cfg!(debug_assertions) {
+        panic!(
+            "objc2 checks every message under debug assertions, which allocates: run under the profile bridge-alloc"
+        );
+    }
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+    let (first, second) = (card.buffer(both), card.buffer(both));
+    let texture = card.texture(
+        TextureFormat::Rgba8Unorm,
+        TextureUsage::RENDER_TARGET
+            .with(TextureUsage::COPY_DESTINATION)
+            .with(TextureUsage::COPY_SOURCE),
+    );
+    card.settle();
+    let whole = |buffer| BufferRange {
+        buffer: BufferRef::Buffer(buffer),
+        offset: 0,
+        bytes: BUFFER_BYTES,
+    };
+    let rows = TextureCopy::BufferToTexture {
+        from: BufferTexels {
+            range: BufferRange {
+                bytes: u64::from(EXTENT[1]) * u64::from(ROW_BYTES),
+                ..whole(first)
+            },
+            row_bytes: ROW_BYTES,
+        },
+        to: corner(texture),
+        extent: EXTENT,
+    };
+    let clear = card.render(&[ColorAttachment {
+        target: corner(texture),
+        load: LoadAction::Clear(FIRST.0),
+        store: StoreAction::Store,
+    }]);
+    let record = |card: &Card| -> (CommandTape, ReadTicket) {
+        let mut pass = card
+            .device
+            .begin_copy(&header(2))
+            .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+        pass.copy_buffer(&t3dd_gpu::BufferCopy {
+            from: whole(first),
+            to: second,
+            to_offset: 0,
+        });
+        pass.cuts(&[AFTER_COLOUR, AFTER_COPY]);
+        pass.copy_texture(&rows);
+        pass.cuts(&[AFTER_COPY]);
+        let ticket = pass
+            .read_back(
+                &card.ring,
+                ReadSource::Texture {
+                    from: corner(texture),
+                    extent: EXTENT,
+                    format: TextureFormat::Rgba8Unorm,
+                },
+            )
+            .unwrap_or_else(|error| panic!("a read back: {error:?}"));
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
+        (tape, ticket)
+    };
+    let read = |card: &Card, ticket| {
+        let (outcome, _) = card.read(ticket);
+        assert_eq!(outcome, ReadOutcome::Ready, "the read back is encoded");
+    };
+    let metal = metal(&card.device);
+    let main = card.device.queues().native(QueueRole::Main);
+    // Every command encoded, none skipped: what is counted below is the path itself.
+    let (copies, ticket) = record(&card);
+    let report = metal.encode_report(&[&clear, &copies], &card.device.handles(), main);
+    assert!(
+        report.skipped.iter().all(|skipped| *skipped == 0) && report.refused.is_none(),
+        "{report:?}"
+    );
+    assert_eq!(card.ring.abandon(&card.device, ticket), Ok(()));
+    // Warmed: the parts of the batches of a pool are made at its first opening, and the
+    // reservoir grows at the service point after a refusal; each pool, taken in turn, comes back
+    // to it after its round.
+    for _ in 0..WARM_ROUNDS {
+        let (copies, ticket) = record(&card);
+        card.run(&[&clear, &copies]);
+        read(&card, ticket);
+        let settled = Instant::now();
+        while settled.elapsed() < SETTLE {
+            // The service point of the module, played outside it: the upload ring made and its
+            // background regions opened.
+            let _ = t3dd_gpu::conformance::service_point(&card.device);
+            std::thread::yield_now();
+        }
+    }
+    let (copies, ticket) = record(&card);
+    // The first wait binds the watch thread, once.
+    let reached = [NativeWait {
+        queue: main,
+        value: 0,
+    }];
+    let _ = metal.wait_any(&reached, NanoDuration(0));
+    // The path of a submission alone: an encoding, a submission, the value read, a wait already
+    // reached; the service point is off the image.
+    let mut submitted = None;
+    let counted = allocation_counter::measure(|| {
+        submitted =
+            Some(
+                card.device
+                    .submit_background(QueueRole::Main, &[&clear, &copies], &[], None),
+            );
+        let _ = card.device.completed(QueueRole::Main);
+        let _ = metal.wait_any(&reached, NanoDuration(0));
+    });
+    let Some(Ok(BackgroundSubmit::Submitted(point))) = submitted else {
+        panic!("the round is submitted: {submitted:?}");
+    };
+    reach(&card.device, QueueRole::Main, point.value);
+    assert_eq!(counted.count_total, 0, "the allocations of a round");
+    // The reading of the round, its case taken by `read_slot`.
+    let deadline = Instant::now() + PATIENCE;
+    let mut ticket = ticket;
+    let taken = loop {
+        let mut outcome = None;
+        let counted = allocation_counter::measure(|| {
+            outcome = Some(card.ring.try_take(&card.device, ticket, &mut |_| {}));
+        });
+        assert_eq!(counted.count_total, 0, "the allocations of a reading");
+        match outcome {
+            Some(Ok(ReadOutcome::NotYet(again))) if Instant::now() < deadline => ticket = again,
+            other => break other,
+        }
+        std::thread::yield_now();
+    };
+    assert!(matches!(taken, Some(Ok(ReadOutcome::Ready))), "{taken:?}");
+    // A slice of the first background region of the upload ring, open already: its opening
+    // again, and a write.
+    let background = metal.sizes.images_in_flight;
+    let mut opened = None;
+    let mut written = None;
+    let counted = allocation_counter::measure(|| {
+        opened = Some(metal.open_upload_region(background, None));
+        written = Some(metal.upload_write(background, UPLOAD_BYTES, &mut |bytes| {
+            let _ = bytes.fill(0, bytes.len(), FIRST.1[0]);
+        }));
+    });
+    assert_eq!(opened, Some(Ok(RegionOutcome::Opened)), "the region open");
+    assert!(
+        matches!(written, Some(Ok(_))),
+        "a slice written: {written:?}"
+    );
+    assert_eq!(counted.count_total, 0, "the allocations of an upload");
+}
+
+/// `a_test_without_a_card_says_skipped` (`docs/design/gpu.md` amendment 22 line 2 (b)): an
+/// adapter absent, as `auto` finds it on a machine without a card at the floor, gives `None` and
+/// the line "skipped", never a panic.
+#[test]
+fn a_test_without_a_card_says_skipped() {
+    let absent: Result<(), GpuError> = Err(GpuError::NoUsableAdapter {
+        listed: 0,
+        below_floor: 0,
+        software_refused: 0,
+    });
+    assert_eq!(skipped_without_card(absent), None);
+}
+
+/// `metal_memory_says_what_the_card_holds` (`docs/design/gpu.md` amendment 26 line 3): through the
+/// layer, `gpu.memory.status` reads what the card holds under Metal; a buffer of 16 MiB of its own
+/// (`gpu.heap.dedicated_min_bytes` at its low bound, its share at 1) raises it by at least 16 MiB,
+/// and it comes down by as much at the latest at the service point that gives the buffer back.
+/// Fault seen failing: `used_bytes` left `None`. What the card holds counts every device of the
+/// process: the test is played alone, one test at a time, never beside another that makes or
+/// gives back memory.
+#[test]
+#[ignore = "run by the step bridge-alloc of tools/check.sh: what the card holds, one test at a time"]
+fn metal_memory_says_what_the_card_holds() {
+    /// Fixed (test): the bytes of the buffer.
+    const BYTES: u64 = 16 << 20;
+    let mut options = DeviceOptions::default();
+    options.objects.heap.dedicated_min_bytes = Some(64 << 10);
+    options.objects.heap.dedicated_min_permille = 1;
+    let Some(device) = open(&options) else {
+        return;
+    };
+    let _ = device.serve_objects();
+    let held = || {
+        device
+            .memory_status()
+            .used_bytes
+            .unwrap_or_else(|| panic!("what the card holds is read under Metal"))
+    };
+    let before = held();
+    let buffer = device
+        .create_buffer(
+            &buffer_desc(BYTES, MemoryKind::Device, BufferUsage::COPY_SOURCE),
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
+    let _ = device.serve_objects();
+    let made = held();
+    assert!(
+        made >= before + BYTES,
+        "held: {before} before, {made} after"
+    );
+    assert_eq!(device.destroy(DeviceObject::Buffer(buffer)), Ok(()));
+    let deadline = Instant::now() + PATIENCE;
+    while device.serve_objects().released == 0 {
+        assert!(Instant::now() < deadline, "the buffer is given back");
+        std::thread::yield_now();
+    }
+    let _ = device.serve_objects();
+    let given = held();
+    assert!(
+        given + BYTES <= made,
+        "held: {made} with the buffer, {given} after"
+    );
+}
+
+/// `own_allocation_ready_is_noted_by_its_service_point` (`docs/design/gpu.md` amendment 27 line
+/// 2 (a)): a texture of its own allocation, read `AwaitingResidency`; the service point that
+/// makes it ready says so (`made_ready`) and leaves it `Ready`; the next one says nothing; a ring
+/// of reading back made alone says nothing either. Faults seen failing: the note never set; every
+/// addition setting it.
+#[test]
+fn own_allocation_ready_is_noted_by_its_service_point() {
+    /// Fixed (test): a side of a texture past the threshold of an allocation of its own.
+    const SIDE: u32 = 256;
+    let mut options = DeviceOptions::default();
+    // Every texture past the low bound takes an allocation of its own.
+    options.objects.heap.dedicated_min_bytes = Some(64 << 10);
+    options.objects.heap.dedicated_min_permille = 1;
+    let Some(device) = open(&options) else {
+        return;
+    };
+    let backend = metal(&device);
+    // What a service point before left behind.
+    let _ = backend.service();
+    let desc = TextureDesc {
+        width: SIDE,
+        height: SIDE,
+        ..texture_desc(TextureFormat::Rgba8Unorm, TextureUsage::COPY_DESTINATION)
+    };
+    let texture = device
+        .create_texture(&desc, None)
+        .unwrap_or_else(|error| panic!("a texture: {error:?}"));
+    assert_eq!(
+        device.texture_state(texture),
+        ResourceState::AwaitingResidency
+    );
+    assert!(
+        backend.service().made_ready,
+        "the service point made it ready"
+    );
+    assert_eq!(device.texture_state(texture), ResourceState::Ready);
+    assert!(!backend.service().made_ready, "nothing new");
+    let ring = backend
+        .create_readback_ring(READ_SLOTS, READ_SLOT_BYTES)
+        .unwrap_or_else(|error| panic!("a ring: {error:?}"));
+    assert!(
+        !backend.service().made_ready,
+        "a ring of reading back alone"
+    );
+    assert!(backend.release_readback_ring(ring).is_ok());
+    assert_eq!(device.destroy(DeviceObject::Texture(texture)), Ok(()));
+}
+
+/// A service point refused (another caller of the epochs) made nothing ready: it says nothing,
+/// and the resources it read off the count go back to it, said by the next one that serves.
+/// Fault seen failing: the count taken before the service, never given back on a refusal.
+#[test]
+fn a_refused_service_point_leaves_its_resources_to_the_next() {
+    let awaiting = AtomicU32::new(2);
+    let taken = awaiting.swap(0, Ordering::SeqCst);
+    assert!(
+        !crate::memory::made_ready_by(&awaiting, taken, false),
+        "a refused service point made nothing ready"
+    );
+    let taken = awaiting.swap(0, Ordering::SeqCst);
+    assert_eq!(taken, 2, "the resources wait for the next service point");
+    assert!(
+        crate::memory::made_ready_by(&awaiting, taken, true),
+        "the next one that serves says them"
+    );
+    assert_eq!(awaiting.load(Ordering::SeqCst), 0, "said once");
+}

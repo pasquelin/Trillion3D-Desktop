@@ -12,7 +12,7 @@ use t3dd_collections::BoundedQueue;
 use crate::backend::submit::ReadRingId;
 use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::encode::ImageWork;
-use crate::model::capability::GpuCapabilities;
+use crate::model::capability::{GpuCapabilities, least_common_multiple, widen_limit};
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::DriverIdentity;
@@ -97,7 +97,7 @@ impl GpuDevice {
             identity,
             objects,
             tapes: Tapes::new(&options.tapes, in_flight)?,
-            image: ImageWork::new(&options.tapes, natives)?,
+            image: ImageWork::new(options, natives)?,
             background,
             watch: DeviceWatch::new(
                 natives,
@@ -159,10 +159,23 @@ impl GpuDevice {
         &self.capabilities
     }
 
-    /// The step a slice of its upload ring and a row of a read back are aligned on,
-    /// `GpuLimits::upload_align_bytes` of its profile, one at least: the one reading of it.
+    /// The step a slice of its upload ring is aligned on, `GpuLimits::upload_align_bytes` of its
+    /// profile, one at least. The rows of a read back of a texture step on `read_row_step`, not
+    /// on this alone.
     pub(crate) fn upload_align(&self) -> u64 {
-        u64::from(self.capabilities.profile().limits.upload_align_bytes).max(1)
+        widen_limit(self.capabilities.profile().limits.upload_align_bytes)
+    }
+
+    /// The step of the rows of a reading of a texture into a case of a ring, which the recording
+    /// computes and the caller does not choose: the least common multiple of the step of the
+    /// slices of its upload ring and of the step of the rows of a copy of texels
+    /// (`GpuLimits::copy_row_pitch_align_bytes`), each one at least.
+    pub(crate) fn read_row_step(&self) -> u64 {
+        let limits = &self.capabilities.profile().limits;
+        least_common_multiple(
+            widen_limit(limits.upload_align_bytes),
+            widen_limit(limits.copy_row_pitch_align_bytes),
+        )
     }
 
     /// The realization's device, cold, never on the path of an image: only the realization

@@ -1,10 +1,11 @@
 //! Part C: pools of generational handles, the libraries against the two witnesses in safe Rust
 //! (`pools.rs`).
 
-use crate::harness::{Histogram, Job, Params, Record, Rng, laid_out, split, whole_nanos};
+use crate::harness::{Histogram, Job, Params, Record, laid_out, split, whole_nanos};
 use crate::part_b::Obj;
 use crate::pools::{BlockPool, FlatPool, Handle};
 use crate::{Timing, with_words};
+use bench_runner::SplitMix64;
 use serde_json::json;
 use std::hint::black_box;
 use std::rc::Rc;
@@ -193,10 +194,10 @@ pub fn cases<'a>(p: &Params, timing: &'a Timing) -> Result<Vec<(Record, Job<'a>)
     let seed = p.whole("seed")?;
     let mut out: Vec<(Record, Job<'a>)> = Vec::new();
     for &n in &counts {
-        let mut rng = Rng::new(seed, &format!("part C orders {n}"));
+        let mut rng = SplitMix64::labelled(seed, &format!("part C orders {n}"));
         let orders = Rc::new(Orders {
-            get: rng.permutation(n),
-            remove: rng.permutation(n),
+            get: rng.order(n),
+            remove: rng.order(n),
         });
         for &bytes in &sizes {
             for candidate in CANDIDATES {
@@ -451,10 +452,10 @@ mod tests {
     #[test]
     fn the_valid_reads_go_through_handles_laid_out_in_their_order() {
         let n = 256;
-        let mut rng = Rng::new(3, "test");
+        let mut rng = SplitMix64::labelled(3, "test");
         let orders = Orders {
-            get: rng.permutation(n),
-            remove: rng.permutation(n),
+            get: rng.order(n),
+            remove: rng.order(n),
         };
         let shape = Shape {
             n,

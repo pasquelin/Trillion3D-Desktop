@@ -1,0 +1,58 @@
+//! The few numbers the geometry of the controls writes, each named once with what it is (rule
+//! 10, docs/design/editeur.md §9): a length halved, to centre a thing in another or find the
+//! middle of a span; a length taken twice, for the two sides of a thing; the sign that turns a
+//! way back.
+
+/// Fixed (math): the two halves of a length: half the room left centres a thing in another, half
+/// a span is its middle.
+pub(crate) const HALVES: i64 = 2;
+
+/// Fixed (math): the two halves of a length in fractions of a pixel ([`HALVES`]).
+pub(crate) const HALVES_F32: f32 = 2.0;
+
+/// Fixed (math): the two halves of a length in fractions of a pixel, in double precision
+/// ([`HALVES`]).
+pub(crate) const HALVES_F64: f64 = 2.0;
+
+/// Fixed (math): a length taken twice: a thing has two sides along a line, its start and its end,
+/// and a padding or an edge is given at both.
+pub(crate) const TWICE: i64 = 2;
+
+/// Fixed (math): a length taken twice, in fractions of a pixel ([`TWICE`]).
+pub(crate) const TWICE_F32: f32 = 2.0;
+
+/// Fixed (math): the two halves of a channel of 8 bits widened to 16, added before a division
+/// so that it rounds to the nearest ([`HALVES`]).
+pub(crate) const HALVES_U16: u16 = 2;
+
+/// Fixed (math): the two halves of a span of places, whose middle a search by halves reads
+/// ([`HALVES`]).
+pub(crate) const HALVES_USIZE: usize = 2;
+
+/// Fixed (math): the thousandths of a whole: a share kept in thousandths is a whole number.
+pub(crate) const PERMILLE: i64 = 1_000;
+
+/// Fixed (math): the thousandths of a whole, in double precision ([`PERMILLE`]).
+pub(crate) const PERMILLE_F64: f64 = 1_000.0;
+
+/// Fixed (math): the hundredths of a whole, a share written as a percentage.
+pub(crate) const PERCENT_F32: f32 = 100.0;
+
+/// Fixed (math): the base of the decimals of a number.
+pub(crate) const DECIMAL_BASE_F64: f64 = 10.0;
+
+/// Fixed (math): the axes of space, x, y and z.
+pub(crate) const AXES: usize = 3;
+
+/// Fixed (math): the ends of an axis, its positive one and its negative one.
+pub(crate) const AXIS_ENDS: usize = 2;
+
+/// Fixed (math): a count or a room taken twice: a store grows to twice its room, as a vector
+/// does, so that its growths cost a constant share of what it holds ([`TWICE`]).
+pub(crate) const TWICE_USIZE: usize = 2;
+
+/// Fixed (math): the sign that turns a way back: a step down, a move to the left.
+pub(crate) const BACKWARD_F32: f32 = -1.0;
+
+/// Fixed (math): the sign that turns a way back, in double precision ([`BACKWARD_F32`]).
+pub(crate) const BACKWARD_F64: f64 = -1.0;

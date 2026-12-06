@@ -68,6 +68,20 @@ const fn joined<const N: usize>(first: &str, second: &str) -> [u8; N] {
     out
 }
 
+/// Setting bound (module.service_min_gap_us): the least, in microseconds.
+pub const SERVICE_MIN_GAP_US_LEAST: u64 = 100;
+/// Setting bound (module.service_min_gap_us): the most, ten seconds.
+pub const SERVICE_MIN_GAP_US_MOST: u64 = 10_000_000;
+/// Setting bound (module.start_wait_look_us): the least, one millisecond.
+pub const START_WAIT_LOOK_US_LEAST: u64 = 1_000;
+/// Setting bound (module.start_wait_look_us): the most, one second.
+pub const START_WAIT_LOOK_US_MOST: u64 = 1_000_000;
+
+/// The least gap the host admits, what it takes before node S3 gave it the step of the main
+/// track (a host served outside a lot): the bound of `module.service_min_gap_us`.
+pub(crate) const SERVICE_GAP_LEAST: t3dd_base::NanoDuration =
+    t3dd_base::NanoDuration(SERVICE_MIN_GAP_US_LEAST * t3dd_base::NS_PER_US);
+
 /// The settings `module.*` of the host of the modules that this crate declares.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "module.state_settings", version = 1, default)]
@@ -81,6 +95,25 @@ pub struct ModuleStateSettings {
               sources = "project, session", writer = author, scope = global,
               takes_effect = next_boundary)]
     pub thread_stop_grace_ms: u32,
+
+    /// The gap after the service of a module whose due had already passed at the end of its
+    /// service: it is served again that much later, never at each cycle; empty: one nominal
+    /// step of the main track
+    #[reflect(range(SERVICE_MIN_GAP_US_LEAST..=SERVICE_MIN_GAP_US_MOST), unit = "us")]
+    #[setting(default = None, machine = none,
+              origin = "to_measure: a_due_in_the_past_is_served_once_per_gap of core.md amendment 31; a module served more often than the step changes nothing the world sees",
+              sources = "project, session", writer = author, scope = global,
+              takes_effect = next_boundary)]
+    pub service_min_gap_us: Option<u64>,
+
+    /// How often a switch-on that waits for a thread of an earlier life or for an offer held is
+    /// looked at again, when neither ends sooner; empty: one nominal step of the main track
+    #[reflect(range(START_WAIT_LOOK_US_LEAST..=START_WAIT_LOOK_US_MOST), unit = "us")]
+    #[setting(default = None, machine = none,
+              origin = "to_measure: a_switch_on_waiting_for_an_earlier_thread_costs_no_spin of core.md amendment 31; a wait looked at more often than the step changes nothing the world sees",
+              sources = "project, session", writer = author, scope = global,
+              takes_effect = next_boundary)]
+    pub start_wait_look_us: Option<u64>,
 
     /// The most switches of one sense that wait on one module; the reserve of the places holds
     /// twice this many per module present, plus one per module

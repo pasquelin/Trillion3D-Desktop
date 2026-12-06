@@ -5,8 +5,8 @@
 | **Chantier** | P4 |
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
-| **Date** | 2026-11-16 |
-| **Modules UE parcourus** | CoreUObject, Core, PakFile, Engine, RHI, MetalRHI (Apple), configuration de base du moteur |
+| **Date** | 2026-11-16, complétée le 2026-12-05 |
+| **Modules UE parcourus** | CoreUObject, Core, PakFile, Engine, RHI, MetalRHI (Apple), configuration de base du moteur ; complément du 2026-12-05 : file de lecture du répartiteur, priorités de threads sur Apple, outil de mise en conteneurs (compression, chiffrement, signature) |
 | **Design associé** | `docs/design/io-et-streaming.md` |
 
 ## 1. Périmètre
@@ -98,6 +98,27 @@ Dépendent de lui : tout le moteur de jeu (chargement de niveaux, de classes, de
 ### 4.4 Flux de streaming d'un niveau de détail de maillage
 
 Même gestionnaire, même priorisation. La mise à jour lit les données de niveau de détail par une requête de lecture dispersée, les désérialise sur un thread asynchrone dans les structures CPU, crée les tampons GPU intermédiaires, puis un remplacement de ressource par lot sur le thread de rendu. Le budget peut être partagé avec les textures ou séparé.
+
+### 4.5 Ordre de service de la file de lecture (complété le 2026-12-05)
+
+Lu dans le répartiteur d'E/S et sa configuration.
+
+1. Chaque requête de lecture porte une priorité (entier, la plus haute passe d'abord) et un numéro de séquence (ordre d'arrivée).
+2. **Deux modes.** Sans tri par offset, la file est un tas : priorité puis séquence. Avec le tri par offset, il y a une file par niveau de priorité, chacune triée par fichier de conteneur puis par position de lecture, et doublée d'un ordre par ancienneté. Le tri par offset est actif par défaut (valeur du code) et peut s'activer ou se couper à chaud : les requêtes en attente sont alors redistribuées.
+3. **Choix de la prochaine lecture.** On prend la file de plus haute priorité. Dans celle-ci, on prend la requête dont la position est la plus proche, en avant, de la dernière lecture faite, dans le même fichier. Si le fichier change, ou s'il n'y a plus de requête en avant dans le fichier courant, on prend la plus ancienne. Un réglage, actif par défaut, mémorise la dernière position même quand la priorité change ; sinon la mémoire ne sert qu'à l'intérieur d'un niveau de priorité.
+4. **Deux protections contre l'inanition, éteintes par défaut (valeur du code).** Un disjoncteur d'âge : si la plus ancienne requête attend depuis plus d'un délai réglable, elle passe avant. Un disjoncteur de saut : si le saut en avant dépasse une distance réglable, la plus ancienne passe avant. Le calcul du saut est fait sur des entiers non signés dans le sens « dernière position moins position demandée » ; comme la requête choisie est, par construction, en avant de la dernière lecture, la différence s'inverse et le test paraît vrai dès que le réglage est positif `[à vérifier : lecture littérale, sans exécution]`. Cette option étant éteinte, le défaut de la file n'a aucune protection contre l'inanition entre requêtes de même priorité.
+5. La taille de lecture du répartiteur est de 256 Kio par défaut (valeur du code) ; la lecture fenêtrée par bloc de compression de 64 Kio est décrite plus haut.
+6. Une requête déjà partie ne se rattrape pas ; une requête non démarrée peut changer de priorité (la file recalcule son ordre) `[à vérifier : détail du recalcul]` ou être annulée ; un conteneur qu'on démonte fait échouer ses requêtes en attente.
+
+### 4.6 Ce que l'outil de mise en conteneurs fait de la compression, du chiffrement et de la signature (complété le 2026-12-05)
+
+Lu dans l'outil de construction des conteneurs et sa configuration.
+
+1. **Compression.** La méthode par défaut de l'outil est la compression zlib (valeur du code), par blocs de 64 Kio alignés sur 64 Kio. La méthode réelle d'une livraison est donnée par la ligne de commande (une liste de formats ; le premier format valide est pris, avec repli sur la méthode par défaut et un avertissement si aucun ne convient). Le format que le pipeline de livraison passe en pratique (Oodle, le compresseur commercial qu'Unreal fournit, est le candidat) n'est pas établi par cette lecture `[à vérifier]`. À part : la configuration livrée désigne l'encodeur de textures Oodle comme encodeur alternatif, avec la compression à optimisation débit-qualité éteinte.
+2. **Chiffrement.** Les clés symétriques (256 bits) se lisent dans la configuration du projet (valeur encodée en base 64, avec un identifiant) ou sur la ligne de commande ; chaque clé a un identifiant ; une clé principale est choisie, ou un identifiant imposé par conteneur. Un conteneur est chiffré avec la clé de son identifiant ; les clés absentes provoquent une erreur à la construction.
+3. **Signature.** Une paire de clés asymétriques se lit dans la configuration du projet ; quand la signature est demandée, les conteneurs, et la table globale, portent des signatures par bloc ; elles sont vérifiées au décodage des blocs (déjà décrit pour le chemin de lecture).
+4. **Réutilisation.** Les blocs compressés d'un conteneur de référence sont réutilisés si le hash du contenu et la taille de bloc sont les mêmes (décrit dans la spec du cook).
+5. **Priorités de threads sur Apple.** Les priorités se traduisent en une échelle numérique du système (de vingt à quarante-sept ; normale trente et un, au-dessus de la normale trente-sept, la plus haute quarante-cinq, temps critique quarante-sept) : le thread du répartiteur, créé « au-dessus de la normale », reçoit trente-sept. Les masques d'affinité de tous les threads d'E/S et de chargement valent « tous les cœurs » ; la plateforme ne surcharge que les priorités du rendu (temps critique) et du thread de commandes graphiques (la plus haute). Aucune classe de qualité de service, aucun choix de cœurs de performance ou d'efficacité n'est exprimé : c'est le système qui place les threads `[à vérifier : comportement de l'ordonnanceur d'Apple pour ces threads]`.
 
 ## 5. Entrées, sorties, interfaces
 
@@ -226,6 +247,8 @@ Constats de lecture, pas mesures.
 | `STR-F14` | Double copie des mips initiaux | Les mips non streamés sont copiés en tas puis recopiés par verrouillage sur le thread de rendu | Pic de mémoire et temps de création de texture | D4, D13 | basse |
 | `STR-F15` | Deux chargeurs et deux formats de propriétés coexistent | Chargeur cuit par conteneurs et chargeur d'éditeur par fichiers ; formats avec et sans étiquettes ; la majorité des étapes existe en double | Complexité, surface de bogues, comportements différents entre éditeur et jeu cuit | hors liste | moyenne |
 | `STR-F16` | Réglages globaux et nombreux, dispersés | Budgets de temps, granularités, activations par fichier de configuration, ligne de commande et console ; une description de réglage est copiée d'un autre | Difficile à comprendre et à reproduire ; erreurs silencieuses | hors liste | basse |
+| `STR-F17` | File de lecture sans protection par défaut contre l'inanition | tri par offset actif ; disjoncteur d'âge et disjoncteur de saut éteints ; test de saut qui semble inversé | une lecture peut attendre tant que d'autres, de même priorité, arrivent en avant de la tête de lecture ; latence de queue non bornée | hors liste | basse |
+| `STR-F18` | Threads d'E/S et de chargement sans affinité ni classe de service sur Apple | masques « tous les cœurs » partout, priorité numérique seule | le système peut placer l'E/S sur des cœurs d'efficacité ou la mélanger au rendu ; variation de débit non maîtrisée | D15 | basse |
 
 ## 12. Comportements discutables à ne pas reproduire
 
@@ -247,7 +270,7 @@ Constats de lecture, pas mesures.
 - **Imports connus avant la lecture** (liste dans l'entrée du magasin) : lectures d'imports lancées en parallèle de celle du paquet racine.
 - **Priorités modifiables en vol, annulation et lots** à toutes les couches ; priorité propagée aux dépendances.
 - **Format de propriétés sans étiquettes** avec en-tête de fragments et masque de zéros ; schéma de classe mis en cache.
-- **Blocs de 64 Kio, déduplication des lectures de blocs communs**, regroupement de lectures contiguës, tri par offset dans un niveau de priorité, repli sur le thread d'E/S pour éviter l'inanition.
+- **Blocs de 64 Kio, déduplication des lectures de blocs communs**, regroupement de lectures contiguës, tri par offset dans un niveau de priorité (voir 4.5 : les protections contre l'inanition existent mais sont éteintes par défaut).
 - **Données volumineuses séparées** avec lecture dans un tampon fourni, mappage et usage unique, lecture annulable.
 - **Contexte de chargement synchrone** qui restreint le travail aux paquets requis.
 - **Détecteur de blocage** avec dump d'état, et **état de chaque paquet journalisable**.
@@ -272,6 +295,9 @@ Constats de lecture, pas mesures.
 - **EX-10** Les chemins chauds de chargement ne doivent pas allouer par objet ; les allocations doivent être vérifiables par test (D4).
 - **EX-11** Les réglages de budget, de priorité et d'activation doivent être déclarés une fois, lisibles et modifiables à chaud, avec journal des changements.
 - **EX-12** Les rappels de fin doivent avoir un ordre et un thread définis ; une annulation doit libérer toutes les lectures et références.
+- **EX-13** Le répartiteur d'E/S sert les requêtes par priorité puis par proximité de lecture, et borne l'attente d'une requête par un délai réglable actif par défaut ; la mesure de la latence de queue est un critère de réception.
+- **EX-14** L'outil de construction des conteneurs expose compression, chiffrement et signature comme réglages déclarés (méthode, taille de bloc, alignement, clés, identifiants) avec défauts ; la méthode par défaut est le meilleur compromis mesuré, pas la plus ancienne.
+- **EX-15** Les threads d'E/S et de chargement expriment leur classe de service et, quand la plateforme le permet, leur type de cœur, depuis un réglage ; ce que la plateforme ne permet pas est un défaut, pas une erreur.
 
 **Questions.**
 
@@ -285,16 +311,19 @@ Constats de lecture, pas mesures.
 - **Q-8** Comment unifier, côté pilotage, le chargement d'objets, de textures, de maillages et de pages de géométrie virtualisée sous un même budget mémoire ?
 - **Q-9** Comment tracer la cause d'un chargement bloquant jusqu'à l'appelant (propriétaire de la dépendance) ?
 - **Q-10** Quelle part du format de propriétés doit rester évolutive (étiquettes) face au format fixé par le schéma cuit ?
+- **Q-11** Un répartiteur d'E/S doit-il trier par proximité de lecture sur un disque à mémoire flash où la proximité compte peu, ou seulement sur un disque à plateau et sur le réseau ?
+- **Q-12** Quelle classe de service et quel type de cœur convient à chaque thread (E/S, décompression, chargement), sur les plateformes qui les distinguent, sans prendre les propriétés de la machine du moment pour la règle (règle d'or de la machine de référence) ?
 
 ## 15. Limites de cette spec
 
-- Non lu : cuisson et écriture des conteneurs, cache de données dérivées, variante « à la demande » (téléchargement), compression Oodle (valeur par défaut de cuisson `[à vérifier]`), détails du chiffrement et de la signature des blocs.
+- Non lu : cache de données dérivées, variante « à la demande » (téléchargement). Cuisson et écriture des conteneurs : lues dans `assets-registre-et-cook.md` pour le déroulement et ici (4.6) pour la compression, le chiffrement et la signature ; la construction des blocs d'un fichier (alignement, index de répertoire) n'est pas relue ici.
+- Compression Oodle : l'outil de conteneurs a pour défaut zlib ; le format effectivement passé par un pipeline de livraison n'est pas lu `[à vérifier]` (voir 4.6). Le détail du chiffrement et de la signature des blocs côté lecture n'est pas relu au-delà de ce qui est dit plus haut.
 - Le chargeur par liens de fichiers (éditeur) n'a été lu que par ses branches dans le chargeur cuit.
 - Les chemins de streaming de volumes, d'audio, d'animation, de peau et de textures virtuelles n'ont pas été lus (autres specs ou hors budget).
 - Le gestionnaire expérimental d'assets enregistrés sans composant est seulement mentionné.
-- Le tri par offset de la file de lecture, au-delà de la priorité, n'a été que survolé `[à vérifier]`.
-- L'affinité du thread de chargement et du répartiteur sur Apple n'est pas relevée `[à vérifier]`.
-- Renvoi pour le design de la scène (P1) : le chargement d'un niveau sans bloquer la frame (étapes d'ajout au monde, budgets de temps et de nombre d'objets, collecte au retrait) est lu dans `core-modele-objet.md`, section 4.10 ; le format de propriétés étiqueté et ses règles de relecture, section 4.7. Aucune des incertitudes ci-dessus (Oodle, tri par offset, affinité des threads sur Apple) ne touche une décision de `scene.md` ou de `ecs.md` : elles relèvent du streaming et de l'E/S (P4) et restent marquées.
+- Le tri par offset de la file de lecture est lu (4.5). Reste `[à vérifier]` : l'exécution du disjoncteur de saut, et le comportement réel du système sur macOS sous ce tri, que seul un banc dirait.
+- L'affinité et les priorités des threads sur Apple sont lues (4.6) ; reste `[à vérifier]` le placement que fait réellement le système d'Apple.
+- Renvoi pour le design de la scène (P1) : le chargement d'un niveau sans bloquer la frame (étapes d'ajout au monde, budgets de temps et de nombre d'objets, collecte au retrait) est lu dans `core-modele-objet.md`, section 4.10 ; le format de propriétés étiqueté et ses règles de relecture, section 4.7. Aucune des incertitudes ci-dessus ne touche une décision de `scene.md` ou de `ecs.md` : elles relèvent du streaming et de l'E/S (P4) et restent marquées.
 - Aucune mesure : toutes les valeurs de coût sont des constats de lecture ; les valeurs par défaut citées sont celles du code et de la configuration de base lus.
 
 ## 16. Actions et états pilotables

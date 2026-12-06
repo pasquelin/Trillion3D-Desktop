@@ -18,7 +18,7 @@ pub(crate) use surface::CopyStep;
 
 use core::any::Any;
 
-use t3dd_collections::{NameError, intern};
+use t3dd_collections::NameError;
 
 use crate::backend::{BackendOptions, DeviceBackend, DeviceOptions, GpuBackend, Realization};
 use crate::memory::kinds::TextureFormat;
@@ -27,6 +27,7 @@ use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::{
     AdapterKind, ApiFamily, DriverIdentity, FloorVerdict, GpuAdapterInfo, GpuApiLevel,
+    intern_adapter_name,
 };
 use crate::model::path::{LinkSet, Technique};
 use crate::settings::base::BackendChoice;
@@ -133,6 +134,12 @@ const SIMULATED_UPLOAD_ALIGN: u32 = {
     align as u32
 };
 
+/// Fixed (structure): the steps of the copies between a buffer and a texture of a simulated
+/// adapter, the offsets both ways and the rows, the widest of every API (`docs/design/gpu.md`
+/// amendment 29 line 2): the reference refuses only what every API refuses, and checks the
+/// limits of its profile as a realization does.
+const SIMULATED_TEXEL_COPY_STEP: u32 = 1;
+
 /// A simulated profile of the column `column` that carries `links`: the paths of that column,
 /// on the processor. Its limits are those of no hardware, the most each field holds (Fixed
 /// (structure): the reference backend has no limit of its own), WebGPU's simulated profile
@@ -162,6 +169,9 @@ pub fn simulated_profile(
             max_group_threads: u32::MAX,
             descriptor_bytes: 0,
             upload_align_bytes: SIMULATED_UPLOAD_ALIGN,
+            texture_to_buffer_align_bytes: SIMULATED_TEXEL_COPY_STEP,
+            buffer_to_texture_align_bytes: SIMULATED_TEXEL_COPY_STEP,
+            copy_row_pitch_align_bytes: SIMULATED_TEXEL_COPY_STEP,
         },
     }
 }
@@ -181,7 +191,7 @@ pub fn simulated_adapter(
     Ok(GpuAdapterInfo {
         id,
         kind,
-        name: intern(SIMULATED_NAME)?,
+        name: intern_adapter_name(SIMULATED_NAME)?,
         driver: DriverIdentity {
             vendor: 0,
             device: 0,

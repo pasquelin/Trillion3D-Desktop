@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use super::*;
 use crate::backend::DeviceOptions;
-use crate::backend::objects::{NativePlacement, ObjectBackend};
+use crate::backend::objects::{NativePlacement, ObjectBackend, RegionOutcome};
 use crate::binding::{ViewDesc, ViewResource};
 use crate::device::GpuDevice;
 use crate::encode::ImageTape;
-use crate::encode::tests::Images;
+use crate::encode::tests::{Images, at_the_case_floor};
 use crate::memory::kinds::{BufferDesc, DeviceObject, MemoryKind, TextureDesc};
 use crate::model::handles::{BindIndex, BufferId, TextureId};
 use crate::queue::QueueRole;
@@ -97,7 +97,7 @@ fn encoded(
     kind: BatchKind,
 ) -> (NativeBatch, EncodeReport) {
     let mut batch = NativeBatch::empty(kind, MAIN);
-    let report = reference(device).encode(tapes, &device.handles(), 0, &mut batch);
+    let report = reference(device).encode(tapes, &device.handles(), 0, HeadCuts::NONE, &mut batch);
     (batch, report)
 }
 
@@ -515,9 +515,8 @@ fn a_clear_of_half_floats_writes_each_channel_on_sixteen_bits() {
 
 #[test]
 fn the_cases_of_the_images_refused_say_their_own_capacity() {
-    let mut options = DeviceOptions::default();
-    options.tapes.pools.max_per_queue = 1;
-    let device = device(&options);
+    // The fewest cases a device opens with: the places of one part beside the reservoirs.
+    let device = device(&at_the_case_floor(DeviceOptions::default(), 1));
     let target = buffer(&device, 16);
     let fill = tape(&device, |pass| pass.fill_buffer(whole(target, 16), 7));
     let mut held = Vec::new();
@@ -547,23 +546,41 @@ fn the_cases_of_the_images_refused_say_their_own_capacity() {
 
 #[test]
 fn a_discarded_batch_frees_its_case() {
-    let mut options = DeviceOptions::default();
-    options.tapes.pools.max_per_queue = 1;
+    let options = at_the_case_floor(DeviceOptions::default(), 1);
+    let cases = options.tapes.pools.max_per_queue;
     let device = device(&options);
     let target = buffer(&device, 16);
     let fill = tape(&device, |pass| pass.fill_buffer(whole(target, 16), 7));
     let (batch, report) = encoded(&device, &[&fill], BatchKind::Background);
     assert_eq!(report.refused, None);
-    // Its one case is held: a second batch is refused.
+    // Its background reserve, the one of the reservoir at its floor, is held: a second batch
+    // is refused before it takes a case.
     let (mut second, refused) = encoded(&device, &[&fill], BatchKind::Background);
-    assert!(matches!(refused.refused, Some(GpuError::TableFull { .. })));
+    assert!(matches!(
+        refused.refused,
+        Some(GpuError::PoolExhausted {
+            reservoir: "background",
+            ..
+        })
+    ));
     assert!(second.is_empty());
     let mut list = BatchList::with_capacity(1);
     assert!(list.push(batch).is_ok());
     assert_eq!(reference(&device).discard(&mut list), Ok(()));
     // Never executed; its case encodes the next one.
     assert!(content(&device, target).iter().all(|byte| *byte == 0));
-    let report = reference(&device).encode(&[&fill], &device.handles(), 0, &mut second);
+    // Past the cases of the queue, each batch encoded then discarded: a case lost by a discard
+    // would refuse one of them.
+    for turn in 0..=cases {
+        let (batch, report) = encoded(&device, &[&fill], BatchKind::Background);
+        assert_eq!(report.refused, None, "turn {turn} of {cases} cases");
+        let mut list = BatchList::with_capacity(1);
+        assert!(list.push(batch).is_ok());
+        assert_eq!(reference(&device).discard(&mut list), Ok(()));
+    }
+    assert!(content(&device, target).iter().all(|byte| *byte == 0));
+    let report =
+        reference(&device).encode(&[&fill], &device.handles(), 0, HeadCuts::NONE, &mut second);
     assert_eq!(report.refused, None);
     assert!(submitted(&device, second).is_ok());
     assert!(every_word_is(
@@ -574,9 +591,9 @@ fn a_discarded_batch_frees_its_case() {
 
 #[test]
 fn a_batch_of_another_generation_is_refused() {
-    // One background case per queue: the batch after the discard takes the same case.
-    let mut options = DeviceOptions::default();
-    options.tapes.pools.max_per_queue = 1;
+    // The batches after the discard, each discarded in turn, come back to the same case.
+    let options = at_the_case_floor(DeviceOptions::default(), 1);
+    let cases = options.tapes.pools.max_per_queue;
     let device = device(&options);
     let target = buffer(&device, 16);
     let fill = tape(&device, |pass| pass.fill_buffer(whole(target, 16), 9));
@@ -588,9 +605,22 @@ fn a_batch_of_another_generation_is_refused() {
     let mut list = BatchList::with_capacity(1);
     assert!(list.push(batch).is_ok());
     assert_eq!(reference(&device).discard(&mut list), Ok(()));
-    let (next, report) = encoded(&device, &[&fill], BatchKind::Background);
-    assert_eq!(report.refused, None);
-    assert_eq!(next.named().map(|(at, ..)| at), Some(case));
+    let mut turns = 0;
+    let next = loop {
+        let (next, report) = encoded(&device, &[&fill], BatchKind::Background);
+        assert_eq!(report.refused, None);
+        if next.named().map(|(at, ..)| at) == Some(case) {
+            break next;
+        }
+        turns += 1;
+        assert!(
+            turns < cases,
+            "every case comes back within the cases of the queue"
+        );
+        let mut list = BatchList::with_capacity(1);
+        assert!(list.push(next).is_ok());
+        assert_eq!(reference(&device).discard(&mut list), Ok(()));
+    };
     // A copy of the old handle, after the discard: refused before anything, nothing executed,
     // the batch of the case left whole.
     let mut copy = NativeBatch::empty(BatchKind::Background, MAIN);
@@ -971,11 +1001,11 @@ fn a_texture_read_takes_its_format_from_its_caller() {
         .unwrap_or_else(|error| panic!("a texture: {error}"));
     let texels: [u8; 24] = core::array::from_fn(|at| u8::try_from(at + 1).unwrap_or(0));
     let from = TextureRegion::corner(texture);
-    let align = device.upload_align();
-    let row = 12_u64.next_multiple_of(align);
+    let step = device.read_row_step();
+    let row = 12_u64.next_multiple_of(step);
     // A case holds the rows of the wider format too: the read declared wrong is recorded.
     let ring = device
-        .create_readback_ring(2, 2 * 24_u64.next_multiple_of(align))
+        .create_readback_ring(2, 2 * 24_u64.next_multiple_of(step))
         .unwrap_or_else(|error| panic!("a ring: {error}"));
     let read = |format| ReadSource::Texture {
         from,
@@ -1357,7 +1387,20 @@ fn the_reference_carries_every_method() {
     assert!(made.is_ok(), "encode_kept: {made:?}");
     let value = submitted(&device, batch);
     assert!(value.is_ok(), "submit: {value:?}");
-    let (batch, _) = encoded(&device, &[&fill], BatchKind::Image);
+    // A head cut received: the reference runs in order and counts it, nothing more.
+    let mut batch = NativeBatch::empty(BatchKind::Image, main);
+    let report = reference.encode(
+        &[&fill],
+        &device.handles(),
+        0,
+        HeadCuts::AT_HEAD,
+        &mut batch,
+    );
+    assert!(
+        report.refused.is_none(),
+        "encode with a head cut: {report:?}"
+    );
+    assert_eq!(reference.head_cuts_received(), 1, "the mark counted");
     let mut list = BatchList::with_capacity(1);
     assert!(list.push(batch).is_ok());
     let discarded = reference.discard(&mut list);
@@ -1377,6 +1420,10 @@ fn the_reference_carries_every_method() {
     let ring = reference.create_readback_ring(1, 16);
     assert!(ring.is_ok(), "create_readback_ring: {ring:?}");
     if let Ok(ring) = ring {
+        assert!(
+            reference.ring_ready(ring),
+            "ring_ready: ready at its creation"
+        );
         let read = reference.read_slot(ring, 0, &mut |_| {});
         assert!(
             !read.as_ref().is_err_and(not_carried),
@@ -1389,7 +1436,23 @@ fn the_reference_carries_every_method() {
         );
         let released = reference.release_readback_ring(ring);
         assert!(released.is_ok(), "release_readback_ring: {released:?}");
+        assert!(
+            !reference.ring_ready(ring),
+            "a ring given back is not ready"
+        );
     }
+    let reserves = reference.count_background_reserves(main);
+    assert_eq!(
+        reserves.free, reserves.places,
+        "count_background_reserves: every reserve back at rest"
+    );
+    assert!(reserves.places > 0, "count_background_reserves: its places");
+    let other = NativeQueue(main.0 + 1);
+    assert_eq!(
+        reference.count_background_reserves(other),
+        ReserveCount { free: 0, places: 0 },
+        "count_background_reserves: no reservoir on another queue"
+    );
 }
 
 #[test]
@@ -2033,4 +2096,240 @@ fn indirect_draws(device: &GpuDevice, args: BufferId, count: BufferId) -> Comman
             recorder.finish()
         })
         .unwrap_or_else(|error| panic!("a pass of indirect draws: {error}"))
+}
+
+#[test]
+fn a_switch_to_the_ring_in_use_is_refused() {
+    let device = device(&DeviceOptions::default());
+    let realization = reference(&device);
+    let desc = BufferDesc {
+        kind: MemoryKind::Upload,
+        usage: BufferUsage::COPY_SOURCE,
+        ..buffer_desc(1 << 16)
+    };
+    let ring = realization
+        .create(&CreateRequest::Buffer {
+            desc: &desc,
+            at: None,
+            upload_ring: true,
+        })
+        .unwrap_or_else(|error| panic!("a ring made: {error}"));
+    assert_eq!(
+        realization.switch_upload_ring(ring),
+        Ok(RegionOutcome::Opened)
+    );
+    assert_eq!(
+        realization.open_upload_region(0, None),
+        Ok(RegionOutcome::Opened)
+    );
+    let first = realization.upload_write(0, 16, &mut |_| {});
+    assert_eq!(first, Ok(0));
+    // The ring in use is never switched to: refused, nothing changed.
+    assert!(matches!(
+        realization.switch_upload_ring(ring),
+        Err(GpuError::UsageMismatch {
+            what: "a switch to the upload ring in use"
+        })
+    ));
+    let next = realization
+        .upload_write(0, 16, &mut |_| {})
+        .unwrap_or_else(|error| panic!("a slice after the refusal: {error}"));
+    assert!(next > 0, "the position kept, the region still open");
+    assert_eq!(
+        realization.upload_taken(0).map(|taken| taken > 16),
+        Ok(true)
+    );
+}
+
+/// Fixed (test): the steps of the copies between a buffer and a texture under Metal, the offset
+/// from a texture, the offset to a texture, the rows (`docs/design/gpu.md` amendment 29 line 2).
+const METAL_TEXEL_STEPS: [u32; 3] = [16, 1, 1];
+/// Fixed (test): the bytes of the buffer of rows of these copies, past every step.
+const STEPPED_ROWS_BYTES: u64 = 2048;
+
+/// What the encoding of a copy of texels said: `None` when it encoded, the description of its
+/// fault otherwise.
+fn texel_copy_fault(device: &GpuDevice, copy: TextureCopy) -> Option<&'static str> {
+    let copied = tape(device, |pass| pass.copy_texture(&copy));
+    let report = run(device, &[&copied]);
+    match report.first_skip {
+        None => None,
+        Some(GpuError::OutOfBounds { what }) => Some(what),
+        Some(other) => panic!("a fault of bounds: {other:?}"),
+    }
+}
+
+/// `the_reference_refuses_what_its_profile_refuses` (`docs/design/gpu.md` amendment 29 line 2):
+/// the reference opened at the steps of Metal, then at those of Direct3D 12 without unrestricted
+/// pitches: a copy from a texture to a buffer at an offset of one texel, a copy from a buffer to
+/// a texture at the same offset, a copy whose rows are a texel past a row, each refused by the
+/// fault its profile names, in the order of the faults (the offset before the rows), or encoded.
+/// Fault seen failing: the check on a value fixed and not read, the offset of one texel from a
+/// texture encoded at the steps of Metal.
+#[test]
+fn the_reference_refuses_what_its_profile_refuses() {
+    use crate::retire::tests::{STRICT_TEXEL_STEPS, device_with_texel_steps};
+
+    const FROM: &str = "an offset of rows off the step of a copy from a texture";
+    const TO: &str = "an offset of rows off the step of a copy to a texture";
+    const PITCH: &str = "a step of rows off the pitch of a copy";
+    for (steps, expected) in [
+        (METAL_TEXEL_STEPS, [Some(FROM), None, None, Some(FROM)]),
+        (
+            STRICT_TEXEL_STEPS,
+            [Some(FROM), Some(TO), Some(PITCH), Some(FROM)],
+        ),
+    ] {
+        let device = device_with_texel_steps(steps, &DeviceOptions::default());
+        let usage = TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION);
+        let texture = texture(&device, usage);
+        let rows = buffer(&device, STEPPED_ROWS_BYTES);
+        let texel = TextureFormat::Rgba8Unorm.texel_bytes();
+        let row = 4 * texel;
+        let texels = |offset: u64, row_bytes: u64| BufferTexels {
+            range: BufferRange {
+                buffer: BufferRef::Buffer(rows),
+                offset,
+                bytes: STEPPED_ROWS_BYTES - offset,
+            },
+            row_bytes: u32::try_from(row_bytes).unwrap_or(u32::MAX),
+        };
+        let place = TextureRegion::corner(texture);
+        let copies = [
+            TextureCopy::TextureToBuffer {
+                from: place,
+                to: texels(texel, row),
+                extent: [4, 1],
+            },
+            TextureCopy::BufferToTexture {
+                from: texels(texel, row),
+                to: place,
+                extent: [4, 1],
+            },
+            TextureCopy::TextureToBuffer {
+                from: place,
+                to: texels(0, row + texel),
+                extent: [4, 2],
+            },
+            TextureCopy::TextureToBuffer {
+                from: place,
+                to: texels(texel, row + texel),
+                extent: [4, 2],
+            },
+        ];
+        for (at, (copy, expected)) in copies.into_iter().zip(expected).enumerate() {
+            assert_eq!(
+                texel_copy_fault(&device, copy),
+                expected,
+                "copy {at} at the steps {steps:?}"
+            );
+        }
+    }
+}
+
+/// `readback_slots_start_on_the_texture_copy_step` (`docs/design/gpu.md` amendment 29 line 2):
+/// on the reference at its own profile, at the steps of Metal and at those of Direct3D 12
+/// without unrestricted pitches, every case of a ring of cases of four bytes starts on a
+/// multiple of the step of the offset of a copy from a texture. Fault seen failing: the step of
+/// the cases at 4, the second case starts at 4 at the steps of Metal.
+#[test]
+fn readback_slots_start_on_the_texture_copy_step() {
+    use crate::retire::tests::{STRICT_TEXEL_STEPS, device_with_texel_steps};
+
+    /// Fixed (test): the cases of the ring, and their bytes, under every step.
+    const SLOTS: u32 = 3;
+    const SLOT_BYTES: u64 = 4;
+    for steps in [[1, 1, 1], METAL_TEXEL_STEPS, STRICT_TEXEL_STEPS] {
+        let device = device_with_texel_steps(steps, &DeviceOptions::default());
+        let ring = device
+            .create_readback_ring(SLOTS, SLOT_BYTES)
+            .unwrap_or_else(|error| panic!("a ring: {error}"));
+        for slot in 0..SLOTS {
+            let start = reference(&device)
+                .readback_slot_start(ring.id(), slot)
+                .unwrap_or_else(|| panic!("the case {slot}"));
+            assert!(
+                start.is_multiple_of(u64::from(steps[0])),
+                "the case {slot} starts at {start} at the steps {steps:?}"
+            );
+        }
+    }
+}
+
+/// `a_read_back_row_follows_the_row_pitch` (`docs/design/gpu.md` amendment 29 line 2): on the
+/// reference at the steps of Direct3D 12 without unrestricted pitches, a reading of 3 × 2 texels
+/// of `rgba8_unorm` takes rows of 256 bytes, and its second row arrives a row further. Fault seen
+/// failing: the step of the rows on the copy step alone, rows of 16 bytes.
+#[test]
+fn a_read_back_row_follows_the_row_pitch() {
+    use crate::retire::tests::{STRICT_TEXEL_STEPS, device_with_texel_steps};
+
+    /// Fixed (test): the rows of a reading at the steps of Direct3D 12.
+    const PITCH: u64 = 256;
+    /// Fixed (test): the bytes of a row of three texels of `rgba8_unorm`.
+    const ROW: usize = 12;
+    let device = device_with_texel_steps(STRICT_TEXEL_STEPS, &DeviceOptions::default());
+    assert!(device.begin_upload_region(0).is_ok());
+    let desc = TextureDesc {
+        width: 3,
+        height: 2,
+        usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+        ..texture_desc(4)
+    };
+    let texture: TextureId = device
+        .create_texture(&desc, None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let ring = device
+        .create_readback_ring(1, 2 * PITCH)
+        .unwrap_or_else(|error| panic!("a ring: {error}"));
+    let rows = buffer(&device, 2 * PITCH);
+    let texels: [u8; 2 * ROW] = core::array::from_fn(|at| u8::try_from(at + 1).unwrap_or(0));
+    let mut ticket = None;
+    let copied = tape(&device, |pass| {
+        // Each row of texels at its place in the buffer of rows, on the pitch of the copies.
+        for (at, texels) in texels.chunks(ROW).enumerate() {
+            let from = pass
+                .upload(ROW, &mut |bytes| assert!(bytes.write(0, texels).is_ok()))
+                .unwrap_or_else(|error| panic!("an upload: {error}"));
+            pass.copy_buffer(&BufferCopy {
+                from,
+                to: rows,
+                to_offset: PITCH * u64::try_from(at).unwrap_or(0),
+            });
+        }
+        pass.copy_texture(&TextureCopy::BufferToTexture {
+            from: BufferTexels {
+                range: whole(rows, 2 * PITCH),
+                row_bytes: u32::try_from(PITCH).unwrap_or(u32::MAX),
+            },
+            to: TextureRegion::corner(texture),
+            extent: [3, 2],
+        });
+        ticket = pass
+            .read_back(
+                &ring,
+                ReadSource::Texture {
+                    from: TextureRegion::corner(texture),
+                    extent: [3, 2],
+                    format: TextureFormat::Rgba8Unorm,
+                },
+            )
+            .ok();
+    });
+    let ticket = ticket.unwrap_or_else(|| panic!("a ticket"));
+    assert_eq!(ticket.row_bytes(), PITCH, "rows on the pitch of the copies");
+    let report = run(&device, &[&copied]);
+    assert_eq!(report.first_skip, None, "{report:?}");
+    let mut bytes = Vec::new();
+    assert_eq!(
+        ring.try_take(&device, ticket, &mut |case| bytes = case.to_vec()),
+        Ok(ReadOutcome::Ready)
+    );
+    let pitch = usize::try_from(PITCH).unwrap_or(usize::MAX);
+    assert_eq!(bytes.get(..ROW), texels.get(..ROW), "the first row");
+    assert_eq!(
+        bytes.get(pitch..pitch + ROW),
+        texels.get(ROW..),
+        "the second row, a pitch further"
+    );
 }

@@ -12,7 +12,7 @@ use t3dd_ecs::{
     system,
 };
 use t3dd_frame::clock::{SimClock, StepMode};
-use t3dd_frame::conductor::{LotKind, TrackGraphs};
+use t3dd_frame::conductor::TrackGraphs;
 use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::service::{MainSettings, ServiceGraph};
 use t3dd_frame::step::{
@@ -355,11 +355,4 @@ pub fn play(rig: &mut Rig, start: Nanos, steps: Range<u64>) {
     for step in steps {
         rig.settle(Nanos(start.0 + step * STEP_120));
     }
-}
-
-/// The lots of service `track` launched.
-pub fn service_lots(rig: &Rig, track: TrackId) -> u64 {
-    rig.conductor
-        .track_lots(track)
-        .map_or(0, |(lots, _)| lots[LotKind::Service.rank()])
 }

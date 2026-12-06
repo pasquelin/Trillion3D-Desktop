@@ -6,6 +6,7 @@ use t3dd_alloc::MemoryAccount;
 use t3dd_collections::NameId;
 
 use crate::binding::{SamplerId, ViewId};
+use crate::model::capability::least_common_multiple;
 use crate::model::handles::{BufferId, HeapId, TextureId};
 
 /// The kind of memory of a resource.
@@ -209,20 +210,10 @@ impl TextureFormat {
     /// offset that is a multiple of it suits a copy of `bytes`' alignment and a copy from a
     /// buffer to a texture of any format. No power of two is assumed; `bytes` is not zero.
     pub const fn texel_multiple(bytes: u64) -> u64 {
-        /// The greatest common divisor of `a` and `b`, by Euclid's algorithm.
-        const fn divisor(mut a: u64, mut b: u64) -> u64 {
-            while b != 0 {
-                let rest = a % b;
-                a = b;
-                b = rest;
-            }
-            a
-        }
         let mut multiple = bytes;
         let mut index = 0;
         while index < Self::ALL.len() {
-            let texel = Self::ALL[index].texel_bytes();
-            multiple = multiple / divisor(multiple, texel) * texel;
+            multiple = least_common_multiple(multiple, Self::ALL[index].texel_bytes());
             index += 1;
         }
         multiple

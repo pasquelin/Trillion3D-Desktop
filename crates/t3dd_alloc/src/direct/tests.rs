@@ -14,6 +14,12 @@ fn page() -> u32 {
         .page_bytes
 }
 
+/// The bytes and the blocks `account` holds.
+fn tag_holds(account: crate::account::MemoryAccount) -> (u64, u64) {
+    let stats = account.stats();
+    (stats.reserved_bytes, stats.blocks)
+}
+
 fn policy(min_bytes: DirectMinBytes, huge_pages: HugePages, prefault: bool) -> DirectBufferPolicy {
     DirectBufferPolicy {
         min_bytes,
@@ -149,15 +155,9 @@ fn a_buffer_counts_one_block_from_birth_to_drop() -> Outcome {
     let account = declare_account("test.direct.one_block")?;
     // Empty, through `new`, with the policy in force.
     let empty = DirectBuffer::<u32>::new(account, 0)?;
-    assert_eq!(
-        (account.stats().reserved_bytes, account.stats().blocks),
-        (0, 1)
-    );
+    assert_eq!(tag_holds(account), (0, 1));
     drop(empty);
-    assert_eq!(
-        (account.stats().reserved_bytes, account.stats().blocks),
-        (0, 0)
-    );
+    assert_eq!(tag_holds(account), (0, 0));
     // Released, then dropped: still one block until the drop, never below zero.
     let mut released = DirectBuffer::<u32>::with_policy(
         account,
@@ -165,15 +165,9 @@ fn a_buffer_counts_one_block_from_birth_to_drop() -> Outcome {
         &policy(DirectMinBytes::Bytes(0), HugePages::Off, false),
     )?;
     assert!(released.release() > 0);
-    assert_eq!(
-        (account.stats().reserved_bytes, account.stats().blocks),
-        (0, 1)
-    );
+    assert_eq!(tag_holds(account), (0, 1));
     drop(released);
-    assert_eq!(
-        (account.stats().reserved_bytes, account.stats().blocks),
-        (0, 0)
-    );
+    assert_eq!(tag_holds(account), (0, 0));
     Ok(())
 }
 
@@ -230,6 +224,73 @@ fn a_heap_buffer_is_written_at_creation_with_prefault() -> Outcome {
     )?;
     assert!(!buffer.is_direct());
     assert!(buffer.as_slice().iter().all(|value| *value == 0));
+    Ok(())
+}
+
+#[test]
+fn a_value_aligned_past_the_page_stays_on_the_heap() -> Outcome {
+    let account = declare_account("test.direct.aligned_past_page")?;
+    // A page smaller than the alignment of the value: a mapping, which starts on a page,
+    // could not promise it.
+    let small_page = DirectBufferPolicy {
+        page_bytes: u32::try_from(align_of::<u64>() / 2)?,
+        ..policy(DirectMinBytes::Bytes(0), HugePages::Off, false)
+    };
+    let mut buffer = DirectBuffer::<u64>::with_policy(account, 1 << 16, &small_page)?;
+    assert!(!buffer.is_direct());
+    if let Some(value) = buffer.as_mut_slice().last_mut() {
+        *value = 3;
+    }
+    assert_eq!(buffer.as_slice().last(), Some(&3));
+    Ok(())
+}
+
+/// A value aligned on 16 bytes on every target, as a vector of four `f32` is.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, PartialEq, Debug, bytemuck::Zeroable, bytemuck::Pod)]
+struct Aligned16([u64; 2]);
+
+#[test]
+fn a_value_aligned_on_16_bytes_has_its_view_in_a_mapping() -> Outcome {
+    let account = declare_account("test.direct.aligned_16")?;
+    let last = Aligned16([u64::MAX, 7]);
+    for huge_pages in [HugePages::Off, HugePages::On] {
+        let mut buffer = DirectBuffer::<Aligned16>::with_policy(
+            account,
+            1 << 16,
+            &policy(DirectMinBytes::Bytes(0), huge_pages, false),
+        )?;
+        assert!(buffer.is_direct(), "{huge_pages:?}");
+        assert_eq!(buffer.as_slice().len(), 1 << 16, "{huge_pages:?}");
+        assert_eq!(
+            buffer.as_slice().as_ptr().addr() % align_of::<Aligned16>(),
+            0,
+            "{huge_pages:?}"
+        );
+        if let Some(value) = buffer.as_mut_slice().last_mut() {
+            *value = last;
+        }
+        assert_eq!(buffer.as_slice().last(), Some(&last));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_heap_buffer_counts_its_bytes_from_birth_to_release_and_drop() -> Outcome {
+    let account = declare_account("test.direct.heap_count")?;
+    let len = 1 << 10;
+    let mut buffer = DirectBuffer::<u32>::with_policy(
+        account,
+        len,
+        &policy(DirectMinBytes::Never, HugePages::Off, false),
+    )?;
+    assert!(!buffer.is_direct());
+    let bytes = u64::try_from(len * size_of::<u32>())?;
+    assert_eq!(tag_holds(account), (bytes, 1));
+    assert_eq!(u64::try_from(buffer.release())?, bytes);
+    assert_eq!(tag_holds(account), (0, 1));
+    drop(buffer);
+    assert_eq!(tag_holds(account), (0, 0));
     Ok(())
 }
 

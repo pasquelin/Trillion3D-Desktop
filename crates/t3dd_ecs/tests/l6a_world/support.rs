@@ -6,14 +6,14 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
-    Component, ComponentSet, DeferredWriter, EcsError, EcsRules, Event, EventInbox, EventKey,
-    EventOutbox, FingerprintForm, Query, ReflectedValues, Resource, ResourceSet, ResourceWrite,
-    RowsAdded, SystemDecl, SystemNeeds, TestWorld, World, component_set, system,
+    Component, ComponentSet, DeferredWriter, EcsError, Event, EventInbox, EventKey, EventOutbox,
+    FingerprintForm, Query, ReflectedValues, Resource, ResourceSet, ResourceWrite, RowsAdded,
+    SystemDecl, SystemNeeds, TestWorld, World, component_set, system,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
-use crate::machine;
+pub use crate::page_rules::page_rules;
 
 /// The result of a test that may fail on an error of the world.
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -312,6 +312,15 @@ pub fn stall() -> Result<(), EcsError> {
     fail_if(&STALL_FAILS)
 }
 
+/// Whether `stall_after_quiet` fails at its next run.
+pub static STALL_AFTER_QUIET_FAILS: AtomicBool = AtomicBool::new(false);
+
+/// `stall`, for a step whose first point of application had nothing to apply.
+#[system(module = "flock", always)]
+pub fn stall_after_quiet() -> Result<(), EcsError> {
+    fail_if(&STALL_AFTER_QUIET_FAILS)
+}
+
 /// Creates one entity with a health for each speed added since its last run, by deferred
 /// changes.
 #[system(module = "flock", always)]
@@ -453,15 +462,10 @@ pub fn announce(
     send_at_start(&mut movers, &mut outbox)
 }
 
-/// The rules of the tests: chunks of one page, of one row at least.
-pub fn rules() -> EcsRules {
-    machine::rules_with_chunk(1024, 1)
-}
-
 /// A world of the types of the tests, of `movers` movers spread in place and in speed, the
 /// resources placed.
 pub fn flock(movers: u32) -> Result<TestWorld, EcsError> {
-    let mut world = TestWorld::new(&[&FLOCK], &[&FLOCK_RESOURCES], &rules())?;
+    let mut world = TestWorld::new(&[&FLOCK], &[&FLOCK_RESOURCES], &page_rules())?;
     world.insert_resource(Clock::default())?;
     world.insert_resource(Tally::default())?;
     populate(&mut world, movers)?;
@@ -541,7 +545,7 @@ pub fn lose_one_then_fail(
     let key = wrapped(world)?;
     world.run(system)?;
     world.add_event(key, &Wrapped { x: 1.0 })?;
-    for _ in 0..rules().events_retention_steps {
+    for _ in 0..page_rules().events_retention_steps {
         world.run_system_alone(&ADVANCE)?;
     }
     fails.store(true, Ordering::Release);

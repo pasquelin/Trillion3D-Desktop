@@ -83,6 +83,7 @@ Rassemblés mécaniquement depuis les tables « Défauts identifiés » des spec
 | `AUT-F22` | Pas de bornes, d'unité ni de description structurée sur un réglage | hors liste | `pilotage-et-automatisation` |
 | `AUT-F24` | La valeur déclarée peut n'être pas la valeur effective | hors liste | `pilotage-et-automatisation` |
 | `AUT-F27` | L'intention de l'utilisateur est perdue à l'enregistrement | hors liste | `pilotage-et-automatisation` |
+| `AUT-F34` | Le code de sortie d'une cuisson vient du comptage d'erreurs du journal | hors liste | `pilotage-et-automatisation` |
 
 Les défauts de gravité moyenne et basse restent dans chaque spec.
 

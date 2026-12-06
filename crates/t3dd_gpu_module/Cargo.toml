@@ -42,5 +42,18 @@ t3dd_gpu = { path = "../t3dd_gpu" }
 # The contract its one value fulfils.
 t3dd_module = { path = "../t3dd_module" }
 
+# The realization of Metal, on the Apple systems that have it.
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
+t3dd_gpu_metal = { path = "../t3dd_gpu_metal" }
+
+[dev-dependencies]
+# The preparation of the module as a game takes it (`tests/platform.rs`, docs/design/gpu.md
+# amendment 25 line 5): its host, its scheduler, its registry and its facts.
+t3dd_base = { path = "../t3dd_base" }
+t3dd_command = { path = "../t3dd_command" }
+t3dd_settings = { path = "../t3dd_settings" }
+t3dd_tasks = { path = "../t3dd_tasks" }
+t3dd_topology = { path = "../t3dd_topology" }
+
 [lints]
 workspace = true

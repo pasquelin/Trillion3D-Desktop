@@ -8,7 +8,7 @@
 //! unwinds), the same CPU level, the same command. Nothing is written in the repository; the
 //! copies and their builds go with the run folder (DEC-131).
 
-use bench_runner::{CpuLevel, GIT_REDIRECTING_VARIABLES, Stop, command_line, output_of};
+use bench_runner::{CpuLevel, Stop, command_line, git_command, output_of};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -71,15 +71,9 @@ pub struct WorkCopy {
 /// Unpacks the tree of `commit` — the `paths` of it, or all of it — into `into`, through
 /// `git archive` read by `tar`: nothing is written in the repository, not even its index.
 fn extract(repository: &Path, commit: &str, paths: &[&str], into: &Path) -> Result<(), Stop> {
-    let mut archive = Command::new("git");
-    for variable in GIT_REDIRECTING_VARIABLES {
-        archive.env_remove(variable);
-    }
-    let mut archive = archive
-        .arg("--no-optional-locks")
+    let mut archive = git_command(repository)
         .args(["archive", "--format=tar", commit, "--"])
         .args(paths)
-        .current_dir(repository)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -6,7 +6,7 @@
 
 use t3dd_base::{FrameIndex, Nanos};
 
-use crate::backend::submit::{BatchKind, NativeBatch};
+use crate::backend::submit::{BatchKind, HeadCuts, NativeBatch};
 use crate::backend::surface::{CopiedOutput, FinalStep};
 use crate::device::GpuDevice;
 use crate::handle_table::Resolved;
@@ -84,7 +84,7 @@ impl GpuSurface {
         device.drain_before_own(main)?;
         let backend = device.backend_ref();
         let mut batch = NativeBatch::empty(BatchKind::Background, main);
-        let report = backend.encode(&[], &device.handles(), 0, &mut batch);
+        let report = backend.encode(&[], &device.handles(), 0, HeadCuts::NONE, &mut batch);
         if let Some(error) = report.refused {
             self.throw_away(device, batch);
             return Err(error);
@@ -117,7 +117,9 @@ impl GpuSurface {
         // Whoever gave the token back rereads the deposits of the queue.
         device.reread_after_token(main);
         let value = submitted?;
-        device.arm_submitted(main, value);
+        // The service armed on its own value: the point of service that comes once the card
+        // reached it gives its background reserve back, never asked before it can.
+        device.arm_service_at(main, value);
         let counters = self.backend.counters();
         self.table
             .write_present(self.record, output.raw(), frame, &counters);

@@ -393,7 +393,7 @@ mod tests {
 
     use super::TestWorld;
     use crate::deferred::AuthorityCheck;
-    use crate::stage::tests::facts;
+    use crate::registry::rules::small_test_facts;
     use crate::{EcsError, EcsRules};
 
     /// The runs of `beat`.
@@ -408,7 +408,7 @@ mod tests {
     /// mode the world keeps, the refusal said (docs/design/ecs.md amendment 25 point 34 (f)).
     #[test]
     fn a_mode_refused_leaves_the_systems_kept_running() -> Result<(), EcsError> {
-        let mut world = TestWorld::new(&[], &[], &EcsRules::with_rules(facts()))?;
+        let mut world = TestWorld::new(&[], &[], &EcsRules::with_rules(small_test_facts()))?;
         world.run(&BEAT)?;
         let before = BEATS.load(Ordering::Relaxed);
         let bound = world.storage_binding()?.share();
@@ -437,7 +437,7 @@ mod tests {
     /// built again, still runs (amendment 25 point 34 (c)).
     #[test]
     fn the_current_mode_set_replaces_the_one_that_waits() -> Result<(), EcsError> {
-        let rules = EcsRules::with_rules(facts());
+        let rules = EcsRules::with_rules(small_test_facts());
         let mut world = TestWorld::new(&[], &[], &rules)?;
         // A system kept: its node holds its share of the world, a graph bound.
         world.run(&PACE)?;

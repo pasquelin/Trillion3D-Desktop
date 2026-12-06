@@ -543,11 +543,47 @@ impl CommandDecl {
         self.entry.effect()
     }
 
-    /// With its details.
-    pub const fn details(self, details: &'static str) -> Self {
-        Self { details, ..self }
+    /// An `external` command that may lose data outside the engine.
+    pub const fn destructive(self) -> Self {
+        Self {
+            destructive: true,
+            ..self
+        }
     }
 
+    /// With the application of the end of its job at the boundary of its track: the job
+    /// is finished only once applied, and its envelope leaves with the step of application.
+    pub const fn applied_at_boundary(self, apply: ApplyFn) -> Self {
+        Self {
+            apply: Some(apply),
+            ..self
+        }
+    }
+
+    /// Prepared at node S2 of the service lot, with what the lot lends, before its job: the
+    /// gate queues it on the main track instead of starting its job. A global command of
+    /// class `persist` or `destroy`, or a global background job of any class.
+    pub const fn prepared_at_boundary(self, prepare: PrepareFn) -> Self {
+        Self {
+            prepare: Some(prepare),
+            ..self
+        }
+    }
+
+    /// With the check of its scopes once its arguments are read: its class follows from
+    /// them.
+    pub const fn checked_by(self, check: GateCheckFn) -> Self {
+        Self {
+            gate_check: Some(check),
+            ..self
+        }
+    }
+}
+
+/// The declarants the tests of this crate declare commands by hand with: the macros write the
+/// fields themselves.
+#[cfg(test)]
+impl CommandDecl {
     /// With a phase.
     pub const fn phase(self, phase: Phase) -> Self {
         Self { phase, ..self }
@@ -566,11 +602,6 @@ impl CommandDecl {
         Self { examples, ..self }
     }
 
-    /// With the codes it may answer with.
-    pub const fn errors(self, errors: &'static [&'static ErrorCode]) -> Self {
-        Self { errors, ..self }
-    }
-
     /// With a way of undoing.
     pub const fn undo(self, undo: UndoKind) -> Self {
         Self { undo, ..self }
@@ -579,30 +610,6 @@ impl CommandDecl {
     /// Requiring capabilities of the host.
     pub const fn requires(self, requires: Capabilities) -> Self {
         Self { requires, ..self }
-    }
-
-    /// Allowed while its module is off.
-    pub const fn allowed_when_off(self) -> Self {
-        Self {
-            when_module_off: WhenModuleOff::Allow,
-            ..self
-        }
-    }
-
-    /// Requiring the scope `admin`.
-    pub const fn admin(self) -> Self {
-        Self {
-            admin: true,
-            ..self
-        }
-    }
-
-    /// An `external` command that may lose data outside the engine.
-    pub const fn destructive(self) -> Self {
-        Self {
-            destructive: true,
-            ..self
-        }
     }
 
     /// Idempotent.
@@ -648,34 +655,6 @@ impl CommandDecl {
         }
     }
 
-    /// With the application of the end of its job at the boundary of its track: the job
-    /// is finished only once applied, and its envelope leaves with the step of application.
-    pub const fn applied_at_boundary(self, apply: ApplyFn) -> Self {
-        Self {
-            apply: Some(apply),
-            ..self
-        }
-    }
-
-    /// Prepared at node S2 of the service lot, with what the lot lends, before its job: the
-    /// gate queues it on the main track instead of starting its job. A global command of
-    /// class `persist` or `destroy`, or a global background job of any class.
-    pub const fn prepared_at_boundary(self, prepare: PrepareFn) -> Self {
-        Self {
-            prepare: Some(prepare),
-            ..self
-        }
-    }
-
-    /// With the check of its scopes once its arguments are read: its class follows from
-    /// them.
-    pub const fn checked_by(self, check: GateCheckFn) -> Self {
-        Self {
-            gate_check: Some(check),
-            ..self
-        }
-    }
-
     /// With its plan.
     pub const fn plan(self, plan: PlanFn) -> Self {
         Self {
@@ -688,19 +667,6 @@ impl CommandDecl {
     pub const fn available(self, available: AvailableFn) -> Self {
         Self {
             available: Some(available),
-            ..self
-        }
-    }
-
-    /// With a title, a key of text.
-    pub const fn title(self, title: &'static str) -> Self {
-        Self { title, ..self }
-    }
-
-    /// Deprecated, replaced by `replaced_by`.
-    pub const fn deprecated(self, replaced_by: &'static str, until: &'static str) -> Self {
-        Self {
-            deprecated: Some(Deprecation { replaced_by, until }),
             ..self
         }
     }

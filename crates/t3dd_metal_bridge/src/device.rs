@@ -33,7 +33,11 @@ use std::time::Instant;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_metal::{MTLCopyAllDevices, MTLDevice, MTLGPUFamily, MTLResidencySet};
+use objc2_foundation::NSPageSize;
+use objc2_metal::{
+    MTLAllocation, MTLArgumentBuffersTier, MTLCopyAllDevices, MTLDevice, MTLGPUFamily,
+    MTLResidencySet,
+};
 
 use crate::BridgeError;
 use crate::epoch::Epochs;
@@ -142,12 +146,39 @@ struct ThisSystem {
     metal4: bool,
 }
 
-/// The largest side of a 2D texture on a device of `family` (P9).
-fn texture_side_of(family: AppleFamily) -> u32 {
-    APPLE_TEXTURE_2D_SIDE_BY_FAMILY
+/// Fixed (standard): the total of the threads of one group of a compute dispatch, by family, from
+/// the newest down (*Metal Feature Set Tables*, page 7, "Maximum threads per threadgroup": 1024,
+/// Apple4 to Apple11, read on 2026-12-05; a theoretical bound, the pipeline's own read with it).
+const APPLE_GROUP_THREADS_BY_FAMILY: [(AppleFamily, u32); 1] = [(AppleFamily::Apple7, 1024)];
+
+/// Fixed (standard): the buffers and textures the argument tables of the second tier reach, by
+/// family, from the newest down (*Metal Feature Set Tables*, page 8, "Maximum number of textures
+/// you can access, per stage, from an argument buffer": 1M, Apple6 to Apple11, and buffers
+/// without a limit, read on 2026-12-05): the textures bound the table, which holds both; "1M" is
+/// taken as one million, the lower of its two readings.
+const APPLE_RESOURCE_SLOTS_BY_FAMILY: [(AppleFamily, u32); 1] = [(AppleFamily::Apple7, 1_000_000)];
+
+/// The value of `table` for `family`: that of the newest family of the table at or below it; none
+/// below the table.
+fn by_family(table: &[(AppleFamily, u32)], family: AppleFamily) -> u32 {
+    table
         .iter()
         .find(|(named, _)| *named <= family)
-        .map_or(0, |(_, side)| *side)
+        .map_or(0, |(_, value)| *value)
+}
+
+/// The most threads of one group on `device` of `family`: the lower of the width it gives and the
+/// total of its family; none below the floor.
+fn group_threads(device: &ProtocolObject<dyn MTLDevice>, family: Option<AppleFamily>) -> u32 {
+    let width = u32::try_from(device.maxThreadsPerThreadgroup().width).unwrap_or(u32::MAX);
+    family.map_or(0, |family| {
+        width.min(by_family(&APPLE_GROUP_THREADS_BY_FAMILY, family))
+    })
+}
+
+/// The largest side of a 2D texture on a device of `family` (P9).
+fn texture_side_of(family: AppleFamily) -> u32 {
+    by_family(&APPLE_TEXTURE_2D_SIDE_BY_FAMILY, family)
 }
 
 /// Fixed (standard): the families of Apple GPUs the floor takes, from the newest down (the
@@ -174,6 +205,13 @@ pub enum AppleFamily {
     /// Apple10.
     Apple10,
 }
+
+/// Fixed (format): what a system under its floor misses, as [`FloorVerdict::Below`] names it.
+pub const MISSING_SYSTEM_VERSION: &str = "system.version";
+/// Fixed (format): what an adapter without a family of the floor misses.
+pub const MISSING_APPLE_FAMILY: &str = "gpu.family.apple7";
+/// Fixed (format): what an adapter under the second tier of argument buffers misses.
+pub const MISSING_ARGUMENT_BUFFERS: &str = "gpu.argument_buffers.tier2";
 
 /// The verdict of an adapter against the floor: refused by name, never chosen silently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +246,18 @@ pub struct AdapterInfo {
     pub metal4: bool,
     /// The largest buffer it makes, in bytes.
     pub max_buffer_bytes: u64,
+    /// The largest side of a 2D texture it makes, in texels, by its family (P9); none below the
+    /// floor.
+    pub max_texture_2d_side: u32,
+    /// The most threads of one group of a compute dispatch: the lower of the width it gives
+    /// (`maxThreadsPerThreadgroup`) and the total per group of its family. The total of a pipeline
+    /// is read with the pipeline.
+    pub max_group_threads: u32,
+    /// The samplers the argument tables reach (`maxArgumentBufferSamplerCount`).
+    pub sampler_slots: u32,
+    /// The buffers and textures the argument tables of the second tier reach, by its family; none
+    /// below the floor.
+    pub resource_slots: u32,
     /// The memory it is recommended to keep resident, in bytes.
     pub recommended_working_set_bytes: u64,
     /// Its verdict against the floor.
@@ -234,7 +284,7 @@ fn this_system() -> ThisSystem {
         FloorVerdict::Meets
     } else {
         FloorVerdict::Below {
-            missing: "system.version",
+            missing: MISSING_SYSTEM_VERSION,
         }
     };
     ThisSystem {
@@ -252,8 +302,15 @@ fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: ThisSystem) -> A
         .map(|(_, family)| *family);
     let floor = match family {
         None => FloorVerdict::Below {
-            missing: "gpu.family.apple7",
+            missing: MISSING_APPLE_FAMILY,
         },
+        // Every family of the floor has the second tier (Apple6 and later): an adapter that says a
+        // lower one is below the floor; a later tier holds the second.
+        Some(_) if device.argumentBuffersSupport() < MTLArgumentBuffersTier::Tier2 => {
+            FloorVerdict::Below {
+                missing: MISSING_ARGUMENT_BUFFERS,
+            }
+        }
         Some(_) => system.floor,
     };
     let (low_power, removable, headless) = mac_facts(device);
@@ -267,6 +324,12 @@ fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: ThisSystem) -> A
         family,
         metal4: system.metal4 && device.supportsFamily(MTLGPUFamily::Metal4),
         max_buffer_bytes: u64::try_from(device.maxBufferLength()).unwrap_or(u64::MAX),
+        max_texture_2d_side: family.map_or(0, texture_side_of),
+        max_group_threads: group_threads(device, family),
+        sampler_slots: u32::try_from(device.maxArgumentBufferSamplerCount()).unwrap_or(u32::MAX),
+        resource_slots: family.map_or(0, |family| {
+            by_family(&APPLE_RESOURCE_SLOTS_BY_FAMILY, family)
+        }),
         recommended_working_set_bytes: device.recommendedMaxWorkingSetSize(),
         floor,
     }
@@ -319,6 +382,10 @@ pub struct OpenOptions {
     pub max_accels: usize,
     /// See `max_buffers`.
     pub max_heaps: usize,
+    /// The slots of a chunk of the table of the native objects (`gpu.objects.table_chunk_slots`):
+    /// the table makes its first chunk at the opening, the next ones as the creations need them,
+    /// so that an opening costs what is made, not the capacity.
+    pub table_chunk_slots: NonZeroUsize,
     /// How long the destruction of the device waits, once, for the GPU to reach every value
     /// submitted, then for the notifications in flight and, under Metal 4, the feedback of every
     /// commit (`gpu.device.close_wait_ms`, F3).
@@ -387,16 +454,17 @@ fn open_on_system(
         .find(|device| device.registryID() == adapter)
         .ok_or(BridgeError::AdapterNotFound)?;
     let info = adapter_info(&device, system);
-    let Some(family) = info.family.filter(|_| info.floor == FloorVerdict::Meets) else {
+    // A family of the floor, which the verdict says Meets only with.
+    if info.floor != FloorVerdict::Meets {
         return Err(BridgeError::BelowFloor);
-    };
+    }
     if options.api == ApiPath::Metal4 && !info.metal4 {
         return Err(BridgeError::PathBlocked);
     }
     let id = DeviceId::new()?;
     let limits = MemoryLimits {
         max_buffer_bytes: info.max_buffer_bytes,
-        max_texture_side: texture_side_of(family),
+        max_texture_side: info.max_texture_2d_side,
     };
     let residency = ResidencyKeeper::new(&device)?;
     let queues = (0..options.queues.get())
@@ -406,7 +474,7 @@ fn open_on_system(
     let epochs = Epochs::new(id, options.queues.get(), options.snapshots)?;
     let counts = ObjectCounts::new(options);
     let capacity = counts.capacity()?;
-    let table = NativeTable::new(Arc::clone(&epochs), capacity)?;
+    let table = NativeTable::new(Arc::clone(&epochs), capacity, options.table_chunk_slots)?;
     let bind = BindTable::new(
         &device,
         options.table_cases,
@@ -453,7 +521,12 @@ fn open_on_system(
             api: options.api,
             epochs,
             table,
-            timelines: QueueTimelines::new(options.queues.get(), array_places),
+            timelines: {
+                let timelines = QueueTimelines::new(options.queues.get(), array_places);
+                // A return that raises the floor to the value the watcher awaits rings it.
+                timelines.ring_with(&watcher.bell());
+                timelines
+            },
             queues,
             events,
             readback,
@@ -461,12 +534,16 @@ fn open_on_system(
             limits,
             counts,
             close_wait: options.close_wait,
+            stop_origin: Instant::now(),
+            stop_noted: AtomicU64::new(0),
             close_step: options.close_step,
             watch,
             heap_home,
             service_home: Arc::clone(&service_home),
             pools,
             own_waits_kept: AtomicU64::new(0),
+            // A function of the binding, safe: the page of the system, read once.
+            heap_round: u64::try_from(NSPageSize()).unwrap_or(u64::MAX),
         },
         service: ServicePoint::new(id, residency, heaps_back, options.max_heaps, service_home),
         watcher,
@@ -510,6 +587,11 @@ pub struct BridgeDevice {
     limits: MemoryLimits,
     counts: ObjectCounts,
     close_wait: Duration,
+    /// The origin of the instant of the stop noted: read at the opening.
+    stop_origin: Instant,
+    /// The instant of the stop (`note_stop`): the nanoseconds since `stop_origin`, plus one; 0
+    /// for none. The first note wins.
+    stop_noted: AtomicU64,
     /// The sleep of its destruction between two reads of the notifications in flight.
     close_step: Duration,
     /// What it holds of its watcher, for its destruction.
@@ -524,6 +606,8 @@ pub struct BridgeDevice {
     /// Waits towards a batch's own queue kept as an event wait, the batch not begun with a cut
     /// (§3.9).
     own_waits_kept: AtomicU64,
+    /// The multiple Metal rounds the size of a heap up to: the page of the system.
+    heap_round: u64,
 }
 
 /// A kind of object counted against its limit.
@@ -639,10 +723,35 @@ impl BridgeDevice {
         self.timelines.count()
     }
 
-    /// The value the GPU reached on `queue` (F19 `completed`): one message to its event.
+    /// The value the GPU reached on `queue` (F19 `completed`), with Metal done with it: under
+    /// Metal 4, the lower of its event and the floor of the returns of its commits, so that a
+    /// value reached says its reserves free (P38; `docs/design/gpu.md` amendment 27 line 6);
+    /// under Metal 3, its event. One message to its event and one atomic read.
     #[inline]
     pub fn completed(&self, queue: NativeQueue) -> u64 {
-        self.events.completed(queue)
+        let (event, floor) = self.completed_parts(queue);
+        event.min(floor)
+    }
+
+    /// The two parts of [`Self::completed`] on `queue`: the value of its event, and the floor of
+    /// the returns of its commits (`u64::MAX` under Metal 3, which has none): what a watcher reads
+    /// to tell a value the GPU reached from one Metal is done with.
+    #[inline]
+    pub fn completed_parts(&self, queue: NativeQueue) -> (u64, u64) {
+        (
+            self.events.completed(queue),
+            self.timelines.floor(queue).unwrap_or(u64::MAX),
+        )
+    }
+
+    /// Notes `value` as the value the watcher awaits at the return of a commit on `queue`, one
+    /// its event reached and the floor of the returns not yet; `u64::MAX` once it saw it
+    /// reached. The return that raises the floor to it rings the bell of the watcher. Written by
+    /// the watcher alone, which reads the floor again after it (`SeqCst`), before it sleeps. One
+    /// atomic write.
+    #[inline]
+    pub fn await_return(&self, queue: NativeQueue, value: u64) {
+        self.timelines.await_return(queue, value);
     }
 
     /// The value the last submission on `queue` signals once done.
@@ -749,6 +858,34 @@ impl BridgeDevice {
         wait(deadline)
     }
 
+    /// Notes the instant of the stop of the device, read here on the monotonic clock (F3,
+    /// `docs/design/gpu.md` amendment 26 line 1): its destruction counts `close_wait` from it,
+    /// so that a stop holds at most `close_wait` from its cut, whatever comes between the cut and
+    /// the destruction. Once: the first note wins, a note more changes nothing (a cut is final).
+    /// From any thread, without a wait, an allocation or a lock: one read of the clock and one
+    /// compare-exchange.
+    pub fn note_stop(&self) {
+        let since = u64::try_from(self.stop_origin.elapsed().as_nanos()).unwrap_or(u64::MAX - 1);
+        // Relaxed: the destruction that reads the note has the device alone, after every holder
+        // let it go; the note publishes nothing else.
+        let _ = self.stop_noted.compare_exchange(
+            0,
+            since.saturating_add(1),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    }
+
+    /// The instant the destruction counts `close_wait` from: the stop noted, else now.
+    fn close_start(&self) -> Instant {
+        // Relaxed: read by the destruction, which has the device alone (`note_stop`).
+        self.stop_noted
+            .load(Ordering::Relaxed)
+            .checked_sub(1)
+            .and_then(|since| self.stop_origin.checked_add(Duration::from_nanos(since)))
+            .unwrap_or_else(Instant::now)
+    }
+
     /// The counts of the objects of each kind, against their limits.
     pub(crate) fn object_counts(&self) -> &ObjectCounts {
         &self.counts
@@ -826,13 +963,42 @@ impl BridgeDevice {
             let reservation = self.table.reserve(None)?;
             let heap = memory::new_heap(&self.native, desc)?;
             let anchor = reservation.publish(Arc::new(NativeObject::HeapAnchor), false, false);
+            // A message of the binding, safe: the bytes Metal made, at least those asked.
+            let made_bytes = u64::try_from(heap.allocation().allocatedSize()).unwrap_or(u64::MAX);
             Ok(NewHeap {
                 heap,
                 anchor,
                 desc: *desc,
+                made_bytes,
                 home: self.heap_home.clone(),
             })
         })
+    }
+
+    /// Gives back a heap made and never made resident (F5; `docs/design/gpu.md` amendment 21 line
+    /// 1), at once: no batch ever named it (nothing is placed in it without its [`HeapCreator`],
+    /// which it never had) and the residency set never held it, so no epoch nor service point is
+    /// awaited. Its anchor leaves the table in one step (its slot free for a creation to come), its
+    /// count goes back, and the heap is let go. Refused, nothing changed, the heap given back with
+    /// the refusal: a heap of another device (`gpu.wrong_device`). Off the image; no allocation.
+    pub fn give_back_new_heap(&self, heap: NewHeap) -> Result<(), (BridgeError, NewHeap)> {
+        if heap.anchor.device() != self.id.tag() {
+            return Err((BridgeError::WrongDevice, heap));
+        }
+        if let Err(error) = self.table.give_never_named(heap.anchor) {
+            return Err((error, heap));
+        }
+        self.counts.give(ObjectKind::Heap);
+        drop(heap);
+        Ok(())
+    }
+
+    /// The multiple Metal rounds the size of a heap up to, read once at the opening: the page of
+    /// the system (`NSPageSize`; page `MTLHeapDescriptor.size`, "Metal may round a heap's size to
+    /// a page boundary", read on 2026-12-05). A heap made says its own bytes
+    /// ([`NewHeap::bytes`]).
+    pub fn heap_round_bytes(&self) -> u64 {
+        self.heap_round
     }
 
     /// Places a buffer at `offset` of the heap of `creator` (F6; P9, P10, P11): the heap is held
@@ -1039,7 +1205,8 @@ impl BridgeDevice {
 
 impl Drop for BridgeDevice {
     /// Destroys the device (F3, P4), in this order: (1) the watcher arms nothing more; (2) one
-    /// wait, at most `close_wait`, that every queue reaches the last value submitted on it, that
+    /// wait, at most `close_wait` from the stop noted ([`Self::note_stop`]), else from its own
+    /// start, that every queue reaches the last value submitted on it, that
     /// every notification armed ran its block (the values armed pass none submitted), and, under
     /// Metal 4, that Metal gave the feedback of every commit (the value reached does not say Metal
     /// is done giving the memory of a command buffer back to its allocator), the last two read
@@ -1051,7 +1218,8 @@ impl Drop for BridgeDevice {
     /// listener and the blocks included, is kept until the end of the process, and counted
     /// ([`kept_at_close`]), the parts of its pools as they die, never as parts let go in flight (a
     /// close is no fault). The loss of the device, after which nothing would be awaited, is not
-    /// read yet (F4, §14).
+    /// read yet (F4, §14). A deadline already past at its start (another holder kept the device
+    /// longer than the stop) reads each wait once, without sleeping.
     ///
     /// No surface is awaited (P194): a live surface holds what it uses of the core of the device
     /// (its layer holds the native device, the queues it set the residency set of its images on,
@@ -1067,7 +1235,7 @@ impl Drop for BridgeDevice {
         self.pools.wait_begins();
         // By `checked_add`, as `Watcher::wait` computes its own: past what the clock counts, the
         // wait has no end, never a panic.
-        let deadline = Instant::now().checked_add(self.close_wait);
+        let deadline = self.close_start().checked_add(self.close_wait);
         let done = self.wait_all_done(deadline)
             && self.close_steps_done(deadline, |deadline| {
                 self.watch
@@ -1161,12 +1329,13 @@ fn identity_after(given: u64) -> Option<u64> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::common::{FAULT_DELAY, allocations, floor_adapter, options, paths};
     use crate::cut::{Cut, PassStages};
     use crate::encode::{
-        BufferCopy, BufferToTexture, CommandPool, NativeBatch, ReadSource, SpentBatch,
+        BufferCopy, BufferFill, BufferToTexture, CommandPool, NativeBatch, ReadSource, SpentBatch,
+        TextureCopy, TextureToBuffer,
     };
     use crate::epoch::{BatchKind, KeptVerifyError};
     use crate::memory::{BufferUsage, MemoryKind, TextureFormat, TextureUsage};
@@ -1193,7 +1362,7 @@ mod tests {
 
     /// A device of the path `api`, on a machine whose adapter meets the floor ([`paths`] is
     /// empty otherwise).
-    fn open_on(api: ApiPath) -> OpenedDevice {
+    pub(crate) fn open_on(api: ApiPath) -> OpenedDevice {
         open(adapter().must().registry_id, &options(api)).must()
     }
 
@@ -1210,13 +1379,13 @@ mod tests {
     }
 
     /// What a test's submission of one batch gives: the value it signals, and the batch's parts.
-    struct Sent {
-        value: u64,
-        spent: SpentBatch,
+    pub(crate) struct Sent {
+        pub(crate) value: u64,
+        pub(crate) spent: SpentBatch,
     }
 
     /// Submits one batch with `waits`, for the tests that need no list.
-    fn send(device: &BridgeDevice, batch: NativeBatch, waits: &[NativeWait]) -> Sent {
+    pub(crate) fn send(device: &BridgeDevice, batch: NativeBatch, waits: &[NativeWait]) -> Sent {
         let mut batches = vec![batch];
         let mut spent = Vec::with_capacity(1);
         let value = device.submit(&mut batches, waits, &mut spent).must();
@@ -1239,10 +1408,12 @@ mod tests {
     /// Waits until `queue` reached `value`, by the watcher, then, under Metal 4, until Metal gave
     /// the feedback of every commit up to it, yielding the core: the parts of those commits are
     /// then free to reopen. The delay only bounds a fault.
-    fn wait_done(opened: &OpenedDevice, queue: NativeQueue, value: u64) {
+    pub(crate) fn wait_done(opened: &OpenedDevice, queue: NativeQueue, value: u64) {
         opened.watcher.bind_to_this_thread().must();
         let mut waited = Duration::ZERO;
-        while opened.device.completed(queue) < value {
+        // The event first: under Metal 4, `completed` waits for the feedback too, which the
+        // notification of the event does not wake; the feedback is awaited below.
+        while opened.device.completed_parts(queue).0 < value {
             opened.watcher.arm(queue, value).must();
             let step = Duration::from_millis(100);
             opened.watcher.wait(step).must();
@@ -1292,6 +1463,16 @@ mod tests {
         settle(opened);
         for &slot in slots {
             release_fully(opened, slot);
+        }
+    }
+
+    /// The reading of the whole of a texture of the tests, `SIDE` pixels square, its rows packed.
+    pub(crate) fn whole_read(texture: NativeSlot) -> ReadSource {
+        ReadSource::Texture {
+            texture,
+            origin: [0, 0],
+            extent: [SIDE, SIDE],
+            bytes_per_row: u64::from(SIDE) * TextureFormat::Rgba8Unorm.texel_bytes(),
         }
     }
 
@@ -1411,7 +1592,7 @@ mod tests {
     fn system_below_its_floor_is_refused_before_metal() {
         let below = ThisSystem {
             floor: FloorVerdict::Below {
-                missing: "system.version",
+                missing: MISSING_SYSTEM_VERSION,
             },
             metal4: true,
         };
@@ -1492,6 +1673,30 @@ mod tests {
         moved::<crate::encode::SpentBatch>();
     }
 
+    /// `the_adapter_says_its_limits` (F1; `docs/design/gpu.md` amendment 20 line 8): the adapter
+    /// at the floor says each limit the backend fills `GpuLimits` with, none of them zero nor the
+    /// largest number its field holds; the largest side is the one its creations are checked
+    /// against. Fault seen failing: a field left at `u32::MAX`.
+    #[test]
+    fn the_adapter_says_its_limits() {
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        for (limit, value) in [
+            ("max_texture_2d_side", adapter.max_texture_2d_side),
+            ("max_group_threads", adapter.max_group_threads),
+            ("sampler_slots", adapter.sampler_slots),
+            ("resource_slots", adapter.resource_slots),
+        ] {
+            assert!(value > 0 && value < u32::MAX, "{limit}: {value}");
+        }
+        let opened = open_on(ApiPath::Metal3);
+        assert_eq!(
+            opened.device.largest_texture_side(),
+            adapter.max_texture_2d_side
+        );
+    }
+
     /// The adapter of the machine is read and meets the floor; on a machine without one, the
     /// test says so (`skipped: …`), and so does every test of a device.
     #[test]
@@ -1545,9 +1750,7 @@ mod tests {
             };
             let slot = device.readback_slot(0).must();
             let mut batch = device.open_batch(&mut pool_b, BatchKind::Frame).must();
-            batch
-                .read_back(device, ReadSource::Texture { texture }, slot)
-                .must();
+            batch.read_back(device, whole_read(texture), slot).must();
             // `readback_writer_blocks_borrow`: marked by a batch not yet submitted.
             assert!(matches!(device.try_take(slot), Ok(ReadOutcome::NotYet)));
             let read = send(device, batch, &[wait]);
@@ -1824,9 +2027,7 @@ mod tests {
                     },
                 )
                 .must();
-            batch
-                .read_back(device, ReadSource::Texture { texture }, slot)
-                .must();
+            batch.read_back(device, whole_read(texture), slot).must();
             let read = send(device, batch, &own);
             assert_eq!(
                 device.own_queue_waits_kept(),
@@ -2003,9 +2204,7 @@ mod tests {
                 };
                 let slot = device.readback_slot(0).must();
                 let mut reading = device.open_batch(&mut after, BatchKind::Frame).must();
-                reading
-                    .read_back(device, ReadSource::Texture { texture }, slot)
-                    .must();
+                reading.read_back(device, whole_read(texture), slot).must();
                 let waited = send(device, reading, &[wait]);
                 wait_done(&opened, other, waited.value);
                 let device = &opened.device;
@@ -2081,7 +2280,7 @@ mod tests {
             let before = batch.cut_messages();
             batch.refuse_next_encoder();
             assert_eq!(
-                batch.read_back(device, ReadSource::Texture { texture }, slot),
+                batch.read_back(device, whole_read(texture), slot),
                 Err(BridgeError::NativeRefused),
                 "{api:?}"
             );
@@ -2092,9 +2291,7 @@ mod tests {
                 ),
                 "{api:?}: the slot is free"
             );
-            batch
-                .read_back(device, ReadSource::Texture { texture }, slot)
-                .must();
+            batch.read_back(device, whole_read(texture), slot).must();
             assert!(
                 batch.cut_messages() > before,
                 "{api:?}: the cut, kept, is written in the next pass"
@@ -2146,9 +2343,7 @@ mod tests {
                     },
                 )
                 .must();
-            batch
-                .read_back(device, ReadSource::Texture { texture }, slot)
-                .must();
+            batch.read_back(device, whole_read(texture), slot).must();
             let written = match api {
                 ApiPath::Metal4 => 1,
                 ApiPath::Metal3 => 2,
@@ -2309,9 +2504,7 @@ mod tests {
             batch.copy_buffer(device, &whole_copy(y, z)).must();
             let before = batch.watch_encoder().must().load().must();
             batch.cut(device, &RENDER_TO_COPY).must();
-            batch
-                .read_back(device, ReadSource::Texture { texture: x }, slot)
-                .must();
+            batch.read_back(device, whole_read(x), slot).must();
             let (written, same_pass) = match api {
                 ApiPath::Metal4 => (2, true),
                 ApiPath::Metal3 => (3, false),
@@ -2357,9 +2550,7 @@ mod tests {
                 0,
                 "{api:?}: written at the first pass"
             );
-            batch
-                .read_back(device, ReadSource::Texture { texture: x }, slot)
-                .must();
+            batch.read_back(device, whole_read(x), slot).must();
             assert_eq!(batch.cut_messages(), 1, "{api:?}");
             let read = send(device, batch, &[]);
             assert_read(&opened, queue, read.value, slot, [255, 255, 0, 255], api);
@@ -2466,9 +2657,7 @@ mod tests {
             let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
             batch.clear(device, x, [1.0, 0.0, 1.0, 1.0]).must();
             batch.cut(device, &RENDER_TO_COPY).must();
-            batch
-                .read_back(device, ReadSource::Texture { texture: x }, first)
-                .must();
+            batch.read_back(device, whole_read(x), first).must();
             assert_eq!(batch.cut_messages(), 1);
             let open = batch.watch_encoder().must().load().must();
             let copies = Cut {
@@ -2477,9 +2666,7 @@ mod tests {
             };
             batch.cut(device, &copies).must();
             batch.cut(device, &copies).must();
-            batch
-                .read_back(device, ReadSource::Texture { texture: x }, second)
-                .must();
+            batch.read_back(device, whole_read(x), second).must();
             assert_eq!(batch.cut_messages(), 3);
             let still = batch.watch_encoder().must().load().must();
             assert!(core::ptr::eq(&*open, &*still), "the pass of copy was ended");
@@ -3132,7 +3319,16 @@ mod tests {
         settle(&mut opened);
         assert_eq!(opened.service.returning_heaps(), 0);
         assert_gone(&watched, ApiPath::Metal3);
-        opened.device.create_heap(&TEST_HEAP).must();
+        let third = opened.device.create_heap(&TEST_HEAP).must();
+        given_back(&opened.device, third);
+    }
+
+    /// Gives back a heap made and never made resident, the test failing on a refusal.
+    fn given_back(device: &BridgeDevice, heap: NewHeap) {
+        device
+            .give_back_new_heap(heap)
+            .map_err(|(refusal, _)| refusal)
+            .must();
     }
 
     /// `refused_heap_comes_back_unchanged` (P172): a heap refused by the service point of another
@@ -3164,7 +3360,76 @@ mod tests {
         drop(a.service.make_resident(&a.device, heap).must());
         settle(&mut a);
         assert_eq!(a.service.returning_heaps(), 0);
-        a.device.create_heap(&TEST_HEAP).must();
+        let second = a.device.create_heap(&TEST_HEAP).must();
+        given_back(&a.device, second);
+    }
+
+    /// `a_refused_new_heap_is_given_back_whole` (F5; `docs/design/gpu.md` amendment 21 line 1): a
+    /// heap made on A, refused by the service point of B, is refused by B's `give_back_new_heap`
+    /// too and comes back; A takes it back: its count of heaps goes back to zero, its anchor's
+    /// slot is stale and is the next one taken, a generation further, and A makes as many heaps
+    /// as its limit again. Fault seen failing: the heap let go without its anchor, the count stays
+    /// at one, and the last creation is refused (`gpu.table_full`).
+    #[test]
+    fn a_refused_new_heap_is_given_back_whole() {
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        let a = open(adapter.registry_id, &options(ApiPath::Metal3)).must();
+        let mut b = open(adapter.registry_id, &options(ApiPath::Metal3)).must();
+        let heap = a.device.create_heap(&TEST_HEAP).must();
+        let anchor = heap.anchor;
+        let Err((refused, heap)) = b.service.make_resident(&b.device, heap) else {
+            panic!("a heap of another device is refused");
+        };
+        assert_eq!(refused, BridgeError::WrongDevice);
+        let Err((refused, heap)) = b.device.give_back_new_heap(heap) else {
+            panic!("a heap of another device is not taken back");
+        };
+        assert_eq!(refused, BridgeError::WrongDevice);
+        given_back(&a.device, heap);
+        let heaps = &a.device.object_counts().alive[ObjectKind::Heap as usize];
+        assert_eq!(heaps.load(Ordering::Relaxed), 0, "its count went back");
+        assert_eq!(a.device.is_ready(anchor), Err(BridgeError::StaleHandle));
+        let made: Vec<NewHeap> = (0..options(ApiPath::Metal3).max_heaps)
+            .map(|_| a.device.create_heap(&TEST_HEAP).must())
+            .collect();
+        assert!(
+            made.iter().any(|heap| heap.anchor.rank() == anchor.rank()
+                && heap.anchor.packed() >> 32 == (anchor.packed() >> 32) + 1),
+            "its anchor's slot is taken again, a generation further"
+        );
+        for heap in made {
+            given_back(&a.device, heap);
+        }
+    }
+
+    /// `a_new_heap_says_the_bytes_metal_made` (F5; `docs/design/gpu.md` amendment 21 line 8 (d)):
+    /// heaps of one byte, of a page less one, of a page and one, of 64 MiB and one: each says the
+    /// bytes it asked rounded up to `heap_round_bytes`, the page of the system, which is the rule
+    /// Metal keeps on this machine. On each path.
+    #[test]
+    fn a_new_heap_says_the_bytes_metal_made() {
+        for (_, api) in paths() {
+            let opened = open_on(api);
+            let device = &opened.device;
+            let page = device.heap_round_bytes();
+            assert!(page.is_power_of_two(), "{api:?}: a page of {page} bytes");
+            for asked in [1, page - 1, page + 1, (64 << 20) + 1] {
+                let heap = device
+                    .create_heap(&HeapDesc {
+                        bytes: asked,
+                        kind: MemoryKind::Device,
+                    })
+                    .must();
+                assert_eq!(
+                    heap.bytes(),
+                    asked.next_multiple_of(page),
+                    "{api:?}: a heap of {asked} bytes asked"
+                );
+                given_back(device, heap);
+            }
+        }
     }
 
     /// `only_resources_and_texture_views_hold_a_native_object` (P4): what a destruction while the
@@ -3426,9 +3691,7 @@ mod tests {
                     batch.clear(device, texture, [0.0, 0.0, 1.0, 1.0]).must();
                     batch.copy_buffer(device, &whole_copy(from, to)).must();
                     watched.extend(batch.watch_encoder());
-                    batch
-                        .read_back(device, ReadSource::Texture { texture }, slot)
-                        .must();
+                    batch.read_back(device, whole_read(texture), slot).must();
                     let submitted = send(device, batch, &[]);
                     wait_done(&opened, queue, submitted.value);
                     watched.extend(submitted.spent.watch());
@@ -3647,6 +3910,130 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `the_memory_the_card_holds_rises_with_a_buffer` (F25, `docs/design/gpu.md` amendment 10 line
+    /// 211), on the machine of measure: after a buffer of 16 MiB of its own, what the device holds
+    /// rose by at least 16 MiB, and comes down by as much once it is given back; the budget is
+    /// read. Fault seen failing: what is held read on the recommended working set, which does not
+    /// move. What the card holds counts every device of the process: played alone, one test at a
+    /// time.
+    #[test]
+    #[ignore = "run by the step bridge-alloc of tools/check.sh: what the card holds, one test at a time"]
+    fn the_memory_the_card_holds_rises_with_a_buffer() {
+        /// Fixed (test): the bytes of the buffer.
+        const BYTES: u64 = 16 << 20;
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        let mut opened = open(adapter.registry_id, &options(ApiPath::Metal3)).must();
+        let before = opened.device.memory_budget();
+        assert!(before.budget_bytes > 0, "the budget is read");
+        let desc = BufferDesc {
+            bytes: BYTES,
+            ..buffer_desc(MemoryKind::Device, BufferUsage::COPY_SOURCE)
+        };
+        let buffer = opened.device.create_buffer(&desc).must();
+        let made = opened.device.memory_budget().used_bytes;
+        assert!(
+            made >= before.used_bytes + BYTES,
+            "held: {} before, {made} after a buffer of {BYTES}",
+            before.used_bytes
+        );
+        opened.service.service(&opened.device).must();
+        opened.device.retire(buffer).must();
+        settle(&mut opened);
+        release_fully(&mut opened, buffer);
+        let given = opened.device.memory_budget().used_bytes;
+        assert!(
+            given + BYTES <= made,
+            "held: {made} with the buffer, {given} once it is given back"
+        );
+    }
+
+    /// `close_counts_its_wait_from_the_stop_noted` (F3, `docs/design/gpu.md` amendment 26 line 1),
+    /// on the machine of measure: a device opened with `close_wait` at 150 ms, its GPU held past
+    /// the wait by a batch that copies its buffers. The stop noted, then 100 ms, the destruction
+    /// ends within 50 ms and a step of the close (and a slack of the machine), the objects kept
+    /// and counted; a second note 100 ms after the first does not push the deadline; without a
+    /// note, the destruction lasts at least 150 ms. Fault seen failing: the deadline counted from
+    /// the start of the destruction, which then lasts 150 ms. Its slack is under the 50 ms a fault
+    /// adds: played alone, one test at a time, off the load of the whole suite.
+    #[test]
+    #[ignore = "run by the step bridge-alloc of tools/check.sh: a bound of time, one test at a time, off load"]
+    fn close_counts_its_wait_from_the_stop_noted() {
+        /// Fixed (test): the wait of the destruction.
+        const CLOSE_WAIT: Duration = Duration::from_millis(150);
+        /// Fixed (test): the time between the note and the destruction.
+        const AFTER_THE_NOTE: Duration = Duration::from_millis(100);
+        /// Fixed (test): what the rest of a destruction and a loaded machine may add to its wait,
+        /// under the 50 ms a fault adds at least.
+        const SLACK: Duration = Duration::from_millis(30);
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        let api = ApiPath::Metal3;
+        // The destruction of a device whose GPU is held past its wait, after `before` ran on it:
+        // how long it lasted, and what it kept.
+        let close_held = |before: &dyn Fn(&BridgeDevice)| {
+            let mut opened = open(
+                adapter.registry_id,
+                &OpenOptions {
+                    close_wait: CLOSE_WAIT,
+                    ..options(api)
+                },
+            )
+            .must();
+            let usage = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+            let desc = buffer_desc(MemoryKind::Device, usage);
+            let from = opened.device.create_buffer(&desc).must();
+            let to = opened.device.create_buffer(&desc).must();
+            // Resident from the service point after their creation.
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let mut pool = device.create_pool(queue).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let held = batch.hold_on_gpu(device);
+            batch.copy_buffer(device, &whole_copy(from, to)).must();
+            let submitted = send(device, batch, &[]);
+            drop((submitted, pool));
+            before(device);
+            let OpenedDevice {
+                device, service, ..
+            } = opened;
+            let began = std::time::Instant::now();
+            let kept = kept_by(|| drop(device));
+            let lasted = began.elapsed();
+            drop(service);
+            held.setSignaledValue(1);
+            // Nothing written says a queue retains the event it waits on, and the device that
+            // would await it is gone: the event is kept.
+            let _kept = objc2::rc::Retained::into_raw(held);
+            (lasted, kept)
+        };
+        let (noted, kept) = close_held(&|device| {
+            device.note_stop();
+            std::thread::sleep(AFTER_THE_NOTE);
+        });
+        let step = options(api).close_step;
+        let most = CLOSE_WAIT - AFTER_THE_NOTE + step + SLACK;
+        assert!(noted <= most, "the stop noted: {noted:?}, at most {most:?}");
+        assert!(kept > 0, "what the GPU still reads is kept and counted");
+        let (noted_twice, _) = close_held(&|device| {
+            device.note_stop();
+            std::thread::sleep(AFTER_THE_NOTE);
+            device.note_stop();
+            std::thread::sleep(AFTER_THE_NOTE);
+        });
+        assert!(
+            noted_twice <= step + SLACK,
+            "a second note does not push the deadline: {noted_twice:?}"
+        );
+        let (unnoted, _) = close_held(&|_| {});
+        // The wait of an event counts whole milliseconds: it may end within one of its bound.
+        let whole = Duration::from_millis(1);
+        assert!(unnoted + whole >= CLOSE_WAIT, "without a note: {unnoted:?}");
     }
 
     /// `heap_sent_to_a_kept_way_back_lives_and_is_counted_once` (P182, P183, P4): a placer let go
@@ -3954,8 +4341,8 @@ mod tests {
     /// A clock the test drives, for the wait of the destruction: each sleep moves its time by
     /// the duration asked, and nothing else does; it counts the reads of its time, one per read of
     /// a count not zero, and its sleeps, and fails when either passes `most_reads`, so that a wait
-    /// that sleeps without reading it fails rather than runs on; at the sleep `lower_at`, it ends the
-    /// notification in flight, as a block would.
+    /// that sleeps without reading it fails rather than runs on; at the sleep `lower_at`, it ends
+    /// the notification in flight, as a block would.
     struct DrivenClock<'a> {
         now: Instant,
         reads: u64,
@@ -4144,12 +4531,13 @@ mod tests {
 
     /// `the_path_of_an_image_never_allocates` (C-2): once a worker is primed and its pool's
     /// parts made, no function of the path of an image allocates: reserving the pools of the
-    /// image, opening a region of the upload ring and taking a slice of it, opening a batch,
-    /// clearing, cutting, copying (the slice uploaded among them), reading back a buffer or a
-    /// texture, submitting, a refused submission, recycling, throwing a batch away into its pool,
-    /// reading the value reached, trying and dropping a borrow, letting a spent batch go and
-    /// opening the batch that takes its parts from the box. On each path of the machine; each
-    /// function counted alone.
+    /// image, opening a region of the upload ring, taking a slice of it and reading the bytes it
+    /// took, opening a batch, clearing, cutting, copying (the slice uploaded among them; a part of
+    /// a texture, a texture into another and into a buffer), filling a buffer, reading back a
+    /// buffer, a texture or a part of one with its rows spaced, submitting, a refused submission,
+    /// recycling, throwing a batch away into its pool, reading the value reached, trying and
+    /// dropping a borrow, letting a spent batch go and opening the batch that takes its parts from
+    /// the box. On each path of the machine; each function counted alone.
     ///
     /// With debug assertions on, `objc2` checks the signature of every message it sends, and
     /// that check allocates (it reads the method's encoding into boxes, `src/verify.rs` of
@@ -4201,9 +4589,10 @@ mod tests {
             let device = &opened.device;
             let queue = device.queue(0).must();
             let far = device.queue(1).must();
-            let (slot_a, slot_b) = (
+            let (slot_a, slot_b, slot_c) = (
                 device.readback_slot(0).must(),
                 device.readback_slot(1).must(),
+                device.readback_slot(2).must(),
             );
             // The pool of a worker of a frame, reserved at the start of each image.
             let mut frames = [device.create_frame_pool(queue).must()];
@@ -4213,6 +4602,42 @@ mod tests {
                 source_offset: 0,
                 bytes_per_row: u64::from(SIDE) * TextureFormat::Rgba8Unorm.texel_bytes(),
                 destination: painted,
+                origin: [0, 0],
+                extent: [SIDE, SIDE],
+            };
+            // A part of a texture, written, read with its rows spaced, copied into another and
+            // into a buffer; a buffer filled.
+            let to_part = BufferToTexture {
+                origin: [1, 1],
+                extent: [2, 2],
+                ..to_texture
+            };
+            let spaced_part = ReadSource::Texture {
+                texture,
+                origin: [1, 0],
+                extent: [2, 3],
+                bytes_per_row: 16,
+            };
+            let between = TextureCopy {
+                source: texture,
+                source_origin: [0, 0],
+                destination: painted,
+                destination_origin: [2, 2],
+                extent: [2, 2],
+            };
+            let into_buffer = TextureToBuffer {
+                source: texture,
+                origin: [2, 1],
+                extent: [2, 2],
+                destination: to,
+                destination_offset: 16,
+                bytes_per_row: 16,
+            };
+            let fill = BufferFill {
+                buffer: to,
+                offset: 0,
+                bytes: 256,
+                byte: u8::MAX,
             };
             let mut last = 0;
             // The lists of a submission, reserved once, as a worker does.
@@ -4236,6 +4661,9 @@ mod tests {
                 let (count, slice) = allocations(|| ring.upload_slice(0, 256));
                 counted(count, "upload_slice");
                 let mut slice = slice.must();
+                let (count, taken) = allocations(|| ring.taken(0));
+                counted(count, "taken");
+                assert_eq!(taken, Ok(256), "{api:?}");
                 for byte in slice.bytes() {
                     byte.write(u8::MAX);
                 }
@@ -4274,9 +4702,8 @@ mod tests {
                 let (count, read) = allocations(|| batch.read_back(device, from_buffer, slot_a));
                 counted(count, "read_back of a buffer");
                 read.must();
-                let (count, read) = allocations(|| {
-                    batch.read_back(device, ReadSource::Texture { texture }, slot_b)
-                });
+                let (count, read) =
+                    allocations(|| batch.read_back(device, whole_read(texture), slot_b));
                 counted(count, "read_back of a texture");
                 read.must();
                 let (count, copied) = allocations(|| batch.copy_buffer(device, &upload));
@@ -4286,6 +4713,23 @@ mod tests {
                     allocations(|| batch.copy_buffer_to_texture(device, &to_texture));
                 counted(count, "copy_buffer_to_texture");
                 copied.must();
+                let (count, copied) =
+                    allocations(|| batch.copy_buffer_to_texture(device, &to_part));
+                counted(count, "copy_buffer_to_texture of a part");
+                copied.must();
+                let (count, read) = allocations(|| batch.read_back(device, spaced_part, slot_c));
+                counted(count, "read_back of a part of a texture, its rows spaced");
+                read.must();
+                let (count, copied) = allocations(|| batch.copy_texture(device, &between));
+                counted(count, "copy_texture");
+                copied.must();
+                let (count, copied) =
+                    allocations(|| batch.copy_texture_to_buffer(device, &into_buffer));
+                counted(count, "copy_texture_to_buffer");
+                copied.must();
+                let (count, filled) = allocations(|| batch.fill_buffer(device, &fill));
+                counted(count, "fill_buffer");
+                filled.must();
                 batches.push(batch);
                 let (count, refused) =
                     allocations(|| other.device.submit(&mut batches, &[], &mut spent));
@@ -4303,7 +4747,7 @@ mod tests {
                 counted(count, "completed");
                 wait_done(&opened, queue, last);
                 let device = &opened.device;
-                for slot in [slot_a, slot_b] {
+                for slot in [slot_a, slot_b, slot_c] {
                     let (count, taken) = allocations(|| match device.try_take(slot) {
                         Ok(ReadOutcome::Ready(borrow)) => borrow.bytes().len(),
                         _ => 0,
@@ -4355,13 +4799,117 @@ mod tests {
                 counted(count, "parts let go in flight, into the guard");
                 let (count, ()) = allocations(|| device.pool_home().serve_guard());
                 counted(count, "the service of a guard whose parts wait");
+                // The service points of the epochs, the GPU held on the other queue: each closes
+                // an epoch whose snapshot waits; past the entries of the ring, it is full, and
+                // the service tries to make room before the closure.
+                let mut full = false;
+                for _ in 0..=options(api).snapshots.get() {
+                    let (count, report) = allocations(|| opened.service.service(&opened.device));
+                    counted(count, "a service point whose snapshots wait");
+                    full = report.must().snapshots_full;
+                }
+                assert!(full, "{api:?}: the ring of snapshots never filled");
                 held.setSignaledValue(1);
                 wait_done(&opened, far, value);
                 // Given back, off the count: what Metal does as it lets its objects go is its own.
                 opened.device.pool_home().serve_guard();
+                // The GPU caught up: one service point lets go of every snapshot.
+                let (count, report) = allocations(|| opened.service.service(&opened.device));
+                counted(count, "a service point that lets go of the snapshots");
+                let report = report.must();
+                // The epoch just closed is two below the current one, and reached.
+                assert!(report.advanced, "{api:?}");
+                assert_eq!(report.reached + 2, report.epoch, "{api:?}");
             }
             assert!(last > 0);
         }
+    }
+
+    /// `opening_cost_follows_the_objects_made` (§6, §10 invariant 5; `docs/design/gpu.md`
+    /// amendment 20 line 9 (b)): the time of an opening then a closing of a device whose
+    /// `gpu.objects.*` are at their defaults is, at the median of 20, no more than that of a device
+    /// whose `gpu.objects.*` are at their low bound, past the noise of DEC-103 (twice the larger
+    /// interquartile range of the two series): the capacity is a reserve of names, never made.
+    /// The medians and the ranges are said, for the report. Run in the step `bridge-alloc` of
+    /// `tools/check.sh`, without debug assertions, as a game shipped. Fault seen failing: every
+    /// chunk of the table made at the opening.
+    #[test]
+    #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
+    fn opening_cost_follows_the_objects_made() {
+        /// The openings of each series.
+        const OPENINGS: usize = 20;
+        /// The low bound of each of `gpu.objects.*` (`docs/design/gpu.md` §9).
+        const LOW_BOUND: usize = 64;
+        /// The defaults of `gpu.objects.max_pipelines` and `.max_accels` (§9).
+        const DEFAULT_PIPELINES: usize = 65_536;
+        /// The default of `gpu.objects.max_heaps`, the budget over the size of a block: the
+        /// blocks of a budget, `gpu.heap.blocks_per_budget` at its default (§9).
+        const DEFAULT_HEAPS: usize = 64;
+        /// The default of `gpu.objects.table_chunk_slots` (`docs/design/gpu.md` amendment 20
+        /// line 11), for both series.
+        const DEFAULT_CHUNK: NonZeroUsize = match NonZeroUsize::new(1024) {
+            Some(slots) => slots,
+            None => NonZeroUsize::MIN,
+        };
+        if cfg!(debug_assertions) {
+            eprintln!(
+                "skipped: objc2 checks every message under debug assertions, which allocates"
+            );
+            return;
+        }
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        // The defaults of buffers and textures: the cases of the table of resources, the device's
+        // limit when the budget allows it (§9).
+        let resources = adapter.resource_slots as usize;
+        let defaults = OpenOptions {
+            max_buffers: resources,
+            max_textures: resources,
+            max_pipelines: DEFAULT_PIPELINES,
+            max_accels: DEFAULT_PIPELINES,
+            max_heaps: DEFAULT_HEAPS,
+            table_chunk_slots: DEFAULT_CHUNK,
+            ..options(ApiPath::Metal3)
+        };
+        let low = OpenOptions {
+            max_buffers: LOW_BOUND,
+            max_textures: LOW_BOUND,
+            max_pipelines: LOW_BOUND,
+            max_accels: LOW_BOUND,
+            max_heaps: LOW_BOUND,
+            table_chunk_slots: DEFAULT_CHUNK,
+            ..options(ApiPath::Metal3)
+        };
+        // One opening and closing of each, in turn, so that a load of the machine falls on both.
+        let timed = |options: &OpenOptions| {
+            let began = std::time::Instant::now();
+            drop(open(adapter.registry_id, options).must());
+            began.elapsed()
+        };
+        let (mut low_times, mut default_times) = (Vec::new(), Vec::new());
+        for _ in 0..OPENINGS {
+            low_times.push(timed(&low));
+            default_times.push(timed(&defaults));
+        }
+        // The median and the interquartile range of a series.
+        let spread = |times: &mut Vec<Duration>| {
+            times.sort_unstable();
+            let quartile = |part: usize| times[(OPENINGS - 1) * part / 4];
+            (quartile(2), quartile(3).saturating_sub(quartile(1)))
+        };
+        let (low_median, low_range) = spread(&mut low_times);
+        let (default_median, default_range) = spread(&mut default_times);
+        let noise = 2 * low_range.max(default_range);
+        eprintln!(
+            "an opening and a closing: {default_median:?} at the defaults (range \
+             {default_range:?}), {low_median:?} at the low bound (range {low_range:?}), noise \
+             {noise:?}"
+        );
+        assert!(
+            default_median <= low_median + noise,
+            "the opening follows the capacity: {default_median:?} against {low_median:?}"
+        );
     }
 
     /// The bounded wait by slices blocks only the bound thread, as the wait does: a watcher moved
@@ -4379,6 +4927,54 @@ mod tests {
         assert_eq!(watcher.wait_slice(queue, 0, Duration::ZERO), Ok(true));
         let elsewhere = std::thread::spawn(move || watcher.wait_slice(queue, 0, Duration::ZERO));
         assert_eq!(elsewhere.join().must(), Err(BridgeError::NotWatchThread));
+    }
+
+    /// A slice shorter than a millisecond still waits: the native wait counts whole milliseconds,
+    /// and a slice of 0.5 ms truncated to 0 ms would return at once, a core spinning at the end of
+    /// each wait run out. Fault seen failing: the slice truncated to its whole milliseconds.
+    #[test]
+    fn a_slice_under_a_millisecond_still_waits() {
+        let Some(opened) = metal3() else {
+            return;
+        };
+        let OpenedDevice {
+            device, watcher, ..
+        } = opened;
+        let queue = device.queue(0).must();
+        watcher.bind_to_this_thread().must();
+        let slice = Duration::from_micros(500);
+        let start = Instant::now();
+        // A value the queue never reaches: the wait runs out.
+        assert_eq!(watcher.wait_slice(queue, u64::MAX, slice), Ok(false));
+        let waited = start.elapsed();
+        assert!(
+            waited >= slice,
+            "a slice of {slice:?} waited only {waited:?}"
+        );
+    }
+
+    /// A batch is held once: a second hold of the same batch panics, its first hold kept, so that
+    /// no wait of Metal 4 stays posed on the queue without the hold that ends it. Fault seen
+    /// failing: the assertion taken off, the second hold is given.
+    #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+    #[test]
+    fn a_batch_is_held_once() {
+        let Some(opened) = metal3() else {
+            return;
+        };
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let mut pool = device.create_pool(queue).must();
+        let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let first = batch.hold_until_released(device).must();
+        let second = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            batch.hold_until_released(device)
+        }));
+        assert!(
+            second.is_err(),
+            "a second hold of the same batch is refused"
+        );
+        first.release();
     }
 
     /// P53: a copy between a buffer and a texture keeps its layout: the offset and the bytes of a
@@ -4417,6 +5013,8 @@ mod tests {
             source_offset,
             bytes_per_row,
             destination: texture,
+            origin: [0, 0],
+            extent: [SIDE, SIDE],
         };
         for (offset, pitch) in [(2, row), (0, row + 2), (0, longest + 4)] {
             assert_eq!(
@@ -4450,6 +5048,8 @@ mod tests {
             source_offset: 0,
             bytes_per_row: u64::from(SIDE) * 4,
             destination,
+            origin: [0, 0],
+            extent: [SIDE, SIDE],
         };
         assert_eq!(
             batch.copy_buffer_to_texture(device, &copy(upload)),
@@ -4811,6 +5411,75 @@ mod tests {
         drop(service);
     }
 
+    /// `metal4_completion_waits_for_the_commit_feedback` (P38; `docs/design/gpu.md` amendment 27
+    /// line 6): under Metal 4, the return of a commit held by the test, the event reaches the value
+    /// and `completed` stays under it, the parts awaited by the watcher; the return let go, it
+    /// rejoins the value and rings the bell of the watcher, asleep on it. Then a return of a
+    /// commit that is not the last of its submission (a present between two) raises nothing.
+    /// Faults seen failing: the floor ignored, `completed` reaches the value with the event; every
+    /// return raising the floor, the floor passes the value of a commit not the last.
+    #[test]
+    fn metal4_completion_waits_for_the_commit_feedback() {
+        use core::sync::atomic::Ordering::SeqCst;
+        let Some(opened) = metal4() else {
+            return;
+        };
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let mut pool = device.take_background_pool(queue).must();
+        let marks = device.timelines().marks(queue).must();
+        let place = pool.place_index().must();
+        marks[place].delay.armed.store(true, SeqCst);
+        let batch = device.open_batch(&mut pool, BatchKind::Background).must();
+        let sent = send(device, batch, &[]);
+        let value = sent.value;
+        let start = std::time::Instant::now();
+        while device.completed_parts(queue).0 < value {
+            assert!(
+                start.elapsed() < FAULT_DELAY,
+                "the GPU never reached {value}"
+            );
+            std::thread::yield_now();
+        }
+        assert!(
+            device.completed(queue) < value,
+            "not done while its return is held"
+        );
+        // The watcher awaits it, reads the floor again, then sleeps on its bell.
+        opened.watcher.bind_to_this_thread().must();
+        device.await_return(queue, value);
+        assert!(device.completed_parts(queue).1 < value);
+        let letting_go = {
+            let marks = Arc::clone(&marks);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                marks[place].delay.let_go.store(true, SeqCst);
+            })
+        };
+        assert_eq!(
+            opened.watcher.wait(FAULT_DELAY),
+            Ok(crate::WakeOutcome::Rung),
+            "the return rings the watcher"
+        );
+        letting_go.join().must();
+        device.await_return(queue, u64::MAX);
+        assert!(device.completed(queue) >= value, "done at its return");
+        pool.recycle(sent.spent).must();
+        // A commit before a present, not the last of its submission: its return raises nothing.
+        let floor = device.completed_parts(queue).1;
+        let other = (0..marks.len()).find(|index| *index != place).must();
+        marks[other].arm(value + 10, false);
+        crate::queue::feedback_block_work(&marks, other);
+        assert_eq!(device.completed_parts(queue).1, floor, "the floor kept");
+        marks[other].arm(value + 10, true);
+        crate::queue::feedback_block_work(&marks, other);
+        assert_eq!(
+            device.completed_parts(queue).1,
+            value + 10,
+            "the last raises it"
+        );
+    }
+
     /// `close_past_its_deadline_keeps_what_awaits_feedback` (F3, P4, §3.10): under Metal 4, a
     /// device destroyed while the GPU holds a commit past the test's short deadline keeps what
     /// awaits the feedback of that commit: the parts of a pool that outlives the device, let go
@@ -4911,9 +5580,11 @@ mod tests {
         for (pool, done) in pools.iter_mut().zip(spent) {
             pool.recycle(done).must();
         }
-        // The value reached on the queue's event, as by the GPU; the GPU still held.
+        // The value reached on the queue's event, as by the GPU; the GPU still held: the queue is
+        // not done for the layer before the feedback (`docs/design/gpu.md` amendment 27 line 6).
         device.events().event(queue).must().setSignaledValue(value);
-        assert!(device.completed(queue) >= value);
+        assert!(device.completed_parts(queue).0 >= value);
+        assert!(device.completed(queue) < value);
         for pool in &mut pools {
             assert!(!pool.is_free(), "free before the feedback of its commit");
             assert_eq!(

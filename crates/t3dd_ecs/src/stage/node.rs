@@ -420,10 +420,13 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         let ran = if self.structural {
             let writer = self.writer.ok_or(EcsError::NodeNotBound)?;
             // One call of the body per block: the deferred writer is the block's, so that the
-            // key of each record is (rank, block, rank in the block) whatever the cutting.
-            blocks.into_iter().try_for_each(|block| {
-                let mut ran = Ok(());
-                share.write_deferred(writer, participant, block, &mut |deferred| {
+            // key of each record is (rank, block, rank in the block) whatever the cutting. The
+            // writer, its cases and the lane are borrowed once for the task, not per block.
+            share.cells.write_deferred_blocks(
+                writer,
+                participant,
+                blocks,
+                &mut |block, deferred| {
                     let ctx = RunCtx {
                         share,
                         version: state.seen.version,
@@ -435,10 +438,9 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                         },
                         writer: Cell::new(Some(deferred)),
                     };
-                    ran = B::run(&state.states, &ctx);
-                })?;
-                ran
-            })
+                    B::run(&state.states, &ctx)
+                },
+            )
         } else {
             let ctx = RunCtx {
                 share,

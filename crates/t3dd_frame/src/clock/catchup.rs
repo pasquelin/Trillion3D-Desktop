@@ -220,10 +220,6 @@ mod tests {
         let limits = CatchupLimits::derived(8, 3);
         assert_eq!(limits.max_backlog_ticks, 24);
         assert_eq!(limits.max_pending_ticks, 24);
-        assert_eq!(
-            backlog_for_job(8, FrameSimSettings::BACKLOG_LOTS_DEFAULT),
-            8 * FrameSimSettings::BACKLOG_LOTS_DEFAULT
-        );
     }
 
     #[test]

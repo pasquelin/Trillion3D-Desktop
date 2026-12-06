@@ -7,16 +7,40 @@ does, the two commands that read it, and what a capture writes.
 
 ## Not wired yet
 
-- **Only the reference backend makes a surface.** It runs on the processor, reads no window
-  and shows nothing: its images stay in memory. Metal, Vulkan and Direct3D 12 come in a later
-  version.
+- **The reference and Metal make a surface; Vulkan and Direct3D 12 come in a later
+  version.** The reference runs on the processor, reads no window and shows nothing: its images
+  stay in memory. Metal shows its images in a window (see "Under Metal" below).
 - **Only the path `copy` is written.** The image is rendered into an output image of the
   engine, then copied into the image of the surface at the last moment. The paths `compose`
   (a final pass drawn into the image of the surface) and `direct` (the rendering into the
   image of the surface itself) are refused by their name, `gpu.path_blocked` naming
   `acquired_image_target`; under `gpu.surface.final_copy = auto`, the surface takes `copy`.
-- **No display link.** `display_link` is refused by `gpu.path_blocked` naming `display_link`
-  outside Metal, and the reference has none.
+- **A display link under Metal only.** `display_link` is refused by `gpu.path_blocked` naming
+  `display_link` elsewhere, and the reference has none.
+
+## Under Metal
+
+- A surface is made on a window, on the main thread (`gpu.not_main_thread` elsewhere); its
+  layer sits in a view of its own under the views of the window. A surface off screen is refused
+  by `gpu.surface.window_kind_unsupported` (a layer of Metal lives in a view), the images of a
+  runtime by `gpu.wrong_device`.
+- Its images are 8-bit BGRA (sRGB, Display P3) or 16-bit float RGBA (extended sRGB, extended
+  linear sRGB, Display P3, PQ, HLG). The output copied into an image has the format and the size
+  of the surface. Its modes are `fifo`, and `immediate` under macOS.
+- **Present by the display link.** Made from the main thread, the link wakes the thread you give
+  at every refresh of the screen; there, `link_update` then `acquire` give the image of that
+  refresh without ever waiting, and `present` copies the output into it. A window that is covered,
+  made small or behind a locked screen is refreshed rarely or not at all: the thread just sleeps.
+  Without a link, `acquire` asks the layer for its next image and may wait up to a second when
+  none is free; never call it on the main thread, which would freeze the window.
+- The times of presentation and the times of the link are on the clock of the engine.
+
+To see it: `cargo run -p p2-image-d-essai -- --backend metal --window 5000` shows the test pattern
+in a window for five seconds and says, at the end, how many images were presented, the gaps
+between them and the longest wait of an acquisition; `--minimize-at-ms <ms>` makes the window
+small at that time and shows it again a second later (`--minimized-ms`); the link follows the
+rate of the screen of the window, or `--fallback-rate-hz` (60 by default) when the screen gives
+none. Every option of the example is in [Reading the graphics card back](gpu-readback.md).
 
 ## The life of a surface
 

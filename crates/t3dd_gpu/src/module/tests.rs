@@ -37,7 +37,9 @@ use crate::commands::status::{
 use crate::commands::{READ_THE_JOURNAL, RereadResult};
 use crate::memory::budget::MemoryPressure;
 use crate::model::capability::GpuCapabilities;
-use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo, GpuApiLevel};
+use crate::model::identity::{
+    AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo, GpuApiLevel, intern_adapter_name,
+};
 use crate::reference::{
     ALL_LINKS, REFERENCE_ADAPTER, REFERENCE_REALIZATION, ReferenceBackend, ReferenceDevice,
     SIMULATED_BUDGET_BYTES, simulated_adapter, simulated_profile,
@@ -763,11 +765,22 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
         return Err("the adapter of the test is under the floor".into());
     };
     let under = format!(
-        "the realization console did not take the adapter rank:0 (reference): it misses {missing} ({reason})"
+        "the realization console did not take the adapter rank:0: it misses {missing} ({reason})"
     );
-    let software = "the realization d3d12 did not take the adapter rank:0 (reference): it runs on the processor, and gpu.adapter.allow_software refuses it";
+    let software = "the realization d3d12 did not take the adapter rank:0: it runs on the processor, and gpu.adapter.allow_software refuses it";
     assert_eq!(journal_lines_after(before, GPU_CHANNEL, &under)?, 1);
     assert_eq!(journal_lines_after(before, GPU_CHANNEL, software)?, 1);
+    // Each verdict followed by the name of its adapter, in a record of its own.
+    for named in [
+        "the realization console names the adapter rank:0 reference",
+        "the realization d3d12 names the adapter rank:0 reference",
+    ] {
+        assert_eq!(
+            journal_lines_after(before, GPU_CHANNEL, named)?,
+            1,
+            "{named}"
+        );
+    }
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
@@ -804,6 +817,156 @@ fn emptied() -> Outcome<Kept> {
         GpuSystem::new(Box::new(backend), None)?,
     );
     Ok(kept)
+}
+
+/// What an adapter of the test of the long name misses: a verdict of forty bytes in all.
+const LONG_NAME_VERDICT: FloorVerdict = FloorVerdict::Below {
+    missing: "gpu.family.test9",
+    reason: "the verdict a name keeps",
+};
+
+/// The two records of a refused adapter, as the journal kept them: per record, whether a value
+/// was dropped, and its values, each text with whether it was cut.
+#[derive(Default)]
+struct RefusalRecords {
+    /// The text that tells the records of this test from any other: the reason of its verdict.
+    reason: &'static str,
+    /// The name of its adapter, whole.
+    name: String,
+    verdicts: Vec<(bool, Vec<(String, bool)>)>,
+    names: Vec<(bool, Vec<(String, bool)>)>,
+}
+
+impl t3dd_journal::JournalSink for RefusalRecords {
+    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
+        let args = entry.message_args();
+        let view = args.view();
+        let values: Vec<(String, bool)> = view
+            .values()
+            .map(|value| match value {
+                t3dd_base::ArgValue::Text { text, truncated } => (text.to_owned(), truncated),
+                t3dd_base::ArgValue::Unsigned(number) => (number.to_string(), false),
+                t3dd_base::ArgValue::Name(raw) => (
+                    t3dd_collections::NameId::from_raw(raw)
+                        .map_or("", t3dd_collections::NameId::text)
+                        .to_owned(),
+                    false,
+                ),
+                other => (format!("{other:?}"), false),
+            })
+            .collect();
+        let holds = |text: &str| values.iter().any(|(value, _)| value == text);
+        let named = values.iter().any(|(value, _)| *value == self.name);
+        if holds(self.reason) {
+            self.verdicts.push((view.dropped(), values));
+        } else if named && values.len() == 3 {
+            self.names.push((view.dropped(), values));
+        }
+    }
+
+    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
+}
+
+#[test]
+fn a_long_adapter_name_never_cuts_a_verdict() -> Outcome {
+    let FloorVerdict::Below { missing, reason } = LONG_NAME_VERDICT else {
+        return Err("the adapter of the test is under the floor".into());
+    };
+    assert_eq!(missing.len() + reason.len(), 40, "a verdict of forty bytes");
+    // The longest name Vulkan writes (256 bytes with its closing zero), past what a text of a
+    // record of the journal holds (95 bytes), of characters of two bytes but the last.
+    let name = format!("{}x", "\u{e9}".repeat(127));
+    assert_eq!(name.len(), 255);
+    let mut card = adapter(0x3c, AdapterKind::Discrete, LONG_NAME_VERDICT);
+    card.name = t3dd_collections::intern(&name)?;
+    let system = GpuSystem::new(Box::new(ReferenceBackend::new(vec![card])), None)?;
+    let before = t3dd_journal::newest_sequence();
+    say_unchosen(BackendChoice::Vulkan, &system, false);
+    // Every record written before is in the history.
+    journal_lines_after(before, GPU_CHANNEL, reason)?;
+    let mut records = RefusalRecords {
+        reason,
+        name: name.clone(),
+        ..RefusalRecords::default()
+    };
+    let filter = t3dd_journal::JournalFilter {
+        channel: Some(GPU_CHANNEL),
+        ..t3dd_journal::JournalFilter::ALL
+    };
+    t3dd_journal::read_after(before, &filter, &mut records);
+    // The verdict, whole: the realization, the rank, what it misses and why, nothing cut.
+    let whole = |text: &str| (text.to_owned(), false);
+    assert_eq!(
+        records.verdicts,
+        [(
+            false,
+            vec![whole("vulkan"), whole("0"), whole(missing), whole(reason)]
+        )]
+    );
+    // The name, in a record of its own after the realization and the rank, whole: the
+    // interned name takes one place, its text written by the reader.
+    assert_eq!(
+        records.names,
+        [(false, vec![whole("vulkan"), whole("0"), whole(&name)])]
+    );
+    Ok(())
+}
+
+/// What an adapter of the test of the name past the bound misses, a reason of its own.
+const CUT_NAME_VERDICT: FloorVerdict = FloorVerdict::Below {
+    missing: "gpu.family.test9",
+    reason: "the verdict of a cut name",
+};
+
+#[test]
+fn an_adapter_name_past_the_name_bound_is_cut_and_kept() -> Outcome {
+    let FloorVerdict::Below { reason, .. } = CUT_NAME_VERDICT else {
+        return Err("the adapter of the test is under the floor".into());
+    };
+    // Three hundred bytes of characters of two bytes, past `name.max_bytes` at its default.
+    let name = "\u{e9}".repeat(150);
+    assert_eq!(name.len(), 300);
+    let max_bytes = usize::try_from(t3dd_collections::DEFAULT_NAME_MAX_BYTES)?;
+    assert!(name.len() > max_bytes);
+    // Cut at a boundary of a character, the mark of the cut counted in the bound: the
+    // characters whole, then the mark, never past the bound.
+    let interned = intern_adapter_name(&name)?;
+    let whole = "\u{e9}".repeat(126);
+    let cut = format!("{whole}\u{2026}");
+    assert_eq!(interned.text(), cut);
+    assert_eq!(cut.len(), 255);
+    assert!(cut.len() <= max_bytes);
+    // Its adapter is listed by the system and named in the line of its refusal.
+    let mut card = adapter(0x3d, AdapterKind::Discrete, CUT_NAME_VERDICT);
+    card.name = interned;
+    let system = GpuSystem::new(Box::new(ReferenceBackend::new(vec![card])), None)?;
+    assert_eq!(
+        system
+            .adapters()
+            .iter()
+            .map(|listed| listed.name.text())
+            .collect::<Vec<_>>(),
+        [cut.as_str()]
+    );
+    let before = t3dd_journal::newest_sequence();
+    say_unchosen(BackendChoice::Vulkan, &system, false);
+    journal_lines_after(before, GPU_CHANNEL, reason)?;
+    let mut records = RefusalRecords {
+        reason,
+        name: cut.clone(),
+        ..RefusalRecords::default()
+    };
+    let filter = t3dd_journal::JournalFilter {
+        channel: Some(GPU_CHANNEL),
+        ..t3dd_journal::JournalFilter::ALL
+    };
+    t3dd_journal::read_after(before, &filter, &mut records);
+    let whole = |text: &str| (text.to_owned(), false);
+    assert_eq!(
+        records.names,
+        [(false, vec![whole("vulkan"), whole("0"), whole(&cut)])]
+    );
+    Ok(())
 }
 
 #[test]
@@ -876,8 +1039,9 @@ fn a_pool_bound_under_its_reservoirs_refuses_the_preparation() -> Outcome {
             ..GpuSettings::default()
         })
     };
-    // One reserve a queue, under the two reservoirs of a family (1 + 1): refused before any
-    // realization opens, by the name of the setting and its lowest admitted value.
+    // One reserve a queue, under the places of the reservoirs, of the surfaces and of the
+    // reserves of `gpu.pools.image_cases` parts: refused before any realization opens, by the
+    // name of the setting and its lowest admitted value.
     let start = Start::on(vec![
         reference(),
         choosing("auto"),
@@ -902,14 +1066,20 @@ fn a_pool_bound_under_its_reservoirs_refuses_the_preparation() -> Outcome {
         },
         ..Values::default()
     };
+    let pools = &values.tapes.pools;
+    let images = u64::from(values.objects.flight.images_in_flight_capacity);
+    let floor = (u64::from(pools.spare) + u64::from(pools.background))
+        * u64::from(pools.max_growth_factor)
+        + u64::from(values.surfaces.surface.max) * images
+        + images * u64::from(pools.image_cases);
     assert!(matches!(
         values.device_options(),
         Err(GpuError::SettingOutOfRange {
             key: "gpu.pools.max_per_queue",
             value: 1,
-            lowest: 2,
+            lowest,
             ..
-        })
+        }) if lowest == floor
     ));
     // The defaults prepare the module on the reference.
     let start = Start::on(vec![reference(), choosing("auto")]);
@@ -1894,12 +2064,14 @@ mod objects_served {
     };
 
     use super::*;
+    use crate::backend::objects::GrowthRefusal;
     use crate::binding::{SamplerDesc, ViewDesc, ViewResource};
+    use crate::commands::memory::memory_status_of;
     use crate::commands::memory::{
         DescriptionResult, MemoryReport, MemoryStatusResult, PRESSURE_CHANGED, QueueListResult,
         ResourceEntryResult, ResourceListResult, TRIMMED,
     };
-    use crate::commands::status::NoDevice;
+    use crate::commands::status::{NoDevice, encode_status_of};
     use crate::memory::heap::TrimReport;
     use crate::memory::kinds::{
         DeviceObject, MemoryKind, Placement, TextureDesc, TextureFormat, TextureUsage,
@@ -2317,6 +2489,108 @@ mod objects_served {
         Ok(())
     }
 
+    /// Fixed (test): the step the reference rounds its heaps to, for the tests of their bytes.
+    const HEAP_STEP: u64 = 4_096;
+
+    #[test]
+    fn a_heap_counts_the_bytes_its_realization_made() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        reference(&device).make_heaps(HEAP_STEP, 0);
+        let taken = || memory_status_of(&device, None).taken_bytes;
+        let before = taken();
+        // A heap of one byte: its footprint is the step, and the budget takes what was made.
+        let heap = device.create_heap(&heap_desc(1))?;
+        assert_eq!(taken(), before + HEAP_STEP);
+        let entry = device.resource(DeviceObject::Heap(heap));
+        assert_eq!(
+            entry.map(|entry| (entry.bytes, entry.taken_bytes)),
+            Some((1, Some(HEAP_STEP))),
+            "the bytes asked, and those made"
+        );
+        assert_eq!(memory_status_of(&device, None).heaps_past_footprint, 0);
+        // Released, it gives back what it took.
+        assert_eq!(device.destroy(DeviceObject::Heap(heap)), Ok(()));
+        running.lot();
+        assert_eq!(device.resource(DeviceObject::Heap(heap)), None);
+        assert_eq!(taken(), before);
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    /// Fixed (format): what the journal says of a heap made past its footprint; written by the
+    /// test that sets the reference to do so, alone.
+    const HEAP_PAST_SAID: &str = "the API made a heap of other bytes than its footprint";
+
+    #[test]
+    fn a_heap_made_past_its_footprint_is_said() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        reference(&device).make_heaps(HEAP_STEP, HEAP_STEP);
+        let before = (
+            memory_status_of(&device, None).taken_bytes,
+            t3dd_journal::newest_sequence(),
+        );
+        let heap = device.create_heap(&heap_desc(1))?;
+        let status = memory_status_of(&device, None);
+        assert_eq!(status.heaps_past_footprint, 1);
+        assert_eq!(
+            status.taken_bytes,
+            before.0 + 2 * HEAP_STEP,
+            "the bytes made"
+        );
+        assert_eq!(
+            journal_lines_after(before.1, GPU_CHANNEL, HEAP_PAST_SAID)?,
+            1
+        );
+        assert_eq!(device.destroy(DeviceObject::Heap(heap)), Ok(()));
+        running.lot();
+        assert_eq!(memory_status_of(&device, None).taken_bytes, before.0);
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    /// Fixed (format): what the journal says of the growth the test of a refused growth sets
+    /// the reference to refuse; written by it alone.
+    const GROWTH_REFUSED_SAID: &str =
+        "the reserves of image of 3 parts were refused at the service point (gpu.table_full)";
+
+    #[test]
+    fn a_refused_growth_of_the_image_cases_is_said_once() -> Outcome {
+        let running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        let refused = || encode_status_of(&device).image_case_growth_refused;
+        assert_eq!(refused(), 0);
+        reference(&device).refuse_growth_once(GrowthRefusal {
+            wanted: 3,
+            error: GpuError::TableFull {
+                table: "buffers",
+                capacity: 1,
+                setting: "gpu.objects.max_buffers",
+            },
+        });
+        let before = t3dd_journal::newest_sequence();
+        let _ = device.serve_objects();
+        assert_eq!(refused(), 1);
+        assert_eq!(
+            journal_lines_after(before, GPU_CHANNEL, GROWTH_REFUSED_SAID)?,
+            1
+        );
+        // The next service point, without a refusal, says nothing more.
+        let before = t3dd_journal::newest_sequence();
+        let _ = device.serve_objects();
+        assert_eq!(refused(), 1);
+        assert_eq!(
+            journal_lines_after(before, GPU_CHANNEL, GROWTH_REFUSED_SAID)?,
+            0
+        );
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
     #[test]
     fn a_block_refused_at_its_first_range_asks_the_service() -> Outcome {
         let mut running = ServingHost::start(&P_OPENS)?;
@@ -2552,6 +2826,7 @@ mod objects_served {
         };
         let closing = GpuDeviceSettings {
             close_wait_ms: IN_FLIGHT_CLOSE_WAIT_MS,
+            ..GpuDeviceSettings::default()
         };
         let start = Start::on(vec![Box::new(watch), Box::new(closing)]);
         let mut host = host_of(&P_CLOSED, &start, scheduler, commands)?;
@@ -3737,7 +4012,11 @@ mod objects_served {
             }
         }
         let registry = builder.freeze()?;
-        for name in ["gpu.memory.pressure_changed", "gpu.memory.trimmed"] {
+        for name in [
+            "gpu.memory.pressure_changed",
+            "gpu.memory.trimmed",
+            "gpu.epoch_stalled",
+        ] {
             let payload = registry
                 .topic_decls()
                 .find(|(decl, _)| decl.name == name)
@@ -4014,6 +4293,45 @@ mod objects_served {
         assert_eq!(running.lot(), 1);
         assert!(!running.asked());
         drop(images);
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_service_point_is_refused_on_a_module_device() -> Outcome {
+        let running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        // Its service points are the module's: one played outside it is refused.
+        assert!(matches!(
+            crate::conformance::service_point(&device),
+            Err(GpuError::UsageMismatch { .. })
+        ));
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_short_reservation_asks_the_service() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        // The service of the opening served: nothing is asked.
+        running.lot();
+        assert!(!running.asked());
+        // Two parts wanted, one taken: the cases of the workers come since are made at the next
+        // service point, which the claim asks.
+        reference(&device).reserve_at_most(1);
+        device.image.last_parts.store(2, Ordering::Relaxed);
+        device.claim_image_cases(0)?;
+        assert_eq!(device.image.reserved_parts.load(Ordering::Relaxed), 1);
+        assert!(running.asked(), "a short reservation asks the service");
+        assert_eq!(running.lot(), 1);
+        // Every part taken: nothing is asked.
+        reference(&device).reserve_at_most(ReferenceDevice::RESERVE_ALL);
+        device.claim_image_cases(1)?;
+        assert_eq!(device.image.reserved_parts.load(Ordering::Relaxed), 2);
+        assert!(!running.asked());
         drop(device);
         running.stop();
         Ok(())

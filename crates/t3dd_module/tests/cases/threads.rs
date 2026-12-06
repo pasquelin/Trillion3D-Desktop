@@ -429,9 +429,10 @@ fn a_restart_sees_the_earlier_thread_end() -> Outcome {
             host.board().state_of("restart"),
             Some(ModuleState::Starting)
         );
+        // Looked at again at a due of the host, never by the word of demand at each pass.
         assert!(
-            host.board().pending(),
-            "the wait for a thread is served again"
+            host.service_due().is_some() && !host.board().pending(),
+            "the wait for a thread is looked at again at a due"
         );
     }
     // A preparation posted by these passes would have run before this job.

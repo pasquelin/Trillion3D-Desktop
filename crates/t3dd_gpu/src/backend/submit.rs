@@ -13,7 +13,10 @@ use t3dd_base::{ErrorCode, NanoDuration};
 use crate::backend::objects::{NativeQueue, NativeSlot, NativeWait};
 use crate::handle_table::HandleTable;
 use crate::model::error::{GpuError, codes};
+use crate::queue::QueueRole;
+use crate::tape::cut::PassKinds;
 use crate::tape::recorder::CommandTape;
+use crate::watch::ReserveCount;
 
 /// What a native batch is for: an image, or a submission outside an image. The layer sets it
 /// before `encode`; a background batch opens in a background pool.
@@ -405,6 +408,95 @@ pub enum SlotRead {
     Unwritten,
 }
 
+/// Fixed (structure): the most marks of a block, one per logical queue that waits for another
+/// folded on its native queue, plus one for a cut owed to its native queue before it.
+const HEAD_CUT_PLACES: usize = QueueRole::COUNT + 1;
+
+/// The ranks, in a block passed to `SubmitBackend::encode`, of the tapes that begin with a cut
+/// (§3.9), each with the sorts its cut holds back: before the first command of each, the
+/// realization writes a cut that orders all that was encoded before it on its native queue, from
+/// every stage to the stages of the sorts of its `after` (`docs/design/gpu.md` amendment 29
+/// line 1), then encodes the tape as usual. The layer poses them where a wait between two logical
+/// queues folded on one native queue was dropped (every sort), and at the first tape of a batch
+/// when a cut is owed to its native queue (the sorts owed). Two marks of one rank are joined, their
+/// sorts together. At most `QueueRole::COUNT` + 1 ranks: never full (an invariant of structure).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeadCuts {
+    ranks: [u32; HEAD_CUT_PLACES],
+    afters: [PassKinds; HEAD_CUT_PLACES],
+    len: u8,
+}
+
+impl HeadCuts {
+    /// No tape begins with a cut.
+    pub const NONE: Self = Self {
+        ranks: [0; HEAD_CUT_PLACES],
+        afters: [PassKinds::NONE; HEAD_CUT_PLACES],
+        len: 0,
+    };
+
+    /// The first tape of the block alone begins with a cut, towards every sort.
+    pub const AT_HEAD: Self = {
+        let mut afters = [PassKinds::NONE; HEAD_CUT_PLACES];
+        afters[0] = PassKinds::ALL;
+        Self {
+            ranks: [0; HEAD_CUT_PLACES],
+            afters,
+            len: 1,
+        }
+    };
+
+    /// The sorts the cut the tape of rank `rank` begins with holds back; `None` when it begins
+    /// with none.
+    #[inline]
+    pub fn after_of(&self, rank: u32) -> Option<PassKinds> {
+        self.place_of(rank)
+            .and_then(|place| self.afters.get(place).copied())
+    }
+
+    /// The place of the mark of rank `rank`, if it is marked.
+    #[inline]
+    fn place_of(&self, rank: u32) -> Option<usize> {
+        self.ranks().iter().position(|marked| *marked == rank)
+    }
+
+    /// Whether no tape begins with a cut.
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The ranks marked, in the order they were added.
+    #[inline]
+    pub fn ranks(&self) -> &[u32] {
+        self.ranks.get(..usize::from(self.len)).unwrap_or(&[])
+    }
+
+    /// Marks the tape of rank `rank` towards the sorts `after`; a rank marked already joins
+    /// them to its own. A mark of no sort marks nothing. `false` when the places are full, which
+    /// the structure never lets happen.
+    pub(crate) fn add(&mut self, rank: u32, after: PassKinds) -> bool {
+        if after.is_empty() {
+            return true;
+        }
+        if let Some(place) = self.place_of(rank) {
+            if let Some(held) = self.afters.get_mut(place) {
+                *held = held.with(after);
+            }
+            return true;
+        }
+        let place = usize::from(self.len);
+        let (Some(slot), Some(held)) = (self.ranks.get_mut(place), self.afters.get_mut(place))
+        else {
+            return false;
+        };
+        *slot = rank;
+        *held = after;
+        self.len += 1;
+        true
+    }
+}
+
 /// The part of the contract of a backend that encodes, submits, waits and reads back.
 pub trait SubmitBackend: Send + Sync {
     /// Encodes `block`, the tapes of one queue in their order, into `out`, resolving every
@@ -417,14 +509,41 @@ pub trait SubmitBackend: Send + Sync {
     /// writing, or is skipped (`gpu.readback_in_use`). `part` is the rank of the part of the
     /// encoding node that calls, under `gpu.pools.max_per_queue`: a realization takes its
     /// reserve of the image by it. An empty block opens the batch as another does: the present
-    /// of a surface on `copy` opens its batch so. No wait, no allocation.
+    /// of a surface on `copy` opens its batch so. `cuts` names the tapes of `block`, by their
+    /// rank in it, that begin with a cut: before the first command of each, a cut of every stage
+    /// to the stages of the sorts of its mark (`HeadCuts::after_of`) on its native queue, the
+    /// realization naming them whatever the first command of the tape (the boundary writes it by
+    /// the first command of a sort it holds back, a command of another sort passing before it);
+    /// a mark whose sorts have no stage the realization encodes is not written, and is no skip;
+    /// a mark at rank 0 is taken by the first pass of the batch. A realization that runs in order has
+    /// nothing to write. No wait, no allocation.
     fn encode(
         &self,
         block: &[&CommandTape],
         handles: &HandleTable<'_>,
         part: u32,
+        cuts: HeadCuts,
         out: &mut NativeBatch,
     ) -> EncodeReport;
+
+    /// Takes the reserves of the image that holds the region of image `region`, for the
+    /// `parts` first parts of its encoding, on every native queue, before anything of the image
+    /// is recorded and before any image of a surface is acquired (§3.10): each reserve kept
+    /// when it is free and borrowed by nobody, exchanged otherwise for a free one of the spare
+    /// reservoir, else of the background reservoir of its family. Keeps `region` and the count
+    /// of the parts taken, which `encode` of a batch of image reads: the parts taken, at least
+    /// 1 (a realization that takes none is read as the refusal of its spare reservoir), at most
+    /// `parts` and at most the cases made; the cases a growth of the workers asks are made at
+    /// the next service point. Called by `GpuDevice::claim_image_cases` alone. No wait, no
+    /// allocation.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.pool_exhausted` (`reservoir: "spare"`) when no free reserve is left to exchange: the
+    /// cases exchanged before stay so, their reserves free for the next image of `region`;
+    /// `gpu.usage_mismatch` for a case found empty (two images of one device at once);
+    /// `gpu.out_of_bounds` for a region outside the ring.
+    fn reserve_image_pools(&self, region: u32, parts: u32) -> Result<u32, GpuError>;
 
     /// Makes the native form of `tape`, kept, for `queue`, in a kept pool, at the service point
     /// of the module, outside the image: the only way to make a `KeptBatch`. A form is faithful
@@ -551,6 +670,18 @@ pub trait SubmitBackend: Send + Sync {
     /// `gpu.readback_not_requested` for a free case without the mark, `gpu.readback_in_use`
     /// for a borrowed one.
     fn abandon_slot(&self, ring: ReadRingId, slot: u32) -> Result<(), GpuError>;
+
+    /// Whether `ring` can be named by a tape now: a realization whose objects are ready at
+    /// their creation says `true`; one that makes them resident at a service point says
+    /// whether its buffer is resident. A ring given back says `false`. No wait, no allocation.
+    fn ring_ready(&self, ring: ReadRingId) -> bool;
+
+    /// The reserves of the background reservoir of the family of `queue`: those free now and its
+    /// places (its starting size, the reserves the surfaces brought, those waiting for their
+    /// withdrawal included, and its growths); a queue without a background reservoir gives
+    /// `{ free: 0, places: 0 }`. A read for the tools and the tests, off the image: exact at rest
+    /// only. No wait, no allocation.
+    fn count_background_reserves(&self, queue: NativeQueue) -> ReserveCount;
 }
 
 #[cfg(test)]

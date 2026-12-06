@@ -1283,6 +1283,65 @@ mod tests {
         Ok(())
     }
 
+    /// The variables of the environment through which Cargo is told where to put what it
+    /// builds, in place of the `target` directory of the workspace root.
+    const TARGET_DIRECTORY_VARIABLES: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"];
+
+    /// While a measure of one workspace holds its build directory, a measure of another takes
+    /// its own: each workspace of a test builds in its own directory, never in a shared one.
+    #[test]
+    fn two_measures_at_once_keep_to_their_own_build_directories() -> Result<()> {
+        let first = fixture("at-once-first")?;
+        let second = fixture("at-once-second")?;
+        let options = options(Measure::NoChange)?;
+        let holding = check(&options, first.path())?;
+        holding.layout.prepare()?;
+        let _held = holding.layout.lock()?;
+        let taking = check(&options, second.path())?;
+        assert_eq!(Some(&taking.layout.build), options.build_directory.as_ref());
+        taking.layout.prepare()?;
+        let _taken = taking.layout.lock()?;
+        Ok(())
+    }
+
+    /// The tests of the measures do not depend on the environment of the check: run again with
+    /// a target directory named by each variable Cargo reads, two measures at once still keep to
+    /// their own build directories.
+    #[test]
+    fn the_measures_of_two_tests_meet_in_no_environment() -> Result<()> {
+        use std::process::{Command, Stdio};
+
+        let shared = TemporaryDirectory::create("shared-target")?;
+        let test_program = env::current_exe().map_err(Error::io("locate", "the test program"))?;
+        for variable in TARGET_DIRECTORY_VARIABLES {
+            // The test harness says a failure on the standard output: both streams are kept.
+            let mut command = Command::new(&test_program);
+            // Each variable alone: `CARGO_TARGET_DIR`, read first by Cargo, would hide the other.
+            for other in TARGET_DIRECTORY_VARIABLES {
+                command.env_remove(other);
+            }
+            let output = command
+                .args([
+                    "build_time::tests::two_measures_at_once_keep_to_their_own_build_directories",
+                    "--exact",
+                    "--test-threads",
+                    "1",
+                ])
+                .env(variable, shared.path())
+                .stdin(Stdio::null())
+                .output()
+                .map_err(Error::io("run", &test_program))?;
+            let said = String::from_utf8_lossy(&output.stdout);
+            // A name that matches no test passes too: the one test must have run.
+            assert!(
+                output.status.success() && said.contains("test result: ok. 1 passed"),
+                "{variable}: {said}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_unit_that_survives_the_emptying_is_not_counted_as_compiled() -> Result<()> {
         let directory = TemporaryDirectory::create("cold-survivor")?;

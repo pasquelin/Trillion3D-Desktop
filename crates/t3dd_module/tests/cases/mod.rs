@@ -23,6 +23,7 @@ pub mod priming;
 pub mod refusal_text;
 pub mod release;
 pub mod service_due;
+pub mod service_idle;
 pub mod service_lot;
 pub mod settings;
 pub mod start_failures;

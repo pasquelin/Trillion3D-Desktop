@@ -388,26 +388,6 @@ impl MemorySettingsValues {
         }
     }
 
-    /// The policy of the arenas these values give.
-    pub fn arena_policy(&self) -> ArenaPolicy {
-        ArenaPolicy {
-            retention: self.arena_retention,
-            high_water_window: self.arena_high_water_window,
-            prefault: self.prefault.covers_arenas(),
-            page_bytes: self.facts.page_bytes,
-        }
-    }
-
-    /// The policy of the direct buffers these values give.
-    pub fn direct_buffer_policy(&self) -> DirectBufferPolicy {
-        DirectBufferPolicy {
-            min_bytes: self.direct_min_bytes,
-            huge_pages: self.huge_pages,
-            prefault: self.prefault.covers_pools(),
-            page_bytes: self.facts.page_bytes,
-        }
-    }
-
     /// The trim the pressure `level` sets off with these values, if any.
     pub fn trim_for_pressure(&self, level: crate::pressure::MemoryPressure) -> Option<TrimScope> {
         use crate::pressure::MemoryPressure;
@@ -496,8 +476,17 @@ mod in_force {
     /// `memory.page_bytes`, for the policies that round to it.
     pub(super) static PAGE_BYTES: AtomicU64 = AtomicU64::new(FALLBACK_PAGE_BYTES as u64);
 
-    /// The value of `PREFAULT` before any setting is applied: the rule on this system.
+    /// Fixed (structure): the value of `PREFAULT` before any setting is applied, which
+    /// stands for the rule on this system; a code no choice takes.
     const PREFAULT_BY_RULE: u8 = u8::MAX;
+
+    /// Fixed (structure): the code of `DIRECT_MIN_BYTES` that stands for `never`, a number
+    /// of bytes no setting reaches.
+    const DIRECT_MIN_NEVER: u64 = u64::MAX;
+
+    /// Fixed (structure): the code `Bytes(u64::MAX)` takes, kept apart from `never` one
+    /// byte under it; no block reaches either.
+    const DIRECT_MIN_LARGEST_BYTES: u64 = DIRECT_MIN_NEVER - 1;
 
     /// Fixed (structure): the code of each choice of `memory.prefault` in the byte `PREFAULT`
     /// holds; `PREFAULT_BY_RULE` stays apart from them.
@@ -535,24 +524,24 @@ mod in_force {
         }
     }
 
-    /// `memory.block.direct_min_bytes` as `DIRECT_MIN_BYTES` holds it: `u64::MAX` stands
-    /// for `never`.
+    /// `memory.block.direct_min_bytes` as `DIRECT_MIN_BYTES` holds it: `DIRECT_MIN_NEVER`
+    /// stands for `never`.
     pub(super) const fn direct_min_code(min: DirectMinBytes) -> u64 {
         match min {
             DirectMinBytes::Bytes(bytes) => {
-                if bytes < u64::MAX {
+                if bytes < DIRECT_MIN_NEVER {
                     bytes
                 } else {
-                    u64::MAX - 1
+                    DIRECT_MIN_LARGEST_BYTES
                 }
             }
-            DirectMinBytes::Never => u64::MAX,
+            DirectMinBytes::Never => DIRECT_MIN_NEVER,
         }
     }
 
     /// What `DIRECT_MIN_BYTES` holds, as `memory.block.direct_min_bytes`.
     pub(super) const fn direct_min_from_code(code: u64) -> DirectMinBytes {
-        if code == u64::MAX {
+        if code == DIRECT_MIN_NEVER {
             DirectMinBytes::Never
         } else {
             DirectMinBytes::Bytes(code)
@@ -648,8 +637,7 @@ mod tests {
         assert_eq!(values.huge_pages, HugePages::Off);
         assert_eq!(values.allocator, AllocatorChoice::Auto);
         assert_eq!(values.direct_min_bytes, DirectMinBytes::Bytes(2 * MIB));
-        assert_eq!(values.arena_policy().retention, ArenaRetention::Keep);
-        assert_eq!(values.arena_policy().page_bytes, 16_384);
+        assert_eq!(values.arena_retention, ArenaRetention::Keep);
         assert_eq!(
             values.arena_high_water_window,
             NanoDuration(10 * NS_PER_SECOND)

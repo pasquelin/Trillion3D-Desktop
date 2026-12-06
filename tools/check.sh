@@ -20,6 +20,11 @@
 #   - `frame-realtime` runs only when named, never in the CI: the tests of the conductor
 #     that bound a duration of real time, played on a machine at rest (frame.md amendment 9,
 #     point 34); a loaded machine would fail them for no fault of the code;
+#   - `gpu-metal` runs only when named, never in the CI: the conformance suite and the tests on
+#     the card of the realization of Metal, under the validation of Metal (`MTL_DEBUG_LAYER=1`,
+#     set by its command), which slows every call; on a machine without an adapter at the floor
+#     each test says "skipped", and off Apple's systems the crate is empty
+#     (docs/design/gpu.md amendment 21 line 8 (a));
 #   - `build-settings` runs only when named, in a job of its own in the CI: it builds the
 #     crates that read a numeric build setting twice more, with what their tests take, in a
 #     build directory of its own;
@@ -75,7 +80,7 @@ default_steps="fmt clippy clippy-all-features test test-all-features settings-no
 # capture tools of Tracy on the PATH. `frame-realtime` needs a machine at rest.
 # `build-settings` builds the crates that read a numeric build setting twice more, at either
 # bound.
-on_demand_steps="advisories build-time-tool bench web-target mobile-targets profiler-capture frame-realtime build-settings"
+on_demand_steps="advisories build-time-tool bench web-target mobile-targets profiler-capture frame-realtime gpu-metal build-settings"
 
 # The measures `build-time-tool` runs, one trial each, as the argument `mode` of
 # `dev.build_time.measure` names them. Their results are not measures.
@@ -271,6 +276,34 @@ command_parity() {
         && run_ignored_test t3dd_mcp parity_mcp_schemas --arg cargo_args --test --arg cargo_args surface
 }
 
+# The boundary crates and the realizations on them, one test at a time: first without the debug
+# assertions (profile `bridge-alloc`), then the bounds of time of a stop in slices of the
+# realization of Metal, which need them for the brake of the boundary (profile `dev`; the
+# option `hold-on-gpu`, docs/design/gpu.md amendment 30 line 6): the first build does not hold
+# their module, so the two commands never play a test twice. The second fails unless its three
+# tests ran and passed, as `run_ignored_test` does for one test: a module renamed would otherwise
+# leave the step passing with nothing run. Those three tests exist only on a host of Apple's
+# systems (the line `host:` of `rustc -vV`, read once, names `apple`): off them the library of
+# the realization of Metal is empty, and the second command must pass saying "0 passed"
+# (docs/design/gpu.md amendment 31 line 6). Its output is echoed as it comes.
+bridge_alloc() {
+    local host expected_passed=0
+    host="$(rustc -vV | sed -n 's/^host: //p')"
+    if [ -z "$host" ]; then
+        printf 'bridge-alloc: the line `host:` of `rustc -vV` could not be read\n' >&2
+        return 1
+    fi
+    case "$host" in
+        *apple*) expected_passed=3 ;;
+    esac
+    cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 \
+        && (
+            set -o pipefail
+            cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices:: 2>&1 \
+                | tee /dev/stderr | grep "^test result: ok\. $expected_passed passed" >/dev/null
+        )
+}
+
 # Describes the step `$1` when `$2` is `describe`; runs it when `$2` is `run`.
 # Returns 3 for an unknown step.
 step() {
@@ -339,11 +372,15 @@ step() {
             shown="cargo xtask call dev.ignored_test.run, test commands::tests::parity_dev_commands_reach_every_surface_of_the_tool of xtask, then test parity_mcp_schemas of t3dd_mcp (--test surface)"
             set -- command_parity ;;
         bridge-alloc)
-            # The boundary crates that exist; each chooses its platform by `cfg`, and says
-            # "skipped" on a machine without a GPU at the floor (docs/design/gpu.md, amendment 2,
-            # line 23).
-            description="the boundary crates allocate nothing on the path of an image, without debug assertions"
-            set -- cargo test --profile bridge-alloc -p t3dd_metal_bridge -- --ignored ;;
+            # The boundary crates that exist and the realizations on them; each chooses its
+            # platform by `cfg`, and says "skipped" on a machine without a GPU at the floor
+            # (docs/design/gpu.md, amendment 2, line 23; amendment 22, line 2).
+            description="the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line host: of rustc -vV names apple), none elsewhere, where the library of the realization of Metal is empty"
+            shown="cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1; then cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::, which must say \"3 passed\" on a host of Apple's systems and \"0 passed\" elsewhere"
+            set -- bridge_alloc ;;
+        gpu-metal)
+            description="the conformance suite and the tests on the card of the realization of Metal, under the validation of Metal (MTL_DEBUG_LAYER=1); skipped by each test on a machine without an adapter at the floor"
+            set -- env MTL_DEBUG_LAYER=1 cargo test -p t3dd_gpu_metal ;;
         release)
             description="the release profile compiles"
             set -- cargo build --workspace --release ;;

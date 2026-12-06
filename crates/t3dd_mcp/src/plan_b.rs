@@ -1146,6 +1146,8 @@ const HTTP_METHOD_NOT_ALLOWED: u16 = 405;
 fn json_reply(status: u16, body: Vec<u8>) -> HttpReply {
     HttpReply {
         status,
+        // The type of the transport HTTP of MCP, not of a route of the commands
+        // (`t3dd_command::JSON_MEDIA_TYPE`): the two may part.
         content_type: Some("application/json"),
         body,
     }

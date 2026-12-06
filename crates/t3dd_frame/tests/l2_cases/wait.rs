@@ -223,6 +223,32 @@ fn wake_before_wait_returns_at_once() {
     });
 }
 
+/// The waits played after the helpers were asked to stop, each on a new waiter: a helper woken
+/// by the stop leaves before or after the next wait looks at it.
+const WAITS_AFTER_STOP: usize = 20;
+
+/// A wait after the helpers were asked to stop keeps its deadline on the conductor's thread:
+/// it hands it to no helper, which would leave without ending it and let the conductor sleep
+/// for ever.
+#[test]
+fn a_wait_after_the_stop_keeps_its_deadline() {
+    // `within` runs the conductor's thread apart and fails the test if a wait never returns.
+    within(|| {
+        let scheduler = match Scheduler::start(&config(1, None), &one_level(2)) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("{error}"),
+        };
+        let clock = scheduler.clock();
+        for _ in 0..WAITS_AFTER_STOP {
+            let mut waiter = helpers(&scheduler, 2, 16);
+            wait_for("both helpers free", || waiter.helpers_idle() == 2);
+            waiter.stop();
+            wait_to(&mut waiter, clock, Nanos(clock.now().0 + MS));
+            wait_for("the helpers ended", || waiter.helpers_ended());
+        }
+    });
+}
+
 /// Without a free helper, the conductor waits to its deadline on its own thread: three
 /// deadlines brought forward in a row are each kept (`frame.md` amendment 9, point 8).
 #[test]
