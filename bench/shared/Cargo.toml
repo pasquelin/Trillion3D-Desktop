@@ -25,8 +25,12 @@ kind = "tool"
 
 [features]
 # What the tests of the benches share (`test_support`): a level of CPU and the description of a
-# build made by hand, the check of a pinned profile against a manifest. A bench asks it in its
-# [dev-dependencies]: no build of a bench carries it.
+# build made by hand, the check of a pinned profile against a manifest. For the tests of the
+# benches only; no build of a measure ever has it. A bench asks it in its [dev-dependencies],
+# never in [dependencies] nor from a feature, and it turns on nothing. Two barriers: the code it
+# opens is under `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so a build
+# without the debug assertions holds none of it, even with the option on
+# (docs/regles/07-conventions-rust.md, « Les aides d'essai partagées entre crates »).
 test-support = []
 
 [dependencies]

@@ -64,7 +64,9 @@ mod load_limit;
 mod noise;
 mod profile;
 mod split_mix;
-#[cfg(any(test, feature = "test-support"))]
+// The aids the tests of the benches share, behind two barriers: the option `test-support`, which
+// only a `[dev-dependencies]` asks, and the debug assertions, which no build of a measure has.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub mod test_support;
 mod thermal;
 mod variables;

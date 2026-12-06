@@ -78,6 +78,36 @@ fn also_outside_the_tests() -> u32 {
     10 // refused: literal-in-expression
 }
 
+#[cfg(feature = "test-support")]
+fn an_aid_without_the_tests() -> u32 {
+    11 // refused: literal-in-expression
+}
+
+#[cfg(all(feature = "test-support", debug_assertions))]
+fn an_aid_with_its_barriers_without_the_tests() -> u32 {
+    12 // refused: literal-in-expression
+}
+
+#[cfg(any(test, feature = "test-supports"))]
+fn an_aid_of_a_neighbouring_name() -> u32 {
+    13 // refused: literal-in-expression
+}
+
+#[cfg(any(test, all(feature = "test-support", unix)))]
+fn an_aid_behind_another_barrier() -> u32 {
+    14 // refused: literal-in-expression
+}
+
+#[cfg(any(test, all(feature = "test-support", debug_assertions, unix)))]
+fn an_aid_behind_three_barriers() -> u32 {
+    15 // refused: literal-in-expression
+}
+
+#[cfg(any(feature = "test-support", all(feature = "test-support", debug_assertions)))]
+fn an_aid_whose_any_forgets_the_tests() -> u32 {
+    16 // refused: literal-in-expression
+}
+
 mod inline {
     pub fn deep() -> u64 {
         1_000 // refused: literal-in-expression

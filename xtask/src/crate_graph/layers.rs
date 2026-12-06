@@ -21,8 +21,13 @@
 //!
 //! A crate replaced through the `paths` key of the configuration of Cargo appears in
 //! neither: the check of `cargo_paths` refuses the key itself.
+//!
+//! One edge is left out of the search of the cycles: the dependency of tests of a crate on
+//! itself that turns on its option `test-support` alone (`test_support`).
 
-use crate::workspace::{DeclaredLayer, Edge, Workspace};
+use std::collections::BTreeSet;
+
+use crate::workspace::{DeclaredLayer, DependencyKind, Edge, Workspace};
 
 use super::read::{Declarations, ENGINE_DIRECTORY};
 use super::violation::Violation;
@@ -47,10 +52,12 @@ pub struct LayerCounts {
 }
 
 /// Compares the workspace with the declarations, and adds what breaks the layers to
-/// `violations`. Reads nothing: everything is given.
+/// `violations`; the edge of tests of each member of `self_tests` to itself is no cycle.
+/// Reads nothing: everything is given.
 pub fn check(
     workspace: &Workspace,
     declarations: &Declarations,
+    self_tests: &BTreeSet<&str>,
     violations: &mut Vec<Violation>,
 ) -> LayerCounts {
     let (table, map) = (&declarations.table, &declarations.map);
@@ -164,7 +171,16 @@ pub fn check(
         }
     }
 
-    for cycle in find_cycles(members.len(), &edges) {
+    let circling: Vec<Edge> = edges
+        .iter()
+        .copied()
+        .filter(|edge| {
+            !(edge.from == edge.to
+                && edge.kind == DependencyKind::Development
+                && self_tests.contains(members[edge.from].name.as_str()))
+        })
+        .collect();
+    for cycle in find_cycles(members.len(), &circling) {
         violations.push(Violation::Cycle {
             path: cycle.into_iter().map(name_of).collect(),
         });
@@ -309,7 +325,7 @@ mod tests {
         declarations: &Declarations,
     ) -> (Vec<Violation>, LayerCounts) {
         let mut violations = Vec::new();
-        let counts = check(workspace, declarations, &mut violations);
+        let counts = check(workspace, declarations, &BTreeSet::new(), &mut violations);
         (violations, counts)
     }
 
