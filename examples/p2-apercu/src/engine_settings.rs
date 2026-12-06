@@ -1,7 +1,8 @@
 //! The engine's settings, as the window of settings shows them: the registry of settings
-//! (`t3dd_settings`) with every set the engine's crates declare, inscribed as the engine
-//! inscribes them at its start (the registry's own, the scheduler's, the engine's, the world's,
-//! the conductor's, then the project's and the scene's as a host passes them), frozen once at
+//! (`t3dd_settings`) with every set the engine's crates declare ([`inscribed`], the one list; a
+//! set left out is said with its reason in [`LEFT_OUT`]), inscribed as the engine inscribes them
+//! at its start (the registry's own, the scheduler's, the engine's, the world's, the conductor's,
+//! those of the modules of the engine, then the program's as a host passes them), frozen once at
 //! the opening, with the settings of the text of the controls (`controls.text.*`, which the
 //! editor's text follows, `t3dd_controls::text::Text::apply`). A line of the window reads a
 //! setting here by its name, and the commands
@@ -10,13 +11,14 @@
 
 use t3dd_base::{HostKind, HostProfile, ModuleName};
 use t3dd_controls::settings::TextValues;
+use t3dd_module::ModuleDefinition;
 use t3dd_reflect::{NumericRange, Reflect, VariantDesc};
 use t3dd_settings::commands::SETTING_MODULE;
 use t3dd_settings::{
-    Address, ClearRequest, ClearWhat, EntryValue, FieldIndex, Lookup, Position, ReplyOutcome,
-    ScalarKind, SettingKey, SettingKind, SettingSetValue, SettingTarget, SettingValue, Settings,
-    SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry, Source, VersionOut,
-    WriteRequest,
+    Address, ClearRequest, ClearWhat, DeclaredKey, EntryValue, FieldIndex, Lookup, Position,
+    ReplyOutcome, ScalarKind, SettingKey, SettingKind, SettingSetDecl, SettingSetValue,
+    SettingTarget, SettingValue, Settings, SettingsBatch, SettingsBuilder, SettingsEntry,
+    SettingsRegistry, Source, VersionOut, WriteRequest,
 };
 
 /// The modules the sets are inscribed for, as the engine inscribes them; the preview's own.
@@ -25,6 +27,110 @@ const ECS_MODULE: ModuleName = ModuleName("ecs");
 const FRAME_MODULE: ModuleName = ModuleName("frame");
 const CONTROLS_MODULE: ModuleName = ModuleName("controls");
 const PREVIEW_MODULE: ModuleName = ModuleName("preview");
+
+/// The module `gpu`, for its declarations alone: no realization, the editor opens no device
+/// through it.
+static GPU_MODULE: t3dd_gpu::GpuModule = t3dd_gpu::GpuModule::new(&[], None);
+
+/// The sets of settings the crates of the engine declare that the editor does not inscribe, each
+/// by its stable name, with its reason: every other set is in [`inscribed`], which the guard
+/// `every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out` holds to.
+pub(crate) const LEFT_OUT: [(&str, &str); 1] = [(
+    "controls.look_values",
+    "the look of the controls follows its settings with the lot E2 (docs/design/editeur.md §14.1)",
+)];
+
+/// What the editor inscribes in its registry: the sets of keys of the settings per key, declared
+/// first, and every set with the module it is inscribed for.
+pub(crate) struct Inscribed {
+    keys: Vec<(&'static str, Vec<DeclaredKey>)>,
+    pub(crate) sets: Vec<(ModuleName, &'static SettingSetDecl)>,
+}
+
+/// The one list of what the editor inscribes, as the engine inscribes it at its start: the
+/// registry's own sets and the scheduler's, the engine's, the world's, the conductor's, as their
+/// crates declare them; the sets of the modules of the engine (`gpu`, `input`, `link`, the host of
+/// the modules), as their declarations give them; those of the program (the project's, the
+/// scene's, the server of MCP's), each for the module its domain names; the preview's own, and
+/// the text of the controls. Each list is read from its crate, never copied. At the opening: it
+/// allocates.
+pub(crate) fn inscribed() -> Result<Inscribed, String> {
+    let each = |sets: &'static [&'static SettingSetDecl], module: ModuleName| {
+        sets.iter().map(move |set| (module, *set))
+    };
+    let mut keys = vec![
+        (
+            t3dd_engine::settings::foundation::JOURNAL_CHANNELS,
+            t3dd_engine::settings::foundation::journal_channel_keys(),
+        ),
+        // The families of systems of the host: none yet.
+        (t3dd_frame::FAMILY_KEYS, Vec::new()),
+    ];
+    let mut sets: Vec<(ModuleName, &'static SettingSetDecl)> =
+        each(t3dd_settings::SETTING_SETS, SETTING_MODULE)
+            .chain([(SETTING_MODULE, t3dd_settings::RegistrySettings::DECL)])
+            .chain(each(t3dd_tasks::TASK_SETS, t3dd_tasks::TASK_MODULE))
+            .chain(each(
+                t3dd_engine::settings::memory::MEMORY_SETS,
+                ENGINE_MODULE,
+            ))
+            .chain(each(
+                t3dd_engine::settings::foundation::FOUNDATION_SETS,
+                ENGINE_MODULE,
+            ))
+            .chain(each(
+                t3dd_engine::settings::build::BUILD_SETS,
+                ENGINE_MODULE,
+            ))
+            .chain(each(
+                t3dd_engine::settings::command::COMMAND_SETS,
+                ENGINE_MODULE,
+            ))
+            .chain(each(t3dd_ecs::settings::EcsSettings::SETS, ECS_MODULE))
+            .chain([(ECS_MODULE, t3dd_ecs::settings::EcsSpatialSettings::DECL)])
+            .chain(each(t3dd_frame::SETTING_SETS, FRAME_MODULE))
+            .collect();
+    let modules: [&dyn ModuleDefinition; 3] =
+        [&GPU_MODULE, &t3dd_input::MODULE, &t3dd_link::MODULE];
+    for module in modules {
+        let declared = module.declare().map_err(|error| error.to_string())?;
+        keys.extend(
+            declared
+                .keyed_sets()
+                .iter()
+                .map(|set| (set.name, set.keys.clone())),
+        );
+        sets.extend(
+            declared
+                .setting_sets()
+                .iter()
+                .map(|set| (module_of(set), *set)),
+        );
+    }
+    // The host of the modules: one value per module (`modules`), none named here.
+    let host = t3dd_module::ModuleStateSettings::DECL;
+    keys.extend(
+        host.settings
+            .iter()
+            .filter_map(|setting| setting.keys)
+            .map(|name| (name, Vec::new())),
+    );
+    let program = t3dd_project::SETTING_SETS
+        .iter()
+        .chain(t3dd_scene::settings::SceneDocumentSettings::SETS)
+        .copied()
+        .chain([host, t3dd_mcp::McpSettings::DECL]);
+    sets.extend(program.map(|set| (module_of(set), set)));
+    sets.push((PREVIEW_MODULE, PreviewSettings::DECL));
+    sets.push((CONTROLS_MODULE, TextValues::DECL));
+    Ok(Inscribed { keys, sets })
+}
+
+/// The module a set is inscribed for when its crate names none: the first segment of its
+/// domain, as the engine inscribes the sets a host passes.
+fn module_of(set: &SettingSetDecl) -> ModuleName {
+    ModuleName(set.domain.split('.').next().unwrap_or(set.domain))
+}
 
 /// Setting bound (preview.most_boxes): the most boxes a swarm takes, from `--swarm` as from the
 /// command that adds boxes: a world beyond would not fit the memory of a machine.
@@ -177,58 +283,15 @@ impl EngineSettings {
     pub(crate) fn open() -> Result<Self, String> {
         let failed = |what: &str, error: &dyn std::fmt::Display| format!("{what}: {error}");
         let mut builder = SettingsBuilder::new(&[], HostKind::Editor, HostProfile::Development);
-        for set in t3dd_settings::SETTING_SETS {
+        let inscribed = inscribed()?;
+        for (name, keys) in &inscribed.keys {
+            builder.declare_keys(*name, keys);
+        }
+        for (module, set) in inscribed.sets {
             builder
-                .add_set(SETTING_MODULE, set)
+                .add_set(module, set)
                 .map_err(|error| failed(set.type_name, &error))?;
         }
-        t3dd_tasks::declare_sets(&mut builder).map_err(|error| failed("task.*", &error))?;
-        builder.declare_keys(
-            t3dd_engine::settings::foundation::JOURNAL_CHANNELS,
-            &t3dd_engine::settings::foundation::journal_channel_keys(),
-        );
-        let engine = t3dd_engine::settings::memory::MEMORY_SETS
-            .iter()
-            .chain(t3dd_engine::settings::foundation::FOUNDATION_SETS)
-            .chain(t3dd_engine::settings::build::BUILD_SETS)
-            .chain(t3dd_engine::settings::command::COMMAND_SETS);
-        for set in engine {
-            builder
-                .add_set(ENGINE_MODULE, set)
-                .map_err(|error| failed(set.type_name, &error))?;
-        }
-        for set in t3dd_ecs::settings::EcsSettings::SETS {
-            builder
-                .add_set(ECS_MODULE, set)
-                .map_err(|error| failed(set.type_name, &error))?;
-        }
-        // Every set `frame.*`, as the engine's facade inscribes them: the families of systems of
-        // the host first, none yet.
-        builder.declare_keys(t3dd_frame::FAMILY_KEYS, &[]);
-        for set in t3dd_frame::SETTING_SETS {
-            builder
-                .add_set(FRAME_MODULE, set)
-                .map_err(|error| failed(set.type_name, &error))?;
-        }
-        // The sets of the program, each for the module its domain names, as the engine
-        // inscribes the sets a host passes.
-        for set in t3dd_project::SETTING_SETS
-            .iter()
-            .chain(t3dd_scene::settings::SceneDocumentSettings::SETS)
-        {
-            let module = set.domain.split('.').next().unwrap_or(set.domain);
-            builder
-                .add_set(ModuleName(module), set)
-                .map_err(|error| failed(set.type_name, &error))?;
-        }
-        builder
-            .add_set(PREVIEW_MODULE, PreviewSettings::DECL)
-            .map_err(|error| failed("preview.*", &error))?;
-        // The text of the controls the editor draws with; the look of the controls follows its
-        // settings with the lot that reads them (docs/design/editeur.md §14.1, E2).
-        builder
-            .add_set(CONTROLS_MODULE, TextValues::DECL)
-            .map_err(|error| failed("controls.text.*", &error))?;
         let (registry, _) = builder
             .freeze()
             .map_err(|error| failed("the registry of settings", &error))?;

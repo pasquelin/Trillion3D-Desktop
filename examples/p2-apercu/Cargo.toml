@@ -54,13 +54,22 @@ t3dd_math = { path = "../../crates/t3dd_math" }
 # The engine's registry of commands: every action of the window is one of its commands.
 t3dd_command = { path = "../../crates/t3dd_command" }
 # The engine's registry of settings, and the sets its crates declare (the scheduler, the world,
-# the conductor, the engine's own, the project's, the scene's): the window of settings reads and writes those settings.
+# the conductor, the engine's own, the project's, the scene's, those of the modules below): the
+# window of settings reads and writes those settings.
 t3dd_settings = { path = "../../crates/t3dd_settings" }
 t3dd_tasks = { path = "../../crates/t3dd_tasks" }
 t3dd_frame = { path = "../../crates/t3dd_frame" }
 t3dd_engine = { path = "../../crates/t3dd_engine" }
 t3dd_project = { path = "../../crates/t3dd_project" }
 t3dd_scene = { path = "../../crates/t3dd_scene" }
+# The sets of settings of the modules of the engine, read from their declarations: the host of
+# the modules, the gpu, the input, the entry point of a tool; and those of the server of MCP,
+# without its server on `rmcp` (the editor serves no MCP through it).
+t3dd_module = { path = "../../crates/t3dd_module" }
+t3dd_gpu = { path = "../../crates/t3dd_gpu" }
+t3dd_input = { path = "../../crates/t3dd_input" }
+t3dd_link = { path = "../../crates/t3dd_link" }
+t3dd_mcp = { path = "../../crates/t3dd_mcp", default-features = false }
 # The controls of the interface, each written once (DEC-265): its fields, lists, menus, tabs, their
 # drawing, their text and icons (docs/design/editeur.md §3.2, lot E1b).
 t3dd_controls = { path = "../../crates/t3dd_controls" }

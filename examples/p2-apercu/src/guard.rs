@@ -20,6 +20,13 @@
 //! laid by the file itself). It sees those signs only: a second list written with other words, a
 //! search written without comparing small letters, a second component of another sort (a button,
 //! a line) escape it.
+//!
+//! A third guard reads the sources of every crate of the engine (but their tests and their
+//! comments) for the sets of settings they declare (a structure marked `#[settings(…)]`, by the
+//! stable name its `#[reflect(name = …)]` gives it), and fails, naming the set, when one is
+//! neither in the list the editor inscribes (`engine_settings::inscribed`) nor left out with its
+//! reason (`engine_settings::LEFT_OUT`): a set added to the engine shows in the editor, or is said
+//! not to. A set whose stable name it cannot read fails it too, with its file.
 
 use std::path::Path;
 
@@ -407,4 +414,102 @@ fn the_guard_reads_the_code_after_a_module_of_tests_in_the_middle_of_a_file() {
                   fn c(canvas: &mut Canvas) {\n    canvas.fill(0, 0, 1, 1, ink);\n}\n\
                   #[cfg(test)]\nmod more;\nfn d() { text.icon(canvas, icon, x, y, side, ink); }";
     assert_eq!(found(source), [".fill(", "text.icon("]);
+}
+
+/// The stable names of the sets of settings `source` declares, read as [`read`] reads it (without
+/// its comments, its tests nor its spaces): each `#[settings(domain…` with the name the
+/// `#[reflect(name = "…")]` before it gives; `None` for a set whose name is not read there.
+fn sets_declared(source: &str) -> Vec<Option<String>> {
+    const SET: &str = "#[settings(domain=";
+    const REFLECT: &str = "#[reflect(";
+    const NAME: &str = "name=\"";
+    let mut names = Vec::new();
+    let mut past = 0;
+    while let Some(at) = source[past..].find(SET).map(|at| past + at) {
+        let before = &source[past..at];
+        let name = before
+            .rfind(REFLECT)
+            .map(|reflect| &before[reflect + REFLECT.len()..])
+            .and_then(|attribute| attribute.strip_prefix(NAME))
+            .and_then(|named| named.split('"').next())
+            .map(str::to_owned);
+        names.push(name);
+        past = at + SET.len();
+    }
+    names
+}
+
+#[test]
+fn every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out() {
+    let inscribed = match crate::engine_settings::inscribed() {
+        Ok(inscribed) => inscribed,
+        Err(message) => panic!("{message}"),
+    };
+    let named = |name: &str| {
+        inscribed.sets.iter().any(|(_, set)| set.type_name == name)
+            || crate::engine_settings::LEFT_OUT
+                .iter()
+                .any(|(left, _)| *left == name)
+    };
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates");
+    let entries = match std::fs::read_dir(&crates) {
+        Ok(entries) => entries,
+        Err(error) => panic!("{}: {error}", crates.display()),
+    };
+    let tests = |named: &str| named.ends_with("tests.rs") || named.ends_with("tests");
+    let mut declared = Vec::new();
+    for entry in entries.flatten() {
+        let folder = entry.path().join("src");
+        // The derivations' own crates write the attributes they read, as texts.
+        let derives = entry.file_name().to_string_lossy().ends_with("_macros");
+        if derives || !folder.is_dir() {
+            continue;
+        }
+        let mut files = Vec::new();
+        sources(&folder, "", tests, &mut files);
+        for (name, path) in files {
+            let source = std::fs::read_to_string(&path).unwrap_or_default();
+            for set in sets_declared(&read(&source)) {
+                declared.push((
+                    format!("{}/{name}", entry.file_name().to_string_lossy()),
+                    set,
+                ));
+            }
+        }
+    }
+    assert!(
+        declared
+            .iter()
+            .any(|(_, set)| set.as_deref() == Some("gpu.settings")),
+        "the sets of the crates are read: {declared:?}"
+    );
+    let missing: Vec<_> = declared
+        .iter()
+        .filter(|(_, set)| !set.as_deref().is_some_and(named))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "sets of the engine the editor neither inscribes nor leaves out with a reason \
+         (engine_settings::inscribed, engine_settings::LEFT_OUT): {missing:?}"
+    );
+    // Each set left out is still declared: one inscribed since leaves the list.
+    for (left, _) in crate::engine_settings::LEFT_OUT {
+        let still = declared.iter().any(|(_, set)| set.as_deref() == Some(left));
+        let inscribed = inscribed.sets.iter().any(|(_, set)| set.type_name == left);
+        assert!(still && !inscribed, "{left} is left out for nothing");
+    }
+}
+
+#[test]
+fn the_third_guard_reads_the_name_of_a_set_and_not_one_in_a_comment_nor_a_test() {
+    let source = "#[derive(Settings, Reflect)]\n#[reflect(\n    name = \"a.settings\",\n    version = 1,\n)]\n\
+                  #[settings(domain = \"a\", group = none)]\npub struct A {}\n\
+                  /// #[reflect(name = \"doc.settings\")]\n/// #[settings(domain = \"doc\")]\n\
+                  #[derive(Settings)]\n#[settings(domain = \"b\", group = none)]\npub struct B {}\n\
+                  #[cfg(test)]\nmod tests {\n    #[reflect(name = \"t.settings\")]\n    \
+                  #[settings(domain = \"t\")]\n    struct T {}\n}\n";
+    assert_eq!(
+        sets_declared(&read(source)),
+        [Some("a.settings".to_owned()), None]
+    );
 }
