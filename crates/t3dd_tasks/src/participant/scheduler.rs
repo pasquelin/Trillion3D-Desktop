@@ -283,6 +283,11 @@ impl SchedulerControl {
                 .store(u32::from(domain), Ordering::Relaxed);
             spawn_worker(shared, place, family, placed_on)?;
             started += 1;
+            // The first worker of service, the keeper of time among its family, comes with the
+            // timekeeper that wakes it at its deadline (amendment 38): once.
+            if family == Family::Service {
+                crate::sleep::spawn_timekeeper(shared);
+            }
         }
         if started < count {
             return Err(TaskError::TooManyThreads {
@@ -1618,6 +1623,8 @@ impl Scheduler {
         // leave a worker of service seen at rest, which goes back to work not seeing the stop.
         // Written again, it changes nothing.
         write_stop::<Hardware>(&shared.stopping);
+        // The timekeeper sees the stop and leaves.
+        crate::sleep::wake_timekeeper(shared);
         let first = !self.stopped.swap(true, Ordering::AcqRel);
         if first {
             // After the stop and its barrier: the priming tasks leave the table.

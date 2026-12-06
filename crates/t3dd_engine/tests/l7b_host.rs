@@ -1996,3 +1996,112 @@ fn a_host_with_a_conductor_ends_its_registry_here_when_service_helps_frame() {
         .unwrap_or_else(|| panic!("the stop said what it did"));
     assert!(stop.registry_ended_here, "{stop:?}");
 }
+
+/// Fixed (test, `core.md` amendment 35 point 5 (g)): the interval of the reading of the pressure
+/// in the test of the rest: the lowest the setting admits.
+const REST_POLL_MS: u64 = 50;
+
+/// Fixed (test): the records the test writes at the opening of each rest, at `warning`.
+const REST_RECORDS: u32 = 3;
+
+/// The rest after each call of the test (g), both sources of its wakes on: three records
+/// written at its opening, the reading of the pressure falling during it. Its waits, and the
+/// readings that fell.
+fn a_rest_with_its_sources(registry: &Registry) -> Result<(u64, u64), String> {
+    let (armed, fired) = timers(registry)?;
+    if armed != 1 {
+        return Err(format!(
+            "{armed} timers armed at the opening of the rest: only the reading of the pressure is waited: {}",
+            answer(registry, "task.timer.list", "{}").unwrap_or_default()
+        ));
+    }
+    let (opened, _, _) = ran_counts(registry)?;
+    for _ in 0..REST_RECORDS {
+        t3dd_journal::journal!(warn, "test.rest", "a record written at rest");
+    }
+    std::thread::sleep(IDLE_REST);
+    let (closed, _, _) = ran_counts(registry)?;
+    let (_, fired_after) = timers(registry)?;
+    Ok((closed - opened, fired_after - fired))
+}
+
+/// The bound of the rests holds with both its sources on (`core.md` amendment 35 point 5 (g)):
+/// after each call of the test (e), a rest of `IDLE_REST` where three records are written to
+/// the journal at its opening and the reading of the pressure falls every `REST_POLL_MS`, costs
+/// at most `REST_WAITS_MOST` waits, and no lot of service for nothing.
+fn a_rest_with_its_sources_costs_at_most_two_waits_at(class: &str) {
+    let _alone = alone();
+    let project = Project::new(Some(&format!(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_class\" = \"{class}\"\n"
+    )));
+    let poll = format!("--set=memory.pressure.poll_interval_ms={REST_POLL_MS}");
+    let (mut engine, lent, _) = watched(
+        &project,
+        &[poll.as_str(), "--set=memory.pressure.idle_backoff_factor=1"],
+    );
+    let calls = calls_of(
+        "watcher",
+        r#"{"name":"watcher"}"#,
+        r#"{"name":"watcher","cascade":false}"#,
+    );
+    let driver = std::thread::spawn(move || {
+        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            at_rest(&lent)?;
+            let (_, idle_before, _) = ran_counts(&lent)?;
+            let mut rests = Vec::new();
+            for call in calls {
+                let _counted = waits_of_a_call(&lent, call, false)?;
+                at_rest(&lent)?;
+                rests.push((call.0, a_rest_with_its_sources(&lent)?));
+            }
+            let (_, idle_after, _) = ran_counts(&lent)?;
+            Ok::<_, String>((rests, idle_after - idle_before))
+        }))
+        .unwrap_or_else(|_| Err(String::from("the driver failed")));
+        let _stop = lent.call(&mut person(), CallRequest::json("engine.stop", "{}"));
+        found
+    });
+    let run = engine
+        .run()
+        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
+    let found = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
+    let _report = engine.stop();
+    let (rests, idle) = found.unwrap_or_else(|said| panic!("{said}"));
+    let rest_ms = u64::try_from(IDLE_REST.as_millis()).unwrap_or(u64::MAX);
+    for (name, (waits, fired)) in &rests {
+        assert!(
+            *fired >= rest_ms / REST_POLL_MS - 2,
+            "the reading of the pressure fell {fired} times in the rest after {name}: {rests:?}"
+        );
+        assert!(
+            *waits <= REST_WAITS_MOST,
+            "the rest after {name}: {waits} waits, at most {REST_WAITS_MOST}: {rests:?}"
+        );
+    }
+    assert_eq!(idle, 0, "lots of service for nothing");
+}
+
+/// The bound of the rests, the workers of service at the class `standard`.
+#[test]
+fn a_rest_with_its_sources_costs_at_most_two_waits() {
+    a_rest_with_its_sources_costs_at_most_two_waits_at("standard");
+}
+
+/// The same at the class `economy`: the timekeeper, at its own class, keeps the reading of the
+/// pressure on time (`ordonnanceur.md` amendment 38).
+#[test]
+fn a_rest_with_its_sources_costs_at_most_two_waits_in_economy() {
+    a_rest_with_its_sources_costs_at_most_two_waits_at("economy");
+}
+
+/// The timers armed and those fired of the scheduler of `registry`, as `task.status` says them.
+fn timers(registry: &Registry) -> Result<(u64, u64), String> {
+    let status =
+        answer(registry, "task.status", "{}").ok_or_else(|| String::from("task.status waits"))?;
+    let read = |name: &str| {
+        count_of(&status["result"][name])
+            .ok_or_else(|| format!("task.status says {name}: {status}"))
+    };
+    Ok((read("timers_armed")?, read("timers_fired")?))
+}

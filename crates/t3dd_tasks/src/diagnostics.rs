@@ -1403,6 +1403,7 @@ fn kind_name(kind: ThreadKind) -> String {
         ThreadKind::Dedicated(DedicatedRole::Peripheral { clock: true }) => {
             "dedicated:peripheral_clock".to_owned()
         }
+        ThreadKind::Timekeeper => "timekeeper".to_owned(),
     }
 }
 

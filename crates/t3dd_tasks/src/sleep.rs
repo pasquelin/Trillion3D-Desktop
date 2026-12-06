@@ -109,6 +109,13 @@ pub(crate) struct Sleep {
     pub(crate) calibration: AtomicRefCell<Option<SpinCalibration>>,
     /// The ball the two workers of the calibration throw.
     ball: CacheAligned<AtomicU32>,
+    /// The thread of the timekeeper (amendment 38): it sleeps until the deadline at a class
+    /// whose timers the system does not delay, and wakes the keeper of time then. None before
+    /// it runs, and where the provider gives no thread: the keeper sleeps until its deadline
+    /// itself.
+    timekeeper: std::sync::OnceLock<std::thread::Thread>,
+    /// Whether the thread of the timekeeper was asked of the provider: once per scheduler.
+    timekeeper_asked: core::sync::atomic::AtomicBool,
     /// Tests only: the calls to `hand_over_time`, whether they woke anybody or not.
     #[cfg(test)]
     pub(crate) hand_overs: AtomicU64,
@@ -127,6 +134,8 @@ impl Sleep {
             wake_cost_ns: AtomicU64::new(0),
             calibration: AtomicRefCell::new(None),
             ball: CacheAligned(AtomicU32::new(BALL_IDLE)),
+            timekeeper: std::sync::OnceLock::new(),
+            timekeeper_asked: core::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             hand_overs: AtomicU64::new(0),
         }
@@ -425,14 +434,114 @@ pub(crate) fn park(shared: &Shared, place: usize, may_keep_time: bool) -> bool {
         std::thread::park();
         return false;
     };
-    let now = shared.clock.now();
-    if deadline > now {
-        std::thread::park_timeout(core::time::Duration::from_nanos(
-            deadline.saturating_since(now).0,
-        ));
+    if let Some(timekeeper) = shared.sleep.timekeeper.get() {
+        // The timekeeper keeps the deadline, at a class whose timers the system does not
+        // delay: told that a keeper waits, it wakes this one at the deadline (amendment 38).
+        // A worker of service of a low class never sleeps on a timer of its own.
+        timekeeper.unpark();
+        std::thread::park();
+    } else {
+        let now = shared.clock.now();
+        if deadline > now {
+            std::thread::park_timeout(core::time::Duration::from_nanos(
+                deadline.saturating_since(now).0,
+            ));
+        }
     }
     shared.sleep.leave_keeper(place);
     true
+}
+
+/// Fixed (structure): the name of the thread of the timekeeper, as `task.thread.list` says it.
+pub(crate) const TIMEKEEPER_THREAD: &str = "t3dd-timekeeper";
+
+/// The body of the thread of the timekeeper (amendment 38): at the class `standard`, it sleeps
+/// until the deadline while a keeper of time waits for it, wakes that keeper at the deadline,
+/// and does nothing else; without a keeper or a deadline, it sleeps until told. It leaves at
+/// the stop, which wakes it.
+pub(crate) fn keep_the_time(shared: &Shared) {
+    let _ = shared.sleep.timekeeper.set(std::thread::current());
+    loop {
+        if shared.stopping.load(Ordering::Acquire) {
+            return;
+        }
+        let keeper = shared.sleep.keeper.load(Ordering::Acquire);
+        let place = keeper
+            .checked_sub(1)
+            .and_then(|place| usize::try_from(place).ok());
+        match (place, shared.sleep.deadline()) {
+            (Some(place), Some(at)) => {
+                let now = shared.clock.now();
+                if at <= now {
+                    unpark_participant(shared, place);
+                    // Until the next keeper of time, which tells it.
+                    std::thread::park();
+                } else {
+                    std::thread::park_timeout(core::time::Duration::from_nanos(
+                        at.saturating_since(now).0,
+                    ));
+                }
+            }
+            _ => std::thread::park(),
+        }
+    }
+}
+
+/// Starts the thread of the timekeeper, where the provider gives threads: listed with its role
+/// and its class, `standard`, asked and read back. Refused, nothing is lost: each keeper of time
+/// sleeps until its deadline itself, as where no thread exists.
+pub(crate) fn spawn_timekeeper(shared: &std::sync::Arc<Shared>) {
+    use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
+    use t3dd_topology::{ReadBack, ThreadClass};
+    if shared.provider.max_threads() == 0
+        || shared.sleep.timekeeper_asked.swap(true, Ordering::AcqRel)
+    {
+        return;
+    }
+    let stack = crate::participant::lock(&shared.creation).stack_bytes[Family::Service.index()];
+    let Ok(enlisted) = shared.threads.enlist(ThreadRecord {
+        name: TIMEKEEPER_THREAD.to_owned(),
+        kind: ThreadKind::Timekeeper,
+        requested: ThreadClass::Standard,
+        read_back: ReadBack::NotReadable,
+        state: ThreadState::Ok,
+        stack_bytes: Some(stack),
+        occupancy: CoreOccupancy::Sleeping,
+        participant: None,
+        pinned: PinState::NotAsked,
+        slack_refused: false,
+        refusal: None,
+        fallback: None,
+    }) else {
+        return;
+    };
+    let (owned, at) = (std::sync::Arc::clone(shared), enlisted.at);
+    let spawned = shared.provider.spawn(
+        TIMEKEEPER_THREAD,
+        stack,
+        Box::new(move || {
+            let read_back = t3dd_topology::apply_class_to_current_thread(ThreadClass::Standard)
+                .map_or_else(
+                    |_| t3dd_topology::current_thread_class(),
+                    |report| report.read_back,
+                );
+            owned
+                .threads
+                .update(at, |record| record.read_back = read_back);
+            keep_the_time(&owned);
+            owned.threads.release(at);
+        }),
+    );
+    if spawned.is_err() {
+        shared.threads.release(at);
+    }
+}
+
+/// Wakes the thread of the timekeeper, if it runs: the stop, which it then sees.
+pub(crate) fn wake_timekeeper(shared: &Shared) {
+    if let Some(timekeeper) = shared.sleep.timekeeper.get() {
+        timekeeper.unpark();
+    }
 }
 
 /// Spins until `has_work` says so or `spin` is spent, reading the clock every
