@@ -792,7 +792,7 @@ fn texts_shown(source: &str) -> Vec<String> {
                 .chars()
                 .all(|one| one.is_ascii_uppercase());
             let lettered = plain.chars().any(char::is_alphabetic);
-            let worded = plain.contains(' ') || plain.chars().any(|one| !one.is_ascii());
+            let worded = plain.contains(' ') || !plain.is_ascii();
             let aside = TEXTS_NOT_SHOWN.iter().any(|(said, _)| *said == text);
             if lettered && worded && !keys && !aside {
                 found.push(text.to_owned());
