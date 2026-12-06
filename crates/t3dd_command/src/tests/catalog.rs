@@ -29,6 +29,7 @@ fn the_names_the_surfaces_read_are_commands_of_the_foundation() {
         crate::JOB_WAIT,
         crate::JOB_CANCEL,
         crate::EVENT_READ,
+        crate::EVENT_LIST_TOPICS,
         crate::CONFIRMATION_LIST,
         crate::CALL_BY_NAME,
         crate::RUN_BATCH,
@@ -97,8 +98,9 @@ fn openapi_body_is_the_arguments() -> Outcome {
     )?)?;
     for decl in registry.decls() {
         let described: serde_json::Value = serde_json::from_slice(registry.describe(decl.name)?)?;
-        let body = &openapi["paths"][format!("{}{}", crate::COMMANDS_ROUTE, decl.name)]["post"]["requestBody"]
-            ["content"][crate::JSON_MEDIA_TYPE]["schema"];
+        let path = format!("{}{}", crate::COMMANDS_ROUTE, decl.name);
+        let body = &openapi["paths"][path]["post"]["requestBody"]["content"]
+            [crate::JSON_MEDIA_TYPE]["schema"];
         assert_eq!(
             *body,
             crate::schema::nested_schema(described["input_schema"].clone()),

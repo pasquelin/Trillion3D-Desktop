@@ -47,8 +47,6 @@ pub(crate) const EVENTS_URI: &str = "t3dd://events/";
 const AFTER_QUERY: &str = "?after=";
 /// The type of the text of the resource of a topic: the page of `event.read`, as JSON.
 pub(crate) const EVENTS_MIME_TYPE: &str = "application/json";
-/// The command that lists the topics of events.
-pub(crate) const LIST_TOPICS: &str = "event.list_topics";
 /// The key of the `_meta` of a message of a stream that names its subscription.
 const META_SUBSCRIPTION_ID: &str = "io.modelcontextprotocol/subscriptionId";
 

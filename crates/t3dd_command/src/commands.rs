@@ -42,6 +42,9 @@ pub const JOB_CANCEL: &str = "job.cancel";
 /// The name of `event.read`: the command whose answer is a stream.
 pub const EVENT_READ: &str = "event.read";
 
+/// The name of `event.list_topics`, which MCP reads for the resources of the topics.
+pub const EVENT_LIST_TOPICS: &str = "event.list_topics";
+
 /// The name of `confirmation.list`, which a surface names to a person who must confirm.
 pub const CONFIRMATION_LIST: &str = "confirmation.list";
 

@@ -249,9 +249,9 @@ pub(crate) fn describe(entry: &CatalogEntry<'_>, texts: bool) -> Value {
         map.insert("gesture".to_owned(), Value::from(gesture));
     }
     let input = crate::schema::args_schema_of(decl, SchemaStyle { texts });
-    map.insert("input_schema".to_owned(), input);
+    map.insert(CatalogSchema::Input.key().to_owned(), input);
     map.insert(
-        "result_schema".to_owned(),
+        CatalogSchema::Result.key().to_owned(),
         schema_of(decl.result, SchemaStyle { texts }),
     );
     map.insert("hints".to_owned(), mcp_hints(decl));

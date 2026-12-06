@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use t3dd_base::PERMILLE;
-use t3dd_command::{CALL_BY_NAME, CONFIRMATION_LIST, EVENT_READ, JOB_CANCEL, RUN_BATCH, codes};
+use t3dd_command::{
+    CALL_BY_NAME, CONFIRMATION_LIST, EVENT_LIST_TOPICS, EVENT_READ, JOB_CANCEL, RUN_BATCH, codes,
+};
 
 use crate::host::{HostCall, McpHost, TraceContext};
 use crate::pages::{Catalogue, Page, UnknownCursor};
@@ -20,8 +22,8 @@ use crate::result::{Bounded, ToolAnswer, mirror};
 use crate::settings::{McpSettings, PagesInSession, TextMirror};
 use crate::settings_inbox::{Posted, SettingsInbox};
 use crate::subscriptions::{
-    EVENTS_MIME_TYPE, LIST_TOPICS, OPENED_NOW, Opening, Stream, Subscriptions, WatchPace,
-    WatchRead, beyond, number_of, past_bound, read_args, topic_of,
+    EVENTS_MIME_TYPE, OPENED_NOW, Opening, Stream, Subscriptions, WatchPace, WatchRead, beyond,
+    number_of, past_bound, read_args, topic_of,
 };
 
 /// The revision of MCP this server aims at: sessionless, `server/discover`, metadata in each
@@ -855,7 +857,7 @@ impl McpServer {
         }
         let call = PreparedCall::of_resources(
             id,
-            LIST_TOPICS,
+            EVENT_LIST_TOPICS,
             String::from("{}"),
             latest,
             Reply::Topics {

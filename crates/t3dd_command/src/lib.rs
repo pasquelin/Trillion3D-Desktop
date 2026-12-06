@@ -119,8 +119,8 @@ pub use catalog::{
     take_catalog_commands, texts_present,
 };
 pub use commands::{
-    COMMAND_DESCRIBE, COMMAND_LIST, COMMAND_SEARCH, CONFIRMATION_LIST, CORE_SET, EVENT_READ,
-    JOB_CANCEL, JOB_WAIT, JobReport, NoArgs, NoResult, SESSION_INFO,
+    COMMAND_DESCRIBE, COMMAND_LIST, COMMAND_SEARCH, CONFIRMATION_LIST, CORE_SET, EVENT_LIST_TOPICS,
+    EVENT_READ, JOB_CANCEL, JOB_WAIT, JobReport, NoArgs, NoResult, SESSION_INFO,
 };
 pub use context::{
     CallSite, ControlCtx, DestroyCtx, EditCtx, ExternalCtx, JobCtx, ObserveCtx, PersistCtx,
