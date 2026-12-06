@@ -74,13 +74,13 @@ t3dd_math = { path = "../t3dd_math" }
 # The engine's registry of commands: every action of the window is one of its commands.
 t3dd_command = { path = "../t3dd_command" }
 # The engine's registry of settings, and the sets its crates declare (the scheduler, the world,
-# the conductor, the engine's own, the project's, the scene's, those of the modules below): the
+# the conductor, the engine's own, the scene's, those of the modules below; not the project's,
+# whose tool t3dd_project no host links, docs/design/editeur.md §3.14): the
 # window of settings reads and writes those settings.
 t3dd_settings = { path = "../t3dd_settings" }
 t3dd_tasks = { path = "../t3dd_tasks" }
 t3dd_frame = { path = "../t3dd_frame" }
 t3dd_engine = { path = "../t3dd_engine" }
-t3dd_project = { path = "../t3dd_project" }
 t3dd_scene = { path = "../t3dd_scene" }
 # The sets of settings of the modules of the engine, read from their declarations: the host of
 # the modules, the gpu, the input, the entry point of a tool; and those of the server of MCP,

@@ -10850,7 +10850,8 @@ mod tests {
 
     #[test]
     fn the_layout_kept_is_taken_back_and_one_unreadable_leaves_the_opening_s_and_says_so() {
-        let folder = std::env::temp_dir().join(format!("t3dd-editor-layout-{}", std::process::id()));
+        let folder =
+            std::env::temp_dir().join(format!("t3dd-editor-layout-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&folder);
         let path = folder.join(crate::layout::FILE_NAME);
         let mut events = EventsLog::default();

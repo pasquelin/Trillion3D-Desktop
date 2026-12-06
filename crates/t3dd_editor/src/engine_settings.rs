@@ -36,10 +36,25 @@ static GPU_MODULE: t3dd_gpu::GpuModule = t3dd_gpu::GpuModule::new(&[], None);
 /// by its stable name, with its reason: every other set is in [`inscribed`], which the guard
 /// `every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out` holds to, the one reader.
 #[cfg(test)]
-pub(crate) const LEFT_OUT: [(&str, &str); 1] = [(
-    "controls.look_values",
-    "the look of the controls follows its settings with the lot E2 (docs/design/editeur.md §14.1)",
-)];
+pub(crate) const LEFT_OUT: [(&str, &str); 7] = [
+    (
+        "controls.look_values",
+        "the look of the controls follows its settings with the lot E2 (docs/design/editeur.md §14.1)",
+    ),
+    ("project.build_mark_settings", PROJECT_LEFT_OUT),
+    ("project.presence_settings", PROJECT_LEFT_OUT),
+    ("project.create_settings", PROJECT_LEFT_OUT),
+    ("project.cargo_settings", PROJECT_LEFT_OUT),
+    ("project.rustc_settings", PROJECT_LEFT_OUT),
+    ("project.vcs_settings", PROJECT_LEFT_OUT),
+];
+
+/// Why the sets of the tool `t3dd_project` are left out: a tool no host links (docs/design/core.md
+/// §3.2), which the editor does not link either; its sets wait for their declaration in a crate a
+/// host links (docs/design/editeur.md §3.14, the demand to core.md of §13.5).
+#[cfg(test)]
+const PROJECT_LEFT_OUT: &str = "declared by the tool t3dd_project, which no host links: they wait \
+                                for a crate a host links (docs/design/editeur.md §3.14)";
 
 /// What the editor inscribes in its registry: the sets of keys of the settings per key, declared
 /// first, and every set with the module it is inscribed for.
@@ -54,12 +69,12 @@ pub(crate) struct Inscribed {
 
 /// The one list of what the editor inscribes, as the engine inscribes it at its start: the
 /// sets of the crate of the registry (the registry's own settings, `setting.*`, the builder of
-/// the registry declares itself, never here) and the scheduler's, the engine's, the world's, the conductor's, as their
-/// crates declare them; the sets of the modules of the engine (`gpu`, `input`, `link`, the host of
-/// the modules), as their declarations give them; those of the program (the project's, the
-/// scene's, the server of MCP's), each for the module its domain names; the preview's own, and
-/// the text of the controls. Each list is read from its crate, never copied. At the opening: it
-/// allocates.
+/// the registry declares itself, never here) and the scheduler's, the engine's, the world's, the
+/// conductor's, as their crates declare them; the sets of the modules of the engine (`gpu`,
+/// `input`, `link`, the host of the modules), as their declarations give them; those of the
+/// program (the scene's, the server of MCP's; not the project's, `LEFT_OUT`), each for the module
+/// its domain names; the preview's own, and the text of the controls. Each list is read from its
+/// crate, never copied. At the opening: it allocates.
 pub(crate) fn inscribed() -> Result<Inscribed, String> {
     let each = |sets: &'static [&'static SettingSetDecl], module: ModuleName| {
         sets.iter().map(move |set| (module, *set))
@@ -122,9 +137,8 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
             .filter_map(|setting| setting.keys)
             .map(|name| (name, Vec::new())),
     );
-    let program = t3dd_project::SETTING_SETS
+    let program = t3dd_scene::settings::SceneDocumentSettings::SETS
         .iter()
-        .chain(t3dd_scene::settings::SceneDocumentSettings::SETS)
         .copied()
         .chain([host, t3dd_mcp::McpSettings::DECL]);
     sets.extend(program.map(|set| (module_of(set), set)));
