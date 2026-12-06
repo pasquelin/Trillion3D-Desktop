@@ -8,25 +8,14 @@
 use t3dd_reflect::Reflect;
 use t3dd_settings::Settings;
 
+use t3dd_math::color::{TransferCurve, TransferMath};
+
 use crate::canvas::{mix, rgb_word};
 use crate::settings::LookValues;
 
 /// Fixed (standard): the contrast a word needs over what it is written on, WCAG 2.2 level AA for
 /// a text of a normal size (success criterion 1.4.3).
 const AA_NORMAL_TEXT: f64 = 4.5;
-
-/// Fixed (standard): the value of a channel of sRGB below which it is linear (WCAG 2.2, the
-/// relative luminance, after IEC 61966-2-1).
-const SRGB_LINEAR_BELOW: f64 = 0.040_45;
-/// Fixed (standard): the slope of a channel of sRGB where it is linear (IEC 61966-2-1).
-const SRGB_LINEAR_SLOPE: f64 = 12.92;
-/// Fixed (standard): the offset of the curve of sRGB, `((c + 0.055) / 1.055) ^ 2.4`
-/// (IEC 61966-2-1).
-const SRGB_OFFSET: f64 = 0.055;
-/// Fixed (standard): the scale of the curve of sRGB (IEC 61966-2-1).
-const SRGB_SCALE: f64 = 1.055;
-/// Fixed (standard): the exponent of the curve of sRGB (IEC 61966-2-1).
-const SRGB_GAMMA: f64 = 2.4;
 
 /// Fixed (standard): the weights of red, green and blue in the relative luminance (WCAG 2.2,
 /// ITU-R BT.709).
@@ -37,6 +26,13 @@ const CONTRAST_FLARE: f64 = 0.05;
 
 /// Fixed (format): the highest value of a channel of eight bits.
 const CHANNEL_MOST: f64 = 255.0;
+
+/// Fixed (math): the half of a luminance, which parts a dark backdrop from a light one.
+const LUMINANCE_HALF: f64 = 0.5;
+
+/// Fixed (format): the steps an ink walks from the accent towards white or black, the last one
+/// reaching it.
+const INK_STEPS: u32 = 100;
 
 /// Fixed (format): white, written `0xRRGGBB`.
 const WHITE: u32 = 0xff_ff_ff;
@@ -255,11 +251,19 @@ impl LookValues {
             values.field_fold_row = compact.field_fold_row;
             values.field_yield_row = compact.field_yield_row;
         }
+        // An accent picked derives the members of its family a person left at their default; one
+        // they set is kept.
         if self.accent != Self::ACCENT_DEFAULT {
             let rules = (self.accent_hover_step, self.hover_seen_ratio);
-            values.accent_content = content_for(self.accent);
-            values.accent_hover = hover_for(self.accent, values.accent_content, rules);
-            values.accent_soft = blend(self.accent, values.panel, soft_share);
+            if self.accent_content == Self::ACCENT_CONTENT_DEFAULT {
+                values.accent_content = content_for(self.accent);
+            }
+            if self.accent_hover == Self::ACCENT_HOVER_DEFAULT {
+                values.accent_hover = hover_for(self.accent, values.accent_content, rules);
+            }
+            if self.accent_soft == Self::ACCENT_SOFT_DEFAULT {
+                values.accent_soft = blend(self.accent, values.panel, soft_share);
+            }
         }
         values
     }
@@ -278,13 +282,8 @@ fn luminance(color: u32) -> f64 {
         .iter()
         .zip(LUMINANCE_WEIGHTS)
         .map(|(channel, weight)| {
-            let value = f64::from(*channel) / CHANNEL_MOST;
-            let linear = if value <= SRGB_LINEAR_BELOW {
-                value / SRGB_LINEAR_SLOPE
-            } else {
-                ((value + SRGB_OFFSET) / SRGB_SCALE).powf(SRGB_GAMMA)
-            };
-            linear * weight
+            let value = (f64::from(*channel) / CHANNEL_MOST) as f32;
+            f64::from(TransferCurve::Srgb.decode(value)) * weight
         })
         .sum()
 }
@@ -319,6 +318,24 @@ fn hover_for(fill: u32, ink: u32, (step, seen): (f64, f64)) -> u32 {
         .unwrap_or(fill)
 }
 
+/// The accent `accent` written as text on `backdrop` (the ink of the accent, `--color-accent-ink`
+/// of the style): moved towards white on a dark backdrop, or towards black on a light one, the
+/// first step that reads at [`AA_NORMAL_TEXT`] (docs/references/trillion3d-interface.md §2.3).
+pub fn ink_for(accent: u32, backdrop: u32) -> u32 {
+    let target = if luminance(backdrop) < LUMINANCE_HALF {
+        WHITE
+    } else {
+        BLACK
+    };
+    (0..=INK_STEPS)
+        .map(|step| {
+            let share = (f64::from(step) / f64::from(INK_STEPS) * CHANNEL_MOST).round() as u8;
+            blend(target, accent, share)
+        })
+        .find(|moved| contrast(*moved, backdrop) >= AA_NORMAL_TEXT)
+        .unwrap_or(target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,5 +362,21 @@ mod tests {
         assert!(contrast(family.accent_content, family.accent_hover) >= AA_NORMAL_TEXT);
         // The chart's blue keeps white on it, as the web editor's.
         assert_eq!(content_for(LookValues::ACCENT_DEFAULT), WHITE);
+        // A member of the family a person set is kept.
+        let set = LookValues {
+            accent: 0xff_d7_00,
+            accent_hover: 0x12_34_56,
+            ..LookValues::default()
+        };
+        assert_eq!(set.themed(None, None).accent_hover, 0x12_34_56);
+        // The ink of a picked accent reads on a dark frame and on a light one.
+        for backdrop in [dark.chassis, light.chassis] {
+            let ink = ink_for(0x00_00_ff, backdrop);
+            assert!(contrast(ink, backdrop) >= AA_NORMAL_TEXT, "{backdrop:06x}");
+        }
+        // The thresholds hold with the curve of the foundation: white on the chart's blue reads at
+        // 4,508:1, as the style says, just over the bar of 4.5.
+        let white = contrast(WHITE, LookValues::ACCENT_DEFAULT);
+        assert!((AA_NORMAL_TEXT..4.52).contains(&white), "{white}");
     }
 }

@@ -3001,6 +3001,7 @@ dependencies = [
  "parley",
  "skrifa",
  "t3dd_base",
+ "t3dd_math",
  "t3dd_reflect",
  "t3dd_settings",
 ]

@@ -50,6 +50,9 @@ skrifa = { workspace = true }
 ab_glyph_rasterizer = { workspace = true }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }
+# The transfer curve of sRGB, for the contrast of the colours of an accent (WCAG 2.2): the maths
+# come from the foundation.
+t3dd_math = { path = "../t3dd_math" }
 
 # For the tests only: counts the allocations of a thread, to prove that a text and an icon already
 # drawn are drawn again with no allocation.
