@@ -737,7 +737,7 @@ réglage du système n'est à changer.
 | Métrique | Unité | Définition exacte |
 |----------|-------|-------------------|
 | `lateness_ns` (A) | ns | `Instant::now()` au retour de la forme − échéance : p50, p90, p99, p99,9, max, moyenne, quartiles ; d'une série vide, chacun `null` (non mesuré), seul `count` à 0 |
-| `early_returns`, `earliness_ns` (A) | nombre, ns | appels qui dorment revenus avant l'instant demandé, et de combien ; aucun : `count` 0, ses quantiles, sa moyenne et son max `null` (`bench_runner::quantile`, `bench_runner::mean` ; 0 dans les résultats versés avant le 2026-12-05, et jusqu'au 2026-12-06 pour la moyenne et le max) |
+| `early_returns`, `earliness_ns` (A) | nombre, ns | appels qui dorment revenus avant l'instant demandé, et de combien ; aucun : `count` 0, ses quantiles, sa moyenne et son max `null` (`bench_runner::quantile`, `bench_runner::mean` ; 0 dans les résultats versés avant le 2026-12-05, et avant la fusion de `lot/P1-outillage-bancs-communs` pour la moyenne et le max) |
 | `under_sampled_for_p99_9` (A) | oui/non | moins de 1 000 attentes : le p99,9 de la série est `null` |
 | `calls` (A) | nombre | appels qui dorment |
 | `cpu_share_of_a_core` (A) | part | temps CPU du thread qui attend ÷ temps écoulé de la série |

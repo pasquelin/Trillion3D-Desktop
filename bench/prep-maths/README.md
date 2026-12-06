@@ -321,7 +321,7 @@ affines de glam.
   `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET`, `SDKROOT`, `RUSTUP_TOOLCHAIN`, `CI`) dans
   `bench_settings.build_environment`, triées par nom. Les deux listes sont celles de
   `bench-runner` (`bench_runner::changes_a_build`, `bench_runner::situates_a_build`, lues
-  par `bench_runner::build_environment`), les seules : `xtask` les prend aussi, aucune copie
+  par `bench_runner::build_environment_or_stop`), les seules : `xtask` les prend aussi, aucune copie
   n'est tenue à côté. Après chaque build, elle
   demande au programme pour quoi il a été compilé (`--describe`) : `bf16` et `i8mm`,
   propres au M2, présentes à `apple-m2` et absentes à `apple-m1`, `glam` sans SIMD
@@ -413,7 +413,7 @@ affines de glam.
     10 pour une mesure, jamais le meilleur ;
   - les échantillons bruts publiés ;
   - le calcul des quantiles testé dans `bench/shared` (`quantiles_are_interpolated_between_ranks`,
-    `an_empty_series_has_no_quantile`).
+    `an_empty_series_has_no_quantile_and_no_mean`).
 
   *Ce qu'il ne donne pas :* l'analyse de `criterion` (intervalles de confiance par
   rééchantillonnage, repérage des valeurs aberrantes). La règle de bruit de la demande en

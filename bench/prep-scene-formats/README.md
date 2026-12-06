@@ -383,7 +383,7 @@ ses budgets (`result.results.reading_aid`), et chaque comparaison avec son verdi
   dure au moins `T3DD_PREP_SCENE_FORMATS_SAMPLE_MS` ; la médiane, les quartiles et l'écart
   interquartile de tous les échantillons, au moins 10 pour une mesure, jamais le meilleur ;
   les échantillons bruts publiés ; le calcul des quantiles testé dans `bench/shared`
-  (`quantiles_are_interpolated_between_ranks`, `an_empty_series_has_no_quantile`).
+  (`quantiles_are_interpolated_between_ranks`, `an_empty_series_has_no_quantile_and_no_mean`).
 
   *Ce qu'il ne donne pas :* l'analyse de `criterion` (intervalles de confiance par
   rééchantillonnage, repérage des valeurs aberrantes). La règle de bruit de la demande en
