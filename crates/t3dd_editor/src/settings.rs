@@ -8,30 +8,30 @@
 //! the platform nor a scene, T-EDI-6); the source Global joins them with the demand A of
 //! `editeur-reglages.md`.
 
-use t3dd_reflect::Reflect;
+use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 use t3dd_settings::{SettingChoice, SettingList, SettingSetDecl, Settings};
 
 /// Every set of settings of the editor, in the order the editor inscribes them.
-pub(crate) const SETTING_SETS: &[&SettingSetDecl] = &[
-    EditorSettings::DECL,
-    HistorySettings::DECL,
-    ReadoutSettings::DECL,
-    TooltipSettings::DECL,
-    ClickSettings::DECL,
-    WheelSettings::DECL,
-    WindowSettings::DECL,
-    WindowSizeSettings::DECL,
-    ProjectSettings::DECL,
-    FontSettings::DECL,
-    PresentSettings::DECL,
-    ViewSettings::DECL,
-    MeasureSettings::DECL,
-    NavigationSettings::DECL,
-    CameraSettings::DECL,
-    LookSettings::DECL,
-    FullScreenSettings::DECL,
-    ChartValues::DECL,
-    ChartLightValues::DECL,
+pub(crate) const SETTING_SETS: &[(&SettingSetDecl, &TypeDesc)] = &[
+    (EditorSettings::DECL, EditorSettings::TYPE_DESC),
+    (HistorySettings::DECL, HistorySettings::TYPE_DESC),
+    (ReadoutSettings::DECL, ReadoutSettings::TYPE_DESC),
+    (TooltipSettings::DECL, TooltipSettings::TYPE_DESC),
+    (ClickSettings::DECL, ClickSettings::TYPE_DESC),
+    (WheelSettings::DECL, WheelSettings::TYPE_DESC),
+    (WindowSettings::DECL, WindowSettings::TYPE_DESC),
+    (WindowSizeSettings::DECL, WindowSizeSettings::TYPE_DESC),
+    (ProjectSettings::DECL, ProjectSettings::TYPE_DESC),
+    (FontSettings::DECL, FontSettings::TYPE_DESC),
+    (PresentSettings::DECL, PresentSettings::TYPE_DESC),
+    (ViewSettings::DECL, ViewSettings::TYPE_DESC),
+    (MeasureSettings::DECL, MeasureSettings::TYPE_DESC),
+    (NavigationSettings::DECL, NavigationSettings::TYPE_DESC),
+    (CameraSettings::DECL, CameraSettings::TYPE_DESC),
+    (LookSettings::DECL, LookSettings::TYPE_DESC),
+    (FullScreenSettings::DECL, FullScreenSettings::TYPE_DESC),
+    (ChartValues::DECL, ChartValues::TYPE_DESC),
+    (ChartLightValues::DECL, ChartLightValues::TYPE_DESC),
 ];
 
 /// The settings of the editor of the domain `editor`: the size of the swarm, the keys of the

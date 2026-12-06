@@ -112,16 +112,14 @@ fn system_scroll_setting() -> Option<String> {
     None
 }
 
-/// Whether the appearance of the system is dark (`AppleInterfaceStyle` is `Dark`), read once at
-/// the opening: the theme `system` of the editor follows it.
+/// Whether the appearance of the system is dark (`AppleInterfaceStyle` is `Dark`), read at the
+/// opening; the main window hears it change afterwards (its theme changed), and the theme
+/// `system` of the editor follows it.
 pub(crate) fn system_is_dark() -> bool {
-    static DARK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *DARK.get_or_init(|| {
-        let key = objc2_foundation::NSString::from_str("AppleInterfaceStyle");
-        objc2_foundation::NSUserDefaults::standardUserDefaults()
-            .stringForKey(&key)
-            .is_some_and(|style| style.to_string() == "Dark")
-    })
+    let key = objc2_foundation::NSString::from_str("AppleInterfaceStyle");
+    objc2_foundation::NSUserDefaults::standardUserDefaults()
+        .stringForKey(&key)
+        .is_some_and(|style| style.to_string() == "Dark")
 }
 
 /// Whether the accessibility of the system asks to reduce motion (its option « Reduce motion »),

@@ -1,16 +1,17 @@
 //! The look of the window, in one place: the chart of the editor (dark and light themes), its
 //! colours and its measures beside those of the controls. Its values are the settings
-//! `editor.chart.*` and `editor.chart_light.*` (`crate::settings::ChartValues`), read at the
-//! opening ([`open`]); the colours follow the theme of the window as it changes ([`set_light`]).
+//! `editor.chart.*` and `editor.chart_light.*` (`crate::settings::ChartValues`), made into the
+//! charts of the two themes and put in place outside the images ([`replace`]) at the opening, at
+//! each change of their settings or of the theme of the window; every reader takes the chart of
+//! the theme shown ([`chart`]).
 //! The window is a mid-grey frame on which darker rounded panels rest; the view is lighter than
 //! the panels, a place of work rather than a panel.
 //!
 //! Measures are in points; [`px`] gives them in pixels at a density.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
+
+use arc_swap::{ArcSwap, Guard};
 
 use t3dd_controls::canvas::{Pixel, rgb_word};
 use t3dd_controls::settings::LookValues;
@@ -36,7 +37,7 @@ pub(crate) const SYSTEM_BUTTONS_TOLERANCE: f64 = 0.5;
 
 /// Fixed (format): the side of the picture of a row of a menu of the system, in points: the
 /// most the menus of macOS show of one (a larger one is shrunk to it); its glyph is
-/// [`ICON_SMALL`], at its middle.
+/// [`t3dd_controls::theme::ICON_SMALL`], at its middle.
 pub(crate) const SYSTEM_MENU_PICTURE: f64 = 18.0;
 
 /// Fixed (format): the decimals of a field of a position.
@@ -265,11 +266,18 @@ impl Chart {
         );
         // The ink of the accent: the theme's, or, an accent picked, that accent written readably on
         // the frame of the theme (§2.3).
-        let accent_ink = rgb_word(if look.accent == LookValues::ACCENT_DEFAULT {
-            light.map_or(v.accent_ink, |light| light.accent_ink)
-        } else {
-            t3dd_controls::variants::ink_for(look.accent, look.chassis)
-        });
+        // An ink the person set is kept: derived only while it is at its default.
+        let (set_ink, ink_default) = light
+            .map_or((v.accent_ink, ChartValues::ACCENT_INK_DEFAULT), |light| {
+                (light.accent_ink, ChartLightValues::ACCENT_INK_DEFAULT)
+            });
+        let accent_ink = rgb_word(
+            if look.accent == LookValues::ACCENT_DEFAULT || set_ink != ink_default {
+                set_ink
+            } else {
+                t3dd_controls::variants::ink_for(look.accent, look.chassis)
+            },
+        );
         Self {
             viewport: rgb_word(light.map_or(v.viewport, |light| light.viewport)),
             viewport_line: rgb_word(light.map_or(v.viewport_line, |light| light.viewport_line)),
@@ -529,16 +537,10 @@ pub(crate) struct Charts {
 }
 
 /// The charts of the editor, replaced outside the images when one of their settings changes
-/// ([`replace`]); each thread takes them again once they were replaced ([`chart`]).
-static CELL: Mutex<Option<Arc<Charts>>> = Mutex::new(None);
-
-/// How many times the charts were replaced: a thread that took them at another count takes them
-/// again.
-static GENERATION: AtomicU64 = AtomicU64::new(0);
-
-/// The charts of the defaults, until the opening reads the settings (and in the tests).
-static DEFAULTS: LazyLock<Arc<Charts>> = LazyLock::new(|| {
-    Arc::new(Charts {
+/// ([`replace`]); read without a lock ([`chart`]). The defaults until the opening reads the
+/// settings (and in the tests).
+static CHARTS: LazyLock<ArcSwap<Charts>> = LazyLock::new(|| {
+    ArcSwap::from_pointee(Charts {
         both: [
             Chart::of(&ChartValues::default(), None, &LookValues::default(), false),
             Chart::of(
@@ -553,44 +555,24 @@ static DEFAULTS: LazyLock<Arc<Charts>> = LazyLock::new(|| {
     })
 });
 
-thread_local! {
-    /// The charts this thread took, and at which count of replacements: held by a count of this
-    /// thread alone, so that a read never touches a count the other threads share.
-    static TAKEN: RefCell<(u64, Rc<Arc<Charts>>)> =
-        RefCell::new((0, Rc::new(Arc::clone(&DEFAULTS))));
-}
-
 /// Replaces the charts of the editor: `dark` and `light`, the window in the light theme or not.
-/// Outside the images; the threads take them at their next read.
+/// Outside the images; a read after it takes them.
 pub(crate) fn replace(dark: Chart, light: Chart, in_light: bool) {
-    let charts = Arc::new(Charts {
+    CHARTS.store(Arc::new(Charts {
         both: [dark, light],
         light: in_light,
-    });
-    if let Ok(mut cell) = CELL.lock() {
-        *cell = Some(charts);
-        GENERATION.fetch_add(1, Ordering::Release);
-    }
+    }));
 }
 
-/// The chart of the editor in the theme of the window, as a thread holds it: an atomic load and a
-/// count of the thread raised, and once after each replacement the charts taken again.
+/// The chart of the editor in the theme of the window: no lock, no count the threads share
+/// raised (a slot of the reading thread holds it while it is read).
 pub(crate) fn chart() -> ChartRef {
-    let generation = GENERATION.load(Ordering::Acquire);
-    TAKEN.with(|taken| {
-        if taken.borrow().0 != generation {
-            let current = CELL.lock().ok().and_then(|cell| cell.clone());
-            if let Some(current) = current {
-                taken.replace((generation, Rc::new(current)));
-            }
-        }
-        ChartRef(Rc::clone(&taken.borrow().1))
-    })
+    ChartRef(CHARTS.load())
 }
 
 /// The chart of the theme of the window, held while it is read.
 #[derive(Debug)]
-pub(crate) struct ChartRef(Rc<Arc<Charts>>);
+pub(crate) struct ChartRef(Guard<Arc<Charts>>);
 
 impl std::ops::Deref for ChartRef {
     type Target = Chart;
@@ -716,6 +698,23 @@ mod tests {
             "the picked accent's ink"
         );
         assert_eq!(chart.tint_player, chart.accent_ink);
+        // An ink the person set is kept, the accent picked or not, in each theme (finding A2).
+        let set = ChartValues {
+            accent_ink: 0x12_34_56,
+            ..ChartValues::default()
+        };
+        assert_eq!(
+            Chart::of(&set, None, &look, false).accent_ink,
+            rgb_word(0x12_34_56)
+        );
+        let light_set = ChartLightValues {
+            accent_ink: 0x65_43_21,
+            ..ChartLightValues::default()
+        };
+        assert_eq!(
+            Chart::of(&values, Some(&light_set), &look, false).accent_ink,
+            rgb_word(0x65_43_21)
+        );
         let compact = LookValues::default().themed(
             None,
             Some(&t3dd_controls::variants::CompactValues::default()),
@@ -726,5 +725,27 @@ mod tests {
             (values.tab_compact, values.rail_compact)
         );
         assert!(narrow.control < Chart::of(&values, None, &LookValues::default(), false).control);
+    }
+
+    /// A read of the chart takes no lock and allocates nothing, on a thread that read it before a
+    /// replacement as on one that never read it (finding A6: no lock, no allocation on the path of
+    /// an image).
+    #[test]
+    fn a_read_of_the_chart_after_a_replacement_allocates_nothing() {
+        let read = std::thread::spawn(|| {
+            let before = chart().view_near;
+            let defaults =
+                || Chart::of(&ChartValues::default(), None, &LookValues::default(), false);
+            replace(defaults(), defaults(), false);
+            let mut after = 0.0;
+            let counted = allocation_counter::measure(|| after = chart().view_near);
+            (before, after, counted.count_total)
+        })
+        .join();
+        let Ok((before, after, allocations)) = read else {
+            panic!("the thread that reads");
+        };
+        assert_eq!(before, after);
+        assert_eq!(allocations, 0, "a read after a replacement allocated");
     }
 }

@@ -259,14 +259,13 @@ struct Worker {
 /// time a band is late, as on a machine under load) makes that thread's context of waiting and a
 /// place in the channel's list of those who wait, three small allocations in an image: it takes
 /// what is there, else sleeps until the thread that hands back wakes it (`unpark`), or a short
-/// while (`editor.chart.view_band_wait_ms`) in case it was made on another thread. No allocation.
-fn wait_for<T>(from: &Receiver<T>) -> Option<T> {
+/// while (`wait`, `editor.chart.view_band_wait_ms`) in case it was made on another thread. No
+/// allocation.
+fn wait_for<T>(from: &Receiver<T>, wait: Duration) -> Option<T> {
     loop {
         match from.try_recv() {
             Ok(back) => return Some(back),
-            Err(TryRecvError::Empty) => {
-                std::thread::park_timeout(Duration::from_millis(theme::chart().view_band_wait_ms))
-            }
+            Err(TryRecvError::Empty) => std::thread::park_timeout(wait),
             Err(TryRecvError::Disconnected) => return None,
         }
     }
@@ -336,13 +335,14 @@ impl Bands {
     pub(crate) fn new(largest_pixels: usize, (threads, count): (usize, usize)) -> Self {
         let count = count.max(1);
         let threads = threads.clamp(1, count);
-        let per_thread = count.div_ceil(threads);
         let (done_sender, done) = sync_channel(count);
         // The thread that composes, the one that makes the bands: the workers wake it.
         let composer = std::thread::current();
         let workers = (1..threads)
             .filter_map(|number| {
-                let (jobs, given) = sync_channel(per_thread);
+                // Room for every band: were some threads refused, the bands are dealt over fewer,
+                // and a hand never waits on a full queue.
+                let (jobs, given) = sync_channel(count);
                 let done = done_sender.clone();
                 let composer = composer.clone();
                 let thread = std::thread::Builder::new()
@@ -436,8 +436,9 @@ impl Bands {
                 drawn &= self.take_back(done, canvas, split);
             }
         }
+        let wait = Duration::from_millis(theme::chart().view_band_wait_ms);
         for _ in 0..out {
-            let Some(done) = wait_for(&self.done) else {
+            let Some(done) = wait_for(&self.done, wait) else {
                 return Err("the threads that draw the view stopped".to_owned());
             };
             drawn &= self.take_back(done, canvas, split);
@@ -543,6 +544,7 @@ mod tests {
 
     #[test]
     fn a_wait_for_a_band_handed_back_late_allocates_nothing_even_the_first_of_a_thread() {
+        const WAIT: Duration = Duration::from_millis(1);
         // A thread of its own, which never waited on a channel: as the thread that composes the
         // first time a band comes back late, on a machine under load.
         let waited = std::thread::spawn(|| {
@@ -554,9 +556,9 @@ mod tests {
                 composer.unpark();
             });
             let mut got = None;
-            let counted = allocation_counter::measure(|| got = wait_for(&from));
+            let counted = allocation_counter::measure(|| got = wait_for(&from, WAIT));
             let _ = late.join();
-            (got, counted.count_total, wait_for(&from))
+            (got, counted.count_total, wait_for(&from, WAIT))
         })
         .join();
         let Ok((got, allocations, after)) = waited else {

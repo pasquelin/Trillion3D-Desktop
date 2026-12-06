@@ -853,12 +853,17 @@ fn literals(code: &str) -> Vec<(&str, bool)> {
             }
             b')' | b']' | b'}' => {
                 open.pop();
-                if one == b'}' && test_item == Some(open.len()) {
+                // The item ends with its body, or with the brackets that held it (a field, a
+                // variant).
+                if test_item.is_some_and(|depth| open.len() < depth)
+                    || (one == b'}' && test_item == Some(open.len()))
+                {
                     test_item = None;
                 }
                 at += 1;
             }
-            b';' => {
+            // A statement ends it, or a comma at its depth (a field, a variant, an argument).
+            b';' | b',' => {
                 if test_item == Some(open.len()) {
                     test_item = None;
                 }
@@ -1008,7 +1013,9 @@ fn the_guard_of_the_texts_reads_strings_whole_and_sets_aside_a_call_alone() {
                   let e = Err(\"to the error\");\n\
                   let f: &'static str = \"the end of it\";\n\
                   #[cfg(test)]\nconst T: &str = \"a text of the tests\";\n\
-                  let g = r#\"a raw \"text\" here\"#;\n";
+                  let g = r#\"a raw \"text\" here\"#;\n\
+                  let h = Kept { #[cfg(test)]\nseen: 0 };\n\
+                  let i = \"after a field of the tests\";\n";
     assert_eq!(
         texts_shown(source),
         [
@@ -1016,7 +1023,8 @@ fn the_guard_of_the_texts_reads_strings_whole_and_sets_aside_a_call_alone() {
             "Salut le monde",
             "Shown here",
             "the end of it",
-            "a raw \"text\" here"
+            "a raw \"text\" here",
+            "after a field of the tests"
         ]
     );
 }

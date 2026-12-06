@@ -2311,7 +2311,13 @@ impl Action {
     /// (`editor.camera.travel_most_m`): a step of a gesture of the window is cut there, never
     /// refused (a command called by its name, longer, is refused: `TOO_FAR`).
     pub(crate) fn within_travel(self, most: f64) -> Self {
-        let most = most as f32;
+        // The largest single precision distance that is not past `most` as the command compares
+        // it, in double precision.
+        let mut most_f32 = most as f32;
+        while f64::from(most_f32) > most {
+            most_f32 = most_f32.next_down();
+        }
+        let most = most_f32;
         let cut = |metres: f32| metres.clamp(-most, most);
         match self {
             Self::Fly(forward, right, rise, metres) => Self::Fly(forward, right, rise, cut(metres)),
@@ -6191,5 +6197,16 @@ mod capture_tests {
             Action::Look(0.1, 0.0, 12.0).within_travel(most),
             Action::Look(0.1, 0.0, 10.0)
         );
+        // A bound no single precision number holds: the cut stays under it, as the command
+        // compares it, never a hair past (finding B1).
+        let most = 1.1_f64;
+        let Action::Fly(.., cut) = Action::Fly(1.0, 0.0, 0.0, 5.0).within_travel(most) else {
+            panic!("a flight");
+        };
+        assert!(f64::from(cut) <= most, "{cut} past {most}");
+        let Action::Slide(back, _) = Action::Slide(-5.0, 0.0).within_travel(most) else {
+            panic!("a slide");
+        };
+        assert!(f64::from(back.abs()) <= most, "{back} past {most}");
     }
 }

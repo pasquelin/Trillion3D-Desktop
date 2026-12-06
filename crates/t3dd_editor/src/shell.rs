@@ -888,8 +888,8 @@ fn rail_places(
 /// Where the icon of `panel`, carried to the pointer at `at`, would land on the rails at `rails`
 /// (left, right): on the rail under the pointer, the place nearest it among those its halves
 /// offer (the two halves of a column holding icons, the first alone of an empty one, the low
-/// band's zone), if it lies within `theme::chart().rail_aim_reach` of the pointer; none off the rails
-/// or farther, and none when the place nearest is the one the icon was carried from, which its
+/// band's zone), if it lies within `editor.chart.rail_aim_reach` of the pointer; none off the
+/// rails or farther, and none when the place nearest is the one the icon was carried from, which its
 /// ghost holds: let go there, nothing moves.
 pub(crate) fn rail_aim(
     layout: &Layout,

@@ -90,7 +90,7 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
             .chain(
                 crate::settings::SETTING_SETS
                     .iter()
-                    .map(|set| (module_of(set), *set)),
+                    .map(|(set, _)| (module_of(set), *set)),
             )
             .chain(each(t3dd_tasks::TASK_SETS, t3dd_tasks::TASK_MODULE))
             .chain(each(
@@ -146,9 +146,9 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
     sets.extend(each(t3dd_controls::settings::SETTING_SETS, CONTROLS_MODULE));
     let read = t3dd_settings::SETTING_SETS
         .iter()
-        .chain(crate::settings::SETTING_SETS)
-        .chain(t3dd_controls::settings::SETTING_SETS)
         .copied()
+        .chain(crate::settings::SETTING_SETS.iter().map(|(set, _)| *set))
+        .chain(t3dd_controls::settings::SETTING_SETS.iter().copied())
         .collect();
     Ok(Inscribed { keys, sets, read })
 }
@@ -342,6 +342,15 @@ impl EngineSettings {
             .field_desc(key)
             .and_then(|field| field.texts.doc())
             .unwrap_or_default()
+    }
+
+    /// The title the editor's set of the domain `domain` declares (`editor(title = …)`), or none
+    /// for a domain of no set of the editor.
+    pub(crate) fn set_title(domain: &str) -> Option<&'static str> {
+        crate::settings::SETTING_SETS
+            .iter()
+            .find(|(set, _)| set.domain == domain)
+            .and_then(|(_, desc)| desc.texts.title())
     }
 
     /// The category its declaration gives `key` (`appearance`, `text_memory`…), or none.

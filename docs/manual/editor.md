@@ -124,11 +124,18 @@ command (`+` and `-`, or the menu Acteur).
 **What the engine has not yet** (the other things to place, the lights and the camera as objects
 of a renderer, the background and the sky, the rotation and the scale, the steps of the bar of the
 view, play and stop, the AI bridge) is drawn as the style draws it, dim, and does nothing; in the
-menus it says « pas encore dans le moteur ». In the window of settings, every setting of the
-engine and of the editor is written and taken at once: the theme, the density, the accent and the
-reduced motion change the window as soon as they are chosen, and the editor's own settings
-(`editor.*`, `system_ui.*`) sit on the page their category names. The history goes back to a step
-at a click, and is forgotten once the person agreed.
+menus it says « pas encore dans le moteur ». In the window of settings, the editor's own
+settings (`editor.*`, `system_ui.*`) sit on the page their category names, a section a set under
+its title. Most are taken at once: the theme, the density, the accent and the reduced motion
+change the window as soon as they are chosen, and the chart of the editor, the navigation, the
+readout and the full screen follow their values. A few take effect at the next opening, and say
+so in their bubble: `editor.zoom` and `editor.swarm` (the world is made at the opening),
+`editor.history.depth`, `editor.window.open_maximized` and `editor.window.default_size_pt.*`,
+`editor.project.path`, `editor.font.path`, `editor.present.*` (the ring of images, its rate, its
+margin and the end of the device) and `editor.view.bands`, `threads_most` and
+`bands_per_thread` (the threads of the view). The lines of a set the engine declares but the editor
+does not apply yet are greyed, and their bubble says so. The history goes back to a step at a
+click, and is forgotten once the person agreed.
 
 ## The actions are commands of the engine
 

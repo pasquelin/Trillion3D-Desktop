@@ -238,6 +238,26 @@ const NUMBER_LISTS: usize = 5;
 /// (`editor.navigation.speed_choices`, `editor.chart.*_steps`, `editor.chart.fields_of_view`).
 const LINES_MOST: usize = *crate::settings::NavigationSettings::SPEED_CHOICES_LENGTH.end() as usize;
 
+// Every list of numbers fits the lines of a list: a bound of a setting raised past the speeds'
+// stops the build here, not a list cut short (finding A10).
+const _: () = {
+    use crate::settings::ChartValues as Chart;
+    let lists = [
+        *Chart::FIELDS_OF_VIEW_LENGTH.end(),
+        *Chart::GRID_STEPS_LENGTH.end(),
+        *Chart::ANGLE_STEPS_LENGTH.end(),
+        *Chart::SCALE_STEPS_LENGTH.end(),
+    ];
+    let mut list = 0;
+    while list < lists.len() {
+        assert!(
+            lists[list] as usize <= LINES_MOST,
+            "a list of numbers longer than its lines"
+        );
+        list += 1;
+    }
+};
+
 /// Fixed (structure): the shapes the tool that adds offers; the engine adds the box alone.
 const SHAPES: [Label; 7] = [
     Label::PlaceCube,
@@ -1205,16 +1225,26 @@ impl ViewTools {
         }
         let moved = ((speeds.start - self.words.speeds.start).abs() > theme::NUMBER_EPSILON)
             .then_some(speeds.start);
-        // The value each list starts on, if it moved, is the one chosen now.
+        // The value each list starts on, if it moved, is the one chosen now; else the value
+        // chosen is kept, looked for in the list written again, its start when it is gone.
         for list in 0..NUMBER_LISTS {
             let (values, _, start) = numbers(list, &speeds);
-            let (_, _, before) = numbers(list, &self.words.speeds);
-            if (start - before).abs() > theme::NUMBER_EPSILON {
-                self.chosen.numbers[list] = values
-                    .iter()
-                    .position(|value| (value - start).abs() < theme::NUMBER_EPSILON)
-                    .unwrap_or(NO_LINE);
+            let (values_before, _, before) = numbers(list, &self.words.speeds);
+            let moved = (start - before).abs() > theme::NUMBER_EPSILON;
+            if !moved && values == values_before {
+                continue;
             }
+            let line_of = |wanted: f64| {
+                values
+                    .iter()
+                    .position(|value| (value - wanted).abs() < theme::NUMBER_EPSILON)
+            };
+            let kept = if moved {
+                None
+            } else {
+                line_of(self.value(list))
+            };
+            self.chosen.numbers[list] = kept.or_else(|| line_of(start)).unwrap_or(NO_LINE);
         }
         self.words.speeds = speeds;
         self.words.language = None;
@@ -1984,6 +2014,33 @@ mod tests {
         let mut other_list = faster;
         other_list.choices.push(500.0);
         assert_eq!(tools.follow_speeds(other_list), None, "the start kept");
+    }
+
+    /// A list whose values changed, its start kept, keeps the value chosen, on its new line, or
+    /// falls back to its start when the value is no longer in it (finding A1).
+    #[test]
+    fn a_list_written_again_keeps_the_value_chosen_not_its_line() {
+        let mut tools = ViewTools::new(speeds());
+        let chosen = tools.words.speeds.others[GRID_LIST - 1].0[2];
+        tools.chosen.numbers[GRID_LIST] = 2;
+        let mut finer = speeds();
+        finer.others[GRID_LIST - 1].0.insert(0, chosen / 4.0);
+        let _ = tools.follow_speeds(finer.clone());
+        assert_eq!(
+            tools.value(GRID_LIST),
+            chosen,
+            "the same value, a line further"
+        );
+        let mut without = finer;
+        without.others[GRID_LIST - 1]
+            .0
+            .retain(|value| *value != chosen);
+        let _ = tools.follow_speeds(without.clone());
+        assert_eq!(
+            tools.value(GRID_LIST),
+            without.others[GRID_LIST - 1].1,
+            "its start"
+        );
     }
 
     #[test]

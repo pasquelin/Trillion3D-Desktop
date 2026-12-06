@@ -262,9 +262,6 @@ struct Stats {
     handed: u64,
     first: Option<Instant>,
     latest: Option<Instant>,
-    /// The longest time between two images handed over that is the time of an image, the
-    /// readout's period: a longer one is a pause (the editor draws nothing at rest), not counted.
-    period: Duration,
     intervals: u64,
     total: Duration,
     worst: Duration,
@@ -274,23 +271,16 @@ struct Stats {
 }
 
 impl Stats {
-    /// The counts of no image yet, a time longer than `period` between two images a pause.
-    fn new(period: Duration) -> Self {
-        Self {
-            period,
-            ..Self::default()
-        }
-    }
-
     /// An image composed and handed over at `now`. The time since the image handed over before is
     /// counted whatever asked them (a command that moves the camera, something that plays), as
-    /// the readout of the header counts it.
-    fn count(&mut self, now: Instant) {
+    /// the readout of the header counts it. A time longer than `period` (the readout's, as its
+    /// setting says now) is a pause: the editor draws nothing at rest, it is not counted.
+    fn count(&mut self, now: Instant, period: Duration) {
         self.handed += 1;
         if let Some(interval) = self
             .latest
             .map(|last| now.saturating_duration_since(last))
-            .filter(|interval| *interval <= self.period)
+            .filter(|interval| *interval <= period)
         {
             self.intervals += 1;
             self.total += interval;
@@ -696,10 +686,16 @@ struct Running {
     look_version: u64,
     look_values: LookValues,
     reduce_motion: bool,
+    /// Whether the system is dark now, as the main window last heard it (its theme changed), and
+    /// as the look was made with last: the theme « System » follows it.
+    system_dark: (bool, bool),
     /// The version of the settings of the text of the controls the text took last.
     text_version: u64,
     /// The versions of the settings of the readout and of the full screen taken last.
     live_versions: (u64, u64),
+    /// The least size of the window it holds, as the chart gave it last
+    /// (`editor.chart.window_least_*`); none for the self-test, which holds none.
+    least_size: Option<(f64, f64)>,
     /// The version of the settings of the navigation the list of the speeds was made with.
     navigation_version: u64,
     system_menu: SystemMenu,
@@ -1952,6 +1948,8 @@ impl Running {
             .follow_settings(system_buttons::FullScreenSettings::of(
                 followed.full_screen.now(),
             ));
+        // The head held and the band kept are read when the buttons are placed: placed again now.
+        self.system_buttons.place(&self.window, &mut self.events);
         self.woken = true;
     }
 
@@ -1960,11 +1958,20 @@ impl Running {
     /// window drawn again, what was laid out with the look laid out again.
     fn follow_look_values(&mut self) {
         let followed = self.session.settings.followed();
-        if followed.look_version() == self.look_version {
+        let (dark, made_with) = self.system_dark;
+        if followed.look_version() == self.look_version && dark == made_with {
             return;
         }
-        (self.look_version, self.look_values, self.reduce_motion) = read_look(followed);
+        self.system_dark.1 = dark;
+        (self.look_version, self.look_values, self.reduce_motion) = read_look(followed, dark);
         self.inputs.look = self.chart();
+        // The least size of the window follows its settings.
+        let least = theme::chart().window_least;
+        if self.least_size.is_some_and(|held| held != least) {
+            self.least_size = Some(least);
+            self.window
+                .set_min_inner_size(Some(LogicalSize::new(least.0, least.1)));
+        }
         // What was kept of the look before: the image of the view, the places of its bars, their
         // lists (the chart's), the window of the picker of a colour.
         self.view_kept.forget();
@@ -6062,14 +6069,13 @@ impl App {
         proxy: EventLoopProxy<Wake>,
         events: EventsLog,
     ) -> Self {
-        let period = Duration::from_secs_f64(options.readout_period_ms / crate::readout::MILLI);
         Self {
             events,
             options,
             settings: Some(settings),
             proxy,
             running: None,
-            stats: Stats::new(period),
+            stats: Stats::default(),
             cadence: Cadence::default(),
             deadline: None,
             failure: None,
@@ -6110,14 +6116,10 @@ impl App {
             .take()
             .ok_or("the engine's settings are taken once")?;
         let followed = settings.followed();
-        // The chart of the editor, before the window it bounds; it follows its settings and the
-        // theme of the window afterwards ([`read_look`]).
-        let (dark_chart, light_chart) = followed.charts();
-        theme::replace(
-            dark_chart,
-            light_chart,
-            followed.light(input::system_is_dark()),
-        );
+        // The look and the chart of the editor, before the window they bound, read once; they
+        // follow their settings and the theme of the window afterwards.
+        let system_dark = input::system_is_dark();
+        let (look_version, look_values, reduce_motion) = read_look(followed, system_dark);
         let present = followed.present.now();
         let images = usize::try_from(present.images_in_flight).unwrap_or(1);
         // The rate of the screen when it gives none (`editor.present.assumed_rate_hz`).
@@ -6184,7 +6186,6 @@ impl App {
         let speeds = crate::view_tools::Speeds::of(navigation);
         let navigation_version = followed.navigation.version();
         let space = Space::new(largest_pixels, followed.view.now());
-        let (look_version, look_values, reduce_motion) = read_look(followed);
         // The layout the person left, unless the self-test or a snapshot wants the opening's.
         let mut log = Log::of(session.settings.editor());
         if let Some(path) = self.preferences_file(crate::layout::FILE_NAME) {
@@ -6214,11 +6215,13 @@ impl App {
             system_buttons,
             system,
             look_version,
+            system_dark: (system_dark, system_dark),
             look_values,
             reduce_motion,
             text_version: session.settings.text_version(),
             navigation_version,
             live_versions: (followed.readout.version(), followed.full_screen.version()),
+            least_size: (!self.options.self_test).then_some(least),
             adapter_name: adapter.name,
             layer: Canvas::with_capacity(largest_pixels),
             layer_stale: true,
@@ -6665,7 +6668,7 @@ impl App {
             }
         }
         if shown == Some(true) {
-            self.stats.count(Instant::now());
+            self.stats.count(Instant::now(), running.readout.period);
         }
         Ok(())
     }
@@ -9192,8 +9195,11 @@ struct TipSources<'a> {
 /// The look of the controls as its settings (`controls.look.*`, its variants, `editor.look.*`)
 /// and what the system says make it: their version, its values, whether the motions are cut; the
 /// chart of the editor set to the theme of the window. At the opening and at a change of one.
-fn read_look(followed: &crate::engine_settings::FollowedSets) -> (u64, LookValues, bool) {
-    let dark = input::system_is_dark();
+/// `dark`, whether the system is dark now.
+fn read_look(
+    followed: &crate::engine_settings::FollowedSets,
+    dark: bool,
+) -> (u64, LookValues, bool) {
     let (dark_chart, light_chart) = followed.charts();
     theme::replace(dark_chart, light_chart, followed.light(dark));
     (
@@ -9739,6 +9745,14 @@ impl ApplicationHandler<Wake> for App {
                 running.focused = None;
                 running.focus_lost = true;
             }
+        }
+        // The appearance of the system changed, as the main window hears it: the theme « System »
+        // follows it, the look and the charts made again.
+        if let (WindowEvent::ThemeChanged(theme), Some(running)) = (&event, self.running.as_mut())
+            && id == running.window.id()
+        {
+            running.system_dark.0 = *theme == winit::window::Theme::Dark;
+            running.woken = true;
         }
         // A window moved, or its density changed: its link follows the screen it is on now.
         if matches!(
@@ -11371,10 +11385,7 @@ mod tests {
 
     #[test]
     fn a_measured_run_fails_when_its_images_are_not_presented_or_its_loop_turns_empty() {
-        let Ok(Parsed::Run(options)) = args::parse(std::iter::empty()) else {
-            panic!("the default options");
-        };
-        let rules = options.cadence;
+        let rules = args::CadenceRules::of(&crate::settings::MeasureSettings::default());
         let period_ms = 1000.0 / 120.0;
         let start = Instant::now();
         let end = start + Duration::from_secs(5);
@@ -11529,23 +11540,40 @@ mod tests {
         );
     }
 
+    /// A pause is told by the period the readout has now, not the one it had at the opening
+    /// (finding B7): the same second between two images is a pause under a short period, the
+    /// time of an image under a longer one.
+    #[test]
+    fn a_pause_is_told_by_the_period_the_readout_has_now() {
+        let start = Instant::now();
+        let mut stats = Stats::default();
+        stats.count(start, Duration::from_millis(200));
+        stats.count(start + Duration::from_secs(1), Duration::from_millis(200));
+        assert_eq!(stats.intervals, 0, "a pause");
+        stats.count(start + Duration::from_secs(2), Duration::from_secs(2));
+        assert_eq!(
+            stats.intervals, 1,
+            "the time of an image under the period written since"
+        );
+    }
+
     #[test]
     fn the_counts_say_the_rate_of_the_images_handed_over_whatever_asks_them_a_pause_left_out() {
         let period = Duration::from_millis(200);
-        let mut stats = Stats::new(period);
+        let mut stats = Stats::default();
         let start = Instant::now();
         let step = Duration::from_micros(8_333);
         // A camera moved by the pointer, an image an event: 120 a second; then a rest of a second,
         // and ten more, one of them refused while no region of the ring was free.
         let mut at = start;
         for _ in 0..120 {
-            stats.count(at);
+            stats.count(at, period);
             at += step;
         }
         at += Duration::from_secs(1);
         for index in 0..10 {
             if index != 5 {
-                stats.count(at);
+                stats.count(at, period);
             }
             at += step;
         }

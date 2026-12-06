@@ -27,9 +27,6 @@ const CONTRAST_FLARE: f64 = 0.05;
 /// Fixed (format): the highest value of a channel of eight bits.
 const CHANNEL_MOST: f64 = 255.0;
 
-/// Fixed (math): the half of a luminance, which parts a dark backdrop from a light one.
-const LUMINANCE_HALF: f64 = 0.5;
-
 /// Fixed (format): the steps an ink walks from the accent towards white or black, the last one
 /// reaching it.
 const INK_STEPS: u32 = 100;
@@ -222,6 +219,8 @@ impl LookValues {
     pub fn themed(&self, light: Option<&LightValues>, compact: Option<&CompactValues>) -> Self {
         let mut values = self.clone();
         let mut soft_share = self.accent_soft_share;
+        // The row chosen as the person left it, and its default, in the theme laid.
+        let mut soft_default = Self::ACCENT_SOFT_DEFAULT;
         if let Some(light) = light {
             values.chassis = light.chassis;
             values.panel = light.panel;
@@ -237,6 +236,7 @@ impl LookValues {
             values.create_content = light.create_content;
             values.accent_soft = light.accent_soft;
             soft_share = light.accent_soft_share;
+            soft_default = LightValues::ACCENT_SOFT_DEFAULT;
         }
         if let Some(compact) = compact {
             values.control = compact.control;
@@ -261,7 +261,7 @@ impl LookValues {
             if self.accent_hover == Self::ACCENT_HOVER_DEFAULT {
                 values.accent_hover = hover_for(self.accent, values.accent_content, rules);
             }
-            if self.accent_soft == Self::ACCENT_SOFT_DEFAULT {
+            if values.accent_soft == soft_default {
                 values.accent_soft = blend(self.accent, values.panel, soft_share);
             }
         }
@@ -319,11 +319,11 @@ fn hover_for(fill: u32, ink: u32, (step, seen): (f64, f64)) -> u32 {
 }
 
 /// The accent `accent` written as text on `backdrop` (the ink of the accent, `--color-accent-ink`
-/// of the style): moved towards white on a dark backdrop, or towards black on a light one, the
-/// first step that reads at the contrast of a normal text, 4.5
-/// (docs/references/trillion3d-interface.md §2.3).
+/// of the style): moved towards white or black, whichever contrasts most with the backdrop (a
+/// grey of middle luminance reads only in black), the first step that reads at the contrast of a
+/// normal text, 4.5 (docs/references/trillion3d-interface.md §2.3).
 pub fn ink_for(accent: u32, backdrop: u32) -> u32 {
-    let target = if luminance(backdrop) < LUMINANCE_HALF {
+    let target = if contrast(WHITE, backdrop) >= contrast(BLACK, backdrop) {
         WHITE
     } else {
         BLACK
@@ -379,5 +379,42 @@ mod tests {
         // 4,508:1, as the style says, just over the bar of 4.5.
         let white = contrast(WHITE, LookValues::ACCENT_DEFAULT);
         assert!((AA_NORMAL_TEXT..4.52).contains(&white), "{white}");
+    }
+
+    /// In the light theme, a row chosen the person set for it is kept, a picked accent or not;
+    /// left at the light default, it is derived (finding A3).
+    #[test]
+    fn a_row_chosen_set_in_the_light_theme_is_kept() {
+        let picked = LookValues {
+            accent: 0x00_00_ff,
+            ..LookValues::default()
+        };
+        let set = LightValues {
+            accent_soft: 0x12_34_56,
+            ..LightValues::default()
+        };
+        assert_eq!(picked.themed(Some(&set), None).accent_soft, 0x12_34_56);
+        let derived = picked
+            .themed(Some(&LightValues::default()), None)
+            .accent_soft;
+        assert_ne!(
+            derived,
+            LightValues::ACCENT_SOFT_DEFAULT,
+            "derived from the accent"
+        );
+    }
+
+    /// The ink of an accent on a grey of middle luminance reads: the end, white or black, that
+    /// contrasts most with the ground is the one moved towards (finding A4).
+    #[test]
+    fn the_ink_of_an_accent_reads_on_a_middle_grey() {
+        for backdrop in [0x80_80_80, 0x76_76_76, 0x90_90_90, 0x5a_5a_5a] {
+            let ink = ink_for(0x00_00_ff, backdrop);
+            assert!(
+                contrast(ink, backdrop) >= AA_NORMAL_TEXT,
+                "{backdrop:06x}: {:.2}",
+                contrast(ink, backdrop)
+            );
+        }
     }
 }

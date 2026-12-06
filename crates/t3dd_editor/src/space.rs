@@ -1345,6 +1345,10 @@ pub(crate) struct Target<'a> {
     rows: (i64, i64),
     pixel_at: Layout,
     depth_at: Layout,
+    /// How each size of lines of the floor looks at the two edges of the piece drawn: written for
+    /// the sizes a piece lays alone, read for those alone, kept from one piece to the next so that
+    /// no piece clears it.
+    floor_looks: [[Look; ENDS]; GRID_SIZES_MOST],
 }
 
 impl<'a> Target<'a> {
@@ -1388,6 +1392,7 @@ impl<'a> Target<'a> {
                 left: viewport.left,
                 top: viewport.top,
             },
+            floor_looks: [[Look::default(); ENDS]; GRID_SIZES_MOST],
         })
     }
 
@@ -1413,6 +1418,7 @@ impl<'a> Target<'a> {
             rows: band,
             pixel_at: layout,
             depth_at: layout,
+            floor_looks: [[Look::default(); ENDS]; GRID_SIZES_MOST],
         }
     }
 
@@ -1551,7 +1557,7 @@ impl<'a> Target<'a> {
         let looks_of = |kind: LineKind| ends.each_ref().map(|end| grid.look(kind, end));
         if let Some(finest) = (0..grid.sizes).find(|size| shown(*size)) {
             // The sizes it lays: the finest it shows and the larger.
-            let mut looks = [[Look::default(); ENDS]; GRID_SIZES_MOST];
+            let looks = &mut self.floor_looks;
             for (size, look) in looks.iter_mut().enumerate().take(grid.sizes).skip(finest) {
                 *look = looks_of(LineKind::Grid { size });
             }

@@ -99,7 +99,7 @@ const OWN_DOMAINS: [&str; 2] = ["editor", "system_ui"];
 /// Fixed (structure): the pages, in the order of the list.
 #[rustfmt::skip]
 const PAGES: [PageDecl; 15] = [
-    PageDecl { id: PageId::General, name: "general", title: Label::PageGeneral, about: Some(Label::PageGeneralAbout), engine: &["history", "gesture", "confirmation", "editor"], scoped: false },
+    PageDecl { id: PageId::General, name: "general", title: Label::PageGeneral, about: Some(Label::PageGeneralAbout), engine: &["history", "gesture", "confirmation"], scoped: false },
     PageDecl { id: PageId::Appearance, name: "appearance", title: Label::PageAppearance, about: Some(Label::PageAppearanceAbout), engine: &["controls"], scoped: false },
     PageDecl { id: PageId::Account, name: "keys", title: Label::PageAccount, about: Some(Label::PageAccountAbout), engine: &[], scoped: false },
     PageDecl { id: PageId::Project, name: "project", title: Label::PageProject, about: Some(Label::PageProjectAbout), engine: &["project", "scene", "engine", "id", "module", "name", "persist", "setting"], scoped: false },
@@ -883,7 +883,8 @@ impl Config {
             let title = if category == Some(TEXT_MEMORY) {
                 Label::SectionTextMemory.text(self.language)
             } else if own {
-                name.rsplit_once('.').map_or(domain, |(set, _)| set)
+                let set = name.rsplit_once('.').map_or(domain, |(set, _)| set);
+                EngineSettings::set_title(set).unwrap_or(set)
             } else {
                 domain
             };
@@ -5610,6 +5611,9 @@ mod tests {
         let Some(section) = config.rows[navigation].section else {
             panic!("in a section");
         };
-        assert_eq!(config.sections[section].title, "editor.navigation");
+        assert_eq!(
+            config.sections[section].title, "Navigation",
+            "finding B5: its declared title"
+        );
     }
 }

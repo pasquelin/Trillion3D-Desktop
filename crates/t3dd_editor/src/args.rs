@@ -189,8 +189,6 @@ pub(crate) struct Options {
     /// A turn of the camera at every image, in radians, for a measure of the images while it
     /// turns.
     pub(crate) spin: Option<f64>,
-    /// What the self-test and `--spin` hold the images they ask to.
-    pub(crate) cadence: CadenceRules,
     /// The page the window of settings opens on at the opening, if it opens.
     pub(crate) settings: Option<crate::sample_data::PageId>,
     /// The line of the window of settings whose control is pressed at the opening, if one is.
@@ -245,7 +243,6 @@ impl Options {
         let size = followed.window_size.now();
         (self.width_points, self.height_points) = (size.width, size.height);
         self.size_given |= !followed.window.now().open_maximized;
-        self.cadence = CadenceRules::of(followed.measure.now());
         self.readout_period_ms = followed.readout.now().period_ms;
         // A path the command line gave is kept as it gave it.
         let project = &followed.project.now().path;
@@ -292,10 +289,6 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         project: PathBuf::from(SAMPLE_PROJECT),
         camera: None,
         spin: None,
-        cadence: CadenceRules {
-            least_presented: MeasureSettings::LEAST_PRESENTED_DEFAULT,
-            most_idle_wakes: MeasureSettings::MOST_IDLE_WAKES_DEFAULT as usize,
-        },
         settings: None,
         open: None,
         window: None,
@@ -737,9 +730,15 @@ mod tests {
 
     #[test]
     fn the_rules_of_a_measured_run_are_read_and_a_share_is_at_most_one() {
-        let options = opened("--least-presented 0.8 --most-idle-wakes 20");
-        assert_eq!(options.cadence.least_presented, 0.8);
-        assert_eq!(options.cadence.most_idle_wakes, 20);
+        let line = "--least-presented 0.8 --most-idle-wakes 20";
+        assert_eq!(
+            given(line, "editor.measure.least_presented").as_deref(),
+            Some("0.8")
+        );
+        assert_eq!(
+            given(line, "editor.measure.most_idle_wakes").as_deref(),
+            Some("20")
+        );
         assert!(parse(words("--least-presented 1.5")).is_err());
         assert!(parse(words("--most-idle-wakes 0")).is_err());
     }
