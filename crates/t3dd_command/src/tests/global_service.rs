@@ -619,14 +619,6 @@ fn gi_run_job(
     Ok(JobStep::Done)
 }
 
-fn gi_run_apply(
-    _raw: &dyn Reflect,
-    _out: &mut dyn Reflect,
-    _ctx: &mut EditCtx<'_>,
-) -> Result<JobStep, CommandError> {
-    Ok(JobStep::Done)
-}
-
 static GI_RUN: CommandDecl = CommandDecl::new(
     "gi.run",
     "Bake the module, then apply what the job made.",
@@ -641,7 +633,7 @@ static GI_RUN: CommandDecl = CommandDecl::new(
 .plan(plan)
 .job(JobPriority::Normal, Resumable::None)
 .global()
-.applied_at_boundary(gi_run_apply);
+.applied_at_boundary(done_apply);
 
 /// The end applied of `gi.import`: two slices for each value, the first left for the next pass.
 fn gi_import_apply(
@@ -1896,7 +1888,7 @@ static GI_TRACK_RUN: CommandDecl = CommandDecl::new(
 .examples(ONE)
 .plan(plan)
 .job(JobPriority::Normal, Resumable::None)
-.applied_at_boundary(gi_run_apply);
+.applied_at_boundary(done_apply);
 
 /// A job of its track whose end is applied at the boundary of the track in two slices.
 static GI_TRACK_IMPORT: CommandDecl = CommandDecl::new(

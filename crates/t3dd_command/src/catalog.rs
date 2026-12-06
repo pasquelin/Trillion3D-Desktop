@@ -71,28 +71,28 @@ impl<'a> CatalogCommand<'a> {
     /// The name of `command`, one entry of the list of the full catalogue, read alone: for the
     /// reader that needs no other field of an entry it does not turn into a tool.
     pub fn name_of(command: &'a Value) -> Option<&'a str> {
-        command["name"].as_str()
+        command[NAME_KEY].as_str()
     }
 
     /// Reads `command`, one entry of the list of the full catalogue.
     pub fn read(command: &'a Value) -> Self {
         let text = |key: &str| command[key].as_str();
-        let deprecated = &command["deprecated"];
+        let deprecated = &command[DEPRECATED_KEY];
         Self {
             name: Self::name_of(command),
-            title: text("title"),
-            summary: text("summary"),
-            details: text("details"),
-            effect: text("effect"),
-            undo: text("undo"),
-            module: text("module"),
-            admin: command["admin"] == true,
-            deprecated: deprecated["replaced_by"]
-                .as_str()
-                .map(|replaced_by| CatalogDeprecation {
+            title: text(TITLE_KEY),
+            summary: text(SUMMARY_KEY),
+            details: text(DETAILS_KEY),
+            effect: text(EFFECT_KEY),
+            undo: text(UNDO_KEY),
+            module: text(MODULE_KEY),
+            admin: command[ADMIN_KEY] == true,
+            deprecated: deprecated[REPLACED_BY_KEY].as_str().map(|replaced_by| {
+                CatalogDeprecation {
                     replaced_by,
-                    until: deprecated["until"].as_str(),
-                }),
+                    until: deprecated[UNTIL_KEY].as_str(),
+                }
+            }),
         }
     }
 
@@ -142,6 +142,19 @@ impl CatalogSchema {
         command.get_mut(self.key()).map(Value::take)
     }
 }
+
+/// The keys of an entry of the catalogue that its writer and its reader both name.
+const NAME_KEY: &str = "name";
+const TITLE_KEY: &str = "title";
+const SUMMARY_KEY: &str = "summary";
+const DETAILS_KEY: &str = "details";
+const EFFECT_KEY: &str = "effect";
+const UNDO_KEY: &str = "undo";
+const MODULE_KEY: &str = "module";
+const ADMIN_KEY: &str = "admin";
+const DEPRECATED_KEY: &str = "deprecated";
+const REPLACED_BY_KEY: &str = "replaced_by";
+const UNTIL_KEY: &str = "until";
 
 /// The key of the hints of MCP in an entry of the catalogue.
 const HINTS_KEY: &str = "hints";
@@ -195,24 +208,24 @@ pub fn texts_present() -> bool {
 pub(crate) fn describe(entry: &CatalogEntry<'_>, texts: bool) -> Value {
     let decl = entry.decl;
     let mut map = Map::new();
-    map.insert("name".to_owned(), Value::from(decl.name));
-    map.insert("title".to_owned(), Value::from(decl.title));
+    map.insert(NAME_KEY.to_owned(), Value::from(decl.name));
+    map.insert(TITLE_KEY.to_owned(), Value::from(decl.title));
     if texts {
-        map.insert("summary".to_owned(), Value::from(decl.summary));
+        map.insert(SUMMARY_KEY.to_owned(), Value::from(decl.summary));
         if !decl.details.is_empty() {
-            map.insert("details".to_owned(), Value::from(decl.details));
+            map.insert(DETAILS_KEY.to_owned(), Value::from(decl.details));
         }
     }
-    map.insert("effect".to_owned(), Value::from(decl.effect().as_str()));
+    map.insert(EFFECT_KEY.to_owned(), Value::from(decl.effect().as_str()));
     map.insert("phase".to_owned(), Value::from(decl.phase.as_str()));
     map.insert("scope".to_owned(), Value::from(decl.scope.as_str()));
     map.insert(
-        "module".to_owned(),
+        MODULE_KEY.to_owned(),
         entry.module.map_or(Value::Null, Value::from),
     );
-    map.insert("undo".to_owned(), Value::from(decl.undo.as_str()));
+    map.insert(UNDO_KEY.to_owned(), Value::from(decl.undo.as_str()));
     map.insert("idempotent".to_owned(), Value::from(decl.idempotent));
-    map.insert("admin".to_owned(), Value::from(decl.admin));
+    map.insert(ADMIN_KEY.to_owned(), Value::from(decl.admin));
     map.insert("alloc_free".to_owned(), Value::from(decl.alloc_free));
     map.insert(
         "play".to_owned(),
@@ -251,8 +264,8 @@ pub(crate) fn describe(entry: &CatalogEntry<'_>, texts: bool) -> Value {
     map.insert("since".to_owned(), Value::from(decl.since));
     if let Some(deprecated) = decl.deprecated {
         map.insert(
-            "deprecated".to_owned(),
-            json!({"replaced_by": deprecated.replaced_by, "until": deprecated.until}),
+            DEPRECATED_KEY.to_owned(),
+            json!({(REPLACED_BY_KEY): deprecated.replaced_by, (UNTIL_KEY): deprecated.until}),
         );
     }
     if decl.phase == crate::decl::Phase::Background {

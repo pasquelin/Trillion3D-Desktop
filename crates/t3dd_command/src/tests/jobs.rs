@@ -1133,15 +1133,6 @@ fn closing_run(
     Ok(JobStep::Done)
 }
 
-/// Applies the end, at the boundary.
-fn closing_apply(
-    _raw: &dyn Reflect,
-    _out: &mut dyn Reflect,
-    _ctx: &mut EditCtx<'_>,
-) -> Result<JobStep, CommandError> {
-    Ok(JobStep::Done)
-}
-
 static CLOSING_RUN: CommandDecl = CommandDecl::new(
     "ck.run",
     "Make a value in a job that writes a checkpoint, applied at a boundary.",
@@ -1155,7 +1146,7 @@ static CLOSING_RUN: CommandDecl = CommandDecl::new(
 .examples(ONE)
 .plan(plan)
 .job(JobPriority::Background, crate::decl::Resumable::Checkpoint)
-.applied_at_boundary(closing_apply);
+.applied_at_boundary(done_apply);
 /// A job that writes its checkpoint `value` times, a stage each, then ends.
 fn points_run(
     raw: &dyn Reflect,
