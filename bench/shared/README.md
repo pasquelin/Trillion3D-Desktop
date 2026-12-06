@@ -240,10 +240,11 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   dans deux groupes (test `every_build_variable_is_in_one_list_only`). `xtask` enregistre
   dans un résultat toute variable de ces groupes qui est posée (`is_build_variable`) ; un
   banc refuse celles qui changent son build (`changes_a_build`) et enregistre celles qui le
-  situent (`situates_a_build`), par `build_environment` (l'environnement du processus, lu
-  par `sort_environment`), une seule fois ici, et `build_environment_or_stop`, son arrêt
-  (une erreur d'usage, « these variables would change <ce que dit le banc>; unset them: … »)
-  écrit une seule fois aussi ; chaque banc n'y ajoute que ce que changeraient les variables
+  situent (`situates_a_build`), par `sort_environment`, une seule fois ici, et
+  `build_environment_or_stop`, son arrêt (une erreur d'usage, « these variables would change
+  <ce que dit le banc>; unset them: … ») écrit une seule fois aussi : il lit l'environnement
+  du processus en un seul endroit et le passe à une fonction d'arrêt qui prend la liste des
+  variables, celle que son essai lui donne en table, quel que soit le système ; chaque banc n'y ajoute que ce que changeraient les variables
   refusées, en ses mots, et ses propres tests de variables pour `prep-memoire` : les refusées
   et les enregistrées sortent triées par nom, quel que soit l'ordre que donne le shell (les
   variables `T3DD_*` d'un résultat aussi). Ce qu'un

@@ -93,7 +93,7 @@ pub use variables::{
     BUILD_CHANGING_VARIABLES, BUILD_LOG_VARIABLES, BUILD_SITUATING_VARIABLES,
     BUILD_VARIABLE_GROUPS, BUILD_VARIABLE_PREFIXES, C_BUILD_VARIABLES, GIT_REDIRECTING_VARIABLES,
     JOB_SHARING_VARIABLES, LEFT_OUT_BY_RUST_ONLY_BENCHES, SHELL_PLAIN_PUNCTUATION, VariableTest,
-    build_environment, changes_a_build, is_build_variable, situates_a_build, sort_environment,
+    changes_a_build, is_build_variable, situates_a_build, sort_environment,
 };
 pub use variant::{VariantOutput, variant_name};
 
@@ -597,15 +597,26 @@ pub struct MachineSettings {
     noise_iqr_permille: u64,
 }
 
-/// [`build_environment`] as a bench stops on it: the variables `refuses` names stop the run,
-/// by name, as a usage error that says they would change `what` (the builds of the bench, in
-/// its words); those `records` names are recorded, sorted by name.
+/// The environment of this process as a bench stops on it (`environment_or_stop`): what
+/// its builds would see.
 pub fn build_environment_or_stop(
     refuses: VariableTest,
     records: VariableTest,
     what: &str,
 ) -> Result<Map<String, Value>, Stop> {
-    build_environment(refuses, records).map_err(|changing| {
+    environment_or_stop(variables::process_environment(), refuses, records, what)
+}
+
+/// [`sort_environment`] on `variables` as a bench stops on it: the variables `refuses` names
+/// stop the run, by name, as a usage error that says they would change `what` (the builds of
+/// the bench, in its words); those `records` names are recorded, sorted by name.
+fn environment_or_stop(
+    variables: Vec<(String, String)>,
+    refuses: VariableTest,
+    records: VariableTest,
+    what: &str,
+) -> Result<Map<String, Value>, Stop> {
+    sort_environment(variables, refuses, records).map_err(|changing| {
         Stop::Usage(format!(
             "these variables would change {what}; unset them: {}",
             changing.join(", ")
@@ -2707,15 +2718,29 @@ mod tests {
 
     #[test]
     fn a_variable_that_would_change_a_build_stops_the_run_by_name() {
+        // A table of its own: the names of the machine's environment differ by system.
         let what = "the build behind the bench's level and profile";
-        assert!(build_environment_or_stop(|_| false, |_| true, what).is_ok());
-        match build_environment_or_stop(|name| name == "PATH", |_| false, what) {
+        let table = || {
+            [
+                ("RUSTFLAGS", "-Ctarget-cpu=native"),
+                ("HOME", "/h"),
+                ("CARGO_HOME", "/c"),
+            ]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .to_vec()
+        };
+        let refuses: VariableTest = |name| name == "RUSTFLAGS" || name == "CARGO_HOME";
+        assert_eq!(
+            environment_or_stop(table(), |_| false, |name| name == "HOME", what).ok(),
+            json!({ "HOME": "/h" }).as_object().cloned()
+        );
+        match environment_or_stop(table(), refuses, |_| true, what) {
             Err(Stop::Usage(message)) => assert_eq!(
                 message,
-                format!("these variables would change {what}; unset them: PATH")
+                format!("these variables would change {what}; unset them: CARGO_HOME, RUSTFLAGS")
             ),
             Err(stop) => panic!("not a usage error: {}", stop.message()),
-            Ok(recorded) => panic!("PATH not refused: {recorded:?}"),
+            Ok(recorded) => panic!("RUSTFLAGS and CARGO_HOME not refused: {recorded:?}"),
         }
     }
 
