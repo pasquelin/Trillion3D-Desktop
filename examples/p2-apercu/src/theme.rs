@@ -338,11 +338,6 @@ pub(crate) const LIBRARY_KINDS: (f64, f64, f64) = (0.22, 144.0, 224.0);
 pub(crate) const LIBRARY_TILE: f64 = 80.0;
 pub(crate) const LIBRARY_PREVIEW: f64 = 240.0;
 
-// The lines of the lists, the head of a panel, the cards, the fields and the lines of a window,
-// as measured in the web editor (its stylesheets, its components), in points.
-
-// The other measures of the controls, the lists, the tabs and the windows, in points.
-
 #[cfg(test)]
 mod tests {
     use super::*;

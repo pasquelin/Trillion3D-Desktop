@@ -297,8 +297,9 @@ fn no_component_is_written_twice() {
     let tests = |named: &str| {
         named.ends_with("tests.rs") || named.ends_with("test_kit.rs") || named == "guard.rs"
     };
+    let controls = controls_sources();
     sources(&folder, "", tests, &mut files);
-    sources(&controls_sources(), "", tests, &mut files);
+    sources(&controls, "", tests, &mut files);
     assert!(
         files.iter().any(|(name, _)| name == "widgets/menu.rs"),
         "the components are read: {files:?}"
@@ -321,7 +322,7 @@ fn no_component_is_written_twice() {
     );
     // Each debt still holds: one paid is taken off the list.
     for (file, what, _) in SECOND {
-        let path = controls_sources().join(file);
+        let path = controls.join(file);
         let source = std::fs::read_to_string(&path).unwrap_or_default();
         let read = read(&source);
         let still = ONCE

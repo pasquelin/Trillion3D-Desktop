@@ -432,27 +432,34 @@ impl EngineSettings {
     pub(crate) fn set(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
         let (key, source) = self.source_of(name)?;
         let value = self.parse(key, words)?;
-        self.apply(SettingsEntry::Write(WriteRequest {
-            target: SettingTarget::Name(Box::from(name)),
-            value: EntryValue::Value(value),
-            source,
-            dry_run: false,
-        }))
+        self.apply(
+            key,
+            SettingsEntry::Write(WriteRequest {
+                target: SettingTarget::Name(Box::from(name)),
+                value: EntryValue::Value(value),
+                source,
+                dry_run: false,
+            }),
+        )
     }
 
     /// Clears what was written to `name` in its source: what is under shows again.
     pub(crate) fn reset(&mut self, name: &str) -> Result<(), Refusal> {
-        let (_, source) = self.source_of(name)?;
-        self.apply(SettingsEntry::Clear(ClearRequest {
-            what: ClearWhat::One(SettingTarget::Name(Box::from(name))),
-            source,
-        }))
+        let (key, source) = self.source_of(name)?;
+        self.apply(
+            key,
+            SettingsEntry::Clear(ClearRequest {
+                what: ClearWhat::One(SettingTarget::Name(Box::from(name))),
+                source,
+            }),
+        )
     }
 
-    /// Applies one entry in one batch of the registry; refused if the registry refused it. What
-    /// the batch before released (the values and the sources it replaced, its answers) is freed
-    /// first: the registry keeps it until then, and a session of writes would grow without end.
-    fn apply(&mut self, entry: SettingsEntry) -> Result<(), Refusal> {
+    /// Applies one entry for `key` in one batch of the registry; refused if the registry refused
+    /// it. What the batch before released (the values and the sources it replaced, its answers)
+    /// is freed first: the registry keeps it until then, and a session of writes would grow
+    /// without end. The settings of the text are read again only for a key of their own.
+    fn apply(&mut self, key: SettingKey, entry: SettingsEntry) -> Result<(), Refusal> {
         self.out.free_released();
         self.invocation += 1;
         self.batch.push(self.invocation, entry);
@@ -460,10 +467,12 @@ impl EngineSettings {
             self.batch.give_back_version(version);
         }
         self.preview_now = self.read_preview();
-        let text = self.read_text();
-        if text != self.text_now {
-            self.text_now = text;
-            self.text_version += 1;
+        if self.text_keys.contains(&key) {
+            let text = self.read_text();
+            if text != self.text_now {
+                self.text_now = text;
+                self.text_version += 1;
+            }
         }
         match self.out.replies.first().map(|reply| &reply.outcome) {
             Some(ReplyOutcome::Written(Err(_)) | ReplyOutcome::Cleared(Err(_))) => {

@@ -10,7 +10,7 @@ use t3dd_controls::widgets::{Event, Look, Mods, SystemLook};
 
 /// What the editor reads of macOS for the tests, which make no window: the system puts the buttons
 /// of a window in its head, the height of its bar not read (none).
-pub(crate) const SYSTEM: SystemLook = SystemLook {
+const SYSTEM: SystemLook = SystemLook {
     buttons: true,
     title_bar: 0.0,
 };

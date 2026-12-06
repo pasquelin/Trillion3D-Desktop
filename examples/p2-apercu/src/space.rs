@@ -2181,33 +2181,25 @@ mod tests {
                 height,
             }
         }
-
-        /// The pixel at `x`, `y`, if inside the image.
-        fn pixel(&self, x: i64, y: i64) -> Option<Pixel> {
-            let inside =
-                (0..i64::from(self.width)).contains(&x) && (0..i64::from(self.height)).contains(&y);
-            inside.then(|| self.pixels[y as usize * self.width as usize + x as usize])
-        }
-
-        /// Its bytes, rows packed top to bottom.
-        fn bytes(&self) -> &[u8] {
-            self.pixels.as_flattened()
-        }
     }
 
     /// What the tests read of an image, drawn by a target or by the space into the image of the
     /// window.
     trait Read {
+        /// The pixel at `x`, `y`, if inside the image.
         fn pixel(&self, x: i64, y: i64) -> Option<Pixel>;
+        /// Its bytes, rows packed top to bottom.
         fn bytes(&self) -> &[u8];
     }
 
     impl Read for Image {
         fn pixel(&self, x: i64, y: i64) -> Option<Pixel> {
-            Image::pixel(self, x, y)
+            let inside =
+                (0..i64::from(self.width)).contains(&x) && (0..i64::from(self.height)).contains(&y);
+            inside.then(|| self.pixels[y as usize * self.width as usize + x as usize])
         }
         fn bytes(&self) -> &[u8] {
-            Image::bytes(self)
+            self.pixels.as_flattened()
         }
     }
 
