@@ -45,7 +45,45 @@ impl SchedulerUpkeep {
         let reading = scheduler.throttle_reading();
         let _told = self.throttle.observe(commands, &reading);
         let _emitted = self.task_events.observe(commands, scheduler);
+        let (throttled, level_ratio) = (self.facts.throttled, self.facts.level_ratio);
         self.facts.changed(&reading, out);
+        journal_changes(
+            (throttled, level_ratio),
+            (self.facts.throttled, self.facts.level_ratio),
+        );
+    }
+}
+
+/// Writes to the journal each fact of the scheduler that changed from `before` to `after`: the
+/// registry publishes a version for it, which allocates, so that a change is named where it is
+/// read (`docs/design/core.md` amendment 35 point 9). Nothing is written when nothing changed.
+fn journal_changes(before: (Option<bool>, Option<f64>), after: (Option<bool>, Option<f64>)) {
+    if after.0 != before.0 {
+        t3dd_journal::journal!(
+            info,
+            "task",
+            "the scheduler gives back the fact cpu.throttled: {}",
+            match after.0 {
+                Some(true) => "true",
+                Some(false) => "false",
+                None => "absent",
+            }
+        );
+    }
+    if after.1 != before.1 {
+        match after.1 {
+            Some(ratio) => t3dd_journal::journal!(
+                info,
+                "task",
+                "the scheduler gives back the fact cpu.level_ratio: {}",
+                ratio
+            ),
+            None => t3dd_journal::journal!(
+                info,
+                "task",
+                "the scheduler gives back the fact cpu.level_ratio: absent"
+            ),
+        }
     }
 }
 

@@ -1069,6 +1069,12 @@ pub(crate) fn start_parts(
             &"the session has no range of identities left for them",
         )
     })?;
+    // A first drain of the journal here, on the thread of the start, off every image: it makes
+    // the history and enters the rings, the sites and the channels met so far. Left to the first
+    // drain of a worker of service, they would be made at its turn, which on a machine whose low
+    // classes wait for a core comes after the warm-up, inside the steady state (`core.md`
+    // amendment 35 point 9). Busy, another drain makes them at the same moment.
+    let _first_drain = t3dd_journal::drain();
     Ok(StartParts {
         clock,
         commands,

@@ -3,7 +3,8 @@
 //! allocator of `t3dd_alloc` is the global allocator of this program; a window opens at a service
 //! of the main track and is read at the next, so that it spans a whole cycle of the conductor —
 //! the step, the image, the lot of service. The services of the background (the reading of the
-//! pressure) are turned off by setting for this test only. A window that allocates is noted —
+//! pressure, the probe of the throttling, whose verdicts change a fact) are turned off by setting
+//! for this test only. A window that allocates is noted —
 //! its rank, its length, its bytes, the instants of its opening and its closing on the clock of
 //! the journal — without an allocation; the records written between them are read once the run
 //! ended, out of every window, and named in the failure (`docs/design/core.md` amendment 35
@@ -110,7 +111,10 @@ fn an_image_in_steady_state_allocates_nothing() {
     let (engine, commands) = started(
         &folder,
         &PRESENT,
-        &["--set=memory.pressure.poll_interval_ms=0"],
+        &[
+            "--set=memory.pressure.poll_interval_ms=0",
+            "--set=task.throttle.probe=off",
+        ],
     );
     drop(commands);
     run_to_its_stop(engine);
