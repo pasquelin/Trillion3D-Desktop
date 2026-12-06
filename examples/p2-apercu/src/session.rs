@@ -15,6 +15,7 @@ use t3dd_command::{
     NoDocuments, OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput,
     TrackCommands, WorldAccess, WorldRead,
 };
+use t3dd_controls::settings::TextValues;
 use t3dd_ecs::EntityHandle;
 use t3dd_reflect::Reflect;
 
@@ -594,7 +595,7 @@ impl Session {
         };
         let scale = self.settings.text().scale;
         self.settings.set(name, words)?;
-        self.text_size_follows(scale);
+        self.text_size_follows(name, scale);
         Ok(())
     }
 
@@ -612,21 +613,27 @@ impl Session {
         };
         let scale = self.settings.text().scale;
         self.settings.reset(name)?;
-        self.text_size_follows(scale);
+        self.text_size_follows(name, scale);
         Ok(())
     }
 
-    /// The line « Text size » shows the scale of the text the registry holds, once it moved from
-    /// `before`: written by the line or by its name, the scale is the registry's alone, and the
-    /// text of the interface takes it from there.
-    fn text_size_follows(&mut self, before: f32) {
+    /// The line « Text size » shows the scale of the text the registry holds, once the setting
+    /// `name` was written or put back: always when `name` is the scale's own, even to the value it
+    /// held, so that the line never says another value than the registry; for another name, once
+    /// the scale moved from `before`. Written by the line or by its name, the scale is the
+    /// registry's alone, and the text of the interface takes it from there.
+    fn text_size_follows(&mut self, name: &str, before: f32) {
         let scale = self.settings.text().scale;
-        if scale == before {
+        let own = TextValues::SCALE
+            .decl()
+            .is_some_and(|setting| setting.name == name);
+        if !own && scale == before {
             return;
         }
         if let Some(rank) = Samples::text_size() {
-            // The shortest words that give the scale back: what was written, not its float.
-            let shown = self.samples.set(rank, &scale.to_string());
+            // The scale as the line holds its bounds, widened from the registry's: the shortest
+            // words that give that number back.
+            let shown = self.samples.set(rank, &f64::from(scale).to_string());
             debug_assert!(shown.is_ok(), "the line has the bounds of the setting");
         }
     }
@@ -839,5 +846,46 @@ mod tests {
         for (place, kind) in WindowKind::ALL.into_iter().enumerate() {
             assert_eq!(kind.index(), place, "{kind:?}");
         }
+    }
+
+    /// The line « Text size » takes the registry's scale at each write or put back of the scale,
+    /// even one that leaves it where it was: the two lines never say two values.
+    #[test]
+    fn the_line_of_the_text_size_takes_the_scale_written_even_unmoved() {
+        use crate::sample_data::{Samples, Value};
+        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(message) => panic!("{message}"),
+        };
+        let (_host, mut session) = match super::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(message) => panic!("{message}"),
+        };
+        let Some(line) = Samples::text_size() else {
+            panic!("the line of the size of the text");
+        };
+        let scale = session.settings.text().scale;
+        // The line set apart from the registry, the scale left where it is.
+        assert_eq!(session.samples.set(line, "1.3"), Ok(()));
+        let written = scale.to_string();
+        let shown = Some(Value::Number(f64::from(scale)));
+        assert_eq!(session.set_setting("controls.text.scale", &written), Ok(()));
+        assert_eq!(session.settings.text().scale, scale, "the scale unmoved");
+        assert_eq!(
+            session.samples.value(line),
+            shown.as_ref(),
+            "written unmoved: the line follows"
+        );
+        assert_eq!(session.samples.set(line, "1.3"), Ok(()));
+        assert_eq!(session.reset_setting("controls.text.scale"), Ok(()));
+        assert_eq!(
+            session.samples.value(line),
+            shown.as_ref(),
+            "put back unmoved: the line follows"
+        );
+        // A refused write leaves both.
+        assert_eq!(session.samples.set(line, "1.3"), Ok(()));
+        assert!(session.set_setting("controls.text.scale", "9").is_err());
+        assert_eq!(session.samples.value(line), Some(&Value::Number(1.3)));
     }
 }

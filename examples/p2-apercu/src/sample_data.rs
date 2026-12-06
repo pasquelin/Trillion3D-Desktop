@@ -233,6 +233,18 @@ const ACCENT: Pixel = crate::theme::ACCENT;
 /// The name of the line of the size of the text, which the text of the interface follows.
 const TEXT_SIZE: &str = "appearance.font_scale";
 
+/// The slider of the line « Text size »: the bounds of the setting `controls.text.scale`, and
+/// as its step the default of `controls.text.scale_step`, which the window replaces by the step
+/// the registry holds each time it reads the line.
+const TEXT_SIZE_SLIDER: Kind = {
+    let range = TextValues::SCALE_RANGE;
+    Kind::Slider {
+        min: *range.start() as f64,
+        max: *range.end() as f64,
+        step: TextValues::SCALE_STEP_DEFAULT as f64,
+    }
+};
+
 const fn row(
     page: PageId,
     name: &'static str,
@@ -276,7 +288,7 @@ pub(crate) static ROWS: &[SampleRow] = &[
     not_applied(row(PageId::Appearance, "appearance.theme", (Label::RowTheme, Some(Label::RowThemeHelp)), Kind::Choice(THEMES), Initial::Choice(0))),
     not_applied(row(PageId::Appearance, "appearance.density", (Label::RowDensity, Some(Label::RowDensityHelp)), Kind::Choice(DENSITIES), Initial::Choice(0))),
     not_applied(row(PageId::Appearance, "appearance.accent", (Label::RowAccent, Some(Label::RowAccentHelp)), Kind::Color, Initial::Color(ACCENT))),
-    row(PageId::Appearance, TEXT_SIZE,(Label::RowFontScale, Some(Label::RowFontScaleHelp)), Kind::Slider { min: 0.85, max: 1.4, step: 0.05 }, Initial::Number(1.0)),
+    row(PageId::Appearance, TEXT_SIZE,(Label::RowFontScale, Some(Label::RowFontScaleHelp)), TEXT_SIZE_SLIDER, Initial::Number(TextValues::SCALE_DEFAULT as f64)),
     not_applied(row(PageId::Appearance, "appearance.reduce_motion", (Label::RowReduceMotion, Some(Label::RowReduceMotionHelp)), Kind::Toggle, Initial::Bool(false))),
     row(PageId::Project, "project.title", (Label::RowProjectName, Some(Label::RowProjectNameHelp)), Kind::Text, Initial::Text(PROJECT_NAME)),
     row(PageId::Project, "project.summary", (Label::RowProjectSummary, Some(Label::RowProjectSummaryHelp)), Kind::Text, Initial::Text("")),

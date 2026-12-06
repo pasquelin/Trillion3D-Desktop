@@ -3096,6 +3096,12 @@ fn read_row(row: &mut Row, session: &Session) {
     }
     match row.source {
         Source::Sample(rank) => {
+            // The slider of the size of the text moves by the step the registry holds.
+            if Samples::text_size() == Some(rank)
+                && let Control::Slider(_, spec, ..) = &mut row.control
+            {
+                spec.step = f64::from(session.settings.text().scale_step);
+            }
             row.differs = session.samples.changed(rank);
             if let Some(value) = session.samples.value(rank) {
                 show_value(&mut row.control, value);
@@ -4364,6 +4370,44 @@ mod tests {
             Rect::new(0, 0, 3000, 2000),
             Some(page),
         )
+    }
+
+    /// The slider of the size of the text has the bounds of the setting of the scale and moves by
+    /// the step the registry holds, followed once it changes.
+    #[test]
+    fn the_slider_of_the_text_size_moves_by_the_step_the_registry_holds() {
+        let (_host, mut session) = opened();
+        let text = crate::test_kit::text(1.0);
+        let look = crate::test_kit::look(1.0);
+        let mut config = window(&session, (&text, &look), PageId::Appearance);
+        let line = Samples::text_size();
+        let spec = |config: &Config| {
+            config
+                .rows
+                .iter()
+                .find_map(|row| match (&row.source, &row.control) {
+                    (Source::Sample(rank), Control::Slider(_, spec, ..)) if Some(*rank) == line => {
+                        Some((spec.min, spec.max, spec.step))
+                    }
+                    _ => None,
+                })
+        };
+        let range = t3dd_controls::settings::TextValues::SCALE_RANGE;
+        let bounds = (f64::from(*range.start()), f64::from(*range.end()));
+        let step = f64::from(session.settings.text().scale_step);
+        assert_eq!(spec(&config), Some((bounds.0, bounds.1, step)));
+        assert_eq!(
+            session.set_setting("controls.text.scale_step", "0.1"),
+            Ok(())
+        );
+        config.sync(&session);
+        let step = f64::from(session.settings.text().scale_step);
+        assert_eq!(step, f64::from(0.1_f32));
+        assert_eq!(
+            spec(&config),
+            Some((bounds.0, bounds.1, step)),
+            "the step followed"
+        );
     }
 
     #[test]

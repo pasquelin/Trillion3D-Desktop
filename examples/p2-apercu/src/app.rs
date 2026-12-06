@@ -12012,7 +12012,7 @@ mod tests {
         assert!(near(&text, 1.2), "{}", text.text_scale());
         assert_eq!(
             shown(&session),
-            Some(crate::sample_data::Value::Number(1.2))
+            Some(crate::sample_data::Value::Number(f64::from(1.2_f32)))
         );
         assert_eq!(session.set_setting("appearance.font_scale", "1.3"), Ok(()));
         assert_eq!(session.settings.text().scale, 1.3);
