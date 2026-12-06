@@ -761,10 +761,7 @@ mod tests {
         let Ok(mut settings) = EngineSettings::open() else {
             panic!("the registry of settings opens");
         };
-        let mut text = Text::load(
-            Some(std::path::Path::new(crate::args::DEFAULT_FONT)),
-            settings.text(),
-        );
+        let mut text = Text::load(None, settings.text());
         text.prepare(2.0);
         let mut densities = Densities::new();
         densities.ready(&text, 1.0);

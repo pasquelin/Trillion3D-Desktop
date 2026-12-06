@@ -3,8 +3,6 @@
 //! editor would (a click) is taken from it (`t3dd_controls::widgets::test_kit`, opened by the
 //! option `test-support`), never written again here.
 
-use std::path::Path;
-
 use t3dd_controls::settings::{LookValues, TextValues};
 use t3dd_controls::text::Text;
 use t3dd_controls::widgets::Look;
@@ -17,13 +15,11 @@ pub(crate) fn look(scale: f64) -> Look {
     Look::chart(&LookValues::default(), &system, scale)
 }
 
-/// The text of the font the editor reads by default, made with the default values, not yet made
-/// ready for a density; the font of dots where it is missing.
+/// The text of the font the editor reads by default, the sans-serif of the system asked by its
+/// generic family, made with the default values, not yet made ready for a density; the font of
+/// dots where none is found.
 pub(crate) fn loaded() -> Text {
-    Text::load(
-        Some(Path::new(crate::args::DEFAULT_FONT)),
-        &TextValues::default(),
-    )
+    Text::load(None, &TextValues::default())
 }
 
 /// The text of the font the editor reads by default, made ready for `scale`.

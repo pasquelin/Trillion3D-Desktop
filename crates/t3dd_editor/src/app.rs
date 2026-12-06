@@ -6041,7 +6041,7 @@ impl App {
             layer_stale: true,
             frame: Canvas::with_capacity(largest_pixels),
             frame_holds: None,
-            text: Text::load(Some(&self.options.font), session.settings.text()),
+            text: Text::load(self.options.font.as_deref(), session.settings.text()),
             host,
             session,
             space: Space::new(largest_pixels),

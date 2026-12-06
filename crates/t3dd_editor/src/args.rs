@@ -16,10 +16,6 @@ const DEFAULT_WIDTH_POINTS: f64 = 1440.0;
 /// Default: the height of the window at its opening, in points (logical pixels).
 const DEFAULT_HEIGHT_POINTS: f64 = 900.0;
 
-/// Default: the font of the text of the window, the system's on macOS; one that cannot be read
-/// leaves the small font of dots of the preview.
-pub(crate) const DEFAULT_FONT: &str = "/System/Library/Fonts/SFNS.ttf";
-
 /// Default: the boxes of the swarm at the opening: none, the scene alone.
 const DEFAULT_SWARM: u64 = 0;
 
@@ -71,7 +67,7 @@ Options:
   --full-screen      open the window in the full screen of the system, as its green button
                      does (with --spin, --seconds or --snapshot: a measure at the size the
                      editor is used at)
-  --font <path>      the TrueType font of the text (default /System/Library/Fonts/SFNS.ttf;
+  --font <path>      the TrueType font of the text (default: the sans-serif of the system;
                      a font that cannot be read leaves a small font of dots)
   --swarm <n>        boxes that move, besides the scene, at the opening (default 0; keys + and -
                      change them by ten times)
@@ -194,8 +190,9 @@ pub(crate) struct Options {
     pub(crate) self_test: bool,
     /// The boxes of the swarm at the opening.
     pub(crate) swarm: u64,
-    /// The font of the text.
-    pub(crate) font: PathBuf,
+    /// The font of the text: the sans-serif of the system, asked by its generic family, without
+    /// one.
+    pub(crate) font: Option<PathBuf>,
     /// The language asked, if not the system's.
     pub(crate) language: Option<Language>,
     /// The zoom of the interface.
@@ -268,7 +265,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         full_screen: false,
         self_test: false,
         swarm: DEFAULT_SWARM,
-        font: PathBuf::from(DEFAULT_FONT),
+        font: None,
         language: None,
         zoom: DEFAULT_ZOOM,
         project: PathBuf::from(DEFAULT_PROJECT),
@@ -405,7 +402,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 let path = arguments
                     .next()
                     .ok_or_else(|| format!("{name} needs a path"))?;
-                options.font = PathBuf::from(path);
+                options.font = Some(PathBuf::from(path));
             }
             "--snapshot" => {
                 let path = arguments
