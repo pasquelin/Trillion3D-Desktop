@@ -38,8 +38,9 @@
 use serde_json::{Map, Value, json};
 use t3dd_base::MessageTemplate;
 use t3dd_command::{
-    CATALOG_FORMAT, CORE_MODULE_LABEL, CommandError, SCHEMA_DIALECT, codes, envelope_schema,
-    grammar, nested_schema,
+    CATALOG_FORMAT, COMMANDS_ROUTE, CORE_MODULE_LABEL, CatalogCommand, CatalogSchema, CommandError,
+    DRY_RUN_PARAMETER, JSON_MEDIA_TYPE, SCHEMA_DIALECT, codes, envelope_schema, grammar,
+    nested_schema, take_catalog_commands,
 };
 
 use crate::endpoints::{ClientSystem, HttpEndpoint, Template, TemplateSet, UtcpEndpoints};
@@ -55,14 +56,11 @@ pub const UTCP_VERSION: &str = "1.1.0";
 pub const TOKEN_VARIABLE: &str = "T3DD_TOKEN";
 
 /// The command whose answer is a stream: the one the `sse` template serves.
-pub const STREAMED_COMMAND: &str = "event.read";
+pub const STREAMED_COMMAND: &str = t3dd_command::EVENT_READ;
 
 /// The name of every call template: a provider name of UTCP takes letters, digits and
 /// underscores only; written so that the manual is the same bytes each time.
 const PROVIDER_NAME: &str = "t3dd";
-
-/// The route of the commands on the HTTP server of the tool, followed by the name.
-const COMMANDS_ROUTE: &str = "/v1/commands/";
 
 /// The field of the inputs that holds the arguments of the command: the body of the `http`
 /// and `sse` templates, the placeholder of the `cli` template.
@@ -90,15 +88,9 @@ For a dry run, call the tool command.call with dry_run: true.";
 /// Fixed (structure): the most tags a tool carries: its domain, its class of effect, its module.
 const TAGS_PER_TOOL: usize = 3;
 
-/// The field of the inputs of the `http` template that asks for a dry run, sent in the query.
-const DRY_RUN_FIELD: &str = "dry_run";
-
 /// The scheme of the session token in the header `Authorization`, as the OpenAPI form of the
 /// catalogue declares it (`bearer`).
 const AUTH_SCHEME: &str = "Bearer";
-
-/// The media type of the arguments: the body of the routes, the text of `--args`.
-const JSON_MEDIA_TYPE: &str = "application/json";
 
 /// A manual, as bytes of JSON: what `utcp.get_manual` answers, `utcp.export_manual` writes and
 /// `GET /utcp` serves.
@@ -225,16 +217,14 @@ pub fn utcp_manual(
     let api_level = catalog["api_level"]
         .as_u64()
         .ok_or_else(|| unreadable("it gives no level of API".to_owned()))?;
-    let commands = match catalog.get_mut("commands").map(Value::take) {
-        Some(Value::Array(commands)) => commands,
-        _ => return Err(unreadable("it holds no list of commands".to_owned())),
-    };
+    let commands = take_catalog_commands(&mut catalog)
+        .ok_or_else(|| unreadable("it holds no list of commands".to_owned()))?;
     // The calls first, so that each template names the protocols of the whole manual.
     let mut calls = Vec::with_capacity(commands.len());
     let mut used = TemplateSet::EMPTY;
     let (mut not_asked, mut http_off) = (None, None);
     for command in &commands {
-        let name = text_field(command, "name")?;
+        let name = named(CatalogCommand::name_of(command))?;
         if grammar::check_command_name(name).is_err() {
             return Err(refusal(
                 codes::INVALID_ARGUMENTS,
@@ -304,9 +294,9 @@ fn missing(field: &'static str) -> CommandError {
     )
 }
 
-/// The text of the field `field` of a command of the catalogue.
-fn text_field<'c>(command: &'c Value, field: &'static str) -> Result<&'c str, CommandError> {
-    command[field].as_str().ok_or_else(|| missing(field))
+/// The name of a command of the catalogue.
+fn named(name: Option<&str>) -> Result<&str, CommandError> {
+    name.ok_or_else(|| missing("name"))
 }
 
 /// How the command `name` is called: the first template the endpoints offer for it, in the
@@ -357,12 +347,14 @@ fn tool(
     endpoints: &UtcpEndpoints,
     protocols: &Value,
 ) -> Result<Value, CommandError> {
-    let input = take_schema(&mut command, "input_schema")?;
-    let result = take_schema(&mut command, "result_schema")?;
-    let name = text_field(&command, "name")?;
-    let effect = text_field(&command, "effect")?;
-    let undo = text_field(&command, "undo")?;
-    let module = command["module"].as_str().unwrap_or(CORE_MODULE_LABEL);
+    let input = nested_schema(take_schema(&mut command, CatalogSchema::Input)?);
+    // Nested by `envelope_schema`.
+    let result = take_schema(&mut command, CatalogSchema::Result)?;
+    let entry = CatalogCommand::read(&command);
+    let name = named(entry.name)?;
+    let effect = entry.effect.ok_or_else(|| missing("effect"))?;
+    let undo = entry.undo.ok_or_else(|| missing("undo"))?;
+    let module = entry.module.unwrap_or(CORE_MODULE_LABEL);
     // Each tag once: a domain may share its name with a class of effect or a module.
     let mut tags = Vec::with_capacity(TAGS_PER_TOOL);
     for tag in [grammar::domain_of(name), effect, module] {
@@ -372,7 +364,7 @@ fn tool(
     }
     Ok(json!({
         "name": name,
-        "description": description(&command, effect, undo),
+        "description": description(&entry, effect, undo),
         "inputs": inputs(call.template(), input),
         "outputs": envelope_schema(result),
         "tags": tags,
@@ -380,36 +372,20 @@ fn tool(
     }))
 }
 
-/// The schema `field` of `command`, moved out of it, ready to nest (`nested_schema`).
-fn take_schema(command: &mut Value, field: &'static str) -> Result<Value, CommandError> {
-    match command.get_mut(field).map(Value::take) {
-        Some(schema @ Value::Object(_)) => Ok(nested_schema(schema)),
-        _ => Err(missing(field)),
+/// The schema `schema` of `command`, moved out of it.
+fn take_schema(command: &mut Value, schema: CatalogSchema) -> Result<Value, CommandError> {
+    match schema.take(command) {
+        Some(taken @ Value::Object(_)) => Ok(taken),
+        _ => Err(missing(schema.key())),
     }
 }
 
 /// What the tool does, for a reader: the summary, the details, whether it is deprecated and
 /// by what it is replaced, the class of effect and the undo of the command. A catalogue
 /// without texts gives the rest without the summary and the details.
-fn description(command: &Value, effect: &str, undo: &str) -> String {
+fn description(command: &CatalogCommand<'_>, effect: &str, undo: &str) -> String {
     let mut text = String::new();
-    for part in [&command["summary"], &command["details"]] {
-        if let Some(part) = part.as_str().filter(|part| !part.is_empty()) {
-            text.push_str(part);
-            text.push_str("\n\n");
-        }
-    }
-    let deprecated = &command["deprecated"];
-    if let Some(replaced_by) = deprecated["replaced_by"].as_str() {
-        text.push_str("Deprecated: call ");
-        text.push_str(replaced_by);
-        text.push_str(" instead");
-        if let Some(until) = deprecated["until"].as_str() {
-            text.push_str("; this name goes at the end of ");
-            text.push_str(until);
-        }
-        text.push_str(".\n\n");
-    }
+    command.write_description_head(&mut text);
     text.push_str("Effect: ");
     text.push_str(effect);
     text.push_str("; undo: ");
@@ -436,7 +412,7 @@ fn inputs(template: Template, args: Value) -> Value {
         Template::Http => {
             properties.insert(ARGS_FIELD.to_owned(), args);
             properties.insert(
-                DRY_RUN_FIELD.to_owned(),
+                DRY_RUN_PARAMETER.to_owned(),
                 json!({
                     "type": "string",
                     "enum": ["true", "false"],

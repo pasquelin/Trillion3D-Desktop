@@ -9,6 +9,7 @@ use std::fmt::{self, Display, Write as _};
 
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 use serde_json::{Map, Value};
+use t3dd_command::UNTRUSTED_MARK;
 
 use crate::settings::TextMirror;
 
@@ -230,7 +231,7 @@ impl Serialize for Details<'_> {
 /// mark `x-t3dd-untrusted`. Any other text, one the schema does not describe included, comes
 /// from data (amendment 30, point 1): the schemas of the engine close their objects.
 fn trusted_text(schema: &Value) -> bool {
-    schema["x-t3dd-untrusted"] != true
+    schema[UNTRUSTED_MARK] != true
         && (schema["type"] == "string"
             || schema["enum"].is_array()
             || schema.get("const").is_some())
