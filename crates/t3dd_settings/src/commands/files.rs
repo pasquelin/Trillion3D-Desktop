@@ -1448,18 +1448,18 @@ impl FreezeForm {
     fn of(index: &DeclIndex) -> Self {
         // The sets added, by the address of their static declaration: the set of the registry
         // is added by the builder itself.
-        let own_set = core::ptr::from_ref(crate::registry::own_set()).addr();
+        let own_set = crate::registry::own_set().address();
         let mut sets: Vec<(t3dd_base::ModuleName, &'static crate::decl::SettingSetDecl)> =
             Vec::new();
         for key in (0..index.len()).filter_map(crate::registry::key_at) {
             let (Some((set, _)), Some(module)) = (index.location(key), index.module(key)) else {
                 continue;
             };
-            let address = core::ptr::from_ref(set).addr();
+            let address = set.address();
             if address == own_set
                 || sets
                     .iter()
-                    .any(|(_, held)| core::ptr::from_ref(*held).addr() == address)
+                    .any(|(_, held)| held.address() == address)
             {
                 continue;
             }

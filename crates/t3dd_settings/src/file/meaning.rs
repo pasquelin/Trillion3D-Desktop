@@ -101,7 +101,7 @@ impl<'i> ValueReader<'i> {
     /// index that no builder made.
     fn reading_set(&mut self, decl: &'static SettingSetDecl) -> Option<&mut ReadingSet> {
         let host = self.index.host()?;
-        let address = core::ptr::from_ref(decl).addr();
+        let address = decl.address();
         Some(self.sets.entry(address).or_insert_with(|| ReadingSet {
             working: (decl.new_default)(&host),
             defaults: (decl.new_default)(&host),
