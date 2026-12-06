@@ -262,6 +262,21 @@ impl Flight {
     }
 }
 
+/// The keys a press in the view reads its gesture with: during a flight whose key of the boost
+/// is Option (`editor.navigation.boost_key = alt`), Option makes the flight faster and starts no
+/// gesture, so it is left out; else the keys as they are held.
+pub(crate) fn gesture_keys(
+    held: ModifiersState,
+    boost: crate::settings::BoostKey,
+    flying: bool,
+) -> ModifiersState {
+    if flying && boost == crate::settings::BoostKey::Alt {
+        held.difference(ModifiersState::ALT)
+    } else {
+        held
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -423,5 +438,25 @@ mod tests {
         };
         assert_eq!(forward, 1.0);
         assert!((metres - 0.2).abs() < 1e-5, "from the key let go: {metres}");
+    }
+
+    /// With Option as the key of the boost, a press during a flight starts the gesture of the
+    /// button alone, never an orbit, a slide or a dolly; out of a flight, or with Shift as the
+    /// key, Option makes the gestures as ever (G1).
+    #[test]
+    fn option_held_during_a_flight_makes_it_faster_and_starts_no_gesture() {
+        use crate::settings::BoostKey;
+        let option = ModifiersState::ALT;
+        let during = gesture_keys(option, BoostKey::Alt, true);
+        assert_eq!(Gesture::of(ViewButton::Left, during), Some(Gesture::Walk));
+        assert_eq!(Gesture::of(ViewButton::Right, during), Some(Gesture::Look));
+        let out = gesture_keys(option, BoostKey::Alt, false);
+        assert_eq!(Gesture::of(ViewButton::Left, out), Some(Gesture::Orbit));
+        assert_eq!(Gesture::of(ViewButton::Right, out), Some(Gesture::Dolly));
+        let shift_boost = gesture_keys(option, BoostKey::Shift, true);
+        assert_eq!(
+            Gesture::of(ViewButton::Left, shift_boost),
+            Some(Gesture::Orbit)
+        );
     }
 }

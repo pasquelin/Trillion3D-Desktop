@@ -261,8 +261,10 @@ impl Options {
             .or_else(|| (!font.is_empty()).then(|| PathBuf::from(font)));
         self.language = Language::from_code(&settings.editor().language);
         (self.zoom, self.swarm) = (settings.editor().zoom, settings.editor().swarm);
-        self.full_screen_head =
-            crate::system_buttons::FullScreenSettings::of(followed.full_screen.now());
+        self.full_screen_head = crate::system_buttons::FullScreenSettings::of(
+            followed.full_screen.now(),
+            followed.system_buttons.now(),
+        );
     }
 
     /// Whether the run closes by itself (the self-test, a snapshot, a run of seconds): it then

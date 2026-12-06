@@ -89,6 +89,25 @@ impl History {
         }
     }
 
+    /// Keeps `depth` edits at most (one at least) from now on (`editor.history.depth` written): the
+    /// oldest past it forgotten, to undo and to redo; the room reserved for it. Off the images.
+    pub(crate) fn set_depth(&mut self, depth: usize) {
+        let depth = depth.max(1);
+        if depth == self.depth {
+            return;
+        }
+        let over = self.done.len().saturating_sub(depth);
+        self.trimmed |= over > 0;
+        self.done.drain(..over);
+        let over_undone = self.undone.len().saturating_sub(depth);
+        self.undone.drain(..over_undone);
+        for pile in [&mut self.done, &mut self.undone] {
+            pile.shrink_to(depth);
+            pile.reserve_exact(depth.saturating_sub(pile.len()));
+        }
+        self.depth = depth;
+    }
+
     /// Whether an edit done was forgotten since the opening: the oldest step kept is then not the
     /// scene as it opened.
     pub(crate) fn trimmed(&self) -> bool {
@@ -321,5 +340,26 @@ mod tests {
             history.trimmed(),
             "its oldest step is no longer the scene as it opened"
         );
+    }
+
+    /// A depth written while the editor runs is taken at once: smaller, the oldest steps are
+    /// forgotten and the history is marked trimmed; larger, more are kept (M1).
+    #[test]
+    fn a_depth_written_is_taken_at_once() {
+        let mut history = History::new(DEPTH);
+        for rank in 0..6 {
+            history.record(edit(rank));
+        }
+        history.set_depth(2);
+        assert_eq!(history.depths().0, 2);
+        assert!(history.trimmed(), "the oldest forgotten");
+        assert_eq!(history.undo(), Some(edit(5)));
+        assert_eq!(history.undo(), Some(edit(4)));
+        assert_eq!(history.undo(), None);
+        history.set_depth(8);
+        for rank in 0..8 {
+            history.record(edit(rank));
+        }
+        assert_eq!(history.depths().0, 8);
     }
 }

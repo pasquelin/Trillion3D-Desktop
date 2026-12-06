@@ -693,6 +693,8 @@ struct Running {
     text_version: u64,
     /// The versions of the settings of the readout and of the full screen taken last.
     live_versions: (u64, u64),
+    /// The versions of the settings of the history and of the presentation taken last.
+    kept_versions: (u64, u64),
     /// The least size of the window it holds, as the chart gave it last
     /// (`editor.chart.window_least_*`); none for the self-test, which holds none.
     least_size: Option<(f64, f64)>,
@@ -1088,6 +1090,7 @@ impl Running {
         // The key of the boost, as the keyboard says it at this image.
         let faster = match rules.boost_key {
             crate::settings::BoostKey::Shift => self.modifiers.shift_key(),
+            crate::settings::BoostKey::Alt => self.modifiers.alt_key(),
         };
         let most = self.travel_most();
         if let Some(step) = self.flight.step(Instant::now(), (speed, faster), rules) {
@@ -1100,7 +1103,9 @@ impl Running {
     /// A button of the mouse went down in the view at `at`: the gesture of the camera it starts
     /// with the keys held (`navigation.rs`), and the flight on the keys it holds.
     fn start_camera(&mut self, button: ViewButton, at: (f64, f64)) {
-        let Some(gesture) = CameraGesture::of(button, self.modifiers) else {
+        let boost = self.session.settings.followed().navigation.now().boost_key;
+        let held = crate::navigation::gesture_keys(self.modifiers, boost, self.flight.flies());
+        let Some(gesture) = CameraGesture::of(button, held) else {
             return;
         };
         if gesture.flies(button) {
@@ -1931,13 +1936,17 @@ impl Running {
         self.follow_navigation();
         self.follow_look_values();
         self.follow_readout_and_full_screen();
+        self.follow_history_and_rate();
     }
 
     /// The period of the readout (`editor.readout.period_ms`) and the head of the window in full
     /// screen (`system_ui.full_screen.*`) follow their settings when one changed, at once.
     fn follow_readout_and_full_screen(&mut self) {
         let followed = self.session.settings.followed();
-        let versions = (followed.readout.version(), followed.full_screen.version());
+        let versions = (
+            followed.readout.version(),
+            followed.full_screen.version() + followed.system_buttons.version(),
+        );
         if versions == self.live_versions {
             return;
         }
@@ -1947,9 +1956,42 @@ impl Running {
         self.system_buttons
             .follow_settings(system_buttons::FullScreenSettings::of(
                 followed.full_screen.now(),
+                followed.system_buttons.now(),
             ));
         // The head held and the band kept are read when the buttons are placed: placed again now.
         self.system_buttons.place(&self.window, &mut self.events);
+        self.woken = true;
+    }
+
+    /// The depth of the history (`editor.history.depth`) and the rate assumed of a screen that
+    /// gives none (`editor.present.assumed_rate_hz`) follow their settings when one changed, at
+    /// once: the oldest steps forgotten past a smaller depth; every window's link asking the rate
+    /// of its screen again. Off the images.
+    fn follow_history_and_rate(&mut self) {
+        let followed = self.session.settings.followed();
+        let versions = (followed.history.version(), followed.present.version());
+        if versions == self.kept_versions {
+            return;
+        }
+        self.kept_versions = versions;
+        let depth = usize::try_from(followed.history.now().depth).unwrap_or(usize::MAX);
+        let assumed = crate::presenter::period_at(followed.present.now().assumed_rate_hz);
+        self.session.editor.history.set_depth(depth);
+        if assumed.to_bits() == self.gpu.assumed_period_ms.to_bits() {
+            return;
+        }
+        self.gpu.assumed_period_ms = assumed;
+        self.presenter.set_assumed_period_ms(assumed);
+        self.screen.set_assumed(assumed);
+        self.period_ms = screen_period_ms(&self.window, assumed);
+        let followed = main_marker().and_then(|main| {
+            self.presenter.follow_screen(self.period_ms, main)?;
+            self.for_each_pane(|pane, _| pane.follow_assumed(assumed, main))
+        });
+        if let Err(message) = followed {
+            self.events
+                .fact(format_args!("the rate assumed of the screens: {message}"));
+        }
         self.woken = true;
     }
 
@@ -6220,7 +6262,11 @@ impl App {
             reduce_motion,
             text_version: session.settings.text_version(),
             navigation_version,
-            live_versions: (followed.readout.version(), followed.full_screen.version()),
+            live_versions: (
+                followed.readout.version(),
+                followed.full_screen.version() + followed.system_buttons.version(),
+            ),
+            kept_versions: (followed.history.version(), followed.present.version()),
             least_size: (!self.options.self_test).then_some(least),
             adapter_name: adapter.name,
             layer: Canvas::with_capacity(largest_pixels),
@@ -12275,14 +12321,14 @@ mod tests {
             shown(&session),
             Some(crate::sample_data::Value::Number(f64::from(1.2_f32)))
         );
-        assert_eq!(session.set_setting("appearance.font_scale", "1.3"), Ok(()));
+        assert_eq!(session.set_setting("controls.text.scale", "1.3"), Ok(()));
         assert_eq!(session.settings.text().scale, 1.3);
         assert_eq!(passes(&session, &mut seen, &mut text, &mut densities), 1);
         assert!(near(&text, 1.3), "{}", text.text_scale());
-        assert!(session.set_setting("appearance.font_scale", "9").is_err());
+        assert!(session.set_setting("controls.text.scale", "9").is_err());
         assert_eq!(passes(&session, &mut seen, &mut text, &mut densities), 0);
         assert!(near(&text, 1.3), "a value refused leaves the scale");
-        assert_eq!(session.reset_setting("appearance.font_scale"), Ok(()));
+        assert_eq!(session.reset_setting("controls.text.scale"), Ok(()));
         assert_eq!(passes(&session, &mut seen, &mut text, &mut densities), 1);
         assert!(near(&text, 1.0), "{}", text.text_scale());
         assert!(!session.samples.changed(line), "the line at its default");

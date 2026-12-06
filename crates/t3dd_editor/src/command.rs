@@ -339,6 +339,9 @@ pub struct ShortcutArgs {
     pub default: bool,
 }
 
+/// Fixed (format): the name of the window of settings in the list of what is not built yet.
+const UNBUILT_SETTINGS_PANEL: &str = "Settings";
+
 /// A field the preview shows but cannot apply yet (`unbuilt`).
 #[t3dd_command::command_result]
 #[reflect(name = "preview.unbuilt_field", default)]
@@ -661,14 +664,31 @@ pub mod preview {
     #[command(name = "preview.unbuilt.list", effect = observe, phase = immediate,
               example(args = "{}"))]
     fn unbuilt_list(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<UnbuiltList, CommandError> {
-        let fields: Vec<UnbuiltField> =
-            crate::panels::unbuilt_fields(crate::labels::Language::English)
-                .map(|(panel, section, field)| UnbuiltField {
-                    panel: format!("{panel:?}"),
-                    section: section.to_owned(),
-                    field: field.to_owned(),
-                })
-                .collect();
+        let english = crate::labels::Language::English;
+        // The window of settings: the choices the engine has not yet, the lines with nothing to
+        // act on yet, each with what it says.
+        let settings = crate::config::BLOCKED_CHOICES
+            .iter()
+            .map(|(setting, _, said)| (*setting, said.text(english)))
+            .chain(crate::config::GREYED_LINES.iter().map(|(line, why)| {
+                let setting = crate::sample_data::Samples::rank(line)
+                    .and_then(crate::sample_data::Samples::setting_of)
+                    .unwrap_or(line);
+                (setting, why.text(english))
+            }))
+            .map(|(section, field)| UnbuiltField {
+                panel: super::UNBUILT_SETTINGS_PANEL.to_owned(),
+                section: section.to_owned(),
+                field: field.to_owned(),
+            });
+        let fields: Vec<UnbuiltField> = crate::panels::unbuilt_fields(english)
+            .map(|(panel, section, field)| UnbuiltField {
+                panel: format!("{panel:?}"),
+                section: section.to_owned(),
+                field: field.to_owned(),
+            })
+            .chain(settings)
+            .collect();
         Ok(UnbuiltList {
             count: u32::try_from(fields.len()).unwrap_or(u32::MAX),
             fields,
@@ -1760,6 +1780,13 @@ pub mod preview {
             Refusal::Unfit => refuse(
                 &codes::SETTING_REFUSED,
                 t3dd_base::message!("the setting does not take this value"),
+            ),
+            Refusal::Shown(setting) => refuse(
+                &codes::SETTING_UNKNOWN,
+                t3dd_base::message!(
+                    "this line of the window shows the setting {setting}: write it by that name",
+                    setting = setting
+                ),
             ),
         }
     }

@@ -149,7 +149,7 @@ gdt-cpus = { version = "0.2606.1", default-features = false }
 # Every Apple target, per docs/design/ordonnanceur.md §10: inherited under
 # `[target.'cfg(target_vendor = "apple")'.dependencies]`.
 objc2 = { version = "0.6.5", default-features = false, features = ["std"] }
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSThread", "NSObjCRuntime", "NSProcessInfo"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSThread", "NSObjCRuntime", "NSProcessInfo"] }
 # Also the key of docs/design/ecs.md, §10: the checked borrows of its form B.
 atomic_refcell = "0.1.14"
 # Also the key of docs/design/frame.md, §10. Each crate inherits it under its own target
@@ -275,7 +275,7 @@ png = "0.18.1"
 # amendment 5, lines 9, 10 and 14): the views of AppKit and their color spaces, the color spaces
 # of Core Graphics, the queue of the main thread; the views of UIKit (§3.20, P170). Default
 # features off; each crate takes its features where it uses them.
-objc2-app-kit = { version = "=0.3.2", default-features = false }
+objc2-app-kit = { version = "0.3.2", default-features = false }
 objc2-ui-kit = { version = "0.3.2", default-features = false }
 objc2-core-graphics = { version = "0.3.2", default-features = false }
 dispatch2 = { version = "0.3.1", default-features = false }

@@ -168,6 +168,9 @@ pub(crate) enum Refusal {
     Fixed,
     /// The value does not fit it.
     Unfit,
+    /// The name is a line of the window that shows this setting: the setting is written by its
+    /// own name, never by two.
+    Shown(&'static str),
 }
 
 /// The engine's settings and what a write answered last.
@@ -538,8 +541,10 @@ pub(crate) struct FollowedSets {
     pub(crate) navigation: Followed<crate::settings::NavigationSettings>,
     pub(crate) camera: Followed<crate::settings::CameraSettings>,
     pub(crate) full_screen: Followed<crate::settings::FullScreenSettings>,
+    pub(crate) system_buttons: Followed<crate::settings::SystemButtonsSettings>,
     pub(crate) chart: Followed<crate::settings::ChartValues>,
     pub(crate) chart_light: Followed<crate::settings::ChartLightValues>,
+    pub(crate) chart_compact: Followed<crate::settings::ChartCompactValues>,
     pub(crate) appearance: Followed<crate::settings::LookSettings>,
     pub(crate) look: Followed<LookValues>,
     pub(crate) light: Followed<t3dd_controls::variants::LightValues>,
@@ -568,8 +573,10 @@ impl FollowedSets {
             navigation: Followed::of(registry, own::NavigationSettings::DECL)?,
             camera: Followed::of(registry, own::CameraSettings::DECL)?,
             full_screen: Followed::of(registry, own::FullScreenSettings::DECL)?,
+            system_buttons: Followed::of(registry, own::SystemButtonsSettings::DECL)?,
             chart: Followed::of(registry, own::ChartValues::DECL)?,
             chart_light: Followed::of(registry, own::ChartLightValues::DECL)?,
+            chart_compact: Followed::of(registry, own::ChartCompactValues::DECL)?,
             appearance: Followed::of(registry, own::LookSettings::DECL)?,
             look: Followed::of(registry, LookValues::DECL)?,
             light: Followed::of(registry, t3dd_controls::variants::LightValues::DECL)?,
@@ -588,6 +595,7 @@ impl FollowedSets {
             self.compact.version(),
             self.chart.version(),
             self.chart_light.version(),
+            self.chart_compact.version(),
         ]
         .iter()
         .sum()
@@ -609,7 +617,7 @@ impl FollowedSets {
     /// The charts of the editor, dark and light, as their settings and the look of the controls in
     /// each theme make them. Off the images: it allocates their lists.
     pub(crate) fn charts(&self) -> (crate::theme::Chart, crate::theme::Chart) {
-        let compact = self.is_compact();
+        let compact = self.is_compact().then(|| self.chart_compact.now());
         let chart = self.chart.now();
         (
             crate::theme::Chart::of(chart, None, &self.look_in(false), compact),
@@ -671,8 +679,10 @@ impl FollowedSets {
             &mut self.navigation,
             &mut self.camera,
             &mut self.full_screen,
+            &mut self.system_buttons,
             &mut self.chart,
             &mut self.chart_light,
+            &mut self.chart_compact,
             &mut self.appearance,
             &mut self.look,
             &mut self.light,
@@ -957,31 +967,37 @@ mod tests {
         assert!(!settings.followed().reduce_motion(true), "off by hand wins");
     }
 
-    /// Option is no choice of the key of the boost (finding 24); the margin before the deadline
+    /// Option is a choice of the key of the boost (§9); the margin before the deadline
     /// of an image, the wait of the end of the device, the looks while the full screen settles
     /// and the calls of the pointer are settings, written like any other (finding 37).
     #[test]
-    fn the_boost_takes_no_option_and_the_values_of_the_presentation_are_settings() {
+    fn the_boost_takes_option_and_the_values_of_the_presentation_are_settings() {
         let Ok(mut settings) = EngineSettings::open() else {
             panic!("the registry of settings opens");
         };
         assert_eq!(settings.set("editor.navigation.boost_key", "0"), Ok(()));
         assert_eq!(
             settings.set("editor.navigation.boost_key", "1"),
-            Err(Refusal::Unfit),
-            "Option is no choice"
+            Ok(()),
+            "Option is a choice (editeur.md §9)"
+        );
+        assert_eq!(
+            settings.followed().navigation.now().boost_key,
+            crate::settings::BoostKey::Alt
         );
         for (name, words) in [
             ("editor.present.display_margin_ms", "6"),
             ("editor.present.close_wait_ms", "3000"),
-            ("system_ui.full_screen.settle_looks", "20"),
-            ("system_ui.full_screen.settle_every_ms", "50"),
-            ("system_ui.full_screen.pointer_recalls", "3"),
+            ("editor.system_buttons.settle_looks", "20"),
+            ("editor.system_buttons.settle_every_ms", "50"),
+            ("editor.system_buttons.pointer_recalls", "3"),
         ] {
             assert_eq!(settings.set(name, words), Ok(()), "{name}");
         }
-        let head =
-            crate::system_buttons::FullScreenSettings::of(settings.followed().full_screen.now());
+        let head = crate::system_buttons::FullScreenSettings::of(
+            settings.followed().full_screen.now(),
+            settings.followed().system_buttons.now(),
+        );
         assert_eq!((head.settle_looks, head.pointer_recalls), (20, 3));
         assert_eq!(head.settle_every, std::time::Duration::from_millis(50));
         assert_eq!(settings.followed().present.now().display_margin_ms, 6);

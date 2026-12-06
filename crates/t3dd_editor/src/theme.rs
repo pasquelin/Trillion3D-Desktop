@@ -17,7 +17,7 @@ use t3dd_controls::canvas::{Pixel, rgb_word};
 use t3dd_controls::settings::LookValues;
 pub(crate) use t3dd_controls::theme::px;
 
-use crate::settings::{ChartLightValues, ChartValues};
+use crate::settings::{ChartCompactValues, ChartLightValues, ChartValues};
 
 /// Fixed (format): the usual digits of the images a second of the readout (999), each figure
 /// taking the room of the wider of its usual reading and of itself.
@@ -256,7 +256,7 @@ impl Chart {
         v: &ChartValues,
         light: Option<&ChartLightValues>,
         look: &LookValues,
-        compact: bool,
+        compact: Option<&ChartCompactValues>,
     ) -> Self {
         let (warning, muted, danger, accent) = (
             rgb_word(look.warning),
@@ -339,7 +339,7 @@ impl Chart {
             lines_top: v.lines_top,
             ambient: v.ambient,
             diffuse: v.diffuse,
-            rail: if compact { v.rail_compact } else { v.rail },
+            rail: compact.map_or(v.rail, |compact| compact.rail),
             system_buttons_inset: v.system_buttons_inset,
             rail_spaces: (
                 v.rail_bottom,
@@ -357,7 +357,7 @@ impl Chart {
             rail_drag_start: v.rail_drag_start,
             low_split: v.low_split,
             low_half_split: v.low_half_split,
-            tab: if compact { v.tab_compact } else { v.tab },
+            tab: compact.map_or(v.tab, |compact| compact.tab),
             folder_column: v.folder_column,
             file_columns: [
                 v.file_column_modified,
@@ -542,13 +542,13 @@ pub(crate) struct Charts {
 static CHARTS: LazyLock<ArcSwap<Charts>> = LazyLock::new(|| {
     ArcSwap::from_pointee(Charts {
         both: [
-            Chart::of(&ChartValues::default(), None, &LookValues::default(), false),
+            Chart::of(&ChartValues::default(), None, &LookValues::default(), None),
             Chart::of(
                 &ChartValues::default(),
                 Some(&ChartLightValues::default()),
                 &LookValues::default()
                     .themed(Some(&t3dd_controls::variants::LightValues::default()), None),
-                false,
+                None,
             ),
         ],
         light: false,
@@ -618,8 +618,8 @@ mod tests {
         let light = ChartLightValues::default();
         let look = LookValues::default();
         let look_light = look.themed(Some(&t3dd_controls::variants::LightValues::default()), None);
-        let dark = Chart::of(&values, None, &look, false);
-        let lit = Chart::of(&values, Some(&light), &look_light, false);
+        let dark = Chart::of(&values, None, &look, None);
+        let lit = Chart::of(&values, Some(&light), &look_light, None);
         assert_eq!(dark.viewport, rgb_word(values.viewport));
         assert_eq!(lit.viewport, rgb_word(light.viewport));
         assert_eq!(lit.tint_player, rgb_word(light.accent_ink));
@@ -664,7 +664,7 @@ mod tests {
             camera_start_distance: 1000.0,
             ..ChartValues::default()
         };
-        let chart = Chart::of(&values, None, &LookValues::default(), false);
+        let chart = Chart::of(&values, None, &LookValues::default(), None);
         assert_eq!(chart.split_range, (0.1, 0.9));
         assert_eq!(
             (chart.library_kinds.1, chart.library_kinds.2),
@@ -691,7 +691,7 @@ mod tests {
             accent: 0x00_00_ff,
             ..LookValues::default()
         };
-        let chart = Chart::of(&values, None, &look, false);
+        let chart = Chart::of(&values, None, &look, None);
         assert_ne!(
             chart.accent_ink,
             rgb_word(values.accent_ink),
@@ -704,7 +704,7 @@ mod tests {
             ..ChartValues::default()
         };
         assert_eq!(
-            Chart::of(&set, None, &look, false).accent_ink,
+            Chart::of(&set, None, &look, None).accent_ink,
             rgb_word(0x12_34_56)
         );
         let light_set = ChartLightValues {
@@ -712,19 +712,20 @@ mod tests {
             ..ChartLightValues::default()
         };
         assert_eq!(
-            Chart::of(&values, Some(&light_set), &look, false).accent_ink,
+            Chart::of(&values, Some(&light_set), &look, None).accent_ink,
             rgb_word(0x65_43_21)
         );
         let compact = LookValues::default().themed(
             None,
             Some(&t3dd_controls::variants::CompactValues::default()),
         );
-        let narrow = Chart::of(&values, None, &compact, true);
+        let compact_chart = ChartCompactValues::default();
+        let narrow = Chart::of(&values, None, &compact, Some(&compact_chart));
         assert_eq!(
             (narrow.tab, narrow.rail),
-            (values.tab_compact, values.rail_compact)
+            (compact_chart.tab, compact_chart.rail)
         );
-        assert!(narrow.control < Chart::of(&values, None, &LookValues::default(), false).control);
+        assert!(narrow.control < Chart::of(&values, None, &LookValues::default(), None).control);
     }
 
     /// A read of the chart takes no lock and allocates nothing, on a thread that read it before a
@@ -735,7 +736,7 @@ mod tests {
         let read = std::thread::spawn(|| {
             let before = chart().view_near;
             let defaults =
-                || Chart::of(&ChartValues::default(), None, &LookValues::default(), false);
+                || Chart::of(&ChartValues::default(), None, &LookValues::default(), None);
             replace(defaults(), defaults(), false);
             let mut after = 0.0;
             let counted = allocation_counter::measure(|| after = chart().view_near);

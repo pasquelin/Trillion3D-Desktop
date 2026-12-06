@@ -87,7 +87,7 @@ const KIBI: f64 = 1024.0;
 
 /// Fixed (math): milliseconds in a second (and millihertz in a hertz). The one writing of the
 /// thousand, read by the other modules.
-pub(crate) const MILLI: f64 = 1000.0;
+pub(crate) const MILLI: f64 = t3dd_base::MS_PER_SECOND as f64;
 /// Fixed (math): tenths in one, read by the other modules.
 pub(crate) const TENTHS: f64 = 10.0;
 /// Fixed (math): hundredths in one.

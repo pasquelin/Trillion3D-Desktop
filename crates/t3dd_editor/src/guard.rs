@@ -672,7 +672,19 @@ const TEST_MODULES: [&str; 2] = ["#[cfg(test)]\nmod ", "#[cfg(all(test"];
 
 /// The texts that go to the terminal or to the journal of the events by a name a function gives
 /// them, never to the window, each with where it goes.
-const TEXTS_NOT_SHOWN: [(&str, &str); 14] = [
+const TEXTS_NOT_SHOWN: [(&str, &str); 17] = [
+    (
+        "the swarm moves",
+        "the journal of the events: why the view is drawn image after image",
+    ),
+    (
+        "a world is being made",
+        "the journal of the events: why the view is drawn image after image",
+    ),
+    (
+        "the camera flies",
+        "the journal of the events: why the view is drawn image after image",
+    ),
     (
         "trillion3d-editor-shortcuts 1",
         "a file: the first line of the file of the shortcuts, what it is and its version",
@@ -727,7 +739,7 @@ const TEXTS_NOT_SHOWN: [(&str, &str); 14] = [
 
 /// The calls whose texts go to the terminal, to a journal, to a file or to an error, never to the
 /// window: a text inside one of them, at any depth, is not read as shown; `#[` is an attribute.
-const NOT_SHOWN: [&str; 26] = [
+const NOT_SHOWN: [&str; 25] = [
     "eprintln!",
     "println!",
     "format!",
@@ -752,16 +764,11 @@ const NOT_SHOWN: [&str; 26] = [
     "refused",
     "failed",
     "unreachable!",
-    "set_title",
     "env!",
 ];
 
 /// Fixed (format): the attribute that keeps the item after it to the tests.
 const TEST_ATTRIBUTE: &str = "[cfg(test)]";
-
-/// Fixed (structure): a call whose texts are not shown only when they are its first argument: a
-/// name given to a choice (`Some("system")`), never what a call within it shows.
-const NOT_SHOWN_DIRECT: [&str; 1] = ["Some"];
 
 /// The texts of `source` that read as words of a language, outside its comments, its tests and
 /// the calls that write elsewhere than the window ([`NOT_SHOWN`]): a text with a letter outside its
@@ -813,8 +820,8 @@ fn worded(text: &str) -> bool {
 fn literals(code: &str) -> Vec<(&str, bool)> {
     let bytes = code.as_bytes();
     let mut found = Vec::new();
-    // The open brackets, each with whether it sets its texts aside, and whether only directly.
-    let mut open: Vec<(bool, bool)> = Vec::new();
+    // The open brackets, each with whether it sets its texts aside.
+    let mut open: Vec<bool> = Vec::new();
     // The depth of an item of the tests (`#[cfg(test)]` before it), read until it ends.
     let mut test_item: Option<usize> = None;
     let mut at = 0;
@@ -833,9 +840,7 @@ fn literals(code: &str) -> Vec<(&str, bool)> {
             b'"' | b'r' | b'b' => match string_start(bytes, at) {
                 Some((from, hashes)) => {
                     let end = string_end(bytes, from, hashes);
-                    let aside = test_item.is_some()
-                        || open.iter().any(|(aside, direct)| *aside && !direct)
-                        || open.last().is_some_and(|(aside, direct)| *aside && *direct);
+                    let aside = test_item.is_some() || open.contains(&true);
                     found.push((code.get(from..end).unwrap_or_default(), aside));
                     at = end + 1 + hashes.unwrap_or(0);
                 }
@@ -847,8 +852,7 @@ fn literals(code: &str) -> Vec<(&str, bool)> {
                     test_item = Some(open.len());
                 }
                 let whole = NOT_SHOWN.contains(&callee);
-                let direct = NOT_SHOWN_DIRECT.contains(&callee);
-                open.push((whole || direct, direct));
+                open.push(whole);
                 at += 1;
             }
             b')' | b']' | b'}' => {
@@ -1009,7 +1013,9 @@ fn the_guard_of_the_texts_reads_strings_whole_and_sets_aside_a_call_alone() {
     let source = "let a = \"a \\\"quoted\\\" word\";\n\
                   let q = '\"'; let b = \"Salut le monde\";\n\
                   let c = (log(format!(\"not shown {a}\")), \"Shown here\");\n\
-                  let d = Some(\"system default\");\n\
+                  let d = Some(\"Texte affiché\");\n\
+                  window.set_title(\"Réglages du jeu\");\n\
+                  let k = Some(\"system\");\n\
                   let e = Err(\"to the error\");\n\
                   let f: &'static str = \"the end of it\";\n\
                   #[cfg(test)]\nconst T: &str = \"a text of the tests\";\n\
@@ -1022,6 +1028,8 @@ fn the_guard_of_the_texts_reads_strings_whole_and_sets_aside_a_call_alone() {
             "a \\\"quoted\\\" word",
             "Salut le monde",
             "Shown here",
+            "Texte affiché",
+            "Réglages du jeu",
             "the end of it",
             "a raw \"text\" here",
             "after a field of the tests"

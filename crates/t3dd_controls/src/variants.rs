@@ -209,6 +209,12 @@ pub struct CompactValues {
     #[setting(default = 268.0, machine = none, origin = "trillion3d: the same rule at the compact density (docs/design/editeur.md, amendment 2, point 5)",
               scope = user, sources = "user, session", writer = player)]
     pub field_yield_row: f64,
+
+    /// The height of a line with a tile (a shelf of assets, a list of models, a category).
+    #[reflect(range(0.0..=1_024.0), unit = "count(points)", editor(title = "Line with a tile (compact)", category = "appearance"))]
+    #[setting(default = 42.0, machine = none, origin = "trillion3d: --sc-row-media of the compact density (docs/references/trillion3d-interface.md §2.7)",
+              scope = user, sources = "user, session", writer = player)]
+    pub tile_row: f64,
 }
 
 impl LookValues {
@@ -250,6 +256,7 @@ impl LookValues {
             values.label_max = compact.label_max;
             values.field_fold_row = compact.field_fold_row;
             values.field_yield_row = compact.field_yield_row;
+            values.tile_row = compact.tile_row;
         }
         // An accent picked derives the members of its family a person left at their default; one
         // they set is kept.
@@ -353,6 +360,8 @@ mod tests {
         assert_eq!(lit.accent_soft, light.accent_soft);
         let compact = dark.themed(None, Some(&CompactValues::default()));
         assert_eq!((compact.control, compact.field_fold_row), (24.0, 388.0));
+        // A line with a tile narrows with the density (§2.7, M3).
+        assert_eq!((dark.tile_row, compact.tile_row), (48.0, 42.0));
         let picked = LookValues {
             accent: 0xff_d7_00,
             ..LookValues::default()

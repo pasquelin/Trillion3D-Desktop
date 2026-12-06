@@ -30,8 +30,13 @@ pub(crate) const SETTING_SETS: &[(&SettingSetDecl, &TypeDesc)] = &[
     (CameraSettings::DECL, CameraSettings::TYPE_DESC),
     (LookSettings::DECL, LookSettings::TYPE_DESC),
     (FullScreenSettings::DECL, FullScreenSettings::TYPE_DESC),
+    (
+        SystemButtonsSettings::DECL,
+        SystemButtonsSettings::TYPE_DESC,
+    ),
     (ChartValues::DECL, ChartValues::TYPE_DESC),
     (ChartLightValues::DECL, ChartLightValues::TYPE_DESC),
+    (ChartCompactValues::DECL, ChartCompactValues::TYPE_DESC),
 ];
 
 /// The settings of the editor of the domain `editor`: the size of the swarm, the keys of the
@@ -129,13 +134,12 @@ pub(crate) struct EditorSettings {
 #[settings(domain = "editor.history", group = none)]
 pub(crate) struct HistorySettings {
     /// The edits undo keeps, the oldest forgotten past them; `--history` writes it for the
-    /// session. Read at the opening. Replaced by the budget of the history of the engine at the
+    /// session. Taken at once: a smaller depth forgets the oldest steps. Replaced by the budget of the history of the engine at the
     /// step 6 of the editor.
     #[reflect(range(1..=100_000), unit = "count(steps)", editor(title = "Steps of undo", category = "general"))]
     #[setting(default = 64, machine = none,
               origin = "reasoning: the choice of the editor, a session of work and more",
-              scope = user, sources = "user, session", writer = player,
-              takes_effect = reload(host, reason = "the history reserves its steps at the opening"))]
+              scope = user, sources = "user, session", writer = player)]
     pub(crate) depth: u32,
 }
 
@@ -350,8 +354,7 @@ pub(crate) struct PresentSettings {
     #[reflect(range(24..=1000), unit = "Hz", editor(title = "Rate assumed", category = "rendering"))]
     #[setting(default = 60, machine = none,
               origin = "standard: the rate of most screens",
-              scope = global, sources = "user, session", writer = player,
-              takes_effect = reload(host, reason = "the rate is read at the opening"))]
+              scope = global, sources = "user, session", writer = player)]
     pub(crate) assumed_rate_hz: u32,
 
     /// How long before the deadline of rendering of an update of the screen the thread of
@@ -442,10 +445,12 @@ pub(crate) struct MeasureSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
 #[reflect(name = "editor.boost_key", version = 1, default)]
 pub(crate) enum BoostKey {
-    /// Either key Shift. Option is not offered: with a button it makes the gestures of the camera
-    /// (an orbit, a slide), which a flight would take.
+    /// Either key Shift.
     #[default]
     Shift,
+    /// Either key Option (Alt): during a flight it makes it faster and starts no gesture of the
+    /// camera (an orbit, a slide, a dolly); out of a flight it makes them as ever.
+    Alt,
 }
 
 /// How the mouse and the keys drive the camera of the view (`editor.navigation.*`), the web
@@ -482,11 +487,11 @@ pub(crate) struct NavigationSettings {
               scope = user, sources = "user, session", writer = player)]
     pub(crate) boost_factor: f64,
 
-    /// The key held that makes a flight faster: `shift`; never Option, which makes the gestures of
-    /// the camera with a button, nor Control nor Command, which never take the flight.
+    /// The key held that makes a flight faster: `shift` or `alt` (Option, which during a flight
+    /// starts no gesture of the camera); never Control nor Command, which never take the flight.
     #[reflect(editor(title = "Key of the boost", category = "view"))]
     #[setting(default = BoostKey::Shift, machine = none,
-              origin = "trillion3d: the web editor holds Shift (shared/domain/shortcut.ts, commit 7a9fe9d0); here either Shift",
+              origin = "trillion3d: the web editor holds Shift (shared/domain/shortcut.ts, commit 7a9fe9d0); here Shift or Option, as the design of the editor offers (editeur.md §9)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) boost_key: BoostKey,
 
@@ -686,7 +691,20 @@ pub(crate) struct FullScreenSettings {
               origin = "reasoning: four resends at the default wait (presentation.md 16.17 (n))",
               scope = global, sources = "user, session", writer = player)]
     pub(crate) exit_resend_span_ms: u64,
+}
 
+/// How the editor follows its three buttons of the system and the full screen of its window while
+/// they settle (`editor.system_buttons.*`): the editor's own rules, beside the settings of the
+/// full screen the service of the system's interface declares (`system_ui.full_screen.*`).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "editor.system_buttons_settings",
+    version = 1,
+    default,
+    editor(title = "Buttons of the system", category = "general")
+)]
+#[settings(domain = "editor.system_buttons", group = none)]
+pub(crate) struct SystemButtonsSettings {
     /// The calls the pointer may make, crossing the top of the header while the detached bar of
     /// the full screen is not hidden yet, before the full screen is left or a new row is asked:
     /// one going up, one coming down (presentation.md 16.6).
@@ -1006,11 +1024,6 @@ pub(crate) struct ChartValues {
     #[setting(default = 48.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) rail: f64,
-    /// Width of a rail, compact.
-    #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Width of a rail, compact", category = "appearance"))]
-    #[setting(default = 42.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
-              scope = user, sources = "user, session", writer = player)]
-    pub(crate) rail_compact: f64,
     /// Inset of the buttons of the full screen.
     #[reflect(range(-64.0..=64.0), unit = "count(points)", editor(title = "Inset of the buttons of the full screen", category = "general"))]
     #[setting(default = -4.0, machine = none, origin = "reasoning: the choice of the editor and of its maintainer, cited where the code was written",
@@ -1091,11 +1104,6 @@ pub(crate) struct ChartValues {
     #[setting(default = 40.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tab: f64,
-    /// Band of the tabs of documents, compact.
-    #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Band of the tabs of documents, compact", category = "appearance"))]
-    #[setting(default = 32.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
-              scope = user, sources = "user, session", writer = player)]
-    pub(crate) tab_compact: f64,
     /// Column of the folders of the files.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Column of the folders of the files", category = "appearance"))]
     #[setting(default = 200.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
@@ -1496,6 +1504,30 @@ pub(crate) struct ChartValues {
     #[setting(default = SettingList::of(&[0.05, 0.1, 0.25, 0.5, 1.0]), machine = none, origin = "trillion3d: the lists of the bar of the view of the web editor",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) scale_steps: SettingList<f64>,
+}
+
+/// The measures of the chart of the editor at the compact density (`editor.chart_compact.*`),
+/// beside those of the controls (`controls.look_compact.*`): the gabarits of the frame of the
+/// style at that density.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "editor.chart_compact_values",
+    version = 1,
+    default,
+    editor(title = "Chart of the editor, compact", category = "appearance")
+)]
+#[settings(domain = "editor.chart_compact", group = none)]
+pub(crate) struct ChartCompactValues {
+    /// Width of a rail, at the compact density.
+    #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Width of a rail", category = "appearance"))]
+    #[setting(default = 42.0, machine = none, origin = "trillion3d: --sc-rail of the compact density (docs/references/trillion3d-interface.md §2.7)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) rail: f64,
+    /// Band of the tabs of documents, at the compact density.
+    #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Band of the tabs of documents", category = "appearance"))]
+    #[setting(default = 32.0, machine = none, origin = "trillion3d: --sc-tab of the compact density (docs/references/trillion3d-interface.md §2.7)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) tab: f64,
 }
 
 /// The colours of the chart of the editor in the light theme (`editor.chart_light.*`), those the

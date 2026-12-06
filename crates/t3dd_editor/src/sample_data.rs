@@ -295,7 +295,7 @@ pub(crate) enum Mirror {
 }
 
 /// The lines of example that write a setting of the editor or of the controls and show what it
-/// holds: the setting is the one source, the line its face (`Samples::mirrored_setting`,
+/// holds: the setting is the one source, the line its face (`Samples::setting_words`,
 /// `Samples::mirror`).
 pub(crate) const MIRRORED: &[(&str, &str, Mirror)] = &[
     (LANGUAGE_ROW, "editor.language", Mirror::Language),
@@ -1357,12 +1357,17 @@ impl Samples {
         TextValues::SCALE.decl().map(|setting| setting.name)
     }
 
-    /// The setting the line of rank `rank` writes too ([`MIRRORED`]), and the words its value
-    /// gives the setting; none for another line. Off the images: it allocates the words.
-    pub(crate) fn mirrored_setting(&self, rank: usize) -> Option<(&'static str, String)> {
+    /// The setting the line of rank `rank` shows (the size of the text, or one of [`MIRRORED`]),
+    /// and the words `value`, shown on the line, gives the setting: the window writes the
+    /// setting by its own name, never by the line's. None for a line of example alone. Off the
+    /// images: it allocates the words.
+    pub(crate) fn setting_words(rank: usize, value: &Value) -> Option<(&'static str, String)> {
+        if let (Some(setting), Value::Number(number)) = (Self::engine_setting(rank), value) {
+            return Some((setting, number.to_string()));
+        }
         let row = ROWS.get(rank)?;
         let (_, setting, kind) = MIRRORED.iter().find(|(name, ..)| *name == row.name)?;
-        let words = match (kind, self.values.get(rank)?) {
+        let words = match (kind, value) {
             (Mirror::Language, Value::Choice(chosen)) => usize::from(*chosen)
                 .checked_sub(1)
                 .and_then(crate::labels::Language::of_rank)
@@ -1446,6 +1451,11 @@ impl Samples {
             Some(key) => settings.changed(key),
             None => self.changed(rank),
         }
+    }
+
+    /// The setting the line of rank `rank` shows: the size of the text's, or one of [`MIRRORED`].
+    pub(crate) fn setting_of(rank: usize) -> Option<&'static str> {
+        Self::engine_setting(rank).or_else(|| Self::mirror_of(rank))
     }
 
     /// The setting the line of rank `rank` writes, if it is one of [`MIRRORED`].

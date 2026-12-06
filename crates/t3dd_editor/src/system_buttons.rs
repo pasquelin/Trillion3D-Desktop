@@ -270,6 +270,7 @@ impl FullScreenSettings {
     /// `system_ui.full_screen.*`.
     pub(crate) const DEFAULT: Self = {
         use crate::settings::FullScreenSettings as Declared;
+        use crate::settings::SystemButtonsSettings as Rules;
         Self {
             hold_head: Declared::HOLD_HEAD_DEFAULT,
             reserve_menu_band: Declared::RESERVE_MENU_BAND_DEFAULT,
@@ -277,14 +278,18 @@ impl FullScreenSettings {
             band_fill: BandFill::Black,
             exit_answer_wait: Duration::from_millis(Declared::EXIT_ANSWER_WAIT_MS_DEFAULT),
             exit_resend_span: Duration::from_millis(Declared::EXIT_RESEND_SPAN_MS_DEFAULT),
-            pointer_recalls: Declared::POINTER_RECALLS_DEFAULT,
-            settle_looks: Declared::SETTLE_LOOKS_DEFAULT,
-            settle_every: Duration::from_millis(Declared::SETTLE_EVERY_MS_DEFAULT),
+            pointer_recalls: Rules::POINTER_RECALLS_DEFAULT,
+            settle_looks: Rules::SETTLE_LOOKS_DEFAULT,
+            settle_every: Duration::from_millis(Rules::SETTLE_EVERY_MS_DEFAULT),
         }
     };
 
-    /// The values of the settings `declared`.
-    pub(crate) fn of(declared: &crate::settings::FullScreenSettings) -> Self {
+    /// The values of the settings `declared` (`system_ui.full_screen.*`) and of the editor's rules
+    /// of the buttons `rules` (`editor.system_buttons.*`).
+    pub(crate) fn of(
+        declared: &crate::settings::FullScreenSettings,
+        rules: &crate::settings::SystemButtonsSettings,
+    ) -> Self {
         Self {
             hold_head: declared.hold_head,
             reserve_menu_band: declared.reserve_menu_band,
@@ -295,9 +300,9 @@ impl FullScreenSettings {
             },
             exit_answer_wait: Duration::from_millis(declared.exit_answer_wait_ms),
             exit_resend_span: Duration::from_millis(declared.exit_resend_span_ms),
-            pointer_recalls: declared.pointer_recalls,
-            settle_looks: declared.settle_looks,
-            settle_every: Duration::from_millis(declared.settle_every_ms),
+            pointer_recalls: rules.pointer_recalls,
+            settle_looks: rules.settle_looks,
+            settle_every: Duration::from_millis(rules.settle_every_ms),
         }
     }
 

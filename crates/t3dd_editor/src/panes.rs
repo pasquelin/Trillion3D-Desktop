@@ -384,6 +384,18 @@ impl Pane {
         self.presenter.follow(gpu, main)
     }
 
+    /// Takes `period_ms` as the period of a screen that gives none (`editor.present.
+    /// assumed_rate_hz` written), and follows its screen with it at once. On the main thread.
+    pub(crate) fn follow_assumed(
+        &mut self,
+        period_ms: f32,
+        main: MainThreadMarker,
+    ) -> Result<(), String> {
+        self.presenter.set_assumed_period_ms(period_ms);
+        self.screen.set_assumed(period_ms);
+        self.follow_screen(main)
+    }
+
     /// Follows the screen its window is on: its link asked the rate of that screen when it
     /// changed. On the main thread. Cost: the period of the screen read of the system.
     pub(crate) fn follow_screen(&mut self, main: MainThreadMarker) -> Result<(), String> {

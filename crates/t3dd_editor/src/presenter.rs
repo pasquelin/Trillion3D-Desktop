@@ -120,6 +120,11 @@ impl ScreenOf {
         Self(window.current_monitor(), assumed)
     }
 
+    /// Takes `assumed` as the period of a screen that gives none, from now on.
+    pub(crate) fn set_assumed(&mut self, assumed: f32) {
+        self.1 = assumed;
+    }
+
     /// The period of the screen `window` is on, in milliseconds, when it is another than the one
     /// kept, which it becomes; none on the same screen.
     ///
@@ -568,6 +573,12 @@ impl Presenter {
     /// The period of a screen that gives none, in milliseconds (`editor.present.assumed_rate_hz`).
     pub(crate) fn assumed_period_ms(&self) -> f32 {
         self.assumed_period_ms
+    }
+
+    /// Takes `period_ms` as the period of a screen that gives none, from now on
+    /// (`editor.present.assumed_rate_hz` written).
+    pub(crate) fn set_assumed_period_ms(&mut self, period_ms: f32) {
+        self.assumed_period_ms = period_ms;
     }
 
     /// The regions of its ring, all free on this side.

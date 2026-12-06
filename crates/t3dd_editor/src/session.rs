@@ -592,16 +592,13 @@ impl Session {
     /// engine read as its kind holds it. A line that writes a setting of the engine writes it in
     /// the registry, the one source, and shows what it holds.
     pub(crate) fn set_setting(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
-        let name = match Samples::rank(name) {
-            Some(rank) => match Samples::engine_setting(rank) {
-                Some(setting) => setting,
-                None => {
-                    self.samples.set(rank, words).map_err(|_| Refusal::Unfit)?;
-                    return self.row_follows(rank);
-                }
-            },
-            None => name,
-        };
+        if let Some(rank) = Samples::rank(name) {
+            // A line that shows a setting is written by the setting's name alone.
+            if let Some(setting) = Samples::setting_of(rank) {
+                return Err(Refusal::Shown(setting));
+            }
+            return self.samples.set(rank, words).map_err(|_| Refusal::Unfit);
+        }
         let scale = self.settings.text().scale;
         self.settings.set(name, words)?;
         self.text_size_follows(name, scale);
@@ -612,36 +609,18 @@ impl Session {
 
     /// Puts the setting `name` back to its default.
     pub(crate) fn reset_setting(&mut self, name: &str) -> Result<(), Refusal> {
-        let name = match Samples::rank(name) {
-            Some(rank) => match Samples::engine_setting(rank) {
-                Some(setting) => setting,
-                // A line that writes a setting puts the setting back, and shows it.
-                None => match Samples::mirror_of(rank) {
-                    Some(setting) => setting,
-                    None => {
-                        self.samples.reset(rank);
-                        return Ok(());
-                    }
-                },
-            },
-            None => name,
-        };
+        if let Some(rank) = Samples::rank(name) {
+            if let Some(setting) = Samples::setting_of(rank) {
+                return Err(Refusal::Shown(setting));
+            }
+            self.samples.reset(rank);
+            return Ok(());
+        }
         let scale = self.settings.text().scale;
         self.settings.reset(name)?;
         self.text_size_follows(name, scale);
         self.samples.mirror(&self.settings);
         Ok(())
-    }
-
-    /// A line that writes a setting ([`crate::sample_data::MIRRORED`]), written or put back at
-    /// `rank`, writes its setting with it: the registry holds the value, the line shows it.
-    fn row_follows(&mut self, rank: usize) -> Result<(), Refusal> {
-        let written = match self.samples.mirrored_setting(rank) {
-            Some((setting, words)) => self.settings.set(setting, &words),
-            None => Ok(()),
-        };
-        self.samples.mirror(&self.settings);
-        written
     }
 
     /// The line « Text size » shows the scale of the text the registry holds, once the setting
@@ -798,7 +777,7 @@ impl Host {
                 source,
                 track,
                 budget: BoundaryBudget::with_defaults(
-                    crate::numbers::NANOS_PER_SECOND / u64::from(rate_hz),
+                    t3dd_base::NS_PER_SECOND / u64::from(rate_hz),
                 ),
                 limits,
                 steps: NoDocuments,

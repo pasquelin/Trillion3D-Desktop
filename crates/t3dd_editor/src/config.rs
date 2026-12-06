@@ -92,6 +92,17 @@ const FALLBACK: PageId = PageId::Debug;
 /// memory », not among the sizes and the families (docs/design/editeur.md, amendment 2, point 2).
 const TEXT_MEMORY: &str = "text_memory";
 
+/// Fixed (structure): the choices of a setting the engine does not have yet, each written with
+/// its reason on the line (the capability blocked and said, DEC-142) and listed by
+/// `preview.unbuilt.list`: the setting, the choice, the words that say it.
+pub(crate) const BLOCKED_CHOICES: [(&str, &str, Label); 1] =
+    [("editor.tooltip.host", "system", Label::SystemBubblesNotYet)];
+
+/// Fixed (structure): the lines of example greyed though their setting is read, with the reason
+/// the line says: a setting with nothing to act on yet (REG-14, never without effect in silence).
+pub(crate) const GREYED_LINES: [(&str, Label); 1] =
+    [("appearance.reduce_motion", Label::NoMotionToReduce)];
+
 /// Fixed (structure): the domains of the settings the editor declares itself, filed by their
 /// category.
 const OWN_DOMAINS: [&str; 2] = ["editor", "system_ui"];
@@ -695,7 +706,7 @@ impl Config {
     fn add_samples(&mut self, samples: &Samples, settings: &EngineSettings) {
         let language = self.language;
         for (rank, row) in sample_data::ROWS.iter().enumerate() {
-            let control = match row.kind {
+            let mut control = match row.kind {
                 Kind::Toggle => Control::Toggle(Toggle::new(), false),
                 Kind::Choice(choices) => {
                     Control::Choice(Select::default(), choice_words(choices, language), 0)
@@ -738,6 +749,14 @@ impl Config {
                 }
             };
             let title = row.title.text(language);
+            // A line whose setting has nothing to act on yet is greyed, its reason said.
+            let greyed = GREYED_LINES
+                .iter()
+                .find(|(line, _)| *line == row.name)
+                .map(|(_, why)| why.text(language));
+            if greyed.is_some() {
+                disable(&mut control);
+            }
             self.rows.push(Row {
                 page: row.page,
                 section: None,
@@ -745,7 +764,7 @@ impl Config {
                 title: Cow::Borrowed(title),
                 help: row.help.map_or("", |help| help.text(language)),
                 // The setting of the engine it writes, if any, found by its name too.
-                words: match Samples::engine_setting(rank) {
+                words: match Samples::setting_of(rank) {
                     Some(setting) => format!("{title} {} {setting}", row.name),
                     None => format!("{title} {}", row.name),
                 },
@@ -755,7 +774,7 @@ impl Config {
                 differs: samples.changed_in(rank, settings),
                 reset: ResetButton::default(),
                 whole: false,
-                greyed: None,
+                greyed,
                 fixed: false,
                 width: None,
             });
@@ -916,10 +935,18 @@ impl Config {
                     (Control::Toggle(Toggle::new(), false), false)
                 }
                 Some((ScalarKind::Choice { .. }, Shape::One)) => {
+                    // A choice the engine has not yet says so on its line.
                     let options = settings
                         .choices(key)
                         .iter()
-                        .map(|variant| variant.name)
+                        .map(|variant| {
+                            BLOCKED_CHOICES
+                                .iter()
+                                .find(|(setting, choice, _)| {
+                                    *setting == name && *choice == variant.name
+                                })
+                                .map_or(variant.name, |(.., said)| said.text(self.language))
+                        })
                         .collect();
                     (Control::Choice(Select::default(), options, 0), false)
                 }
@@ -1860,7 +1887,14 @@ impl Config {
             .rows
             .iter()
             .filter_map(|row| {
-                let words = value_words(row.staged.as_ref()?, row.whole)?;
+                let staged = row.staged.as_ref()?;
+                // A line that shows a setting writes the setting, by its own name.
+                if let Source::Sample(rank) = row.source
+                    && let Some((setting, words)) = Samples::setting_words(rank, staged)
+                {
+                    return Some((setting.to_owned(), Some(words)));
+                }
+                let words = value_words(staged, row.whole)?;
                 Some((row.name.to_string(), Some(words)))
             })
             .collect();
@@ -2368,7 +2402,14 @@ impl Config {
             return Some(ConfigIntent::None);
         }
         row.staged = None;
-        let call = (row.name.to_string(), None);
+        let name = match row.source {
+            Source::Sample(rank) => Samples::setting_of(rank),
+            _ => None,
+        };
+        let call = (
+            name.map_or_else(|| row.name.to_string(), str::to_owned),
+            None,
+        );
         if let Source::Sample(rank) = row.source
             && let Some(sample) = sample_data::ROWS.get(rank)
         {
@@ -3801,30 +3842,51 @@ mod tests {
             "appearance.theme",
             "appearance.density",
             "appearance.accent",
-            "appearance.reduce_motion",
             "appearance.font_scale",
         ] {
             let index = row_named(&config, name);
             assert!(config.rows[index].settable(), "{name} set by the window");
         }
+        // No animation to cut yet: the line of the reduced motion is greyed, and says why (M4).
+        let motion = &config.rows[row_named(&config, "appearance.reduce_motion")];
+        assert!(!motion.settable(), "greyed");
+        assert_eq!(
+            motion.greyed,
+            Some(Label::NoMotionToReduce.text(Language::French))
+        );
         let appearance = |session: &Session| session.settings.followed().appearance.now().clone();
-        assert_eq!(session.set_setting("appearance.theme", "1"), Ok(()));
+        // A line writes its setting by the setting's own name, the words of the setting
+        // (`Samples::setting_words`, what the window sends); the line's name is refused, naming
+        // the setting (one name, never two: M7).
+        let mut write = |line: &str, value: Value| {
+            let Some((setting, words)) =
+                Samples::rank(line).and_then(|rank| Samples::setting_words(rank, &value))
+            else {
+                panic!("{line} shows a setting");
+            };
+            assert_eq!(
+                session.set_setting(line, &words),
+                Err(crate::engine_settings::Refusal::Shown(setting)),
+                "{line}"
+            );
+            assert_eq!(session.set_setting(setting, &words), Ok(()), "{setting}");
+        };
+        write("appearance.theme", Value::Choice(1));
+        write("appearance.density", Value::Choice(1));
+        write("appearance.reduce_motion", Value::Bool(true));
+        write("appearance.accent", Value::Color([0, 0, 0xff, 0xff]));
+        write("appearance.font_scale", Value::Number(1.25));
         assert_eq!(appearance(&session).theme, crate::settings::Theme::Light);
-        assert_eq!(session.set_setting("appearance.density", "1"), Ok(()));
         assert_eq!(
             appearance(&session).density,
             crate::settings::Density::Compact
         );
         assert_eq!(
-            session.set_setting("appearance.reduce_motion", "true"),
-            Ok(())
-        );
-        assert_eq!(
             appearance(&session).reduce_motion,
             crate::settings::ReduceMotion::On
         );
-        assert_eq!(session.set_setting("appearance.accent", "#ff0000"), Ok(()));
         assert_eq!(session.settings.followed().look.now().accent, 0xff_00_00);
+        assert_eq!(session.settings.text().scale, 1.25);
         // Written by its name, as a command of the terminal writes it, the line shows it
         // (finding 28).
         assert_eq!(session.set_setting("editor.look.theme", "0"), Ok(()));
@@ -3833,15 +3895,21 @@ mod tests {
             rank.and_then(|rank| session.samples.value(rank)),
             Some(&Value::Choice(0))
         );
-        // A line put back puts its setting back: the reduced motion follows the system again,
-        // never « off » (finding 29).
-        assert_eq!(session.reset_setting("appearance.reduce_motion"), Ok(()));
+        // Put back by the setting's name: the reduced motion follows the system again, never
+        // « off » (finding 29); by the line's, refused.
+        assert_eq!(
+            session.reset_setting("appearance.reduce_motion"),
+            Err(crate::engine_settings::Refusal::Shown(
+                "editor.look.reduce_motion"
+            ))
+        );
+        assert_eq!(session.reset_setting("editor.look.reduce_motion"), Ok(()));
         assert_eq!(
             session.settings.followed().appearance.now().reduce_motion,
             crate::settings::ReduceMotion::System
         );
         // Put back: the setting's default.
-        assert_eq!(session.reset_setting("appearance.accent"), Ok(()));
+        assert_eq!(session.reset_setting("controls.look.accent"), Ok(()));
         assert_eq!(
             session.settings.followed().look.now().accent,
             t3dd_controls::settings::LookValues::ACCENT_DEFAULT
@@ -5615,5 +5683,44 @@ mod tests {
             config.sections[section].title, "Navigation",
             "finding B5: its declared title"
         );
+    }
+
+    /// The bubbles of the system, which the engine has not yet, are said on the choice of
+    /// `editor.tooltip.host`, and listed with the reduced motion by `preview.unbuilt.list` (M5).
+    #[test]
+    fn the_bubbles_of_the_system_are_said_not_yet_on_their_choice_and_listed() {
+        let (mut host, mut session) = opened();
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
+        let config = window(&session, (&text, &look), PageId::General);
+        let row = &config.rows[row_named(&config, "editor.tooltip.host")];
+        let Control::Choice(_, options, _) = &row.control else {
+            panic!("a choice");
+        };
+        assert!(
+            options.contains(&Label::SystemBubblesNotYet.text(Language::French)),
+            "{options:?}"
+        );
+        let envelope = match host.call_json("preview.unbuilt.list", "{}") {
+            Some(answered) => answered,
+            None => {
+                assert_eq!(host.boundary(&mut session), 1);
+                let Some(answered) = host.answer() else {
+                    panic!("the list answers");
+                };
+                answered
+            }
+        };
+        let Some(list) = envelope.result_as::<crate::command::UnbuiltList>() else {
+            panic!("a list: {:?}", envelope.status);
+        };
+        for setting in ["editor.tooltip.host", "editor.look.reduce_motion"] {
+            assert!(
+                list.fields
+                    .iter()
+                    .any(|field| field.panel == "Settings" && field.section == setting),
+                "{setting}"
+            );
+        }
     }
 }

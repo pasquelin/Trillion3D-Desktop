@@ -475,7 +475,7 @@ impl Swarm {
             returns_to_system: true,
             memory_budget_bytes: memory_budget_rule(memory.allowed_bytes, None),
             max_backlog_ticks: MAX_BACKLOG_TICKS,
-            step_nanos: crate::numbers::NANOS_PER_SECOND / u64::from(rate_hz),
+            step_nanos: t3dd_base::NS_PER_SECOND / u64::from(rate_hz),
         };
         let failed = |error: EcsError| format!("the world of the scene: {error:?}");
         let mut registry = TypeRegistry::new();
