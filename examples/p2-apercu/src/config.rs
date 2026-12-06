@@ -3184,8 +3184,8 @@ mod tests {
     fn time_passing_lays_nothing_out_in_the_window_of_the_settings() {
         let (_, session) = opened();
         let text = crate::test_kit::text(1.0);
-        // The font of dots lays nothing out: without the font of the system, nothing to see.
-        if !crate::test_kit::smooth() {
+        // The font of dots counts no layout: without the font of the system, nothing to see.
+        if !text.smooth() {
             return;
         }
         let look = crate::test_kit::look(1.0);
@@ -3197,11 +3197,12 @@ mod tests {
         );
         // Its bars read the clock all the same.
         let bars = config.bars();
-        // A text laid out makes its layout: time passing makes nothing.
+        let before = text.laid();
         let counted = allocation_counter::measure(|| {
             config.event(Event::Tick(5), (&text, &look), &session);
         });
-        assert_eq!(counted.count_total, 0, "no text laid out for time passing");
+        assert_eq!(text.laid() - before, 0, "no text laid out for time passing");
+        assert_eq!(counted.count_total, 0, "nothing made for time passing");
         assert_eq!(config.bars(), bars);
     }
 
@@ -4783,8 +4784,8 @@ mod tests {
     fn a_move_lays_nothing_out_and_a_key_in_the_search_allocates_nothing() {
         let (_host, session) = opened();
         let text = crate::test_kit::loaded();
-        // The font of dots lays nothing out: without the font of the system, nothing to see.
-        if !crate::test_kit::smooth() {
+        // The font of dots counts no layout: without the font of the system, nothing to see.
+        if !text.smooth() {
             return;
         }
         let look = crate::test_kit::look(1.0);
@@ -4794,7 +4795,7 @@ mod tests {
         // The pointer moving over the window, and the shape it takes there: nothing laid out
         // again, the window unchanged.
         let _ = config.event(Event::Move((5.0, 5.0), Mods::NONE), setup, &session);
-        // A text laid out makes its layout: a move makes nothing.
+        let before = text.laid();
         let counted = allocation_counter::measure(|| {
             for x in 0..20 {
                 let point = (search.0 + x as f32, search.1);
@@ -4802,7 +4803,8 @@ mod tests {
                 let _ = config.cursor_at(setup, point);
             }
         });
-        assert_eq!(counted.count_total, 0, "nothing laid out for a move");
+        assert_eq!(text.laid() - before, 0, "nothing laid out for a move");
+        assert_eq!(counted.count_total, 0, "nothing made for a move");
         // Typing in the search: no allocation for a key.
         let _ = click(&mut config, search, setup, &session);
         // The first keys fill the storages and the caches of the words measured.

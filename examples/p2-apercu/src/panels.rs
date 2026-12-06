@@ -4719,9 +4719,10 @@ mod tests {
     /// hung from where its line lies as last drawn; after, it is taken again.
     #[test]
     fn the_thing_that_places_waits_greyed_while_a_world_is_being_made_and_says_why() {
-        use crate::test_kit;
-        use t3dd_controls::widgets::{Event, Key, Mods, Rect, ShelfIntent, Shelves};
-        let (look, text) = (crate::test_kit::look(1.0), test_kit::text(1.0));
+        use t3dd_controls::widgets::{
+            Event, Key, Mods, Rect, ShelfIntent, ShelfPart, Shelves, WALKS, test_kit,
+        };
+        let (look, text) = (crate::test_kit::look(1.0), crate::test_kit::text(1.0));
         let rect = Rect::new(0, 0, 400, 4000);
         let Some(thing) = (0..PALETTE_CATEGORIES)
             .flat_map(|category| (0..PALETTE[category].1.len()).map(move |at| (category, at)))
@@ -4734,15 +4735,8 @@ mod tests {
         let mut shelves = Shelves::new(PALETTE_CATEGORIES, 64);
         let all = "Toutes";
         let making = Palette::new(Language::French, &editor);
-        // Where the thing lies: met by the pointer moved down the panel, its bubble hung from it.
-        let x = (rect.w / 2) as f32;
-        let Some(at) = (0..rect.h).step_by(4).find_map(|y| {
-            let moved = Event::Move((x, y as f32), Mods::NONE);
-            shelves.event_listed(moved, (&text, &look), rect, (&making, all));
-            shelves
-                .greyed_under(&making)
-                .and_then(|(met, lies)| (met == thing).then_some(lies))
-        }) else {
+        let part = ShelfPart::Thing(thing.0, thing.1);
+        let Some(at) = shelves.part_rect(&look, (rect, true), &making, part) else {
             panic!("the thing is laid");
         };
         let play = |shelves: &mut Shelves, catalog: &Palette| {
@@ -4760,18 +4754,14 @@ mod tests {
         };
         assert!(!play(&mut shelves, &making), "taken while a world is made");
         assert_eq!(making.waits(thing.0, thing.1), Some(Label::RefusedMaking));
-        // Asked at each image while the pointer rests: read from what was kept (no look to lay the
-        // places with), the same each time, and nothing made for it.
-        let counted = allocation_counter::measure(|| {
-            for _ in 0..3 {
-                let greyed = shelves.greyed_under(&making);
-                assert_eq!(greyed, Some((thing, at)), "its bubble hangs from it");
-            }
-        });
-        assert_eq!(
-            counted.count_total, 0,
-            "nothing laid again while nothing changes"
-        );
+        // Asked at each image while the pointer rests: the places are not walked again.
+        WALKS.with(|walks| walks.set(0));
+        for _ in 0..3 {
+            let greyed = shelves.greyed_under(&making);
+            assert_eq!(greyed, Some((thing, at)), "its bubble hangs from it");
+        }
+        let walks = WALKS.with(std::cell::Cell::get);
+        assert_eq!(walks, 0, "nothing laid again while nothing changes");
         // A panel short enough to scroll: scrolled a little under the pointer that stays, then
         // drawn, its bubble hangs from where the line lies now; scrolled out of view by the arrows,
         // from nowhere: a bubble then hangs only from a line come under the pointer.
@@ -4788,28 +4778,28 @@ mod tests {
         short_play(&mut shelves, Event::Move(middle, Mods::NONE));
         let nudge = 2;
         short_play(&mut shelves, Event::Wheel(middle, nudge as f32));
-        let scrolled = Rect::new(at.x, at.y - nudge, at.w, at.h);
+        let Some(scrolled) = shelves.part_rect(&look, (short, true), &making, part) else {
+            panic!("the thing still in view");
+        };
+        assert_eq!(
+            scrolled,
+            Rect::new(at.x, at.y - nudge, at.w, at.h),
+            "scrolled"
+        );
         draw(&mut shelves);
         assert_eq!(
             shelves.greyed_under(&making),
             Some((thing, scrolled)),
             "where it lies"
         );
-        // Down by the arrows until, drawn, the thing lies under the pointer no more.
-        let presses_most = PALETTE
-            .iter()
-            .map(|(_, things)| things.len())
-            .sum::<usize>();
-        for presses in 0.. {
-            assert!(presses < presses_most, "the thing leaves the pointer");
+        while shelves
+            .part_rect(&look, (short, true), &making, part)
+            .is_some()
+        {
             let lit = short_play(&mut shelves, Event::Key(Key::Down, Mods::NONE));
             assert_ne!(lit, ShelfIntent::None, "a line lit further down");
-            draw(&mut shelves);
-            let under = shelves.greyed_under(&making);
-            if under.is_none_or(|(met, _)| met != thing) {
-                break;
-            }
         }
+        draw(&mut shelves);
         let come = shelves.greyed_under(&making);
         assert!(
             come.is_none_or(|(other, lies)| other != thing && lies.contains(middle)),
@@ -6593,13 +6583,13 @@ mod tests {
             greyed: false,
         };
         let line = t3dd_controls::widgets::Rect::new(0, 0, 400, 40);
-        let name = t3dd_controls::widgets::TreeRow::rename_rect(&look, line, (&spec, None));
+        let name = t3dd_controls::widgets::TreeRow::name_rect(&look, line, &spec);
         assert_eq!(name.x, look.row_padding, "no room kept for a glyph");
         let glyphed = TreeSpec {
             icon: Some((Icon::Cube, None)),
             ..spec
         };
-        let glyphed = t3dd_controls::widgets::TreeRow::rename_rect(&look, line, (&glyphed, None));
+        let glyphed = t3dd_controls::widgets::TreeRow::name_rect(&look, line, &glyphed);
         assert!(glyphed.x > look.row_padding);
     }
 

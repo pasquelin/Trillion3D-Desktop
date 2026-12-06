@@ -78,6 +78,10 @@ t3dd_controls = { path = "../../crates/t3dd_controls" }
 # drawn are drawn again with no allocation.
 [dev-dependencies]
 allocation-counter = { workspace = true }
+# For the tests only: the aids of the tests of the controls (the counts of the text laid out and
+# of the walks through a panel of categories, the place of a part, the pixels of a canvas, the
+# kit of the tests), so that the tests of the editor prove what they lay out; never in the program.
+t3dd_controls = { path = "../../crates/t3dd_controls", features = ["test-support"] }
 
 [lints]
 workspace = true

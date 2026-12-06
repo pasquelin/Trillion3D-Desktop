@@ -1,12 +1,13 @@
 //! What the tests of the editor share, written once: the look and the text of the controls as the
-//! editor makes them, and a click. The controls' own kit is theirs alone (`t3dd_controls`, its
-//! tests): this one makes what the editor makes, with what it reads of the system.
+//! editor makes them, with what it reads of the system. What the controls' own kit makes as the
+//! editor would (a click) is taken from it (`t3dd_controls::widgets::test_kit`, opened by the
+//! option `test-support`), never written again here.
 
 use std::path::Path;
 
 use t3dd_controls::settings::{LookValues, TextValues};
 use t3dd_controls::text::Text;
-use t3dd_controls::widgets::{Event, Look, Mods};
+use t3dd_controls::widgets::Look;
 
 /// The look of the chart at `scale`: the default values, with what the editor makes of macOS when
 /// the tests, which make no window, read nothing of it: the buttons of a window in its head, its
@@ -30,19 +31,4 @@ pub(crate) fn text(scale: f64) -> Text {
     let mut text = loaded();
     text.prepare(scale);
     text
-}
-
-/// Whether the font the editor reads by default can be read (else the font of dots draws, and a
-/// test of what the fonts lay out has nothing to see).
-pub(crate) fn smooth() -> bool {
-    Text::try_load(
-        Some(Path::new(crate::args::DEFAULT_FONT)),
-        &TextValues::default(),
-    )
-    .is_ok()
-}
-
-/// A press and a release at `point`.
-pub(crate) fn click(point: (f32, f32)) -> [Event<'static>; 2] {
-    [Event::Down(point, Mods::NONE), Event::Up(point, Mods::NONE)]
 }

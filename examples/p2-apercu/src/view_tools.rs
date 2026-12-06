@@ -1736,7 +1736,8 @@ mod tests {
 
     #[test]
     fn the_menu_of_the_views_closes_when_a_choice_lays_the_column_again() {
-        use crate::test_kit::{click, text};
+        use crate::test_kit::text;
+        use t3dd_controls::widgets::test_kit::click;
         let (text, look) = (text(1.0), crate::test_kit::look(1.0));
         let setup = (&text, &look);
         let mut tools = ViewTools::new();
@@ -1770,7 +1771,8 @@ mod tests {
     #[test]
     fn a_family_of_the_views_opens_its_submenu_at_the_right_of_its_line_and_a_view_greyed_is_not_chosen()
      {
-        use crate::test_kit::{click, text};
+        use crate::test_kit::text;
+        use t3dd_controls::widgets::test_kit::click;
         use t3dd_controls::widgets::{Mods, Rect};
         let (text, look) = (text(1.0), crate::test_kit::look(1.0));
         let (setup, state) = ((&text, &look), (BARE, Language::French));

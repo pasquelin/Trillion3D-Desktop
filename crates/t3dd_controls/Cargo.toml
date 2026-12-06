@@ -31,6 +31,13 @@ requires = []
 active-by-default = false
 initial-state = { development = "on", shipped = "on" }
 
+# For the tests of another crate only (the editor's, asked by its dependencies of tests): the aids
+# of the tests of the controls opened to them (the counts of the text laid out and of the walks
+# through a panel of categories, the place of a part, the pixels of a canvas, the kit of the
+# tests). No dependency; never asked by a build shipped, which holds none of it.
+[features]
+test-support = []
+
 [dependencies]
 parley = { workspace = true }
 skrifa = { workspace = true }
