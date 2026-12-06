@@ -73,8 +73,8 @@ impl Rect {
     /// Its middle, in pixels.
     pub(crate) fn middle(&self) -> (f64, f64) {
         (
-            self.x as f64 + self.width as f64 / 2.0,
-            self.y as f64 + self.height as f64 / 2.0,
+            self.x as f64 + self.width as f64 / crate::numbers::HALVES_F64,
+            self.y as f64 + self.height as f64 / crate::numbers::HALVES_F64,
         )
     }
 
@@ -83,8 +83,8 @@ impl Rect {
         Self::new(
             self.x + inset,
             self.y + inset,
-            (self.width - 2 * inset).max(0),
-            (self.height - 2 * inset).max(0),
+            (self.width - crate::numbers::TWICE * inset).max(0),
+            (self.height - crate::numbers::TWICE * inset).max(0),
         )
     }
 
@@ -196,9 +196,20 @@ pub(crate) enum Hit {
     Refused(Label),
 }
 
-/// The places of the faces of the status bar that open a flyout: the generations under way, the
+/// Fixed (structure): the faces of the status bar that open a flyout: the jobs, the activity.
+pub(crate) const STATUS_FACES: usize = 2;
+
+/// Fixed (structure): the tools of the head of a panel that fold: all, and all open.
+const FOLD_TOOLS: usize = 2;
+
+/// Fixed (structure): the vectors of the properties: the position, the rotation, the scale, the
+/// velocity.
+const VECTORS: usize = 4;
+
+/// Fixed (structure): the places of the faces of the status bar that open a flyout: the generations under way, the
 /// activity.
 pub(crate) const STATUS_JOBS: u8 = 0;
+/// Fixed (structure): its place or its count, in the group above.
 pub(crate) const STATUS_ACTIVITY: u8 = 1;
 
 /// The panels that have a search, in the order of their fields.
@@ -247,7 +258,7 @@ pub(crate) enum Edge {
 }
 
 impl Edge {
-    /// Every edge, in the order of their ranks.
+    /// Fixed (structure): every edge, in the order of their ranks.
     pub(crate) const ALL: [Self; 8] = [
         Self::Left,
         Self::Right,
@@ -261,16 +272,10 @@ impl Edge {
 
     /// Its rank among [`Self::ALL`].
     pub(crate) fn rank(self) -> usize {
-        match self {
-            Self::Left => 0,
-            Self::Right => 1,
-            Self::Low => 2,
-            Self::Split => 3,
-            Self::LowSplit => 4,
-            Self::LeftSplit => 5,
-            Self::LowStartSplit => 6,
-            Self::LowEndSplit => 7,
-        }
+        Self::ALL
+            .iter()
+            .position(|one| *one == self)
+            .unwrap_or_default()
     }
 }
 
@@ -296,7 +301,7 @@ pub(crate) struct Ui {
     pub(crate) pressed: Option<Hit>,
 }
 
-/// The pieces a layer holds at most: room reserved once.
+/// Fixed (structure): the pieces a layer holds at most: room reserved once.
 const HITS: usize = 512;
 
 impl Ui {
@@ -477,18 +482,18 @@ pub(crate) struct Inputs {
     pub(crate) entity_name: widgets::TextField,
     /// The colour of the entity chosen; the colour of the background of the scene, which the
     /// engine does not set yet.
-    pub(crate) colours: [widgets::ColorField; 2],
+    pub(crate) colours: [widgets::ColorField; crate::panels::COLOUR_LABELS.len()],
     /// The shadow of the icon of a rail carried, kept while it keeps its size.
     pub(crate) carried_shadow: widgets::Shadow,
     /// The vectors of the entity chosen, by their places (`crate::panels::VECTOR_POSITION`…): its
     /// position, its rotation, its scale, its velocity. Only the position of an entity with a
     /// shape is moved by the engine; the others wait for it.
-    pub(crate) vectors: [widgets::VectorField; 4],
+    pub(crate) vectors: [widgets::VectorField; VECTORS],
     /// Whether the position shown is one the engine moves (the entity chosen has a shape).
     pub(crate) position_live: bool,
     /// The axes of the position held, by entity: a way of editing, kept for the session, taken
     /// back by no undo.
-    pub(crate) held_axes: Vec<(EntityHandle, [bool; 3])>,
+    pub(crate) held_axes: Vec<(EntityHandle, [bool; crate::numbers::AXES])>,
     /// The panel of things to place.
     pub(crate) shelves: widgets::Shelves,
     /// The tree of the scene, and the row of the session (`tree_first`, which a command moves)
@@ -543,7 +548,7 @@ pub(crate) struct Inputs {
     /// The documents of the centre: their tabs, the one shown, the welcome.
     pub(crate) documents: crate::documents::Documents,
     /// The flyouts of the faces of the status bar, by their places.
-    pub(crate) status: [widgets::StatusFlyout; 2],
+    pub(crate) status: [widgets::StatusFlyout; STATUS_FACES],
 }
 
 /// The count of the forms of the panels: the generation's, a group of the character each, the
@@ -551,7 +556,7 @@ pub(crate) struct Inputs {
 /// of the image of the scene, the five parts of its sky and its HLOD.
 pub(crate) const FORMS: usize = crate::panels::FORM_COUNT;
 
-/// The room of the words of a search, in bytes.
+/// Fixed (structure): the room of the words of a search, in bytes.
 const SEARCH_BYTES: usize = 64;
 
 /// Whether `hit` is a field one types in, which Tab reaches: a search of a panel, the name of the
@@ -695,7 +700,7 @@ impl Inputs {
             files_list: widgets::ScrolledTree::default(),
             collections: Vec::new(),
             documents: crate::documents::Documents::new(),
-            status: [widgets::StatusFlyout::default(); 2],
+            status: [widgets::StatusFlyout::default(); STATUS_FACES],
             assets: std::array::from_fn(|_| widgets::AssetField::new()),
             asset_chosen: [None; crate::sample_data::ASSET_FIELDS],
             lists: std::array::from_fn(|_| widgets::Select::default()),
@@ -864,8 +869,8 @@ impl Paint<'_> {
         let look = self.button_look(rect, hit, state.inert);
         let (side, _) = widgets::ToolButton::sizes(&self.inputs.look, host);
         let at = (
-            rect.x + (rect.width - side) / 2,
-            rect.y + (rect.height - side) / 2,
+            rect.x + (rect.width - side) / crate::numbers::HALVES,
+            rect.y + (rect.height - side) / crate::numbers::HALVES,
         );
         let button = widgets::ButtonState::hovering(look == Look::Hovered);
         widgets::ToolButton::draw_kept(
@@ -924,8 +929,8 @@ impl Paint<'_> {
                 (widgets::Tool::new(Icon::Expand), Hit::FoldAll(panel, false))
             }
         });
-        let mut tools = [widgets::Tool::new(Icon::Collapse); 2];
-        let mut hits = [Hit::Inert(0); 2];
+        let mut tools = [widgets::Tool::new(Icon::Collapse); FOLD_TOOLS];
+        let mut hits = [Hit::Inert(0); FOLD_TOOLS];
         let mut count = 0;
         for (tool, hit) in [waiting, folding].into_iter().flatten() {
             tools[count] = tool;

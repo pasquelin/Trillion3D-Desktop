@@ -48,8 +48,28 @@ const HELD_SHORTCUT: &str = "shortcut.held";
 /// The name `--open` gives a combination taken from the second place of another command.
 const REPLACED_SHORTCUT: &str = "shortcut.replaced";
 
-/// The room of a text a line edits, and of the search, in bytes.
+/// Fixed (structure): the buttons of the footer of the window: Cancel, Apply, OK.
+const FOOTER_BUTTONS: usize = 3;
+
+/// Fixed (structure): the words of the window: its three buttons, the placeholder of its search,
+/// its results.
+const WINDOW_WORDS: usize = 5;
+
+/// Fixed (structure): where the values of a page are written: the whole project, this scene.
+const SCOPES: usize = 2;
+
+/// Fixed (structure): the step and the decimals of a number of the engine whose setting says
+/// neither.
+const ENGINE_STEP: f64 = 0.01;
+/// Fixed (structure): the decimals of a number of the engine whose setting says none.
+const ENGINE_DECIMALS: usize = 3;
+
+/// Fixed (structure): the gaps across between the column of the pages and the page.
+const GAPS_ACROSS: i64 = 3;
+
+/// Fixed (structure): the room of a text a line edits, and of the search, in bytes.
 const TEXT_BYTES: usize = 256;
+/// Fixed (structure): its place or its count, in the group above.
 const SEARCH_BYTES: usize = 64;
 
 /// A page: what names it, on the command line (`--settings`) and in the list, what it is for, the
@@ -72,7 +92,7 @@ const FALLBACK: PageId = PageId::Debug;
 /// memory », not among the sizes and the families (docs/design/editeur.md, amendment 2, point 2).
 const TEXT_MEMORY: &str = "text_memory";
 
-/// The pages, in the order of the list.
+/// Fixed (structure): the pages, in the order of the list.
 #[rustfmt::skip]
 const PAGES: [PageDecl; 15] = [
     PageDecl { id: PageId::General, name: "general", title: Label::PageGeneral, about: Some(Label::PageGeneralAbout), engine: &["history", "gesture", "confirmation", "editor"], scoped: false },
@@ -166,7 +186,7 @@ impl Shortcut {
 
 /// The two captures of a shortcut, side by side in `control`.
 fn slot_rects(control: Rect, look: &Look) -> [Rect; SLOTS] {
-    let width = ((control.w - look.gap) / 2).max(0);
+    let width = ((control.w - look.gap) / crate::numbers::HALVES).max(0);
     [
         Rect::new(control.x, control.y, width, control.h),
         Rect::new(control.right() - width, control.y, width, control.h),
@@ -333,10 +353,10 @@ struct Layout {
     view: Rect,
     footer: Rect,
     /// Cancel, Apply, OK.
-    buttons: [Rect; 3],
+    buttons: [Rect; FOOTER_BUTTONS],
     /// The choices of where the values are written, at the end of the head, when the page has
     /// them.
-    scopes: Option<[Rect; 2]>,
+    scopes: Option<[Rect; SCOPES]>,
     /// The head of the window.
     head: Rect,
 }
@@ -374,9 +394,9 @@ pub(crate) struct Config {
     scroll: ScrollBar,
     offset: f64,
     focus: Option<Focus>,
-    footer: [ButtonState; 3],
+    footer: [ButtonState; FOOTER_BUTTONS],
     /// The words of the footer, of the search's placeholder, of the results.
-    words: [&'static str; 5],
+    words: [&'static str; WINDOW_WORDS],
     /// The question before closing on values not applied is asked, in its own window: this one
     /// takes no input meanwhile.
     asking: bool,
@@ -385,8 +405,8 @@ pub(crate) struct Config {
     /// Where the values are written: the whole project (0) or this scene only (1); its two
     /// choices, their words and what each does.
     scope: usize,
-    scope_buttons: [ButtonState; 2],
-    scope_words: [(&'static str, &'static str); 2],
+    scope_buttons: [ButtonState; SCOPES],
+    scope_words: [(&'static str, &'static str); SCOPES],
     /// What the pointer is over that has a tooltip: its identity and its rectangle.
     tip: Option<(u64, Rect)>,
     /// A combination captured that another command holds, while its warning shows.
@@ -419,9 +439,10 @@ pub(crate) struct Config {
     skipped: Option<usize>,
 }
 
-/// The identity of the tooltip of a choice of where the values are written; of a line, from it;
+/// Fixed (structure): the identity of the tooltip of a choice of where the values are written; of a line, from it;
 /// of the mark of a combination two commands hold, from it.
 const TIP_SCOPE: u64 = 1;
+/// Fixed (structure): its place or its count, in the group above.
 const TIP_ROW: u64 = 16;
 const TIP_CLASH: u64 = 1 << 32;
 
@@ -431,7 +452,7 @@ fn clash_mark(look: &Look, control: Rect) -> Rect {
     let glyph = look.glyph_row;
     Rect::new(
         control.x - look.gap - glyph,
-        control.y + (control.h - glyph) / 2,
+        control.y + (control.h - glyph) / crate::numbers::HALVES,
         glyph,
         glyph,
     )
@@ -451,7 +472,7 @@ fn choice_words(choices: &[Choice], language: Language) -> Vec<&'static str> {
     choices.iter().map(|choice| choice.text(language)).collect()
 }
 
-/// The decimals a slider writes its value with.
+/// Fixed (structure): the decimals a slider writes its value with.
 const SLIDER_DECIMALS: usize = 2;
 
 /// `words` become those of the value `value` of a slider, its decimal sign the one of the regional
@@ -554,7 +575,7 @@ impl Config {
             scroll: ScrollBar::default(),
             offset: 0.0,
             focus: None,
-            footer: [ButtonState::default(); 3],
+            footer: [ButtonState::default(); FOOTER_BUTTONS],
             words: [
                 Label::SetCancel.text(language),
                 Label::SetApply.text(language),
@@ -570,7 +591,7 @@ impl Config {
                 cancel: Label::SetCancel.text(language),
             },
             scope: 0,
-            scope_buttons: [ButtonState::default(); 2],
+            scope_buttons: [ButtonState::default(); SCOPES],
             scope_words: [
                 (
                     Label::ScopeProject.text(language),
@@ -902,7 +923,7 @@ impl Config {
                         min,
                         max,
                         exact_typing: true,
-                        ..NumberSpec::new(0.01, 3)
+                        ..NumberSpec::new(ENGINE_STEP, ENGINE_DECIMALS)
                     };
                     (Control::Number(NumberField::new(0.0), spec), false)
                 }
@@ -1130,11 +1151,16 @@ impl Config {
             self.room.h - head_height,
         );
         let (nav_width, inset, _) = look.nav;
-        let nav = Rect::new(inside.x, inside.y, nav_width.min(inside.w / 2), inside.h);
+        let nav = Rect::new(
+            inside.x,
+            inside.y,
+            nav_width.min(inside.w / crate::numbers::HALVES),
+            inside.h,
+        );
         let search = Rect::new(
             nav.x + inset,
             nav.y + inset,
-            nav.w - 2 * inset - look.edge,
+            nav.w - crate::numbers::TWICE * inset - look.edge,
             look.control,
         );
         let list = Rect::new(
@@ -1143,8 +1169,8 @@ impl Config {
             nav.w,
             nav.bottom() - search.bottom() - inset,
         );
-        let across = look.gap * 3;
-        let down = look.gap * 2;
+        let across = look.gap * GAPS_ACROSS;
+        let down = look.gap * crate::numbers::TWICE;
         let left = nav.right() + across;
         let width = (inside.right() - across - left).max(0);
         // The title of the page: 16 points semibold, as the web editor's.
@@ -1161,11 +1187,11 @@ impl Config {
         let legend = if self.searching() { "" } else { legend };
         let about = Rect::new(
             left,
-            title.bottom() + look.gap / 2,
+            title.bottom() + look.gap / crate::numbers::HALVES,
             width,
             widgets::legend_height(text, look, width, legend),
         );
-        let footer_height = look.control + 2 * look.gap;
+        let footer_height = look.control + crate::numbers::TWICE * look.gap;
         let footer = Rect::new(
             nav.right(),
             inside.bottom() - footer_height,
@@ -1174,9 +1200,9 @@ impl Config {
         );
         let view_top = about.bottom() + down;
         let view = Rect::new(left, view_top, width, (footer.y - view_top).max(0));
-        let mut buttons = [Rect::default(); 3];
+        let mut buttons = [Rect::default(); FOOTER_BUTTONS];
         let mut right = footer.right() - across;
-        for (index, words) in self.words[..3].iter().enumerate().rev() {
+        for (index, words) in self.words[..FOOTER_BUTTONS].iter().enumerate().rev() {
             let width = Button::width(text, look, words);
             right -= width;
             buttons[index] = Rect::new(right, footer.y + look.gap, width, look.control);
@@ -1208,16 +1234,16 @@ impl Config {
         text: &Text,
         look: &Look,
         (right, top, tall): (i64, i64, i64),
-    ) -> [Rect; 2] {
+    ) -> [Rect; SCOPES] {
         let height = look.control_inline;
-        let y = top + (tall - height) / 2;
+        let y = top + (tall - height) / crate::numbers::HALVES;
         let mut right = right;
-        let mut rects = [Rect::default(); 2];
+        let mut rects = [Rect::default(); SCOPES];
         for (index, (words, _)) in self.scope_words.iter().enumerate().rev() {
             let width = Chip::width(text, look, words);
             right -= width;
             rects[index] = Rect::new(right, y, width, height);
-            right -= look.gap / 2;
+            right -= look.gap / crate::numbers::HALVES;
         }
         rects
     }
@@ -1386,7 +1412,8 @@ impl Config {
         let mut y = view.y - self.offset.round() as i64;
         // The width of the lines: the view's, less the room of its bar of scrolling (it is drawn
         // over the content: what scrolls keeps its place).
-        let width = (view.w - look.scroll_thumb.0 - 2 * look.scroll_inset).max(0);
+        let width =
+            (view.w - look.scroll_thumb.0 - crate::numbers::TWICE * look.scroll_inset).max(0);
         for (item, height) in self.items.iter().zip(&self.heights) {
             // What follows lies under the view.
             if y >= view.bottom() {
@@ -2848,7 +2875,10 @@ impl Config {
             return false;
         };
         // At its start: the swatch of a colour, the field of a list.
-        let point = ((rect.x + rect.h / 2) as f32, (rect.y + rect.h / 2) as f32);
+        let point = (
+            (rect.x + rect.h / crate::numbers::HALVES) as f32,
+            (rect.y + rect.h / crate::numbers::HALVES) as f32,
+        );
         self.press_at(point, (text, look), session);
         true
     }
@@ -3040,7 +3070,11 @@ fn own_rect(width: Option<i64>, room: Rect) -> Rect {
 
 /// The rail of a slider and the readout of its value at its end, in `control`.
 fn slider_parts(control: Rect, look: &Look) -> (Rect, Rect) {
-    let readout = look.setting_controls.slider.1.min(control.w / 2);
+    let readout = look
+        .setting_controls
+        .slider
+        .1
+        .min(control.w / crate::numbers::HALVES);
     let track = Rect::new(
         control.x,
         control.y,

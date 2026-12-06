@@ -96,6 +96,24 @@ pub(crate) struct EditorSettings {
               origin = "reasoning: the language of the system, as every application of it speaks",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) language: String,
+
+    /// The zoom of the interface: one point of the style is so many points of the screen.
+    /// `--zoom` writes it for the session.
+    #[reflect(range(0.25..=8.0), unit = "ratio", editor(title = "Zoom of the interface", category = "appearance"))]
+    #[setting(default = 1.0, machine = none,
+              origin = "reasoning: one point of the style is one point of the screen",
+              scope = user, sources = "user, session", writer = player,
+              takes_effect = reload(host, reason = "the look is made at the opening"))]
+    pub(crate) zoom: f64,
+
+    /// The boxes of the swarm at the opening, besides the scene: a load to measure the editor
+    /// with. `--swarm` writes it for the session.
+    #[reflect(range(0..=100_000_000), unit = "count(objects)", editor(title = "Boxes at the opening", category = "debug"))]
+    #[setting(default = 0, machine = none,
+              origin = "reasoning: the scene alone; a swarm is a measure",
+              scope = user, sources = "user, session", writer = author,
+              takes_effect = reload(host, reason = "the world is made at the opening"))]
+    pub(crate) swarm: u64,
 }
 
 /// The history of the edits of the editor (`editor.history.*`).

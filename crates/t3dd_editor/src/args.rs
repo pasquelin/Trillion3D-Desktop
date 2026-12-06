@@ -10,12 +10,6 @@ use t3dd_controls::settings::TextValues;
 use crate::labels::Language;
 use crate::settings::{MeasureSettings, ReadoutSettings, WindowSizeSettings};
 
-/// Default: the boxes of the swarm at the opening: none, the scene alone.
-const DEFAULT_SWARM: u64 = 0;
-
-/// Default: the zoom of the interface: one point of the style is one point of the screen.
-const DEFAULT_ZOOM: f64 = 1.0;
-
 /// The folder of the project the files show when `editor.project.path` names none: the sample of
 /// the crate.
 const SAMPLE_PROJECT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/sample-project");
@@ -255,6 +249,7 @@ impl Options {
         let font = &followed.font.now().path;
         self.font = (!font.is_empty()).then(|| PathBuf::from(font));
         self.language = Language::from_code(&settings.editor().language);
+        (self.zoom, self.swarm) = (settings.editor().zoom, settings.editor().swarm);
         self.full_screen_head =
             crate::system_buttons::FullScreenSettings::of(followed.full_screen.now());
     }
@@ -276,10 +271,10 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         size_given: false,
         full_screen: false,
         self_test: false,
-        swarm: DEFAULT_SWARM,
+        swarm: crate::settings::EditorSettings::SWARM_DEFAULT,
         font: None,
         language: None,
-        zoom: DEFAULT_ZOOM,
+        zoom: crate::settings::EditorSettings::ZOOM_DEFAULT,
         project: PathBuf::from(SAMPLE_PROJECT),
         history: crate::history::DEPTH,
         icon_bounds: (None, None),
@@ -313,6 +308,9 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                     return Err(format!("{name} needs a whole number up to {most}"));
                 }
                 options.swarm = value as u64;
+                options
+                    .given
+                    .push(("editor.swarm", options.swarm.to_string()));
             }
             "--history" => {
                 options.history = whole(&name, arguments.next())?;
@@ -328,7 +326,12 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 let bounds = TextValues::CACHE_ICON_BYTES_RANGE;
                 options.icon_bounds.1 = Some(whole_within(&name, arguments.next(), bounds)?);
             }
-            "--zoom" => options.zoom = positive(&name, arguments.next())?,
+            "--zoom" => {
+                options.zoom = positive(&name, arguments.next())?;
+                options
+                    .given
+                    .push(("editor.zoom", options.zoom.to_string()));
+            }
             "--settings" => {
                 let page = arguments
                     .next()
@@ -832,7 +835,10 @@ mod tests {
             panic!("the self-test is read");
         };
         assert!(options.self_test);
-        assert_eq!(options.swarm, DEFAULT_SWARM);
+        assert_eq!(
+            options.swarm,
+            crate::settings::EditorSettings::SWARM_DEFAULT
+        );
         let Ok(Parsed::Run(options)) = parse(words("--swarm 40000 --language fr --zoom 0.8"))
         else {
             panic!("the values are read");
