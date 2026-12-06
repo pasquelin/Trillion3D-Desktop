@@ -662,6 +662,8 @@ fn recycle<'a, 'b>(held: Vec<Held<'a>>) -> Vec<Held<'b>> {
 pub(crate) struct Change<'s> {
     stores: &'s Stores,
     layouts: HeldLayouts<'s>,
+    /// The stores held, sorted by key: a store is found by a search, and a row that moves
+    /// finds its columns in one walk.
     held: Vec<Held<'s>>,
     /// The version the change is made at: the rows it pushes or assigns are marked at it.
     version: u64,
@@ -677,13 +679,29 @@ fn held_store<'h, 's>(
     stores: &'s Stores,
     key: ComponentKey,
 ) -> Result<&'h mut dyn ErasedColumns, EcsError> {
-    let at = match held.iter().position(|(other, _)| *other == key) {
-        Some(at) => at,
-        None => {
-            held.push((key, stores.store_mut(key)?));
-            held.len() - 1
-        }
-    };
+    let at = held_place(held, stores, key, 0)?;
+    held_at(held, at)
+}
+
+/// The place of `key` among those `held`, sorted by key, searched from `start` on: a walk of
+/// sorted keys starts each search where the previous one ended. The store is taken now, and
+/// put at its place, when it is not held.
+fn held_place<'s>(
+    held: &mut Vec<Held<'s>>,
+    stores: &'s Stores,
+    key: ComponentKey,
+    start: usize,
+) -> Result<usize, EcsError> {
+    let rest = held.get(start..).unwrap_or_default();
+    let at = start + rest.partition_point(|(other, _)| *other < key);
+    if held.get(at).is_none_or(|(other, _)| *other != key) {
+        held.insert(at, (key, stores.store_mut(key)?));
+    }
+    Ok(at)
+}
+
+/// The store held at the place `at`.
+fn held_at<'h>(held: &'h mut [Held<'_>], at: usize) -> Result<&'h mut dyn ErasedColumns, EcsError> {
     held.get_mut(at)
         .map(|(_, guard)| &mut ***guard)
         .ok_or(EcsError::NoComponent)
@@ -907,14 +925,18 @@ impl Change<'_> {
         let layout = layouts
             .get_mut(from.archetype.index())
             .ok_or(EcsError::UnknownArchetype)?;
+        debug_assert!(from.columns.is_sorted() && to.columns.is_sorted());
         let last = layout.last_of_group(from.row)?;
-        // Both lists of columns are sorted by key: one walk of those of `to` for the row.
+        // Both lists of columns are sorted by key, as the stores held: one walk of those of
+        // `to` and of the stores for the row.
         let mut arrival = to.columns.iter().copied().peekable();
+        let mut place = 0_usize;
         for &key in from.columns {
             while arrival.next_if(|&other| other < key).is_some() {}
             let kept = arrival.peek() == Some(&key) && replaced != Some(key);
             let target = kept.then_some((to.archetype, to.row));
-            held_store(held, stores, key)?.take_into(from.archetype, from.row, last, target)?;
+            place = held_place(held, stores, key, place)?;
+            held_at(held, place)?.take_into(from.archetype, from.row, last, target)?;
         }
         let (moved, chunk) = layout.free(from.row, last)?;
         tails.gave(layout, chunk);
