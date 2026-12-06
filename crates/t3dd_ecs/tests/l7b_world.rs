@@ -41,6 +41,7 @@ use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
 use crate::changed_rows::changed;
+use crate::page_rules::page_rules;
 use crate::read_value::read;
 use crate::type_key::key;
 
@@ -230,7 +231,7 @@ fn world_with(
     types: &FrozenTypes,
     observer: Box<dyn StructureObserver>,
 ) -> Result<(World, WriterId), EcsError> {
-    let mut world = World::new(types, &page_rules::page_rules())?;
+    let mut world = World::new(types, &page_rules())?;
     world.add_structure_observer(observer);
     world.set_lanes(1)?;
     let writer = world.add_writer(SystemId(NodeRank(1)))?;
@@ -1487,7 +1488,7 @@ fn a_batch_counts_the_bytes_of_its_companions() -> Outcome {
     // of their marks: with the companion counted, half of the rows fit, a row a group.
     let rows: u32 = 1024;
     let spot_bytes = u64::try_from(core::mem::size_of::<Spot>())?;
-    let mut rules = page_rules::page_rules();
+    let mut rules = page_rules();
     rules.world_batch_rows_per_step = rows;
     rules.world_batch_bytes_per_step = spot_bytes * u64::from(rows);
     let mut world = World::new(&types()?, &rules)?;
@@ -1587,7 +1588,7 @@ fn a_companion_outside_the_archetype_is_refused() -> Outcome {
     let mut registry = TypeRegistry::new();
     registry.declare(&HOLD);
     registry.declare(&KEYED_WITH_COMPANION);
-    let refused = World::new(&registry.freeze()?, &page_rules::page_rules())
+    let refused = World::new(&registry.freeze()?, &page_rules())
         .err()
         .ok_or("a companion it would never give")?;
     assert!(matches!(

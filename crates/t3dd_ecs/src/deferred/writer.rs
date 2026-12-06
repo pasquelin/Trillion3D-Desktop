@@ -604,19 +604,17 @@ impl<'w> DeferredWriter<'w> {
             self.refuse();
             return;
         };
-        if held.is_none() {
-            match self.borrow_events::<E>(event) {
-                Ok(queue) => *held = Some(queue),
+        let queue = match held {
+            Some(queue) => queue,
+            empty => match self.borrow_events::<E>(event) {
+                Ok(queue) => empty.insert(queue),
                 Err(_) => {
                     self.refuse();
                     return;
                 }
-            }
-        }
-        let pushed = held
-            .as_mut()
-            .map_or(Err(EcsError::UnknownType), |queue| queue.push(value));
-        match pushed {
+            },
+        };
+        match queue.push(value) {
             Ok(index) => {
                 self.log.filled_event(event, index);
                 self.push(Op::Emit { event, index });
