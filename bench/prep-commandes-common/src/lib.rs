@@ -4,7 +4,7 @@
 //! the statistics. The machine side is `bench-runner`'s (`bench/shared/`).
 
 use bench_runner::{
-    Context, CpuLevel, Gap, PINNED_RELEASE, Stop, at_level, command_line, machine_cpu,
+    Context, CpuLevel, Gap, PINNED_RELEASE, Stop, at_level, command_line, machine_cpu, mean,
     noise_rule_text_with_the_clock, output_of, quantile, setting_text, text_in,
 };
 use serde_json::{Map, Value, json};
@@ -691,7 +691,7 @@ pub fn summary(values: &mut [f64]) -> Value {
         "p99": quantile(values, 0.99),
         "p999": quantile(values, 0.999),
         "max": values[values.len() - 1],
-        "mean": values.iter().sum::<f64>() / values.len() as f64,
+        "mean": mean(values),
     })
 }
 

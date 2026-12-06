@@ -92,7 +92,7 @@ fn statistics(values: &[f64]) -> Value {
     json!({
         "count": sorted.len(),
         "samples": values,
-        "mean": values.iter().sum::<f64>() / values.len().max(1) as f64,
+        "mean": bench_runner::mean(values),
         "min": sorted.first(),
         "p10": q(0.10),
         "q1": q(0.25),
