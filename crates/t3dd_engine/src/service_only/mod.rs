@@ -332,6 +332,8 @@ pub struct ServiceOnlyLoop {
     /// that it runs no lot and counts no sleep. Set or cleared at each decision to sleep, before
     /// the sleep reads it.
     pub(crate) drain_retry_due: Option<Nanos>,
+    /// The cause of the stop the loop took, if it ended on one (`stop_taken`).
+    pub(crate) stopped_by: Option<crate::ExitCause>,
     pub(crate) clock: MonotonicClock,
     pub(crate) waker: Arc<LoopWaker>,
     pub(crate) throttle: ThrottleEvents,
@@ -829,7 +831,8 @@ impl ServiceOnlyLoop {
         let _runs_here = self.waker.thread.get_or_init(std::thread::current);
         loop {
             self.lot();
-            if done(self) || self.stop_taken() {
+            // A stop asked is taken first: what ended the loop decides the code of the host.
+            if self.stop_taken() || done(self) {
                 return;
             }
             while !self.has_work() {
@@ -862,9 +865,19 @@ impl ServiceOnlyLoop {
         }
     }
 
-    /// Whether `engine.stop` was asked since the last look: the loop then returns, once.
-    fn stop_taken(&self) -> bool {
-        t3dd_command::published::<StopAsk>(&self.commands).is_some_and(StopAsk::take)
+    /// Whether a stop was asked since the last look: the loop then returns, once, and keeps its
+    /// cause, which decides the code the host ends with.
+    fn stop_taken(&mut self) -> bool {
+        let taken = t3dd_command::published::<StopAsk>(&self.commands).and_then(StopAsk::take);
+        if let Some(cause) = taken {
+            self.stopped_by = Some(cause);
+        }
+        taken.is_some()
+    }
+
+    /// The cause of the stop the loop took, if it ended on one: `engine.stop`, or a panic.
+    pub(crate) fn stopped_by(&self) -> Option<crate::ExitCause> {
+        self.stopped_by
     }
 
     /// From now on, the files of the player that wait are written at once, and the loop has a

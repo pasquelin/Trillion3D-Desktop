@@ -9,7 +9,7 @@ pub(crate) mod codes;
 mod forms;
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use t3dd_alloc::{InstalledAllocator, MachineMemoryFacts};
 use t3dd_frame::conductor::ConductorStop;
@@ -63,17 +63,29 @@ fn role_name(role: RoleChoice) -> &'static str {
         .map_or("", |variant| variant.name)
 }
 
-/// The request of the stop of a host, by `engine.stop`: a host without a track takes it after
-/// the lot that served the call; a host with a conductor is told through its conductor.
+/// Fixed (format): the cause of a stop asked by `engine.stop`, as `StopAsk` keeps it.
+const CAUSE_ASKED: u8 = 0;
+/// Fixed (format): the cause of a stop asked on a panic; it wins over an asked one.
+const CAUSE_PANIC: u8 = 1;
+
+/// The request of the stop of a host, by `engine.stop` or on a panic, with its cause: a host
+/// without a track takes it after the lot that served the call; a host with a conductor is told
+/// through its conductor.
 #[derive(Default)]
 pub(crate) struct StopAsk {
     asked: AtomicBool,
+    /// `CAUSE_ASKED`, or `CAUSE_PANIC` once a stop on a panic was asked.
+    cause: AtomicU8,
     conductor: OnceLock<ConductorStop>,
 }
 
 impl StopAsk {
-    /// Asks the stop; false when it was asked already.
-    fn ask(&self) -> bool {
+    /// Asks the stop for `cause`; false when it was asked already. A stop on a panic wins over
+    /// an asked one: the cause stays the panic.
+    pub(crate) fn ask(&self, cause: crate::ExitCause) -> bool {
+        if cause == crate::ExitCause::StoppedOnPanic {
+            self.cause.store(CAUSE_PANIC, Ordering::Release);
+        }
         let first = !self.asked.swap(true, Ordering::AcqRel);
         if let Some(conductor) = self.conductor.get() {
             conductor.request();
@@ -81,9 +93,21 @@ impl StopAsk {
         first
     }
 
-    /// Takes the request: true once after each stop asked.
-    pub(crate) fn take(&self) -> bool {
-        self.asked.swap(false, Ordering::AcqRel)
+    /// Takes the request: its cause, once after each stop asked.
+    pub(crate) fn take(&self) -> Option<crate::ExitCause> {
+        self.asked
+            .swap(false, Ordering::AcqRel)
+            .then(|| self.cause())
+    }
+
+    /// The cause of the stop asked: a panic once one asked it, the request of a person or a
+    /// program otherwise.
+    pub(crate) fn cause(&self) -> crate::ExitCause {
+        if self.cause.load(Ordering::Acquire) == CAUSE_ASKED {
+            crate::ExitCause::Asked
+        } else {
+            crate::ExitCause::StoppedOnPanic
+        }
     }
 
     /// Gives the request of the stop of the conductor: a stop asked from now on, or asked before,
@@ -623,7 +647,9 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<EngineStopResult, CommandError> {
         let ask = state::<StopAsk>(ctx.registry(), "request of the stop")?;
-        Ok(EngineStopResult { asked: ask.ask() })
+        Ok(EngineStopResult {
+            asked: ask.ask(crate::ExitCause::Asked),
+        })
     }
 
     /// What `engine.stop` would stop.

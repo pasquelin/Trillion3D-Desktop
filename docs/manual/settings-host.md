@@ -216,6 +216,11 @@ stop goes on. The scheduler stops, the registry of the commands ends (its folder
 checkpoints, locked while the program runs, is let go: nothing is left behind), and the file
 of the journal the host opened is closed.
 
+What ended the host decides its exit code: stopped by `engine.stop`, it ends in success,
+whatever its server says as it stops; stopped on a panic, in failure; ended by its input, in
+success when its server ended well, in failure otherwise, the reason written on the standard
+error.
+
 ## Known limits
 
 - A `job.wait`, or any call that asks to wait, answers `pending` at once for now; follow the job

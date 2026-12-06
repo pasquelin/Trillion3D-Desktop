@@ -1847,3 +1847,20 @@ fn every_clock_of_the_host_reads_one_origin() {
         );
     }
 }
+
+/// A host without a track stopped by `engine.stop` ends in success, whatever its server gives
+/// back as it is stopped (`core.md` amendment 30 point 3).
+#[test]
+fn engine_stop_ends_a_host_without_a_track_in_success() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(&[], &[]);
+    let (code, _report) = host.serve_and_report(Box::new(|served| {
+        let _stop = served
+            .commands()
+            .call(&mut person(), CallRequest::json("engine.stop", "{}"));
+        // What a server stopped from outside gives back: nothing finished, an error.
+        Err(std::io::Error::other("stopped from outside"))
+    }));
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+}
