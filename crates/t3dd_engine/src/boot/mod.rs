@@ -585,6 +585,18 @@ fn freeze(
         .as_ref()
         .map(DeclaredModules::family_budget_keys)
         .unwrap_or_default();
+    // The channels of the journal frozen once per process, those of the foundation and of the
+    // modules present, before the sets: each is a key of `journal.level.*`. A second host of the
+    // process keeps the channels of the first.
+    let module_channels = declared
+        .as_ref()
+        .map(DeclaredModules::journal_channels)
+        .unwrap_or_default();
+    let channels = crate::settings::foundation::journal_channels(launch.profile, &module_channels);
+    match t3dd_journal::freeze_channels(&channels) {
+        Ok(()) | Err(t3dd_journal::JournalError::ChannelsAlreadyFrozen) => {}
+        Err(refused) => return Err(error::part("the channels of the journal", &refused)),
+    }
     let directory = conductor.map_or(&[][..], |conductor| conductor.directory);
     let mut builder = SettingsBuilder::new(directory, launch.kind, launch.profile);
     inscribe_every_set(&mut builder, launch.sets, &families)?;

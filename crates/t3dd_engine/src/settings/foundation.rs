@@ -493,6 +493,40 @@ pub const FOUNDATION_SETS: &[&SettingSetDecl] = &[
     StopSettings::DECL,
 ];
 
+/// The channels the crates of the foundation write, each with the module that owns it: the
+/// facade, the frame, the scheduler, the ECS, the settings, the commands, the host of the
+/// modules, and the journal itself.
+pub const FOUNDATION_CHANNELS: [(&str, &str); 8] = [
+    ("engine", "engine"),
+    ("frame", "frame"),
+    ("task", "task"),
+    ("ecs", "ecs"),
+    ("setting", "setting"),
+    ("command", "command"),
+    ("module", "module"),
+    (t3dd_journal::JOURNAL_CHANNEL, "journal"),
+];
+
+/// The channels of the journal of a host of `profile`: those of the foundation, at the default
+/// of `journal.level.*` for the host, then `modules`, the channels the modules present declared,
+/// with their own defaults: what the facade freezes before the sets are inscribed, so that each
+/// is a key of `journal.level.*`.
+pub fn journal_channels(
+    profile: HostProfile,
+    modules: &[t3dd_journal::ChannelDeclaration],
+) -> Vec<t3dd_journal::ChannelDeclaration> {
+    let level = journal::level_for_host(profile);
+    FOUNDATION_CHANNELS
+        .iter()
+        .map(|&(name, module)| t3dd_journal::ChannelDeclaration {
+            name,
+            module: t3dd_base::ModuleName(module),
+            level,
+        })
+        .chain(modules.iter().copied())
+        .collect()
+}
+
 /// The keys of `journal.level.*`: the channels the journal holds at the freeze.
 pub fn journal_channel_keys() -> Vec<DeclaredKey> {
     t3dd_journal::channels()
@@ -612,6 +646,31 @@ mod tests {
             test.host.service_loop().drain_retry.0,
             2_000 * NS_PER_US,
             "the loop takes it"
+        );
+    }
+
+    /// The channels of the journal are frozen at the start, those of the foundation among them:
+    /// `journal.level.<channel>` is a key, written on the command line, read back resolved, and
+    /// put in force on its channel (`core.md` §3.5).
+    #[test]
+    fn a_key_of_the_journal_levels_is_read() {
+        let test = crate::service_only::test_host::host(&["--set=journal.level.frame=warning"]);
+        let journal = crate::settings::resolved::<JournalSettings>(
+            test.host.settings(),
+            JournalSettings::DECL,
+        );
+        let at = t3dd_journal::channels()
+            .iter()
+            .position(|channel| channel.name() == "frame");
+        let Some(at) = at else {
+            panic!("the channel frame is frozen");
+        };
+        assert_eq!(*journal.level.get(at), LevelChoice::Warning);
+        assert!(
+            t3dd_journal::channels()
+                .iter()
+                .any(|channel| channel.name() == "engine"),
+            "every channel of the foundation is a key"
         );
     }
 }

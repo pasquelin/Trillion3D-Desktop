@@ -1327,28 +1327,43 @@ const DISABLE_WITHOUT_GRAPHS_WAITS_MOST: u64 = 3;
 /// installs.
 const ENABLE_WITHOUT_GRAPHS_WAITS_MOST: u64 = 5;
 
+/// Fixed (test, `core.md` amendment 35 point 5 (d)): `module.disable` of a module that forms the
+/// graphs: W1 to W3, W4 the sleep to the compilation ended, W5 the lot that carries the graphs.
+const DISABLE_WITH_GRAPHS_WAITS_MOST: u64 = 5;
+
+/// Fixed (test, `core.md` amendment 35 point 5 (d)): `module.enable` of a module that forms the
+/// graphs: W1 to W3, the end of the preparation, the lot that takes its outcome, the
+/// compilation ended, the lot that carries the graphs, the lot that installs.
+const ENABLE_WITH_GRAPHS_WAITS_MOST: u64 = 8;
+
 /// Fixed (test, `core.md` amendment 31 point 5 (e)): the waits of a rest of `IDLE_REST` after a
 /// call: the sleep taken again after the drain of the journal, and after the reading of the
 /// pressure when its timer falls in the rest.
 const REST_WAITS_MOST: u64 = 2;
 
 /// The settings of the tests that count waits, which put out the wakes that do not come from a
-/// call (`core.md` amendment 35 point 5 (b)): the reading of the pressure not armed.
-const QUIET: [&str; 1] = ["--set=memory.pressure.poll_interval_ms=0"];
+/// call (`core.md` amendment 35 point 5 (b)): the reading of the pressure not armed, and each
+/// channel the host, the conductor, the scheduler, the host of the modules and the settings
+/// write, named, at the level `warning`, so that no record written at rest wakes the loop.
+const QUIET: [&str; 8] = [
+    "--set=memory.pressure.poll_interval_ms=0",
+    "--set=journal.level.engine=warning",
+    "--set=journal.level.frame=warning",
+    "--set=journal.level.module=warning",
+    "--set=journal.level.task=warning",
+    "--set=journal.level.setting=warning",
+    "--set=journal.level.command=warning",
+    "--set=journal.level.ecs=warning",
+];
 
-/// The lowest level of a record that fails a window or a rest: what a channel set at `warning`
-/// keeps (`core.md` amendment 35 point 5 (b)). The levels of the channels cannot be written yet,
-/// the journal declaring no channel at the freeze (`journal.level.*` has no key): a record below
-/// it is let through, said in the report of the lot.
-const FAILING_LEVEL: t3dd_journal::JournalLevel = t3dd_journal::JournalLevel::Warning;
-
-/// The records written after the sequence `after` at `FAILING_LEVEL` or above, as lines: what a
-/// window or a rest that should write nothing names when it wrote some.
-fn records_after(after: u64) -> Vec<String> {
-    struct Lines(Vec<String>);
+/// The records numbered after `after` and written from the instant `since`, as lines: what a
+/// window or a rest that should write nothing names when it wrote some. A record written before
+/// and drained during it is not its own.
+fn records_after(after: u64, since: t3dd_base::Nanos) -> Vec<String> {
+    struct Lines(Vec<String>, t3dd_base::Nanos);
     impl t3dd_journal::JournalSink for Lines {
         fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-            if entry.level() < FAILING_LEVEL {
+            if entry.instant() < self.1 {
                 return;
             }
             let mut line = String::new();
@@ -1358,18 +1373,27 @@ fn records_after(after: u64) -> Vec<String> {
 
         fn gap(&mut self, _gap: &t3dd_journal::JournalGap) {}
     }
-    let mut lines = Lines(Vec::new());
+    let mut lines = Lines(Vec::new(), since);
     t3dd_journal::read_after(after, &t3dd_journal::JournalFilter::ALL, &mut lines);
     lines.0
 }
 
-/// Fails when the journal holds a record newer than `after` at `FAILING_LEVEL` or above, naming
-/// each: `what` names the window or the rest.
-fn nothing_written(after: u64, what: &str) -> Result<(), String> {
-    if t3dd_journal::newest_sequence() == after {
-        return Ok(());
+/// Where the journal stands at the opening of a window or a rest: its newest number and the
+/// instant, on its clock.
+fn journal_mark() -> (u64, t3dd_base::Nanos) {
+    (
+        t3dd_journal::newest_sequence(),
+        t3dd_journal::shared_clock().now(),
+    )
+}
+
+/// Fails when the journal holds a record written since `mark`, naming each: `what` names the
+/// window or the rest. The records not drained yet are drained first.
+fn nothing_written((after, since): (u64, t3dd_base::Nanos), what: &str) -> Result<(), String> {
+    while t3dd_journal::drain().busy {
+        std::thread::yield_now();
     }
-    let written = records_after(after);
+    let written = records_after(after, since);
     if written.is_empty() {
         return Ok(());
     }
@@ -1471,7 +1495,7 @@ fn waits_of_a_call(
     quiet: bool,
 ) -> Result<(u64, u64), String> {
     let before = at_rest(registry)?;
-    let opened = t3dd_journal::newest_sequence();
+    let opened = journal_mark();
     let invocation = match registry.call(&mut person(), CallRequest::json(name, args)) {
         CallTicket::Ready(envelope) => {
             return Err(format!("{name} answered at once: {:?}", envelope.status));
@@ -1502,7 +1526,7 @@ fn waits_of_a_call(
     if quiet {
         nothing_written(opened, name)?;
     }
-    let rest_opened = t3dd_journal::newest_sequence();
+    let rest_opened = journal_mark();
     std::thread::sleep(IDLE_REST);
     let (rested, _, _) = ran_counts(registry)?;
     if quiet {
@@ -1863,4 +1887,40 @@ fn engine_stop_ends_a_host_without_a_track_in_success() {
         Err(std::io::Error::other("stopped from outside"))
     }));
     assert_eq!(code, std::process::ExitCode::SUCCESS);
+}
+
+/// The switches of a module that forms the graphs cost the conductor the waits of their path,
+/// the compilation and the lot that carries the graphs included (`core.md` amendment 35 point 5
+/// (d)).
+#[test]
+fn a_switch_with_graphs_costs_its_named_waits() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let engine =
+        started(builder(&project, &QUIET).modules(&BUDGETED_LIST, &DIRECTORY, BuildMark("")));
+    let lent = LENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unwrap_or_else(|| panic!("the module was prepared"));
+    let calls = vec![
+        (
+            "module.disable",
+            r#"{"name":"budgeted","cascade":false}"#,
+            Effect::Off("budgeted"),
+        ),
+        (
+            "module.enable",
+            r#"{"name":"budgeted"}"#,
+            Effect::On("budgeted"),
+        ),
+    ];
+    let costs = run_counted(engine, lent, calls, true).unwrap_or_else(|said| panic!("{said}"));
+    within_bounds(
+        &costs,
+        &[
+            DISABLE_WITH_GRAPHS_WAITS_MOST,
+            ENABLE_WITH_GRAPHS_WAITS_MOST,
+        ],
+    );
 }

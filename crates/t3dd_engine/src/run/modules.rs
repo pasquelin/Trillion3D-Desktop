@@ -76,6 +76,24 @@ impl DeclaredModules {
     pub(crate) fn family_budget_keys(&self) -> Vec<DeclaredKey> {
         self.host.family_budget_keys()
     }
+
+    /// The channels of the journal the modules declared, each with its module and its default
+    /// level.
+    pub(crate) fn journal_channels(&self) -> Vec<t3dd_journal::ChannelDeclaration> {
+        self.host
+            .declarations()
+            .flat_map(|(module, declared)| {
+                declared
+                    .channels()
+                    .iter()
+                    .map(move |channel| t3dd_journal::ChannelDeclaration {
+                        name: channel.name,
+                        module,
+                        level: channel.default_level,
+                    })
+            })
+            .collect()
+    }
 }
 
 /// The lowest value `module.switch_requests_per_module` admits, read from the bounds of its
