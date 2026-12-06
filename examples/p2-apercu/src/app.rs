@@ -2939,8 +2939,10 @@ impl Running {
                 };
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
                     (&mut self.gpu, main, &look),
-                    |canvas, size| {
-                        flyout.draw_surface(canvas, setup, (&mut lines.clone(), count), size);
+                    // Drawn once: the lines read from the log are moved in, never copied.
+                    move |canvas, size| {
+                        let mut lines = lines;
+                        flyout.draw_surface(canvas, setup, (&mut lines, count), size);
                     },
                 )
             }
