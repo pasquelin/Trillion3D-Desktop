@@ -28,7 +28,7 @@
 //!   `bench_runner` (`noise_gap`).
 
 use bench_runner::{
-    Bench, Context, Gap, PINNED_RELEASE, SplitMix64, Stop, command_line, hide_personal, noise_gap,
+    Bench, Context, Gap, PINNED_RELEASE, SplitMix64, Stop, hide_personal, noise_gap,
     noise_rule_text_with_the_clock, noise_threshold, output_of, quantile, setting_text, text_in,
 };
 use serde_json::{Map, Value, json};
@@ -731,9 +731,7 @@ fn main() -> ExitCode {
 
 impl PrepMemoire {
     fn params(&self) -> Result<&Params, Stop> {
-        self.params
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.params)
     }
 }
 
@@ -1199,9 +1197,7 @@ fn build_args(variant: &Variant) -> Vec<String> {
 
 /// The build of `variant`, as a line that runs again from the root of the repository.
 fn replay_build(variant: &Variant) -> String {
-    let mut words = vec!["cargo".to_owned()];
-    words.extend(build_args(variant));
-    format!("(cd {KERNELS} && {})", command_line(&words))
+    bench_runner::replay_in(KERNELS, build_args(variant))
 }
 
 fn program(root: &Path, variant: &Variant) -> PathBuf {

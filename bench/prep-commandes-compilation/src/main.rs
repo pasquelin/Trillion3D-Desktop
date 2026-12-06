@@ -290,9 +290,7 @@ fn default_release_leaves(leaves: &[String]) -> String {
 
 impl PrepCommandesCompilation {
     fn params(&self) -> Result<&Params, Stop> {
-        self.params
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.params)
     }
 }
 

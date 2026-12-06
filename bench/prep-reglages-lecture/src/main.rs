@@ -22,8 +22,7 @@ mod rules;
 mod settings;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, PINNED_RELEASE, Stop, VariantOutput, command_line, machine_cpu,
-    output_of, text_in,
+    Bench, Context, CpuLevel, Stop, VariantOutput, machine_cpu, output_of, text_in,
 };
 use serde_json::{Map, Value, json};
 use settings::{Settings, Topology};
@@ -77,27 +76,13 @@ fn main() -> ExitCode {
 /// The arguments of the build for the host and at the level of `cpu`, run in the folder of the
 /// timed program.
 fn build_args(cpu: &CpuLevel) -> Vec<String> {
-    let mut args = vec![
-        "build".to_owned(),
-        "--release".to_owned(),
-        "--locked".to_owned(),
-        "--target-dir".to_owned(),
-        format!("{TIMED_TO_ROOT}/{BUILD_FOLDER}"),
-        "--config".to_owned(),
-        cpu.rustflags_config(),
-    ];
-    for setting in PINNED_RELEASE {
-        args.extend(["--config".to_owned(), setting.to_owned()]);
-    }
-    args
+    bench_runner::release_build_args(cpu, &format!("{TIMED_TO_ROOT}/{BUILD_FOLDER}"))
 }
 
 /// The build for the host and at the level of `cpu`, as a line that runs again from the root
 /// of the repository.
 fn replay_build(cpu: &CpuLevel) -> String {
-    let mut words = vec!["cargo".to_owned()];
-    words.extend(build_args(cpu));
-    format!("(cd {TIMED} && {})", command_line(&words))
+    bench_runner::replay_in(TIMED, build_args(cpu))
 }
 
 fn program(root: &Path) -> PathBuf {
@@ -237,9 +222,7 @@ fn relay_error_output(from: impl Read) -> Vec<String> {
 
 impl PrepReading {
     fn read_settings(&self) -> Result<&Settings, Stop> {
-        self.settings
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.settings)
     }
 
     /// Runs one launch of the timed program, for `readers` readers; its summary. What the program
@@ -427,6 +410,7 @@ impl Bench for PrepReading {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::PINNED_RELEASE;
     use bench_runner::test_support::{cpu_level, pinned_profile_mismatch};
 
     #[test]

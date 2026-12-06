@@ -8,7 +8,7 @@
 //! unwinds), the same CPU level, the same command. Nothing is written in the repository; the
 //! copies and their builds go with the run folder (DEC-131).
 
-use bench_runner::{CpuLevel, Stop, command_line, git_command, output_of};
+use bench_runner::{CpuLevel, Stop, git_command, output_of};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -153,9 +153,7 @@ pub fn build_args(cpu: &CpuLevel) -> Vec<String> {
 
 /// The build at the level of `cpu`, as a line that runs again from the root of a copy.
 pub fn replay_build(cpu: &CpuLevel) -> String {
-    let mut words = vec!["cargo".to_owned()];
-    words.extend(build_args(cpu));
-    format!("(cd {TIMED} && {})", command_line(&words))
+    bench_runner::replay_in(TIMED, build_args(cpu))
 }
 
 impl WorkCopy {

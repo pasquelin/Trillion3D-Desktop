@@ -28,8 +28,7 @@ mod rules;
 mod settings;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, PINNED_RELEASE, Stop, VariantOutput, command_line, machine_cpu,
-    output_of, text_in,
+    Bench, Context, CpuLevel, PINNED_RELEASE, Stop, VariantOutput, machine_cpu, output_of, text_in,
 };
 use serde_json::{Map, Value, json};
 use settings::Settings;
@@ -165,9 +164,7 @@ fn build_args(cpu: &CpuLevel, wasm: Option<&str>) -> Vec<String> {
 
 /// A build, as a line that runs again from the root of the repository.
 fn replay_build(cpu: &CpuLevel, wasm: Option<&str>) -> String {
-    let mut words = vec!["cargo".to_owned()];
-    words.extend(build_args(cpu, wasm));
-    format!("(cd {TIMED} && {})", command_line(&words))
+    bench_runner::replay_in(TIMED, build_args(cpu, wasm))
 }
 
 fn program(root: &Path) -> PathBuf {
@@ -274,9 +271,7 @@ fn period_ns(rate: &str) -> f64 {
 
 impl PrepPistes {
     fn read_settings(&self) -> Result<&Settings, Stop> {
-        self.settings
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.settings)
     }
 
     fn cpu(&self) -> Result<&CpuLevel, Stop> {

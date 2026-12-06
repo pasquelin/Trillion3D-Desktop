@@ -402,9 +402,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
 
 impl PrepCommandesReveil {
     fn params(&self) -> Result<&Params, Stop> {
-        self.params
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.params)
     }
 }
 
@@ -558,10 +556,7 @@ impl Bench for PrepCommandesReveil {
                 "serde_json",
             ],
         )?;
-        let level = self
-            .level
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))?;
+        let level = bench_runner::read_before(&self.level)?;
         self.builds = vec![TIMED.run(context, level)?];
         if self.params()?.runs(COUNTING_SERIES) {
             self.builds.push(COUNTING.run(context, level)?);

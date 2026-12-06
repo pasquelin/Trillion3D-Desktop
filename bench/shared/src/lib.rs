@@ -87,7 +87,9 @@ pub use noise::{
     MOST_NOISE_IQR_PERMILLE, noise_gap, noise_gap_of_means, noise_iqrs, noise_rule_text,
     noise_rule_text_with_the_clock, noise_threshold,
 };
-pub use profile::{PINNED_RELEASE, PINNED_RELEASE_STRIP, pinned_release_stripped};
+pub use profile::{
+    PINNED_RELEASE, PINNED_RELEASE_STRIP, pinned_release_stripped, release_build_args, replay_in,
+};
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
 pub use split_mix::SplitMix64;
@@ -2028,6 +2030,29 @@ fn collect(program: &str, child: Result<Child, String>) -> Result<String, String
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// What a step of a bench reads that an earlier step wrote (its settings, its parameters):
+/// refused when the earlier step did not run, which only a fault of the bench's order does.
+pub fn read_before<T>(slot: &Option<T>) -> Result<&T, Stop> {
+    slot.as_ref()
+        .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+}
+
+/// The JSON a program printed, read; refused with `what` it is when it is no JSON.
+pub fn json_of(what: &str, printed: &str) -> Result<serde_json::Value, Stop> {
+    serde_json::from_str(printed).map_err(|e| Stop::Failed(format!("{what}: {e}")))
+}
+
+/// The refusal of a failure on the file `path`, which names it.
+pub fn failed_on<E: std::fmt::Display>(path: &Path) -> impl FnOnce(E) -> Stop + '_ {
+    move |e| Stop::Failed(format!("{}: {e}", path.display()))
+}
+
+/// The order of `count` variants in run `run`: A, B, C, then B, C, A… so that no variant
+/// always follows the same one.
+pub fn variant_order(count: usize, run: usize) -> impl Iterator<Item = usize> {
+    (0..count).map(move |k| (k + run) % count)
 }
 
 /// The words of a command line, each quoted for a POSIX shell when it needs it: the line runs
