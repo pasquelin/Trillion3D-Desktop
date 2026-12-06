@@ -413,7 +413,7 @@ pub(crate) struct NavigationSettings {
 
     /// The speeds the list « Speed » of the bar of the view offers, rising, in metres a second.
     #[reflect(range(0.5..=200.0), unit = "m/s", length(1..=32), editor(title = "Speeds offered", category = "view"))]
-    #[setting(default = SettingList::of(&[0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 25.0, 40.0, 60.0, 100.0, 150.0, 200.0]), machine = none,
+    #[setting(default = SettingList::of(&[0.5, 1.0, 2.0, 4.0, 8.0, 12.0, 16.0, 20.0, 50.0, 75.0, 100.0, 200.0]), machine = none,
               origin = "trillion3d: the twelve speeds of the web editor (src/features/viewport/snapping.ts, commit 7a9fe9d0)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) speed_choices: SettingList<f64>,

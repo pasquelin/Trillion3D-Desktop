@@ -672,6 +672,8 @@ struct Running {
     look_values: LookValues,
     /// The version of the settings of the text of the controls the text took last.
     text_version: u64,
+    /// The version of the settings of the navigation the list of the speeds was made with.
+    navigation_version: u64,
     system_menu: SystemMenu,
     /// Whether an image is asked: an event came, a command plays, the window changed.
     woken: bool,
@@ -1057,8 +1059,13 @@ impl Running {
             return;
         }
         let speed = self.session.editor.camera.speed();
-        let faster = self.modifiers.shift_key();
-        if let Some(step) = self.flight.step(Instant::now(), speed, faster) {
+        let rules = self.session.settings.followed().navigation.now();
+        // The key of the boost, as the keyboard says it at this image.
+        let faster = match rules.boost_key {
+            crate::settings::BoostKey::Shift => self.modifiers.shift_key(),
+            crate::settings::BoostKey::Alt => self.modifiers.alt_key(),
+        };
+        if let Some(step) = self.flight.step(Instant::now(), (speed, faster), rules) {
             self.camera_moved = true;
             self.call_step(step, Source::Key);
         }
@@ -1891,6 +1898,21 @@ impl Running {
         }
         self.follow_language();
         self.follow_text_values();
+        self.follow_navigation();
+    }
+
+    /// The list « Speed » of the bar of the view follows its settings
+    /// (`editor.navigation.speed_choices`, `editor.navigation.fly_speed`) when one changed.
+    fn follow_navigation(&mut self) {
+        let followed = &self.session.settings.followed().navigation;
+        if followed.version() == self.navigation_version {
+            return;
+        }
+        self.navigation_version = followed.version();
+        self.tools
+            .follow_speeds(crate::view_tools::Speeds::of(followed.now()));
+        self.layer_stale = true;
+        self.woken = true;
     }
 
     /// The text of the whole interface follows the settings of the text of the controls
@@ -6026,6 +6048,11 @@ impl App {
         let rate_hz = rate_hz.filter(|hz| *hz > 0).unwrap_or(assumed);
         let swarm = Swarm::new(self.options.swarm, Some(rate_hz))?;
         let (host, mut session) = Host::open(swarm, rate_hz, settings)?;
+        // The camera at the speed of its setting, and the list of the speeds of the bar.
+        let navigation = session.settings.followed().navigation.now();
+        session.editor.camera.set_speed(navigation.fly_speed as f32);
+        let speeds = crate::view_tools::Speeds::of(navigation);
+        let navigation_version = session.settings.followed().navigation.version();
         // The bounds of the cache of icons the command line gave, for the session.
         let bounds = [
             (TextValues::CACHE_ICONS, self.options.icon_bounds.0),
@@ -6069,6 +6096,7 @@ impl App {
             system,
             look_values: LookValues::default(),
             text_version: session.settings.text_version(),
+            navigation_version,
             adapter_name: adapter.name,
             layer: Canvas::with_capacity(largest_pixels),
             layer_stale: true,
@@ -6103,7 +6131,7 @@ impl App {
             focus_lost: false,
             hover_let_go: false,
             focused: None,
-            tools: ViewTools::new(),
+            tools: ViewTools::new(speeds),
             over_tools: None,
             over_bar: None,
             over_log_bar: false,
@@ -6687,7 +6715,9 @@ impl App {
                 }
                 let sizes = (running.scale(), running.zones.viewport().height as f64);
                 let moved = (at.0 - from.0, at.1 - from.1);
-                let action = gesture.action(moved, sizes, &running.session.editor.camera);
+                let rules = running.session.settings.followed().navigation.now();
+                let camera = &running.session.editor.camera;
+                let action = gesture.action(moved, sizes, camera, rules);
                 running.camera_moved = true;
                 running.call_step(action, Source::Mouse);
             }

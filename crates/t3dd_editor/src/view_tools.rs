@@ -277,11 +277,13 @@ enum Unit {
     Times,
 }
 
-/// The values of the list of numbers `list` (the style's, `theme.rs`), how they are written, and
-/// the one it starts on (the default of its setting).
-fn numbers(list: usize) -> (&'static [f64], Unit, f64) {
+/// The values of the list of numbers `list`, how they are written, and the one it starts on (the
+/// default of its setting): the speeds of the camera are those of `speeds`, its settings
+/// (`editor.navigation.speed_choices`, `editor.navigation.fly_speed`); the others the style's
+/// (`theme.rs`).
+fn numbers(list: usize, speeds: &Speeds) -> (&[f64], Unit, f64) {
     match list {
-        SPEED_LIST => (&theme::CAMERA_SPEEDS, Unit::Speed, theme::CAMERA_SPEED),
+        SPEED_LIST => (&speeds.choices, Unit::Speed, speeds.start),
         FIELD_LIST => (
             &theme::FIELDS_OF_VIEW,
             Unit::Degrees,
@@ -319,15 +321,17 @@ fn decimals(value: f64, unit: Unit) -> usize {
 #[derive(Debug)]
 struct Words {
     language: Option<Language>,
+    speeds: Speeds,
     numbers: [Vec<String>; NUMBER_LISTS],
     views: [MenuEntry<'static>; ENGINE_VIEW_COUNT],
 }
 
 impl Words {
-    /// No word written yet.
-    fn new() -> Self {
+    /// No word written yet, the speeds of the camera `speeds`.
+    fn new(speeds: Speeds) -> Self {
         Self {
             language: None,
+            speeds,
             numbers: std::array::from_fn(|_| Vec::new()),
             views: [MenuEntry::Separator; ENGINE_VIEW_COUNT],
         }
@@ -344,7 +348,7 @@ impl Words {
             *slot = line(Label::EngineView(index).text(language), Some(drawn), !drawn);
         }
         for (list, words) in self.numbers.iter_mut().enumerate() {
-            let (values, unit, _) = numbers(list);
+            let (values, unit, _) = numbers(list, &self.speeds);
             words.clear();
             for value in values {
                 let mut word = String::new();
@@ -374,10 +378,28 @@ fn write_value(word: &mut String, value: f64, unit: Unit, language: Language) {
     }
 }
 
-/// The line of the list of the speeds of the camera that is `speed` metres a second, if one is:
-/// the one it shows ticked.
-fn speed_line(speed: f32) -> Option<usize> {
-    theme::CAMERA_SPEEDS
+/// The speeds of the list « Speed » of the bar and the one it starts on, in metres a second: the
+/// settings `editor.navigation.speed_choices` and `editor.navigation.fly_speed`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Speeds {
+    pub(crate) choices: Vec<f64>,
+    pub(crate) start: f64,
+}
+
+impl Speeds {
+    /// The speeds the settings `navigation` give.
+    pub(crate) fn of(navigation: &crate::settings::NavigationSettings) -> Self {
+        Self {
+            choices: navigation.speed_choices.iter().collect(),
+            start: navigation.fly_speed,
+        }
+    }
+}
+
+/// The line of the list of the speeds of the camera `speeds` that is `speed` metres a second, if
+/// one is: the one it shows ticked.
+fn speed_line(speed: f32, speeds: &[f64]) -> Option<usize> {
+    speeds
         .iter()
         .position(|value| (value - f64::from(speed)).abs() < theme::NUMBER_EPSILON)
 }
@@ -394,10 +416,11 @@ struct SpeedWord {
 
 impl SpeedWord {
     /// The line of `speed` and its words in `language`, found again only when either changed.
-    fn of(&mut self, speed: f32, language: Language) -> (Option<usize>, &str) {
+    /// The line is looked for among `speeds`.
+    fn of(&mut self, speed: f32, language: Language, speeds: &[f64]) -> (Option<usize>, &str) {
         if self.written != Some((speed, language)) {
             self.written = Some((speed, language));
-            self.line = speed_line(speed);
+            self.line = speed_line(speed, speeds);
             self.word.clear();
             write_value(&mut self.word, f64::from(speed), Unit::Speed, language);
         }
@@ -677,10 +700,11 @@ struct LaidFor {
 }
 
 impl ViewTools {
-    /// The bars, their lists on the defaults of their settings. Off the images.
-    pub(crate) fn new() -> Self {
+    /// The bars, their lists on the defaults of their settings, the speeds of the camera
+    /// `speeds`. Off the images.
+    pub(crate) fn new(speeds: Speeds) -> Self {
         let numbers = std::array::from_fn(|list| {
-            let (values, _, default) = numbers(list);
+            let (values, _, default) = numbers(list, &speeds);
             values
                 .iter()
                 .position(|value| (value - default).abs() < theme::NUMBER_EPSILON)
@@ -692,7 +716,7 @@ impl ViewTools {
                 Toolbar::new(ROW_ITEMS, ToolHost::Bar, Lay::Row),
             ],
             shadows: Default::default(),
-            words: Words::new(),
+            words: Words::new(speeds),
             chosen: Chosen { mode: 0, numbers },
             speed_word: SpeedWord::default(),
             frames: [None; 2],
@@ -729,7 +753,7 @@ impl ViewTools {
             keep,
             ..
         } = self;
-        let (line, speed) = speed_word.of(held.speed, language);
+        let (line, speed) = speed_word.of(held.speed, language, &words.speeds.choices);
         let lines = Lines::new(words, chosen.with_speed(line), (language, speed));
         let (items, count) = lines.items(bar, held, *keep);
         let at = frames[bar.index()].map_or((0, 0), |frame| (frame.x, frame.y));
@@ -981,7 +1005,7 @@ impl ViewTools {
             keep,
             ..
         } = self;
-        let (line, speed) = speed_word.of(held.speed, language);
+        let (line, speed) = speed_word.of(held.speed, language, &words.speeds.choices);
         let lines = Lines::new(words, chosen.with_speed(line), (language, speed));
         for bar in Bar::ALL {
             if let Some(frame) = frames[bar.index()] {
@@ -1077,7 +1101,10 @@ impl ViewTools {
                 ToolAsk::None
             }
             // The speed is the camera's: its command sets it.
-            (Bar::Row, ToolIntent::Chosen(SPEED, line)) => theme::CAMERA_SPEEDS
+            (Bar::Row, ToolIntent::Chosen(SPEED, line)) => self
+                .words
+                .speeds
+                .choices
                 .get(line)
                 .map_or(ToolAsk::None, |speed| {
                     ToolAsk::Play(Action::CameraSpeed(*speed as f32))
@@ -1113,12 +1140,27 @@ impl ViewTools {
     /// The line of the list of the speeds that has the camera's `speed`, if one does, as the bar
     /// shows it in `language`: looked for again only when either changed.
     pub(crate) fn speed_line(&mut self, speed: f32, language: Language) -> Option<usize> {
-        self.speed_word.of(speed, language).0
+        self.speed_word
+            .of(speed, language, &self.words.speeds.choices)
+            .0
+    }
+
+    /// Takes the speeds of the camera `speeds` when they changed (their settings were written):
+    /// the words of the list written again, the line of the speed looked for again. Off the
+    /// images.
+    pub(crate) fn follow_speeds(&mut self, speeds: Speeds) {
+        if speeds == self.words.speeds {
+            return;
+        }
+        self.words.speeds = speeds;
+        self.words.language = None;
+        self.speed_word = SpeedWord::default();
+        self.laid_for = None;
     }
 
     /// The value chosen in the list of numbers `list` (see [`numbers`]).
     fn value(&self, list: usize) -> f64 {
-        let (values, _, start) = numbers(list);
+        let (values, _, start) = numbers(list, &self.words.speeds);
         values
             .get(self.chosen.numbers[list])
             .copied()
@@ -1140,13 +1182,24 @@ impl ViewTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::NavigationSettings;
+
+    /// The speeds of the camera of the default settings.
+    fn speeds() -> Speeds {
+        Speeds::of(&NavigationSettings::default())
+    }
+
+    /// The bars on the default settings.
+    fn bars() -> ViewTools {
+        ViewTools::new(speeds())
+    }
 
     /// The tool that chooses armed, nothing chosen.
     const BARE: Held = Held {
         moving: false,
         chosen: None,
         in_front: true,
-        speed: theme::CAMERA_SPEED as f32,
+        speed: NavigationSettings::FLY_SPEED_DEFAULT as f32,
         refused: None,
     };
 
@@ -1155,7 +1208,7 @@ mod tests {
         moving: false,
         chosen: Some(EntityHandle::DANGLING),
         in_front: true,
-        speed: theme::CAMERA_SPEED as f32,
+        speed: NavigationSettings::FLY_SPEED_DEFAULT as f32,
         refused: None,
     };
 
@@ -1174,45 +1227,42 @@ mod tests {
         let web = [
             0.5, 1.0, 2.0, 4.0, 8.0, 12.0, 16.0, 20.0, 50.0, 75.0, 100.0, 200.0,
         ];
-        assert_eq!(theme::CAMERA_SPEEDS.len(), web.len());
-        for (speed, wanted) in theme::CAMERA_SPEEDS.iter().zip(web) {
+        let speeds = speeds().choices;
+        assert_eq!(speeds.len(), web.len());
+        for (speed, wanted) in speeds.iter().zip(web) {
             assert!((speed - wanted).abs() < theme::NUMBER_EPSILON, "{speed}");
         }
-        let (least, most) = theme::CAMERA_SPEED_BOUNDS;
-        assert!(
-            theme::CAMERA_SPEEDS
-                .windows(2)
-                .all(|pair| pair[0] < pair[1])
+        let (least, most) = (
+            *NavigationSettings::FLY_SPEED_RANGE.start(),
+            *NavigationSettings::FLY_SPEED_RANGE.end(),
         );
-        assert!(
-            theme::CAMERA_SPEEDS
-                .iter()
-                .all(|speed| (least..=most).contains(speed))
-        );
+        assert!(speeds.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(speeds.iter().all(|speed| (least..=most).contains(speed)));
     }
 
     #[test]
     fn a_speed_of_the_camera_is_written_with_one_decimal_as_the_web_bar_writes_it() {
-        let mut words = Words::new();
+        let mut words = Words::new(speeds());
         words.write(Language::French);
         let sign = crate::labels::decimal_sign();
-        let (speeds, _, _) = numbers(0);
+        let start = speeds();
+        let (speeds, _, _) = numbers(0, &start);
         let at = speeds
             .iter()
-            .position(|speed| (*speed - theme::CAMERA_SPEED).abs() < theme::NUMBER_EPSILON)
+            .position(|speed| (*speed - start.start).abs() < theme::NUMBER_EPSILON)
             .unwrap_or(usize::MAX);
         assert_eq!(words.numbers[0].get(at), Some(&format!("4{sign}0 m/s")));
         // The other numbers keep the decimals they need alone.
-        let (fields, _, _) = numbers(1);
+        let (fields, _, _) = numbers(1, &start);
         assert_eq!(fields.first(), Some(&30.0));
         assert_eq!(words.numbers[1].first().map(String::as_str), Some("30°"));
     }
 
     #[test]
     fn the_transport_plays_in_green_and_stops_in_red_at_the_end_of_the_row() {
-        let mut words = Words::new();
+        let mut words = Words::new(speeds());
         words.write(Language::French);
-        let lines = Lines::new(&words, ViewTools::new().chosen, (Language::French, ""));
+        let lines = Lines::new(&words, bars().chosen, (Language::French, ""));
         let (items, count) = lines.items(Bar::Row, BARE, ROW_ITEMS);
         let tone = |item: ToolItem<'_>| match item {
             ToolItem::Tool(tool) => (tool.icon, tool.tone),
@@ -1229,9 +1279,10 @@ mod tests {
 
     #[test]
     fn the_lists_start_on_the_defaults_of_their_settings() {
-        let tools = ViewTools::new();
+        let tools = bars();
+        let speeds = speeds();
         for (list, at) in tools.chosen.numbers.into_iter().enumerate() {
-            let (values, _, default) = numbers(list);
+            let (values, _, default) = numbers(list, &speeds);
             assert!(
                 (values[at] - default).abs() < theme::NUMBER_EPSILON,
                 "{list}"
@@ -1242,9 +1293,9 @@ mod tests {
     /// The glyph of each item of the column as `held` holds (none: a rule), and whether it is
     /// greyed.
     fn column_glyphs(held: Held) -> Vec<Option<(Icon, bool)>> {
-        let mut words = Words::new();
+        let mut words = Words::new(speeds());
         words.write(Language::French);
-        let lines = Lines::new(&words, ViewTools::new().chosen, (Language::French, ""));
+        let lines = Lines::new(&words, bars().chosen, (Language::French, ""));
         let (items, count) = lines.items(Bar::Column, held, 0);
         items[..count]
             .iter()
@@ -1315,9 +1366,9 @@ mod tests {
     fn the_tool_that_places_an_object_lists_every_thing_to_place_but_shapes_and_lights() {
         // The web editor's `add:objects`: what the tool that places an object offers that is
         // neither a shape nor a light, in its order; greyed, the engine places none yet.
-        let mut words = Words::new();
+        let mut words = Words::new(speeds());
         words.write(Language::French);
-        let lines = Lines::new(&words, ViewTools::new().chosen, (Language::French, ""));
+        let lines = Lines::new(&words, bars().chosen, (Language::French, ""));
         let (items, _) = lines.items(Bar::Column, BARE, 0);
         let ToolItem::Tool(tool) = items[ADD_SHAPE + 2] else {
             panic!("the tool that places an object");
@@ -1348,7 +1399,7 @@ mod tests {
 
     #[test]
     fn the_step_of_the_grid_chosen_in_the_bar_is_the_one_the_view_draws() {
-        let mut tools = ViewTools::new();
+        let mut tools = bars();
         assert_eq!(tools.grid_step(), theme::GRID_STEP);
         for (line, step) in theme::GRID_STEPS.iter().enumerate() {
             let chose = ToolIntent::Chosen(NUMBERS[GRID_LIST], line);
@@ -1359,7 +1410,7 @@ mod tests {
 
     #[test]
     fn the_field_of_view_chosen_in_the_bar_is_the_one_the_camera_sees_through() {
-        let mut tools = ViewTools::new();
+        let mut tools = bars();
         let degrees = |tools: &ViewTools| f64::from(tools.field_of_view()).to_degrees();
         assert!((degrees(&tools) - theme::FIELD_OF_VIEW_DEGREES).abs() < 1e-3);
         for (line, field) in theme::FIELDS_OF_VIEW.iter().enumerate() {
@@ -1371,7 +1422,7 @@ mod tests {
 
     #[test]
     fn delete_frame_and_hide_play_their_commands_on_what_is_chosen_and_the_tools_greyed_nothing() {
-        let mut tools = ViewTools::new();
+        let mut tools = bars();
         let press = |tools: &mut ViewTools, index| {
             tools.chose(Bar::Column, ToolIntent::Pressed(index), CHOSEN)
         };
@@ -1434,24 +1485,24 @@ mod tests {
     /// scale) are greyed and say so.
     #[test]
     fn the_speed_plays_its_command_and_the_lists_nothing_uses_are_greyed_and_say_why() {
-        let mut tools = ViewTools::new();
-        for (line, speed) in theme::CAMERA_SPEEDS.iter().enumerate() {
+        let mut tools = bars();
+        for (line, speed) in speeds().choices.iter().enumerate() {
             let chose = ToolIntent::Chosen(SPEED, line);
             assert_eq!(
                 tools.chose(Bar::Row, chose, BARE),
                 ToolAsk::Play(Action::CameraSpeed(*speed as f32))
             );
         }
-        assert_eq!(speed_line(8.0), Some(4));
-        assert_eq!(speed_line(3.0), None);
+        assert_eq!(speed_line(8.0, &speeds().choices), Some(4));
+        assert_eq!(speed_line(3.0, &speeds().choices), None);
         let words = {
-            let mut words = Words::new();
+            let mut words = Words::new(speeds());
             words.write(Language::French);
             words
         };
-        let chosen = ViewTools::new().chosen;
+        let chosen = bars().chosen;
         let mut odd = SpeedWord::default();
-        let (line, speed) = odd.of(3.0, Language::French);
+        let (line, speed) = odd.of(3.0, Language::French, &speeds().choices);
         let lines = Lines::new(&words, chosen.with_speed(line), (Language::French, speed));
         let (items, count) = lines.items(Bar::Row, BARE, ROW_ITEMS - ENDING);
         let list = |index: usize| match items[..count].get(index) {
@@ -1484,7 +1535,7 @@ mod tests {
     #[test]
     fn the_tools_that_act_on_what_is_chosen_say_their_name_and_what_they_do_in_their_bubbles() {
         let at = |slot| COLUMN_CHOSEN.iter().position(|s| *s == slot).unwrap_or(0);
-        let tools = ViewTools::new();
+        let tools = bars();
         let tip = |slot| tools.tip_of(Bar::Column, at(slot), CHOSEN);
         let french = |label: Option<Label>| label.map(|label| label.text(Language::French));
         let delete = tip(Slot::Delete);
@@ -1528,13 +1579,13 @@ mod tests {
     #[test]
     fn the_tools_that_edit_the_world_are_greyed_and_say_why_while_one_is_being_made() {
         let words = {
-            let mut words = Words::new();
+            let mut words = Words::new(speeds());
             words.write(Language::French);
             words
         };
-        let chosen = ViewTools::new().chosen;
+        let chosen = bars().chosen;
         let mut odd = SpeedWord::default();
-        let (line, speed) = odd.of(3.0, Language::French);
+        let (line, speed) = odd.of(3.0, Language::French, &speeds().choices);
         let lines = Lines::new(&words, chosen.with_speed(line), (Language::French, speed));
         let at = |slot| COLUMN_CHOSEN.iter().position(|s| *s == slot).unwrap_or(0);
         // A tool greyed, and its list, if it has one, with no line played.
@@ -1555,7 +1606,7 @@ mod tests {
             refused: Some(Label::RefusedMaking),
             ..CHOSEN
         };
-        let tools = ViewTools::new();
+        let tools = bars();
         for slot in [Slot::AddShape, Slot::Delete, Slot::Hide] {
             assert!(!greyed(CHOSEN, slot), "{slot:?} plays");
             assert!(greyed(making, slot), "{slot:?} greyed while making");
@@ -1583,7 +1634,7 @@ mod tests {
     fn the_bars_are_laid_again_only_when_what_their_sizes_hang_on_changes() {
         use crate::test_kit::text;
         let (text, look) = (text(1.0), crate::test_kit::look(1.0));
-        let mut tools = ViewTools::new();
+        let mut tools = bars();
         let mut canvas = Canvas::with_capacity(1);
         canvas.resize(1, 1);
         let view = Rect::new(0, 0, 1600, 900);
@@ -1618,7 +1669,7 @@ mod tests {
         canvas.resize(1, 1);
         let mut narrowed = 0;
         for width in (200..1600).step_by(20) {
-            let mut tools = ViewTools::new();
+            let mut tools = bars();
             let view = Rect::new(0, 0, width, 900);
             let state = (CHOSEN, Language::French);
             tools.draw(&mut canvas, (&text, &look), (view, 8), state);
@@ -1646,7 +1697,7 @@ mod tests {
         let (text, look) = (text(1.0), crate::test_kit::look(1.0));
         let state = (CHOSEN, Language::French);
         let inset = 8;
-        let mut tall = ViewTools::new();
+        let mut tall = bars();
         let mut canvas = Canvas::with_capacity(1);
         canvas.resize(1, 1);
         let big = Rect::new(0, 0, 4000, 4000);
@@ -1656,7 +1707,7 @@ mod tests {
         };
         // A view whose inside is a little more than half the column high: two columns.
         let low = Rect::new(0, 0, 4000, one.h / 2 + 2 * inset + look.control);
-        let mut short = ViewTools::new();
+        let mut short = bars();
         short.draw(&mut canvas, (&text, &look), (low, inset), state);
         let Some(two) = short.frame(Bar::Column) else {
             panic!("the column is laid, wrapped, in a low view");
@@ -1684,9 +1735,9 @@ mod tests {
     #[test]
     fn the_menu_of_the_views_has_a_submenu_by_family_and_greys_what_the_engine_does_not_draw() {
         assert_eq!(VIEW_FAMILIES.iter().sum::<usize>(), ENGINE_VIEW_COUNT);
-        let mut words = Words::new();
+        let mut words = Words::new(speeds());
         words.write(Language::French);
-        let lines = Lines::new(&words, ViewTools::new().chosen, (Language::French, ""));
+        let lines = Lines::new(&words, bars().chosen, (Language::French, ""));
         let (items, _) = lines.items(Bar::Column, BARE, 0);
         let foot = views(false);
         let ToolItem::Tool(tool) = items[foot] else {
@@ -1739,7 +1790,7 @@ mod tests {
         use t3dd_controls::widgets::test_kit::click;
         let (text, look) = (text(1.0), crate::test_kit::look(1.0));
         let setup = (&text, &look);
-        let mut tools = ViewTools::new();
+        let mut tools = bars();
         let bare = (BARE, Language::French);
         let Some(button) = tools.item_rect(Bar::Column, setup, bare, views(false)) else {
             panic!("the menu of the views is laid");
@@ -1778,7 +1829,7 @@ mod tests {
         let (text, look) = (text(1.0), crate::test_kit::look(1.0));
         let (setup, state) = ((&text, &look), (BARE, Language::French));
         let work = Rect::new(0, 0, 4000, 4000);
-        let mut tools = ViewTools::new();
+        let mut tools = bars();
         let Some(button) = tools.item_rect(Bar::Column, setup, state, views(false)) else {
             panic!("the menu of the views is laid");
         };
@@ -1825,8 +1876,8 @@ mod tests {
 
     #[test]
     fn what_gives_way_leaves_no_rule_and_keeps_play_and_stop() {
-        let words = Words::new();
-        let chosen = ViewTools::new().chosen;
+        let words = Words::new(speeds());
+        let chosen = bars().chosen;
         let lines = Lines::new(&words, chosen, (Language::French, ""));
         for keep in 0..=ROW_ITEMS - ENDING {
             let (items, count) = lines.items(Bar::Row, BARE, keep);

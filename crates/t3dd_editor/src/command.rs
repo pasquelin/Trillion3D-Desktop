@@ -21,6 +21,7 @@ use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use crate::labels::{Label, Language};
 use crate::navigation::Way;
 use crate::session::{PanelId, PanelZone, WindowKind};
+use crate::settings::{CameraSettings, NavigationSettings};
 
 /// The bounds of the numbers the arguments carry, read from the lists they name: the last panel,
 /// the last search, the last window of the editor.
@@ -105,17 +106,20 @@ pub struct CameraArgs {
 const TURN_LEAST: f32 = -std::f32::consts::TAU;
 const TURN_MOST: f32 = std::f32::consts::TAU;
 
-/// The most the camera travels at a call, each way, in metres.
+/// The most the camera travels at a call, each way, in metres, as the schema says it: the highest
+/// value of `editor.camera.travel_most_m`; a distance past its value now is refused at its
+/// application (`TOO_FAR`).
 const TRAVEL_LEAST: f32 = -TRAVEL_MOST;
-const TRAVEL_MOST: f32 = crate::theme::CAMERA_TRAVEL_MOST as f32;
+const TRAVEL_MOST: f32 = *CameraSettings::TRAVEL_MOST_M_RANGE.end() as f32;
 
 /// The least and the most a way of a flight weighs, each way.
 const WAY_LEAST: f32 = -1.0;
 const WAY_MOST: f32 = 1.0;
 
-/// The least and the most speed of the camera, in metres a second.
-const SPEED_LEAST: f32 = crate::theme::CAMERA_SPEED_BOUNDS.0 as f32;
-const SPEED_MOST: f32 = crate::theme::CAMERA_SPEED_BOUNDS.1 as f32;
+/// The least and the most speed of the camera, in metres a second: the bounds of
+/// `editor.navigation.fly_speed`, one source.
+const SPEED_LEAST: f32 = *NavigationSettings::FLY_SPEED_RANGE.start() as f32;
+const SPEED_MOST: f32 = *NavigationSettings::FLY_SPEED_RANGE.end() as f32;
 
 /// A turn of the head of the camera where it stands, across (to the left for more) and up, in
 /// radians; then a walk along the floor the way it looks, in metres (back when negative).
@@ -386,6 +390,10 @@ pub(crate) mod codes {
         pub NO_WAY = "preview.no_way"
     );
     t3dd_base::error_code!(
+        /// A move of the camera farther than `editor.camera.travel_most_m` allows now.
+        pub TOO_FAR = "preview.too_far"
+    );
+    t3dd_base::error_code!(
         /// The entity named is gone.
         pub GONE = "preview.gone"
     );
@@ -433,9 +441,10 @@ pub(crate) mod codes {
 }
 
 /// Every code of the preview and the words the log writes for it.
-static REFUSALS: [(&t3dd_base::ErrorCode, Label); 16] = [
+static REFUSALS: &[(&t3dd_base::ErrorCode, Label)] = &[
     (&codes::BAD_KEYS, Label::RefusedKeys),
     (&codes::NO_WAY, Label::RefusedNoWay),
+    (&codes::TOO_FAR, Label::RefusedTooFar),
     (&codes::AT_BOUND, Label::RefusedMost),
     (&codes::MAKING, Label::RefusedMaking),
     (&codes::NONE_CHOSEN, Label::RefusedNoneChosen),
@@ -493,6 +502,27 @@ pub mod preview {
     /// A refusal of `code`, saying `what`.
     fn refuse(code: &t3dd_base::ErrorCode, what: t3dd_base::ErrorMessage) -> CommandError {
         CommandError::new(*code, what)
+    }
+
+    /// Refuses a move of the camera of which one distance, `distances`, is farther than
+    /// `editor.camera.travel_most_m` allows now, saying how far it may go.
+    fn within_travel(session: &Session, distances: &[f32]) -> Result<(), CommandError> {
+        let most = session.settings.followed().camera.now().travel_most_m;
+        match distances
+            .iter()
+            .find(|distance| f64::from(distance.abs()) > most)
+        {
+            Some(distance) => Err(refuse(
+                &codes::TOO_FAR,
+                t3dd_base::message!(
+                    "{distance} metres is farther than the camera goes at once, up to {most} \
+                     metres (editor.camera.travel_most_m)",
+                    distance = distance,
+                    most = most
+                ),
+            )),
+            None => Ok(()),
+        }
     }
 
     /// The refusal of an entity named that is gone.
@@ -713,10 +743,12 @@ pub mod preview {
     ///
     /// `across` (to the left for more) and `up` in radians; `forward` in metres the way it looks,
     /// never up nor down (back when negative). What it looks at goes along.
-    #[command(name = "preview.camera.move_head", effect = control,
+    #[command(name = "preview.camera.move_head", effect = control, errors(codes::TOO_FAR),
               example(args = r#"{"across": 0.1, "up": 0.0, "forward": 1.0}"#))]
     fn camera_look(args: &LookArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        session(ctx)?
+        let session = session(ctx)?;
+        within_travel(session, &[args.forward])?;
+        session
             .editor
             .camera
             .look(args.across, args.up, args.forward);
@@ -732,7 +764,7 @@ pub mod preview {
     /// `metres` along the sum of the ways given, each weighed from -1 to 1: `forward` where it
     /// looks, `right` to its right along the floor, `rise` straight up. What it looks at goes
     /// along. Refused with no way given (all three naught).
-    #[command(name = "preview.camera.step", effect = control, errors(codes::NO_WAY),
+    #[command(name = "preview.camera.step", effect = control, errors(codes::NO_WAY, codes::TOO_FAR),
               example(args = r#"{"forward": 1.0, "right": 0.0, "rise": 0.0, "metres": 2.0}"#))]
     fn camera_fly(args: &FlyArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         if [args.forward, args.right, args.rise] == [0.0; 3] {
@@ -741,7 +773,9 @@ pub mod preview {
                 t3dd_base::message!("no way to fly: forward, right and up are naught"),
             ));
         }
-        session(ctx)?
+        let session = session(ctx)?;
+        within_travel(session, &[args.metres])?;
+        session
             .editor
             .camera
             .fly((args.forward, args.right, args.rise), args.metres);
@@ -753,10 +787,12 @@ pub mod preview {
     }
 
     /// Slide the camera in the plane of its view, `right` and `up` metres, nothing turned.
-    #[command(name = "preview.camera.move_across", effect = control,
+    #[command(name = "preview.camera.move_across", effect = control, errors(codes::TOO_FAR),
               example(args = r#"{"right": 1.0, "up": 0.0}"#))]
     fn camera_slide(args: &SlideArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        session(ctx)?.editor.camera.slide(args.right, args.up);
+        let session = session(ctx)?;
+        within_travel(session, &[args.right, args.up])?;
+        session.editor.camera.slide(args.right, args.up);
         Ok(NoResult::default())
     }
     #[plan]

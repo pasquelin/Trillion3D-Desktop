@@ -60,8 +60,10 @@ const MIN_PITCH: f32 = -MAX_PITCH;
 const MIN_DISTANCE: f32 = theme::CAMERA_DISTANCES.0 as f32;
 const MAX_DISTANCE: f32 = theme::CAMERA_DISTANCES.1 as f32;
 
-/// The speed of the camera at the start, in metres a second: that of a flight and of a walk.
-const START_SPEED: f32 = theme::CAMERA_SPEED as f32;
+/// The speed of the camera at the start, in metres a second: that of a flight and of a walk, the
+/// default of `editor.navigation.fly_speed`; the editor gives the camera the setting's value at
+/// the opening.
+const START_SPEED: f32 = crate::settings::NavigationSettings::FLY_SPEED_DEFAULT as f32;
 
 /// The factor of the distance at one step closer (a key, or a line of the wheel).
 const ZOOM_FACTOR: f32 = theme::CAMERA_ZOOM_FACTOR as f32;
