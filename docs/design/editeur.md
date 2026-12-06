@@ -1466,6 +1466,20 @@ La ligne E1b du §14.1 renvoie à ce point ; son critère de fin gagne les cinq 
 
 **Ce que l'amendement touche** : §4 (esquisse de `Look`, `Text`, `SystemLook`, `SystemClipboard`), §9 (la ligne `controls.text.mono_family`, les réglages `han_fallbacks`, `mono_fallbacks` et `cache_*`), §14.1 (la ligne E1b). Rien d'autre ne change ; le statut et le bloc « Validation » ne changent pas. À valider par DEC-233.
 
+### Amendement 3 — les aides d'essai de `t3dd_controls`, et les réglages du moteur dans l'éditeur (2026-12-06)
+
+| | |
+|---|---|
+| **Écrit par** | l'agent qui conduit, le 2026-12-06, d'après la relecture complète du lot E1b (branche `apercu/relecture`, `82da0188b`…`e45cb6844`) et la demande du mainteneur du 2026-12-06 : « mettre l'éditeur à jour si des réglages sont ajoutés au moteur » |
+| **Nature** | amendement de précision ; **aucune promesse n'est retirée** (DEC-264) ; aucun `unsafe` |
+| **Validé par** | à valider par DEC-233, à la fusion de l'éditeur |
+
+**Point 1 — l'option `test-support` de `t3dd_controls`.** Les aides d'essai des composants (les comptes de mise en page et de mise en forme du texte, `Shelves::part_rect`, `WALKS`, `TreeRow::name_rect`, `Canvas::clip_of` et `pixels_mut`, `Toolbar::due`, `widgets::test_kit`) sont ouvertes aux essais des autres crates par une option de crate, `test-support`, sans dépendance, sous `cfg(any(test, feature = "test-support"))`. Seuls les `[dev-dependencies]` d'une crate qui les emploie la demandent : un build livré n'en bâtit rien. Ainsi les essais de l'éditeur prouvent « rien n'est remis en page » par le compte de mises en page, et non par la seule absence d'allocation, que des caches chauds ne distinguent pas ; et l'éditeur ne recopie aucune aide d'essai des composants (DEC-265). Même règle que l'option `hold-on-gpu` de la frontière Metal (`gpu.md` amendement 30 ligne 6).
+
+**Point 2 — l'éditeur inscrit tous les réglages du moteur.** La fenêtre des réglages lit un registre que l'éditeur fait à l'ouverture comme le moteur le fait (§9) : il y inscrit **tous** les jeux de réglages que déclarent les crates du moteur, d'une seule liste (`engine_settings::inscribed`), chaque jeu pour le module que son domaine nomme. Un jeu laissé dehors l'est par une liste nommée, chacun avec sa raison (`LEFT_OUT` ; aujourd'hui `controls.look_values`, qui attend le lot E2). L'essai `every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out` (garde des sources de l'éditeur) échoue en nommant tout jeu déclaré par une crate du moteur que l'éditeur n'inscrit pas, et toute entrée périmée de la liste des jeux laissés dehors. Un lot du moteur qui ajoute un jeu de réglages le voit donc dans l'éditeur, ou fait tomber cet essai.
+
+**Point 3 — le presse-papiers d'essai.** L'essai du copier-coller avec une autre application emploie un presse-papiers nommé propre au processus, vidé à la fin par un gardien. Il reste inscrit, vide, jusqu'à la fin de la session de l'utilisateur : le libérer demande un appel que la liaison employée n'expose pas sans `unsafe`, ce qu'un essai ne justifie pas (DEC-083).
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
