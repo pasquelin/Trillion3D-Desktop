@@ -4825,9 +4825,9 @@ pub(crate) mod tests {
     /// amendment 20 line 9 (b)): the time of an opening then a closing of a device whose
     /// `gpu.objects.*` are at their defaults is, at the median of 20, no more than that of a device
     /// whose `gpu.objects.*` are at their low bound, past the noise of DEC-103 (twice the larger
-    /// interquartile range of the series) and one allowance alone: the empty objects the flat
-    /// table writes at the opening, one pointer per place (`docs/design/gpu.md` amendment 33,
-    /// DEC-306). The allowance is measured, in turn with the openings: the median of twenty
+    /// interquartile range of the series) and one allowance alone: what the flat table makes at
+    /// the opening, its places of 16 bytes written (a word and an empty object) and its arrays at
+    /// zero (`docs/design/gpu.md` amendment 33, DEC-306). The allowance is measured, in turn with the openings: the median of twenty
     /// makings and closings of the table itself, of as many places as it holds more at the
     /// defaults, its spread counted in the noise. Anything else that follows the capacity still fails: the
     /// capacity is a reserve of names, never made. The medians and the ranges are said, for the

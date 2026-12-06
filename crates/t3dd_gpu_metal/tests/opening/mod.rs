@@ -10,6 +10,7 @@
 //! ranks, and its places of 16 bytes written one by one; it says that time, the allowance of
 //! `docs/design/gpu.md` amendment 33 (DEC-306).
 
+use core::mem::size_of;
 use core::time::Duration;
 use std::process::Command;
 use std::time::Instant;
@@ -25,16 +26,13 @@ pub const OPENINGS: usize = 20;
 const CHILD: &str = "T3DD_OPENING_SERIES";
 /// The variable that makes a run of the test a child that writes places: how many.
 pub const PLACES: &str = "T3DD_OPENING_PLACES";
-/// Fixed (test): what each half of a place written by [`make_places`] holds: not zero, so that
+/// Fixed (test): what each word of a place written by [`make_places`] holds: not zero, so that
 /// the allocator cannot give the memory already zeroed without writing it, as the boundary's
 /// places (a word and an empty object) are written one by one.
-const PLACE_FILL: [u64; 2] = [u64::MAX; 2];
-/// Fixed (format): the arrays of words of 64 bits at zero of the table of the boundary (the epoch
-/// of a retirement, the point of a first step).
-const WORDS_AT_ZERO: usize = 2;
-/// Fixed (format): its arrays of words of 32 bits at zero (the dependants, the slot named, the
-/// link of the published), beside the links of its stock of ranks.
-const HALF_WORDS_AT_ZERO: usize = 3;
+const PLACE_FILL: u64 = u64::MAX;
+/// The words of 64 bits of a place of the table of the boundary, from its own layout
+/// (`t3dd_metal_bridge::TABLE_PLACE_BYTES`, held to the table by a test of the boundary).
+const PLACE_WORDS: usize = t3dd_metal_bridge::TABLE_PLACE_BYTES / size_of::<u64>();
 /// What the child writes before its time, in nanoseconds.
 const SAID: &str = "opening-and-closing-ns ";
 /// What the child writes on a machine without an adapter at the floor.
@@ -121,14 +119,19 @@ pub fn timed_opening(
 fn make_places(places: usize) -> Duration {
     let ranks = u32::try_from(places).unwrap_or_else(|_| panic!("{places} places past a rank"));
     let began = Instant::now();
-    let words: Vec<_> = (0..WORDS_AT_ZERO)
-        .map(|_| t3dd_alloc::zeroed_atomics_u64(places))
+    let words: Vec<_> = (0..t3dd_metal_bridge::TABLE_WORDS_AT_ZERO)
+        .map(|_| {
+            t3dd_alloc::zeroed_atomics_u64(places).unwrap_or_else(|refused| panic!("{refused:?}"))
+        })
         .collect();
-    let half_words: Vec<_> = (0..HALF_WORDS_AT_ZERO)
-        .map(|_| t3dd_alloc::zeroed_atomics_u32(places))
+    let half_words: Vec<_> = (0..t3dd_metal_bridge::TABLE_HALF_WORDS_AT_ZERO)
+        .map(|_| {
+            t3dd_alloc::zeroed_atomics_u32(places).unwrap_or_else(|refused| panic!("{refused:?}"))
+        })
         .collect();
-    let stock = t3dd_collections::RankStock::new(ranks);
-    let written = vec![PLACE_FILL; places];
+    let stock =
+        t3dd_collections::RankStock::new(ranks).unwrap_or_else(|refused| panic!("{refused:?}"));
+    let written = vec![PLACE_FILL; places.saturating_mul(PLACE_WORDS)];
     drop(std::hint::black_box((words, half_words, stock, written)));
     began.elapsed()
 }

@@ -268,7 +268,8 @@ pub(crate) enum ViewWait {
 }
 
 /// What the read of a name in the image touches of a slot, side by side on one line of memory:
-/// its word and its object.
+/// its word and its object, aligned on their size so that a place never straddles two lines.
+#[repr(C, align(16))]
 struct Place<T> {
     /// Its generation less one, its status, its marks of two steps and of readiness. Written at
     /// zero at the opening: a word at zero is a free slot of generation 1.
@@ -288,6 +289,19 @@ impl<T> Place<T> {
         }
     }
 }
+
+/// The bytes of a place of the table of the native objects: its word and its object. What a
+/// measure of the opening outside this crate makes for each place (`docs/design/gpu.md`
+/// amendment 33 line 6); held to the table by `the_layout_the_measures_copy_is_the_table_s`.
+pub const TABLE_PLACE_BYTES: usize = 16;
+
+/// The arrays of words of 64 bits the table of the native objects asks at zero (the epoch of a
+/// retirement, the point of a first step), beside its places: for the same measure.
+pub const TABLE_WORDS_AT_ZERO: usize = 2;
+
+/// The arrays of words of 32 bits it asks at zero (the dependants, the slot named, the link of the
+/// published), beside the links of its stock of ranks: for the same measure.
+pub const TABLE_HALF_WORDS_AT_ZERO: usize = 3;
 
 /// The table of the native objects of one device: per slot, its place (its word and its object,
 /// side by side) and its other words, each in a flat array indexed by the rank.
@@ -376,9 +390,8 @@ fn memory_refused(refused: ZeroedRefused) -> BridgeError {
 fn vacant_places<T>(capacity: usize) -> Result<Box<[Place<T>]>, BridgeError> {
     let mut places = Vec::new();
     if places.try_reserve_exact(capacity).is_err() {
-        let bytes = u64::try_from(capacity)
-            .unwrap_or(u64::MAX)
-            .saturating_mul(u64::try_from(size_of::<Place<T>>()).unwrap_or(u64::MAX));
+        let bytes =
+            u64::try_from(capacity.saturating_mul(size_of::<Place<T>>())).unwrap_or(u64::MAX);
         return Err(BridgeError::ProcessorMemoryRefused { bytes });
     }
     places.extend((0..capacity).map(|_| Place::vacant()));
@@ -387,10 +400,10 @@ fn vacant_places<T>(capacity: usize) -> Result<Box<[Place<T>]>, BridgeError> {
 
 impl<T> NativeTable<T> {
     /// A table of `capacity` slots for the device of `epochs` (`gpu.objects.*`), all free: its
-    /// words asked of the allocator at zero, its stock of ranks with nothing pushed, its objects
-    /// written empty. Refused if empty or past what a rank can count
-    /// (`gpu.invalid_description`), or if the allocator refuses an array of words
-    /// (`gpu.processor_memory_refused`).
+    /// places written, each its word at zero and its object empty; its other words asked of the
+    /// allocator at zero; its stock of ranks with nothing pushed. Refused if empty or past what a
+    /// rank can count (`gpu.invalid_description`), or if the memory of its places, of an array of
+    /// words or of its stock of ranks is refused (`gpu.processor_memory_refused`).
     pub(crate) fn new(epochs: Arc<Epochs>, capacity: usize) -> Result<Self, BridgeError> {
         let ranks = rank_of(capacity);
         if capacity == 0 || ranks == NO_RANK {
@@ -1441,9 +1454,9 @@ mod tests {
     /// 5, closed by amendment 26 line 4 (e)): tables filled by eight threads at once, without a
     /// barrier, each giving back the slot it takes once before it keeps the next, two thousand
     /// times. Each refusal is `gpu.table_full`, and is met with no slot free at its instant: the
-    /// slots held, counted by every thread after each taking and before each giving back, leave
-    /// at most one slot per other thread uncounted (the one taking or giving back it may be
-    /// making), seven of eight. At the end, every rank is kept once. Faults seen failing: a
+    /// slots kept, counted by every thread after each taking it keeps, leave at most one slot per
+    /// other thread uncounted (the one it takes to give back, or is taking to keep), seven of
+    /// eight. At the end, every rank is kept once. Faults seen failing: a
     /// refusal while ten slots are free (slots left at a refusal); a reservation dropped that does
     /// not give its rank back.
     #[test]
@@ -1483,8 +1496,6 @@ mod tests {
                                         break;
                                     }
                                 };
-                                held.fetch_add(1, Ordering::SeqCst);
-                                held.fetch_sub(1, Ordering::SeqCst);
                                 drop(first);
                                 match table.reserve(None) {
                                     Ok(reservation) => {
@@ -1516,6 +1527,36 @@ mod tests {
             );
             assert_eq!(held.into_inner(), capacity);
         }
+    }
+
+    /// `the_layout_the_measures_copy_is_the_table_s` (`docs/design/gpu.md` amendment 33 line 6):
+    /// what the measure of the opening of the layer makes for each place, from the constants of
+    /// this crate, is what the table makes: a place of [`TABLE_PLACE_BYTES`], aligned on them, and
+    /// per slot [`TABLE_WORDS_AT_ZERO`] words of 64 bits, [`TABLE_HALF_WORDS_AT_ZERO`] of 32 bits
+    /// and the link of 32 bits of its stock of ranks, read in the bytes a table asks per slot more
+    /// (two tables, of `N` and of `2 N` slots). Fault seen failing: an array of words more.
+    #[test]
+    fn the_layout_the_measures_copy_is_the_table_s() {
+        /// The slots of the smaller table.
+        const SLOTS: usize = 4_096;
+        /// The bytes of a word, of a half word.
+        const WORD: usize = 8;
+        const HALF_WORD: usize = 4;
+        assert_eq!(size_of::<Place<Probe>>(), TABLE_PLACE_BYTES);
+        assert_eq!(core::mem::align_of::<Place<Probe>>(), TABLE_PLACE_BYTES);
+        let epochs = epochs(1, 8);
+        let asked = |slots: usize| {
+            allocation_counter::measure(|| {
+                drop(NativeTable::<Probe>::new(Arc::clone(&epochs), slots).must());
+            })
+            .bytes_total
+        };
+        let per_slot = (asked(2 * SLOTS) - asked(SLOTS)) / SLOTS as u64;
+        let expected = TABLE_PLACE_BYTES
+            + TABLE_WORDS_AT_ZERO * WORD
+            + TABLE_HALF_WORDS_AT_ZERO * HALF_WORD
+            + HALF_WORD;
+        assert_eq!(per_slot, expected as u64);
     }
 
     /// `places_refused_are_a_memory_missing`: places whose memory cannot be had are refused as
@@ -1936,28 +1977,26 @@ mod tests {
         <NativeRead<'static, Probe> as AmbiguousIfClone<_>>::checked();
     }
 
-    /// Fixed (test): the names `the_time_of_reading_a_name` reads in one run.
-    const NAME_READS: usize = 1_000_000;
     /// Fixed (test): the runs of `the_time_of_reading_a_name` whose median it says.
     const NAME_READ_RUNS: usize = 20;
     /// Fixed (test): the places of the table `the_time_of_reading_a_name` reads, the size of the
     /// table of a device at the defaults of `gpu.objects.*` on the machine of measure (2 130 816
-    /// places, `opening_cost_follows_the_objects_made`), so that the names read leave the cache.
+    /// places, `opening_cost_follows_the_objects_made`): their places (34 MB) and their objects
+    /// pass the last level of cache of the machine several times over.
     const NAME_READ_PLACES: usize = 2_130_816;
-    /// Fixed (test): the names it reads, spread over the table in an order without pattern.
-    const NAME_READ_NAMES: usize = 32_768;
     /// Fixed (test): the places left free to the thread that takes and gives back beside it.
     const NAME_READ_FREE: usize = 1_024;
     /// Fixed (test): the seed of the order of the names read (a xorshift of 64 bits).
     const NAME_READ_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 
     /// The time of reading a name in the image (`NativeTable::read`, `docs/design/gpu.md`
-    /// amendment 26 line 4 (e), amendment 33): a table of the default size, full but a few
-    /// places, and tens of thousands of its names read in an order without pattern, so that each
-    /// read meets the memory, not the cache; a million reads in an open guard, the median of
-    /// twenty runs, alone and with a thread that takes and gives back the places left free. Said
-    /// on the error output: a guard of the layout of the places (the word and the object of a
-    /// slot on one line), whose change shows here. Measured without debug assertions, by hand:
+    /// amendment 26 line 4 (e), amendment 33 line 7): a table of the default size, full but a few
+    /// places, every name made read once per run in an order without pattern (a permutation of
+    /// all of them, shuffled once), so that the reads meet the memory, not the cache; in an open
+    /// guard, the median of twenty runs, alone and with a thread that takes and gives back the
+    /// places left free. Said on the error output: a guard of the layout of the places (the word
+    /// and the object of a slot on one line), whose change shows here. Measured without debug
+    /// assertions, on a machine at rest, by hand:
     /// `cargo test --profile bridge-alloc -p t3dd_metal_bridge --lib -- --ignored the_time_of_reading_a_name --nocapture`.
     #[test]
     #[ignore = "a measure, run by hand without debug assertions"]
@@ -1967,25 +2006,24 @@ mod tests {
         let epochs = epochs(1, 8);
         let table: TestTable = NativeTable::new(Arc::clone(&epochs), NAME_READ_PLACES).must();
         prime_this_thread();
-        let made: Vec<NativeSlot> = (0..NAME_READ_PLACES - NAME_READ_FREE)
+        let mut names: Vec<NativeSlot> = (0..NAME_READ_PLACES - NAME_READ_FREE)
             .map(|_| create(&table))
             .collect();
+        // Fisher and Yates, by a xorshift of 64 bits: an order without pattern, the same each run.
         let mut seed = NAME_READ_SEED;
-        let names: Vec<NativeSlot> = (0..NAME_READ_NAMES)
-            .map(|_| {
-                seed ^= seed << 13;
-                seed ^= seed >> 7;
-                seed ^= seed << 17;
-                made[usize::try_from(seed % made.len() as u64).must()]
-            })
-            .collect();
+        for last in (1..names.len()).rev() {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let other = usize::try_from(seed % (last as u64 + 1)).must();
+            names.swap(last, other);
+        }
         let run = || {
             let guard = epochs.open(BatchKind::Frame);
             let mut times: Vec<Duration> = (0..NAME_READ_RUNS)
                 .map(|_| {
                     let began = Instant::now();
-                    for read in 0..NAME_READS {
-                        let name = names[read % names.len()];
+                    for &name in &names {
                         let read = table.read(&guard, core::hint::black_box(name));
                         core::hint::black_box(read.map(|object| object.packed).ok());
                     }
@@ -2011,9 +2049,10 @@ mod tests {
             times
         });
         eprintln!(
-            "a million reads of {NAME_READ_NAMES} names spread over {NAME_READ_PLACES} places: \
+            "{} names read in an order without pattern, over {NAME_READ_PLACES} places: \
              {alone:?} alone (range {alone_range:?}), {churned:?} beside a thread that takes and \
-             gives back (range {churned_range:?})"
+             gives back (range {churned_range:?})",
+            names.len()
         );
     }
 
