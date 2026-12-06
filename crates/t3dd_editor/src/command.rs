@@ -118,7 +118,7 @@ const WAY_LEAST: f32 = -1.0;
 const WAY_MOST: f32 = 1.0;
 
 /// Fixed (format): the most bytes a character takes in UTF-8.
-const UTF8_MOST: usize = 4;
+pub(crate) const UTF8_MOST: usize = 4;
 
 /// A colour, its red, green and blue.
 pub(crate) type Rgb = [u8; RGB_CHANNELS];

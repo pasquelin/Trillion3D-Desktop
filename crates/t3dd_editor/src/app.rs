@@ -74,11 +74,11 @@ fn within_click(from: (f64, f64), to: (f64, f64), slop: f64) -> bool {
     (to.0 - from.0).hypot(to.1 - from.1) <= slop
 }
 
-/// Where the self-test points away from any button and from the box of the scene: these shares
+/// Fixed (structure): the script of the self-test: where it points away from any button and from the box of the scene: these shares
 /// of the view across and down.
 const AWAY_SHARE: (f64, f64) = (0.3, 0.8);
 
-/// Where the self-test drags in the picker of a colour, from and to, as shares of the content of
+/// Fixed (structure): the script of the self-test: where it drags in the picker of a colour, from and to, as shares of the content of
 /// its window across and down: within its square, at its top.
 const PICKER_DRAG: ((f32, f32), (f32, f32)) = ((0.3, 0.15), (0.7, 0.3));
 
@@ -87,7 +87,7 @@ const PICKER_DRAG: ((f32, f32), (f32, f32)) = ((0.3, 0.15), (0.7, 0.3));
 const VECTOR_SPEC: widgets::NumberSpec =
     widgets::NumberSpec::new(crate::theme::POSITION_STEP, crate::theme::POSITION_DECIMALS);
 
-/// The fields typed in that edit the world: the name, the position and the colour of the entity
+/// Fixed (structure): the fields typed in that edit the world: the name, the position and the colour of the entity
 /// chosen. Their typing is validated as a world is called ([`Running::leave_typed_edits`]), given
 /// up as it starts to be made ([`give_up_edits`]), their focus let go then. The one list.
 const WORLD_FIELDS: [Hit; 3] = [
@@ -96,19 +96,45 @@ const WORLD_FIELDS: [Hit; 3] = [
     Hit::Colour(panels::ENTITY_COLOUR),
 ];
 
-/// The room of a text of the frame, in bytes.
+/// Fixed (structure): the first room of a text of the frame, in bytes: it grows past it.
 const TEXT_BYTES: usize = 128;
 
-/// Fixed: the most decimal digits of a count of 64 bits.
+/// Fixed (format): the most decimal digits of a count of 64 bits.
 const COUNT_DIGITS: usize = 20;
+
+/// Fixed (math): the base of the decimal digits.
+const DECIMAL_BASE: u64 = 10;
+
+/// Fixed (structure): the clicks of a double click.
+const DOUBLE_CLICK: usize = 2;
+
+/// Fixed (structure): the script of the self-test: the events of a press in a list, then those of
+/// its release.
+const PRESS_EVENTS: usize = 2;
+
+/// Fixed (structure): the script of the self-test: how far under the top of a control it reads
+/// its colour, in pixels.
+const PROBE_DOWN: i64 = 2;
+
+/// Fixed (structure): the decimals of the place of the camera in the bar of the view.
+const CAMERA_DECIMALS: usize = 2;
+
+/// Fixed (math): two thirds of a length.
+const TWO_THIRDS: f64 = 2.0 / 3.0;
+
+/// Fixed (math): a pointer that is nowhere, outside every window.
+const NOWHERE: (f32, f32) = (-1.0, -1.0);
+
+/// Fixed (math): the two halves of a length, in double precision.
+const HALVES_F64: f64 = 2.0;
 
 /// Writes `count` in decimal digits into `room`, on the stack; the digits written.
 fn write_count(room: &mut [u8; COUNT_DIGITS], mut count: u64) -> &str {
     let mut at = COUNT_DIGITS;
     loop {
         at -= 1;
-        room[at] = b'0' + (count % 10) as u8;
-        count /= 10;
+        room[at] = b'0' + (count % DECIMAL_BASE) as u8;
+        count /= DECIMAL_BASE;
         if count == 0 {
             break;
         }
@@ -116,11 +142,11 @@ fn write_count(room: &mut [u8; COUNT_DIGITS], mut count: u64) -> &str {
     std::str::from_utf8(&room[at..]).unwrap_or_default()
 }
 
-/// The room of each of the words of the readout, in bytes: its bubble, the longest, says a
+/// Fixed (structure): the first room of each of the words of the readout, in bytes: its bubble, the longest, says a
 /// sentence a figure and four parts in any of the languages.
 const READOUT_BYTES: usize = 16 * TEXT_BYTES;
 
-/// Fixed (unit): degrees in a radian.
+/// Fixed (math): degrees in a radian.
 const DEGREES: f32 = 180.0 / std::f32::consts::PI;
 
 /// What wakes the loop besides the window: a row of the bar of menus of the system, a world made
@@ -429,7 +455,7 @@ enum Drag {
 }
 
 /// What the properties show of the entity chosen: its position, its colour, whether it shows.
-type ChosenShown = ([f32; 3], swarm::Tint, bool);
+type ChosenShown = ([f32; crate::numbers::AXES], swarm::Tint, bool);
 
 /// What the panels show of the session, compared before and after a boundary.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -605,7 +631,7 @@ struct Running {
     log_painted: u64,
     /// The time of each part of an image while images follow one another (the boundary and the
     /// layer, the copy of the layer, the view, the bars and the presentation), and their count.
-    parts: [Duration; 4],
+    parts: crate::readout::Parts,
     parts_count: u32,
     /// Whether the window was last asked to fill the screen by the command.
     fullscreen_asked: bool,
@@ -725,7 +751,7 @@ struct Running {
     picking: Option<Picking>,
     /// The entity whose colour a field of the properties changes as it goes, and its colour before,
     /// while it does.
-    colour_before: Option<(EntityHandle, [u8; 3])>,
+    colour_before: Option<(EntityHandle, crate::command::Rgb)>,
     /// The window of the picker of a colour, while one is open (one at a time); and whether its
     /// field was clicked again, which brings it to the front.
     picker: Option<PickerWindow>,
@@ -1164,7 +1190,7 @@ impl Running {
                     (low, log) => low.or(log)?,
                 };
                 let (top, bottom) = (zones.header.bottom(), zones.status.y);
-                let half = (bottom - top) / 2;
+                let half = (bottom - top) / crate::numbers::HALVES;
                 place(
                     Rect::new(band.x, band.y - gutter, band.width, gutter),
                     SashAxis::Rows,
@@ -1808,7 +1834,7 @@ impl Running {
     /// validated when the world is called ([`Self::leave_typed_edits`]): a text still typed here
     /// was begun after that call, in the same image, and the world would refuse it. The entities
     /// whose values are put back.
-    fn give_up_edits(&mut self) -> [Option<EntityHandle>; 3] {
+    fn give_up_edits(&mut self) -> [Option<EntityHandle>; WORLD_FIELDS.len()] {
         let given_up = give_up_edits(
             &mut self.inputs,
             UnderWay {
@@ -3158,7 +3184,9 @@ impl Running {
             shown: entity
                 .and_then(|entity| self.tree_rows.shown(entity))
                 .unwrap_or(true),
-            locked: entity.is_some_and(|entity| (0..3).all(|axis| self.axis_held(entity, axis))),
+            locked: entity.is_some_and(|entity| {
+                (0..crate::numbers::AXES).all(|axis| self.axis_held(entity, axis))
+            }),
             refused: self.session.editor.edits_refused(),
         }
     }
@@ -4824,7 +4852,10 @@ impl Running {
             .inputs
             .tree
             .row_rect(&self.inputs.look, list, (count, index));
-        let (x, y) = (row.x + row.w / 2, row.y + row.h / 2);
+        let (x, y) = (
+            row.x + row.w / crate::numbers::HALVES,
+            row.y + row.h / crate::numbers::HALVES,
+        );
         Some(((x as f64, y as f64), entity))
     }
 
@@ -5219,7 +5250,7 @@ impl Running {
                     .iter()
                     .position(|(known, _)| *known == entity)
                     .unwrap_or_else(|| {
-                        kept.push((entity, [false; 3]));
+                        kept.push((entity, [false; crate::numbers::AXES]));
                         kept.len() - 1
                     });
                 if let Some(axis) = kept.get_mut(index).and_then(|(_, axes)| axes.get_mut(axis)) {
@@ -5463,9 +5494,7 @@ impl Running {
         let inputs = &self.inputs;
         // Where the piece lies and the point over it, for the pieces that say it point by point.
         let rect = self.ui.rect_of(hit).unwrap_or_default().control();
-        let point = self
-            .cursor
-            .map_or((-1.0, -1.0), |at| (at.0 as f32, at.1 as f32));
+        let point = self.cursor.map_or(NOWHERE, |at| (at.0 as f32, at.1 as f32));
         let setup = (&self.text, &inputs.look);
         match hit {
             Hit::Shelves => inputs
@@ -5638,7 +5667,8 @@ impl Running {
             }
             let _ = write!(texts.camera, "{letter} ");
             let sign = labels::decimal_sign();
-            let _ = widgets::write_number(&mut texts.camera, f64::from(value), 2, sign);
+            let _ =
+                widgets::write_number(&mut texts.camera, f64::from(value), CAMERA_DECIMALS, sign);
         }
         let _ = write!(
             texts.camera,
@@ -6179,7 +6209,7 @@ impl App {
             last_press: None,
             fullscreen_asked: false,
             log_painted: 0,
-            parts: [Duration::ZERO; 4],
+            parts: [Duration::ZERO; crate::readout::PART_COUNT],
             parts_count: 0,
             surface: SurfaceHost::default(),
             sub_surface: SurfaceHost::default(),
@@ -8250,8 +8280,8 @@ impl App {
                 // Its search, at the start of its bar.
                 let look = &running.inputs.look;
                 let point = (
-                    (rect.x + 2 * look.gap + look.control) as f64,
-                    (rect.y + look.gap + look.control / 2) as f64,
+                    (rect.x + crate::numbers::TWICE * look.gap + look.control) as f64,
+                    (rect.y + look.gap + look.control / crate::numbers::HALVES) as f64,
                 );
                 self.cursor_moved(Some(point));
                 self.left_button(ElementState::Pressed);
@@ -8260,7 +8290,7 @@ impl App {
                 if running.focus != Some(Hit::Shelves) {
                     return Err("the panel of things to place did not take the focus".to_owned());
                 }
-                let mut sign = [0_u8; 4];
+                let mut sign = [0_u8; crate::command::UTF8_MOST];
                 for letter in words.chars() {
                     running.give_focused(widgets::Event::Text(letter.encode_utf8(&mut sign)));
                 }
@@ -8447,7 +8477,7 @@ impl App {
                     .recent_tile_point(document)
                     .ok_or_else(|| format!("no tile of the recent document {document}"))?;
                 self.cursor_moved(Some(tile));
-                for _ in 0..2 {
+                for _ in 0..DOUBLE_CLICK {
                     self.left_button(ElementState::Pressed);
                     self.left_button(ElementState::Released);
                 }
@@ -8493,10 +8523,11 @@ impl App {
                     _ => {
                         let rank = i64::try_from(rank).unwrap_or_default();
                         (
-                            (size.0 / 2) as f32,
+                            (size.0 / crate::numbers::HALVES) as f32,
                             (look.menu_padding
                                 + rank * (look.control + look.menu_gap)
-                                + look.control / 2) as f32,
+                                + look.control / crate::numbers::HALVES)
+                                as f32,
                         )
                     }
                 };
@@ -8508,8 +8539,8 @@ impl App {
                     widgets::Event::Up(point, mods),
                 ];
                 let events = match gesture {
-                    Gesture::PressInSurface(_) => &click[..2],
-                    Gesture::ReleaseInSurface(_) => &click[2..],
+                    Gesture::PressInSurface(_) => &click[..PRESS_EVENTS],
+                    Gesture::ReleaseInSurface(_) => &click[PRESS_EVENTS..],
                     _ => &click[..],
                 };
                 for event in events {
@@ -8545,8 +8576,8 @@ impl App {
                     .rect_of(Hit::Colour(0))
                     .ok_or("no field of a colour drawn")?;
                 let point = (
-                    (rect.x + rect.height / 2) as f64,
-                    (rect.y + rect.height / 2) as f64,
+                    (rect.x + rect.height / crate::numbers::HALVES) as f64,
+                    (rect.y + rect.height / crate::numbers::HALVES) as f64,
                 );
                 self.cursor_moved(Some(point));
                 self.left_button(ElementState::Pressed);
@@ -8770,8 +8801,8 @@ impl App {
                 .rect_of(Hit::LibraryKinds(crate::ui::LibraryPlace::Band))?;
             let look = &running.inputs.look;
             Some((
-                rect.x as f64 + rect.width as f64 / 2.0,
-                (rect.y + look.nav.1 + look.control / 2) as f64,
+                rect.x as f64 + rect.width as f64 / HALVES_F64,
+                (rect.y + look.nav.1 + look.control / crate::numbers::HALVES) as f64,
             ))
         });
         let first_kind = first_kind.ok_or("no list of the kinds of the library drawn")?;
@@ -8833,7 +8864,7 @@ impl App {
                 widgets::Mods::default(),
             ));
         }
-        let mut sign = [0_u8; 4];
+        let mut sign = [0_u8; crate::command::UTF8_MOST];
         for letter in words.chars() {
             running.give_focused(widgets::Event::Text(letter.encode_utf8(&mut sign)));
         }
@@ -8863,8 +8894,8 @@ impl App {
         };
         let along = (end.0 - centre.0, end.1 - centre.1);
         let start = (
-            centre.0 + along.0 * 2.0 / 3.0,
-            centre.1 + along.1 * 2.0 / 3.0,
+            centre.0 + along.0 * TWO_THIRDS,
+            centre.1 + along.1 * TWO_THIRDS,
         );
         self.cursor_moved(Some(start));
         self.left_button(ElementState::Pressed);
@@ -8875,7 +8906,10 @@ impl App {
         {
             return Err("the axis x was not taken".to_owned());
         }
-        self.cursor_moved(Some((start.0 + along.0 / 2.0, start.1 + along.1 / 2.0)));
+        self.cursor_moved(Some((
+            start.0 + along.0 / HALVES_F64,
+            start.1 + along.1 / HALVES_F64,
+        )));
         self.left_button(ElementState::Released);
         Ok(())
     }
@@ -9510,7 +9544,10 @@ fn play(running: &mut Running, hit: Hit) {
 /// its top edge (a button drawn on no ground, as those of the status bar, always reads at rest).
 fn look_in(ui: &Ui, frame: &Canvas, hit: Hit) -> Option<Look> {
     let rect = ui.rect_of(hit)?;
-    let pixel = frame.pixel(rect.x + rect.width / 2, rect.y + 2)?;
+    let pixel = frame.pixel(
+        rect.x + rect.width / crate::numbers::HALVES,
+        rect.y + PROBE_DOWN,
+    )?;
     Some(if pixel == crate::theme::ACCENT {
         Look::Pressed
     } else if pixel == crate::theme::ELEVATED {
@@ -10445,7 +10482,7 @@ fn armed(editor: &crate::session::Editor) -> Option<EntityHandle> {
 }
 
 /// The red, green and blue of `pixel`, as the commands of a colour take them.
-fn rgb_of([blue, green, red, _]: t3dd_controls::canvas::Pixel) -> [u8; 3] {
+fn rgb_of([blue, green, red, _]: t3dd_controls::canvas::Pixel) -> crate::command::Rgb {
     [red, green, blue]
 }
 
@@ -10455,7 +10492,7 @@ fn rgb_of([blue, green, red, _]: t3dd_controls::canvas::Pixel) -> [u8; 3] {
 struct UnderWay<'a> {
     gesture: &'a mut Option<(EntityHandle, Vec3, Vec3)>,
     drag: &'a mut Option<Drag>,
-    colour_before: &'a mut Option<(EntityHandle, [u8; 3])>,
+    colour_before: &'a mut Option<(EntityHandle, crate::command::Rgb)>,
     chosen: Option<EntityHandle>,
 }
 
@@ -10466,14 +10503,14 @@ struct UnderWay<'a> {
 struct GivenUp {
     position: Option<(EntityHandle, Vec3)>,
     handle: Option<(EntityHandle, Vec3)>,
-    colour: Option<(EntityHandle, [u8; 3])>,
+    colour: Option<(EntityHandle, crate::command::Rgb)>,
 }
 
 impl GivenUp {
     /// Puts back in `swarm` what the edits given up showed of it, as it was, no step of undo: on
     /// the world itself, by no command, so that nothing else reaches the world between the start of
     /// a world and the rule that refuses its edits. The entities whose values are put back.
-    fn put_back(&self, swarm: &mut Swarm) -> [Option<EntityHandle>; 3] {
+    fn put_back(&self, swarm: &mut Swarm) -> [Option<EntityHandle>; WORLD_FIELDS.len()] {
         let place = |swarm: &mut Swarm, placed: Option<(EntityHandle, Vec3)>| {
             placed.map(|(entity, at)| {
                 swarm.place(entity, at);
