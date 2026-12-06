@@ -417,26 +417,114 @@ fn the_guard_reads_the_code_after_a_module_of_tests_in_the_middle_of_a_file() {
 }
 
 /// The stable names of the sets of settings `source` declares, read as [`read`] reads it (without
-/// its comments, its tests nor its spaces): each `#[settings(domain…` with the name the
-/// `#[reflect(name = "…")]` before it gives; `None` for a set whose name is not read there.
+/// its comments, its tests nor its spaces): each item one of whose attributes is `#[settings(…)]`
+/// with an argument `domain`, wherever it lies among the others, with the name the argument
+/// `name = "…"` of the `#[reflect(…)]` of the same item gives; `None` for a set whose name is not
+/// read there.
 fn sets_declared(source: &str) -> Vec<Option<String>> {
-    const SET: &str = "#[settings(domain=";
-    const REFLECT: &str = "#[reflect(";
-    const NAME: &str = "name=\"";
     let mut names = Vec::new();
-    let mut past = 0;
-    while let Some(at) = source[past..].find(SET).map(|at| past + at) {
-        let before = &source[past..at];
-        let name = before
-            .rfind(REFLECT)
-            .map(|reflect| &before[reflect + REFLECT.len()..])
-            .and_then(|attribute| attribute.strip_prefix(NAME))
-            .and_then(|named| named.split('"').next())
-            .map(str::to_owned);
-        names.push(name);
-        past = at + SET.len();
+    let mut rest = source;
+    while let Some(at) = rest.find("#[") {
+        // The attributes of one item: written one after another, nothing between them.
+        let mut item = Vec::new();
+        rest = &rest[at..];
+        while let Some(inside) = rest.strip_prefix("#[") {
+            let Some(end) = bracket_end(inside) else {
+                rest = "";
+                break;
+            };
+            item.push(&inside[..end]);
+            rest = &inside[end + 1..];
+        }
+        let set = item
+            .iter()
+            .any(|attribute| argument(attribute, "settings", "domain").is_some());
+        if set {
+            let name = item
+                .iter()
+                .find_map(|attribute| argument(attribute, "reflect", "name"))
+                .and_then(|value| value.strip_prefix('"')?.strip_suffix('"'))
+                .map(str::to_owned);
+            names.push(name);
+        }
     }
     names
+}
+
+/// The sets of settings the source file at `path` declares ([`sets_declared`]); the reason, with
+/// the file, when it cannot be read: a file not read is never taken for one that declares nothing.
+fn sets_in(path: &Path) -> Result<Vec<Option<String>>, String> {
+    std::fs::read_to_string(path)
+        .map(|source| sets_declared(&read(&source)))
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The byte of `inside` (what follows a `#[`) at the bracket that closes the attribute: the
+/// brackets inside it and those of its texts passed over; none when it is never closed.
+fn bracket_end(inside: &str) -> Option<usize> {
+    let bytes = inside.as_bytes();
+    let mut depth = 0_usize;
+    let mut at = 0;
+    while let Some(&one) = bytes.get(at) {
+        match one {
+            b'"' => at += text_end(&bytes[at + 1..]),
+            b'[' => depth += 1,
+            b']' if depth == 0 => return Some(at),
+            b']' => depth -= 1,
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+/// The bytes of the text a quote opened, `after` being what follows it, up to its closing quote
+/// (each sign escaped passed over); all of `after` when it is never closed.
+fn text_end(after: &[u8]) -> usize {
+    let mut at = 0;
+    while let Some(&one) = after.get(at) {
+        match one {
+            b'\\' => at += 2,
+            b'"' => return at + 1,
+            _ => at += 1,
+        }
+    }
+    after.len()
+}
+
+/// The value of the argument `key` of the attribute `attribute` (the words inside its `#[…]`),
+/// when that attribute is `head(…)`: among its arguments of the first level, wherever it lies; the
+/// whole argument's after its `=`, empty for an argument with no value.
+fn argument<'a>(attribute: &'a str, head: &str, key: &str) -> Option<&'a str> {
+    let inner = attribute
+        .strip_prefix(head)?
+        .strip_prefix('(')?
+        .strip_suffix(')')?;
+    let bytes = inner.as_bytes();
+    let (mut depth, mut from, mut at) = (0_usize, 0, 0);
+    loop {
+        let one = bytes.get(at).copied();
+        match one {
+            // The end of an argument of the first level: is it the one looked for?
+            None | Some(b',') if depth == 0 => {
+                let value = match inner[from..at].strip_prefix(key) {
+                    Some("") => Some(""),
+                    Some(after) => after.strip_prefix('='),
+                    None => None,
+                };
+                if value.is_some() || one.is_none() {
+                    return value;
+                }
+                from = at + 1;
+            }
+            None => return None,
+            Some(b'"') => at += text_end(&bytes[at + 1..]),
+            Some(b'(' | b'[') => depth += 1,
+            Some(b')' | b']') => depth = depth.saturating_sub(1),
+            Some(_) => {}
+        }
+        at += 1;
+    }
 }
 
 #[test]
@@ -471,8 +559,11 @@ fn every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out() {
         let mut files = Vec::new();
         sources(&folder, "", tests, &mut files);
         for (name, path) in files {
-            let source = std::fs::read_to_string(&path).unwrap_or_default();
-            for set in sets_declared(&read(&source)) {
+            let sets = match sets_in(&path) {
+                Ok(sets) => sets,
+                Err(message) => panic!("{message}"),
+            };
+            for set in sets {
                 declared.push((
                     format!("{}/{name}", entry.file_name().to_string_lossy()),
                     set,
@@ -514,5 +605,34 @@ fn the_third_guard_reads_the_name_of_a_set_and_not_one_in_a_comment_nor_a_test()
     assert_eq!(
         sets_declared(&read(source)),
         [Some("a.settings".to_owned()), None]
+    );
+}
+
+#[test]
+fn the_third_guard_reads_the_domain_anywhere_and_the_name_of_the_same_item() {
+    // The domain after another argument, the reflection after the settings: still a set, named.
+    let late = "#[derive(Settings, Reflect)]\n#[settings(group = none, domain = \"a\")]\n\
+                #[reflect(version = 1, name = \"a.settings\", editor(title = \"A, b\"))]\n\
+                pub struct A {}\n";
+    assert_eq!(sets_declared(&read(late)), [Some("a.settings".to_owned())]);
+    // An item with no name never takes the one of the item before it, nor of a field.
+    let apart = "#[reflect(name = \"a.values\")]\npub struct A {\n    \
+                 #[reflect(name = \"field\")]\n    pub one: f32,\n}\n\
+                 #[derive(Settings)]\n#[settings(domain = \"b\")]\npub struct B {}\n";
+    assert_eq!(sets_declared(&read(apart)), [None]);
+    // An argument that only starts with the word, or the word as a value, is not the domain.
+    let other = "#[settings(domains = \"c\", group = domain)]\npub struct C {}\n";
+    assert_eq!(sets_declared(&read(other)), Vec::<Option<String>>::new());
+}
+
+#[test]
+fn the_third_guard_fails_on_a_file_it_cannot_read() {
+    let missing = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/no_such_file.rs");
+    let refused = sets_in(&missing);
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|message| message.contains("no_such_file.rs")),
+        "{refused:?}"
     );
 }
