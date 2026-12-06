@@ -3,7 +3,11 @@
 //! allocator of `t3dd_alloc` is the global allocator of this program; a window opens at a service
 //! of the main track and is read at the next, so that it spans a whole cycle of the conductor —
 //! the step, the image, the lot of service. The services of the background (the reading of the
-//! pressure) are turned off by setting for this test only.
+//! pressure) are turned off by setting for this test only. A window that allocates is noted —
+//! its rank, its length, its bytes, the instants of its opening and its closing on the clock of
+//! the journal — without an allocation; the records written between them are read once the run
+//! ended, out of every window, and named in the failure (`docs/design/core.md` amendment 35
+//! point 9).
 
 mod common;
 
@@ -33,8 +37,23 @@ static ALLOCATING: AtomicU32 = AtomicU32::new(0);
 /// The most bytes one image allocated.
 static WORST: AtomicUsize = AtomicUsize::new(0);
 
-/// The window open since the last service.
-static WINDOW: Mutex<Option<AllocationWindow>> = Mutex::new(None);
+/// The window open since the last service, and the instant it opened on the clock of the
+/// journal.
+static WINDOW: Mutex<Option<(AllocationWindow, t3dd_base::Nanos)>> = Mutex::new(None);
+
+/// A window that allocated: its rank, its bytes, and the instants of its opening and of its
+/// closing on the clock of the journal.
+#[derive(Clone, Copy, Debug)]
+struct Allocating {
+    rank: u32,
+    bytes: usize,
+    opened: t3dd_base::Nanos,
+    closed: t3dd_base::Nanos,
+}
+
+/// The windows that allocated, in places reserved before the run: noting one allocates nothing.
+static NOTED: Mutex<[Option<Allocating>; MEASURED as usize]> =
+    Mutex::new([None; MEASURED as usize]);
 
 /// At each service: closes the window of the image that ends and opens the next, once warmed up;
 /// asks the stop once every image is measured.
@@ -44,15 +63,32 @@ fn measure(commands: &Registry) {
         return;
     }
     let mut window = WINDOW.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(closed) = window.take() {
+    if let Some((closed, opened)) = window.take() {
         let bytes = closed.allocated_bytes();
         if bytes > 0 {
+            let rank = service - WARM_UP - 1;
             ALLOCATING.fetch_add(1, Ordering::Relaxed);
             WORST.fetch_max(bytes, Ordering::Relaxed);
+            let noted = Allocating {
+                rank,
+                bytes,
+                opened,
+                closed: t3dd_journal::shared_clock().now(),
+            };
+            if let Some(place) = NOTED
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_mut(usize::try_from(rank).unwrap_or(usize::MAX))
+            {
+                *place = Some(noted);
+            }
         }
     }
     if service < WARM_UP + MEASURED {
-        *window = Some(AllocationWindow::open(&COUNTING_ALLOCATOR));
+        *window = Some((
+            AllocationWindow::open(&COUNTING_ALLOCATOR),
+            t3dd_journal::shared_clock().now(),
+        ));
     } else if service == WARM_UP + MEASURED {
         drop(window);
         ask_stop(commands);
@@ -82,10 +118,50 @@ fn an_image_in_steady_state_allocates_nothing() {
         SERVICES.load(Ordering::Relaxed) > WARM_UP + MEASURED,
         "every image was measured"
     );
+    let said: Vec<String> = NOTED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .flatten()
+        .map(|noted| {
+            let written = records_between(noted.opened, noted.closed);
+            let records = if written.is_empty() {
+                String::from("no record")
+            } else {
+                written.join(" | ")
+            };
+            format!(
+                "window {} of {} ns: {} bytes; {records}",
+                noted.rank,
+                noted.closed.0.saturating_sub(noted.opened.0),
+                noted.bytes
+            )
+        })
+        .collect();
     assert_eq!(
         ALLOCATING.load(Ordering::Relaxed),
         0,
-        "images of {MEASURED} allocated, at most {} bytes in one",
+        "images of {MEASURED} allocated, at most {} bytes in one: {said:?}",
         WORST.load(Ordering::Relaxed)
     );
+}
+
+/// The records of the journal written from `opened` to `closed`, as lines.
+fn records_between(opened: t3dd_base::Nanos, closed: t3dd_base::Nanos) -> Vec<String> {
+    struct Lines(Vec<String>, t3dd_base::Nanos, t3dd_base::Nanos);
+    impl t3dd_journal::JournalSink for Lines {
+        fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
+            if entry.instant() < self.1 || entry.instant() > self.2 {
+                return;
+            }
+            let mut line = String::new();
+            let _written = entry.write_line(&mut line);
+            self.0.push(line);
+        }
+
+        fn gap(&mut self, _gap: &t3dd_journal::JournalGap) {}
+    }
+    let mut lines = Lines(Vec::new(), opened, closed);
+    t3dd_journal::read_after(0, &t3dd_journal::JournalFilter::ALL, &mut lines);
+    lines.0
 }

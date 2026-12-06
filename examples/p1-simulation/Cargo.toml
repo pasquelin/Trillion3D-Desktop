@@ -29,10 +29,12 @@ t3dd_settings = { path = "../../crates/t3dd_settings" }
 
 # For the tests only: the allocator that counts every allocation of the process (criterion C-2,
 # `tests/alloc_frame.rs`), the probe that names a task that allocates (`tests/alloc_per_task.rs`),
-# the reader of the envelopes the tests call commands through.
+# the reader of the envelopes the tests call commands through, the reader of the journal that names
+# what an image that allocates wrote (`tests/alloc_frame.rs`).
 [dev-dependencies]
 serde_json = { workspace = true }
 t3dd_alloc = { path = "../../crates/t3dd_alloc", features = ["counting"] }
+t3dd_journal = { path = "../../crates/t3dd_journal" }
 t3dd_tasks = { path = "../../crates/t3dd_tasks", features = ["allocation-probe"] }
 
 # The outputs of a game (docs/design/core.md §3.2): `t3dd-development` for a build for
