@@ -818,9 +818,8 @@ impl SelfTest {
             // The pointer off the view, as when it was noted: the handle under it would be lit.
             step(Gesture::Point(Target::Over(Hit::Folders)), Expect::Calm),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
-            // The accent of the settings is greyed while the editor does not apply it: its
-            // swatch opens no picker, the one of the box stays open; the settings closed, Escape
-            // gives the colour of the box up, with no step.
+            // One picker at a time: the one of the accent of the settings opened closes the one
+            // of the box, its colour kept; given up, the settings close with nothing waiting.
             step(
                 Gesture::Swatch,
                 Expect::Picker(Some(PickerSeen::Properties(0))),
@@ -829,11 +828,15 @@ impl SelfTest {
             step(command(KeyCode::Comma), Expect::Settings(true)),
             step(
                 Gesture::OpenList("appearance.accent"),
-                Expect::Picker(Some(PickerSeen::Properties(0))),
+                Expect::Picker(Some(PickerSeen::Settings)),
             ),
-            step(key(KeyCode::Escape), Expect::Settings(false)),
+            step(
+                Gesture::DragPicker,
+                Expect::Picker(Some(PickerSeen::Settings)),
+            ),
             step(Gesture::PickerKey(Key::Escape), Expect::PickerClosed(0)),
-            step(Gesture::Point(Target::Away), Expect::ViewBack),
+            step(key(KeyCode::Escape), Expect::Settings(false)),
+            step(command(KeyCode::KeyZ), Expect::ViewBack),
             step(
                 Gesture::Click(Action::Panel(PanelId::SceneTree, true)),
                 Expect::Panel(PanelId::SceneTree, true),
