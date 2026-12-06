@@ -22,14 +22,17 @@ const PLACES: [Label; ZONE_COUNT] = [
     Label::ZoneLowEndSecond,
 ];
 
-/// The count of the lines: « Move To », a rule, « Detach to Window » (« Attach » for a panel in a
+/// Fixed (structure): the count of the lines: « Move To », a rule, « Detach to Window » (« Attach » for a panel in a
 /// window of its own), « Hide », « Remove from Rail ».
 pub(crate) const LINE_COUNT: usize = 5;
 
-/// The place of each line.
+/// Fixed (structure): the place of the line « Move To ».
 const MOVE_LINE: usize = 0;
+/// Fixed (structure): the place of the line « Detach to Window ».
 const DETACH_LINE: usize = 2;
+/// Fixed (structure): the place of the line « Hide ».
 const HIDE_LINE: usize = 3;
+/// Fixed (structure): the place of the line « Remove from Rail ».
 const UNRAIL_LINE: usize = 4;
 
 /// The places `panel` may move to, the one it stands in ticked (none for a panel in a window of

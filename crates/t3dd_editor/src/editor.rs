@@ -259,13 +259,13 @@ fn arrange_open(
     let header = Rect::new(0, 0, width, theme::header_band(scale).min(height));
     let status_height = p(theme::STATUS_BAR).min((height - header.height).max(0));
     let status = Rect::new(0, height - status_height, width, status_height);
-    let rail = p(theme::RAIL).min(width / 2);
+    let rail = p(theme::RAIL).min(width / crate::numbers::HALVES);
     let rails_height = (status.y - header.bottom()).max(0);
     let left_rail = Rect::new(0, header.bottom(), rail, rails_height);
     let right_rail = Rect::new(width - rail, header.bottom(), rail, rails_height);
     // The panels start right under the band of the header (its own air under its line is their
     // room), and keep a gutter from the status bar.
-    let padding = p(theme::COLUMNS_PADDING).min(rails_height / 4);
+    let padding = p(theme::COLUMNS_PADDING).min(rails_height / crate::numbers::QUARTERS);
     let top = header.bottom();
     let bottom = status.y - padding;
     let middle_height = (bottom - top).max(0);
@@ -293,7 +293,8 @@ fn arrange_open(
         start_halves.0 || start_halves.1,
         end_halves.0 || end_halves.1,
     );
-    let low_height = p(sizes.low.max(theme::COLUMN_LEAST)).min(middle_height / 2);
+    let low_height =
+        p(sizes.low.max(theme::COLUMN_LEAST)).min(middle_height / crate::numbers::HALVES);
     let band_y = bottom - low_height;
     let right_height = if end_open {
         (band_y - gutter - top).max(0)

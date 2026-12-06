@@ -62,12 +62,12 @@ const fn waits(label: Label, icon: Icon, shortcut: Shortcut) -> Line {
     }
 }
 
-/// The place of the line that shows or hides the entity: its words follow the entity.
+/// Fixed (structure): the place of the line that shows or hides the entity: its words follow the entity.
 const SHOW_LINE: usize = 16;
-/// The place of the line that locks the moves: it carries a tick.
+/// Fixed (structure): the place of the line that locks the moves: it carries a tick.
 const LOCK_LINE: usize = 15;
 
-/// The count of the lines.
+/// Fixed (structure): the count of the lines.
 pub(crate) const LINE_COUNT: usize = 18;
 
 /// The lines, in the order of the editor of the style.

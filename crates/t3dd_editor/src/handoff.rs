@@ -31,11 +31,11 @@ use std::time::Instant;
 
 use t3dd_metal_bridge::LayerExtent;
 
-/// Fixed (count): the places of the way a lent surface goes, there and back: one, a surface lent
+/// Fixed (structure): the places of the way a lent surface goes, there and back: one, a surface lent
 /// at a time.
 const LENT_PLACES: usize = 1;
 
-/// Fixed (count): the places of the way of a failure of the thread: its first, after which it ends.
+/// Fixed (structure): the places of the way of a failure of the thread: its first, after which it ends.
 const FAILURE_PLACES: usize = 1;
 
 /// What a thread of presentation presents into: the surface of a window and what its images go

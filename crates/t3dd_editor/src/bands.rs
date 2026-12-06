@@ -21,7 +21,8 @@ use crate::space::{Draw, FloorGrid, Mark, ScreenPoint, Target, Viewport};
 use crate::theme;
 use t3dd_controls::canvas::{Canvas, Pixel};
 
-/// The marks of an image held in store at the start, before a first image says how many it takes.
+/// Fixed (structure): the marks of an image held in store at the start, before a first image says
+/// how many it takes: a first room, which grows to what an image takes, never a bound.
 const MARKS_RESERVED: usize = 4096;
 
 /// The threads that draw the view, the one that composes the image among them: as many as the
@@ -354,7 +355,8 @@ impl Bands {
         drop(done_sender);
         let count = (workers.len() + 1) * per_thread;
         // Each band at most its share of the largest view, and a row more.
-        let per_band = largest_pixels.div_ceil(count) + largest_pixels.isqrt() * 2;
+        let per_band =
+            largest_pixels.div_ceil(count) + largest_pixels.isqrt() * crate::numbers::TWICE_USIZE;
         Self {
             workers,
             done,

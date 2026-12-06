@@ -26,7 +26,7 @@ use crate::theme;
 use t3dd_controls::canvas::Pixel;
 use t3dd_controls::icons::Icon;
 
-/// The keys a field of text edits with (cut, copy, paste, all): the bar never holds them, neither
+/// Fixed (standard): the keys a field of text edits with on macOS (cut, copy, paste, all): the bar never holds them, neither
 /// for their rows while the engine plays none of them nor for a row a shortcut of the session
 /// gives one of them, so that they reach the field that has the keyboard.
 const FIELD_KEYS: [&str; 4] = ["Meta+KeyX", "Meta+KeyC", "Meta+KeyV", "Meta+KeyA"];

@@ -19,7 +19,7 @@ use t3dd_controls::widgets::{
     Tiles,
 };
 
-/// The place of the scene the view shows among the documents of example.
+/// Fixed (structure): the place of the scene the view shows among the documents of example.
 pub(crate) const SCENE: usize = 0;
 
 /// What the documents ask of the editor after an event.

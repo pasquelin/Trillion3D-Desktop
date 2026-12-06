@@ -187,7 +187,7 @@ pub(crate) struct Options {
     pub(crate) icon_bounds: (Option<u32>, Option<u32>),
     /// Where the camera of the view stands at the opening (x, y, z in metres), its yaw and its
     /// tilt in degrees, as the bar of the view writes them, if asked.
-    pub(crate) camera: Option<([f32; 3], f32, f32)>,
+    pub(crate) camera: Option<([f32; crate::numbers::AXES], f32, f32)>,
     /// A turn of the camera at every image, in radians, for a measure of the images while it
     /// turns.
     pub(crate) spin: Option<f64>,
@@ -520,7 +520,7 @@ const CAMERA_VALUES: usize = 5;
 /// by semicolons, spaces or anything but a digit, a sign or a decimal sign (the bar of the view's
 /// own words: « X -6,60 · Y 4,78 · Z -9,07 m · Lacet 216° · Tangage -21° »), each number with a
 /// point or a comma. None when it does not hold five numbers.
-fn camera_placed(text: &str) -> Option<([f32; 3], f32, f32)> {
+fn camera_placed(text: &str) -> Option<([f32; crate::numbers::AXES], f32, f32)> {
     let number = |part: &str| {
         part.replace(',', ".")
             .parse::<f32>()

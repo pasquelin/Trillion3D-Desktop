@@ -66,7 +66,7 @@ fn head_of_the_system(attributes: WindowAttributes, under: bool) -> WindowAttrib
         .with_fullsize_content_view(under)
 }
 
-/// Fixed (platform): the height, in points, of the bar of title macOS draws over a window with a
+/// Fixed (standard): the height, in points, of the bar of title macOS draws over a window with a
 /// title and no toolbar (its standard frame since macOS 11, as the system lays a titled window),
 /// taken only when the probe of the system reads no height.
 const MACOS_TITLE_BAR: f64 = 28.0;
@@ -241,8 +241,12 @@ impl Pane {
         let inner = over.inner_size();
         let at: Position = match place {
             Place::Centred(_) => PhysicalPosition::new(
-                origin.x + (i64::from(inner.width) - i64::from(physical.width)) as i32 / 2,
-                origin.y + (i64::from(inner.height) - i64::from(physical.height)) as i32 / 2,
+                origin.x
+                    + (i64::from(inner.width) - i64::from(physical.width)) as i32
+                        / crate::numbers::HALVES_I32,
+                origin.y
+                    + (i64::from(inner.height) - i64::from(physical.height)) as i32
+                        / crate::numbers::HALVES_I32,
             )
             .into(),
             Place::At(_, (x, y)) => PhysicalPosition::new(

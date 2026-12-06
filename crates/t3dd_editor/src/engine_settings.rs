@@ -110,7 +110,7 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
             .chain([(ECS_MODULE, t3dd_ecs::settings::EcsSpatialSettings::DECL)])
             .chain(each(t3dd_frame::SETTING_SETS, FRAME_MODULE))
             .collect();
-    let modules: [&dyn ModuleDefinition; 3] =
+    let modules: [&dyn ModuleDefinition; _] =
         [&GPU_MODULE, &t3dd_input::MODULE, &t3dd_link::MODULE];
     for module in modules {
         let declared = module.declare().map_err(|error| error.to_string())?;

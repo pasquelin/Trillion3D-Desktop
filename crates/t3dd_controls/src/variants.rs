@@ -15,13 +15,17 @@ use crate::settings::LookValues;
 /// a text of a normal size (success criterion 1.4.3).
 pub const AA_NORMAL_TEXT: f64 = 4.5;
 
-/// Fixed (standard): the luminance of a channel of sRGB below which it is linear, and the slope
-/// there; above, the curve `((c + 0.055) / 1.055) ^ 2.4` (WCAG 2.2, the relative luminance, after
-/// IEC 61966-2-1).
+/// Fixed (standard): the value of a channel of sRGB below which it is linear (WCAG 2.2, the
+/// relative luminance, after IEC 61966-2-1).
 const SRGB_LINEAR_BELOW: f64 = 0.040_45;
+/// Fixed (standard): the slope of a channel of sRGB where it is linear (IEC 61966-2-1).
 const SRGB_LINEAR_SLOPE: f64 = 12.92;
+/// Fixed (standard): the offset of the curve of sRGB, `((c + 0.055) / 1.055) ^ 2.4`
+/// (IEC 61966-2-1).
 const SRGB_OFFSET: f64 = 0.055;
+/// Fixed (standard): the scale of the curve of sRGB (IEC 61966-2-1).
 const SRGB_SCALE: f64 = 1.055;
+/// Fixed (standard): the exponent of the curve of sRGB (IEC 61966-2-1).
 const SRGB_GAMMA: f64 = 2.4;
 
 /// Fixed (standard): the weights of red, green and blue in the relative luminance (WCAG 2.2,
@@ -31,13 +35,14 @@ const LUMINANCE_WEIGHTS: [f64; 3] = [0.2126, 0.7152, 0.0722];
 /// Fixed (standard): the flare added to both luminances of a contrast ratio (WCAG 2.2).
 const CONTRAST_FLARE: f64 = 0.05;
 
-/// Fixed (format): the highest value of a channel of eight bits, and the half of a luminance that
-/// parts a dark backdrop from a light one.
+/// Fixed (format): the highest value of a channel of eight bits.
 const CHANNEL_MOST: f64 = 255.0;
+/// Fixed (math): the half of a luminance, which parts a dark backdrop from a light one.
 const LUMINANCE_HALF: f64 = 0.5;
 
-/// Fixed (format): white and black, written `0xRRGGBB`.
+/// Fixed (format): white, written `0xRRGGBB`.
 const WHITE: u32 = 0xff_ff_ff;
+/// Fixed (format): black, written `0xRRGGBB`.
 const BLACK: u32 = 0x00_00_00;
 
 /// Fixed (format): the steps an ink walks from the accent towards white or black, the last one

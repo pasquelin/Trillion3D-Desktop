@@ -67,6 +67,9 @@ mod layout;
 // How the mouse and the keys drive the camera of the view.
 #[cfg(target_os = "macos")]
 mod navigation;
+// The few numbers the geometry and the clocks write, each named once.
+#[cfg(target_os = "macos")]
+mod numbers;
 #[cfg(target_os = "macos")]
 mod panel_menu;
 #[cfg(target_os = "macos")]

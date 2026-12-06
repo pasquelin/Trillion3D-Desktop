@@ -85,7 +85,9 @@ pub(crate) fn double_click_ms(default: u64) -> u64 {
 /// `default` for none, or for a value that is no interval.
 fn interval_of(seconds: Option<f64>, default: u64) -> u64 {
     match seconds {
-        Some(seconds) if seconds.is_finite() && seconds > 0.0 => (seconds * 1000.0).round() as u64,
+        Some(seconds) if seconds.is_finite() && seconds > 0.0 => {
+            (seconds * crate::readout::MILLI).round() as u64
+        }
         _ => default,
     }
 }
