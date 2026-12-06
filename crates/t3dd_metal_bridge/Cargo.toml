@@ -26,10 +26,19 @@ design = "docs/design/gpu.md"
 # test lets it go. Asked by a dev-dependency alone; a shipped game never has it, and it builds
 # nothing without the debug assertions, which no profile of delivery has.
 hold-on-gpu = []
+# For the tests of the other crates only (docs/design/gpu.md amendment 33 line 6): counts the time
+# the tables of the native objects take to be made and closed, read by `take_table_time`, which
+# the measure of the opening of `t3dd_gpu_metal` subtracts from each opening. Asked by a
+# dev-dependency alone; a shipped game never has it. Unlike `hold-on-gpu`, it is not held behind
+# the debug assertions too: the measure that reads it runs under the profile `bridge-alloc`,
+# without them, as a game shipped.
+table-measure = []
 
 # A boundary crate (docs/design/gpu.md §10, "Frontières non Rust"; DEC-083, DEC-086): it wraps
 # Metal and the presentation layer of the system, and nothing of the engine. Its library uses
-# no crate of the engine; its tests use `t3dd_platform`. Its code exists only on the Apple
+# two crates of the foundation, of layer 0, for the table of its native objects (amendment 26
+# line 4 (e)): `t3dd_alloc` (its words asked of the allocator at zero) and `t3dd_collections`
+# (its ranks, `RankStock`); its tests use `t3dd_platform` too. Its code exists only on the Apple
 # systems that have Metal (macOS, iOS and iPadOS, tvOS, visionOS; not watchOS): the crate is
 # behind the same condition, at the root of `src/lib.rs`, and empty on every other system. No
 # Cargo feature is tied to a platform (DEC-117): the target alone chooses.
@@ -37,6 +46,10 @@ hold-on-gpu = []
 objc2 = { workspace = true }
 block2 = { workspace = true }
 arc-swap = { workspace = true }
+# The table of the native objects, flat (docs/design/gpu.md amendment 26 line 4 (e)): its words
+# made at zero by the allocator, and its free ranks without a lock.
+t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_collections = { path = "../t3dd_collections" }
 # The bounded queues without a lock of the boundary (docs/design/gpu.md §10):
 # the reservoirs of command pools and the way back of a service point let go (P183). Its default
 # features are `std` alone, the one it needs.
@@ -107,11 +120,11 @@ objc2-foundation = { workspace = true, features = ["NSDate"] }
 # (docs/design/presentation.md 15.6). winit is a dependency of the tests only: the crate's code does
 # not use it. The plan of the place of the buttons the binary drives the bridge with is the real
 # one, of `t3dd_platform` (docs/design/presentation.md 16.16 (c)): a dependency of the tests
-# only, which ships nothing; the library of the crate uses no crate of the engine. A click of a
-# person on the head's green is played by two events of the mouse made and posted to the
-# application (`NSEvent`; `NSGraphicsContext` only for the signature of their maker, the context
-# passed empty; docs/design/gpu.md amendment 15 line 13 (b)): the code of the crate does not take
-# these options.
+# only, which ships nothing; the library of the crate uses no crate of the engine but the two of
+# the foundation named above. A click of a person on the head's green is played by two events of
+# the mouse made and posted to the application (`NSEvent`; `NSGraphicsContext` only for the
+# signature of their maker, the context passed empty; docs/design/gpu.md amendment 15 line 13
+# (b)): the code of the crate does not take these options.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-app-kit = { workspace = true, features = ["NSAlert", "block2", "NSEvent", "NSGraphicsContext"] }
 winit = { workspace = true }

@@ -401,10 +401,11 @@ pub struct GpuHandleSettings {
               takes_effect = reload(module, reason = "the tables of handles are reserved at the opening"))]
     pub max_heaps: Option<u32>,
 
-    /// The cases of one chunk of the memory of the table of the native objects of a boundary:
-    /// its capacity and its ranks are fixed at the opening, its memory made chunk by chunk, the
-    /// first at the opening, the next ones by the creation that needs one, off the image. A
-    /// value past the capacity makes one chunk for the whole table.
+    /// The cases of one chunk of the memory of the table of the native objects of the
+    /// realization of Metal (the boundary's own table is flat and takes no chunk): its capacity
+    /// and its ranks are fixed at the opening, its memory made chunk by chunk, the first at the
+    /// opening, the next ones by the creation that needs one, off the image. A value past the
+    /// capacity makes one chunk for the whole table.
     #[reflect(range(TABLE_CHUNK_SLOTS_LOWEST..=TABLE_CHUNK_SLOTS_HIGHEST), unit = "count(cases)")]
     #[setting(default = 1_024, machine = none,
               origin = "reasoning: a chunk of a thousand cases costs a few tens of kilobytes and one allocation per thousand creations, which make a thousand already; to_measure: the time of the opening of a device and of its closing",
@@ -545,9 +546,9 @@ pub struct ObjectSizes {
 }
 
 impl ObjectOptions {
-    /// The cases of one chunk of the table of the native objects of a boundary,
-    /// `gpu.objects.table_chunk_slots`, checked against its range: what a realization gives its
-    /// boundary at the opening.
+    /// The cases of one chunk of the table of the native objects of a realization,
+    /// `gpu.objects.table_chunk_slots`, checked against its range: what the realization of Metal
+    /// makes its own table with at the opening.
     ///
     /// # Errors
     ///
