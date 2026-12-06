@@ -23,6 +23,12 @@ chantier = "P1"
 design = "docs/design/workspace.md"
 kind = "tool"
 
+[features]
+# What the tests of the benches share (`test_support`): a level of CPU and the description of a
+# build made by hand, the check of a pinned profile against a manifest. A bench asks it in its
+# [dev-dependencies]: no build of a bench carries it.
+test-support = []
+
 [dependencies]
 serde_json = { workspace = true }
 

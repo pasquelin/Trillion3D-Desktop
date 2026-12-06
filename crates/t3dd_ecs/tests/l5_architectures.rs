@@ -10,6 +10,11 @@
 //! It runs on one thread and reads no file at run time (its reference enters by
 //! `include_str!`): it builds for `wasm32-wasip1` as for the native targets.
 
+#[path = "common/mix.rs"]
+mod mix;
+#[path = "common/read_value.rs"]
+mod read_value;
+
 use std::fmt::Write as _;
 use std::sync::{Arc, RwLock};
 
@@ -24,6 +29,9 @@ use t3dd_ecs::{
 use t3dd_math::transcendental::{atan2, cos, exp, ln, sin, sin_cos};
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
+
+use mix::mix;
+use read_value::read;
 
 /// The result of a test that may fail on an error.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -175,24 +183,6 @@ fn orbit_world() -> Result<(World, Census, WriterId), EcsError> {
     world.set_lanes(1)?;
     let writer = world.add_writer(SystemId(NodeRank(1)))?;
     Ok((world, census, writer))
-}
-
-/// The value of `T` of `entity`, read through the reflection.
-fn read<T: Component + Reflect + Copy>(world: &World, entity: EntityHandle) -> Result<T, EcsError> {
-    let key = world.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
-    let value = world.read_reflected(entity, key)?;
-    t3dd_reflect::value_as::<T>(&*value)
-        .copied()
-        .ok_or(EcsError::WrongType)
-}
-
-/// A mix of 32 bits of `value`, the same on every machine.
-fn mix(value: u64) -> u32 {
-    let mut x = value.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    x ^= x >> 29;
-    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    x ^= x >> 32;
-    u32::try_from(x & u64::from(u32::MAX)).unwrap_or(0)
 }
 
 /// A fraction in [0, 1] the same on every machine, drawn from `seed`.

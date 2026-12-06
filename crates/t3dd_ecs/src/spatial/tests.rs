@@ -30,18 +30,21 @@ use crate::stage::{NeedPlan, SystemNeed};
 #[path = "../../tests/common/machine.rs"]
 mod machine;
 
+#[path = "../../tests/common/page_rules.rs"]
+mod page_rules;
+
 #[path = "../../tests/l7_spatial/shared.rs"]
 pub(super) mod shared;
 
-use shared::{DIRTY_TREES, LEVELS, is_exact, placement, rules, spawn};
+use shared::{DIRTY_TREES, LEVELS, is_exact, page_rules, placement, spawn};
 
-/// A world of the module `spatial` keeping its hierarchy, of the rules `shared::rules()`.
+/// A world of the module `spatial` keeping its hierarchy, of the rules `page_rules()`.
 pub(super) fn world() -> Result<World, EcsError> {
     let mut registry = TypeRegistry::new();
     registry.declare(&SPATIAL_TYPES);
     registry.declare_resources(&SPATIAL_RESOURCES);
     let types = registry.freeze()?;
-    let mut world = World::new(&types, &rules())?;
+    let mut world = World::new(&types, &page_rules())?;
     world.keep_hierarchy()?;
     Ok(world)
 }

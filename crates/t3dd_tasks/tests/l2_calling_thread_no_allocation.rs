@@ -157,9 +157,11 @@ fn run() -> Result<[(&'static str, Readings); 4], TaskError> {
             payload_of(ON_ATTACHED_PARTICIPANT),
             Band::Frame,
         )?;
+        // A refused pump (it cannot be: this thread runs no task) never ends the wait, which
+        // then fails at its limit.
         wait_for(started, || {
-            me.pump(PUMP_BUDGET);
-            DONE[ON_ATTACHED_PARTICIPANT].load(Ordering::Acquire) >= run
+            me.pump(PUMP_BUDGET).is_ok()
+                && DONE[ON_ATTACHED_PARTICIPANT].load(Ordering::Acquire) >= run
         })?;
     }
     drop(me);

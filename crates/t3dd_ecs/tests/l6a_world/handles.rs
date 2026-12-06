@@ -11,7 +11,7 @@ use t3dd_ecs::{
 use t3dd_reflect::Reflect;
 
 use crate::support::{
-    Health, Mark, Outcome, Position, Speed, close_step, flock, open_step, populate, rules,
+    Health, Mark, Outcome, Position, Speed, close_step, flock, open_step, page_rules, populate,
 };
 
 /// The entities the flock holds, in the order of the walk.
@@ -292,7 +292,7 @@ static LINKS: ComponentSet = component_set!(links: Bound);
 
 #[test]
 fn a_link_is_refused_by_a_query() -> Outcome {
-    let world = TestWorld::new(&[&LINKS], &[], &rules())?;
+    let world = TestWorld::new(&[&LINKS], &[], &page_rules())?;
     assert!(matches!(
         QueryState::<&Bound>::new(world.types()),
         Err(EcsError::QueryRefused {

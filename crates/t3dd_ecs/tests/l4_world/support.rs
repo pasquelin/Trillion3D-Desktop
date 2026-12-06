@@ -4,13 +4,14 @@
 #[path = "../common/changed_rows.rs"]
 mod changed_rows;
 
+pub use crate::rows_rules::rules;
 pub use changed_rows::changed;
 
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::{
     BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
-    EcsRules, FrozenTypes, GroupKey, OnTargetDestroyed, RelationDecl, RelationTargets, Role,
-    SameBits, Storage, StorageShare, Tracking, TypeRegistry, World,
+    FrozenTypes, GroupKey, OnTargetDestroyed, RelationDecl, RelationTargets, Role, SameBits,
+    Storage, StorageShare, Tracking, TypeRegistry, World,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
@@ -179,12 +180,6 @@ gauges!(
     (Gauge7, "gauge.g7"),
     (Gauge8, "gauge.g8")
 );
-
-/// The default rules on a machine of a cache of 128 KiB, its chunks aiming at `target_bytes`
-/// (a page at least: 4 KiB, 16 KiB) from 64 rows.
-pub fn rules(target_bytes: u32) -> EcsRules {
-    crate::machine::rules_with_chunk(target_bytes, 64)
-}
 
 /// The frozen types of the modules `move` and `gauge`.
 pub fn types() -> Result<FrozenTypes, EcsError> {

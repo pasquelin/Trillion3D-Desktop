@@ -9,8 +9,9 @@
 //! release at the service point).
 //!
 //! Its capacity and its ranks are fixed at the opening, never grown nor moved; its cells are made
-//! by chunks of `gpu.objects.table_chunk_slots`, as the table of the boundary makes its own
-//! (`docs/design/gpu.md` amendment 20 line 9 (b), amendment 24 line 5): the directory of the
+//! by chunks of `gpu.objects.table_chunk_slots` (`docs/design/gpu.md` amendment 20 line 9 (b),
+//! amendment 24 line 5; the boundary's own table is flat since amendment 26 line 4 (e) and
+//! DEC-306, `docs/design/gpu.md` amendment 33): the directory of the
 //! chunks and the first chunk at the opening, its cells on the free stack. A creation that finds
 //! the free stack empty takes a whole chunk by one atomic update bounded at the chunks of the
 //! directory, given up when the free stack is no longer empty (each taker its own index, never

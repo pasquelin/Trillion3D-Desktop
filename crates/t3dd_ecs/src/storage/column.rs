@@ -17,15 +17,12 @@ use atomic_refcell::{AtomicRef, AtomicRefCell};
 use t3dd_alloc::{CacheAligned, MemoryAccount};
 use t3dd_reflect::{Reflect, Reflected};
 
-use crate::change::marks::{ChunkMarks, WORD_ROWS, bit_rank};
+use crate::change::marks::{ChunkMarks, WORD_BITS, WORD_ROWS, WordBits};
 use crate::registry::ArchetypeId;
 use crate::registry::decl::BundleValue;
 use crate::registry::detached::{DetachedColumn, DetachedVec, taken_value, value_from_source};
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::storage::{ColumnCells, Row, Switches, as_index};
-
-/// Bits of a word of switches.
-const SWITCH_WORD_BITS: u32 = u64::BITS;
 
 /// No column for an archetype, in `DenseStore::column_of_archetype`.
 const NO_COLUMN: u32 = u32::MAX;
@@ -160,9 +157,9 @@ impl<T> Chunk<T> {
 }
 
 /// The word and the bit of the switch of `offset`.
-fn switch_place(offset: u32) -> (usize, u32) {
-    let word = usize::try_from(offset / SWITCH_WORD_BITS).unwrap_or(usize::MAX);
-    (word, offset % SWITCH_WORD_BITS)
+fn switch_place(offset: u32) -> (usize, usize) {
+    let offset = as_index(offset);
+    (offset / WORD_BITS, offset % WORD_BITS)
 }
 
 /// The cell of one chunk, alone on its cache line: two tasks that borrow two neighbouring
@@ -535,7 +532,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
             return;
         };
         let rows = 1_usize << column.shift;
-        let words = rows.div_ceil(usize::try_from(SWITCH_WORD_BITS).unwrap_or(1));
+        let words = rows.div_ceil(WORD_BITS);
         let slot = usize::try_from(slot).unwrap_or(usize::MAX);
         while column.chunks.len() <= slot {
             column.chunks.push(CacheAligned(AtomicRefCell::new(Chunk {
@@ -771,10 +768,8 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         let len = chunk.rows.len();
         let mut given = 0_u32;
         for word in 0..len.div_ceil(WORD_ROWS) {
-            let mut bits = marks.word_changed_since(word, since, len);
-            while bits != 0 {
-                let offset = word * WORD_ROWS + bit_rank(bits);
-                bits &= bits - 1;
+            let bits = marks.word_changed_since(word, since, len);
+            for offset in WordBits::new(bits, word * WORD_ROWS) {
                 if let Some(value) = chunk.rows.get(offset) {
                     f(u32::try_from(offset).unwrap_or(u32::MAX), value);
                     given += 1;

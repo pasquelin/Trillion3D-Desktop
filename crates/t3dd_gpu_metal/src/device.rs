@@ -175,7 +175,6 @@ pub(crate) fn open(
         max_pipelines: widen(sizes.max_pipelines),
         max_accels: widen(sizes.max_accels),
         max_heaps: widen(sizes.max_heaps),
-        table_chunk_slots: chunk_slots,
         close_wait: Duration::from_millis(u64::from(close_wait_ms)),
         close_step: Duration::from_micros(u64::from(options.watch.metal_close_step_us()?)),
         snapshots: NonZeroUsize::new(widen(snapshots)).unwrap_or(NonZeroUsize::MIN),
@@ -307,6 +306,10 @@ pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
         // Without the call, neither the table, nor its size, nor its setting is known.
         B::TableFull => GpuError::NativeRefused {
             object: "a case of a table of the boundary, full",
+        },
+        B::ProcessorMemoryRefused { bytes } => GpuError::ProcessorMemoryRefused {
+            what: "a table of the native objects of the boundary of Metal",
+            bytes,
         },
         B::DeviceOpensExhausted => GpuError::NativeRefused {
             object: "a device past the openings a process may make",

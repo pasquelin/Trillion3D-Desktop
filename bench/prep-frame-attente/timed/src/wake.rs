@@ -10,10 +10,9 @@
 //! call left (the token, the message, the flag) without waiting. The mechanisms take turns in
 //! rounds shuffled from the seed; each round has a conductor thread of its own.
 
-use crate::params::Reader;
 use crate::stats;
 use crate::{Line, NS_PER_US, load, nanos};
-use bench_runner::SplitMix64;
+use bench_runner::{ParamsReader, SplitMix64};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
@@ -203,7 +202,7 @@ struct Params {
     seed: u64,
 }
 
-fn params(r: &Reader) -> Result<Params, String> {
+fn params(r: &ParamsReader) -> Result<Params, String> {
     let mechanisms = r
         .texts("mechanisms")?
         .into_iter()
@@ -359,7 +358,7 @@ fn round(
     Ok(())
 }
 
-pub fn run(r: &Reader) -> Result<(Value, Value), String> {
+pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     let p = params(r)?;
     let mut rng = SplitMix64::new(p.seed);
     let (mut out, mut raw) = (Vec::new(), Vec::new());
@@ -390,8 +389,9 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
                 }));
                 let cost = stats::durations(&mut s.costs);
                 let clock_pairs_ns = stats::durations(&mut s.clock_pairs_ns);
-                let corrected = cost["mean"].as_f64().unwrap_or(0.0)
-                    - clock_pairs_ns["mean"].as_f64().unwrap_or(0.0);
+                // A mean not measured (`null`) gives none (`null`), never a figure of 0.
+                let corrected = cost["mean"].as_f64().unwrap_or(f64::NAN)
+                    - clock_pairs_ns["mean"].as_f64().unwrap_or(f64::NAN);
                 // The same, on the lowest share of each (both lists sorted by `durations`): what
                 // a few preempted calls add to the mean is left out on both sides. The cut is not
                 // free of bias: with no call preempted, it lowers each mean by at most the share
@@ -565,16 +565,16 @@ mod tests {
                     "channel_capacity": 1, "timeout_ms": 1, "clock_pairs": 1, "tick_changes": 1,
                     "kept_percent": kept, "seed": 0 })
         };
-        assert!(params(&Reader(&with(99))).is_ok());
-        assert!(params(&Reader(&with(100))).is_ok());
-        assert!(params(&Reader(&with(0))).is_err());
-        assert!(params(&Reader(&with(101))).is_err());
+        assert!(params(&ParamsReader(&with(99))).is_ok());
+        assert!(params(&ParamsReader(&with(100))).is_ok());
+        assert!(params(&ParamsReader(&with(0))).is_err());
+        assert!(params(&ParamsReader(&with(101))).is_err());
     }
 
     #[test]
     fn unknown_names_are_refused() {
         assert!(mechanism("B4").is_err());
         let v = json!({ "mechanisms": ["B1"], "waker_states": ["busy"], "conductor_states": ["asleep"] });
-        assert!(params(&Reader(&v)).is_err());
+        assert!(params(&ParamsReader(&v)).is_err());
     }
 }

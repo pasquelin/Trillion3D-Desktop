@@ -839,7 +839,10 @@ mod tests {
             pumps += 1;
             assert!(pumps < 1_000, "the run ends");
             let report = me.pump(t3dd_base::NanoDuration(0));
-            assert!(report.ran > 0, "a task at each pump");
+            assert!(
+                report.is_ok_and(|report| report.ran > 0),
+                "a task at each pump"
+            );
         }
         assert!(
             scheduler.shared.band_masks[Band::Frame.index()].is_empty(Ordering::Acquire),
@@ -1141,12 +1144,19 @@ mod tests {
         };
         let _ = leaves_a_task(&scheduler);
         let report = me.pump(t3dd_base::NanoDuration(0));
-        assert_eq!(report.ran, 1, "one task at a pump of no budget");
+        assert_eq!(
+            report.map(|report| report.ran),
+            Ok(1),
+            "one task at a pump of no budget"
+        );
         left_posted();
         assert!(posed(&scheduler, Band::Frame, place), "its task left");
         assert!(me.bits_left(), "a pump on its budget raises the flag");
         let report = me.pump(t3dd_base::NanoDuration(u64::MAX));
-        assert!(report.idle, "the pump ends at rest");
+        assert!(
+            report.is_ok_and(|report| report.idle),
+            "the pump ends at rest"
+        );
         assert!(!posed(&scheduler, Band::Frame, place), "no bit stays");
         assert!(!me.bits_left(), "a pump at rest lowers the flag");
         let handle = leaves_a_task(&scheduler);
@@ -1155,7 +1165,10 @@ mod tests {
         assert!(posed(&scheduler, Band::Frame, place), "its task left");
         assert!(me.bits_left(), "a wait raises the flag");
         let report = me.pump(t3dd_base::NanoDuration(u64::MAX));
-        assert!(report.idle, "the pump ends at rest");
+        assert!(
+            report.is_ok_and(|report| report.idle),
+            "the pump ends at rest"
+        );
         assert!(!me.bits_left(), "a pump at rest lowers the flag");
     }
 

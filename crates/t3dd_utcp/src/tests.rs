@@ -438,15 +438,19 @@ fn description_and_tags_follow_the_catalogue() -> Outcome {
 fn a_deprecated_command_says_what_replaces_it() -> Outcome {
     let mut old = command("demo.total.get", Some("demo"), "Add two numbers.");
     old["deprecated"] = json!({"replaced_by": "demo.sum.get", "until": "P3"});
-    let manual = manual(
-        &catalog(&[old]),
-        &UtcpEndpoints::new(asked(&[Template::Cli])),
-    )?;
+    let full = catalog(&[old]);
+    let manual = manual(&full, &UtcpEndpoints::new(asked(&[Template::Cli])))?;
+    let head = "Add two numbers.\n\nDeprecated: call demo.sum.get instead; this name goes at the end \
+                of P3.";
     assert_eq!(
         manual["tools"][0]["description"],
-        "Add two numbers.\n\nDeprecated: call demo.sum.get instead; this name goes at the end \
-         of P3.\n\nEffect: observe; undo: none."
+        format!("{head}\n\nEffect: observe; undo: none.")
     );
+    // OpenAPI says the same, and marks the operation.
+    let openapi: Value = serde_json::from_slice(&t3dd_command::catalog_to_openapi(&full)?)?;
+    let operation = &openapi["paths"]["/v1/commands/demo.total.get"]["post"];
+    assert_eq!(operation["description"], head);
+    assert_eq!(operation["deprecated"], true);
     Ok(())
 }
 

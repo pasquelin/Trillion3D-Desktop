@@ -7,6 +7,8 @@
 mod emptied;
 #[path = "common/machine.rs"]
 mod machine;
+#[path = "common/page_rules.rs"]
+mod page_rules;
 
 use t3dd_ecs::{
     AuthorityCheck, Component, ComponentDecl, ComponentSet, EcsError, FrozenTypes, ReflectedValues,
@@ -34,8 +36,7 @@ fn types() -> Result<FrozenTypes, EcsError> {
 
 /// A world of the types of the trial, of chunks of a page of the machine, from one row.
 fn world() -> Result<World, EcsError> {
-    let rules = machine::rules_with_chunk(machine::rules().facts.page_bytes, 1);
-    World::new(&types()?, &rules)
+    World::new(&types()?, &page_rules::page_rules())
 }
 
 /// A world of the types of the trial whose rows of sand were made, then destroyed.

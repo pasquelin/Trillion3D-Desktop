@@ -11,8 +11,9 @@
 //! second mark only when something waits for the sink. The destructors it runs at rest (the
 //! bodies of graphs replaced) carry the mark of its tasks. An attached thread that runs tasks
 //! notes its place in its thread at its attach and takes it off when it leaves: a task it runs
-//! is told by the mark `running` that place carries already — save the two it runs without one,
-//! a timer it keeps and a priming task it plays, each framed by a count of its own thread.
+//! is told by the mark `running` that place carries already — save those it runs without one, a
+//! timer it keeps, the sink of the performance hint it serves as the keeper of time and a
+//! priming task it plays, each framed by a count of its own thread.
 
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::Ordering;
@@ -211,16 +212,27 @@ impl Drop for WorkerThread {
 }
 
 /// Runs `serve` — a call of a worker to code of the application outside a task — with its
-/// thread marked outside a task; on a thread that is no worker, it only runs it. A panic that
-/// leaves `serve` leaves the worker too, whose mark goes with it.
+/// thread marked outside a task; on a thread that is no worker, it only runs it. The mark is
+/// put back as its guard falls, on the return as on the unwinding of a panic of `serve`, which
+/// the worker may survive (§3.24 « 1 bis »).
 pub(crate) fn outside_task<R>(serve: impl FnOnce() -> R) -> R {
     let before = WORKER.get();
     if before == WorkerMark::InTasks {
         WORKER.set(WorkerMark::OutsideTask);
     }
-    let served = serve();
-    WORKER.set(before);
-    served
+    let _back = MarkPutBack(before);
+    serve()
+}
+
+/// The mark of a worker as it was before it served the sink of the performance hint, put back
+/// as it falls.
+struct MarkPutBack(WorkerMark);
+
+impl Drop for MarkPutBack {
+    fn drop(&mut self) {
+        // A thread that ends has no mark left to put back.
+        let _ = WORKER.try_with(|mark| mark.set(self.0));
+    }
 }
 
 /// A task an attached thread runs without a place to mark it, counted for its life, unwinding
@@ -242,8 +254,8 @@ impl Drop for UnmarkedTask {
     }
 }
 
-/// Runs `run` — a timer an attached thread runs as the keeper of time, or the priming tasks it
-/// plays — counted as a task of its thread: a wait it asks is refused as any task's. Two
+/// Runs `run` — a timer an attached thread runs as the keeper of time, the sink of the
+/// performance hint it serves so, or the priming tasks it plays — counted as a task of its thread: a wait it asks is refused as any task's. Two
 /// writes local to the thread, around these only: never around a task a place marks, never on
 /// a worker.
 pub(crate) fn unmarked_task<R>(run: impl FnOnce() -> R) -> R {

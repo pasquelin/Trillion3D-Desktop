@@ -160,10 +160,10 @@ fn main_thread_class_reread_at_probe_rhythm() {
                 "the main thread never reread its class"
             );
             nudge(&scheduler);
-            main.pump(NanoDuration(1_000_000));
+            assert!(main.pump(NanoDuration(1_000_000)).is_ok());
             std::thread::sleep(Duration::from_millis(1));
         }
-        main.pump(NanoDuration(u64::MAX));
+        assert!(main.pump(NanoDuration(u64::MAX)).is_ok());
         let reading = scheduler.throttle_reading();
         let probes_run = probes(&scheduler.status());
         assert!(reading.main_thread_rereads > 0, "{reading:?}");

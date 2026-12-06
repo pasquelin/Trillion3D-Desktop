@@ -518,7 +518,7 @@ mod tests {
     use crate::registry::archetype::EMPTY_ARCHETYPE;
     use crate::registry::decl::ComponentSet;
     use crate::registry::frozen::TypeRegistry;
-    use crate::registry::rules::{EcsFacts, EcsRules};
+    use crate::registry::rules::{EcsRules, test_facts};
 
     /// Marks of the tests, nine of them, each its own type.
     macro_rules! gauges {
@@ -629,15 +629,7 @@ mod tests {
 
     /// The rules of a machine of a cache of 128 KiB and pages of 4 KiB.
     fn rules() -> EcsRules {
-        EcsRules::with_rules(EcsFacts {
-            l1d_bytes: Some(128 * 1024),
-            page_bytes: 4 * 1024,
-            allowed_bytes: 16 << 30,
-            returns_to_system: true,
-            memory_budget_bytes: 8 << 30,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        })
+        EcsRules::with_rules(test_facts())
     }
 
     /// Writes `kept` as the sums of the last plan of `state`, its count of changes left as is.

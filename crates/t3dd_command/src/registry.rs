@@ -1842,7 +1842,7 @@ static UNKNOWN_COMMAND: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate:
     "{what}",
     &["what"],
     Some("look for the command by what it does"),
-    Some("command.search"),
+    Some(crate::COMMAND_SEARCH),
 );
 
 /// The distance of edition between two names, for the near names.

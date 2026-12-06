@@ -110,6 +110,8 @@ pub use surface::{
     MainThreadMarker, SurfaceCounters, SurfaceImage, SurfaceTimes, create_surface, main_thread,
     media_time,
 };
+#[cfg(feature = "table-measure")]
+pub use table::take_table_time;
 pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
 pub use times::{HISTORY_PARTS, PresentedKind, PresentedTime, PresentedTimesMode};
 pub use upload::{
@@ -143,6 +145,12 @@ pub enum BridgeError {
     NotLive,
     /// Every slot of the table is taken (`gpu.table_full`).
     TableFull,
+    /// The system refused the processor memory a table of the device keeps for itself, at the
+    /// opening (`gpu.processor_memory_refused`); Metal refused nothing.
+    ProcessorMemoryRefused {
+        /// The bytes asked.
+        bytes: u64,
+    },
     /// The process opened as many devices as a device tag can tell apart (§10 invariant 7).
     DeviceOpensExhausted,
     /// A description refused for another reason than its bounds: a format, a kind, a size of
@@ -237,6 +245,7 @@ impl BridgeError {
             Self::AlreadyRetiring => "gpu.already_retiring",
             Self::NotLive => "gpu.use_after_destroy",
             Self::TableFull => "gpu.table_full",
+            Self::ProcessorMemoryRefused { .. } => "gpu.processor_memory_refused",
             Self::DeviceOpensExhausted => "gpu.device_opens_exhausted",
             Self::InvalidDescription => "gpu.invalid_description",
             Self::ReadbackInUse => "gpu.readback_in_use",

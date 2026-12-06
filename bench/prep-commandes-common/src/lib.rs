@@ -4,8 +4,8 @@
 //! the statistics. The machine side is `bench-runner`'s (`bench/shared/`).
 
 use bench_runner::{
-    Context, CpuLevel, Gap, Stop, at_level, command_line, machine_cpu,
-    noise_rule_text_with_the_clock, output_of, setting_text, text_in,
+    Context, CpuLevel, Gap, PINNED_RELEASE, Stop, at_level, command_line, machine_cpu, mean,
+    noise_rule_text_with_the_clock, output_of, quantile, setting_text, text_in,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -143,19 +143,6 @@ fn known_cpus(cpus: &str) -> impl Iterator<Item = &str> {
         .filter_map(|l| l.split_whitespace().next())
 }
 
-/// The release profile of the engine (root Cargo.toml, T-BUILD-1), given again by `--config`:
-/// a configuration file of Cargo would change it otherwise, while `--config` comes before every
-/// file. `strip` is left to each manifest: it changes no instruction measured.
-pub const PINNED_RELEASE: [&str; 7] = [
-    "profile.release.opt-level=3",
-    "profile.release.lto=\"fat\"",
-    "profile.release.codegen-units=1",
-    "profile.release.panic=\"abort\"",
-    "profile.release.debug-assertions=false",
-    "profile.release.overflow-checks=false",
-    "profile.release.incremental=false",
-];
-
 /// The `--config` value that builds for `target` at the CPU level `cpu` (none: the target's
 /// default), with `more` flags of `rustc` after the level. Cargo joins this list after the
 /// `rustflags` of `.cargo/config.toml`, whose flags stay (its floor for the target, when it has
@@ -179,17 +166,11 @@ const COUNT_ALLOCATIONS: &str = "count-allocations";
 
 /// The environment of the builds: refused when it would change a build, recorded otherwise.
 pub fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::build_environment(
+    bench_runner::build_environment_or_stop(
         bench_runner::changes_a_build,
         bench_runner::situates_a_build,
+        "the builds behind the bench's level and profile",
     )
-    .map_err(|changing| {
-        Stop::Usage(format!(
-            "these variables would change the builds behind the bench's level and profile; unset \
-             them: {}",
-            changing.join(", ")
-        ))
-    })
 }
 
 /// One release build of a measured program.
@@ -297,10 +278,7 @@ impl Build {
 /// those of the level for one given by [`CPU_SETTING`]; one of them at least on); then, its
 /// own: no debug assertions; the allocations counted as asked.
 fn built_as_asked(described: &Value, cpu: &CpuLevel, counts: bool) -> Result<(), String> {
-    cpu.check_described(described)?;
-    if described["debug_assertions"].as_bool() != Some(false) {
-        return Err("built with debug assertions".to_owned());
-    }
+    cpu.check_release_described(described)?;
     if described["counts_allocations"].as_bool() != Some(counts) {
         return Err(format!("allocations counted: not {counts} as asked"));
     }
@@ -713,19 +691,8 @@ pub fn summary(values: &mut [f64]) -> Value {
         "p99": quantile(values, 0.99),
         "p999": quantile(values, 0.999),
         "max": values[values.len() - 1],
-        "mean": values.iter().sum::<f64>() / values.len() as f64,
+        "mean": mean(values),
     })
-}
-
-/// The `q` quantile of sorted values, interpolated between the two nearest ranks.
-fn quantile(sorted: &[f64], q: f64) -> f64 {
-    if sorted.is_empty() {
-        return f64::NAN;
-    }
-    let at = q.clamp(0.0, 1.0) * (sorted.len() - 1) as f64;
-    // Whole numbers already, between 0 and the last rank: the conversions drop nothing.
-    let (low, high) = (at.floor() as usize, at.ceil() as usize);
-    sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
 }
 
 /// The rule of noise of DEC-103 as a result writes it (`noise_rule`), in the common words of
@@ -899,14 +866,10 @@ pub const CLASSES: [&str; 6] = ["critical", "prompt", "standard", "economy", "id
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::test_support::{self, cpu_level};
 
     #[test]
-    fn quantiles_are_interpolated() {
-        assert_eq!(quantile(&[5.0], 0.99), 5.0);
-        let even = [1.0, 2.0, 3.0, 4.0];
-        assert_eq!(quantile(&even, 0.5), 2.5);
-        let hundred: Vec<f64> = (0..101).map(f64::from).collect();
-        assert_eq!(quantile(&hundred, 0.99), 99.0);
+    fn a_summary_sorts_its_values_and_is_the_count_alone_when_empty() {
         let mut values = vec![3.0, 1.0, 2.0];
         let s = summary(&mut values);
         assert_eq!(s["p50"], json!(2.0));
@@ -970,18 +933,10 @@ mod tests {
 
     /// A level read on a machine: `host`, `level`, `arch`, and the features `on` at it.
     fn level(host: &str, level: &str, arch: &str, on: &[&str]) -> Level {
-        let mut features = owned(on);
-        features.sort();
+        let mut features = on.to_vec();
+        features.sort_unstable();
         Level {
-            cpu: CpuLevel {
-                version: String::new(),
-                host: host.into(),
-                level: level.into(),
-                arch: arch.into(),
-                level_features: features.clone(),
-                features,
-                default_features: Vec::new(),
-            },
+            cpu: cpu_level(host, level, arch, &features),
             given: false,
         }
     }
@@ -1019,12 +974,10 @@ mod tests {
 
     /// What the probe says of a build: the extensions it describes, those named on.
     fn described(arch: &str, on: &[&str], debug: bool, counts: bool) -> Value {
-        let features: Map<String, Value> = probe_features()
-            .iter()
-            .map(|n| (n.clone(), json!(on.contains(&n.as_str()))))
-            .collect();
-        json!({ "target_arch": arch, "target_features": features,
-                "debug_assertions": debug, "counts_allocations": counts })
+        let names: Vec<&str> = probe_features().iter().map(String::as_str).collect();
+        let mut described = test_support::described(arch, &names, on, debug);
+        described["counts_allocations"] = json!(counts);
+        described
     }
 
     #[test]
@@ -1199,65 +1152,6 @@ mod tests {
             Some(CLASSES.map(str::to_owned).to_vec())
         );
     }
-
-    #[test]
-    fn the_release_profile_is_the_engine_s() {
-        let manifest = include_str!("../../../Cargo.toml");
-        let release = manifest
-            .split("[profile.release]")
-            .nth(1)
-            .and_then(|rest| rest.split("\n[").next())
-            .unwrap_or("");
-        let written: Vec<(&str, &str)> = release
-            .lines()
-            .map(|l| l.split('#').next().unwrap_or("").trim())
-            .filter(|l| !l.is_empty())
-            .filter_map(|l| l.split_once(" = "))
-            .collect();
-        assert!(written.len() >= 4, "{written:?}");
-        for &(key, value) in &written {
-            if key == "strip" {
-                continue;
-            }
-            let pinned = PINNED_RELEASE
-                .iter()
-                .find_map(|s| s.strip_prefix(&format!("profile.release.{key}=")));
-            assert_eq!(pinned, Some(value), "{key}");
-        }
-        // The other way: a key pinned here and not written in the root profile is Cargo's
-        // default there, so the pin must be that default (a key taken out of the root profile
-        // falls back to the default, and the pin would then part from the engine).
-        for setting in PINNED_RELEASE {
-            let pin = setting
-                .strip_prefix("profile.release.")
-                .and_then(|s| s.split_once('='));
-            assert!(pin.is_some(), "{setting}");
-            let Some((key, value)) = pin else { continue };
-            if written.iter().any(|(k, _)| *k == key) {
-                continue;
-            }
-            let default = CARGO_RELEASE_DEFAULTS
-                .iter()
-                .find_map(|(k, v)| (*k == key).then_some(*v));
-            assert_eq!(
-                default,
-                Some(value),
-                "{key} is pinned, not in the root profile"
-            );
-        }
-    }
-
-    /// Cargo's defaults of the release profile (the Cargo book, « Profiles », release), written
-    /// as the pins are.
-    const CARGO_RELEASE_DEFAULTS: [(&str, &str); 7] = [
-        ("opt-level", "3"),
-        ("lto", "false"),
-        ("codegen-units", "16"),
-        ("panic", "\"unwind\""),
-        ("debug-assertions", "false"),
-        ("overflow-checks", "false"),
-        ("incremental", "false"),
-    ];
 
     #[test]
     fn a_socket_path_counts_the_folder_of_the_run() {

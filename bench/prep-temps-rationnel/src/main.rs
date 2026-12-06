@@ -26,7 +26,8 @@ mod settings;
 mod span;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, Stop, VariantOutput, command_line, machine_cpu, output_of, text_in,
+    Bench, Context, CpuLevel, PINNED_RELEASE, Stop, VariantOutput, command_line, machine_cpu,
+    output_of, text_in,
 };
 use serde_json::{Map, Value, json};
 use settings::Settings;
@@ -41,18 +42,6 @@ const BUILD_FOLDER: &str = "target/bench/prep-temps-rationnel-timed";
 const TIMED_PROGRAM: &str = "prep-temps-rationnel-timed";
 /// Where the CPU level of the build is read, written in the result with it.
 const CPU_READ_IN: &str = "the folder of the timed program (its toolchain)";
-
-/// The release profile of `timed/Cargo.toml`, given again by `--config` (see the same list in
-/// `bench/prep-maths`: a Cargo configuration file would change it otherwise).
-const PINNED_PROFILE: [&str; 7] = [
-    "profile.release.opt-level=3",
-    "profile.release.lto=\"fat\"",
-    "profile.release.codegen-units=1",
-    "profile.release.panic=\"abort\"",
-    "profile.release.debug-assertions=false",
-    "profile.release.overflow-checks=false",
-    "profile.release.incremental=false",
-];
 
 /// The programs the bench runs and measures, as `ps` names them.
 const MEASURED_PROGRAMS: &[&str] = &[TIMED_PROGRAM];
@@ -83,21 +72,6 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepTime::default())
 }
 
-/// The environment of the build: refused when it would change it, recorded otherwise.
-fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::build_environment(
-        bench_runner::changes_a_build,
-        bench_runner::situates_a_build,
-    )
-    .map_err(|changing| {
-        Stop::Usage(format!(
-            "these variables would change the build behind the bench's level and profile; unset \
-             them: {}",
-            changing.join(", ")
-        ))
-    })
-}
-
 /// The arguments of the build for the host and at the level of `cpu`, run in the folder of the
 /// timed program.
 fn build_args(cpu: &CpuLevel) -> Vec<String> {
@@ -110,7 +84,7 @@ fn build_args(cpu: &CpuLevel) -> Vec<String> {
         "--config".to_owned(),
         cpu.rustflags_config(),
     ];
-    for setting in PINNED_PROFILE {
+    for setting in PINNED_RELEASE {
         args.extend(["--config".to_owned(), setting.to_owned()]);
     }
     args
@@ -131,37 +105,6 @@ fn program(root: &Path) -> PathBuf {
 /// The JSON a program printed, `what` named in the error when it is not JSON.
 fn json_of(what: &str, printed: &str) -> Result<Value, Stop> {
     serde_json::from_str(printed).map_err(|e| Stop::Failed(format!("{what}: {e}")))
-}
-
-/// Whether the build is the one asked for, or why not: the check every bench shares
-/// (`CpuLevel::check_described`), then this bench's own: no debug assertions.
-fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
-    cpu.check_described(compiled)?;
-    if compiled["debug_assertions"].as_bool() != Some(false) {
-        return Err("built with debug assertions".to_owned());
-    }
-    Ok(())
-}
-
-/// Of the features the timed program reports, those native (the level read plus its gap) sets
-/// otherwise than the compiler's default: the check of the build tells the level from the
-/// default through these only.
-fn reported_differing_from_default(compiled: &Value, cpu: &CpuLevel) -> Vec<String> {
-    let reported = compiled["target_features"].as_object();
-    let names = reported
-        .into_iter()
-        .flat_map(|f| f.keys().map(String::as_str));
-    cpu.differing_from_default(names)
-}
-
-/// What `result.cpu_level` writes: the level read and its gap, and whether the check of the build
-/// tells native from the compiler's default, through which features.
-fn cpu_level_written(compiled: &Value, cpu: &CpuLevel) -> Value {
-    let differing = reported_differing_from_default(compiled, cpu);
-    let mut written = cpu.written(CPU_READ_IN);
-    written["level_checked_against_default"] = json!(!differing.is_empty());
-    written["features_differing_from_default"] = json!(differing);
-    written
 }
 
 /// The machines the demand names that this run does not measure (DEC-142, DEC-148), each said
@@ -251,7 +194,11 @@ impl Bench for PrepTime {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
-        self.environment = build_environment()?;
+        self.environment = bench_runner::build_environment_or_stop(
+            bench_runner::changes_a_build,
+            bench_runner::situates_a_build,
+            "the build behind the bench's level and profile",
+        )?;
         OUTPUT.name(&settings::variant_parts(&s.parts, &s.coverage));
         let mut written = s.written();
         written["build_environment"] = json!(self.environment);
@@ -304,7 +251,7 @@ impl Bench for PrepTime {
         )
         .map_err(Stop::Failed)?;
         let compiled = json_of("--describe", &described)?;
-        if let Err(why) = built_as_asked(&compiled, &cpu) {
+        if let Err(why) = cpu.check_release_described(&compiled) {
             return Err(Stop::Failed(format!(
                 "the build is not the one asked for (host {}, level {}): {why}; it was compiled \
                  for {compiled}",
@@ -312,7 +259,7 @@ impl Bench for PrepTime {
             )));
         }
         // Said, not refused: on a machine whose level is the default, the build is right.
-        if reported_differing_from_default(&compiled, &cpu).is_empty() {
+        if cpu.described_differing_from_default(&compiled).is_empty() {
             eprintln!(
                 "prep-temps-rationnel: the check cannot tell native (the level {} plus its gap) \
                  from the default: no reported feature differs",
@@ -344,7 +291,7 @@ impl Bench for PrepTime {
         Ok(json!({
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
-            "cpu_level": cpu_level_written(&self.compiled, cpu),
+            "cpu_level": cpu.written_with_default_check(&self.compiled, CPU_READ_IN),
             "build": replay_build(cpu),
             "compiled": self.compiled,
             "noise_rule": rules::noise_rule(),
@@ -360,32 +307,15 @@ impl Bench for PrepTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::test_support::{cpu_level, pinned_profile_mismatch};
 
     #[test]
     fn the_pinned_profile_is_the_one_of_the_timed_program() {
         let manifest = include_str!("../timed/Cargo.toml");
-        let release = manifest
-            .split("[profile.release]")
-            .nth(1)
-            .and_then(|rest| rest.split("\n[").next())
-            .unwrap_or("");
-        let written: Vec<(&str, &str)> = release
-            .lines()
-            .map(|l| l.split('#').next().unwrap_or("").trim())
-            .filter(|l| !l.is_empty())
-            .filter_map(|l| l.split_once(" = "))
-            .collect();
-        assert!(written.len() >= 4, "{written:?}");
-        for (key, value) in written {
-            // `strip` removes the symbols once the program is built: no instruction changes.
-            if key == "strip" {
-                continue;
-            }
-            let pinned = PINNED_PROFILE
-                .iter()
-                .find_map(|s| s.strip_prefix(&format!("profile.release.{key}=")));
-            assert_eq!(pinned, Some(value), "{key}");
-        }
+        assert_eq!(
+            pinned_profile_mismatch(manifest, "release", &PINNED_RELEASE),
+            None
+        );
     }
 
     /// Every part of the demand has its part of the timed program (the families of T1 are one
@@ -399,28 +329,16 @@ mod tests {
         );
     }
 
-    fn level(host: &str, level: &str, arch: &str, features: &[&str]) -> CpuLevel {
-        CpuLevel {
-            version: String::new(),
-            host: host.to_owned(),
-            level: level.to_owned(),
-            arch: arch.to_owned(),
-            features: features.iter().map(|f| (*f).to_owned()).collect(),
-            level_features: features.iter().map(|f| (*f).to_owned()).collect(),
-            default_features: Vec::new(),
-        }
-    }
-
     /// The level applies to the host read: on an x86-64 Linux host, the key is that host's.
     #[test]
     fn the_build_line_carries_the_level_for_the_host_read() {
-        let m2 = level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
+        let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
         let line = replay_build(&m2);
         assert!(line.starts_with("(cd bench/prep-temps-rationnel/timed && cargo build"));
         assert!(line.contains(
             "'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
         ));
-        let linux = level("x86_64-unknown-linux-gnu", "znver4", "x86_64", &["avx2"]);
+        let linux = cpu_level("x86_64-unknown-linux-gnu", "znver4", "x86_64", &["avx2"]);
         let line = replay_build(&linux);
         assert!(line.contains(
             "'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=znver4\"]'"
@@ -430,42 +348,6 @@ mod tests {
             TIMED_TO_ROOT.split('/').count(),
             Path::new(TIMED).components().count()
         );
-    }
-
-    /// What `--describe` says: the reported features of both architectures, those named on.
-    fn described(arch: &str, on: &[&str], debug: bool) -> Value {
-        let names = [
-            "neon", "bf16", "i8mm", "sse2", "sse4.2", "avx2", "fma", "avx512f",
-        ];
-        let features: Map<String, Value> = names
-            .iter()
-            .map(|n| ((*n).to_owned(), json!(on.contains(n))))
-            .collect();
-        json!({ "target_arch": arch, "target_features": features, "debug_assertions": debug })
-    }
-
-    /// The build is checked by the common check, then by this bench's own: no debug assertions.
-    #[test]
-    fn a_build_is_checked_by_the_common_check_then_its_own() {
-        let m2 = level(
-            "aarch64-apple-darwin",
-            "apple-m2",
-            "aarch64",
-            &["bf16", "i8mm", "neon"],
-        );
-        let m2_build = ["neon", "bf16", "i8mm"];
-        assert!(built_as_asked(&described("aarch64", &m2_build, false), &m2).is_ok());
-        let missing = described("aarch64", &["neon"], false);
-        assert_eq!(built_as_asked(&missing, &m2), m2.check_described(&missing));
-        assert!(built_as_asked(&missing, &m2).is_err());
-        let debug = described("aarch64", &m2_build, true);
-        assert!(m2.check_described(&debug).is_ok());
-        assert_eq!(
-            built_as_asked(&debug, &m2),
-            Err("built with debug assertions".to_owned())
-        );
-        let check = cpu_level_written(&described("aarch64", &m2_build, false), &m2);
-        assert_eq!(check["level_checked_against_default"], json!(true));
     }
 
     /// Every machine the demand names but this one is said blocked: the web export always.

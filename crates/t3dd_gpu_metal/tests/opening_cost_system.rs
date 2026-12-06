@@ -30,13 +30,17 @@ fn opening_cost_under_the_system_allocator() {
             "objc2 checks every message under debug assertions, which allocates: run under the profile bridge-alloc"
         );
     }
-    let Some(mut first) = fresh_series(TEST, Series::Defaults) else {
+    let Some(first) = fresh_series(TEST, Series::Defaults) else {
         eprintln!("skipped: no adapter of this machine meets the floor");
         return;
     };
-    let (median, range) = spread(&mut first);
+    let mut whole: Vec<_> = first.iter().map(|opening| opening.whole).collect();
+    let mut less: Vec<_> = first.iter().map(|opening| opening.less_table()).collect();
+    let (median, range) = spread(&mut whole);
+    let (less_median, less_range) = spread(&mut less);
     eprintln!(
         "an opening and a closing of the layer's device under the system's allocator, defaults, \
-         fresh process: median {median:?} (interquartile range {range:?})"
+         fresh process: median {median:?} (interquartile range {range:?}), less the boundary's \
+         table {less_median:?} ({less_range:?})"
     );
 }

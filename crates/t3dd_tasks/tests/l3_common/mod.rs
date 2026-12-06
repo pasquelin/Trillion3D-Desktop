@@ -196,7 +196,7 @@ impl Harness {
             if let Some(back) = self.keep.back.pop() {
                 return back;
             }
-            self.me.pump(NanoDuration(10_000));
+            assert!(self.me.pump(NanoDuration(10_000)).is_ok());
             assert!(started.elapsed() < LIMIT, "the port never received the lot");
             std::thread::yield_now();
         }
@@ -414,7 +414,7 @@ pub fn drain_fillers(harness: &mut Harness, at: u64, count: u64) {
     let started = Instant::now();
     let filled = counter_at(&FILLED, at);
     while filled.load(Ordering::Acquire) < count {
-        harness.me.pump(NanoDuration(1_000_000));
+        assert!(harness.me.pump(NanoDuration(1_000_000)).is_ok());
         assert!(
             started.elapsed() < LIMIT,
             "the tasks that filled the queues never ran"

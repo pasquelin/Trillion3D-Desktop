@@ -28,7 +28,8 @@ mod rules;
 mod settings;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, Stop, VariantOutput, command_line, machine_cpu, output_of, text_in,
+    Bench, Context, CpuLevel, PINNED_RELEASE, Stop, VariantOutput, command_line, machine_cpu,
+    output_of, text_in,
 };
 use serde_json::{Map, Value, json};
 use settings::Settings;
@@ -94,18 +95,6 @@ fn wasm_blocked_written(missing: &[Missing], s: &Settings, cpu: &CpuLevel) -> Va
     })
 }
 
-/// The release profile of `timed/Cargo.toml`, given again by `--config` (a Cargo configuration
-/// file would change it otherwise; `--config` comes before every file).
-const PINNED_PROFILE: [&str; 7] = [
-    "profile.release.opt-level=3",
-    "profile.release.lto=\"fat\"",
-    "profile.release.codegen-units=1",
-    "profile.release.panic=\"abort\"",
-    "profile.release.debug-assertions=false",
-    "profile.release.overflow-checks=false",
-    "profile.release.incremental=false",
-];
-
 /// The program the bench runs and measures, as `ps` names it.
 const MEASURED_PROGRAMS: &[&str] = &[PROGRAM];
 
@@ -148,21 +137,6 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepPistes::default())
 }
 
-/// The environment of the build: refused when it would change it, recorded otherwise.
-fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::build_environment(
-        bench_runner::changes_a_build,
-        bench_runner::situates_a_build,
-    )
-    .map_err(|changing| {
-        Stop::Usage(format!(
-            "these variables would change the build behind the bench's level and profile; unset \
-             them: {}",
-            changing.join(", ")
-        ))
-    })
-}
-
 /// The arguments of the build for the host at the level of `cpu`, or for the WebAssembly target
 /// `wasm` (no CPU level: the runner compiles the module for its machine), run in the folder of
 /// the timed program.
@@ -183,7 +157,7 @@ fn build_args(cpu: &CpuLevel, wasm: Option<&str>) -> Vec<String> {
         Some(target) => args.extend(["--target".to_owned(), target.to_owned()]),
         None => args.extend(["--config".to_owned(), cpu.rustflags_config()]),
     }
-    for setting in PINNED_PROFILE {
+    for setting in PINNED_RELEASE {
         args.extend(["--config".to_owned(), setting.to_owned()]);
     }
     args
@@ -205,35 +179,6 @@ fn wasm_program(root: &Path, target: &str) -> PathBuf {
         .join(target)
         .join("release")
         .join(format!("{PROGRAM}.wasm"))
-}
-
-/// Whether the build is the one asked for, or why not: the check every bench shares
-/// (`CpuLevel::check_described`), then its own: no debug assertions.
-fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
-    cpu.check_described(compiled)?;
-    no_debug_assertions(compiled)
-}
-
-fn no_debug_assertions(compiled: &Value) -> Result<(), String> {
-    if compiled["debug_assertions"].as_bool() != Some(false) {
-        return Err("built with debug assertions".to_owned());
-    }
-    Ok(())
-}
-
-/// What `result.cpu_level` writes: the level read and its gap, and whether the check of the
-/// build tells native from the compiler's default (the features the timed program reports that
-/// native sets otherwise than the default).
-fn cpu_level_written(compiled: &Value, cpu: &CpuLevel) -> Value {
-    let names = compiled["target_features"]
-        .as_object()
-        .into_iter()
-        .flat_map(|f| f.keys().map(String::as_str));
-    let differing = cpu.differing_from_default(names);
-    let mut written = cpu.written(CPU_READ_IN);
-    written["level_checked_against_default"] = json!(!differing.is_empty());
-    written["features_differing_from_default"] = json!(differing);
-    written
 }
 
 /// A program named by the runner setting, found as the system would: a path as given, otherwise
@@ -353,11 +298,13 @@ impl PrepPistes {
         }
         let text = std::fs::read_to_string(&output).map_err(failed_on(&output))?;
         let mut read: Value = serde_json::from_str(&text).map_err(failed_on(&output))?;
-        built_as_asked(&read["compiled"], self.cpu()?).map_err(|why| {
-            Stop::Failed(format!(
-                "the part {part} ran a build other than asked: {why}"
-            ))
-        })?;
+        self.cpu()?
+            .check_release_described(&read["compiled"])
+            .map_err(|why| {
+                Stop::Failed(format!(
+                    "the part {part} ran a build other than asked: {why}"
+                ))
+            })?;
         Ok(read["result"].take())
     }
 
@@ -417,7 +364,11 @@ impl Bench for PrepPistes {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
-        self.environment = build_environment()?;
+        self.environment = bench_runner::build_environment_or_stop(
+            bench_runner::changes_a_build,
+            bench_runner::situates_a_build,
+            "the build behind the bench's level and profile",
+        )?;
         OUTPUT.name(&s.variant_parts());
         let mut written = s.written();
         written["build_environment"] = json!(self.environment);
@@ -483,7 +434,7 @@ impl Bench for PrepPistes {
                         "the WebAssembly build says {compiled}, not {WASM_ARCH}"
                     )));
                 }
-                no_debug_assertions(&compiled).map_err(Stop::Failed)?;
+                bench_runner::check_no_debug_assertions(&compiled).map_err(Stop::Failed)?;
                 Wasm::Built {
                     program: wasm,
                     compiled,
@@ -509,7 +460,7 @@ impl Bench for PrepPistes {
             Command::new(program(&context.root)).arg("--describe"),
             PROGRAM,
         )?;
-        if let Err(why) = built_as_asked(&compiled, &cpu) {
+        if let Err(why) = cpu.check_release_described(&compiled) {
             return Err(Stop::Failed(format!(
                 "the build is not the one asked for (host {}, level {}): {why}; it was compiled \
                  for {compiled}",
@@ -565,7 +516,7 @@ impl Bench for PrepPistes {
         Ok(json!({
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
-            "cpu_level": cpu_level_written(&self.compiled, cpu),
+            "cpu_level": cpu.written_with_default_check(&self.compiled, CPU_READ_IN),
             "build": replay_build(cpu, None),
             "compiled": self.compiled,
             "noise_rule": rules::noise_rule(),
@@ -594,32 +545,15 @@ impl Bench for PrepPistes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::test_support::{cpu_level, pinned_profile_mismatch};
 
     #[test]
     fn the_pinned_profile_is_the_one_of_the_timed_program() {
         let manifest = include_str!("../timed/Cargo.toml");
-        let release = manifest
-            .split("[profile.release]")
-            .nth(1)
-            .and_then(|rest| rest.split("\n[").next())
-            .unwrap_or("");
-        let written: Vec<(&str, &str)> = release
-            .lines()
-            .map(|l| l.split('#').next().unwrap_or("").trim())
-            .filter(|l| !l.is_empty())
-            .filter_map(|l| l.split_once(" = "))
-            .collect();
-        assert!(written.len() >= 4, "{written:?}");
-        for (key, value) in written {
-            // `strip` removes the symbols once the program is built: no instruction changes.
-            if key == "strip" {
-                continue;
-            }
-            let pinned = PINNED_PROFILE
-                .iter()
-                .find_map(|s| s.strip_prefix(&format!("profile.release.{key}=")));
-            assert_eq!(pinned, Some(value), "{key}");
-        }
+        assert_eq!(
+            pinned_profile_mismatch(manifest, "release", &PINNED_RELEASE),
+            None
+        );
     }
 
     #[test]
@@ -648,28 +582,16 @@ mod tests {
         }
     }
 
-    fn level(host: &str, lvl: &str, arch: &str, features: &[&str]) -> CpuLevel {
-        CpuLevel {
-            version: String::new(),
-            host: host.to_owned(),
-            level: lvl.to_owned(),
-            arch: arch.to_owned(),
-            features: features.iter().map(|f| (*f).to_owned()).collect(),
-            level_features: features.iter().map(|f| (*f).to_owned()).collect(),
-            default_features: Vec::new(),
-        }
-    }
-
     /// The level applies to the host read; a WebAssembly build names its target and no level.
     #[test]
     fn the_build_lines_carry_the_level_for_the_host_or_the_target() {
-        let m2 = level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
+        let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
         let line = replay_build(&m2, None);
         assert!(line.starts_with("(cd bench/prep-pistes/timed && cargo build"));
         assert!(line.contains(
             "'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
         ));
-        let linux = level("x86_64-unknown-linux-gnu", "znver4", "x86_64", &["avx2"]);
+        let linux = cpu_level("x86_64-unknown-linux-gnu", "znver4", "x86_64", &["avx2"]);
         assert!(replay_build(&linux, None).contains("target-cpu=znver4"));
         let wasm = replay_build(&m2, Some("wasm32-wasip1"));
         assert!(wasm.contains("--target wasm32-wasip1"));
@@ -679,31 +601,6 @@ mod tests {
             TIMED_TO_ROOT.split('/').count(),
             Path::new(TIMED).components().count()
         );
-    }
-
-    #[test]
-    fn a_build_is_checked_by_the_common_check_then_its_own() {
-        let m2 = level(
-            "aarch64-apple-darwin",
-            "apple-m2",
-            "aarch64",
-            &["bf16", "i8mm", "neon"],
-        );
-        let described = |debug: bool| {
-            json!({
-                "target_arch": "aarch64",
-                "debug_assertions": debug,
-                "target_features": { "neon": true, "bf16": true, "i8mm": true, "avx2": false, "simd128": false },
-            })
-        };
-        assert!(built_as_asked(&described(false), &m2).is_ok());
-        assert_eq!(
-            built_as_asked(&described(true), &m2),
-            Err("built with debug assertions".to_owned())
-        );
-        let other =
-            json!({ "target_arch": "x86_64", "debug_assertions": false, "target_features": {} });
-        assert!(built_as_asked(&other, &m2).is_err());
     }
 
     #[test]

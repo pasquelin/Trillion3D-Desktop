@@ -30,9 +30,9 @@
 use crate::args::Args;
 use crate::order;
 use crate::platform::{self, Class};
-use crate::stats::{clock_step, quantile, summary, to_u64, two_groups};
+use crate::stats::{clock_step, summary, to_u64, two_groups};
 use crate::throttle;
-use bench_runner::SplitMix64;
+use bench_runner::{SplitMix64, quantile};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::sync::Barrier;

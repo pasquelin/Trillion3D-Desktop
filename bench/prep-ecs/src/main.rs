@@ -82,8 +82,8 @@ mod derive;
 mod stats;
 
 use bench_runner::{
-    Bench, Context, SplitMix64, Stop, command_line, output_of, setting_text, text, text_in,
-    whole_setting,
+    Bench, Context, SplitMix64, Stop, command_line, output_of, pinned_release_stripped,
+    setting_text, text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -143,18 +143,6 @@ const SEGMENT_BLOCKS_MOST: u64 = 1024;
 /// `…_STRUCTURE_MARGIN`), as a share: T1 allowed eleven times the time of `hecs`, far past
 /// the 10 % and 25 % of the first round; a bound on the setting, not a rule.
 const Q_ECS1_MARGIN_MOST: f64 = 10.0;
-
-/// The release profile of `loops/Cargo.toml`, given again by `--config` (see prep-maths).
-const PINNED_PROFILE: [&str; 8] = [
-    "profile.release.opt-level=3",
-    "profile.release.lto=\"fat\"",
-    "profile.release.codegen-units=1",
-    "profile.release.panic=\"abort\"",
-    "profile.release.debug-assertions=false",
-    "profile.release.overflow-checks=false",
-    "profile.release.incremental=false",
-    "profile.release.strip=\"symbols\"",
-];
 
 /// A list setting, its values separated by commas.
 fn list_setting<T: std::str::FromStr>(name: &str, default: &str) -> Result<Vec<T>, Stop> {
@@ -485,7 +473,11 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
             },
             trial,
         )?,
-        recorded: build_environment()?,
+        recorded: bench_runner::build_environment_or_stop(
+            bench_runner::changes_a_build,
+            bench_runner::situates_a_build,
+            "the builds behind the bench's level and profile",
+        )?,
     })
 }
 
@@ -503,21 +495,6 @@ fn margins_admitted(margins: stats::Q1Margins, trial: bool) -> Result<stats::Q1M
     )))
 }
 
-/// The environment of the builds: refused when it would change a build, recorded otherwise.
-fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::build_environment(
-        bench_runner::changes_a_build,
-        bench_runner::situates_a_build,
-    )
-    .map_err(|changing| {
-        Stop::Usage(format!(
-            "these variables would change the builds behind the bench's level and profile; unset \
-             them: {}",
-            changing.join(", ")
-        ))
-    })
-}
-
 /// The arguments of the build of `variant` at `cpu`, run in the folder of the loads.
 fn build_args(variant: &Variant, cpu: &str) -> Vec<String> {
     let mut args = vec![
@@ -529,7 +506,8 @@ fn build_args(variant: &Variant, cpu: &str) -> Vec<String> {
         "--config".to_owned(),
         format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={cpu}\"]"),
     ];
-    for setting in PINNED_PROFILE {
+    // Every key `loops/Cargo.toml` writes, `strip` among them.
+    for setting in pinned_release_stripped() {
         args.extend(["--config".to_owned(), setting.to_owned()]);
     }
     if !variant.features.is_empty() {
@@ -1014,6 +992,7 @@ impl PrepEcs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::test_support::pinned_profile_mismatch;
 
     #[test]
     fn a_chunk_target_is_a_power_of_two_between_the_page_and_one_mebibyte() {
@@ -1097,24 +1076,10 @@ mod tests {
     #[test]
     fn the_pinned_profile_is_the_one_of_the_loops() {
         let manifest = include_str!("../loops/Cargo.toml");
-        let release = manifest
-            .split("[profile.release]")
-            .nth(1)
-            .and_then(|rest| rest.split("\n[").next())
-            .unwrap_or("");
-        let written: Vec<(&str, &str)> = release
-            .lines()
-            .map(|l| l.split('#').next().unwrap_or("").trim())
-            .filter(|l| !l.is_empty())
-            .filter_map(|l| l.split_once(" = "))
-            .collect();
-        assert!(written.len() >= 4, "{written:?}");
-        for (key, value) in written {
-            let pinned = PINNED_PROFILE
-                .iter()
-                .find_map(|s| s.strip_prefix(&format!("profile.release.{key}=")));
-            assert_eq!(pinned, Some(value), "{key}");
-        }
+        assert_eq!(
+            pinned_profile_mismatch(manifest, "release", &pinned_release_stripped()),
+            None
+        );
     }
 
     #[test]

@@ -118,7 +118,7 @@ pub fn wait_for<T>(
         if let Some(value) = ready(&*me)? {
             return Ok(value);
         }
-        let pumped = me.pump(budget);
+        let pumped = me.pump(budget)?;
         if started.elapsed() > LIMIT {
             return Err(late.into());
         }

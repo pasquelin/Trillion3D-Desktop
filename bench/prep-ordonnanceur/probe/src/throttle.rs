@@ -35,9 +35,9 @@
 use crate::args::Args;
 use crate::participants;
 use crate::platform::{self, Class};
-use crate::stats::{clock_overhead, clock_step, quantile, summary, to_u64, two_groups};
+use crate::stats::{clock_overhead, clock_step, summary, to_u64, two_groups};
 use crate::wake;
-use bench_runner::{Gap, ONE_STEP_FACTOR, noise_gap, noise_iqrs, noise_threshold};
+use bench_runner::{Gap, ONE_STEP_FACTOR, noise_gap, noise_iqrs, noise_threshold, quantile};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::num::NonZeroU64;

@@ -1,0 +1,2425 @@
+{
+  "format": "t3dd.bench-run.v1",
+  "bench": "prep-commandes-socket",
+  "trial": false,
+  "machine_at_rest": true,
+  "not_at_rest_because": [],
+  "not_read": [],
+  "date_utc": "2026-12-06T12:50:08Z",
+  "commit": "f931467e8b42807d93650e67380cd74606d9db0e",
+  "tree_changes": {
+    "start": [],
+    "end": []
+  },
+  "integrity_problems": [],
+  "command": "cargo run --manifest-path bench/prep-commandes-socket/Cargo.toml --target-dir target/bench/prep-commandes-socket --",
+  "environment": {
+    "T3DD_PREP_SOCKET_FORMS": "a"
+  },
+  "machine": {
+    "model": "Mac14,6",
+    "chip": "Apple M2 Max",
+    "performance_cores": "8",
+    "efficiency_cores": "4",
+    "memory_bytes": "103079215104",
+    "os": {
+      "name": "macOS",
+      "version": "27.2.1",
+      "build": "26B131"
+    }
+  },
+  "settings": {
+    "load_limit_percent": 400,
+    "load_limit_setting": "auto",
+    "core_levels": {
+      "logical_cores": [
+        8,
+        4
+      ],
+      "read_with": "sysctl hw.nperflevels, hw.perflevel<n>.logicalcpu"
+    },
+    "wait_limit_seconds": 600,
+    "poll_seconds": 10,
+    "cooldown_seconds": 60,
+    "allow_compilers": false,
+    "compilers": [
+      "rustc",
+      "cargo",
+      "clippy-driver"
+    ],
+    "tools": [
+      "xtask"
+    ],
+    "listed_processes": 7,
+    "thermal_pressure_limit": 0,
+    "same_level_percent": 10,
+    "clock_step_changes": 1000,
+    "noise_iqr_permille": 2000
+  },
+  "measured_programs": [
+    "prep-commandes-socket-timed"
+  ],
+  "bench_settings": {
+    "forms": [
+      "a"
+    ],
+    "transports": [
+      "unix",
+      "tcp"
+    ],
+    "sizes": [
+      256,
+      4096,
+      65536,
+      4194304
+    ],
+    "round_trips": 10000,
+    "warmup": 200,
+    "clients": [
+      1,
+      4
+    ],
+    "hops": [
+      1,
+      2
+    ],
+    "saturated_sizes": [
+      256,
+      4096
+    ],
+    "saturated_round_trips": 10000,
+    "load_threads": "auto",
+    "server_class": "economy",
+    "relay_class": "unset",
+    "max_connections": 4,
+    "max_frame_bytes": 67108864,
+    "read_buffer_bytes": 65536,
+    "checked_round_trips": 200,
+    "connect_tries": 1000,
+    "connect_pause_ms": 2,
+    "runs": 3,
+    "seed": 20261117,
+    "sim_rate_hz": 120,
+    "temporary_folder": "<temp>",
+    "build_environment": {
+      "CARGO_HOME": "<home>/.cargo",
+      "RUSTUP_TOOLCHAIN": "1.100.0-aarch64-apple-darwin"
+    },
+    "cpu_level": {
+      "host": "aarch64-apple-darwin",
+      "level": "apple-m2",
+      "target_arch": "aarch64",
+      "target_features": [
+        "aes",
+        "bf16",
+        "bti",
+        "crc",
+        "dit",
+        "dotprod",
+        "dpb",
+        "dpb2",
+        "fcma",
+        "fhm",
+        "flagm",
+        "fp16",
+        "frintts",
+        "i8mm",
+        "jsconv",
+        "lor",
+        "lse",
+        "neon",
+        "paca",
+        "pacg",
+        "pan",
+        "pmuv3",
+        "ras",
+        "rcpc",
+        "rcpc2",
+        "rdm",
+        "sb",
+        "sha2",
+        "sha3",
+        "ssbs",
+        "vh"
+      ],
+      "level_target_features": [
+        "aes",
+        "bf16",
+        "bti",
+        "crc",
+        "dit",
+        "dotprod",
+        "dpb",
+        "dpb2",
+        "fcma",
+        "fhm",
+        "flagm",
+        "fp16",
+        "frintts",
+        "i8mm",
+        "jsconv",
+        "lor",
+        "lse",
+        "neon",
+        "paca",
+        "pacg",
+        "pan",
+        "pmuv3",
+        "ras",
+        "rcpc",
+        "rcpc2",
+        "rdm",
+        "sb",
+        "sha2",
+        "sha3",
+        "ssbs",
+        "vh"
+      ],
+      "feature_gap": [],
+      "default_target_features": [
+        "aes",
+        "crc",
+        "dit",
+        "dotprod",
+        "dpb",
+        "dpb2",
+        "fcma",
+        "fhm",
+        "flagm",
+        "fp16",
+        "frintts",
+        "jsconv",
+        "lor",
+        "lse",
+        "neon",
+        "paca",
+        "pacg",
+        "pan",
+        "pmuv3",
+        "ras",
+        "rcpc",
+        "rcpc2",
+        "rdm",
+        "sb",
+        "sha2",
+        "sha3",
+        "ssbs",
+        "vh"
+      ],
+      "host_read_with": "rustc -vV (the line host:)",
+      "level_read_with": "rustc --print target-cpus (what native stands for)",
+      "native_features_read_with": "rustc --print cfg -C target-cpu=native (the features detected on this machine)",
+      "level_features_read_with": "rustc --print cfg -C target-cpu=<level> (target_arch and target_feature)",
+      "default_features_read_with": "rustc --print cfg (no target-cpu: the default level)",
+      "read_in": "the root of the repository (its toolchain)"
+    }
+  },
+  "wait": {
+    "waited_seconds": 0,
+    "load_percent_at_start": 218,
+    "quiet": true
+  },
+  "conditions": {
+    "before": {
+      "load_percent": 218,
+      "load_averages_1_5_15_minutes": [
+        7.87,
+        8.47,
+        20.34
+      ],
+      "thermal_pressure_level": 0,
+      "thermal_pressure_unread": null,
+      "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+      "thermal_zones": null,
+      "power": [
+        "Now drawing from 'AC Power'",
+        " -InternalBattery-0 (id=38797411)\t100%; charged; 0:00 remaining present: true"
+      ],
+      "energy_mode": [
+        " powermode            2"
+      ],
+      "thermal": [
+        "Note: No thermal warning level has been recorded",
+        "Note: No performance warning level has been recorded",
+        "Note: No CPU power status has been recorded"
+      ],
+      "busiest_processes": [
+        "135.1 node",
+        "37.3 com.apple.Virtualization.VirtualMachine",
+        "14.0 Warp.app",
+        "11.5 WindowServer",
+        "4.3 WallpaperSonomaExtension",
+        "3.5 Docker.app",
+        "2.9 claude"
+      ],
+      "compilers_running": [],
+      "benches_or_measured_programs_running": []
+    },
+    "after": {
+      "load_percent": 131,
+      "load_averages_1_5_15_minutes": [
+        5.7,
+        8.64,
+        14.07
+      ],
+      "thermal_pressure_level": 0,
+      "thermal_pressure_unread": null,
+      "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+      "thermal_zones": null,
+      "power": [
+        "Now drawing from 'AC Power'",
+        " -InternalBattery-0 (id=38797411)\t100%; charged; 0:00 remaining present: true"
+      ],
+      "energy_mode": [
+        " powermode            2"
+      ],
+      "thermal": [
+        "Note: No thermal warning level has been recorded",
+        "Note: No performance warning level has been recorded",
+        "Note: No CPU power status has been recorded"
+      ],
+      "busiest_processes": [
+        "86.9 prep-commandes-socket",
+        "48.8 node",
+        "26.5 com.apple.Virtualization.VirtualMachine",
+        "16.8 Docker.app",
+        "10.9 WindowServer",
+        "8.1 WallpaperSonomaExtension",
+        "3.4 mDNSResponder"
+      ],
+      "compilers_running": [],
+      "benches_or_measured_programs_running": []
+    }
+  },
+  "compiler_or_cargo_running": {
+    "before": [],
+    "after": []
+  },
+  "seconds": {
+    "build_cooldown_and_wait": 68.648361208,
+    "run": 1334.9178655
+  },
+  "result": {
+    "toolchain": {
+      "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: aarch64-apple-darwin\nrelease: 1.100.0\nLLVM version: 23.1.5",
+      "cargo": "cargo 1.100.0 (3acc79c0c 2026-11-05)"
+    },
+    "resolved_versions": [
+      {
+        "name": "gdt-cpus",
+        "version": "0.2606.1",
+        "license": "MIT OR Apache-2.0"
+      },
+      {
+        "name": "mio",
+        "version": "1.2.5",
+        "license": "MIT"
+      },
+      {
+        "name": "nix",
+        "version": "0.32.0",
+        "license": "MIT"
+      },
+      {
+        "name": "serde_json",
+        "version": "1.0.154",
+        "license": "MIT OR Apache-2.0"
+      },
+      {
+        "name": "tokio",
+        "version": "1.54.1",
+        "license": "MIT"
+      }
+    ],
+    "build": {
+      "name": "timed",
+      "build": "cargo build --release --locked --manifest-path bench/prep-commandes-socket/timed/Cargo.toml --target-dir target/bench/prep-commandes-socket-timed --config 'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]' --config profile.release.opt-level=3 --config 'profile.release.lto=\"fat\"' --config profile.release.codegen-units=1 --config 'profile.release.panic=\"abort\"' --config profile.release.debug-assertions=false --config profile.release.overflow-checks=false --config profile.release.incremental=false",
+      "described": {
+        "debug_assertions": false,
+        "counts_allocations": false,
+        "target_arch": "aarch64",
+        "target_features": {
+          "neon": true,
+          "bf16": true,
+          "i8mm": true,
+          "sse2": false,
+          "sse4.2": false,
+          "avx2": false,
+          "fma": false,
+          "avx512f": false
+        },
+        "clock_read_ns": 0,
+        "logical_cores": 12,
+        "pid": 79964,
+        "clock_resolution_ns": 41.66700100300903
+      }
+    },
+    "describe": {
+      "debug_assertions": false,
+      "counts_allocations": false,
+      "target_arch": "aarch64",
+      "target_features": {
+        "neon": true,
+        "bf16": true,
+        "i8mm": true,
+        "sse2": false,
+        "sse4.2": false,
+        "avx2": false,
+        "fma": false,
+        "avx512f": false
+      },
+      "clock_read_ns": 41,
+      "logical_cores": 12,
+      "pid": 80756,
+      "clock_resolution_ns": 41.666666666666664
+    },
+    "load_threads": 12,
+    "noise_rule": "DEC-103, the noise rule of bench_runner between two medians (noise_gap), the step of the clock given: a gap is read only past 2 times the larger interquartile range of the two; otherwise: in the noise; both ranges zero and the gap under 1.5 steps of the clock: below the clock's resolution; the step is describe.clock_resolution_ns, read, among the verdicts, only by those of the control series of prep-commandes-reveil (the dec_130 of each rate, by class_beyond_noise), and by its share_of_blocks_under_one_clock_step; the verdicts of noise_verdict and noise_gap_of read no step of the clock: no clock's case",
+    "runs": [
+      {
+        "label": "timed",
+        "run": 0,
+        "seconds": 538.762851875,
+        "conditions_after": {
+          "load_percent": 879,
+          "load_averages_1_5_15_minutes": [
+            56.08,
+            25.57,
+            22.03
+          ],
+          "thermal_pressure_level": 0,
+          "thermal_pressure_unread": null,
+          "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+          "thermal_zones": null,
+          "power": [
+            "Now drawing from 'AC Power'",
+            " -InternalBattery-0 (id=38797411)\t100%; charged; 0:00 remaining present: true"
+          ],
+          "energy_mode": [
+            " powermode            2"
+          ],
+          "thermal": [
+            "Note: No thermal warning level has been recorded",
+            "Note: No performance warning level has been recorded",
+            "Note: No CPU power status has been recorded"
+          ],
+          "busiest_processes": [
+            "200.7 com.apple.Virtualization.VirtualMachine",
+            "150.3 node",
+            "114.9 node",
+            "103.6 node",
+            "87.7 node",
+            "86.6 node",
+            "81.7 node"
+          ],
+          "compilers_running": [],
+          "benches_or_measured_programs_running": []
+        }
+      },
+      {
+        "label": "timed",
+        "run": 1,
+        "seconds": 471.221631333,
+        "conditions_after": {
+          "load_percent": 116,
+          "load_averages_1_5_15_minutes": [
+            10.13,
+            14.66,
+            18.04
+          ],
+          "thermal_pressure_level": 0,
+          "thermal_pressure_unread": null,
+          "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+          "thermal_zones": null,
+          "power": [
+            "Now drawing from 'AC Power'",
+            " -InternalBattery-0 (id=38797411)\t100%; charged; 0:00 remaining present: true"
+          ],
+          "energy_mode": [
+            " powermode            2"
+          ],
+          "thermal": [
+            "Note: No thermal warning level has been recorded",
+            "Note: No performance warning level has been recorded",
+            "Note: No CPU power status has been recorded"
+          ],
+          "busiest_processes": [
+            "50.8 node",
+            "31.2 com.apple.Virtualization.VirtualMachine",
+            "15.9 prep-commandes-socket",
+            "10.5 WindowServer",
+            "7.8 Warp.app",
+            "5.7 WallpaperSonomaExtension",
+            "3.9 Docker.app"
+          ],
+          "compilers_running": [],
+          "benches_or_measured_programs_running": []
+        }
+      },
+      {
+        "label": "timed",
+        "run": 2,
+        "seconds": 323.900812084,
+        "conditions_after": {
+          "load_percent": 101,
+          "load_averages_1_5_15_minutes": [
+            6.02,
+            8.75,
+            14.14
+          ],
+          "thermal_pressure_level": 0,
+          "thermal_pressure_unread": null,
+          "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+          "thermal_zones": null,
+          "power": [
+            "Now drawing from 'AC Power'",
+            " -InternalBattery-0 (id=38797411)\t100%; charged; 0:00 remaining present: true"
+          ],
+          "energy_mode": [
+            " powermode            2"
+          ],
+          "thermal": [
+            "Note: No thermal warning level has been recorded",
+            "Note: No performance warning level has been recorded",
+            "Note: No CPU power status has been recorded"
+          ],
+          "busiest_processes": [
+            "58.1 node",
+            "14.4 com.apple.Virtualization.VirtualMachine",
+            "11.3 WindowServer",
+            "7.7 WallpaperSonomaExtension",
+            "2.8 Warp.app",
+            "2.8 VTDecoderXPCService",
+            "1.1 Docker.app"
+          ],
+          "compilers_running": [],
+          "benches_or_measured_programs_running": []
+        }
+      }
+    ],
+    "rules": {
+      "a_forms": {
+        "rule": "a form holds if, for 256 bytes, one client then 4, one hop, its round trip is at most 100 µs at the 50th percentile and 500 µs at the 99th; under saturated cores, a form whose 99th percentile at 256 bytes is not under one step (1 / frame.sim.rate_hz) is set aside",
+        "transport_read": "the verdicts (a) and (c) read the socket of the Unix domain, the host's under macOS and Linux in the design; the TCP series are published beside, without a verdict (they inform on Windows, not measured here); the verdict (b) compares the two transports",
+        "forms": [
+          {
+            "form": "a",
+            "budget_256_bytes_on_unix": [
+              {
+                "series": "idle/a/unix/1hop/1c/256",
+                "p50_ns": 8708.0,
+                "p99_ns": 19042.41000000001,
+                "holds": true
+              },
+              {
+                "series": "idle/a/unix/1hop/4c/256",
+                "p50_ns": 24958.0,
+                "p99_ns": 45959.41000000008,
+                "holds": true
+              }
+            ],
+            "holds_the_budget_on_unix": true,
+            "published_256_bytes": [
+              {
+                "series": "idle/a/tcp/1hop/1c/256",
+                "p50_ns": 22667.0,
+                "p99_ns": 183459.67000000004
+              },
+              {
+                "series": "idle/a/tcp/1hop/4c/256",
+                "p50_ns": 46000.0,
+                "p99_ns": 171125.84000000017
+              }
+            ],
+            "saturated_256_bytes_on_unix": {
+              "series": "saturated/a/unix/1hop/1c/256",
+              "p50_ns": 6083.0,
+              "p99_ns": 4012155.920000002,
+              "max_ns": 103361917.0,
+              "under_one_step": true
+            },
+            "step_ns": 8333333.333333333,
+            "kept_under_saturated_cores_on_unix": true,
+            "saturated_256_bytes_published": [
+              {
+                "series": "saturated/a/tcp/1hop/1c/256",
+                "p50_ns": 50333.5,
+                "p99_ns": 44073320.830000065,
+                "max_ns": 208150167.0
+              }
+            ]
+          },
+          {
+            "form": "b",
+            "budget_256_bytes_on_unix": [
+              {
+                "series": "idle/b/unix/1hop/1c/256",
+                "verdict": "not measured"
+              },
+              {
+                "series": "idle/b/unix/1hop/4c/256",
+                "verdict": "not measured"
+              }
+            ],
+            "holds_the_budget_on_unix": "not measured",
+            "published_256_bytes": [
+              {
+                "series": "idle/b/tcp/1hop/1c/256",
+                "measured": false
+              },
+              {
+                "series": "idle/b/tcp/1hop/4c/256",
+                "measured": false
+              }
+            ],
+            "saturated_256_bytes_on_unix": {
+              "series": "saturated/b/unix/1hop/1c/256",
+              "verdict": "not measured"
+            },
+            "step_ns": 8333333.333333333,
+            "kept_under_saturated_cores_on_unix": "not measured",
+            "saturated_256_bytes_published": [
+              {
+                "series": "saturated/b/tcp/1hop/1c/256",
+                "measured": false
+              }
+            ]
+          },
+          {
+            "form": "c",
+            "budget_256_bytes_on_unix": [
+              {
+                "series": "idle/c/unix/1hop/1c/256",
+                "verdict": "not measured"
+              },
+              {
+                "series": "idle/c/unix/1hop/4c/256",
+                "verdict": "not measured"
+              }
+            ],
+            "holds_the_budget_on_unix": "not measured",
+            "published_256_bytes": [
+              {
+                "series": "idle/c/tcp/1hop/1c/256",
+                "measured": false
+              },
+              {
+                "series": "idle/c/tcp/1hop/4c/256",
+                "measured": false
+              }
+            ],
+            "saturated_256_bytes_on_unix": {
+              "series": "saturated/c/unix/1hop/1c/256",
+              "verdict": "not measured"
+            },
+            "step_ns": 8333333.333333333,
+            "kept_under_saturated_cores_on_unix": "not measured",
+            "saturated_256_bytes_published": [
+              {
+                "series": "saturated/c/tcp/1hop/1c/256",
+                "measured": false
+              }
+            ]
+          }
+        ]
+      },
+      "b_unix_or_tcp": {
+        "rule": "DEC-130: no threshold between two measured options; read on the medians: TCP is taken if it is faster than the Unix domain beyond the noise (DEC-103, the noise rule of bench_runner between two medians (noise_gap), no step of the clock given: a gap is read only past 2 times the larger interquartile range of the two; otherwise: in the noise), one client, one hop, at 256 bytes and at 64 KiB: faster at one size and not slower at the other gives tcp; faster at one size and slower at the other gives mixed (each option wins a size: combine before choosing); otherwise the Unix domain stays (a gap in the noise keeps it, and is measured again); a size not measured on either transport gives `not measured`",
+        "p99": "published beside each verdict, without a verdict: a 99th percentile has no interquartile range, the noise rule does not read it, and the demand gives rule (b) no absolute budget (« Conditions », point 3)",
+        "design": "the design (commandes.md §3.9.1) keeps the Unix domain for security alone, the peer check (a peer of another user refused before any exchange, which TCP does not allow), whatever this verdict; it is the architect's, not the rule's",
+        "forms": [
+          {
+            "form": "a",
+            "sizes": [
+              {
+                "bytes": 256,
+                "tcp_p50_ns": 22667.0,
+                "unix_p50_ns": 8708.0,
+                "tcp_iqr_ns": 9541.25,
+                "unix_iqr_ns": 2709.0,
+                "tcp_p99_ns": 183459.67000000004,
+                "unix_p99_ns": 19042.41000000001,
+                "verdict": "in the noise"
+              },
+              {
+                "bytes": 65536,
+                "tcp_p50_ns": 37416.0,
+                "unix_p50_ns": 94937.5,
+                "tcp_iqr_ns": 7541.0,
+                "unix_iqr_ns": 24219.25,
+                "tcp_p99_ns": 97710.08000000005,
+                "unix_p99_ns": 1027862.5800000007,
+                "verdict": "tcp faster"
+              }
+            ],
+            "choice": "tcp"
+          },
+          {
+            "form": "b",
+            "sizes": [
+              {
+                "bytes": 256,
+                "tcp_p50_ns": null,
+                "unix_p50_ns": null,
+                "tcp_iqr_ns": null,
+                "unix_iqr_ns": null,
+                "tcp_p99_ns": null,
+                "unix_p99_ns": null,
+                "verdict": "not measured"
+              },
+              {
+                "bytes": 65536,
+                "tcp_p50_ns": null,
+                "unix_p50_ns": null,
+                "tcp_iqr_ns": null,
+                "unix_iqr_ns": null,
+                "tcp_p99_ns": null,
+                "unix_p99_ns": null,
+                "verdict": "not measured"
+              }
+            ],
+            "choice": "not measured"
+          },
+          {
+            "form": "c",
+            "sizes": [
+              {
+                "bytes": 256,
+                "tcp_p50_ns": null,
+                "unix_p50_ns": null,
+                "tcp_iqr_ns": null,
+                "unix_iqr_ns": null,
+                "tcp_p99_ns": null,
+                "unix_p99_ns": null,
+                "verdict": "not measured"
+              },
+              {
+                "bytes": 65536,
+                "tcp_p50_ns": null,
+                "unix_p50_ns": null,
+                "tcp_iqr_ns": null,
+                "unix_iqr_ns": null,
+                "tcp_p99_ns": null,
+                "unix_p99_ns": null,
+                "verdict": "not measured"
+              }
+            ],
+            "choice": "not measured"
+          }
+        ]
+      },
+      "c_relay": {
+        "rule": "the relay is kept if the hop it adds (99th percentile of two hops less that of one, one client) costs at most 200 µs for 256 bytes and 2 ms for 64 KiB; otherwise the design is amended",
+        "transport_read": "the verdicts (a) and (c) read the socket of the Unix domain, the host's under macOS and Linux in the design; the TCP series are published beside, without a verdict (they inform on Windows, not measured here); the verdict (b) compares the two transports",
+        "forms": [
+          {
+            "form": "a",
+            "on_unix": [
+              {
+                "bytes": 256,
+                "added_p50_ns": 10542.0,
+                "added_p99_ns": 20000.420000000006,
+                "limit_p99_ns": 200000.0,
+                "within_limit": true
+              },
+              {
+                "bytes": 65536,
+                "added_p50_ns": 131145.5,
+                "added_p99_ns": 1504160.8400000064,
+                "limit_p99_ns": 2000000.0,
+                "within_limit": true
+              }
+            ],
+            "relay_kept_on_unix": true,
+            "published": [
+              {
+                "transport": "unix",
+                "bytes": 4096,
+                "added_p50_ns": 12791.0,
+                "added_p99_ns": 15500.420000000006
+              },
+              {
+                "transport": "unix",
+                "bytes": 4194304,
+                "added_p50_ns": 8322937.0,
+                "added_p99_ns": 51186420.26999999
+              },
+              {
+                "transport": "tcp",
+                "bytes": 256,
+                "added_p50_ns": 20875.0,
+                "added_p99_ns": 55896.250000000466
+              },
+              {
+                "transport": "tcp",
+                "bytes": 4096,
+                "added_p50_ns": 21291.0,
+                "added_p99_ns": 83583.85000000003
+              },
+              {
+                "transport": "tcp",
+                "bytes": 65536,
+                "added_p50_ns": 36042.0,
+                "added_p99_ns": 71099.42000000033
+              },
+              {
+                "transport": "tcp",
+                "bytes": 4194304,
+                "added_p50_ns": 879750.0,
+                "added_p99_ns": 5105678.070000009
+              }
+            ]
+          },
+          {
+            "form": "b",
+            "on_unix": [
+              {
+                "bytes": 256,
+                "limit_p99_ns": 200000.0,
+                "verdict": "not measured"
+              },
+              {
+                "bytes": 65536,
+                "limit_p99_ns": 2000000.0,
+                "verdict": "not measured"
+              }
+            ],
+            "relay_kept_on_unix": "not measured",
+            "published": [
+              {
+                "transport": "unix",
+                "bytes": 4096,
+                "measured": false
+              },
+              {
+                "transport": "unix",
+                "bytes": 4194304,
+                "measured": false
+              },
+              {
+                "transport": "tcp",
+                "bytes": 256,
+                "measured": false
+              },
+              {
+                "transport": "tcp",
+                "bytes": 4096,
+                "measured": false
+              },
+              {
+                "transport": "tcp",
+                "bytes": 65536,
+                "measured": false
+              },
+              {
+                "transport": "tcp",
+                "bytes": 4194304,
+                "measured": false
+              }
+            ]
+          },
+          {
+            "form": "c",
+            "on_unix": [
+              {
+                "bytes": 256,
+                "limit_p99_ns": 200000.0,
+                "verdict": "not measured"
+              },
+              {
+                "bytes": 65536,
+                "limit_p99_ns": 2000000.0,
+                "verdict": "not measured"
+              }
+            ],
+            "relay_kept_on_unix": "not measured",
+            "published": [
+              {
+                "transport": "unix",
+                "bytes": 4096,
+                "measured": false
+              },
+              {
+                "transport": "unix",
+                "bytes": 4194304,
+                "measured": false
+              },
+              {
+                "transport": "tcp",
+                "bytes": 256,
+                "measured": false
+              },
+              {
+                "transport": "tcp",
+                "bytes": 4096,
+                "measured": false
+              },
+              {
+                "transport": "tcp",
+                "bytes": 65536,
+                "measured": false
+              },
+              {
+                "transport": "tcp",
+                "bytes": 4194304,
+                "measured": false
+              }
+            ]
+          }
+        ]
+      },
+      "form_comparisons": []
+    },
+    "series": [
+      {
+        "id": "idle/a/unix/1hop/1c/256",
+        "info": {
+          "form": "a",
+          "transport": "unix",
+          "hops": 1,
+          "clients": 1,
+          "bytes": 256,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 10000,
+          "answers_compared": 1200,
+          "answers_differing": 0,
+          "host_user_ns": 9445000,
+          "host_system_ns": 51507000,
+          "host_voluntary_switches": 10002,
+          "host_involuntary_switches": 10859
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 10000,
+            "min": 5459.0,
+            "p50": 8708.0,
+            "q1": 7708.0,
+            "q3": 10417.0,
+            "iqr": 2709.0,
+            "p99": 19042.41000000001,
+            "p999": 26083.0,
+            "max": 59250.0,
+            "mean": 9332.0256
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 1.0002,
+          "involuntary_switches": 1.0859,
+          "cpu_ns": 6095.2,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/unix/2hop/1c/256",
+        "info": {
+          "form": "a",
+          "transport": "unix",
+          "hops": 2,
+          "clients": 1,
+          "bytes": 256,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 10000,
+          "answers_compared": 1200,
+          "answers_differing": 0,
+          "host_user_ns": 10487000,
+          "host_system_ns": 68466000,
+          "host_voluntary_switches": 10003,
+          "host_involuntary_switches": 10895
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 10000,
+            "min": 12125.0,
+            "p50": 19250.0,
+            "q1": 17833.0,
+            "q3": 22500.0,
+            "iqr": 4667.0,
+            "p99": 39042.830000000016,
+            "p999": 54667.583000000115,
+            "max": 115542.0,
+            "mean": 20812.7179
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 1.0003,
+          "involuntary_switches": 1.0895,
+          "cpu_ns": 7895.3,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/unix/1hop/4c/256",
+        "info": {
+          "form": "a",
+          "transport": "unix",
+          "hops": 1,
+          "clients": 4,
+          "bytes": 256,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 40000,
+          "answers_compared": 4800,
+          "answers_differing": 0,
+          "host_user_ns": 62850000,
+          "host_system_ns": 406223000,
+          "host_voluntary_switches": 39945,
+          "host_involuntary_switches": 16315
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 40000,
+            "min": 6333.0,
+            "p50": 24958.0,
+            "q1": 21250.0,
+            "q3": 28625.0,
+            "iqr": 7375.0,
+            "p99": 45959.41000000008,
+            "p999": 59333.041999999856,
+            "max": 83416.0,
+            "mean": 25251.211
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 0.998625,
+          "involuntary_switches": 0.407875,
+          "cpu_ns": 11726.825,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/unix/2hop/4c/256",
+        "info": {
+          "form": "a",
+          "transport": "unix",
+          "hops": 2,
+          "clients": 4,
+          "bytes": 256,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 40000,
+          "answers_compared": 4800,
+          "answers_differing": 0,
+          "host_user_ns": 55311000,
+          "host_system_ns": 380663000,
+          "host_voluntary_switches": 39998,
+          "host_involuntary_switches": 26894
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 40000,
+            "min": 13292.0,
+            "p50": 42125.0,
+            "q1": 36958.0,
+            "q3": 46510.25,
+            "iqr": 9552.25,
+            "p99": 68667.0,
+            "p999": 102416.16799999942,
+            "max": 218959.0,
+            "mean": 41737.164575
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 0.99995,
+          "involuntary_switches": 0.67235,
+          "cpu_ns": 10899.35,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/unix/1hop/1c/4096",
+        "info": {
+          "form": "a",
+          "transport": "unix",
+          "hops": 1,
+          "clients": 1,
+          "bytes": 4096,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 10000,
+          "answers_compared": 1200,
+          "answers_differing": 0,
+          "host_user_ns": 11252000,
+          "host_system_ns": 64699000,
+          "host_voluntary_switches": 10001,
+          "host_involuntary_switches": 12921
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 10000,
+            "min": 6041.0,
+            "p50": 9667.0,
+            "q1": 8583.0,
+            "q3": 12791.25,
+            "iqr": 4208.25,
+            "p99": 25667.41000000001,
+            "p999": 33959.58300000032,
+            "max": 40625.0,
+            "mean": 11206.4637
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 1.0001,
+          "involuntary_switches": 1.2921,
+          "cpu_ns": 7595.099999999999,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/unix/2hop/1c/4096",
+        "info": {
+          "form": "a",
+          "transport": "unix",
+          "hops": 2,
+          "clients": 1,
+          "bytes": 4096,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 10000,
+          "answers_compared": 1200,
+          "answers_differing": 0,
+          "host_user_ns": 10958000,
+          "host_system_ns": 77311000,
+          "host_voluntary_switches": 10003,
+          "host_involuntary_switches": 13727
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 10000,
+            "min": 13583.0,
+            "p50": 22458.0,
+            "q1": 19916.0,
+            "q3": 25916.0,
+            "iqr": 6000.0,
+            "p99": 41167.830000000016,
+            "p999": 59750.08400000002,
+            "max": 87875.0,
+            "mean": 23562.6629
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 1.0003,
+          "involuntary_switches": 1.3727,
+          "cpu_ns": 8826.9,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/unix/1hop/4c/4096",
+        "info": {
+          "form": "a",
+          "transport": "unix",
+          "hops": 1,
+          "clients": 4,
+          "bytes": 4096,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 40000,
+          "answers_compared": 4800,
+          "answers_differing": 0,
+          "host_user_ns": 51620000,
+          "host_system_ns": 377661000,
+          "host_voluntary_switches": 39982,
+          "host_involuntary_switches": 26567
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 40000,
+            "min": 5875.0,
+            "p50": 26416.0,
+            "q1": 22208.0,
+            "q3": 32208.0,
+            "iqr": 10000.0,
+            "p99": 911920.3300000007,
+            "p999": 6635651.041998623,
+            "max": 13285292.0,
+            "mean": 67725.712425
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 0.99955,
+          "involuntary_switches": 0.664175,
+          "cpu_ns": 10732.025,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/unix/2hop/4c/4096",
+        "info": {
+          "form": "a",
+          "transport": "unix",
+          "hops": 2,
+          "clients": 4,
+          "bytes": 4096,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 40000,
+          "answers_compared": 4800,
+          "answers_differing": 0,
+          "host_user_ns": 54379000,
+          "host_system_ns": 458141000,
+          "host_voluntary_switches": 39988,
+          "host_involuntary_switches": 29375
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 40000,
+            "min": 17292.0,
+            "p50": 49958.0,
+            "q1": 44625.0,
+            "q3": 63833.0,
+            "iqr": 19208.0,
+            "p99": 782087.1700000009,
+            "p999": 5849596.708999953,
+            "max": 36283792.0,
+            "mean": 91359.373175
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 0.9997,
+          "involuntary_switches": 0.734375,
+          "cpu_ns": 12813.0,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/unix/1hop/1c/65536",
+        "info": {
+          "form": "a",
+          "transport": "unix",
+          "hops": 1,
+          "clients": 1,
+          "bytes": 65536,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 10000,
+          "answers_compared": 1200,
+          "answers_differing": 0,
+          "host_user_ns": 31190000,
+          "host_system_ns": 569717000,
+          "host_voluntary_switches": 151141,
+          "host_involuntary_switches": 33854
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 10000,
+            "min": 53292.0,
+            "p50": 94937.5,
+            "q1": 87614.75,
+            "q3": 111834.0,
+            "iqr": 24219.25,
+            "p99": 1027862.5800000007,
+            "p999": 7462140.791000131,
+            "max": 15651458.0,
+            "mean": 151272.5548
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 15.1141,
+          "involuntary_switches": 3.3854,
+          "cpu_ns": 60090.7,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/unix/2hop/1c/65536",
+        "info": {
+          "form": "a",
+          "transport": "unix",
+          "hops": 2,
+          "clients": 1,
+          "bytes": 65536,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 10000,
+          "answers_compared": 1200,
+          "answers_differing": 0,
+          "host_user_ns": 38032000,
+          "host_system_ns": 659678000,
+          "host_voluntary_switches": 157308,
+          "host_involuntary_switches": 28197
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 10000,
+            "min": 127042.0,
+            "p50": 226083.0,
+            "q1": 204791.75,
+            "q3": 375562.5,
+            "iqr": 170770.75,
+            "p99": 2532023.420000007,
+            "p999": 9729739.917000236,
+            "max": 31423042.0,
+            "mean": 372777.7426
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 15.7308,
+          "involuntary_switches": 2.8197,
+          "cpu_ns": 69771.0,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/unix/1hop/4c/65536",
+        "info": {
+          "form": "a",
+          "transport": "unix",
+          "hops": 1,
+          "clients": 4,
+          "bytes": 65536,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 40000,
+          "answers_compared": 4800,
+          "answers_differing": 0,
+          "host_user_ns": 131452000,
+          "host_system_ns": 3636483000,
+          "host_voluntary_switches": 580920,
+          "host_involuntary_switches": 108008
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 40000,
+            "min": 128209.0,
+            "p50": 314479.5,
+            "q1": 261042.0,
+            "q3": 433895.75,
+            "iqr": 172853.75,
+            "p99": 1588167.0800000085,
+            "p999": 5435509.499999823,
+            "max": 15653750.0,
+            "mean": 396580.6048
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 14.523,
+          "involuntary_switches": 2.7002,
+          "cpu_ns": 94198.375,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/unix/2hop/4c/65536",
+        "info": {
+          "form": "a",
+          "transport": "unix",
+          "hops": 2,
+          "clients": 4,
+          "bytes": 65536,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 40000,
+          "answers_compared": 4800,
+          "answers_differing": 0,
+          "host_user_ns": 157385000,
+          "host_system_ns": 4007818000,
+          "host_voluntary_switches": 630061,
+          "host_involuntary_switches": 83975
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 40000,
+            "min": 219416.0,
+            "p50": 561625.0,
+            "q1": 444875.0,
+            "q3": 660593.5,
+            "iqr": 215718.5,
+            "p99": 2724883.16000001,
+            "p999": 12762813.665999925,
+            "max": 32548042.0,
+            "mean": 660609.952625
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 15.751525,
+          "involuntary_switches": 2.099375,
+          "cpu_ns": 104130.075,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/unix/1hop/1c/4194304",
+        "info": {
+          "form": "a",
+          "transport": "unix",
+          "hops": 1,
+          "clients": 1,
+          "bytes": 4194304,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 10000,
+          "answers_compared": 1200,
+          "answers_differing": 0,
+          "host_user_ns": 1017726000,
+          "host_system_ns": 35486226000,
+          "host_voluntary_switches": 9269659,
+          "host_involuntary_switches": 1002388
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 10000,
+            "min": 4118625.0,
+            "p50": 5989896.0,
+            "q1": 5503229.0,
+            "q3": 8670447.25,
+            "iqr": 3167218.25,
+            "p99": 36387775.24000003,
+            "p999": 72814553.3750002,
+            "max": 95300250.0,
+            "mean": 8408972.3549
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 926.9659,
+          "involuntary_switches": 100.2388,
+          "cpu_ns": 3650395.2,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/unix/2hop/1c/4194304",
+        "info": {
+          "form": "a",
+          "transport": "unix",
+          "hops": 2,
+          "clients": 1,
+          "bytes": 4194304,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 10000,
+          "answers_compared": 1200,
+          "answers_differing": 0,
+          "host_user_ns": 1190558000,
+          "host_system_ns": 38201382000,
+          "host_voluntary_switches": 9360708,
+          "host_involuntary_switches": 917622
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 10000,
+            "min": 9428000.0,
+            "p50": 14312833.0,
+            "q1": 13286156.0,
+            "q3": 19998302.0,
+            "iqr": 6712146.0,
+            "p99": 87574195.51000002,
+            "p999": 128835401.54200025,
+            "max": 189457666.0,
+            "mean": 19916505.1712
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 936.0708,
+          "involuntary_switches": 91.7622,
+          "cpu_ns": 3939194.0,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/unix/1hop/4c/4194304",
+        "info": {
+          "form": "a",
+          "transport": "unix",
+          "hops": 1,
+          "clients": 4,
+          "bytes": 4194304,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 40000,
+          "answers_compared": 4800,
+          "answers_differing": 0,
+          "host_user_ns": 4901921000,
+          "host_system_ns": 246488364000,
+          "host_voluntary_switches": 33370313,
+          "host_involuntary_switches": 6863732
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 40000,
+            "min": 10650208.0,
+            "p50": 26100479.0,
+            "q1": 18965333.0,
+            "q3": 32996343.75,
+            "iqr": 14031010.75,
+            "p99": 88625364.16000003,
+            "p999": 144355949.1659996,
+            "max": 233614542.0,
+            "mean": 29361607.565225
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 834.257825,
+          "involuntary_switches": 171.5933,
+          "cpu_ns": 6284757.125,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/unix/2hop/4c/4194304",
+        "info": {
+          "form": "a",
+          "transport": "unix",
+          "hops": 2,
+          "clients": 4,
+          "bytes": 4194304,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 40000,
+          "answers_compared": 4800,
+          "answers_differing": 0,
+          "host_user_ns": 5816564000,
+          "host_system_ns": 239058372000,
+          "host_voluntary_switches": 38180937,
+          "host_involuntary_switches": 3098706
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 40000,
+            "min": 19108041.0,
+            "p50": 33818354.0,
+            "q1": 31743292.0,
+            "q3": 36782989.75,
+            "iqr": 5039697.75,
+            "p99": 91134811.99000001,
+            "p999": 147694846.5839995,
+            "max": 209069416.0,
+            "mean": 36790594.026025
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 954.523425,
+          "involuntary_switches": 77.46765,
+          "cpu_ns": 6121873.399999999,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "saturated/a/unix/1hop/1c/256",
+        "info": {
+          "form": "a",
+          "transport": "unix",
+          "hops": 1,
+          "clients": 1,
+          "bytes": 256,
+          "saturated": true,
+          "load_threads": 12
+        },
+        "counters": {
+          "round_trips": 10000,
+          "answers_compared": 1200,
+          "answers_differing": 0,
+          "host_user_ns": 5562000,
+          "host_system_ns": 39097000,
+          "host_voluntary_switches": 10002,
+          "host_involuntary_switches": 17452
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 10000,
+            "min": 5375.0,
+            "p50": 6083.0,
+            "q1": 5917.0,
+            "q3": 6750.0,
+            "iqr": 833.0,
+            "p99": 4012155.920000002,
+            "p999": 57081306.37500124,
+            "max": 103361917.0,
+            "mean": 226897.4359
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 1.0002,
+          "involuntary_switches": 1.7452,
+          "cpu_ns": 4465.9,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "saturated/a/unix/1hop/1c/4096",
+        "info": {
+          "form": "a",
+          "transport": "unix",
+          "hops": 1,
+          "clients": 1,
+          "bytes": 4096,
+          "saturated": true,
+          "load_threads": 12
+        },
+        "counters": {
+          "round_trips": 10000,
+          "answers_compared": 1200,
+          "answers_differing": 0,
+          "host_user_ns": 5954000,
+          "host_system_ns": 46046000,
+          "host_voluntary_switches": 10001,
+          "host_involuntary_switches": 16303
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 10000,
+            "min": 5958.0,
+            "p50": 6708.0,
+            "q1": 6500.0,
+            "q3": 9166.0,
+            "iqr": 2666.0,
+            "p99": 8441636.340000004,
+            "p999": 82299886.66700004,
+            "max": 171148833.0,
+            "mean": 384419.6448
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 1.0001,
+          "involuntary_switches": 1.6303,
+          "cpu_ns": 5200.0,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/tcp/1hop/1c/256",
+        "info": {
+          "form": "a",
+          "transport": "tcp",
+          "hops": 1,
+          "clients": 1,
+          "bytes": 256,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 10000,
+          "answers_compared": 1200,
+          "answers_differing": 0,
+          "host_user_ns": 12471000,
+          "host_system_ns": 106838000,
+          "host_voluntary_switches": 10001,
+          "host_involuntary_switches": 12444
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 10000,
+            "min": 15166.0,
+            "p50": 22667.0,
+            "q1": 20458.75,
+            "q3": 30000.0,
+            "iqr": 9541.25,
+            "p99": 183459.67000000004,
+            "p999": 3001813.66800003,
+            "max": 9452625.0,
+            "mean": 41328.9046
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 1.0001,
+          "involuntary_switches": 1.2444,
+          "cpu_ns": 11930.9,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/tcp/2hop/1c/256",
+        "info": {
+          "form": "a",
+          "transport": "tcp",
+          "hops": 2,
+          "clients": 1,
+          "bytes": 256,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 10000,
+          "answers_compared": 1200,
+          "answers_differing": 0,
+          "host_user_ns": 14366000,
+          "host_system_ns": 117999000,
+          "host_voluntary_switches": 10003,
+          "host_involuntary_switches": 15434
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 10000,
+            "min": 28375.0,
+            "p50": 43542.0,
+            "q1": 39334.0,
+            "q3": 50958.0,
+            "iqr": 11624.0,
+            "p99": 239355.9200000005,
+            "p999": 3231495.70800005,
+            "max": 14038541.0,
+            "mean": 66203.9655
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 1.0003,
+          "involuntary_switches": 1.5434,
+          "cpu_ns": 13236.5,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/tcp/1hop/4c/256",
+        "info": {
+          "form": "a",
+          "transport": "tcp",
+          "hops": 1,
+          "clients": 4,
+          "bytes": 256,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 40000,
+          "answers_compared": 4800,
+          "answers_differing": 0,
+          "host_user_ns": 63008000,
+          "host_system_ns": 599485000,
+          "host_voluntary_switches": 39978,
+          "host_involuntary_switches": 31335
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 40000,
+            "min": 16167.0,
+            "p50": 46000.0,
+            "q1": 39250.0,
+            "q3": 57792.0,
+            "iqr": 18542.0,
+            "p99": 171125.84000000017,
+            "p999": 1338506.1249995497,
+            "max": 8361917.0,
+            "mean": 57485.31275
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 0.99945,
+          "involuntary_switches": 0.783375,
+          "cpu_ns": 16562.325,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/tcp/2hop/4c/256",
+        "info": {
+          "form": "a",
+          "transport": "tcp",
+          "hops": 2,
+          "clients": 4,
+          "bytes": 256,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 40000,
+          "answers_compared": 4800,
+          "answers_differing": 0,
+          "host_user_ns": 65367000,
+          "host_system_ns": 615014000,
+          "host_voluntary_switches": 39996,
+          "host_involuntary_switches": 46787
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 40000,
+            "min": 29250.0,
+            "p50": 80625.0,
+            "q1": 69542.0,
+            "q3": 100208.0,
+            "iqr": 30666.0,
+            "p99": 279339.4100000011,
+            "p999": 1418615.5819998914,
+            "max": 3155042.0,
+            "mean": 96594.31255
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 0.9999,
+          "involuntary_switches": 1.169675,
+          "cpu_ns": 17009.525,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/tcp/1hop/1c/4096",
+        "info": {
+          "form": "a",
+          "transport": "tcp",
+          "hops": 1,
+          "clients": 1,
+          "bytes": 4096,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 10000,
+          "answers_compared": 1200,
+          "answers_differing": 0,
+          "host_user_ns": 12420000,
+          "host_system_ns": 101199000,
+          "host_voluntary_switches": 10002,
+          "host_involuntary_switches": 12686
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 10000,
+            "min": 14709.0,
+            "p50": 22292.0,
+            "q1": 20542.0,
+            "q3": 24958.0,
+            "iqr": 4416.0,
+            "p99": 57958.830000000016,
+            "p999": 114551.79100000199,
+            "max": 390750.0,
+            "mean": 24480.9915
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 1.0002,
+          "involuntary_switches": 1.2686,
+          "cpu_ns": 11361.9,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/tcp/2hop/1c/4096",
+        "info": {
+          "form": "a",
+          "transport": "tcp",
+          "hops": 2,
+          "clients": 1,
+          "bytes": 4096,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 10000,
+          "answers_compared": 1200,
+          "answers_differing": 0,
+          "host_user_ns": 14773000,
+          "host_system_ns": 120590000,
+          "host_voluntary_switches": 10001,
+          "host_involuntary_switches": 15297
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 10000,
+            "min": 30250.0,
+            "p50": 43583.0,
+            "q1": 39833.0,
+            "q3": 49750.0,
+            "iqr": 9917.0,
+            "p99": 141542.68000000005,
+            "p999": 644359.6250000392,
+            "max": 7980666.0,
+            "mean": 51847.2707
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 1.0001,
+          "involuntary_switches": 1.5297,
+          "cpu_ns": 13536.3,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/tcp/1hop/4c/4096",
+        "info": {
+          "form": "a",
+          "transport": "tcp",
+          "hops": 1,
+          "clients": 4,
+          "bytes": 4096,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 40000,
+          "answers_compared": 4800,
+          "answers_differing": 0,
+          "host_user_ns": 63768000,
+          "host_system_ns": 646619000,
+          "host_voluntary_switches": 39989,
+          "host_involuntary_switches": 32720
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 40000,
+            "min": 16000.0,
+            "p50": 48584.0,
+            "q1": 41417.0,
+            "q3": 61792.0,
+            "iqr": 20375.0,
+            "p99": 156125.4200000001,
+            "p999": 1099598.2919999475,
+            "max": 21430166.0,
+            "mean": 60493.68055
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 0.999725,
+          "involuntary_switches": 0.818,
+          "cpu_ns": 17759.675,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/tcp/2hop/4c/4096",
+        "info": {
+          "form": "a",
+          "transport": "tcp",
+          "hops": 2,
+          "clients": 4,
+          "bytes": 4096,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 40000,
+          "answers_compared": 4800,
+          "answers_differing": 0,
+          "host_user_ns": 65930000,
+          "host_system_ns": 661957000,
+          "host_voluntary_switches": 40001,
+          "host_involuntary_switches": 48563
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 40000,
+            "min": 33083.0,
+            "p50": 84333.0,
+            "q1": 73833.0,
+            "q3": 96583.25,
+            "iqr": 22750.25,
+            "p99": 203208.01,
+            "p999": 486464.24899998197,
+            "max": 7322458.0,
+            "mean": 91040.11105
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 1.000025,
+          "involuntary_switches": 1.214075,
+          "cpu_ns": 18197.175,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/tcp/1hop/1c/65536",
+        "info": {
+          "form": "a",
+          "transport": "tcp",
+          "hops": 1,
+          "clients": 1,
+          "bytes": 65536,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 10000,
+          "answers_compared": 1200,
+          "answers_differing": 0,
+          "host_user_ns": 13537000,
+          "host_system_ns": 163084000,
+          "host_voluntary_switches": 10007,
+          "host_involuntary_switches": 12313
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 10000,
+            "min": 25750.0,
+            "p50": 37416.0,
+            "q1": 33334.0,
+            "q3": 40875.0,
+            "iqr": 7541.0,
+            "p99": 97710.08000000005,
+            "p999": 182960.3750000005,
+            "max": 1076250.0,
+            "mean": 39866.7446
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 1.0007,
+          "involuntary_switches": 1.2313,
+          "cpu_ns": 17662.1,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/tcp/2hop/1c/65536",
+        "info": {
+          "form": "a",
+          "transport": "tcp",
+          "hops": 2,
+          "clients": 1,
+          "bytes": 65536,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 10000,
+          "answers_compared": 1200,
+          "answers_differing": 0,
+          "host_user_ns": 14782000,
+          "host_system_ns": 178267000,
+          "host_voluntary_switches": 10009,
+          "host_involuntary_switches": 12411
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 10000,
+            "min": 48000.0,
+            "p50": 73458.0,
+            "q1": 67375.0,
+            "q3": 80469.25,
+            "iqr": 13094.25,
+            "p99": 168809.50000000038,
+            "p999": 287135.2920000021,
+            "max": 896958.0,
+            "mean": 78381.2742
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 1.0009,
+          "involuntary_switches": 1.2411,
+          "cpu_ns": 19304.9,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/tcp/1hop/4c/65536",
+        "info": {
+          "form": "a",
+          "transport": "tcp",
+          "hops": 1,
+          "clients": 4,
+          "bytes": 65536,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 40000,
+          "answers_compared": 4800,
+          "answers_differing": 0,
+          "host_user_ns": 61910000,
+          "host_system_ns": 1032011000,
+          "host_voluntary_switches": 40008,
+          "host_involuntary_switches": 33646
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 40000,
+            "min": 27084.0,
+            "p50": 79416.5,
+            "q1": 69375.0,
+            "q3": 91000.0,
+            "iqr": 21625.0,
+            "p99": 207545.3300000007,
+            "p999": 1261929.5829999568,
+            "max": 5938667.0,
+            "mean": 88421.8059
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 1.0002,
+          "involuntary_switches": 0.84115,
+          "cpu_ns": 27348.025,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/tcp/2hop/4c/65536",
+        "info": {
+          "form": "a",
+          "transport": "tcp",
+          "hops": 2,
+          "clients": 4,
+          "bytes": 65536,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 40000,
+          "answers_compared": 4800,
+          "answers_differing": 0,
+          "host_user_ns": 64331000,
+          "host_system_ns": 1035122000,
+          "host_voluntary_switches": 40007,
+          "host_involuntary_switches": 50350
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 40000,
+            "min": 53750.0,
+            "p50": 153334.0,
+            "q1": 141375.0,
+            "q3": 163959.0,
+            "iqr": 22584.0,
+            "p99": 332459.4100000001,
+            "p999": 722549.5839999705,
+            "max": 5565208.0,
+            "mean": 157099.670575
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 1.000175,
+          "involuntary_switches": 1.25875,
+          "cpu_ns": 27486.325,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/tcp/1hop/1c/4194304",
+        "info": {
+          "form": "a",
+          "transport": "tcp",
+          "hops": 1,
+          "clients": 1,
+          "bytes": 4194304,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 10000,
+          "answers_compared": 1200,
+          "answers_differing": 0,
+          "host_user_ns": 58716000,
+          "host_system_ns": 8821749000,
+          "host_voluntary_switches": 20814,
+          "host_involuntary_switches": 64763
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 10000,
+            "min": 564375.0,
+            "p50": 908583.5,
+            "q1": 702739.5,
+            "q3": 1192427.25,
+            "iqr": 489687.75,
+            "p99": 5615953.510000012,
+            "p999": 17622203.708000273,
+            "max": 40813083.0,
+            "mean": 1189785.1395
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 2.0814,
+          "involuntary_switches": 6.4763,
+          "cpu_ns": 888046.5,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/tcp/2hop/1c/4194304",
+        "info": {
+          "form": "a",
+          "transport": "tcp",
+          "hops": 2,
+          "clients": 1,
+          "bytes": 4194304,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 10000,
+          "answers_compared": 1200,
+          "answers_differing": 0,
+          "host_user_ns": 61339000,
+          "host_system_ns": 9123844000,
+          "host_voluntary_switches": 15734,
+          "host_involuntary_switches": 64053
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 10000,
+            "min": 1144542.0,
+            "p50": 1788333.5,
+            "q1": 1389135.5,
+            "q3": 2524707.75,
+            "iqr": 1135572.25,
+            "p99": 10721631.58000002,
+            "p999": 26636453.58400004,
+            "max": 47656000.0,
+            "mean": 2411795.4059
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 1.5734,
+          "involuntary_switches": 6.4053,
+          "cpu_ns": 918518.3,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/tcp/1hop/4c/4194304",
+        "info": {
+          "form": "a",
+          "transport": "tcp",
+          "hops": 1,
+          "clients": 4,
+          "bytes": 4194304,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 40000,
+          "answers_compared": 4800,
+          "answers_differing": 0,
+          "host_user_ns": 221821000,
+          "host_system_ns": 55921376000,
+          "host_voluntary_switches": 92931,
+          "host_involuntary_switches": 287095
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 40000,
+            "min": 1134625.0,
+            "p50": 2840750.0,
+            "q1": 2654031.5,
+            "q3": 4364697.25,
+            "iqr": 1710665.75,
+            "p99": 11620183.750000011,
+            "p999": 27443882.375999257,
+            "max": 95074458.0,
+            "mean": 3729534.11205
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 2.323275,
+          "involuntary_switches": 7.177375,
+          "cpu_ns": 1403579.9249999998,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "idle/a/tcp/2hop/4c/4194304",
+        "info": {
+          "form": "a",
+          "transport": "tcp",
+          "hops": 2,
+          "clients": 4,
+          "bytes": 4194304,
+          "saturated": false,
+          "load_threads": 0
+        },
+        "counters": {
+          "round_trips": 40000,
+          "answers_compared": 4800,
+          "answers_differing": 0,
+          "host_user_ns": 250349000,
+          "host_system_ns": 48238206000,
+          "host_voluntary_switches": 52970,
+          "host_involuntary_switches": 306272
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 40000,
+            "min": 1186500.0,
+            "p50": 7131958.5,
+            "q1": 6359354.25,
+            "q3": 8675896.0,
+            "iqr": 2316541.75,
+            "p99": 24794910.42000011,
+            "p999": 53902003.49999928,
+            "max": 213123917.0,
+            "mean": 8158791.422075
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 1.32425,
+          "involuntary_switches": 7.6568,
+          "cpu_ns": 1212213.875,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "saturated/a/tcp/1hop/1c/256",
+        "info": {
+          "form": "a",
+          "transport": "tcp",
+          "hops": 1,
+          "clients": 1,
+          "bytes": 256,
+          "saturated": true,
+          "load_threads": 12
+        },
+        "counters": {
+          "round_trips": 10000,
+          "answers_compared": 1200,
+          "answers_differing": 0,
+          "host_user_ns": 11040000,
+          "host_system_ns": 145972000,
+          "host_voluntary_switches": 10002,
+          "host_involuntary_switches": 14751
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 10000,
+            "min": 13833.0,
+            "p50": 50333.5,
+            "q1": 41833.0,
+            "q3": 444343.75,
+            "iqr": 402510.75,
+            "p99": 44073320.830000065,
+            "p999": 108362712.41700195,
+            "max": 208150167.0,
+            "mean": 2424842.0644
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 1.0002,
+          "involuntary_switches": 1.4751,
+          "cpu_ns": 15701.2,
+          "poll_wakes": null
+        }
+      },
+      {
+        "id": "saturated/a/tcp/1hop/1c/4096",
+        "info": {
+          "form": "a",
+          "transport": "tcp",
+          "hops": 1,
+          "clients": 1,
+          "bytes": 4096,
+          "saturated": true,
+          "load_threads": 12
+        },
+        "counters": {
+          "round_trips": 10000,
+          "answers_compared": 1200,
+          "answers_differing": 0,
+          "host_user_ns": 12380000,
+          "host_system_ns": 179540000,
+          "host_voluntary_switches": 10003,
+          "host_involuntary_switches": 11823
+        },
+        "runs": 3,
+        "metrics": {
+          "round_trip_ns": {
+            "count": 10000,
+            "min": 16000.0,
+            "p50": 88083.5,
+            "q1": 50875.0,
+            "q3": 1229083.0,
+            "iqr": 1178208.0,
+            "p99": 42145766.67000004,
+            "p999": 109799266.83300114,
+            "max": 243151917.0,
+            "mean": 2675037.3386
+          }
+        },
+        "host_per_round_trip": {
+          "covers": "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)",
+          "voluntary_switches": 1.0003,
+          "involuntary_switches": 1.1823,
+          "cpu_ns": 19192.0,
+          "poll_wakes": null
+        }
+      }
+    ],
+    "raw_samples": "/private/tmp/claude-501/s/165536462342/scratchpad/wt/bench/resultats/brut/prep-commandes-socket/20261206T124900Z/timed-merged.json"
+  }
+}

@@ -19,7 +19,7 @@ use crate::registry::decl::{Component, ComponentSet};
 use crate::registry::error::codes;
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::TypeRegistry;
-use crate::registry::rules::{EcsFacts, EcsRules};
+use crate::registry::rules::small_page_rules;
 use crate::resource::{ResourceRead, ResourceSet};
 use crate::stage::need::{RowsAdded, WakeAt};
 use crate::stage::node::{StageNode, StageTask};
@@ -198,29 +198,13 @@ fn react(movers: Query<'_, &Speed>, added: RowsAdded<'_, Speed>) -> Result<(), E
     Ok(())
 }
 
-/// The facts of a machine of a cache of 32 KiB and pages of 4 KiB.
-pub(super) fn facts() -> EcsFacts {
-    EcsFacts {
-        l1d_bytes: Some(32 * 1024),
-        page_bytes: 4 * 1024,
-        allowed_bytes: 1 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 1 << 29,
-        max_backlog_ticks: 16,
-        step_nanos: 8_333_333,
-    }
-}
-
 /// A world of the types of the tests, of chunks of one page, `movers` entities in it.
 fn world(movers: u32) -> Result<World, EcsError> {
     let mut registry = TypeRegistry::new();
     registry.declare(&UNIT);
     registry.declare_resources(&UNIT_RESOURCES);
     let types = registry.freeze()?;
-    let mut rules = EcsRules::with_rules(facts());
-    rules.chunk_target_bytes = Some(rules.facts.page_bytes);
-    rules.chunk_min_rows = 1;
-    let mut world = World::new(&types, &rules)?;
+    let mut world = World::new(&types, &small_page_rules())?;
     world.insert_resource(Clock::default())?;
     for at in 0..movers {
         let start = Position { x: at as f32 };

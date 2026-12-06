@@ -20,7 +20,9 @@ use crate::spatial::calibrate::make_tree;
 use crate::spatial::placement::{GlobalPlacement, Placement};
 use crate::spatial::propagate::PropagationState;
 use crate::spatial::table::HierarchyTable;
-use crate::spatial::tests::shared::{DIRTY_TREES, LEVELS, Outcome, is_exact, read, rules, spawn};
+use crate::spatial::tests::shared::{
+    DIRTY_TREES, LEVELS, Outcome, is_exact, page_rules, read, spawn,
+};
 use crate::spatial::tests::{forest, keys, local, play, share_of, world};
 use crate::spatial::{SPATIAL_RESOURCES, SPATIAL_TYPES};
 use crate::{DeferredWriter, TestWorld};
@@ -823,7 +825,11 @@ fn destroy_ranked(
 
 /// A world of the module `spatial` and of the ranks of destruction, keeping its hierarchy.
 fn doomed_world() -> Result<TestWorld, EcsError> {
-    let mut world = TestWorld::new(&[&SPATIAL_TYPES, &DOOMED], &[&SPATIAL_RESOURCES], &rules())?;
+    let mut world = TestWorld::new(
+        &[&SPATIAL_TYPES, &DOOMED],
+        &[&SPATIAL_RESOURCES],
+        &page_rules(),
+    )?;
     world.keep_hierarchy()?;
     Ok(world)
 }

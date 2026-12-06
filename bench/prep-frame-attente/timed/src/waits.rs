@@ -10,10 +10,9 @@
 //! pressure of the machine is read before and after each series, so that a series that ran on a
 //! hotter machine shows it.
 
-use crate::params::Reader;
 use crate::stats;
 use crate::{NS_PER_SECOND, class, load, nanos, thread_cpu};
-use bench_runner::{Gap, SplitMix64};
+use bench_runner::{Gap, ParamsReader, SplitMix64};
 use serde_json::{Value, json};
 use spin_sleep::{SpinSleeper, SpinStrategy};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -181,7 +180,7 @@ struct Params {
     seed: u64,
 }
 
-fn params(r: &Reader) -> Result<Params, String> {
+fn params(r: &ParamsReader) -> Result<Params, String> {
     let forms = r
         .texts("forms")?
         .into_iter()
@@ -268,7 +267,7 @@ impl<'a> Waiter<'a> {
 
 /// Part A under one load: the waiting threads of the classes, born before the load threads;
 /// the relative deadlines, then the grids.
-pub fn run(r: &Reader) -> Result<(Value, Value), String> {
+pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     let p = params(r)?;
     let tick = bench_runner::clock_step_ns(p.tick_changes);
     let woken = AtomicBool::new(false);

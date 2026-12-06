@@ -108,7 +108,7 @@ fn setting_commands_reachable() -> Outcome {
             decl.name
         );
         assert!(
-            openapi.contains(&format!("/v1/commands/{}", decl.name)),
+            openapi.contains(&format!("{}{}", t3dd_command::COMMANDS_ROUTE, decl.name)),
             "{} in the OpenAPI form",
             decl.name
         );

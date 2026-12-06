@@ -470,7 +470,9 @@ impl<'w, E: Event> SystemNeed for EventInbox<'w, E> {
 }
 
 impl<'x, 'y, E: Event> SystemNeed for EventOutbox<'x, 'y, E> {
-    type State = ();
+    /// The key of `E`, found once at the construction: the node is refused on types of
+    /// another freeze, so it holds for every run.
+    type State = EventKey;
     type Item<'a, 'b>
         = EventOutbox<'a, 'b, E>
     where
@@ -482,14 +484,14 @@ impl<'x, 'y, E: Event> SystemNeed for EventOutbox<'x, 'y, E> {
             .push(AccessKey::Event(key), AccessMode::Write);
         need.accesses()
             .push(AccessKey::Structural, AccessMode::Write);
-        Ok(())
+        Ok(key)
     }
 
     fn fetch<'a, 'c: 'a, 'b: 'c>(
-        _state: &'a Self::State,
+        state: &'a Self::State,
         ctx: &'a RunCtx<'c, 'b>,
     ) -> Result<Self::Item<'a, 'b>, EcsError> {
-        Ok(EventOutbox::new(ctx.take_writer()?))
+        Ok(EventOutbox::<E>::with_key(ctx.take_writer()?, Some(*state)))
     }
 }
 
