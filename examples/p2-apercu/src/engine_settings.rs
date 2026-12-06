@@ -262,8 +262,8 @@ pub(crate) struct EngineSettings {
     /// The settings of the preview as they stand, read again after each write: a key pressed,
     /// a line of the wheel or a command reads them without a search of the registry.
     preview_now: PreviewSettings,
-    /// Where the settings of the text of the controls lie, in the order of their set.
-    text_keys: Box<[SettingKey]>,
+    /// Where the settings of the text of the controls lie, each with the field of the set it fills.
+    text_keys: Box<[(SettingKey, FieldIndex)]>,
     /// The settings of the text of the controls as they stand, read again after each write that
     /// changed one, and how many times they changed: the text of the editor follows them.
     text_now: TextValues,
@@ -310,11 +310,19 @@ impl EngineSettings {
             key_steps: found("preview.key_steps")?,
             log_lines: found("preview.log_lines")?,
         };
+        // Each setting with the field of the set its path names: one rank, a field of the set.
         let text_keys = TextValues::DECL
             .settings
             .iter()
-            .map(|setting| found(setting.name))
-            .collect::<Result<_, _>>()?;
+            .map(|setting| {
+                let field = match setting.path {
+                    [rank] => u16::try_from(*rank).ok().map(FieldIndex),
+                    _ => None,
+                };
+                let field = field.ok_or_else(|| format!("{} names no field", setting.name))?;
+                Ok((found(setting.name)?, field))
+            })
+            .collect::<Result<_, String>>()?;
         let mut settings = Self {
             registry,
             sources,
@@ -373,15 +381,16 @@ impl EngineSettings {
         self.text_version
     }
 
-    /// The settings of the text of the controls read from the registry, each into its field of
-    /// the set by its rank. A value the registry would not hold (none: never) leaves its default.
+    /// The settings of the text of the controls read from the registry, each into the field of
+    /// the set its path names. A value the registry would not hold (none: never) leaves its
+    /// default.
     fn read_text(&self) -> TextValues {
         let mut values = TextValues::default();
-        for (rank, key) in self.text_keys.iter().enumerate() {
-            if let (Ok(field), Some(value)) = (u16::try_from(rank), self.value(*key)) {
+        for (key, field) in &self.text_keys {
+            if let Some(value) = self.value(*key) {
                 // A kind that does not fit (none: the registry holds the kind declared) leaves
                 // the default.
-                let written = values.write(FieldIndex(field), value);
+                let written = values.write(*field, value);
                 debug_assert!(written.is_ok(), "the registry holds the kind declared");
             }
         }
@@ -530,7 +539,7 @@ impl EngineSettings {
             self.batch.give_back_version(version);
         }
         self.preview_now = self.read_preview();
-        if self.text_keys.contains(&key) {
+        if self.text_keys.iter().any(|(text, _)| *text == key) {
             let text = self.read_text();
             if text != self.text_now {
                 self.text_now = text;
