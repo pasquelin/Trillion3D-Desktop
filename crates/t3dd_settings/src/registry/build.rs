@@ -787,7 +787,7 @@ impl SettingsRegistry {
                 group_selector: None,
             });
         }
-        let address = core::ptr::from_ref(decl).addr();
+        let address = decl.address();
         let at = self
             .set_addresses
             .partition_point(|(held, _)| *held < address);

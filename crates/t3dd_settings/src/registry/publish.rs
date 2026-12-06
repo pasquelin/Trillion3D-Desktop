@@ -246,7 +246,7 @@ pub struct PublishedCopies {
     sets: Vec<Option<Box<dyn SettingSetValue>>>,
     changed: Vec<FieldBits>,
     /// The rank of the copy of each set, by the address of its declaration
-    /// (`declaration_address`), made as the copies are placed: a reader that names a set finds its copy without a search.
+    /// (`SettingSetDecl::address`), made as the copies are placed: a reader that names a set finds its copy without a search.
     ranks: FastMap<usize, usize>,
     /// The rank of each set whose changed bits a buffer raised, once each, since the last
     /// `clear_changed`: the next one clears these sets only, never a walk of every set. Room
@@ -286,7 +286,7 @@ impl PublishedCopies {
         }
         if let (Some(slot), Some(changed)) = (self.sets.get_mut(rank), self.changed.get_mut(rank)) {
             *changed = FieldBits::for_fields(copy.decl().settings.len());
-            self.ranks.insert(declaration_address(copy.decl()), rank);
+            self.ranks.insert(copy.decl().address(), rank);
             *slot = Some(copy);
         }
         self.touched
@@ -308,7 +308,7 @@ impl PublishedCopies {
 
     /// The rank of the copy of `set`: one read of the table, never a walk of the copies.
     fn rank_of(&self, set: &'static SettingSetDecl) -> Option<usize> {
-        self.ranks.get(&declaration_address(set)).copied()
+        self.ranks.get(&set.address()).copied()
     }
 
     /// The copy of `set`.
@@ -362,13 +362,6 @@ impl SettingsPublisher for PublishedCopies {
             }
         }
     }
-}
-
-/// The address of a declaration of a set: what tells two sets apart, the key of the table
-/// that finds the copy of a set without a search. It must stay the same rule as the one the
-/// world uses for its own table of copies (`declaration_address` in `t3dd_ecs`).
-fn declaration_address(set: &'static SettingSetDecl) -> usize {
-    core::ptr::from_ref(set).addr()
 }
 
 #[cfg(test)]
@@ -504,20 +497,6 @@ mod tests {
         };
         assert!(matches!(read(2), Some(SettingValue::Unsigned(1))));
         assert!(matches!(read(5), Some(SettingValue::Unsigned(9))));
-    }
-
-    #[test]
-    fn two_sets_have_two_identities_and_one_set_one() {
-        // The address of a declaration tells two sets apart, and gives one set the same key
-        // each time.
-        assert_eq!(
-            declaration_address(ProbeSettings::DECL),
-            declaration_address(ProbeSettings::DECL)
-        );
-        assert_ne!(
-            declaration_address(ProbeSettings::DECL),
-            declaration_address(OtherSettings::DECL)
-        );
     }
 
     #[test]
