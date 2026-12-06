@@ -4754,14 +4754,18 @@ mod tests {
         };
         assert!(!play(&mut shelves, &making), "taken while a world is made");
         assert_eq!(making.waits(thing.0, thing.1), Some(Label::RefusedMaking));
-        // Asked at each image while the pointer rests: the places are not walked again.
+        // Asked at each image while the pointer rests: the places are not walked again, and
+        // nothing is made for it.
         WALKS.with(|walks| walks.set(0));
-        for _ in 0..3 {
-            let greyed = shelves.greyed_under(&making);
-            assert_eq!(greyed, Some((thing, at)), "its bubble hangs from it");
-        }
+        let counted = allocation_counter::measure(|| {
+            for _ in 0..3 {
+                let greyed = shelves.greyed_under(&making);
+                assert_eq!(greyed, Some((thing, at)), "its bubble hangs from it");
+            }
+        });
         let walks = WALKS.with(std::cell::Cell::get);
         assert_eq!(walks, 0, "nothing laid again while nothing changes");
+        assert_eq!(counted.count_total, 0, "nothing made while nothing changes");
         // A panel short enough to scroll: scrolled a little under the pointer that stays, then
         // drawn, its bubble hangs from where the line lies now; scrolled out of view by the arrows,
         // from nowhere: a bubble then hangs only from a line come under the pointer.

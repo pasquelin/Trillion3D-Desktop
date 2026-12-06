@@ -230,8 +230,12 @@ mod tests {
         densities.ready(&main.text, 1.0);
         assert_eq!(densities.kept(), 1, "one text per density");
         main.trade(&mut densities, &mut apart);
-        let _ = main.text.width(Style::Body, words);
+        // A text laid out again makes its layout: found in the caches, nothing shaped nor made.
+        let counted = allocation_counter::measure(|| {
+            let _ = main.text.width(Style::Body, words);
+        });
         assert_eq!(main.text.shaped(), shaped, "drawn again: its caches kept");
+        assert_eq!(counted.count_total, 0, "drawn again: nothing made");
         main.trade(&mut densities, &mut apart);
         // The scale of the text changed in the main window: the text of the other density follows.
         assert!(main.text.set_text_scale(1.2));
