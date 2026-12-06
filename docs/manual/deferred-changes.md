@@ -337,7 +337,13 @@ depend on how the work was cut: the values are added by pairs, in a tree fixed b
 each row in its group; each block computes its part of the tree, and the parts are joined in
 the same tree, whatever the size of the chunks or the count of workers.
 
-The blocks of one group must come in the order of their chunks. A plan may skip chunks (a
-filtered query): the tree treats them as empty and needs no room for them. `finish` refuses
-two blocks of the same chunk, or chunks out of order (`ecs.no_such_row`), since their place
-in the tree is unknown.
+The blocks of one group must come in the order of their chunks. A plan may skip rows (a
+filtered query): the tree treats them as empty and needs no room for them. A block planned in
+the round must still write its node, even when none of its rows counts: `write_block` with an
+empty slice, or `write_block_present`. `finish` refuses, with `ecs.no_such_row`:
+
+- two blocks of the same chunk, or chunks out of order, since their place in the tree is
+  unknown;
+- a block of the round that no lot wrote;
+- a pair of archetype and group that does not rise;
+- a `finish` with no `begin` since the last one.

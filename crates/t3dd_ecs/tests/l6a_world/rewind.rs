@@ -11,8 +11,9 @@ use t3dd_ecs::{EcsError, GraphSlot, GraphSystems, SystemDecl, codes};
 use crate::runner::{Machine, Runner};
 use crate::support::{
     ADVANCE, BLOOM, COLLAPSE, CRUMBLE, HEAR_MEASURED, HEAR_MEASURED_FAILS, HEAR_RETIRED,
-    HEAR_RETIRED_FAILS, HERALD, LISTEN, Outcome, SNAG, SNAG_FAILS, SPROUT, STALL, STALL_FAILS,
-    Wrapped, flock, healths, heard, lose_one_then_fail, readers, rules, wrapped,
+    HEAR_RETIRED_FAILS, HERALD, LISTEN, Outcome, SNAG, SNAG_FAILS, SPROUT, STALL,
+    STALL_AFTER_QUIET, STALL_AFTER_QUIET_FAILS, STALL_FAILS, Wrapped, flock, healths, heard,
+    lose_one_then_fail, page_rules, readers, wrapped,
 };
 
 #[test]
@@ -29,7 +30,7 @@ fn failed_run_alone_keeps_the_queues_of_the_events() -> Outcome {
         // A system run alone fails, a parallel one or an exclusive one, as many times in a row
         // as the world keeps queues: the queues do not turn, and the event is still read,
         // nothing lost.
-        for _ in 0..rules().events_retention_steps {
+        for _ in 0..page_rules().events_retention_steps {
             assert_eq!(world.run_system_alone(system).err(), Some(EcsError::Full));
         }
         world.run(&LISTEN)?;
@@ -124,11 +125,31 @@ fn abandon_keeps_the_nodes_before_the_point_applied() -> Outcome {
 }
 
 #[test]
+fn abandon_keeps_the_nodes_before_a_quiet_point() -> Outcome {
+    let mut runner = Runner::start(0)?;
+    let world = flock(0)?.into_world();
+    let key = wrapped(&world)?;
+    // `simulate`: an inbox, which records nothing; the point after it has nothing to apply.
+    // `react`: a system fails, before the point after it.
+    let mut machine = Machine::with_phases(&mut runner, world, &[&LISTEN], &[&STALL_AFTER_QUIET])?;
+    machine.world()?.add_event(key, &Wrapped { x: 1.0 })?;
+    STALL_AFTER_QUIET_FAILS.store(true, Ordering::Release);
+    machine.play_failing(1, codes::FULL)?;
+    machine.world()?.abandon_step();
+    // The inbox, before the quiet point, keeps its run: the next step does not read the
+    // event again.
+    machine.play(1)?;
+    assert_eq!(heard(machine.world()?)?, 1);
+    machine.release()?;
+    Ok(())
+}
+
+#[test]
 fn failed_runs_in_a_row_turn_the_queues_past_their_bound() -> Outcome {
     let mut world = flock(0)?;
     let key = wrapped(&world)?;
     world.run(&LISTEN)?;
-    let bound = usize::try_from(rules().events_retention_steps)? + 1;
+    let bound = usize::try_from(page_rules().events_retention_steps)? + 1;
     let sent = 8_u64;
     for _ in 0..sent {
         world.add_event(key, &Wrapped { x: 1.0 })?;

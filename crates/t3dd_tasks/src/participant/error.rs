@@ -45,6 +45,10 @@ pub mod codes {
         pub LANE_FULL = "task.lane_full";
         /// Every case of the table of the lanes is taken (`task.max_lanes`).
         pub LANE_TABLE_FULL = "task.lane_table_full";
+        /// A lane asked with a capacity past the most this scheduler admits
+        /// (`task.max_lane_capacity`, within the address space of the target): no case taken,
+        /// nothing allocated.
+        pub LANE_TOO_LARGE = "task.lane_too_large";
         /// Every case of the table of the timers is taken (`task.max_timers`).
         pub TIMER_TABLE_FULL = "task.timer_table_full";
         /// A timer asked with a period of zero (amendment 24 point 6): a period is at least
@@ -56,6 +60,11 @@ pub mod codes {
         /// A step of a job in steps panicked: the state of the job carries it
         /// (`SteppedJobState::Failed`); no call gives it as an error.
         pub JOB_PANICKED = "task.job_panicked";
+        /// The task of the reserve waited for panicked: it ended, its place given back.
+        pub TASK_PANICKED = "task.task_panicked";
+        /// The task of the reserve waited for ended, but whether it panicked is no longer kept:
+        /// a later task of its place panicked before the wait read it.
+        pub OUTCOME_LOST = "task.outcome_lost";
         /// Every case of the table of the priming tasks is taken (`task.priming.max_entries`),
         /// or that setting is 0.
         pub PRIMING_TABLE_FULL = "task.priming_table_full";
@@ -112,10 +121,22 @@ pub enum TaskError {
     WaitOnWorker,
     /// `task.wait_taken`.
     WaitTaken,
+    /// `task.task_panicked`: the task waited for panicked.
+    TaskPanicked,
+    /// `task.outcome_lost`: the task waited for ended; whether it panicked is no longer kept.
+    OutcomeLost,
     /// `task.lane_full`.
     LaneFull,
     /// `task.lane_table_full`.
     LaneTableFull,
+    /// `task.lane_too_large`: the capacity asked of a lane, and the most admitted here.
+    LaneTooLarge {
+        /// The elements asked.
+        capacity: u32,
+        /// The most admitted: `task.max_lane_capacity`, or less where the address space of
+        /// the target holds less.
+        most: u32,
+    },
     /// `task.timer_table_full`.
     TimerTableFull,
     /// `task.timer_period_invalid`.
@@ -207,8 +228,11 @@ impl HasErrorCode for TaskError {
             Self::WaitInsideTask => codes::WAIT_INSIDE_TASK,
             Self::WaitOnWorker => codes::WAIT_ON_WORKER,
             Self::WaitTaken => codes::WAIT_TAKEN,
+            Self::TaskPanicked => codes::TASK_PANICKED,
+            Self::OutcomeLost => codes::OUTCOME_LOST,
             Self::LaneFull => codes::LANE_FULL,
             Self::LaneTableFull => codes::LANE_TABLE_FULL,
+            Self::LaneTooLarge { .. } => codes::LANE_TOO_LARGE,
             Self::TimerTableFull => codes::TIMER_TABLE_FULL,
             Self::TimerPeriodInvalid => codes::TIMER_PERIOD_INVALID,
             Self::JobTableFull => codes::JOB_TABLE_FULL,
@@ -267,6 +291,10 @@ impl fmt::Display for TaskError {
             Self::AccountsFull => f.write_str(
                 "every tag of memory is taken: the arenas of the participants have none",
             ),
+            Self::TaskPanicked => f.write_str("the task waited for panicked"),
+            Self::OutcomeLost => f.write_str(
+                "the task waited for ended, but whether it panicked is no longer kept: a later task of its place panicked first; keep the outcome in the task itself",
+            ),
             Self::WaitTaken => f.write_str(
                 "another thread already waits for this task: one waiter per task; ask `is_finished` instead",
             ),
@@ -275,6 +303,10 @@ impl fmt::Display for TaskError {
             ),
             Self::LaneTableFull => f.write_str(
                 "every case of the table of the lanes is taken (`task.max_lanes`): close a lane first",
+            ),
+            Self::LaneTooLarge { capacity, most } => write!(
+                f,
+                "a lane of {capacity} elements was asked, past the most admitted here, {most}: ask for fewer; raising `task.max_lane_capacity` helps only while it is that bound, for the address space of the target may bound lower",
             ),
             Self::TimerTableFull => f.write_str(
                 "every case of the table of the timers is taken (`task.max_timers`): disarm a timer first",

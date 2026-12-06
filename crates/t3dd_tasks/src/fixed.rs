@@ -75,6 +75,21 @@ struct PoolSlot {
     cancelled: AtomicU64,
     /// The participant that waits for the task, plus one; 0 when none.
     waiter: AtomicU64,
+    /// The generation of the last task of this slot that panicked, plus one; 0 when none. It
+    /// only grows, written on the way of a panic only, before the generation moves; held in
+    /// the margin of the line of the slot.
+    panicked: AtomicU64,
+}
+
+/// How a task of the reserve ended, as its wait reads it once the task finished.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum TaskOutcome {
+    /// It returned (or was dropped without running).
+    Returned,
+    /// It panicked.
+    Panicked,
+    /// A later task of its slot panicked before this reading: whether it did is not kept.
+    Lost,
 }
 
 /// What registering a waiter gave.
@@ -139,6 +154,7 @@ impl TaskPool {
                         generation: AtomicU64::new(0),
                         cancelled: AtomicU64::new(NOT_CANCELLED),
                         waiter: AtomicU64::new(0),
+                        panicked: AtomicU64::new(0),
                     })
                 })
                 .collect(),
@@ -224,6 +240,34 @@ impl TaskPool {
             self.free_fixed.push(slot)
         };
         usize::try_from(waiter.checked_sub(1)?).ok()
+    }
+
+    /// The task of `slot`, running, panicked: its generation, plus one, is written before
+    /// `finish` moves the generation, whose ordered add publishes it. On the way of a panic only.
+    pub(crate) fn mark_panicked(&self, slot: u32) {
+        if let Some(place) = self.place(slot) {
+            let generation = place.generation.load(Ordering::Relaxed);
+            place
+                .panicked
+                .store(generation.wrapping_add(1), Ordering::Relaxed);
+        }
+    }
+
+    /// How the task posted as `posted`, read finished before, ended: read once, at the end of a
+    /// wait, never on the path of a task. The mark is read after the generation that said the
+    /// task finished, and only grows: it holds the generation of `posted` only if that task
+    /// panicked.
+    pub(crate) fn outcome(&self, posted: Posted) -> TaskOutcome {
+        let Some(place) = self.place(posted.slot) else {
+            return TaskOutcome::Returned;
+        };
+        let own = posted.generation.wrapping_add(1);
+        let mark = place.panicked.load(Ordering::Acquire);
+        match mark.cmp(&own) {
+            core::cmp::Ordering::Equal => TaskOutcome::Panicked,
+            core::cmp::Ordering::Greater => TaskOutcome::Lost,
+            core::cmp::Ordering::Less => TaskOutcome::Returned,
+        }
     }
 
     /// Whether the task posted as `posted` finished.
@@ -315,7 +359,9 @@ impl TaskPool {
 mod tests {
     use core::num::NonZeroUsize;
 
-    use super::{PooledTask, TaskKind, TaskPayload, TaskPool, WaitFor};
+    use t3dd_alloc::CacheAligned;
+
+    use super::{PoolSlot, PooledTask, TaskKind, TaskPayload, TaskPool, WaitFor};
     use crate::participant::TaskContext;
 
     fn nothing(_: &TaskContext<'_>, _: TaskPayload) {}
@@ -324,6 +370,15 @@ mod tests {
         name: "test.nothing",
         run: nothing,
     };
+
+    /// The mark of a panic lives in the margin of the line of a slot: a slot is still one line.
+    #[test]
+    fn reserve_slot_size_unchanged() {
+        assert_eq!(
+            core::mem::size_of::<CacheAligned<PoolSlot>>(),
+            usize::try_from(t3dd_alloc::CACHE_ALIGNMENT_BYTES).unwrap_or(usize::MAX)
+        );
+    }
 
     #[test]
     fn the_reserve_refuses_when_full_and_generations_move() {

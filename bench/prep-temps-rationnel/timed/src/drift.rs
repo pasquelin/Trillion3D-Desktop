@@ -7,8 +7,9 @@
 //! checkpoint. Counts, not times: nothing here is timed.
 
 use crate::forms::{NS_PER_SECOND, Rate, reference_rational, reference_rational_inverse};
-use crate::params::Reader;
+use crate::params::RateParams;
 use crate::span::first_of_next_day;
+use bench_runner::ParamsReader;
 use serde_json::{Value, json};
 
 /// Whether `instant` is the floor of `k × 10⁹ × den / num`, by the test of the demand:
@@ -166,7 +167,7 @@ fn played_against(played: Rate, against: Rate, checkpoints: &[u64]) -> Value {
 }
 
 /// Part T2.
-pub fn run(r: &Reader) -> Result<Value, String> {
+pub fn run(r: &ParamsReader) -> Result<Value, String> {
     let rates = r.rates("rates")?;
     let day_seconds = r.whole("day_seconds")?;
     let checkpoints = r.wholes("checkpoints_seconds")?;

@@ -3,6 +3,7 @@
 //! here when something changes (the installation, a new reading of the adapters), off the
 //! frame: a command reads a copy, and nothing is computed per image.
 
+use core::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use t3dd_base::HasErrorCode;
@@ -10,6 +11,7 @@ use t3dd_ecs::{Resource, ResourceSet, World};
 use t3dd_module::ServiceRequester;
 use t3dd_reflect::{Reflect, Reflected};
 
+use crate::backend::objects::NativeQueue;
 use crate::commands::MODULE_NAME;
 use crate::device::GpuDevice;
 use crate::memory::heap::TrimReport;
@@ -113,10 +115,72 @@ pub(crate) struct GpuStatus {
     pub(crate) os_version: String,
     /// The retirement of the objects of the device, read on it at the call.
     pub(crate) retire: RetireStatus,
+    /// The epochs of the device as its last service point read them, read on it at the call.
+    pub(crate) epochs: EpochsStatus,
     /// The encoding of the images of the device, read on it at the call.
     pub(crate) encode: EncodeStatus,
     /// The kept forms of the device, read on it at the call.
     pub(crate) kept: KeptStatus,
+    /// The watcher of the device, read on it at the call.
+    pub(crate) watch: WatchStatus,
+    /// The reservoirs of the device, read on it at the call.
+    pub(crate) pools: PoolsStatus,
+}
+
+/// The watcher of the device, as `gpu.status` says it.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.watch_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct WatchStatus {
+    /// The service points ended since the opening; 0 without a device.
+    pub(crate) service_points: u64,
+}
+
+/// The reservoirs of the device, as `gpu.status` says them.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.pools_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PoolsStatus {
+    /// The background reservoir of each native queue, in the order of their ranks; empty without
+    /// a device.
+    pub(crate) background: Vec<BackgroundReserves>,
+}
+
+/// The background reservoir of one native queue, as `gpu.status` says it: read when the command
+/// is called, so a snapshot while work is in flight; only `free` equal to `places`, read at rest,
+/// says every reserve came back.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.background_reserves", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct BackgroundReserves {
+    /// The rank of the native queue.
+    pub(crate) queue: u32,
+    /// The reserves free at the call; 0 for a queue without a background reservoir.
+    pub(crate) free: u32,
+    /// The reserves the reservoir holds when every one is back, the reserves the surfaces brought
+    /// included: under Metal, its starting size and the growths made; under the reference, its
+    /// whole capacity from the start (the starting size × the growth allowed). Either way, `free`
+    /// equal to `places` says every reserve came back. 0 for a queue without a background
+    /// reservoir.
+    pub(crate) places: u32,
+}
+
+/// What `pools` of `gpu.status` says of `device` now: one read of the realization per native
+/// queue. Off the frame: it allocates its list.
+pub(crate) fn pools_status_of(device: &GpuDevice) -> PoolsStatus {
+    let backend = device.backend_ref();
+    PoolsStatus {
+        background: (0..device.queues().native_count())
+            .map(|queue| {
+                let count = backend.count_background_reserves(NativeQueue(queue));
+                BackgroundReserves {
+                    queue,
+                    free: count.free,
+                    places: count.places,
+                }
+            })
+            .collect(),
+    }
 }
 
 /// The kept forms of the device, as `gpu.status` says it.
@@ -148,6 +212,18 @@ pub(crate) struct EncodeStatus {
     /// The kept tapes encoded in an image instead of resubmitted since the opening (no part,
     /// no form, a form refused, past the budget of closures): a still scene reads it unchanged.
     pub(crate) kept_reencoded: u64,
+    /// The parts whose reserves of image the last image had; 0 without a device.
+    pub(crate) image_cases_reserved: u32,
+    /// The growths of the cases of image refused at the service point since the opening, each
+    /// said in the journal (channel `gpu`).
+    pub(crate) image_case_growth_refused: u64,
+    /// The images refused since the opening for a cycle of their waits on the submissions of
+    /// the image (`ImageTapes::wait_this_image`), on every realization alike.
+    pub(crate) wait_cycles: u64,
+    /// The images refused since the opening for a cycle of waits that the folding of the
+    /// queues alone makes, which separate queues would pass: the one refusal that depends on
+    /// the machine.
+    pub(crate) folded_wait_cycles: u64,
 }
 
 /// The commands skipped at their encoding since the opening, by reason; 0 without a device.
@@ -186,6 +262,11 @@ pub(crate) fn encode_status_of(device: &GpuDevice) -> EncodeStatus {
         case_bound: device.image.case_bound,
         image_cases: device.image.image_cases,
         kept_reencoded: device.image.kept_reencoded(),
+        // Relaxed: a count shown, never a proof.
+        image_cases_reserved: device.image.reserved_parts.load(Ordering::Relaxed),
+        image_case_growth_refused: device.image.image_case_growth_refused(),
+        wait_cycles: device.image.wait_cycles(),
+        folded_wait_cycles: device.image.folded_wait_cycles(),
     }
 }
 
@@ -204,6 +285,26 @@ pub(crate) struct RetireStatus {
     /// The buffers and textures destroyed that wait on their views, which hold them until they
     /// are destroyed too; 0 without a device.
     pub(crate) waiting_on_views: u32,
+    /// The cases of names exhausted since the opening, their generation at its end: they serve no
+    /// more; 0 without a device.
+    pub(crate) exhausted_slots: u32,
+}
+
+/// The epochs of the device, as `gpu.status` says them (`docs/design/gpu.md` amendment 26 line
+/// 2).
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.epochs_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct EpochsStatus {
+    /// Since when the epochs do not advance, in milliseconds, at the last service point that read
+    /// them; 0 when they advance, when that service point read nothing, and without a device.
+    pub(crate) held_ms: u64,
+    /// The batches open that hold them then.
+    pub(crate) open_batches: u64,
+    /// Those of them that are background batches.
+    pub(crate) open_background: u64,
+    /// The epochs said by `gpu.epoch_stalled` since the opening.
+    pub(crate) stalls: u64,
 }
 
 /// One adapter, as `gpu.adapter.list` says it.
@@ -330,6 +431,12 @@ pub(crate) struct LimitsEntry {
     pub(crate) max_group_threads: u32,
     /// The size of a descriptor, in bytes; 0 where the API writes none.
     pub(crate) descriptor_bytes: u32,
+    /// The step of the offset in the buffer of a copy from a texture to a buffer, in bytes.
+    pub(crate) texture_to_buffer_align_bytes: u32,
+    /// The step of the offset in the buffer of a copy from a buffer to a texture, in bytes.
+    pub(crate) buffer_to_texture_align_bytes: u32,
+    /// The step of the rows of a copy between a buffer and a texture, in bytes.
+    pub(crate) copy_row_pitch_align_bytes: u32,
 }
 
 /// What `gpu.capability.list` answers.
@@ -452,8 +559,11 @@ impl GpuState {
                 }),
                 os_version: os_version_text(opened.os_version),
                 retire: RetireStatus::default(),
+                epochs: EpochsStatus::default(),
                 encode: EncodeStatus::default(),
                 kept: KeptStatus::default(),
+                watch: WatchStatus::default(),
+                pools: PoolsStatus::default(),
             },
             adapters: AdapterList {
                 adapters: adapter_entries(system, device),
@@ -490,8 +600,18 @@ impl GpuState {
             Ok(device) => {
                 let mut status = self.status.clone();
                 status.retire.waiting_on_views = device.waiting_on_views();
+                status.retire.exhausted_slots = device.exhausted_slots();
+                let [held_ms, open_batches, open_background, stalls] = device.epoch_reading();
+                status.epochs = EpochsStatus {
+                    held_ms,
+                    open_batches,
+                    open_background,
+                    stalls,
+                };
                 status.encode = encode_status_of(&device);
                 status.kept = kept_status_of(&device);
+                status.watch.service_points = device.count_service_points();
+                status.pools = pools_status_of(&device);
                 status
             }
             Err(NoDevice::Closed) if self.status.state == STATE_OPEN => GpuStatus {
@@ -622,6 +742,9 @@ fn capability_list(capabilities: &GpuCapabilities) -> CapabilityList {
             max_texture_2d_side: limits.max_texture_2d_side,
             max_group_threads: limits.max_group_threads,
             descriptor_bytes: limits.descriptor_bytes,
+            texture_to_buffer_align_bytes: limits.texture_to_buffer_align_bytes,
+            buffer_to_texture_align_bytes: limits.buffer_to_texture_align_bytes,
+            copy_row_pitch_align_bytes: limits.copy_row_pitch_align_bytes,
         },
     }
 }
@@ -641,5 +764,35 @@ fn capability_entry(technique: Technique, state: PathState) -> CapabilityEntry {
             .map_or_else(String::new, |path| path.name().to_owned()),
         reason: reason.to_owned(),
         forced_by: technique.row().forced_by.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::DeviceOptions;
+    use crate::queue::QueueRole;
+    use crate::retire::tests::device;
+
+    /// `pools.background` of `gpu.status` (`docs/design/gpu.md` amendment 30 line 5 (c)): one
+    /// entry per native queue, in their order; at rest, the background reservoir of the main
+    /// queue of the reference full, every other queue without one. Fault seen failing: the entries
+    /// read on the main queue alone, each queue says its reserves.
+    #[test]
+    fn the_status_says_the_background_reserves_of_each_queue() {
+        let device = device(&DeviceOptions::default());
+        let queues = device.queues();
+        let main = queues.native(QueueRole::Main).0;
+        let pools = pools_status_of(&device);
+        let ranks: Vec<u32> = pools.background.iter().map(|entry| entry.queue).collect();
+        assert_eq!(ranks, (0..queues.native_count()).collect::<Vec<_>>());
+        for entry in &pools.background {
+            if entry.queue == main {
+                assert!(entry.places > 0, "{entry:?}");
+                assert_eq!(entry.free, entry.places, "at rest: {entry:?}");
+            } else {
+                assert_eq!((entry.free, entry.places), (0, 0), "{entry:?}");
+            }
+        }
     }
 }

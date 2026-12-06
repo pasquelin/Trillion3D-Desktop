@@ -24,6 +24,10 @@ pub const WIDE_INTEGER_PATTERN: &str = "^-?[0-9]{1,19}$";
 /// The pattern of an unsigned 64-bit integer written as a decimal text: no sign.
 pub const WIDE_UNSIGNED_PATTERN: &str = "^[0-9]{1,20}$";
 
+/// The mark of a text field whose value comes from data, never trusted
+/// (docs/design/commandes.md §3.9.4): its writer here, its readers on the surfaces.
+pub const UNTRUSTED_MARK: &str = "x-t3dd-untrusted";
+
 /// Fixed (format): the depth of the types of the arguments and results of a command, the
 /// deepest the schema and the search for a path go: a recursive type stops there, its deeper
 /// values described by the schema as any JSON value, and a game action whose arguments go
@@ -508,7 +512,7 @@ impl Writer {
                     map.insert("pattern".to_owned(), Value::from(pattern.text()));
                 }
                 if is_text_kind(other) && trust.contains(FieldFlags::UNTRUSTED) {
-                    map.insert("x-t3dd-untrusted".to_owned(), Value::from(true));
+                    map.insert(UNTRUSTED_MARK.to_owned(), Value::from(true));
                 }
             }
         }
@@ -567,8 +571,8 @@ pub fn envelope_schema(result: Value) -> Value {
                     "code": {"type": "string"},
                     // The message and the hint may cite a value that comes from data (a line
                     // of a file, a name in a scene): never trusted (commandes.md, amendment 27).
-                    "message": {"type": "string", "x-t3dd-untrusted": true},
-                    "hint": {"type": "string", "x-t3dd-untrusted": true},
+                    "message": {"type": "string", UNTRUSTED_MARK: true},
+                    "hint": {"type": "string", UNTRUSTED_MARK: true},
                     "field": {"type": "string"},
                     "hint_command": {"type": "string"},
                     "retryable": {"type": "boolean"},

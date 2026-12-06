@@ -118,7 +118,6 @@ fn verify(workspace: &Workspace, packages: &[Package], settings: &Settings) -> R
 mod tests {
     use super::*;
     use crate::error::Error;
-    use crate::process;
     use crate::test_support::{TemporaryDirectory, commit, package_manifest};
     use crate::workspace::DependencyKind;
 
@@ -148,15 +147,6 @@ mod tests {
         )?;
         directory.write("docs/regles/04-stack-imposee.md", "# Stack\n")?;
         directory.write(".gitignore", "/target/\n")
-    }
-
-    fn generate_lock_file(directory: &TemporaryDirectory) -> Result<()> {
-        process::capture(
-            process::cargo()
-                .args(["generate-lockfile", "--offline"])
-                .current_dir(directory.path()),
-        )
-        .map(|_| ())
     }
 
     fn no_games() -> Settings {
@@ -218,7 +208,7 @@ mod tests {
             Err(Error::Io { path, .. }) => assert!(path.ends_with(read::LOCK_FILE)),
             other => panic!("expected the lock file to be missing, got {other:?}"),
         }
-        generate_lock_file(&directory)?;
+        directory.generate_lock_file()?;
         let report = verify_at(directory.path(), &no_games())?;
         assert_eq!(
             report.violations,

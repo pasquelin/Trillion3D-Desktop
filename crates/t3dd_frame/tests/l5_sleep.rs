@@ -557,6 +557,9 @@ fn asleep_track_plays_its_deadline_step_on_time() {
         // skipped, counted, and the simulated time moved on as if they were played.
         rig.settle(Nanos(due.0 - 1));
         assert_eq!(probe.steps_of(track), vec![0]);
+        // The conductor sleeps until that instant, not past it.
+        let report = rig.cycle(Nanos(due.0 - 1));
+        assert_eq!(report.deadline, Some(due), "the instant it wakes");
         rig.settle(due);
         assert_eq!(probe.steps_of(track), vec![0, 9]);
         assert_eq!(state_of(&rig, track), TrackState::Awake);

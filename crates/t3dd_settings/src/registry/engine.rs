@@ -74,6 +74,11 @@ pub(crate) struct Pass {
     /// Whether a swap of the file of the project lowered the cap of every list in the pass: a
     /// shape compiled before at the former cap is judged again as it comes in.
     list_cap_lowered: bool,
+    /// The rank of each set whose changed bits a pass raised, once each, since the opening of
+    /// the pass that last cleared them: the next opening clears these sets only, never a walk of
+    /// every set. Room for every set is reserved at the freeze: a pass never grows it. Put in
+    /// the order of the ranks at the closing: the sets the last batch changed read from it.
+    marked_sets: Vec<usize>,
 }
 
 /// A value that began to wait for the reload of its target, that changed while it waits, or
@@ -181,17 +186,20 @@ impl SettingsRegistry {
     }
 
     /// Opens the pass of a service batch, at `now`, `subscribed` when `setting.changed` has a
-    /// subscriber: the answers of the former pass go to be freed, the changed bits of the sets
-    /// are cleared, the facts whose wait is over apply, and so do the values imposed or
+    /// subscriber: the answers of the former pass go to be freed, the changed bits it raised are
+    /// cleared, the facts whose wait is over apply, and so do the values imposed or
     /// released since. Nothing when a pass is open already.
     pub fn open_pass(&mut self, now: Nanos, subscribed: bool, out: &mut VersionOut) {
         if self.pass.open {
             return;
         }
         out.clear();
-        for state in &mut self.sets {
-            state.changed.clear();
+        for &set in &self.pass.marked_sets {
+            if let Some(state) = self.sets.get_mut(set) {
+                state.changed.clear();
+            }
         }
+        self.pass.marked_sets.clear();
         self.pass.open = true;
         self.pass.now = now;
         self.pass.subscribed = subscribed;
@@ -303,10 +311,24 @@ impl SettingsRegistry {
                 event.version = number;
             }
         }
+        // The sets changed read in the order of their ranks, in place: no allocation.
+        self.pass.marked_sets.sort_unstable();
         self.pass.open = false;
         self.pass.number = None;
         self.pass.born.clear();
         version
+    }
+
+    /// Reserves, once every set is declared, room for each in the list of the sets a pass
+    /// marked: a pass then never grows it.
+    pub(crate) fn reserve_marked_sets(&mut self) {
+        self.pass.marked_sets.reserve_exact(self.sets.len());
+    }
+
+    /// The ranks of the sets whose changed bits are raised, each once: after the closing of a
+    /// pass, in the order of the ranks.
+    pub(super) fn marked_sets(&self) -> &[usize] {
+        &self.pass.marked_sets
     }
 
     /// Moves into `into` the user profiles whose own source the registry posed itself since
@@ -3866,6 +3888,7 @@ impl SettingsRegistry {
                 if let Some(state) = self.sets.get_mut(set) {
                     if state.changed.is_clear() {
                         out.changed_sets.push(set);
+                        self.pass.marked_sets.push(set);
                     }
                     state.changed.mark(field);
                 }
@@ -5278,6 +5301,99 @@ mod tests {
         #[setting(default = SettingList::new(), machine = none, origin = "reasoning: a test",
                   scope = user, sources = "user", writer = player)]
         pins: SettingList<u32>,
+    }
+
+    /// A first set of two fields a session writes.
+    #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+    #[reflect(name = "mark.first", version = 1, default)]
+    #[settings(domain = "mark", group = none)]
+    struct MarkFirstSettings {
+        /// A near count.
+        #[reflect(range(0..=100), unit = "count(items)")]
+        #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = author)]
+        near: u32,
+
+        /// A far count.
+        #[reflect(range(0..=100), unit = "count(items)")]
+        #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = author)]
+        far: u32,
+    }
+
+    /// A second set of two fields a session writes.
+    #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+    #[reflect(name = "mark.second", version = 1, default)]
+    #[settings(domain = "mark", group = "second")]
+    struct MarkSecondSettings {
+        /// A wide count.
+        #[reflect(range(0..=100), unit = "count(items)")]
+        #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = author)]
+        wide: u32,
+
+        /// A deep count.
+        #[reflect(range(0..=100), unit = "count(items)")]
+        #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = author)]
+        deep: u32,
+    }
+
+    #[test]
+    fn the_list_of_the_sets_a_pass_marks_never_grows() {
+        // Room for every set from the freeze: a pass that writes every field of every set,
+        // more fields than sets, marks each set once, never grows the list, and the next
+        // opening clears it.
+        let mut start = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        for decl in [MarkFirstSettings::DECL, MarkSecondSettings::DECL] {
+            if let Err(error) = start.add_set(ModuleName("mark"), decl) {
+                panic!("the set is declared: {error}");
+            }
+        }
+        let Ok((mut registry, _)) = start.freeze() else {
+            panic!("the registry freezes");
+        };
+        assert!(registry.pass.marked_sets.capacity() >= registry.sets.len());
+        let room = registry.pass.marked_sets.capacity();
+        let mut out = VersionOut::new();
+        registry.open_pass(Nanos(1), false, &mut out);
+        let names = ["mark.wide", "mark.near", "mark.deep", "mark.far"];
+        for (invocation, name) in (1..).zip(names) {
+            let outcome =
+                registry.apply_entry(invocation, write(name, Source::Session, 5), &mut out);
+            assert!(
+                matches!(outcome, ReplyOutcome::Written(Ok(_))),
+                "{name}: {outcome:?}"
+            );
+        }
+        assert!(
+            registry.close_pass(&mut out).is_some(),
+            "the pass changed values"
+        );
+        assert_eq!(registry.pass.marked_sets.capacity(), room);
+        // The two sets written, each once, in the order of their ranks; the own settings of
+        // the registry, not written, are not marked.
+        let written: Vec<usize> = (0..registry.sets.len())
+            .filter(|&rank| {
+                registry.sets.get(rank).is_some_and(|state| {
+                    core::ptr::eq(state.decl, MarkFirstSettings::DECL)
+                        || core::ptr::eq(state.decl, MarkSecondSettings::DECL)
+                })
+            })
+            .collect();
+        assert_eq!(written.len(), 2);
+        assert_eq!(registry.pass.marked_sets, written);
+        assert!(
+            registry
+                .sets
+                .iter()
+                .enumerate()
+                .all(|(rank, state)| state.changed.is_clear() != written.contains(&rank))
+        );
+        registry.open_pass(Nanos(2), false, &mut out);
+        assert!(registry.pass.marked_sets.is_empty());
+        assert!(registry.sets.iter().all(|state| state.changed.is_clear()));
+        let _ = registry.close_pass(&mut out);
     }
 
     #[test]

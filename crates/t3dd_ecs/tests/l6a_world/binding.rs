@@ -3,19 +3,21 @@
 //! graph; a graph refused for a wrong value or another world; the graphs of a track that is
 //! born bound to the world reserved for it; the tables of the step's write summary kept per
 //! graph; no preparation while a binding lives; the readers of events of the inboxes kept by
-//! graph and rank, none left behind by a graph compiled again (amendment 24 point 11).
+//! graph and rank, none left behind by a graph compiled again (amendment 24 point 11); the
+//! deadlines of the old graph forgotten with its types when a new graph is bound.
 
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
-    ApplyPoint, EcsError, GraphSlot, GraphSystems, SystemSetup, World, WorldId, apply_nodes,
+    ApplyPoint, EcsError, GraphSlot, GraphSystems, SystemSetup, WakeAt, World, WorldId,
+    apply_nodes, system,
 };
 use t3dd_tasks::{GraphSpec, NodeRank};
 
 use crate::runner::{Machine, Runner, bound_to, compile, refused_by};
 use crate::support::{
     ADVANCE, FLOCK, FLOCK_RESOURCES, LISTEN, Outcome, Position, SPAWN, STEER, Speed, WRAP, Wrapped,
-    flock, open_step, readers, rules, wrapped,
+    flock, open_step, page_rules, readers, wrapped,
 };
 
 /// The shares of the storage held by nodes of `world`.
@@ -103,7 +105,7 @@ fn graph_for_other_world_refused() -> Outcome {
     let mut first = flock(4)?;
     let types = first.types().clone();
     // A second world of the very same types: only its identity differs.
-    let mut second = World::new(&types, &rules())?;
+    let mut second = World::new(&types, &page_rules())?;
     let compiled = compile(first.id(), &types, &[&ADVANCE, &WRAP])?;
     // The systems of the first world refused by the second.
     assert_eq!(
@@ -132,7 +134,7 @@ fn newborn_track_graphs_bind_to_reserved_world() -> Outcome {
     let reserved = WorldId::reserve();
     let compiled = compile(reserved.id(), &types, &[&ADVANCE, &WRAP])?;
     let graph = runner.scheduler.compile_graph(compiled.spec)?;
-    let mut world = World::with_reserved_id(reserved, &types, &rules())?;
+    let mut world = World::with_reserved_id(reserved, &types, &page_rules())?;
     world.prepare_systems(GraphSlot(0), &compiled.systems)?;
     let bound = bound_to(&world, graph)?;
     // The systems, the nodes of store and the node of plan.
@@ -324,7 +326,7 @@ fn refused_preparation_leaves_world_unchanged() -> Outcome {
 #[test]
 fn system_built_for_other_world_refused_when_added() -> Outcome {
     let first = flock(1)?;
-    let second = World::new(first.types(), &rules())?;
+    let second = World::new(first.types(), &page_rules())?;
     let built = WRAP.build_for(&SystemSetup::new(second.id(), second.types(), NodeRank(1)))?;
     let mut systems = GraphSystems::new(first.id(), first.types());
     assert_eq!(
@@ -399,7 +401,7 @@ fn losses_of_events_never_go_down() -> Outcome {
     // steps as it keeps queues have turned (each run alone is a step for the events).
     world.run(&LISTEN)?;
     world.add_event(key, &Wrapped { x: 1.0 })?;
-    for _ in 0..rules().events_retention_steps {
+    for _ in 0..page_rules().events_retention_steps {
         world.run(&ADVANCE)?;
     }
     world.run(&LISTEN)?;
@@ -433,5 +435,26 @@ fn stale_writer_refused_by_the_low_level_writes() -> Outcome {
     );
     world.begin_writes(new, 1)?;
     world.write_deferred(new, 0, 0, &mut |_| ())?;
+    Ok(())
+}
+
+/// Asks, at each run, to be called back four steps on.
+#[system(module = "flock")]
+fn calls_back(mut wake: WakeAt<'_>) {
+    wake.after(4);
+}
+
+#[test]
+fn clear_node_writes_forgets_the_deadlines_of_the_old_graph() -> Outcome {
+    let mut runner = Runner::start(0)?;
+    let world = flock(0)?.into_world();
+    let mut machine = Machine::new(&mut runner, world, &[&CALLS_BACK])?;
+    // The system of the graph 0 ran and asked to be called back.
+    machine.play(1)?;
+    assert!(machine.world()?.next_deadline(GraphSlot(0)).is_some());
+    // A new graph is bound: the deadline of the old one goes with its types.
+    machine.world()?.clear_node_writes()?;
+    assert_eq!(machine.world()?.next_deadline(GraphSlot(0)), None);
+    machine.release()?;
     Ok(())
 }

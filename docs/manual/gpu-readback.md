@@ -12,15 +12,28 @@ thread that makes an image, and its answer comes when it ends. Follow it with `j
 
 ## Not wired yet
 
-- **Only the reference backend opens a device.** No realization of Metal, Vulkan or
-  Direct3D 12 is in the module yet: `gpu.backend = auto` refuses by its name, and a binary
-  built with the option `reference-backend` of the crate of the module opens the reference
-  backend (`gpu.backend = reference`), which runs on the processor.
+- **Metal opens a device with a graphics card of Apple at the floor; nothing else does yet.**
+  On macOS, iOS, tvOS and visionOS, the module holds the realization of Metal, and
+  `gpu.backend = auto` takes it: the three commands above wait for, read and export what the
+  graphics card itself holds. A Mac with an Intel processor is under the floor: its card is
+  refused by name (`gpu.family.apple7`), the journal says why in its line "below the floor", and
+  `gpu.backend = auto` finds no realization. Vulkan and Direct3D 12 are not in the module yet:
+  on the other systems, `gpu.backend = auto` refuses by its name. A binary built with the option
+  `reference-backend` of the crate of the module can still open the reference backend
+  (`gpu.backend = reference`), which runs on the processor.
+- **Under Metal, a read of a texture of depth is not carried yet.** A read of a texture of
+  depth (`depth32_float`) is skipped as a path blocked (`gpu.path_blocked`, naming
+  `depth_texture_read`), counted with the commands skipped, and nothing else in the frame
+  changes: `gpu.resource.read` then answers `gpu.stale_handle`, saying its copy was skipped at
+  its encoding. A fault of the read (its region, its use, its format, its rows) is still said
+  first, by its own code. The reference backend reads it.
 
 ## The test pattern, written to a file
 
 The example `p2-image-d-essai` makes the first image of the engine and writes it to a PNG
-file, without a window, on the reference backend. From the root of the repository:
+file, without a window, on the reference backend, or on Metal with `--backend metal`. Under
+Metal it can also show the image in a window instead of writing it (`--window <ms>`): see
+[Surfaces of presentation](gpu-surfaces.md). From the root of the repository:
 
 ```
 cargo run -p p2-image-d-essai -- --project <folder>
@@ -43,6 +56,11 @@ two people sharing the temporary folder never write into the same one. Its optio
 | `--lease-attempts <n>` | `8` | how many times the example asks again for a background region of the upload ring when every one is busy, a service point served between two; at least 1 |
 | `--look-pause-ms <ms>` | `1` | the sleep between two looks of a wait of the example (an answer, the end of the closing); at least 1 |
 | `--prepare-warn-ms <ms>` | `100` | past this, the preparation of the module is said slow in the journal |
+| `--backend <name>` | `reference` | the backend the module opens its device on: `reference`, on the processor, or `metal`, on the graphics card, under the systems of Apple |
+| `--window <ms>` | none: the file is written | under Metal only, shows the test pattern in a window for that long instead of writing it; the image takes the size of the window, `--size` its size in pixels |
+| `--minimize-at-ms <ms>` | none: never made small | with `--window`, makes the window small at that time after it is first shown, then shows it again |
+| `--minimized-ms <ms>` | `1000` | with `--minimize-at-ms`, how long the window stays small |
+| `--fallback-rate-hz <hz>` | `60` | with `--window`, the rate asked of the display link when the screen of the window gives none; at least 1 |
 
 `--help` lists them. The image shows:
 

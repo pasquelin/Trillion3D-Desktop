@@ -60,20 +60,17 @@ impl AllocatorChoice {
         }
     }
 
-    /// What this choice installs on the target this crate is built for.
-    pub const fn resolve_for_this_target(self) -> InstalledAllocator {
-        match self {
-            Self::Auto
-                if cfg!(any(
-                    target_os = "ios",
-                    target_os = "android",
-                    target_family = "wasm"
-                )) =>
-            {
-                InstalledAllocator::System
-            }
-            Self::Auto | Self::Mimalloc | Self::MimallocV2 => MIMALLOC_BUILT,
-            Self::System => InstalledAllocator::System,
+    /// What this choice installs on the target this crate is built for, by the rule of
+    /// [`Self::for_target`] on this target. None where `install_engine_allocator!` does not
+    /// compile with this choice: mimalloc in WebAssembly, and `mimalloc_v2` without the
+    /// option [`MIMALLOC_V2_OPTION`]. One allocator per process: with that option on, every
+    /// mimalloc is version 2.
+    pub fn resolve_for_this_target(self) -> Option<InstalledAllocator> {
+        let wasm_family = cfg!(target_family = "wasm");
+        match self.for_target(std::env::consts::OS, wasm_family)? {
+            Self::System => Some(InstalledAllocator::System),
+            Self::MimallocV2 if !MIMALLOC_V2_BUILT => None,
+            Self::Auto | Self::Mimalloc | Self::MimallocV2 => Some(MIMALLOC_BUILT),
         }
     }
 }
@@ -176,7 +173,8 @@ pub struct AllocatorInfo {
     /// `readings_unavailable` says why.
     pub version: Option<u32>,
     /// The purge delay set before launch, if any, in milliseconds, as mimalloc reads it: a
-    /// negative value means "never purge".
+    /// negative value means "never purge". None when the system's allocator runs, on which
+    /// the variable acts on nothing.
     pub purge_delay_ms: Option<i64>,
     /// Its statistics as JSON (mimalloc 3 only); none where `readings_unavailable` says why.
     /// Allocates: in a command, never in a frame.
@@ -194,14 +192,16 @@ pub struct AllocatorInfo {
 
 /// Reads what `memory.info` says of the global allocator `installed`. Allocates.
 pub fn allocator_info(installed: InstalledAllocator) -> AllocatorInfo {
-    allocator_info_with(installed, MIMALLOC_READINGS)
+    allocator_info_with(installed, MIMALLOC_READINGS, mimalloc_variable)
 }
 
 /// `allocator_info`, with `readings` what reads mimalloc on this build, `None` where the
-/// interface that reads it does not build.
+/// interface that reads it does not build, and `variable` what reads the environment. The
+/// system's allocator has neither mimalloc's readings nor its purge delay: none is read.
 fn allocator_info_with(
     installed: InstalledAllocator,
     readings: Option<MimallocReadings>,
+    variable: impl Fn(&str) -> Option<OsString>,
 ) -> AllocatorInfo {
     let (version, stats_json, readings_unavailable) = match readings {
         _ if !installed.is_mimalloc() => (None, None, None),
@@ -211,10 +211,15 @@ fn allocator_info_with(
         }
         None => (None, None, Some(MimallocReadingsUnavailable)),
     };
+    let purge_delay_ms = if installed.is_mimalloc() {
+        mimalloc_option_in(&PURGE_DELAY_VARIABLES, variable)
+    } else {
+        None
+    };
     AllocatorInfo {
         installed,
         version,
-        purge_delay_ms: mimalloc_option_set(&PURGE_DELAY_VARIABLES),
+        purge_delay_ms,
         stats_json,
         readings_unavailable,
         large_pages: large_pages_here(installed),
@@ -287,7 +292,8 @@ pub const MIMALLOC_READINGS_BUILT: bool = MIMALLOC_READINGS.is_some();
 #[cfg(target_os = "windows")]
 fn large_pages_here(installed: InstalledAllocator) -> Option<HugePageAdvice> {
     static READ_ONCE: std::sync::OnceLock<Option<i64>> = std::sync::OnceLock::new();
-    let asked = *READ_ONCE.get_or_init(|| mimalloc_option_set(&LARGE_PAGES_VARIABLES));
+    let asked =
+        *READ_ONCE.get_or_init(|| mimalloc_option_in(&LARGE_PAGES_VARIABLES, mimalloc_variable));
     Some(large_pages_of(installed, asked))
 }
 
@@ -315,16 +321,10 @@ fn large_pages_of(installed: InstalledAllocator, asked: Option<i64>) -> HugePage
     }
 }
 
-/// The value of a mimalloc option set by the first of `names` found in the environment, as
-/// mimalloc reads it at its start (`mimalloc_option_of`); `None` when none is set or its
-/// text is one mimalloc refuses.
-pub(crate) fn mimalloc_option_set(names: &[&str]) -> Option<i64> {
-    mimalloc_option_in(names, mimalloc_variable)
-}
-
-/// `mimalloc_option_set`, with `variable` reading the environment: the first name found
-/// gives the value. A value that is not text is one mimalloc refuses: the older names are
-/// not tried, as mimalloc stops at the first name found.
+/// The value of a mimalloc option set by the first of `names` that `variable` finds in the
+/// environment, as mimalloc reads it at its start (`mimalloc_option_of`); `None` when none
+/// is set or its text is one mimalloc refuses. A value that is not text is one mimalloc
+/// refuses: the older names are not tried, as mimalloc stops at the first name found.
 fn mimalloc_option_in(names: &[&str], variable: impl Fn(&str) -> Option<OsString>) -> Option<i64> {
     let value = names.iter().find_map(|name| variable(name))?;
     value.to_str().and_then(mimalloc_option_of)
@@ -635,37 +635,38 @@ mod tests {
 
     #[test]
     fn each_choice_resolves_on_this_target() {
-        let mimalloc = MIMALLOC_BUILT;
+        // Written apart from the rule, by `cfg`: what `install_engine_allocator!` compiles.
+        let wasm = cfg!(target_family = "wasm");
+        let phone = cfg!(any(target_os = "ios", target_os = "android"));
+        let mimalloc = if MIMALLOC_V2_BUILT {
+            InstalledAllocator::Mimalloc2
+        } else {
+            InstalledAllocator::Mimalloc3
+        };
         assert_eq!(
             AllocatorChoice::System.resolve_for_this_target(),
-            InstalledAllocator::System
+            Some(InstalledAllocator::System)
         );
         assert_eq!(
             AllocatorChoice::Mimalloc.resolve_for_this_target(),
-            mimalloc
+            (!wasm).then_some(mimalloc)
         );
-        let phone = cfg!(any(target_os = "ios", target_os = "android"));
+        assert_eq!(
+            AllocatorChoice::MimallocV2.resolve_for_this_target(),
+            (!wasm && MIMALLOC_V2_BUILT).then_some(InstalledAllocator::Mimalloc2)
+        );
         assert_eq!(
             AllocatorChoice::Auto.resolve_for_this_target(),
-            if phone {
+            Some(if phone || wasm {
                 InstalledAllocator::System
             } else {
                 mimalloc
-            }
+            })
         );
     }
 
     #[test]
-    fn the_choice_for_a_target_follows_the_rule_of_this_one() {
-        let wasm = cfg!(target_family = "wasm");
-        let here = AllocatorChoice::Auto.for_target(std::env::consts::OS, wasm);
-        let expected = match AllocatorChoice::Auto.resolve_for_this_target() {
-            InstalledAllocator::System => AllocatorChoice::System,
-            InstalledAllocator::Mimalloc3 | InstalledAllocator::Mimalloc2 => {
-                AllocatorChoice::Mimalloc
-            }
-        };
-        assert_eq!(here, Some(expected));
+    fn the_choice_for_a_target_follows_its_rule() {
         for (os, wasm, auto) in [
             ("ios", false, AllocatorChoice::System),
             ("android", false, AllocatorChoice::System),
@@ -785,14 +786,14 @@ mod tests {
     #[test]
     fn readings_that_do_not_build_are_said_unavailable() {
         for mimalloc in [InstalledAllocator::Mimalloc3, InstalledAllocator::Mimalloc2] {
-            let info = allocator_info_with(mimalloc, None);
+            let info = allocator_info_with(mimalloc, None, no_variable);
             assert_eq!(info.version, None, "{info:?}");
             assert_eq!(info.stats_json, None, "{info:?}");
             let unavailable = info.readings_unavailable.map(|said| said.code());
             assert_eq!(unavailable, Some(codes::ALLOCATOR_READINGS_UNAVAILABLE));
             assert!(codes::ALL.contains(&&codes::ALLOCATOR_READINGS_UNAVAILABLE));
             let read: MimallocReadings = || (30_302, Some(String::from("{}")));
-            let info = allocator_info_with(mimalloc, Some(read));
+            let info = allocator_info_with(mimalloc, Some(read), no_variable);
             assert_eq!(info.version, Some(30_302), "{info:?}");
             assert_eq!(info.stats_json.as_deref(), Some("{}"));
             assert_eq!(info.readings_unavailable, None);
@@ -800,12 +801,33 @@ mod tests {
         // The system's allocator has neither reading: nothing is missing.
         let never: MimallocReadings = || panic!("the system's allocator is not mimalloc");
         for readings in [None, Some(never)] {
-            let info = allocator_info_with(InstalledAllocator::System, readings);
+            let info = allocator_info_with(InstalledAllocator::System, readings, no_variable);
             assert_eq!(
                 (info.version, info.stats_json, info.readings_unavailable),
                 (None, None, None)
             );
         }
+    }
+
+    /// An environment where no variable is set.
+    fn no_variable(_: &str) -> Option<OsString> {
+        None
+    }
+
+    #[test]
+    fn the_purge_delay_is_said_only_when_mimalloc_runs() {
+        let set = environment(&[("MIMALLOC_PURGE_DELAY", "250")]);
+        let lookup = |name: &str| variable_named(set.clone(), name);
+        for mimalloc in [InstalledAllocator::Mimalloc3, InstalledAllocator::Mimalloc2] {
+            let info = allocator_info_with(mimalloc, None, lookup);
+            assert_eq!(info.purge_delay_ms, Some(250), "{info:?}");
+        }
+        // On the system's allocator the variable acts on nothing: it is not read.
+        let never = |name: &str| -> Option<OsString> {
+            panic!("{name} is read while the system's allocator runs")
+        };
+        let info = allocator_info_with(InstalledAllocator::System, None, never);
+        assert_eq!(info.purge_delay_ms, None, "{info:?}");
     }
 
     #[test]
@@ -819,9 +841,8 @@ mod tests {
 
     #[test]
     fn the_rule_of_auto_is_written_once_in_meaning() {
-        // The rule is written three times: the list a tool reads, the `cfg!` of the choice
-        // on this target, the `cfg` of the macro and of its other branch. All name the same
-        // systems.
+        // The rule is written twice: the list a tool reads, and the `cfg` of the macro and
+        // of its other branch. All name the same systems.
         let source = include_str!("allocator.rs");
         let listed: Vec<String> = SYSTEM_ALLOCATOR_SYSTEMS
             .iter()
@@ -829,7 +850,6 @@ mod tests {
             .map(String::from)
             .collect();
         for opening in [
-            "Self::Auto\n                if cfg!(any(",
             "(auto) => {\n        #[cfg(any(",
             "install_engine_allocator!(system);\n        #[cfg(not(any(",
         ] {

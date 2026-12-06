@@ -920,6 +920,7 @@ pub(crate) fn post_background(
         && let Some(at) = resume_index(shelf)
     {
         shared.jobs.overflowed.fetch_add(1, Ordering::Relaxed);
+        // In bounds: each constant `resume_index` gives is under `RESUMED_SHELVES` (compile check).
         let engine = EngineShelf {
             shared,
             shelf,
@@ -939,6 +940,7 @@ pub(crate) fn take_shelf(shared: &Shared, shelf: Shelf) -> Option<TaskRef> {
     let Some(at) = resume_index(shelf) else {
         return shared.globals.pop(shelf);
     };
+    // In bounds: each constant `resume_index` gives is under `RESUMED_SHELVES` (compile check).
     let engine = EngineShelf {
         shared,
         shelf,
@@ -1028,6 +1030,37 @@ pub(crate) fn drop_left(shared: &Shared) {
     for held in table.places.iter().skip(commands) {
         drop(held.work.pop());
     }
+}
+
+/// The job of `place`, put back after a step that answered `Continue`, is posted again — unless
+/// a stop that does not wait was written, whose walk of the places may have passed already
+/// (§3.13): the job put back, a barrier, then the stop read. Of the two barriers one comes
+/// first: the walk finds the job, or the step reads the stop and lets the job go itself. Out of
+/// line, so that a task that is no step pays nothing for it in the participant's loop.
+#[inline(never)]
+fn goes_on_unless_stopped(
+    shared: &Shared,
+    held: &JobPlace,
+    place: u32,
+    generation: u64,
+    tell: bool,
+) {
+    core::sync::atomic::fence(Ordering::SeqCst);
+    if shared.stopping.load(Ordering::Relaxed) {
+        let_go_at_the_stop(held);
+    } else {
+        requeue(shared, held, place, generation, tell);
+    }
+}
+
+/// A step that answered `Continue` reads the stop written: it does not post its job again, and
+/// takes it back from its place to let it go — what it guards gives its outcome as it drops —,
+/// unless the walk of the stop took it first; the place is left as that walk leaves it. Once per
+/// job, at the stop.
+#[cold]
+#[inline(never)]
+fn let_go_at_the_stop(held: &JobPlace) {
+    drop(held.work.pop());
 }
 
 /// Puts `work` back in its place, empty while its step ran: never refused.
@@ -1217,7 +1250,7 @@ pub(crate) fn run_step(
             match step {
                 JobStep::Continue => {
                     put_work(held, Work::Stepped(job));
-                    requeue(shared, held, place, generation, tell);
+                    goes_on_unless_stopped(shared, held, place, generation, tell);
                 }
                 JobStep::Done => {
                     drop(job);
@@ -1302,8 +1335,7 @@ fn demote_on_overruns(shared: &Shared, held: &JobPlace, name: &'static str, over
         held.overruns.store(0, Ordering::Relaxed);
         return;
     }
-    let row = held.overruns.load(Ordering::Relaxed) + 1;
-    held.overruns.store(row, Ordering::Relaxed);
+    let row = count_overrun(held);
     let most = shared.jobs.overruns_before_demotion.load(Ordering::Relaxed);
     if row >= most && !held.demoted.swap(true, Ordering::Relaxed) {
         shared.jobs.demotions.fetch_add(1, Ordering::Relaxed);
@@ -1315,6 +1347,14 @@ fn demote_on_overruns(shared: &Shared, held: &JobPlace, name: &'static str, over
             row
         );
     }
+}
+
+/// Counts one overrun more in the row of `held`, and gives the row: saturated, it stays at the
+/// most a `u32` holds while the overruns last.
+fn count_overrun(held: &JobPlace) -> u32 {
+    let row = held.overruns.load(Ordering::Relaxed).saturating_add(1);
+    held.overruns.store(row, Ordering::Relaxed);
+    row
 }
 
 /// The place of a job just started, or whose step answered `Continue`: queued, its token
@@ -1723,6 +1763,22 @@ mod bound_tests {
         assert!(stops.contains(&TaskError::Stopping.to_string()), "{stops}");
         assert!(full.contains("is full"), "{full}");
         assert_ne!(stops, full);
+    }
+}
+
+#[cfg(test)]
+mod overrun_tests {
+    use core::sync::atomic::Ordering;
+
+    use super::{JobPlace, count_overrun};
+
+    /// A row of overruns as long as a count holds stays there, and never panics.
+    #[test]
+    fn a_row_of_overruns_saturates() {
+        let held = JobPlace::new();
+        held.overruns.store(u32::MAX, Ordering::Relaxed);
+        assert_eq!(count_overrun(&held), u32::MAX);
+        assert_eq!(held.overruns.load(Ordering::Relaxed), u32::MAX);
     }
 }
 

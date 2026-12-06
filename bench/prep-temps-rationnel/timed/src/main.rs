@@ -19,29 +19,9 @@ mod span;
 mod stats;
 mod timecode;
 
-use params::Reader;
+use bench_runner::{ParamsReader, build_description};
 use serde_json::{Value, json};
 use std::process::ExitCode;
-
-/// What this build was compiled for.
-fn compiled() -> Value {
-    json!({
-        "debug_assertions": cfg!(debug_assertions),
-        "target_arch": std::env::consts::ARCH,
-        // A few extensions of each architecture the engine targets: the command checks that
-        // each is on exactly when the level read turns it on, and that one at least is on.
-        "target_features": {
-            "neon": cfg!(target_feature = "neon"),
-            "bf16": cfg!(target_feature = "bf16"),
-            "i8mm": cfg!(target_feature = "i8mm"),
-            "sse2": cfg!(target_feature = "sse2"),
-            "sse4.2": cfg!(target_feature = "sse4.2"),
-            "avx2": cfg!(target_feature = "avx2"),
-            "fma": cfg!(target_feature = "fma"),
-            "avx512f": cfg!(target_feature = "avx512f"),
-        },
-    })
-}
 
 /// The arguments, each with its value (`--describe` has none).
 fn arguments() -> Result<Vec<(String, String)>, String> {
@@ -67,7 +47,7 @@ fn arguments() -> Result<Vec<(String, String)>, String> {
 fn run() -> Result<(), String> {
     let given = arguments()?;
     if given.iter().any(|(k, _)| k == "--describe") {
-        println!("{}", compiled());
+        println!("{}", build_description());
         return Ok(());
     }
     let get = |name: &str| {
@@ -79,7 +59,7 @@ fn run() -> Result<(), String> {
     };
     let params: Value =
         serde_json::from_str(get("--params")?).map_err(|e| format!("--params: {e}"))?;
-    let reader = Reader(&params);
+    let reader = ParamsReader(&params);
     let result = match get("--part")? {
         "cost" => cost::run(&reader)?,
         "drift" => drift::run(&reader)?,
@@ -88,7 +68,7 @@ fn run() -> Result<(), String> {
     };
     println!(
         "{}",
-        json!({ "compiled": compiled(), "params": params, "result": result })
+        json!({ "compiled": build_description(), "params": params, "result": result })
     );
     Ok(())
 }

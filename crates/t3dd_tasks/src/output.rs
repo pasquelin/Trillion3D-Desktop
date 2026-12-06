@@ -105,14 +105,31 @@ impl<T> BlockCase<'_, T> {
     }
 }
 
+/// The cases of an output while it grows, out of it: put back in it whatever ends the growth —
+/// its end, a room refused, a panic of `make`.
+struct Regrowing<'a, T> {
+    output: &'a mut Box<[CacheAligned<Case<T>>]>,
+    cases: Vec<CacheAligned<Case<T>>>,
+}
+
+impl<T> Drop for Regrowing<'_, T> {
+    fn drop(&mut self) {
+        *self.output = core::mem::take(&mut self.cases).into_boxed_slice();
+    }
+}
+
 impl<T: Send> BlockOutput<T> {
-    /// An output of `cases` cases, each made by `make`. Anyone makes it, off the frame: it
-    /// allocates.
-    pub fn with_capacity(cases: u32, mut make: impl FnMut() -> T) -> Self {
-        Self {
-            cases: (0..cases).map(|_| Case::aligned(make())).collect(),
+    /// An output of `cases` cases, each made by `make`: an empty output, then `grow`. Anyone
+    /// makes it, off the frame: it allocates. Its room refused (past the address space of the
+    /// target, or by the allocator), its capacity is zero and `make` is never called: the
+    /// refusal reads at the next round, `begin` giving `NeedsGrowth`.
+    pub fn with_capacity(cases: u32, make: impl FnMut() -> T) -> Self {
+        let mut output = Self {
+            cases: Box::default(),
             round: AtomicU32::new(0),
-        }
+        };
+        output.grow(cases, make);
+        output
     }
 
     /// Its capacity.
@@ -160,18 +177,29 @@ impl<T: Send> BlockOutput<T> {
     }
 
     /// Grows to `cases` cases, the new ones made by `make`: one allocation, out of the steady
-    /// state.
+    /// state. Its room refused (past the address space of the target, or by the allocator),
+    /// nothing changes — its cases, their values and its capacity stay — and `make` is never
+    /// called: the refusal reads at the next round, `begin` giving `NeedsGrowth`. A panic of
+    /// `make` leaves the cases kept and those made already.
     pub fn grow(&mut self, cases: u32, mut make: impl FnMut() -> T) {
         let have = self.cases.len();
         let wanted = cases as usize;
         if wanted <= have {
             return;
         }
-        // The cases kept move with their allocation, grown in place when it can.
-        let mut grown = core::mem::take(&mut self.cases).into_vec();
-        grown.reserve_exact(wanted - have);
-        grown.extend((have..wanted).map(|_| Case::aligned(make())));
-        self.cases = grown.into_boxed_slice();
+        // The cases kept move with their allocation, grown in place when it can; whatever
+        // follows, the guard puts them back.
+        let kept = core::mem::take(&mut self.cases).into_vec();
+        let mut regrowing = Regrowing {
+            output: &mut self.cases,
+            cases: kept,
+        };
+        if regrowing.cases.try_reserve_exact(wanted - have).is_err() {
+            return;
+        }
+        regrowing
+            .cases
+            .extend((have..wanted).map(|_| Case::aligned(make())));
     }
 
     /// Writes the case of `block`, by the batch that treats it, alone to touch it.
@@ -294,6 +322,56 @@ mod tests {
         output.grow(5, || 0);
         assert_eq!(output.room(), 5 * line);
         assert_eq!(BlockOutput::with_capacity(0, || 0_u64).room(), 0);
+    }
+
+    /// An element so large that `u32::MAX` cases of it pass `isize::MAX` bytes on any target,
+    /// its size drawn from the width of the addresses.
+    const HUGE_BYTES: usize = isize::MAX.unsigned_abs() / (u32::MAX as usize) + 1;
+
+    /// A room the target cannot give is refused without a panic, before `make` is called: the
+    /// output stays whole, and the refusal reads at the next round.
+    #[test]
+    fn an_output_refused_its_room_stays_whole() {
+        let never = || -> [u8; HUGE_BYTES] { panic!("`make` called for a room refused") };
+        let mut output = BlockOutput::with_capacity(u32::MAX, never);
+        assert_eq!(output.capacity(), 0);
+        assert_eq!(output.room(), 0);
+        output.grow(u32::MAX, never);
+        assert_eq!(output.capacity(), 0);
+        assert_eq!(output.room(), 0);
+        assert_eq!(
+            output.begin(1),
+            Err(OutputError::NeedsGrowth {
+                wanted: 1,
+                capacity: 0
+            })
+        );
+    }
+
+    /// A `make` that panics part way leaves the cases kept, with their values, and those made
+    /// already.
+    #[test]
+    fn a_panicking_make_keeps_the_cases_of_an_output() {
+        let mut output = BlockOutput::with_capacity(2, || 0_u32);
+        assert_eq!(output.begin(2), Ok(()));
+        assert_eq!(output.write(0, |value| *value = 7), Ok(()));
+        assert_eq!(output.write(1, |value| *value = 9), Ok(()));
+        let mut made = 0;
+        let grown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            output.grow(4, || {
+                made += 1;
+                assert!(made < 2, "the second `make` of the test panics");
+                0
+            });
+        }));
+        assert!(grown.is_err(), "the second `make` did not panic");
+        assert_eq!(output.capacity(), 3);
+        assert_eq!(output.begin(2), Ok(()));
+        let read: Vec<Option<u32>> = output
+            .read_in_order()
+            .map(|case| case.value().copied())
+            .collect();
+        assert_eq!(read, [Some(7), Some(9)]);
     }
 
     /// Growth has its own code, apart from a case borrowed.

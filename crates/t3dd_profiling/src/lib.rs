@@ -535,12 +535,13 @@ mod tests {
     #[cfg(feature = "instrumentation")]
     #[test]
     fn the_zone_text_length_admits_its_upper_bound_and_refuses_the_next() {
+        let setting = super::ZONE_TEXT_MAX_BYTES_SETTING;
         let most = super::ZONE_TEXT_MAX_BYTES_MOST;
         // The first value refused is the first length the client refuses.
         assert_eq!(most + 1, u64::from(u16::MAX));
-        assert_eq!(declared(super::ZONE_TEXT_MAX_BYTES_SETTING, most), Ok(most));
+        assert_eq!(declared(setting, Some(&most.to_string())), Ok(most));
         assert_eq!(
-            declared(super::ZONE_TEXT_MAX_BYTES_SETTING, most + 1),
+            declared(setting, Some(&(most + 1).to_string())),
             Err(t3dd_base::BuildSettingFault::Outside(most + 1))
         );
     }
@@ -550,29 +551,29 @@ mod tests {
     #[cfg(feature = "instrumentation")]
     #[test]
     fn the_zone_text_length_admits_its_lower_bound_and_refuses_the_one_under() {
+        let setting = super::ZONE_TEXT_MAX_BYTES_SETTING;
         let least = super::ZONE_TEXT_MAX_BYTES_LEAST;
+        assert_eq!(declared(setting, Some(&least.to_string())), Ok(least));
         assert_eq!(
-            declared(super::ZONE_TEXT_MAX_BYTES_SETTING, least),
-            Ok(least)
-        );
-        assert_eq!(
-            declared(super::ZONE_TEXT_MAX_BYTES_SETTING, least - 1),
+            declared(setting, Some(&(least - 1).to_string())),
             Err(t3dd_base::BuildSettingFault::Outside(least - 1))
         );
     }
 
-    /// What the declaration of `setting` gives when the variable of the build says `given`:
-    /// the value, or why it is refused.
+    /// What the declaration of `setting` gives when the variable of the build says `given`,
+    /// or nothing: the value, or why it is refused. Resolved by the one reading of a build
+    /// setting (the default when nothing is given, a bound for its word, else the number),
+    /// with the default and the bounds of `setting`, which the tests check against those the
+    /// crate declares: apart from what the setting resolved when the crate was compiled.
     #[cfg(feature = "instrumentation")]
     fn declared(
         setting: t3dd_base::BuildSetting,
-        given: u64,
+        given: Option<&str>,
     ) -> Result<u64, t3dd_base::BuildSettingFault> {
-        let text = given.to_string();
         t3dd_base::BuildSetting::declare(
             setting.key(),
             setting.variable(),
-            Some(&text),
+            given,
             setting.default(),
             setting.bounds(),
         )
@@ -581,17 +582,31 @@ mod tests {
     }
 
     /// The length of the text of a zone is the build setting `profiling.zone_text_max_bytes`:
-    /// the value its variable gives the build, else its default.
+    /// the value the setting reads from the variable of the build, a number or a bound, else
+    /// its default.
     #[cfg(feature = "instrumentation")]
     #[test]
     fn the_zone_text_length_is_its_build_setting() {
         let setting = super::ZONE_TEXT_MAX_BYTES_SETTING;
         assert_eq!(setting.key(), "profiling.zone_text_max_bytes");
         assert_eq!(setting.variable(), "T3DD_PROFILING_ZONE_TEXT_MAX_BYTES");
-        let given =
-            option_env!("T3DD_PROFILING_ZONE_TEXT_MAX_BYTES").map(|text| text.parse::<u64>().ok());
-        let expected = given.unwrap_or(Some(super::ZONE_TEXT_MAX_BYTES_DEFAULT));
-        assert_eq!(u64::try_from(super::ZONE_TEXT_MAX_BYTES).ok(), expected);
+        assert_eq!(setting.default(), super::ZONE_TEXT_MAX_BYTES_DEFAULT);
+        assert_eq!(
+            setting.bounds(),
+            (
+                super::ZONE_TEXT_MAX_BYTES_LEAST,
+                super::ZONE_TEXT_MAX_BYTES_MOST
+            )
+        );
+        let value = declared(setting, option_env!("T3DD_PROFILING_ZONE_TEXT_MAX_BYTES"));
+        assert_eq!(
+            Ok(u64::try_from(super::ZONE_TEXT_MAX_BYTES).unwrap_or(u64::MAX)),
+            value
+        );
+        assert_eq!(
+            super::ZONE_TEXT_MAX_BYTES_BUILT,
+            Some(super::ZONE_TEXT_MAX_BYTES)
+        );
     }
 
     /// Without the profiler, the build setting is not read: no value is compiled, whatever
@@ -611,9 +626,9 @@ mod tests {
     fn the_zone_call_stack_depth_admits_its_upper_bound_and_refuses_the_next() {
         let setting = super::ZONE_CALL_STACK_DEPTH_SETTING;
         let most = super::ZONE_CALL_STACK_DEPTH_MOST;
-        assert_eq!(declared(setting, most), Ok(most));
+        assert_eq!(declared(setting, Some(&most.to_string())), Ok(most));
         assert_eq!(
-            declared(setting, most + 1),
+            declared(setting, Some(&(most + 1).to_string())),
             Err(t3dd_base::BuildSettingFault::Outside(most + 1))
         );
     }
@@ -626,22 +641,28 @@ mod tests {
         let setting = super::ZONE_CALL_STACK_DEPTH_SETTING;
         let least = super::ZONE_CALL_STACK_DEPTH_LEAST;
         assert_eq!(least, u64::MIN);
-        assert_eq!(declared(setting, least), Ok(least));
+        assert_eq!(declared(setting, Some(&least.to_string())), Ok(least));
     }
 
     /// The depth of the call stack a zone opens with is the build setting
-    /// `profiling.zone_call_stack_depth`: the value its variable gives the build, else its
-    /// default.
+    /// `profiling.zone_call_stack_depth`: the value the setting reads from the variable of the
+    /// build, a number or a bound, else its default.
     #[cfg(feature = "instrumentation")]
     #[test]
     fn the_zone_call_stack_depth_is_its_build_setting() {
         let setting = super::ZONE_CALL_STACK_DEPTH_SETTING;
         assert_eq!(setting.key(), "profiling.zone_call_stack_depth");
         assert_eq!(setting.variable(), "T3DD_PROFILING_ZONE_CALL_STACK_DEPTH");
-        let given = option_env!("T3DD_PROFILING_ZONE_CALL_STACK_DEPTH")
-            .map(|text| text.parse::<u64>().ok());
-        let expected = given.unwrap_or(Some(super::ZONE_CALL_STACK_DEPTH_DEFAULT));
-        assert_eq!(Some(u64::from(super::ZONE_CALL_STACK_DEPTH)), expected);
+        assert_eq!(setting.default(), super::ZONE_CALL_STACK_DEPTH_DEFAULT);
+        assert_eq!(
+            setting.bounds(),
+            (
+                super::ZONE_CALL_STACK_DEPTH_LEAST,
+                super::ZONE_CALL_STACK_DEPTH_MOST
+            )
+        );
+        let value = declared(setting, option_env!("T3DD_PROFILING_ZONE_CALL_STACK_DEPTH"));
+        assert_eq!(Ok(u64::from(super::ZONE_CALL_STACK_DEPTH)), value);
         assert_eq!(
             super::ZONE_CALL_STACK_DEPTH_BUILT,
             Some(super::ZONE_CALL_STACK_DEPTH)

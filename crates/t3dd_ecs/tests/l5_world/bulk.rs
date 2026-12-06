@@ -8,14 +8,12 @@ use t3dd_ecs::{Component, ComponentKey, EcsError, EntityHandle, QueryFilter, Wor
 use crate::apply::{Shape, deferred_world, write_step};
 use crate::script::{Census, Keys, Mix};
 use crate::support::{
-    Bundle, CHUNK_SIZES, Frozen, Health, Heavy, Holds, Mood, Outcome, Position, Velocity, key,
-    layout, read,
+    Bundle, CHUNK_SIZES, Frozen, Health, Heavy, Holds, MOODY, Mood, Outcome, Position, Velocity,
+    WARM_ROUNDS, key, layout, read, steady_allocations,
 };
 
 /// Moving, not frozen.
 static MOVING: QueryFilter = QueryFilter::new(&[Velocity::DECL], &[Frozen::DECL]);
-/// With a mood, kept by key.
-static MOODY: QueryFilter = QueryFilter::new(&[Mood::DECL], &[]);
 /// The sources of a link `Holds`.
 static HOLDERS: QueryFilter = QueryFilter::new(&[Holds::DECL], &[]);
 /// Still and plain.
@@ -26,6 +24,10 @@ static HEAVY: QueryFilter = QueryFilter::new(&[Heavy::DECL], &[]);
 static FROZEN: QueryFilter = QueryFilter::new(&[Frozen::DECL], &[]);
 /// With a count of life.
 static HEALTHY: QueryFilter = QueryFilter::new(&[Health::DECL], &[]);
+/// Heavy, without a mood.
+static CALM_HEAVY: QueryFilter = QueryFilter::new(&[Heavy::DECL], &[Mood::DECL]);
+/// Heavy, holding nothing.
+static EMPTY_HANDED: QueryFilter = QueryFilter::new(&[Heavy::DECL], &[Holds::DECL]);
 
 /// An operation in bulk.
 #[derive(Clone, Copy)]
@@ -216,6 +218,69 @@ fn bulk_destroy_whole_archetype_moves_no_row() -> Outcome {
     Ok(())
 }
 
+/// Four heavy entities — plain, with a mood, holding a light one, both — and the light one,
+/// with the writer of the world.
+fn heavy_four() -> Result<(World, [EntityHandle; 5], WriterId), EcsError> {
+    let (mut world, _, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
+    let heavy = |world: &mut World, mood: bool| {
+        world.create_now(&mut Bundle {
+            heavy: Some(Heavy::default()),
+            mood: mood.then_some(Mood { level: 1.0 }),
+            ..Bundle::at(0.0)
+        })
+    };
+    let plain = heavy(&mut world, false)?;
+    let moody = heavy(&mut world, true)?;
+    let holding = heavy(&mut world, false)?;
+    let both = heavy(&mut world, true)?;
+    let light = world.create_now(&mut Bundle::at(1.0))?;
+    world.begin_writes(writers[0], 1)?;
+    world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+        deferred.relate(holding, light, Holds);
+        deferred.relate(both, light, Holds);
+    })?;
+    world.write_queued_now()?;
+    Ok((world, [plain, moody, holding, both, light], writers[0]))
+}
+
+#[test]
+fn bulk_filter_reads_every_term_outside_the_archetypes() -> Outcome {
+    // Each filter, on a world of its own: the entities it destroys, of the five.
+    let cases: [(&'static QueryFilter, [bool; 5]); 4] = [
+        (&CALM_HEAVY, [true, false, true, false, false]),
+        (&MOODY, [false, true, false, true, false]),
+        (&HOLDERS, [false, false, true, true, false]),
+        (&EMPTY_HANDED, [true, true, false, false, false]),
+    ];
+    for (rank, (filter, destroyed)) in cases.into_iter().enumerate() {
+        let (mut world, entities, writer) = heavy_four()?;
+        record_bulk(&mut world, writer, Bulk::Destroy(filter))?;
+        world.write_queued_now()?;
+        let gone = entities.map(|entity| !world.contains(entity));
+        assert_eq!(gone, destroyed, "filter {rank}");
+    }
+    Ok(())
+}
+
+#[test]
+fn bulk_destroy_neither_takes_nor_empties_an_archetype_without_rows() -> Outcome {
+    let (mut world, census, writer) = heavy_and_light(10, 10)?;
+    // A heavy archetype left without a row: the filter matches it, but it is not taken, so
+    // that only the archetype that holds the heavy rows is emptied at once.
+    let frozen = world.create_now(&mut Bundle {
+        heavy: Some(Heavy::default()),
+        frozen: Some(Frozen),
+        ..Bundle::at(0.0)
+    })?;
+    world.destroy_now(frozen)?;
+    record_bulk(&mut world, writer, Bulk::Destroy(&HEAVY))?;
+    let report = world.write_queued_now()?;
+    assert_eq!(report.destroyed, 10);
+    assert_eq!(report.cleared_archetypes, 1);
+    assert_eq!(census.live().len(), 10);
+    Ok(())
+}
+
 #[test]
 fn bulk_marker_relabels_columns() -> Outcome {
     let (mut world, census, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
@@ -264,7 +329,7 @@ fn bulk_allocates_nothing() -> Outcome {
     let heavy = key::<Heavy>(&world)?;
     let frozen = key::<Frozen>(&world)?;
     // A round: heavy entities created in one record, frozen, thawed, destroyed in bulk.
-    let round = |world: &mut World| -> Result<(), EcsError> {
+    let mut round = |world: &mut World| -> Result<(), EcsError> {
         world.begin_writes(writer, 1)?;
         world.write_deferred(writer, 0, 0, &mut |deferred| {
             deferred.create_n(
@@ -288,17 +353,43 @@ fn bulk_allocates_nothing() -> Outcome {
         }
         Ok(())
     };
-    for _ in 0..50 {
-        round(&mut world)?;
-    }
-    let mut outcome = Ok(());
-    let allocations = allocation_counter::measure(|| {
-        outcome = round(&mut world);
-    })
-    .count_total;
-    outcome?;
-    assert_eq!(allocations, 0);
+    assert_eq!(steady_allocations(&mut world, &mut round)?, 0);
     assert_eq!(census.live().len(), 300);
     assert!(!world.has(census.live()[0], heavy)?);
+    Ok(())
+}
+
+#[test]
+fn bulk_by_types_outside_the_archetypes_allocates_nothing() -> Outcome {
+    let (mut world, census, writer) = heavy_and_light(0, 300)?;
+    // A round: calm and moody heavy entities created, the calm ones destroyed by a filter
+    // without a keyed type, then the others by a filter without a link.
+    let mut destroyed = [0_u32; 2];
+    let mut round = |world: &mut World| -> Result<(), EcsError> {
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            for mood in [None, Some(Mood { level: 1.0 })] {
+                deferred.create_n(
+                    &mut Bundle {
+                        heavy: Some(Heavy::default()),
+                        mood,
+                        ..Bundle::at(1.0)
+                    },
+                    100,
+                );
+            }
+        })?;
+        world.write_queued_now()?;
+        for (count, filter) in destroyed.iter_mut().zip([&CALM_HEAVY, &EMPTY_HANDED]) {
+            record_bulk(world, writer, Bulk::Destroy(filter))?;
+            *count += world.write_queued_now()?.destroyed;
+        }
+        Ok(())
+    };
+    assert_eq!(steady_allocations(&mut world, &mut round)?, 0);
+    // Each filter destroyed its hundred, every round.
+    assert_eq!(destroyed, [100 * (WARM_ROUNDS + 1); 2]);
+    assert_eq!(census.live().len(), 300);
+    assert_eq!(world.status()?.keyed_values, 0);
     Ok(())
 }

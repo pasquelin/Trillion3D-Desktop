@@ -25,8 +25,8 @@ use super::take::{Found, Seeker, has_work};
 use super::worker::{Stage, hand_over_queues, run_due, run_found};
 use super::{Family, Occupant, ParticipantIndex, Shared, TaskError, lock, put_cell, take_class};
 use crate::counters::Counter;
-use crate::fixed::WaitFor;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
+use crate::fixed::{TaskOutcome, WaitFor};
 use crate::graph::{
     GraphError, GraphSlot, NoInput, PortId, RunInput, RunOutcome, RunRefused, RunTicket,
     VersionBase,
@@ -356,7 +356,14 @@ impl AttachedThread {
     /// bands of a frame, and every band when no worker of service exists — until none is
     /// left or `budget` is spent. Without workers of service, the deadline of the keeper of
     /// time is checked here too.
-    pub fn pump(&mut self, budget: NanoDuration) -> PumpReport {
+    ///
+    /// # Errors
+    ///
+    /// `task.wait_inside_task` from inside a task this thread runs for another of its
+    /// attachments: at once, nothing run — a task never runs other tasks inside it.
+    pub fn pump(&mut self, budget: NanoDuration) -> Result<PumpReport, TaskError> {
+        // From inside a task, never: refused at once, as a wait is.
+        super::caller::refuse_wait(Some(self.spins_name))?;
         self.refresh_class();
         self.refresh_spins();
         self.refresh_arena();
@@ -365,8 +372,11 @@ impl AttachedThread {
         let (Some(place), Some(arena), Some(seeker)) =
             (self.place, self.arena.as_mut(), self.seeker.as_mut())
         else {
-            return PumpReport { ran: 0, idle: true };
+            return Ok(PumpReport { ran: 0, idle: true });
         };
+        // A bit of its own queues may be left posed from here on, until its ordinary exit says
+        // otherwise: a panic of what it runs leaves it so (§3.24 « 1 bis »).
+        self.bits_left = true;
         let started = shared.clock.now();
         let mut ran = 0_u32;
         loop {
@@ -383,7 +393,7 @@ impl AttachedThread {
                 // `find` found its own queues empty and took their bits out (amendment 25
                 // point 20).
                 self.bits_left = false;
-                return PumpReport { ran, idle: true };
+                return Ok(PumpReport { ran, idle: true });
             };
             run_found(shared, place, arena, &mut self.stage, found);
             ran += 1;
@@ -391,7 +401,7 @@ impl AttachedThread {
                 // It may stop on a task it took back from its own queue: the bit of that
                 // queue, empty now, leaves its mask here.
                 self.drop_empty_bits();
-                return PumpReport { ran, idle: false };
+                return Ok(PumpReport { ran, idle: false });
             }
         }
     }
@@ -434,9 +444,19 @@ impl AttachedThread {
     ///
     /// `task.wait_taken` when another thread already waits for this task: one waiter per
     /// task. `task.wait_inside_task` from inside a task this thread runs for another of its
-    /// attachments: at once, never a wait.
+    /// attachments: at once, never a wait. Once the task finished: `task.task_panicked` when
+    /// it panicked; `task.outcome_lost` when a later task of its place panicked before this
+    /// reading, so that whether it did is no longer kept.
     pub fn wait_task(&mut self, handle: TaskHandle) -> Result<WaitReport, TaskError> {
-        self.wait_for(Awaited::Task(handle.posted))
+        let report = self.wait_for(Awaited::Task(handle.posted))?;
+        if report == WaitReport::Done {
+            match self.shared.pool.outcome(handle.posted) {
+                TaskOutcome::Returned => {}
+                TaskOutcome::Panicked => return Err(TaskError::TaskPanicked),
+                TaskOutcome::Lost => return Err(TaskError::OutcomeLost),
+            }
+        }
+        Ok(report)
     }
 
     /// Waits for the run of `ticket` (§3.10), as `wait_task` waits for a task: a `Participant`
@@ -619,6 +639,8 @@ impl AttachedThread {
                 band,
                 blocking: false,
             };
+            // A panic of the task leaves a bit possibly posed (§3.24 « 1 bis »).
+            self.bits_left = true;
             run_found(&self.shared, place, arena, &mut self.stage, found);
             // Its follow-ups may already be taken: the bits of its queues emptied leave their
             // masks.
@@ -635,9 +657,20 @@ impl AttachedThread {
         self.refresh_arena();
         self.refresh_priming();
         let may_block = self.shared.provider.caller_may_block();
+        // A bit of its own queues may be left posed from here on, until its ordinary exit
+        // says otherwise: a panic of what it runs leaves it so, and the next post reads its
+        // queues (§3.24 « 1 bis »). One write per wait.
+        if self.place.is_some() {
+            self.bits_left = true;
+        }
         // The families it was woken in, counted as searching by who woke it: the count is
-        // given back once it found work (and the next is woken), or before it sleeps again.
-        let mut searching = Searching::default();
+        // given back once it found work (and the next is woken), or before it sleeps again,
+        // or as it falls.
+        let mut searching = Searching {
+            shared: &self.shared,
+            place: self.place,
+            families: [false; Family::ALL.len()],
+        };
         // Whether its last search found nothing and no task ran since, whatever the exit: that
         // search found its own queues empty and took their bits out (amendment 25 point 20).
         // True after each empty search, false again as soon as a task runs.
@@ -660,7 +693,7 @@ impl AttachedThread {
                 continue;
             }
             if let Some(found) = seeker.find(shared) {
-                searching.stop(shared, place, StopSearch::Found);
+                searching.stop(StopSearch::Found);
                 run_found(shared, place, arena, &mut self.stage, found);
                 emptied = false;
                 continue;
@@ -692,7 +725,7 @@ impl AttachedThread {
                 WaitFor::Wait => {}
             }
             // Nothing found: it stops searching before it sleeps again.
-            searching.stop(shared, place, StopSearch::Sleeping { attached: true });
+            searching.stop(StopSearch::Sleeping { attached: true });
             // It sleeps among the families it serves, so that work posted for them wakes it
             // too: never a wait on a task while the work that leads to it sits unseen.
             let families = served_families(shared, occupant);
@@ -738,8 +771,9 @@ impl AttachedThread {
                 }
             }
         };
-        if let Some(place) = self.place {
-            searching.stop(&self.shared, place, StopSearch::Leaving);
+        // It leaves its search.
+        drop(searching);
+        if self.place.is_some() {
             if emptied {
                 // `find` found its own queues empty and took their bits out.
                 self.bits_left = false;
@@ -833,10 +867,13 @@ fn keeps_time(shared: &Shared, occupant: Occupant) -> bool {
 }
 
 /// The work of the keeper of time, on an attached participant: the performance hint served,
-/// and what is due run — then its arena reset, frame or not (amendment 24 point 1). Whether
-/// something due ran.
+/// as a task no place marks — a wait the sink asks is refused, as on a worker —, framed only
+/// when something waits for the sink; and what is due run — then its arena reset, frame or not
+/// (amendment 24 point 1). Whether something due ran.
 fn keep_time(shared: &Shared, place: usize, arena: &mut WorkerArena) -> bool {
-    serve_perf_hint(shared);
+    if perf_hint_pending(shared) {
+        super::caller::unmarked_task(|| serve_perf_hint(shared));
+    }
     match shared.sleep.take_due(shared.clock.now()) {
         Some((kind, payload)) => {
             super::caller::unmarked_task(|| run_due(shared, place, arena, kind, payload));
@@ -848,24 +885,39 @@ fn keep_time(shared: &Shared, place: usize, arena: &mut WorkerArena) -> bool {
 }
 
 /// The families an attached participant was woken in while it waited, counted as searching
-/// by who woke it.
-#[derive(Default)]
-struct Searching([bool; Family::ALL.len()]);
+/// by who woke it. Given back as it falls, by the rule of a participant that leaves its search
+/// (`StopSearch::Leaving`): at the end of the wait as on the unwinding of a panic of what the
+/// wait ran (§3.24 « 1 bis »).
+struct Searching<'a> {
+    shared: &'a Shared,
+    /// The place of the participant that waits; `None`: it runs no task, nobody counts it.
+    place: Option<usize>,
+    families: [bool; Family::ALL.len()],
+}
 
-impl Searching {
+impl Searching<'_> {
     /// Woken in `family`.
     fn woken(&mut self, family: Family) {
-        self.0[family.index()] = true;
+        self.families[family.index()] = true;
     }
 
     /// It stops counting as searching in every family it was counted in, by the one rule
     /// (`stop_searching`).
-    fn stop(&mut self, shared: &Shared, place: usize, why: StopSearch) {
+    fn stop(&mut self, why: StopSearch) {
+        let Some(place) = self.place else {
+            return;
+        };
         for family in Family::ALL {
-            if core::mem::take(&mut self.0[family.index()]) {
-                stop_searching(shared, family, place, why);
+            if core::mem::take(&mut self.families[family.index()]) {
+                stop_searching(self.shared, family, place, why);
             }
         }
+    }
+}
+
+impl Drop for Searching<'_> {
+    fn drop(&mut self) {
+        self.stop(StopSearch::Leaving);
     }
 }
 

@@ -75,7 +75,9 @@ pub struct TrackBoundary {
     clock: TrackClockSettings,
     /// Whether node 1 read them again since the conductor last took them.
     clock_read: bool,
-    /// The times node 1 read them: what a test and `frame.status` count.
+    /// The times node 1 read them, since the boundary was made: what `clock_reads` gives, which
+    /// the tests of the boundary read to see they are read again only when a set of the clock
+    /// moved.
     clock_reads: u64,
     /// The keys of the table of the reads and of their deadline, when node 1 wrote a deadline
     /// since it last saw that table empty: reads that deadline left may still wait.
@@ -185,7 +187,8 @@ impl TrackBoundary {
         self.clock
     }
 
-    /// The times node 1 read the settings of the clock in the copies of the world.
+    /// The times node 1 read the settings of the clock in the copies of the world, since the
+    /// boundary was made.
     pub fn clock_reads(&self) -> u64 {
         self.clock_reads
     }
@@ -418,9 +421,10 @@ impl TrackBoundary {
 
     /// Node 1, after step (b): the deadline of the reads written for node 2
     /// (`BoundaryReport::reads_deadline`) when step (b) ranged reads, or when reads a deadline
-    /// before left in the table still wait; whether reads wait. A step without reads writes
-    /// nothing: one test of a flag, and one read of the length of the table on the step after
-    /// one that wrote it.
+    /// before left in the table still wait; whether reads wait. A lot without a step writes it
+    /// too, and plays those reads itself by the deadline of its report. A step without reads
+    /// writes nothing: one test of a flag, and one read of the length of the table on the step
+    /// after one that wrote it.
     #[inline]
     pub(super) fn hand_deadline(
         &mut self,
@@ -474,8 +478,9 @@ impl FrameConductor {
     /// whose graph of steps plays no command; the refusals of `TrackBoundary::open`.
     pub fn open_boundary(&mut self, track: TrackId) -> Result<(), FrameError> {
         self.tracks().find(track)?;
+        // Opening a boundary touches no list of returns: no recount of them follows.
         let lot = self
-            .track_lot(track)
+            .lot_home(track)
             .ok_or_else(|| errors::lot_not_home(track))?;
         let rate = lot.plan.anchor.rate;
         let crate::conductor::TrackLot {

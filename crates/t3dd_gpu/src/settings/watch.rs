@@ -53,7 +53,9 @@ pub struct GpuWatchSettings {
     pub metal_mode: MetalWatchMode,
 
     /// Under Metal, in the fallback `slices`, the slice of the wait of the watcher: an armed
-    /// queue that is not the oldest is seen at most one slice after its end.
+    /// queue that is not the oldest is seen at most one slice after its end. A slice is never
+    /// longer than `gpu.device.close_wait_ms` (the lesser of the two holds), and it is waited in
+    /// whole milliseconds rounded up: never a wait of 0 ms.
     #[reflect(range(METAL_SLICE_US_LOWEST..=METAL_SLICE_US_HIGHEST), unit = "us")]
     #[setting(default = 1_000, machine = none,
               origin = "reasoning: in the fallback slices, an armed queue that is not the oldest is seen at most a millisecond after its end, the period of a screen at 1 000 Hz; to_measure: bench/gpu-soumission",
@@ -146,7 +148,17 @@ pub(crate) const SNAPSHOTS_LOWEST: u32 = 4;
 /// flight, a ring of a few tens of kilobytes reserved at the opening.
 pub(crate) const SNAPSHOTS_HIGHEST: u32 = 1_024;
 
-/// The setting `gpu.epoch.snapshots`.
+/// Setting bound (gpu.epoch.stall_ms): `reasoning:` ten milliseconds, under an image.
+pub(crate) const STALL_MS_LOWEST: u32 = 10;
+/// Setting bound (gpu.epoch.stall_ms): `reasoning:` ten minutes.
+pub(crate) const STALL_MS_HIGHEST: u32 = 600_000;
+/// Setting bound (gpu.epoch.background_stall_ms): `reasoning:` a second, the default of a batch
+/// of an image.
+pub(crate) const BACKGROUND_STALL_MS_LOWEST: u32 = 1_000;
+/// Setting bound (gpu.epoch.background_stall_ms): `reasoning:` an hour.
+pub(crate) const BACKGROUND_STALL_MS_HIGHEST: u32 = 3_600_000;
+
+/// The settings `gpu.epoch.*`.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
 #[reflect(name = "gpu.epoch_settings", version = 1, default)]
 #[settings(domain = "gpu.epoch", group = none)]
@@ -161,6 +173,22 @@ pub struct GpuEpochSettings {
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the ring of the snapshots is reserved at the opening"))]
     pub snapshots: u32,
+
+    /// How long an epoch held by a batch of an image is let be before it is said by
+    /// `gpu.epoch_stalled`: a token kept out of its batch, not a hung card.
+    #[reflect(range(STALL_MS_LOWEST..=STALL_MS_HIGHEST), unit = "ms")]
+    #[setting(default = 1_000, machine = none,
+              origin = "reasoning: counts the batches of an image only, which close within their image; an epoch held a whole second by a batch of an image says a token kept out of its batch. This delay says a leak of a token, not a hung card: it is apart from gpu.watch.hang_ms",
+              sources = "project, platform, user, session", writer = author)]
+    pub stall_ms: u32,
+
+    /// How long an epoch held by background batches only is let be before it is said by
+    /// `gpu.epoch_stalled`, with the sort of the batch.
+    #[reflect(range(BACKGROUND_STALL_MS_LOWEST..=BACKGROUND_STALL_MS_HIGHEST), unit = "ms")]
+    #[setting(default = 60_000, machine = none,
+              origin = "reasoning: a background batch (a loading, a background work) may stay open long without a fault; past a minute it is said as forgotten (gpu.epoch_stalled, with the sort of the batch). A signal, not an alarm of safety",
+              sources = "project, platform, user, session", writer = author)]
+    pub background_stall_ms: u32,
 }
 
 /// Fixed (structure): the rule of `gpu.epoch.snapshots` takes the double of the images in flight
@@ -283,6 +311,9 @@ pub(crate) fn carry_watch_setting(device: &GpuDevice, values: &dyn SettingSetVal
     }
     if let Some(read) = value_as::<GpuReadSettings>(values) {
         device.watch.set_read_max_bytes(read.max_bytes);
+    }
+    if let Some(epoch) = value_as::<GpuEpochSettings>(values) {
+        device.set_epoch_delays(epoch.stall_ms, epoch.background_stall_ms);
     }
 }
 
@@ -407,6 +438,37 @@ impl WatchOptions {
             GpuEpochSettings::SNAPSHOTS,
             GpuEpochSettings::SNAPSHOTS_RANGE,
             self.epoch.snapshots,
+        )
+    }
+
+    /// How long an epoch held by a batch of an image is let be, `gpu.epoch.stall_ms`, checked
+    /// against its range: what the layer reads at the opening.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the range of its declaration: only a
+    /// code that fills these options by hand, without the registry, can give one.
+    pub fn stall_ms(&self) -> Result<u32, GpuError> {
+        within(
+            GpuEpochSettings::STALL_MS,
+            GpuEpochSettings::STALL_MS_RANGE,
+            self.epoch.stall_ms,
+        )
+    }
+
+    /// How long an epoch held by background batches only is let be,
+    /// `gpu.epoch.background_stall_ms`, checked against its range: what the layer reads at the
+    /// opening.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the range of its declaration: only a
+    /// code that fills these options by hand, without the registry, can give one.
+    pub fn background_stall_ms(&self) -> Result<u32, GpuError> {
+        within(
+            GpuEpochSettings::BACKGROUND_STALL_MS,
+            GpuEpochSettings::BACKGROUND_STALL_MS_RANGE,
+            self.epoch.background_stall_ms,
         )
     }
 
@@ -562,6 +624,7 @@ mod tests {
             },
             epoch: GpuEpochSettings {
                 snapshots: SNAPSHOTS_LOWEST - 1,
+                ..GpuEpochSettings::default()
             },
             ..WatchOptions::default()
         };
@@ -593,5 +656,38 @@ mod tests {
             at(0).close_wait_ms(),
             Err(GpuError::SettingOutOfRange { value: 0, .. })
         ));
+    }
+
+    #[test]
+    fn the_epoch_delays_are_read_within_their_bounds() {
+        let options = WatchOptions::default();
+        assert_eq!(options.stall_ms(), Ok(1_000));
+        assert_eq!(options.background_stall_ms(), Ok(60_000));
+        let at = |stall_ms: u32, background_stall_ms: u32| WatchOptions {
+            epoch: GpuEpochSettings {
+                stall_ms,
+                background_stall_ms,
+                ..GpuEpochSettings::default()
+            },
+            ..WatchOptions::default()
+        };
+        for stall_ms in [STALL_MS_LOWEST - 1, STALL_MS_HIGHEST + 1] {
+            assert!(matches!(
+                at(stall_ms, BACKGROUND_STALL_MS_LOWEST).stall_ms(),
+                Err(GpuError::SettingOutOfRange { .. })
+            ));
+        }
+        for background in [
+            BACKGROUND_STALL_MS_LOWEST - 1,
+            BACKGROUND_STALL_MS_HIGHEST + 1,
+        ] {
+            assert!(matches!(
+                at(STALL_MS_LOWEST, background).background_stall_ms(),
+                Err(GpuError::SettingOutOfRange { .. })
+            ));
+        }
+        let lowest = at(STALL_MS_LOWEST, BACKGROUND_STALL_MS_LOWEST);
+        assert_eq!(lowest.stall_ms(), Ok(10));
+        assert_eq!(lowest.background_stall_ms(), Ok(1_000));
     }
 }

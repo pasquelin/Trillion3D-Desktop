@@ -274,7 +274,7 @@ qu'elle mesure, et le résultat les écrit.
 
 | Métrique | Unité | Définition exacte |
 |----------|-------|-------------------|
-| durée d'une passe (`pass_ns`) | ns | `Instant::now()` après la boucle moins avant, sur un lecteur, pour toute la colonne ; médiane, quartiles, écart interquartile, p99, moyenne, plus petite, plus grande, sur toutes les passes gardées de tous les lecteurs |
+| durée d'une passe (`pass_ns`) | ns | `Instant::now()` après la boucle moins avant, sur un lecteur, pour toute la colonne ; médiane, quartiles, écart interquartile, p99, moyenne, plus petite, plus grande, sur toutes les passes gardées de tous les lecteurs ; sans passe, chacun `null` (non mesuré), seul `count` à 0 |
 | durée d'une lecture (`read_ns`) | ns | les mêmes, divisées par la longueur de la colonne : ce que coûte un élément, lecture du réglage comprise |
 | médiane par lecteur (`pass_p50_ns_per_reader`) | ns | la médiane de chaque lecteur : un lecteur placé sur un cœur plus lent s'y voit |
 | allocations par passe (`allocations`) | nombre | comptées par `allocation-counter` sur le thread du lecteur, sur toute la passe : passes, passes avec au moins une allocation, total, plus grand nombre dans une passe ; attendu : 0 |

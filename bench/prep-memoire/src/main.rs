@@ -28,8 +28,8 @@
 //!   `bench_runner` (`noise_gap`).
 
 use bench_runner::{
-    Bench, Context, Gap, Stop, command_line, hide_personal, noise_gap,
-    noise_rule_text_with_the_clock, noise_threshold, output_of, setting_text, text_in,
+    Bench, Context, Gap, PINNED_RELEASE, SplitMix64, Stop, command_line, hide_personal, noise_gap,
+    noise_rule_text_with_the_clock, noise_threshold, output_of, quantile, setting_text, text_in,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -158,6 +158,12 @@ const RETURN_MODES: [&str; 2] = [MODE_PURGE_ZERO, MODE_NUDGE];
 /// Every mode of A5 a run may hold, for the names it writes.
 const ALL_A5_MODES: [&str; 4] = ["idle", "active", MODE_PURGE_ZERO, MODE_NUDGE];
 
+/// Fixed (math): what the number of a pass is multiplied by before it is mixed (exclusive or)
+/// with the seed, to draw the order of its launches: it sets the order of each pass apart from
+/// the others. Any odd number would do (an odd multiplier keeps two passes apart); part of what
+/// the order is, not a setting.
+const PASS_MIX: u64 = 0x2545_F491_4F6C_DD1D;
+
 /// The result of the first measure, and of the complements (`--output` writes elsewhere).
 const FIRST_OUTPUT: &str = "bench/resultats/P1/prep-memoire.json";
 const COMPLEMENTS_OUTPUT: &str = "bench/resultats/P1/prep-memoire-suite.json";
@@ -188,18 +194,6 @@ const BUILD_FOLDER: &str = "target/bench/prep-memoire-kernels";
 const SHARED_BUILD: &str = "shared";
 /// The level of CPU of every build: the measuring machine's.
 const CPU: &str = "apple-m2";
-
-/// The release profile of `kernels/Cargo.toml`, given again by `--config` (see prep-maths: a
-/// configuration file of Cargo would change it otherwise).
-const PINNED_PROFILE: [&str; 7] = [
-    "profile.release.opt-level=3",
-    "profile.release.lto=\"fat\"",
-    "profile.release.codegen-units=1",
-    "profile.release.panic=\"abort\"",
-    "profile.release.debug-assertions=false",
-    "profile.release.overflow-checks=false",
-    "profile.release.incremental=false",
-];
 
 /// The programs the bench runs and measures, as `ps` names them.
 const MEASURED_PROGRAMS: &[&str] = &["prep-memoire-kernels"];
@@ -1160,22 +1154,6 @@ fn check_floors(p: &Params, trial: bool) -> Result<(), Stop> {
     Ok(())
 }
 
-/// The environment of the builds and the runs: refused when it would change a build or an
-/// allocator, recorded otherwise.
-fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::build_environment(
-        changes_the_allocators_build,
-        situates_the_allocators_build,
-    )
-    .map_err(|changing| {
-        Stop::Usage(format!(
-            "these variables would change the builds or the allocators the bench measures; unset \
-             them: {}",
-            changing.join(", ")
-        ))
-    })
-}
-
 /// Whether `name` begins with `prefix`, whatever the case of either.
 fn starts_ignoring_case(name: &str, prefix: &str) -> bool {
     name.get(..prefix.len())
@@ -1210,7 +1188,7 @@ fn build_args(variant: &Variant) -> Vec<String> {
         "--config".to_owned(),
         format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={CPU}\"]"),
     ];
-    for setting in PINNED_PROFILE {
+    for setting in PINNED_RELEASE {
         args.extend(["--config".to_owned(), setting.to_owned()]);
     }
     if !variant.feature.is_empty() {
@@ -1294,25 +1272,14 @@ fn split(total: u64, parts: u64, index: u64) -> u64 {
     total / parts + u64::from(index < total % parts)
 }
 
-/// SplitMix64, for the order of the launches: the same order for a seed on every machine.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    /// Shuffles `items` (Fisher and Yates); the small bias of the modulo does not matter for an
-    /// order.
-    fn shuffle<T>(&mut self, items: &mut [T]) {
-        for k in (1..items.len()).rev() {
-            let j = (self.next() % (k as u64 + 1)) as usize;
-            items.swap(k, j);
-        }
+/// Shuffles `items` (Fisher and Yates) from `seed`, on the generator every bench shares: the
+/// same order of the launches for a seed on every machine.
+fn shuffle<T>(items: &mut [T], seed: u64) {
+    let mut rng = SplitMix64::new(seed);
+    for k in (1..items.len()).rev() {
+        // `k + 1` fits in a u64, and the draw is at most `k`: no loss either way.
+        let j = rng.below(k as u64 + 1) as usize;
+        items.swap(k, j);
     }
 }
 
@@ -1372,7 +1339,7 @@ fn plan_launches(p: &Params, run: u64) -> Vec<Launch> {
     } else {
         plan_first_measure(p, run)
     };
-    Rng(p.whole("seed") ^ run.wrapping_mul(0x2545_F491_4F6C_DD1D)).shuffle(&mut out);
+    shuffle(&mut out, p.whole("seed") ^ run.wrapping_mul(PASS_MIX));
     out
 }
 
@@ -1573,7 +1540,11 @@ impl Bench for PrepMemoire {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(&setting_text, trial)?;
-        let recorded = build_environment()?;
+        let recorded = bench_runner::build_environment_or_stop(
+            changes_the_allocators_build,
+            situates_the_allocators_build,
+            "the builds or the allocators the bench measures",
+        )?;
         let mut written = p.values.clone();
         written.insert(
             "variants".into(),
@@ -2156,14 +2127,6 @@ fn bucket_value(lower: u64, upper: u64) -> f64 {
     } else {
         (lower + upper) as f64 / 2.0
     }
-}
-
-/// The `q` quantile of sorted values, interpolated between the two nearest ranks.
-fn quantile(sorted: &[f64], q: f64) -> f64 {
-    let at = q * (sorted.len().saturating_sub(1)) as f64;
-    // Whole numbers already, between 0 and the last rank (`q` is in [0, 1]).
-    let (low, high) = (at.floor() as usize, at.ceil() as usize);
-    sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
 }
 
 /// One comparison the demand reads: which builds, part and candidates, which metrics, and
@@ -3373,6 +3336,7 @@ fn pair(question: &str, a: &Merged, b: &Merged, metric: &str, sa: &Stats, sb: &S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::test_support::pinned_profile_mismatch;
 
     fn lookup(table: &[(&str, &str)]) -> impl Fn(&str) -> Result<Option<String>, Stop> {
         let owned: Vec<(String, String)> = table
@@ -3718,27 +3682,10 @@ mod tests {
     #[test]
     fn the_pinned_profile_is_the_one_of_the_loads() {
         let manifest = include_str!("../kernels/Cargo.toml");
-        let release = manifest
-            .split("[profile.release]")
-            .nth(1)
-            .and_then(|rest| rest.split("\n[").next())
-            .unwrap_or("");
-        let written: Vec<(&str, &str)> = release
-            .lines()
-            .map(|l| l.split('#').next().unwrap_or("").trim())
-            .filter(|l| !l.is_empty())
-            .filter_map(|l| l.split_once(" = "))
-            .collect();
-        assert!(written.len() >= 4, "{written:?}");
-        for (key, value) in written {
-            if key == "strip" {
-                continue;
-            }
-            let pinned = PINNED_PROFILE
-                .iter()
-                .find_map(|s| s.strip_prefix(&format!("profile.release.{key}=")));
-            assert_eq!(pinned, Some(value), "{key}");
-        }
+        assert_eq!(
+            pinned_profile_mismatch(manifest, "release", &PINNED_RELEASE),
+            None
+        );
     }
 
     #[test]
@@ -4562,9 +4509,9 @@ mod tests {
     #[test]
     fn the_launch_order_is_drawn_from_the_seed_and_samples_split() {
         let mut order: Vec<u32> = (0..8).collect();
-        Rng(1).shuffle(&mut order);
+        shuffle(&mut order, 1);
         let mut again: Vec<u32> = (0..8).collect();
-        Rng(1).shuffle(&mut again);
+        shuffle(&mut again, 1);
         assert_eq!(order, again);
         let mut sorted = order.clone();
         sorted.sort_unstable();

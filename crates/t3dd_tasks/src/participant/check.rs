@@ -575,6 +575,11 @@ fn check_tables(config: &SchedulerConfig) -> Result<(), TaskError> {
     type T = TaskSettings;
     type J = TaskJobSlotsSettings;
     within(T::MAX_LANES, config.lanes.max_lanes, T::MAX_LANES_RANGE)?;
+    within(
+        T::MAX_LANE_CAPACITY,
+        config.lanes.max_lane_capacity,
+        T::MAX_LANE_CAPACITY_RANGE,
+    )?;
     within(T::MAX_TIMERS, config.timers.max_timers, T::MAX_TIMERS_RANGE)?;
     within(
         TaskPrimingSettings::MAX_ENTRIES,
@@ -862,7 +867,10 @@ const fn every_field_is_judged(config: &SchedulerConfig) {
         // Every seed is admitted.
         shuffle_seed: _,
     } = graph;
-    let LaneConfig { max_lanes: _ } = lanes;
+    let LaneConfig {
+        max_lanes: _,
+        max_lane_capacity: _,
+    } = lanes;
     let TimerConfig {
         max_timers: _,
         tolerance_fraction: _,

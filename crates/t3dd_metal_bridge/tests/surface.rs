@@ -164,7 +164,12 @@ mod apple {
     type Body = fn(MainThreadMarker) -> Ran;
 
     /// Every test of the binary.
-    const TESTS: [Test<Body>; 36] = [
+    const TESTS: [Test<Body>; 37] = [
+        Test {
+            name: "a_submission_that_presents_reaches_its_value",
+            allocation: false,
+            body: a_submission_that_presents_reaches_its_value,
+        },
         Test {
             name: "apple_layer_calls_need_the_main_thread",
             allocation: false,
@@ -708,6 +713,61 @@ mod apple {
                 opened => return must(opened, "a batch"),
             }
         }
+    }
+
+    /// The bound of the wait for the value of a submission that presents: the default of
+    /// `gpu.watch.hang_ms`, the delay of the watcher of the layer, which this crate does not
+    /// depend on (`docs/design/gpu.md` amendment 28 line 5 (b)).
+    const RETURN_BOUND: core::time::Duration = core::time::Duration::from_secs(2);
+
+    /// `docs/design/gpu.md` amendment 28 line 5 (b), the half of
+    /// `metal4_completion_waits_for_the_commit_feedback` the surface plays, under Metal 4: a
+    /// submission of two batches, the first presenting, so two commits with a presentation between
+    /// them; once Metal returned both, `completed` reaches the value of the submission, within
+    /// `RETURN_BOUND`. Fault seen failing: the flag of the last commit never set on the commit of
+    /// the run that ends the submission, `completed` stays under the value until the bound.
+    /// Not seen by this test (amendment 28 line 5 (c)): the flag set too early, on the commit that
+    /// presents, which the event signaled after the last commit masks; the reading alone sees it.
+    fn a_submission_that_presents_reaches_its_value(main: MainThreadMarker) -> Ran {
+        let Some(mut made) = made(main, ApiPath::Metal4)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        if made.opened.device.api() != ApiPath::Metal4 {
+            return Ok(Outcome::Skipped("Metal 3 has no return of its commits"));
+        }
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
+        let device = &made.opened.device;
+        let queue = must(device.queue(0), "the queue")?;
+        let mut after = must(device.create_pool(queue), "a pool")?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        let image = some(surface.acquire(), "an image")?;
+        let mut shown = presenter.open(device)?;
+        must(
+            shown.present(device, surface, Some(presenter.texture), image, None),
+            "the present",
+        )?;
+        let last = open_in(device, &mut after)?;
+        presenter.batches.extend([shown, last]);
+        let value = must(
+            device.submit(&mut presenter.batches, &[], &mut presenter.spent),
+            "the submission",
+        )?;
+        let start = Instant::now();
+        while device.completed(queue) < value {
+            check(
+                start.elapsed() < RETURN_BOUND,
+                "the value of a submission that presents is reached once both commits returned",
+            )?;
+            std::thread::yield_now();
+        }
+        for (parts, pool) in presenter
+            .spent
+            .drain(..)
+            .zip([&mut presenter.pool, &mut after])
+        {
+            must(pool.recycle(parts), "the parts back to their pool")?;
+        }
+        Ok(Outcome::Passed)
     }
 
     fn apple_layer_calls_need_the_main_thread(_main: MainThreadMarker) -> Ran {

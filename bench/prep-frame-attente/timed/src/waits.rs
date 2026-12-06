@@ -10,10 +10,9 @@
 //! pressure of the machine is read before and after each series, so that a series that ran on a
 //! hotter machine shows it.
 
-use crate::params::Reader;
-use crate::stats::{self, Rng};
+use crate::stats;
 use crate::{NS_PER_SECOND, class, load, nanos, thread_cpu};
-use bench_runner::Gap;
+use bench_runner::{Gap, ParamsReader, SplitMix64};
 use serde_json::{Value, json};
 use spin_sleep::{SpinSleeper, SpinStrategy};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -181,7 +180,7 @@ struct Params {
     seed: u64,
 }
 
-fn params(r: &Reader) -> Result<Params, String> {
+fn params(r: &ParamsReader) -> Result<Params, String> {
     let forms = r
         .texts("forms")?
         .into_iter()
@@ -268,12 +267,12 @@ impl<'a> Waiter<'a> {
 
 /// Part A under one load: the waiting threads of the classes, born before the load threads;
 /// the relative deadlines, then the grids.
-pub fn run(r: &Reader) -> Result<(Value, Value), String> {
+pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     let p = params(r)?;
     let tick = bench_runner::clock_step_ns(p.tick_changes);
     let woken = AtomicBool::new(false);
     let stop = AtomicBool::new(false);
-    let mut rng = Rng::new(p.seed);
+    let mut rng = SplitMix64::new(p.seed);
     let (mut series, mut raw, mut born) = (Vec::new(), Vec::new(), Vec::new());
     let outcome = thread::scope(|scope| {
         let waiters = p
@@ -328,9 +327,9 @@ fn grid_first(drawn: usize, k: usize, rate_index: usize, classes: usize) -> usiz
 }
 
 /// A first class drawn from the seed, among `classes`.
-fn first_class(rng: &mut Rng, classes: usize) -> usize {
+fn first_class(rng: &mut SplitMix64, classes: usize) -> usize {
     // At most `classes`, a usize: the remainder fits.
-    (rng.next() % classes as u64) as usize
+    rng.below(classes as u64) as usize
 }
 
 /// Runs `waits` waits of `form` until `deadline` after each start, on the calling thread (a
@@ -394,7 +393,7 @@ fn measure<'a>(
     waiters: &[Waiter<'a>],
     woken: &'a AtomicBool,
     tick: Option<f64>,
-    rng: &mut Rng,
+    rng: &mut SplitMix64,
     series: &mut Vec<Value>,
     raw: &mut Vec<Value>,
 ) -> Result<(), String> {

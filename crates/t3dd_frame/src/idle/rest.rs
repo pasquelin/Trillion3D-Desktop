@@ -207,12 +207,38 @@ impl Rest {
     }
 
     /// The states of the tracks may have changed from outside (a track added, the table lent):
-    /// they are counted again at the next wait, and the rest ends until then, since one of
-    /// them may be awake.
+    /// they are counted again in the next cycle, before its images, or at the next wait, and
+    /// the rest ends until then, since one of them may be awake.
     #[inline]
     pub(crate) fn recount(&mut self) {
         self.recount = true;
         self.play();
+    }
+
+    /// The tracks awake in `tracks` counted again, if a change from outside asked for it: one
+    /// walk, then the count kept again.
+    #[inline]
+    pub(crate) fn count_again(&mut self, tracks: &TrackTable) {
+        if self.recount {
+            self.recount = false;
+            self.awake = awake_in(tracks);
+        }
+    }
+
+    /// Whether a track is awake, from the count kept: exact once `count_again` ran after the last
+    /// change from outside, as each cycle does before its images.
+    #[inline]
+    pub(crate) fn any_awake(&self) -> bool {
+        debug_assert!(
+            !self.recount,
+            "the tracks awake read before they are counted again"
+        );
+        self.awake > 0
+    }
+
+    /// Whether the count kept is exact and says what a walk over `tracks` says.
+    pub(crate) fn count_agrees(&self, tracks: &TrackTable) -> bool {
+        !self.recount && self.awake == awake_in(tracks)
     }
 
     /// Before the conductor waits, with `in_flight` lots out over `tracks`: with no lot in
@@ -225,12 +251,7 @@ impl Rest {
         tracks: &TrackTable,
         attached: &mut AttachedThread,
     ) -> bool {
-        if core::mem::take(&mut self.recount) {
-            self.awake = tracks
-                .iter()
-                .filter(|(_, track)| track.state == TrackState::Awake)
-                .count();
-        }
+        self.count_again(tracks);
         if in_flight > 0 || self.awake > 0 {
             return false;
         }
@@ -306,6 +327,14 @@ impl Rest {
             REST_TURNS.fetch_add(1, Ordering::Release);
         }
     }
+}
+
+/// The tracks awake in `tracks`, by a walk over them.
+fn awake_in(tracks: &TrackTable) -> usize {
+    tracks
+        .iter()
+        .filter(|(_, track)| track.state == TrackState::Awake)
+        .count()
 }
 
 impl Drop for Rest {

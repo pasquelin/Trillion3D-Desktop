@@ -318,7 +318,8 @@ pub struct EngineInfoResult {
     pub platform: String,
     /// Whether the build is instrumented.
     pub instrumented: bool,
-    /// The global allocator.
+    /// The global allocator; empty when the one `memory.allocator` chooses has no build on
+    /// this target.
     #[reflect(trusted)]
     pub allocator: String,
     /// The modules present, in the order of the start.

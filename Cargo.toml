@@ -98,7 +98,9 @@ getrandom = "0.4.3"
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
 memmap2 = "0.9.12"
 # The same requirement as `wide` 1.7.1, so the tree holds one `bytemuck`.
-bytemuck = { version = "1.24.0", features = ["derive"] }
+# `extern_crate_alloc` and `zeroable_atomics`, both empty, make the arrays of atomics at zero of
+# `t3dd_alloc` (docs/design/core.md amendment 33 point 3).
+bytemuck = { version = "1.24.0", features = ["derive", "extern_crate_alloc", "zeroable_atomics"] }
 loom = "0.7.3"
 allocation-counter = "0.8.1"
 cap = { version = "0.1.2", features = ["stats"] }
@@ -290,6 +292,14 @@ wasmtime = "50"
 # Editor (P3b, P8)
 muda = "0.21"
 rfd = "0.18"
+# The text of the controls (docs/design/editeur.md §3.2, §10; DEC-192), on every target: the
+# fonts of the system and their fallback by script (Fontique: Core Text, DirectWrite,
+# Fontconfig), the layout of a line (Parley), its shaping (HarfRust), the outlines of the glyphs
+# (Skrifa, the version Parley takes), their rasterizing by coverage. Pinned exactly, default
+# features (Apache-2.0 or MIT; the data of ICU4X Unicode-3.0).
+parley = "=0.13.0"
+skrifa = "=0.49.0"
+ab_glyph_rasterizer = "=0.1.10"
 # Networking (P9). Default features off: `platform-verifier` pulls in a dependency under
 # CDLA-Permissive-2.0, refused (DEC-061). The P9 design chooses the runtime and the
 # cryptography among the remaining features.

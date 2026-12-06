@@ -1,4 +1,4 @@
-//! The class of the device, and the memory budget that follows from it.
+//! The class of the device, which caps the memory budget (the rule is in `rules`).
 
 use core::fmt;
 

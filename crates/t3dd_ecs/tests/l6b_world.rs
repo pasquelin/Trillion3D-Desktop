@@ -7,6 +7,9 @@
 #[path = "common/machine.rs"]
 mod machine;
 
+#[path = "common/page_rules.rs"]
+mod page_rules;
+
 #[path = "common/track.rs"]
 #[expect(
     dead_code,

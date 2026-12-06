@@ -12,6 +12,10 @@
 mod changed_rows;
 #[path = "common/machine.rs"]
 mod machine;
+#[path = "common/page_rules.rs"]
+mod page_rules;
+#[path = "common/read_value.rs"]
+mod read_value;
 #[path = "common/type_key.rs"]
 mod type_key;
 
@@ -33,10 +37,12 @@ use t3dd_ecs::{
     GroupKey, ReflectedValues, StructureKind, StructureObserver, StructureRecord, TypeRegistry,
     World, WriterId, component_set,
 };
-use t3dd_reflect::{Reflect, value_as};
+use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
 use crate::changed_rows::changed;
+use crate::page_rules::page_rules;
+use crate::read_value::read;
 use crate::type_key::key;
 
 /// The result of a test that may fail on an error of the world.
@@ -220,11 +226,6 @@ fn taken<T>(log: &Arc<Mutex<Vec<T>>>) -> Vec<T> {
     core::mem::take(&mut *log.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
-/// The rules of the worlds of the trial: chunks of a page of the machine, from one row.
-fn page_rules() -> t3dd_ecs::EcsRules {
-    machine::rules_with_chunk(machine::rules().facts.page_bytes, 1)
-}
-
 /// A world of `types`, of chunks of a page, with `observer`, one lane and one writer.
 fn world_with(
     types: &FrozenTypes,
@@ -248,12 +249,6 @@ fn world() -> Result<(World, SeenLog, WriterId), EcsError> {
     };
     let (world, writer) = world_with(&types, Box::new(records))?;
     Ok((world, seen, writer))
-}
-
-/// The value of the type `T` of `entity`.
-fn read<T: Component + Copy>(world: &World, entity: EntityHandle) -> Result<T, EcsError> {
-    let value = world.read_reflected(entity, key::<T>(world)?)?;
-    value_as::<T>(&*value).copied().ok_or(EcsError::WrongType)
 }
 
 /// An entity of an anchor, a keyed anchor and a plain value.

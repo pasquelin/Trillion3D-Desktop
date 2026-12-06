@@ -17,14 +17,13 @@
 
 mod forms;
 mod harness;
-mod params;
 mod stats;
 
+use bench_runner::{ParamsReader, SplitMix64};
 use forms::Form;
 use harness::{Column, Kept, Ran, Run, Writer, Writing, run_series};
-use params::Reader;
 use serde_json::{Value, json};
-use stats::{Rng, summary};
+use stats::summary;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -81,12 +80,12 @@ struct Asked {
     clock_changes: u64,
 }
 
-fn size(reader: &Reader, key: &str) -> Result<usize, String> {
+fn size(reader: &ParamsReader, key: &str) -> Result<usize, String> {
     usize::try_from(reader.whole(key)?).map_err(|_| format!("--params: '{key}' is too large"))
 }
 
 impl Asked {
-    fn read(reader: &Reader) -> Result<Self, String> {
+    fn read(reader: &ParamsReader) -> Result<Self, String> {
         let forms = reader
             .texts("forms")?
             .iter()
@@ -185,7 +184,7 @@ impl Pooled {
             .map(|k| {
                 let mut own: Vec<f64> = k.ns.iter().map(|&n| n as f64).collect();
                 own.sort_by(f64::total_cmp);
-                stats::quantile(&own, 0.5)
+                bench_runner::quantile(&own, 0.5)
             })
             .collect();
         let counts = self.readers.iter().flat_map(|k| k.allocations.iter());
@@ -233,7 +232,7 @@ impl Pooled {
 fn measure(asked: &Asked) -> Result<(Value, Value), String> {
     let step = bench_runner::clock_step_ns(asked.clock_changes)
         .ok_or("the step of the clock cannot be read: no change asked")?;
-    let mut rng = Rng::new(asked.seed);
+    let mut rng = SplitMix64::new(asked.seed);
     let mut columns: Vec<Column> = (0..asked.readers)
         .map(|_| Column {
             // Values in [1, 2]: normal, and normal once scaled (`forms::WRITTEN`). The column
@@ -331,7 +330,7 @@ fn run() -> Result<(), String> {
     }
     let params: Value =
         serde_json::from_str(&get("--params")?).map_err(|e| format!("--params: {e}"))?;
-    let asked = Asked::read(&Reader(&params))?;
+    let asked = Asked::read(&ParamsReader(&params))?;
     let (summary, raw) = measure(&asked)?;
     let write = |path: String, value: &Value| {
         std::fs::write(&path, value.to_string()).map_err(|e| format!("{path}: {e}"))
@@ -385,7 +384,7 @@ mod tests {
             "column_length": 32, "warmup_passes": 1, "warmup_limit_ms": 1000, "passes": 4, "rounds": 2,
             "series_limit_ms": 60_000, "rate_hz": 120, "seed": 1, "clock_changes": 10,
         });
-        let asked = Asked::read(&Reader(&params));
+        let asked = Asked::read(&ParamsReader(&params));
         assert!(asked.is_ok());
         let Ok(asked) = asked else { return };
         let measured = measure(&asked);

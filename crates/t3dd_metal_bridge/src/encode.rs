@@ -71,8 +71,9 @@ pub(crate) const APPLE_BUFFER_COPY_ALIGNMENT: u64 = 4;
 /// Fixed (standard): the multiple of bytes the offset in the buffer of a copy from a texture to a
 /// buffer keeps, on top of the size of a pixel (`docs/design/gpu.md` §9; *Metal Feature Set
 /// Tables*, page 8, "Buffer alignment for copying an existing texture to a buffer": 16 bytes,
-/// Apple3 to Apple11, read).
-pub(crate) const APPLE_TEXTURE_TO_BUFFER_ALIGNMENT: u64 = 16;
+/// Apple3 to Apple11, read). Public: the backend gives it as the step of the offset of a copy from
+/// a texture to a buffer of its limits (`docs/design/gpu.md` amendment 29 line 2).
+pub const APPLE_TEXTURE_TO_BUFFER_ALIGNMENT: u64 = 16;
 
 /// Fixed (standard): the multiple of bytes the start and the length of the range of a fill keep
 /// (`docs/design/gpu.md` amendment 10 line 206; page `fillBuffer(_:range:value:)`: "on macOS … a
@@ -370,6 +371,12 @@ struct BatchParts {
     /// counts (`gpu.pool_dropped_in_flight` in play, the objects kept at close once its
     /// destruction began), reached by their death alone.
     in_flight_parts: Arc<InFlightParts>,
+    /// The event a hold of a test of another crate makes the batch of these parts wait for
+    /// ([`NativeBatch::hold_until_released`]): kept until the parts reopen, the GPU past it, or
+    /// with them until the end of the process if the destruction of the device keeps them, since
+    /// nothing written says a queue of Metal 4 retains it (P184).
+    #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+    held: Option<Retained<ProtocolObject<dyn MTLSharedEvent>>>,
 }
 
 impl BatchParts {
@@ -379,6 +386,11 @@ impl BatchParts {
     /// waits are given at the submission (P74).
     fn begin(&mut self) -> Result<(), BridgeError> {
         self.native.reset();
+        // The GPU passed the wait of the hold: its event may go.
+        #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+        {
+            self.held = None;
+        }
         // The GPU reached the value of the submission that presented it: back to its surface.
         if let Some(shown) = self.shown.take() {
             shown.done();
@@ -731,6 +743,8 @@ impl Drop for BatchParts {
             event: Retained::clone(&self.event),
             value: self.value,
             shown: self.shown.take(),
+            #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+            held: self.held.take(),
         };
         self.in_flight_parts.hold(awaited);
     }
@@ -747,6 +761,9 @@ pub(crate) struct AwaitedParts {
     event: Retained<ProtocolObject<dyn MTLSharedEvent>>,
     value: u64,
     shown: Option<PresentedImage>,
+    /// The event of a hold of a test their last batch waited for, kept with them.
+    #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+    held: Option<Retained<ProtocolObject<dyn MTLSharedEvent>>>,
 }
 
 impl AwaitedParts {
@@ -782,6 +799,12 @@ impl AwaitedParts {
             .free_to_reopen_with(self.value, self.shown.is_some(), || reached)
         {
             kept += self.native.parts.keep_commands();
+            // The event of a hold their batch may still wait for, kept with them (P184).
+            #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+            if let Some(held) = self.held.take() {
+                keep_forever(&held);
+                kept += 1;
+            }
         }
         if let Some(shown) = self.shown.take() {
             if reached {
@@ -1769,6 +1792,33 @@ impl BatchNative {
     }
 }
 
+/// A batch held on the GPU by a test of another crate ([`NativeBatch::hold_until_released`]):
+/// the batch waits until [`GpuHold::release`], or until the hold is let go, so that a test that
+/// fails never leaves the GPU held until the end of the process. For the tests alone (the option
+/// `hold-on-gpu`, built with the debug assertions alone).
+#[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+#[must_use]
+#[derive(Debug)]
+pub struct GpuHold {
+    /// The event the batch waits for the value 1 of; `objc2-metal` marks it `Send` and `Sync`.
+    event: Retained<ProtocolObject<dyn MTLSharedEvent>>,
+}
+
+#[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+impl GpuHold {
+    /// Lets the batch go: the value 1 set on the event. Nothing more a second time.
+    pub fn release(&self) {
+        self.event.setSignaledValue(1);
+    }
+}
+
+#[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+impl Drop for GpuHold {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 impl NativeBatch {
     /// The device of the batch.
     pub fn device(&self) -> DeviceId {
@@ -1782,24 +1832,73 @@ impl NativeBatch {
 
     /// Makes the batch wait, on the GPU, for the value 1 of a new event that the test signals
     /// from the processor (`setSignaledValue`): until then, the batch is in flight and not done,
-    /// whatever the load of the machine. The test keeps the event until the GPU is done: nothing
-    /// written says a queue of Metal 4 retains it.
+    /// whatever the load of the machine. The one writing of the brake: a new event refused, or a
+    /// batch of Metal 3 without its command buffer, is `gpu.native_refused`, never a panic.
+    #[cfg(any(test, all(feature = "hold-on-gpu", debug_assertions)))]
+    fn hold_event(
+        &self,
+        device: &BridgeDevice,
+    ) -> Result<Retained<ProtocolObject<dyn MTLSharedEvent>>, BridgeError> {
+        let event = device
+            .native()
+            .newSharedEvent()
+            .ok_or(BridgeError::NativeRefused)?;
+        let held: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(&*event);
+        match &self.parts.native.parts {
+            // The queue waits before the command buffers committed after this call.
+            Parts::Metal4 { queue, .. } => queue.waitForEvent_value(held, 1),
+            Parts::Metal3 { buffer, .. } => buffer
+                .as_ref()
+                .ok_or(BridgeError::NativeRefused)?
+                .encodeWaitForEvent_value(held, 1),
+        }
+        Ok(event)
+    }
+
+    /// The brake of the tests of this crate ([`NativeBatch::hold_event`]). The test keeps the
+    /// event until the GPU is done: nothing written says a queue of Metal 4 retains it.
     #[cfg(test)]
     pub(crate) fn hold_on_gpu(
         &self,
         device: &BridgeDevice,
     ) -> Retained<ProtocolObject<dyn MTLSharedEvent>> {
         use crate::test_support::Must;
-        let event = device.native().newSharedEvent().must();
-        let held: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(&*event);
-        match &self.parts.native.parts {
-            // The queue waits before the command buffers committed after this call.
-            Parts::Metal4 { queue, .. } => queue.waitForEvent_value(held, 1),
-            Parts::Metal3 { buffer, .. } => {
-                buffer.as_ref().must().encodeWaitForEvent_value(held, 1)
-            }
-        }
-        event
+        self.hold_event(device).must()
+    }
+
+    /// For the tests of the other crates only (the option `hold-on-gpu`, built with the debug
+    /// assertions alone): makes the batch wait, on the GPU, until the hold it gives is released,
+    /// so that it stays in flight whatever the load of the machine. Called once on an open batch,
+    /// before its submission. The parts of the batch keep the event until they reopen, the GPU
+    /// past it (P184).
+    ///
+    /// A batch held and never submitted: under Metal 3 the wait is written in its command buffer,
+    /// which never runs; under Metal 4 it is posed on the queue at this call, so every later
+    /// command buffer of the queue waits until the hold is released or let go. The [`GpuHold`]
+    /// signals in its `drop`, before it lets its own reference to the event go: the signal comes
+    /// before the release of the event whatever the order of destruction. A test keeps its hold
+    /// to the end of its body, declared after the device, so that the hold is let go, and the
+    /// queue released, before the device closes.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.native_refused` when Metal makes no event, or for a batch of Metal 3 without its
+    /// command buffer.
+    ///
+    /// # Panics
+    ///
+    /// On a second hold of the same batch (a debug assertion, which this call is always built
+    /// with): its parts keep one event, and under Metal 4 the first wait would stay posed on the
+    /// queue.
+    #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+    pub fn hold_until_released(&mut self, device: &BridgeDevice) -> Result<GpuHold, BridgeError> {
+        debug_assert!(
+            self.parts.held.is_none(),
+            "a batch is held once: a second hold of the same batch"
+        );
+        let event = self.hold_event(device)?;
+        self.parts.held = Some(Retained::clone(&event));
+        Ok(GpuHold { event })
     }
 
     /// The native messages written so far for the cuts of the batch, for the tests.
@@ -2112,6 +2211,12 @@ impl NativeBatch {
     /// the borrow gives the bytes from the first row to the end of the last), then links the slot
     /// in the batch's chain: the submission turns it `Written`, a batch thrown away frees it. No
     /// capacity, no refusal for the count of the slots a batch writes; no count is touched.
+    ///
+    /// An empty source (a buffer of zero bytes, or a region with no texel on an axis) is a read of
+    /// nothing (`docs/design/gpu.md` amendment 29 line 3): after the checks that do not depend on
+    /// its extent, the slot is taken for zero bytes and linked in the chain, no copy encoded; the
+    /// submission turns it `Written` and its borrow gives an empty slice. The origin of an empty
+    /// region stays inside the texture on each axis.
     pub fn read_back(
         &mut self,
         device: &BridgeDevice,
@@ -2143,8 +2248,13 @@ impl NativeBatch {
                     return Err(BridgeError::UsageMismatch);
                 }
                 range_inside(from_offset, bytes, source.bytes)?;
-                if bytes == 0 || bytes > room || !aligned(from_offset) || !aligned(bytes) {
+                if bytes > room || !aligned(from_offset) || !aligned(bytes) {
                     return Err(BridgeError::OutOfBounds);
+                }
+                if bytes == 0 {
+                    let mark = ring.begin_write(slot, 0, device)?;
+                    parts.readbacks.keep(mark);
+                    return Ok(());
                 }
                 let (from_offset, to_offset, length) = (
                     to_native(from_offset)?,
@@ -2171,6 +2281,14 @@ impl NativeBatch {
                 let source = as_texture(&read)?;
                 if !source.usage.contains(TextureUsage::COPY_SOURCE) || source.format.is_depth() {
                     return Err(BridgeError::UsageMismatch);
+                }
+                if extent.contains(&0) {
+                    if origin[0] > source.width || origin[1] > source.height {
+                        return Err(BridgeError::OutOfBounds);
+                    }
+                    let mark = ring.begin_write(slot, 0, device)?;
+                    parts.readbacks.keep(mark);
+                    return Ok(());
                 }
                 let region = TexelRegion::of(source, origin, extent)?;
                 let span = rows_span(
@@ -2433,6 +2551,8 @@ impl BridgeDevice {
             presenting: None,
             shown: None,
             in_flight_parts: self.pool_home().in_flight_parts(),
+            #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+            held: None,
         }))
     }
 
@@ -2625,12 +2745,14 @@ fn commit_metal4(
         match batch.parts.presented() {
             Some((drawable, at)) => {
                 if let Some(run) = first.take() {
-                    commit_run(queue, token, run, signal);
+                    commit_run(queue, token, run, (signal, false));
                 }
                 queue.waitForDrawable(drawable);
                 token.array().push(address);
                 feedback.noted.set(feedback.index);
-                commit_run(queue, token, feedback, signal);
+                // The last commit of the submission when no batch follows it.
+                let last = core::ptr::eq(batch, batches.last().unwrap_or(batch));
+                commit_run(queue, token, feedback, (signal, last));
                 queue.signalDrawable(drawable);
                 match at {
                     Some(time) => drawable.presentAtTime(time),
@@ -2645,7 +2767,7 @@ fn commit_metal4(
         }
     }
     if let Some(run) = first {
-        commit_run(queue, token, run, signal);
+        commit_run(queue, token, run, (signal, true));
     }
     if let Some(batch) = batches.first() {
         queue.signalEvent_value(batch.parts.event(), signal);
@@ -2655,17 +2777,19 @@ fn commit_metal4(
 /// Commits the run of command buffers of Metal 4 the array of `token` holds, by one call with the
 /// options of `first`, the commit feedback of its first batch, and empties the array. Just before
 /// the call, with nothing between that may fail or give the thread back: the mark of `first` is
-/// armed with `signal` (one atomic store), then its block is set on its options (one message):
+/// armed with `signal`, saying whether this commit is the `last` of its submission, whose
+/// feedback alone raises the floor of the returns of the queue (two atomic stores), then its
+/// block is set on its options (one message):
 /// Metal empties the blocks of an options object when it commits it, so each commit that takes
 /// them sets the block again, once. Every refusal of the submission came before.
 fn commit_run(
     queue: &ProtocolObject<dyn MTL4CommandQueue>,
     token: &mut SubmitToken<'_>,
     first: &CommitFeedback,
-    signal: u64,
+    (signal, last): (u64, bool),
 ) {
     if let Some(mark) = first.mark() {
-        mark.arm(signal);
+        mark.arm(signal, last);
         #[cfg(test)]
         mark.count_set();
     }
@@ -3113,6 +3237,48 @@ mod tests {
                 .flat_map(|(x, y)| texel(x, y))
                 .collect();
             assert_eq!(stage.read(slot), expected, "{api:?}");
+        }
+    }
+
+    /// `an_empty_read_back_is_written_empty` (F16o; `docs/design/gpu.md` amendment 29 line 3): a
+    /// read of a buffer of zero bytes and one of a region of width zero, alone in their batch: no
+    /// pass is opened, and after the submission each slot is written, its borrow an empty slice.
+    /// On each path. Fault seen failing: the slot not taken for an empty source, the slot stays
+    /// free and its reading says it was never written.
+    #[test]
+    fn an_empty_read_back_is_written_empty() {
+        for (_, api) in paths() {
+            let mut stage = Stage::new(api);
+            let texture = stage.texture(4, 4);
+            let buffer = stage.buffer(16);
+            stage.ready();
+            let (from_buffer, from_texture) = (
+                stage.device().readback_slot(0).must(),
+                stage.device().readback_slot(1).must(),
+            );
+            let mut batch = stage.batch();
+            let device = stage.device();
+            let empty_buffer = ReadSource::Buffer {
+                buffer,
+                offset: 0,
+                bytes: 0,
+            };
+            let empty_region = ReadSource::Texture {
+                texture,
+                origin: [1, 2],
+                extent: [0, 2],
+                bytes_per_row: 0,
+            };
+            batch.read_back(device, empty_buffer, from_buffer).must();
+            batch.read_back(device, empty_region, from_texture).must();
+            assert!(
+                !batch.parts.native.opened_a_pass,
+                "{api:?}: no copy encoded"
+            );
+            stage.run(batch);
+            for slot in [from_buffer, from_texture] {
+                assert_eq!(stage.read(slot), Vec::<u8>::new(), "{api:?}");
+            }
         }
     }
 

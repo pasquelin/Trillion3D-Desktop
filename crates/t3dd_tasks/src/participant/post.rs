@@ -137,6 +137,7 @@ pub(crate) fn route(
         Poster::Participant(place) | Poster::Launcher(place)
             if band.is_frame() && serves_frame(shared, place) =>
         {
+            // In bounds: `serves_frame` just read `slots.get(place)`, a slice fixed at the start.
             let slot = &shared.slots[place];
             // Its own queue from inside a task only: a launcher may never come back to it
             // (amendment 25 point 16).

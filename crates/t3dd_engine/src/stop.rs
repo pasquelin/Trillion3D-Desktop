@@ -2,10 +2,10 @@
 //! §3.7, amendment 28 point 4): the files of the player that wait written while what runs the
 //! lots — the loop without a track, or the conductor — serves them until their end or until
 //! `engine.stop.user_files_budget_ms`; then the common end: the settings service let go,
-//! `Scheduler::stop`, the registry of commands let go on the thread of the facade, and the file
-//! of the journal the host opened closed after its last records. A host without a track first
-//! asks the threads of its server to stop; a host with a conductor closes its conductor and
-//! stops its modules between the two parts.
+//! `Scheduler::stop_here`, the registry of commands let go on the thread of the facade, and the
+//! file of the journal the host opened closed after its last records. A host without a track
+//! first asks the threads of its server to stop; a host with a conductor closes its conductor
+//! and stops its modules between the two parts.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -28,7 +28,11 @@ pub struct StopReport {
     pub user_files_failed: usize,
     /// The dedicated threads of the server still running once the stop is done, asked to stop.
     pub threads_left: usize,
-    /// The workers of the scheduler left running; `None` when a handle still held it.
+    /// The workers of the scheduler still in place when its stop (`Scheduler::stop_here`)
+    /// returned: workers of service at rest, which leave on their own, or — when the thread of
+    /// the host does not wait, as it may not (`caller_may_block` false) or as another thread
+    /// waits for that stop already — every worker still in place. `Some` in every report the
+    /// stop of the host gives; `None` only in the report by default, before the stop.
     pub workers_left: Option<u32>,
     /// Whether the registry of commands ended on the thread of the facade.
     pub registry_ended_here: bool,
@@ -115,9 +119,10 @@ pub(crate) fn write_pending_user_files(
 
 /// The end common to both stops, in this order: `settings`, what holds the settings service,
 /// let go first (it holds the registry of settings, nothing of the scheduler);
-/// `Scheduler::stop`; the registry of commands, or this hold of it, let go here, on the thread
-/// of the facade; then, when the host opened the file of the journal (`journal_file`), its last
-/// records written and the file closed.
+/// `Scheduler::stop_here`, from this thread whatever other handles of it live; the registry of
+/// commands, or this hold of it, let go here, on the thread of the facade; then, when the host
+/// opened the file of the journal (`journal_file`), its last records written and the file
+/// closed.
 pub(crate) fn finish<S>(
     settings: S,
     scheduler: Arc<Scheduler>,
@@ -126,9 +131,10 @@ pub(crate) fn finish<S>(
     report: &mut StopReport,
 ) {
     drop(settings);
-    report.workers_left = Arc::try_unwrap(scheduler)
-        .ok()
-        .map(|scheduler| scheduler.stop().workers_left);
+    // Stopped from this thread, whatever other handles of it live: the stop waits here, where
+    // this thread may wait, then this handle is let go.
+    report.workers_left = Some(scheduler.stop_here().workers_left);
+    drop(scheduler);
     report.registry_ended_here = Arc::try_unwrap(commands).is_ok();
     if journal_file {
         // The last records of the stop go into the file while it is open; then it is closed,

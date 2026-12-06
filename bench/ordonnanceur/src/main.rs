@@ -76,19 +76,6 @@ fn changes_the_build(name: &str) -> bool {
     bench_runner::changes_a_build(name) || bench_runner::C_BUILD_VARIABLES.contains(&name)
 }
 
-/// The environment of the build: refused when it would change it, recorded otherwise.
-fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::build_environment(changes_the_build, bench_runner::situates_a_build).map_err(
-        |changing| {
-            Stop::Usage(format!(
-                "these variables would change the build behind the bench's level and profile; \
-                 unset them: {}",
-                changing.join(", ")
-            ))
-        },
-    )
-}
-
 /// The JSON a program printed, `what` named in the error when it is not JSON.
 fn json_of(what: &str, printed: &str) -> Result<Value, Stop> {
     serde_json::from_str(printed).map_err(|e| Stop::Failed(format!("{what}: {e}")))
@@ -172,7 +159,11 @@ impl Bench for Ordonnanceur {
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(root, trial)?;
-        self.environment = build_environment()?;
+        self.environment = bench_runner::build_environment_or_stop(
+            changes_the_build,
+            bench_runner::situates_a_build,
+            "the build behind the bench's level and profile",
+        )?;
         OUTPUT.name(&s.variant);
         let mut written = s.written();
         written["build_environment"] = json!(self.environment);

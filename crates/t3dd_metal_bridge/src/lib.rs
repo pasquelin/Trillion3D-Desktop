@@ -51,6 +51,7 @@
 ))]
 
 mod autorelease;
+mod budget;
 mod cut;
 mod device;
 mod encode;
@@ -70,14 +71,19 @@ mod window_buttons;
 
 // The surface of the crate: the functions of the audit it holds (F1 to F36) and the types
 // they take and give; nothing else is public.
+pub use budget::MemoryBudget;
 pub use cut::{Cut, PassStages};
 pub use device::{
-    AdapterInfo, AppleFamily, BridgeDevice, DeviceId, FloorVerdict, OpenOptions, OpenedDevice,
-    adapters, kept_at_close, open,
+    AdapterInfo, AppleFamily, BridgeDevice, DeviceId, FloorVerdict, MISSING_APPLE_FAMILY,
+    MISSING_ARGUMENT_BUFFERS, MISSING_SYSTEM_VERSION, OpenOptions, OpenedDevice, adapters,
+    kept_at_close, open,
 };
+#[cfg(all(feature = "hold-on-gpu", debug_assertions))]
+pub use encode::GpuHold;
 pub use encode::{
-    APPLE_COLOR_TARGETS_PER_PASS, BufferCopy, BufferFill, BufferToTexture, ClearColor, CommandPool,
-    NativeBatch, ReadSource, SpentBatch, TextureCopy, TextureToBuffer,
+    APPLE_COLOR_TARGETS_PER_PASS, APPLE_TEXTURE_TO_BUFFER_ALIGNMENT, BufferCopy, BufferFill,
+    BufferToTexture, ClearColor, CommandPool, NativeBatch, ReadSource, SpentBatch, TextureCopy,
+    TextureToBuffer,
 };
 pub use epoch::{BatchKind, KeptObjects, KeptStale, KeptVerifyError, ServiceReport};
 pub use event::{WakeOutcome, WatchBell, Watcher};
@@ -92,8 +98,8 @@ pub use memory::{
     TextureDesc, TextureFormat, TextureUsage, ViewDesc,
 };
 pub use pool::{
-    BackgroundPool, BackgroundRefusal, FramePool, PoolCounts, PoolExhausted, PoolSizes,
-    PresentReserves, Reservoir,
+    BackgroundPool, BackgroundPools, BackgroundRefusal, FramePool, PoolCounts, PoolExhausted,
+    PoolSizes, PresentReserves, Reservoir,
 };
 pub use queue::{ApiPath, NativeQueue, NativeWait};
 pub use readback::{MappedRead, ReadOutcome, ReadRingId, ReadSlot};
@@ -102,6 +108,7 @@ pub use surface::{
     APPLE_LINK_LATENCY_FRAMES, BridgeSurface, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink,
     FinalCopy, FrameRateRange, HdrMetadata, LayerColorSpace, LayerDesc, LayerExtent, LinkUpdate,
     MainThreadMarker, SurfaceCounters, SurfaceImage, SurfaceTimes, create_surface, main_thread,
+    media_time,
 };
 pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
 pub use times::{HISTORY_PARTS, PresentedKind, PresentedTime, PresentedTimesMode};

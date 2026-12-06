@@ -104,7 +104,11 @@ booléen, tableau borné de chaînes bornées, objet `range` à propriétés req
 sortie (objet, booléen, énumération de 3 à 7 codes, entier borné, objet imbriqué). **1 600
 octets par outil** en moyenne une fois sérialisé, à la graine par défaut (environ 1,5 Kio ;
 le résultat écrit la moyenne, `info.mean_tool_bytes` ; un test la borne entre 1 400 et
-1 700).
+1 700). Les tirages viennent de SplitMix64, le générateur commun aux bancs
+(`bench/shared/src/split_mix.rs`) : chaque outil tire d'une suite à lui, sans étiquette, partie
+de la graine mêlée (ou exclusif) au numéro de l'outil multiplié par `TOOL_MIX`
+(`0x2545_F491_4F6C_DD1D`, `timed/src/catalog.rs` : une constante impaire qui sépare la suite de
+chaque outil ; toute valeur impaire conviendrait).
 
 ## Ce que le banc mesure, face à la demande
 
@@ -205,7 +209,7 @@ Ce que le résultat en écrit (`result.rules`) :
 | `T3DD_PREP_MCP_LISTE_ARGUMENTS_BYTES` | `200` | arguments de `tools/call`, sérialisés |
 | `T3DD_PREP_MCP_LISTE_RUNS` | `3` | lancements du build chronométré ; un multiple du nombre de serveurs pour que chacun ouvre l'ordre autant de fois (sinon, un avertissement) |
 | `T3DD_PREP_MCP_LISTE_ALLOC_REQUESTS` | `200` | échantillons par série du build qui compte |
-| `T3DD_PREP_MCP_LISTE_SEED` | `20261117` | graine du catalogue |
+| `T3DD_PREP_MCP_LISTE_SEED` | `20261117` | graine du catalogue ; tirages par SplitMix64, le générateur commun aux bancs (`bench/shared/src/split_mix.rs`), une suite par outil (la graine, ou exclusif, le numéro de l'outil fois `TOOL_MIX` ; voir le paragraphe des catalogues synthétiques) |
 | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR`, sinon `/tmp` | dossier des relevés des serveurs en entrée-sortie standard, hors du dépôt, retiré à la fin |
 | `T3DD_PREP_COMMANDES_CPU` | celui de la machine | niveau de CPU des builds `release` ; non posé ou vide : celui que `rustc --print target-cpus` nomme pour la machine ; écrit dans `bench_settings.cpu_level` ; un niveau donné est refusé s'il est inconnu de `rustc`, s'il vaut `native`, ou s'il active une extension que la machine n'a pas (`bench/prep-commandes-common/README.md`) |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés |

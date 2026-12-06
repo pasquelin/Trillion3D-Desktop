@@ -14,10 +14,10 @@ use crate::forms::{
     Rate, reference_integer, reference_integer_inverse, reference_rational,
     reference_rational_den1, reference_rational_den1_inverse, reference_rational_inverse,
 };
-use crate::params::Reader;
+use crate::params::RateParams;
 use crate::span::{Span, span, uses_64_bits};
-use crate::stats::{Rng, nanos, series, tag};
-use bench_runner::{clock_step_changes, clock_step_ns};
+use crate::stats::{nanos, series, stream, tag};
+use bench_runner::{ParamsReader, clock_step_changes, clock_step_ns};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::time::Instant;
@@ -170,7 +170,7 @@ fn inverse(form: impl Fn(u64, Rate) -> u64, rate: Rate, span: &Span) -> u64 {
 }
 
 /// Part T1.
-pub fn run(r: &Reader) -> Result<Value, String> {
+pub fn run(r: &ParamsReader) -> Result<Value, String> {
     let rates = r.rates("rates")?;
     let families = r.texts("families")?;
     let start_index = r.whole("start_index")?;
@@ -190,7 +190,7 @@ pub fn run(r: &Reader) -> Result<Value, String> {
             let span = span(family, rate.num, rate.den, start_index, day_seconds, calls)?;
             let forms = Form::of(rate, family);
             agree(&forms, rate, &span)?;
-            let mut order = Rng::new(seed, tag(&format!("{}/{family}", rate.text())));
+            let mut order = stream(seed, tag(&format!("{}/{family}", rate.text())));
             let mut taken: Vec<Vec<f64>> = vec![Vec::new(); forms.len()];
             let warmup = Instant::now();
             let mut warmup_ns = 0;

@@ -44,15 +44,6 @@ fn gi_get(_raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -
     Ok(Applied::Done)
 }
 
-fn gi_remove(
-    _raw: &dyn Reflect,
-    _out: &mut dyn Reflect,
-    ctx: &mut DestroyCtx<'_>,
-) -> HandlerResult {
-    world_of(ctx.world()?)?.value = 0;
-    Ok(Applied::Done)
-}
-
 static GI_DESCRIBE: CommandDecl = CommandDecl::new(
     "gi.describe",
     "Read the frozen state of the module.",
@@ -77,7 +68,7 @@ static GI_REMOVE: CommandDecl = CommandDecl::new(
     "Erase the value every track shares.",
     desc!(crate::commands::NoArgs),
     desc!(crate::commands::NoResult),
-    Entry::Destroy(gi_remove),
+    Entry::Destroy(demo_erase),
 )
 .examples(ONE)
 .plan(plan)
@@ -628,14 +619,6 @@ fn gi_run_job(
     Ok(JobStep::Done)
 }
 
-fn gi_run_apply(
-    _raw: &dyn Reflect,
-    _out: &mut dyn Reflect,
-    _ctx: &mut EditCtx<'_>,
-) -> Result<JobStep, CommandError> {
-    Ok(JobStep::Done)
-}
-
 static GI_RUN: CommandDecl = CommandDecl::new(
     "gi.run",
     "Bake the module, then apply what the job made.",
@@ -650,7 +633,7 @@ static GI_RUN: CommandDecl = CommandDecl::new(
 .plan(plan)
 .job(JobPriority::Normal, Resumable::None)
 .global()
-.applied_at_boundary(gi_run_apply);
+.applied_at_boundary(done_apply);
 
 /// The end applied of `gi.import`: two slices for each value, the first left for the next pass.
 fn gi_import_apply(
@@ -887,7 +870,7 @@ impl Prepared3 {
 
     /// The jobs waiting in the runner.
     fn jobs(&self) -> usize {
-        jobs_held(&self.runner)
+        held(&self.runner)
     }
 
     /// The preparations played so far, by value.
@@ -1905,7 +1888,7 @@ static GI_TRACK_RUN: CommandDecl = CommandDecl::new(
 .examples(ONE)
 .plan(plan)
 .job(JobPriority::Normal, Resumable::None)
-.applied_at_boundary(gi_run_apply);
+.applied_at_boundary(done_apply);
 
 /// A job of its track whose end is applied at the boundary of the track in two slices.
 static GI_TRACK_IMPORT: CommandDecl = CommandDecl::new(
@@ -1939,8 +1922,7 @@ fn ends_registry() -> Result<(Registry, std::sync::Arc<RecordingRunner>), Box<dy
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&GI_ENDS_SET)
     })?;
-    let runner = std::sync::Arc::new(RecordingRunner::default());
-    registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
+    let runner = recording_runner(&registry);
     Ok((registry, runner))
 }
 
@@ -2416,11 +2398,6 @@ impl<F: FnMut() + Send> crate::play::BoundaryHook for DuringABoundary<F> {
     }
 }
 
-/// The jobs the runner of the tests holds.
-fn jobs_held(runner: &RecordingRunner) -> usize {
-    runner.jobs.lock().map_or(0, |jobs| jobs.len())
-}
-
 /// The ends that wait for room in the queue of `track`.
 fn ends_waiting_room(registry: &Registry, track: TrackId) -> usize {
     registry
@@ -2490,7 +2467,7 @@ fn two_boundaries_at_once_lose_no_job_end() -> Outcome {
     while inbound.inbound.push(filler()).is_ok() {}
     runner.run_once(&registry);
     assert_eq!(ends_waiting_room(&registry, MAIN), 1);
-    assert_eq!(jobs_held(&runner), 0);
+    assert_eq!(held(&runner), 0);
     // Under the boundary of the main track, after its read made room, the boundary of the
     // other track runs whole, its queue with room: it takes nothing out of the list of the
     // main track, which only the end of its own boundary empties.
@@ -2499,7 +2476,7 @@ fn two_boundaries_at_once_lose_no_job_end() -> Outcome {
         during: || {
             second.step(&registry);
             if let Ok(mut seen) = seen.lock() {
-                *seen = (ends_waiting_room(&registry, MAIN), jobs_held(&runner));
+                *seen = (ends_waiting_room(&registry, MAIN), held(&runner));
             }
         },
         done: false,
@@ -2513,15 +2490,14 @@ fn two_boundaries_at_once_lose_no_job_end() -> Outcome {
     );
     // The end of the boundary of the main track wakes it.
     assert_eq!(ends_waiting_room(&registry, MAIN), 0);
-    assert_eq!(jobs_held(&runner), 1);
+    assert_eq!(held(&runner), 1);
     Ok(())
 }
 
 #[test]
 fn a_script_asleep_costs_the_end_of_a_boundary_nothing() -> Outcome {
     let registry = registry()?;
-    let runner = std::sync::Arc::new(RecordingRunner::default());
-    registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
+    let runner = recording_runner(&registry);
     let mut main = Track::open(&registry, MAIN)?;
     let mut source = interface();
     moved(&registry, &mut source, 0)?;
@@ -2536,27 +2512,23 @@ fn a_script_asleep_costs_the_end_of_a_boundary_nothing() -> Outcome {
     runner.run_once(&registry);
     registry.pause_job(job)?;
     runner.run_once(&registry);
-    assert_eq!(jobs_held(&runner), 0);
+    assert_eq!(held(&runner), 0);
     // Under the boundary of a step, it falls asleep until that step: the end of the
     // boundary does not look at it.
     moved(&registry, &mut source, 1)?;
     let step = TickIndex(main.tick);
     let mut hook = DuringABoundary {
         during: || {
-            assert!(registry.sleep_until(job, MAIN, step));
+            registry.sleep_until(job, MAIN, step);
         },
         done: false,
     };
     main.step_with(&registry, Some(&mut hook));
     assert!(hook.done);
-    assert_eq!(
-        jobs_held(&runner),
-        0,
-        "the end of the boundary looked at it"
-    );
+    assert_eq!(held(&runner), 0, "the end of the boundary looked at it");
     // The beginning of the next boundary wakes it, as before.
     main.step(&registry);
-    assert_eq!(jobs_held(&runner), 1);
+    assert_eq!(held(&runner), 1);
     Ok(())
 }
 
@@ -2574,31 +2546,19 @@ fn a_job_asleep_is_listed_once() -> Outcome {
     let inbound = registry.track(MAIN).ok_or("the main track")?;
     while inbound.inbound.push(filler()).is_ok() {}
     runner.run_once(&registry);
-    assert_eq!(
-        (ends_waiting_room(&registry, MAIN), jobs_held(&runner)),
-        (1, 0)
-    );
+    assert_eq!((ends_waiting_room(&registry, MAIN), held(&runner)), (1, 0));
     // Taken up before any boundary (as when it saw room, then lost it), it finds the queue
     // full again: not listed twice, asleep again, no worker turning for nothing.
     assert!(registry.wake_job(job));
     assert_eq!(runner.run_once(&registry), 1);
-    assert_eq!(
-        (ends_waiting_room(&registry, MAIN), jobs_held(&runner)),
-        (1, 0)
-    );
+    assert_eq!((ends_waiting_room(&registry, MAIN), held(&runner)), (1, 0));
     // The boundary reads the queue: its end takes the one entry out, and wakes the job.
     main.step(&registry);
-    assert_eq!(
-        (ends_waiting_room(&registry, MAIN), jobs_held(&runner)),
-        (0, 1)
-    );
+    assert_eq!((ends_waiting_room(&registry, MAIN), held(&runner)), (0, 1));
     // Out of the list, it lists itself again when it finds the queue full again.
     while inbound.inbound.push(filler()).is_ok() {}
     runner.run_once(&registry);
-    assert_eq!(
-        (ends_waiting_room(&registry, MAIN), jobs_held(&runner)),
-        (1, 0)
-    );
+    assert_eq!((ends_waiting_room(&registry, MAIN), held(&runner)), (1, 0));
     Ok(())
 }
 
@@ -2607,8 +2567,7 @@ fn slices_of_the_step_before_leave_calls_asked_for_again() -> Outcome {
     let registry = registry_with(&settings_with(least_queues), host(true), |builder| {
         builder.add_set(&GI_ENDS_SET)
     })?;
-    let runner = std::sync::Arc::new(RecordingRunner::default());
-    registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
+    let runner = recording_runner(&registry);
     let mut main = Track::open(&registry, MAIN)?;
     main.world.resources.push(Box::new(ToolSlot {
         tool: None,

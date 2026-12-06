@@ -182,12 +182,13 @@ jobs:
         run: tools/check.sh settings-no-default
       - name: Documentation
         run: tools/check.sh doc
-      # The allocation tests of the boundary crates, under their own profile (the test
-      # profile without debug assertions): nothing is allocated on the path of an image.
+      # The allocation tests of the boundary crates and of the realizations on them, under
+      # their own profile (the test profile without debug assertions): nothing is allocated
+      # on the path of an image.
       # The hosted machines have no graphics card, so the tests that need a device say
       # "skipped" and the step passes; the proof is held by the full check, before a merge,
       # on a machine that has one (docs/design/workspace.md, amendment 20, point 5).
-      - name: Allocation of the boundary crates
+      - name: Allocation of the boundary crates and their realizations
         run: tools/check.sh bridge-alloc
       # With every feature on, the profiler records on demand: this step lints and tests
       # its full recording, through the `instrumentation` feature of the example, which

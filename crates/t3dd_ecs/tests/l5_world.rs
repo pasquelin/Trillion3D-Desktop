@@ -5,6 +5,8 @@
 
 #[path = "common/machine.rs"]
 mod machine;
+#[path = "common/rows_rules.rs"]
+mod rows_rules;
 
 #[path = "common/track.rs"]
 #[expect(

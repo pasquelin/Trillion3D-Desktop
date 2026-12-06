@@ -28,8 +28,8 @@ pub use objects::{
     NotYet, ObjectBackend, RegionOutcome, Released, ResourceDesc,
 };
 pub use submit::{
-    BatchKind, BatchList, EncodeReport, KeptBatch, KeptEntry, KeptStale, NativeBatch, ReadRingId,
-    SkipReason, SlotRead, SubmitBackend, WaitOutcome,
+    BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, KeptEntry, KeptStale, NativeBatch,
+    ReadRingId, SkipReason, SlotRead, SubmitBackend, WaitOutcome,
 };
 pub use surface::{
     ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,

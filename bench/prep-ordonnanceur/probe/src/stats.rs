@@ -1,5 +1,6 @@
 //! Clock, allocation count and statistics, the same for every part.
 
+use bench_runner::quantile;
 use serde_json::{Value, json};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -25,18 +26,6 @@ pub use crate::count::to_u64;
 pub fn allocations() -> u64 {
     let stats = crate::GLOBAL.stats();
     (stats.allocations + stats.reallocations) as u64
-}
-
-/// The `q` quantile of sorted values, interpolated between the two nearest ranks (the same
-/// rule as `prep-maths`).
-pub fn quantile(sorted: &[f64], q: f64) -> f64 {
-    if sorted.is_empty() {
-        return f64::NAN;
-    }
-    let at = q * (sorted.len() - 1) as f64;
-    // Whole numbers between 0 and the last rank (`q` is in [0, 1]): nothing is dropped.
-    let (low, high) = (at.floor() as usize, at.ceil() as usize);
-    sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
 }
 
 /// The statistics of `values` (sorted here): count, mean, min, p10, q1, p50, q3, p90, p99,

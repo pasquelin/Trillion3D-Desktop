@@ -57,6 +57,18 @@ pub struct CpuLevel {
 /// off.
 const DESCRIBED_ARCH: &str = "target_arch";
 const DESCRIBED_FEATURES: &str = "target_features";
+/// The field of a description that says whether the program was built with debug assertions.
+const DESCRIBED_DEBUG_ASSERTIONS: &str = "debug_assertions";
+
+/// Whether a measured program that describes its build as `described` was built without debug
+/// assertions, or why not: the check of a build in release, its CPU level apart (a WebAssembly
+/// build, compiled for its runner's machine, has none to check).
+pub fn check_no_debug_assertions(described: &Value) -> Result<(), String> {
+    if described[DESCRIBED_DEBUG_ASSERTIONS].as_bool() != Some(false) {
+        return Err("built with debug assertions".to_owned());
+    }
+    Ok(())
+}
 
 /// What the compiler turns on at one CPU level ([`at_level`]).
 #[derive(Debug, PartialEq, Eq)]
@@ -217,14 +229,42 @@ impl CpuLevel {
         Ok(())
     }
 
+    /// [`check_described`](Self::check_described), then no debug assertions
+    /// ([`check_no_debug_assertions`]): the check of a measured program built in release at this
+    /// level, to which a bench adds its own (the count of the allocations, the panic strategy).
+    pub fn check_release_described(&self, described: &Value) -> Result<(), String> {
+        self.check_described(described)?;
+        check_no_debug_assertions(described)
+    }
+
+    /// Of the features a measured program describes (`target_features`), those `native` sets
+    /// otherwise than the default (`differing_from_default`):
+    /// the check of its build tells the level from the default through these only.
+    pub fn described_differing_from_default(&self, described: &Value) -> Vec<String> {
+        let names = described[DESCRIBED_FEATURES]
+            .as_object()
+            .into_iter()
+            .flat_map(|f| f.keys().map(String::as_str));
+        self.differing_from_default(names)
+    }
+
+    /// What a result writes of the level ([`written`](Self::written)), and whether the check of
+    /// the build `described` tells native from the compiler's default
+    /// (`level_checked_against_default`: one feature at least that it describes set otherwise by
+    /// the two), through which features (`features_differing_from_default`).
+    pub fn written_with_default_check(&self, described: &Value, read_in: &str) -> Value {
+        let differing = self.described_differing_from_default(described);
+        let mut written = self.written(read_in);
+        written["level_checked_against_default"] = json!(!differing.is_empty());
+        written["features_differing_from_default"] = json!(differing);
+        written
+    }
+
     /// Of the features `names`, those `native` sets otherwise than the default, sorted: a
     /// build checked feature by feature against native shows the level acted only through
     /// these. Empty, the check cannot tell native (the level read plus its gap) from the
     /// default.
-    pub fn differing_from_default<'a>(
-        &self,
-        names: impl IntoIterator<Item = &'a str>,
-    ) -> Vec<String> {
+    fn differing_from_default<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
         let mut differing: Vec<String> = names
             .into_iter()
             .filter(|name| {
@@ -324,6 +364,7 @@ fn target_features_in(printed: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{cpu_level, described};
 
     #[test]
     fn the_host_is_read_from_its_line() {
@@ -364,16 +405,9 @@ mod tests {
         assert_eq!(arch_in("target_os=\"macos\"\n"), None);
     }
 
+    /// A level of no architecture and no features: each test sets what it reads.
     fn level(host: &str, level: &str) -> CpuLevel {
-        CpuLevel {
-            version: String::new(),
-            host: host.to_owned(),
-            level: level.to_owned(),
-            arch: String::new(),
-            features: Vec::new(),
-            level_features: Vec::new(),
-            default_features: Vec::new(),
-        }
+        cpu_level(host, level, "", &[])
     }
 
     /// `native` read beside its name, on texts of `--print cfg`: a machine that hides `avx512f`
@@ -418,15 +452,6 @@ mod tests {
         assert!(!same.rustflags_config().contains("target-feature"));
     }
 
-    /// What a measured program says of its build: the features named, those in `on` on.
-    fn described(arch: &str, names: &[&str], on: &[&str]) -> Value {
-        let features: serde_json::Map<String, Value> = names
-            .iter()
-            .map(|n| ((*n).to_owned(), json!(on.contains(n))))
-            .collect();
-        json!({ "target_arch": arch, "target_features": features })
-    }
-
     /// The check every bench shares: the architecture, each feature reported on exactly when
     /// `native` has it (the name plus its gap), and one of them at least on.
     #[test]
@@ -443,11 +468,11 @@ mod tests {
         let m2 = m2_with(&["bf16", "i8mm", "neon"]);
         let at_m2 = ["neon", "bf16", "i8mm"];
         assert_eq!(
-            m2.check_described(&described("aarch64", &names, &at_m2)),
+            m2.check_described(&described("aarch64", &names, &at_m2, false)),
             Ok(())
         );
         // A feature of the level missing, or one on that the level lacks: named.
-        let missing = m2.check_described(&described("aarch64", &names, &["neon"]));
+        let missing = m2.check_described(&described("aarch64", &names, &["neon"], false));
         assert!(
             missing
                 .as_ref()
@@ -458,6 +483,7 @@ mod tests {
             "aarch64",
             &names,
             &["neon", "bf16", "i8mm", "fma"],
+            false,
         ));
         assert!(
             past.as_ref().is_err_and(|w| w.ends_with(": fma")),
@@ -466,16 +492,16 @@ mod tests {
         // Checked against native, not the name: a machine that hides `i8mm` from its name.
         let hidden = m2_with(&["bf16", "neon"]);
         assert_eq!(
-            hidden.check_described(&described("aarch64", &names, &["neon", "bf16"])),
+            hidden.check_described(&described("aarch64", &names, &["neon", "bf16"], false)),
             Ok(())
         );
-        let as_name = hidden.check_described(&described("aarch64", &names, &at_m2));
+        let as_name = hidden.check_described(&described("aarch64", &names, &at_m2, false));
         assert!(
             as_name.as_ref().is_err_and(|w| w.contains("[\"-i8mm\"]")),
             "{as_name:?}"
         );
         // Another architecture, or none said.
-        let other = m2.check_described(&described("x86_64", &names, &["sse2"]));
+        let other = m2.check_described(&described("x86_64", &names, &["sse2"], false));
         assert!(
             other
                 .as_ref()
@@ -501,16 +527,89 @@ mod tests {
             features: vec!["m".to_owned()],
             ..level("riscv64gc-unknown-linux-gnu", "generic-rv64")
         };
-        let nothing = bare.check_described(&described("riscv64", &names, &[]));
+        let nothing = bare.check_described(&described("riscv64", &names, &[], false));
         assert!(
             nothing.as_ref().is_err_and(|w| w.contains("check nothing")),
             "{nothing:?}"
         );
-        let empty = m2.check_described(&described("aarch64", &[], &[]));
+        let empty = m2.check_described(&described("aarch64", &[], &[], false));
         assert!(
             empty.as_ref().is_err_and(|w| w.contains("check nothing")),
             "{empty:?}"
         );
+    }
+
+    /// The check of a build in release: the common check, then no debug assertions, its refusal
+    /// said once for every bench.
+    #[test]
+    fn a_build_in_release_is_checked_by_the_common_check_then_without_debug_assertions() {
+        let names = ["neon", "bf16", "i8mm", "sse2", "avx2"];
+        let m2 = cpu_level(
+            "aarch64-apple-darwin",
+            "apple-m2",
+            "aarch64",
+            &["bf16", "i8mm", "neon"],
+        );
+        let on = ["neon", "bf16", "i8mm"];
+        assert_eq!(
+            m2.check_release_described(&described("aarch64", &names, &on, false)),
+            Ok(())
+        );
+        // The common check's refusal, word for word.
+        let missing = described("aarch64", &names, &["neon"], false);
+        assert!(m2.check_release_described(&missing).is_err());
+        assert_eq!(
+            m2.check_release_described(&missing),
+            m2.check_described(&missing)
+        );
+        // Built with debug assertions, or not said: refused though the common check passes.
+        let debug = described("aarch64", &names, &on, true);
+        assert_eq!(m2.check_described(&debug), Ok(()));
+        assert_eq!(
+            m2.check_release_described(&debug),
+            Err("built with debug assertions".to_owned())
+        );
+        let mut unsaid = described("aarch64", &names, &on, false);
+        unsaid["debug_assertions"] = Value::Null;
+        assert!(m2.check_release_described(&unsaid).is_err());
+        assert_eq!(
+            check_no_debug_assertions(&described("wasm32", &[], &[], false)),
+            Ok(())
+        );
+    }
+
+    /// The check tells the level from the default only through the described features the two
+    /// set otherwise: `bf16` and `i8mm` at `apple-m2`, none at `apple-m1` (the default of the
+    /// host), which the result says.
+    #[test]
+    fn the_result_says_whether_the_check_tells_the_level_from_the_default() {
+        let names = ["neon", "bf16", "i8mm", "sse2", "avx2"];
+        let m2 = CpuLevel {
+            default_features: vec!["neon".to_owned()],
+            ..cpu_level(
+                "aarch64-apple-darwin",
+                "apple-m2",
+                "aarch64",
+                &["bf16", "i8mm", "neon"],
+            )
+        };
+        let m2_build = described("aarch64", &names, &["neon", "bf16", "i8mm"], false);
+        let check = m2.written_with_default_check(&m2_build, "here");
+        assert_eq!(check["level_checked_against_default"], json!(true));
+        assert_eq!(
+            check["features_differing_from_default"],
+            json!(["bf16", "i8mm"])
+        );
+        assert_eq!(check["read_in"], json!("here"));
+        let m1 = CpuLevel {
+            default_features: vec!["neon".to_owned()],
+            ..cpu_level("aarch64-apple-darwin", "apple-m1", "aarch64", &["neon"])
+        };
+        let m1_build = described("aarch64", &names, &["neon"], false);
+        let check = m1.written_with_default_check(&m1_build, "here");
+        assert_eq!(check["level_checked_against_default"], json!(false));
+        assert_eq!(check["features_differing_from_default"], json!([]));
+        assert!(m1.described_differing_from_default(&m1_build).is_empty());
     }
 
     /// The key is built on the host read: on another host, another key, never one written for

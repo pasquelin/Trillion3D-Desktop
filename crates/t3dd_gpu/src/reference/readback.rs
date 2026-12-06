@@ -97,6 +97,11 @@ struct Case {
 pub(super) struct ReadRing {
     native: NativeSlot,
     slot_bytes: u64,
+    /// For the tests: the bytes from the start of a case to the start of the next in its native
+    /// object, its bytes rounded up to the step of the offset of a copy from a texture to a
+    /// buffer.
+    #[cfg(test)]
+    slot_step: u64,
     cases: Box<[Case]>,
     /// Its cases abandoned once submitted.
     dropped: AtomicU32,
@@ -186,6 +191,12 @@ impl ReferenceReadback {
         self.place(rank)?.ring.clone()
     }
 
+    /// Whether `id` names a live ring: its place read, the ring not taken.
+    pub(super) fn is_live(&self, id: ReadRingId) -> bool {
+        self.place(id.rank())
+            .is_some_and(|place| place.generation == id.generation() && place.ring.is_some())
+    }
+
     /// The live ring `id`, or `gpu.stale_handle`.
     fn ring_of(&self, id: ReadRingId) -> Result<Arc<ReadRing>, GpuError> {
         let stale = GpuError::StaleHandle {
@@ -199,20 +210,29 @@ impl ReferenceReadback {
     }
 
     /// Makes a ring of `slots` cases of `slot_bytes` bytes, its native object made by
-    /// `objects`.
+    /// `objects`: each case starts on a multiple of `step`, the step of the offset of a copy from
+    /// a texture to a buffer of the profile (`docs/design/gpu.md` amendment 29 line 2), so that a
+    /// reading of a texture into a case has no offset to check.
     pub(super) fn create(
         &self,
         objects: &ReferenceObjects,
         slots: u32,
         slot_bytes: u64,
+        step: u64,
     ) -> Result<ReadRingId, GpuError> {
         if slots == 0 || slot_bytes == 0 {
             return Err(GpuError::InvalidDescription {
                 reason: "a ring of reading back has cases and bytes",
             });
         }
+        let slot_step =
+            slot_bytes
+                .checked_next_multiple_of(step.max(1))
+                .ok_or(GpuError::OutOfBounds {
+                    what: "the bytes of a ring of reading back",
+                })?;
         let total = u64::from(slots)
-            .checked_mul(slot_bytes)
+            .checked_mul(slot_step)
             .ok_or(GpuError::OutOfBounds {
                 what: "the bytes of a ring of reading back",
             })?;
@@ -256,6 +276,8 @@ impl ReferenceReadback {
         place.ring = Some(Arc::new(ReadRing {
             native,
             slot_bytes,
+            #[cfg(test)]
+            slot_step,
             cases,
             dropped: AtomicU32::new(0),
             closing: AtomicBool::new(false),
@@ -264,6 +286,14 @@ impl ReferenceReadback {
             u32::try_from(rank).unwrap_or(u32::MAX),
             place.generation,
         ))
+    }
+
+    /// For the tests: where the case `slot` of the live ring `id` starts in its native object.
+    #[cfg(test)]
+    pub(super) fn slot_start(&self, id: ReadRingId, slot: u32) -> Option<u64> {
+        let ring = self.ring_of(id).ok()?;
+        (slot < u32::try_from(ring.cases.len()).ok()?)
+            .then(|| ring.slot_step.saturating_mul(u64::from(slot)))
     }
 
     /// Counts a case of `ring` that passed to abandoned once submitted: on its ring and on what
@@ -690,7 +720,13 @@ mod tests {
         tapes: &[&CommandTape],
     ) -> (NativeBatch, EncodeReport) {
         let mut batch = NativeBatch::empty(BatchKind::Image, queue);
-        let report = reference(device).encode(tapes, &device.handles(), 0, &mut batch);
+        let report = reference(device).encode(
+            tapes,
+            &device.handles(),
+            0,
+            crate::HeadCuts::NONE,
+            &mut batch,
+        );
         (batch, report)
     }
 
@@ -738,7 +774,7 @@ mod tests {
         let reference = reference(&device);
         let readback = &reference.readback;
         let id = readback
-            .create(&reference.objects, 1, BYTES)
+            .create(&reference.objects, 1, BYTES, 1)
             .unwrap_or_else(|error| panic!("a ring: {error}"));
         readback.mark_unwritten(&reference.objects, id, 0);
         let ring = readback

@@ -1,0 +1,3989 @@
+{
+  "format": "t3dd.bench-run.v1",
+  "bench": "prep-pistes",
+  "trial": false,
+  "machine_at_rest": true,
+  "not_at_rest_because": [],
+  "not_read": [],
+  "date_utc": "2026-12-06T11:50:09Z",
+  "commit": "f931467e8b42807d93650e67380cd74606d9db0e",
+  "tree_changes": {
+    "start": [],
+    "end": []
+  },
+  "integrity_problems": [],
+  "command": "cargo run --manifest-path bench/prep-pistes/Cargo.toml --target-dir target/bench/prep-pistes --",
+  "environment": {},
+  "machine": {
+    "model": "Mac14,6",
+    "chip": "Apple M2 Max",
+    "performance_cores": "8",
+    "efficiency_cores": "4",
+    "memory_bytes": "103079215104",
+    "os": {
+      "name": "macOS",
+      "version": "27.2.1",
+      "build": "26B131"
+    }
+  },
+  "settings": {
+    "load_limit_percent": 400,
+    "load_limit_setting": "auto",
+    "core_levels": {
+      "logical_cores": [
+        8,
+        4
+      ],
+      "read_with": "sysctl hw.nperflevels, hw.perflevel<n>.logicalcpu"
+    },
+    "wait_limit_seconds": 600,
+    "poll_seconds": 10,
+    "cooldown_seconds": 60,
+    "allow_compilers": false,
+    "compilers": [
+      "rustc",
+      "cargo",
+      "clippy-driver"
+    ],
+    "tools": [
+      "xtask"
+    ],
+    "listed_processes": 7,
+    "thermal_pressure_limit": 0,
+    "same_level_percent": 10,
+    "clock_step_changes": 1000,
+    "noise_iqr_permille": 2000
+  },
+  "measured_programs": [
+    "prep-pistes-timed"
+  ],
+  "bench_settings": {
+    "parts": [
+      "evaluate",
+      "roundtrip",
+      "wasm"
+    ],
+    "evaluate": {
+      "curves": 100000,
+      "keys": 10,
+      "kinds": [
+        "step",
+        "linear",
+        "hermite",
+        "bezier",
+        "mixed"
+      ],
+      "readings": [
+        "sequential",
+        "random"
+      ],
+      "curve_rates": [
+        "24000/1001",
+        "120"
+      ],
+      "frame_rate": "120",
+      "seconds": 60,
+      "samples": 15,
+      "sample_ms": 200,
+      "warmup_ms": 500,
+      "seed": 20261119,
+      "bezier_steps": 4,
+      "check_frames": 64
+    },
+    "roundtrip": {
+      "curves": 100000,
+      "keys": 10,
+      "curve_rates": [
+        "24000/1001",
+        "120"
+      ],
+      "frame_rate": "120",
+      "durations": [
+        60,
+        3600,
+        86400
+      ],
+      "seed": 20261119
+    },
+    "wasm_target": "wasm32-wasip1",
+    "wasm_runner": [
+      "wasmtime",
+      "run"
+    ],
+    "build_environment": {
+      "CARGO_HOME": "<home>/.cargo",
+      "RUSTUP_TOOLCHAIN": "1.100.0-aarch64-apple-darwin"
+    }
+  },
+  "wait": {
+    "waited_seconds": 0,
+    "load_percent_at_start": 243,
+    "quiet": true
+  },
+  "conditions": {
+    "before": {
+      "load_percent": 243,
+      "load_averages_1_5_15_minutes": [
+        6.22,
+        11.09,
+        13.3
+      ],
+      "thermal_pressure_level": 0,
+      "thermal_pressure_unread": null,
+      "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+      "thermal_zones": null,
+      "power": [
+        "Now drawing from 'AC Power'",
+        " -InternalBattery-0 (id=38797411)\t100%; charged; 0:00 remaining present: true"
+      ],
+      "energy_mode": [
+        " powermode            2"
+      ],
+      "thermal": [
+        "Note: No thermal warning level has been recorded",
+        "Note: No performance warning level has been recorded",
+        "Note: No CPU power status has been recorded"
+      ],
+      "busiest_processes": [
+        "96.7 mediaanalysisd",
+        "46.2 Xcode.app",
+        "41.0 com.apple.Virtualization.VirtualMachine",
+        "18.3 Warp.app",
+        "8.9 claude",
+        "8.6 WindowServer",
+        "5.4 WallpaperSonomaExtension"
+      ],
+      "compilers_running": [],
+      "benches_or_measured_programs_running": []
+    },
+    "after": {
+      "load_percent": 69,
+      "load_averages_1_5_15_minutes": [
+        3.4,
+        7.32,
+        11.14
+      ],
+      "thermal_pressure_level": 0,
+      "thermal_pressure_unread": null,
+      "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+      "thermal_zones": null,
+      "power": [
+        "Now drawing from 'AC Power'",
+        " -InternalBattery-0 (id=38797411)\t100%; charged; 0:00 remaining present: true"
+      ],
+      "energy_mode": [
+        " powermode            2"
+      ],
+      "thermal": [
+        "Note: No thermal warning level has been recorded",
+        "Note: No performance warning level has been recorded",
+        "Note: No CPU power status has been recorded"
+      ],
+      "busiest_processes": [
+        "21.1 com.apple.Virtualization.VirtualMachine",
+        "14.8 Warp.app",
+        "9.7 WindowServer",
+        "7.6 WallpaperSonomaExtension",
+        "2.9 VTDecoderXPCService",
+        "2.0 claude",
+        "1.7 Docker.app"
+      ],
+      "compilers_running": [],
+      "benches_or_measured_programs_running": []
+    }
+  },
+  "compiler_or_cargo_running": {
+    "before": [],
+    "after": []
+  },
+  "seconds": {
+    "build_cooldown_and_wait": 68.226026125,
+    "run": 234.372565208
+  },
+  "result": {
+    "toolchain": {
+      "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: aarch64-apple-darwin\nrelease: 1.100.0\nLLVM version: 23.1.5",
+      "cargo": "cargo 1.100.0 (3acc79c0c 2026-11-05)"
+    },
+    "resolved_versions": [
+      {
+        "name": "memchr",
+        "version": "2.8.3",
+        "license": "Unlicense OR MIT"
+      },
+      {
+        "name": "ryu",
+        "version": "1.0.23",
+        "license": "Apache-2.0 OR BSL-1.0"
+      },
+      {
+        "name": "serde_json",
+        "version": "1.0.154",
+        "license": "MIT OR Apache-2.0"
+      },
+      {
+        "name": "toml_parser",
+        "version": "1.1.5+spec-1.1.0",
+        "license": "MIT OR Apache-2.0"
+      },
+      {
+        "name": "winnow",
+        "version": "1.0.5",
+        "license": "MIT"
+      },
+      {
+        "name": "zmij",
+        "version": "1.0.23",
+        "license": "MIT"
+      }
+    ],
+    "cpu_level": {
+      "host": "aarch64-apple-darwin",
+      "level": "apple-m2",
+      "target_arch": "aarch64",
+      "target_features": [
+        "aes",
+        "bf16",
+        "bti",
+        "crc",
+        "dit",
+        "dotprod",
+        "dpb",
+        "dpb2",
+        "fcma",
+        "fhm",
+        "flagm",
+        "fp16",
+        "frintts",
+        "i8mm",
+        "jsconv",
+        "lor",
+        "lse",
+        "neon",
+        "paca",
+        "pacg",
+        "pan",
+        "pmuv3",
+        "ras",
+        "rcpc",
+        "rcpc2",
+        "rdm",
+        "sb",
+        "sha2",
+        "sha3",
+        "ssbs",
+        "vh"
+      ],
+      "level_target_features": [
+        "aes",
+        "bf16",
+        "bti",
+        "crc",
+        "dit",
+        "dotprod",
+        "dpb",
+        "dpb2",
+        "fcma",
+        "fhm",
+        "flagm",
+        "fp16",
+        "frintts",
+        "i8mm",
+        "jsconv",
+        "lor",
+        "lse",
+        "neon",
+        "paca",
+        "pacg",
+        "pan",
+        "pmuv3",
+        "ras",
+        "rcpc",
+        "rcpc2",
+        "rdm",
+        "sb",
+        "sha2",
+        "sha3",
+        "ssbs",
+        "vh"
+      ],
+      "feature_gap": [],
+      "default_target_features": [
+        "aes",
+        "crc",
+        "dit",
+        "dotprod",
+        "dpb",
+        "dpb2",
+        "fcma",
+        "fhm",
+        "flagm",
+        "fp16",
+        "frintts",
+        "jsconv",
+        "lor",
+        "lse",
+        "neon",
+        "paca",
+        "pacg",
+        "pan",
+        "pmuv3",
+        "ras",
+        "rcpc",
+        "rcpc2",
+        "rdm",
+        "sb",
+        "sha2",
+        "sha3",
+        "ssbs",
+        "vh"
+      ],
+      "host_read_with": "rustc -vV (the line host:)",
+      "level_read_with": "rustc --print target-cpus (what native stands for)",
+      "native_features_read_with": "rustc --print cfg -C target-cpu=native (the features detected on this machine)",
+      "level_features_read_with": "rustc --print cfg -C target-cpu=<level> (target_arch and target_feature)",
+      "default_features_read_with": "rustc --print cfg (no target-cpu: the default level)",
+      "read_in": "the folder of the timed program (its toolchain)",
+      "level_checked_against_default": true,
+      "features_differing_from_default": [
+        "bf16",
+        "i8mm"
+      ]
+    },
+    "build": "(cd bench/prep-pistes/timed && cargo build --release --locked --target-dir ../../../target/bench/prep-pistes-timed --config 'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]' --config profile.release.opt-level=3 --config 'profile.release.lto=\"fat\"' --config profile.release.codegen-units=1 --config 'profile.release.panic=\"abort\"' --config profile.release.debug-assertions=false --config profile.release.overflow-checks=false --config profile.release.incremental=false)",
+    "compiled": {
+      "debug_assertions": false,
+      "target_arch": "aarch64",
+      "target_features": {
+        "neon": true,
+        "bf16": true,
+        "i8mm": true,
+        "sse2": false,
+        "sse4.2": false,
+        "avx2": false,
+        "fma": false,
+        "avx512f": false,
+        "simd128": false
+      }
+    },
+    "noise_rule": "DEC-103, the noise rule of bench_runner between two medians (noise_gap), the step of the clock given: a gap is read only past 2 times the larger interquartile range of the two; otherwise: in the noise; both ranges zero and the gap under 1.5 steps of the clock: below the clock's resolution. The values read are the nanoseconds per curve of one image; the step of the clock in that unit is clock_step_ns divided by the passes of a sample and the curves of a pass, the coarser of the two cases compared",
+    "evaluate": {
+      "rule": "The time in whole ticks is decided (scene.md §3.20) and this bench does not question it. Where the ticks cost more than float seconds beyond the noise, the gap is published and the architect of scene.md seeks its cause by amendment (for example a change of rate prepared once per curve), the format unchanged. Both float witnesses are measured, f32 and f64.",
+      "image_period_ns": 8333333.333333333,
+      "data_ranges": {
+        "value": [
+          -1.0,
+          1.0
+        ],
+        "slope_per_second": [
+          -2.0,
+          2.0
+        ],
+        "handle_share": [
+          0.1,
+          0.5
+        ],
+        "handle_value": [
+          -0.5,
+          0.5
+        ]
+      },
+      "clock_step_ns": 41.666666666666664,
+      "clock_step_changes": 1000,
+      "comparisons": {
+        "ticks_cost_more_beyond_the_noise": 40,
+        "ticks_cost_less_beyond_the_noise": 0,
+        "no_gap_told": 0
+      },
+      "where_the_ticks_cost_more": [
+        {
+          "against": "f32-seconds",
+          "reading": "sequential",
+          "ticks_ns_per_curve": 7.646001254752853,
+          "float_ns_per_curve": 2.9841894100294986,
+          "gap_ns_per_curve": 4.6618118447233545,
+          "ticks_over_float": 2.5621702258762697,
+          "threshold_ns_per_curve": 1.0306004182509483,
+          "step_of_the_clock_ns_per_curve": 1.5842839036755386e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "24000/1001",
+          "kind": "step"
+        },
+        {
+          "against": "f64-seconds",
+          "reading": "sequential",
+          "ticks_ns_per_curve": 7.646001254752853,
+          "float_ns_per_curve": 3.22059375,
+          "gap_ns_per_curve": 4.425407504752853,
+          "ticks_over_float": 2.374096780990416,
+          "threshold_ns_per_curve": 1.0306004182509483,
+          "step_of_the_clock_ns_per_curve": 1.5842839036755386e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "24000/1001",
+          "kind": "step"
+        },
+        {
+          "against": "f32-seconds",
+          "reading": "random",
+          "ticks_ns_per_curve": 10.632620320855615,
+          "float_ns_per_curve": 6.1039827327327325,
+          "gap_ns_per_curve": 4.528637588122883,
+          "ticks_over_float": 1.7419152029768974,
+          "threshold_ns_per_curve": 0.5444808021390344,
+          "step_of_the_clock_ns_per_curve": 2.2281639928698752e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "24000/1001",
+          "kind": "step"
+        },
+        {
+          "against": "f64-seconds",
+          "reading": "random",
+          "ticks_ns_per_curve": 10.632620320855615,
+          "float_ns_per_curve": 6.400214285714285,
+          "gap_ns_per_curve": 4.23240603514133,
+          "ticks_over_float": 1.6612913015410045,
+          "threshold_ns_per_curve": 0.5444808021390344,
+          "step_of_the_clock_ns_per_curve": 2.2281639928698752e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "24000/1001",
+          "kind": "step"
+        },
+        {
+          "against": "f32-seconds",
+          "reading": "sequential",
+          "ticks_ns_per_curve": 7.835855358490566,
+          "float_ns_per_curve": 2.9688577906976743,
+          "gap_ns_per_curve": 4.866997567792891,
+          "ticks_over_float": 2.6393501847891336,
+          "threshold_ns_per_curve": 2.239591132075475,
+          "step_of_the_clock_ns_per_curve": 1.5723270440251571e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "24000/1001",
+          "kind": "linear"
+        },
+        {
+          "against": "f64-seconds",
+          "reading": "sequential",
+          "ticks_ns_per_curve": 7.835855358490566,
+          "float_ns_per_curve": 3.0946393125,
+          "gap_ns_per_curve": 4.741216045990566,
+          "ticks_over_float": 2.5320738758923027,
+          "threshold_ns_per_curve": 2.239591132075475,
+          "step_of_the_clock_ns_per_curve": 1.5723270440251571e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "24000/1001",
+          "kind": "linear"
+        },
+        {
+          "against": "f32-seconds",
+          "reading": "random",
+          "ticks_ns_per_curve": 10.307836354166666,
+          "float_ns_per_curve": 5.7183429768786125,
+          "gap_ns_per_curve": 4.589493377288053,
+          "ticks_over_float": 1.8025914842542816,
+          "threshold_ns_per_curve": 0.3843424479166657,
+          "step_of_the_clock_ns_per_curve": 2.170138888888889e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "24000/1001",
+          "kind": "linear"
+        },
+        {
+          "against": "f64-seconds",
+          "reading": "random",
+          "ticks_ns_per_curve": 10.307836354166666,
+          "float_ns_per_curve": 5.900854712990937,
+          "gap_ns_per_curve": 4.4069816411757285,
+          "ticks_over_float": 1.746837849010857,
+          "threshold_ns_per_curve": 0.3843424479166657,
+          "step_of_the_clock_ns_per_curve": 2.170138888888889e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "24000/1001",
+          "kind": "linear"
+        },
+        {
+          "against": "f32-seconds",
+          "reading": "sequential",
+          "ticks_ns_per_curve": 9.601672535211268,
+          "float_ns_per_curve": 4.390998376623377,
+          "gap_ns_per_curve": 5.210674158587891,
+          "ticks_over_float": 2.1866718480991185,
+          "threshold_ns_per_curve": 1.190976150234743,
+          "step_of_the_clock_ns_per_curve": 1.9561815336463224e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "24000/1001",
+          "kind": "hermite"
+        },
+        {
+          "against": "f64-seconds",
+          "reading": "sequential",
+          "ticks_ns_per_curve": 9.601672535211268,
+          "float_ns_per_curve": 4.632289771689498,
+          "gap_ns_per_curve": 4.96938276352177,
+          "ticks_over_float": 2.072770273114699,
+          "threshold_ns_per_curve": 1.190976150234743,
+          "step_of_the_clock_ns_per_curve": 1.9561815336463224e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "24000/1001",
+          "kind": "hermite"
+        },
+        {
+          "against": "f32-seconds",
+          "reading": "random",
+          "ticks_ns_per_curve": 13.030211038961038,
+          "float_ns_per_curve": 7.8413313671875,
+          "gap_ns_per_curve": 5.188879671773538,
+          "ticks_over_float": 1.6617345229773992,
+          "threshold_ns_per_curve": 0.13572506493506253,
+          "step_of_the_clock_ns_per_curve": 2.7056277056277056e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "24000/1001",
+          "kind": "hermite"
+        },
+        {
+          "against": "f64-seconds",
+          "reading": "random",
+          "ticks_ns_per_curve": 13.030211038961038,
+          "float_ns_per_curve": 8.049505,
+          "gap_ns_per_curve": 4.9807060389610385,
+          "ticks_over_float": 1.6187592950077103,
+          "threshold_ns_per_curve": 0.13572506493506253,
+          "step_of_the_clock_ns_per_curve": 2.7056277056277056e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "24000/1001",
+          "kind": "hermite"
+        },
+        {
+          "against": "f32-seconds",
+          "reading": "sequential",
+          "ticks_ns_per_curve": 40.512275,
+          "float_ns_per_curve": 32.64978131147541,
+          "gap_ns_per_curve": 7.862493688524594,
+          "ticks_over_float": 1.2408130582412558,
+          "threshold_ns_per_curve": 0.8522744262294992,
+          "step_of_the_clock_ns_per_curve": 8.333333333333332e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "24000/1001",
+          "kind": "bezier"
+        },
+        {
+          "against": "f64-seconds",
+          "reading": "sequential",
+          "ticks_ns_per_curve": 40.512275,
+          "float_ns_per_curve": 33.43469433333333,
+          "gap_ns_per_curve": 7.07758066666667,
+          "ticks_over_float": 1.2116837257761481,
+          "threshold_ns_per_curve": 1.025131999999985,
+          "step_of_the_clock_ns_per_curve": 8.333333333333332e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "24000/1001",
+          "kind": "bezier"
+        },
+        {
+          "against": "f32-seconds",
+          "reading": "random",
+          "ticks_ns_per_curve": 46.016183636363635,
+          "float_ns_per_curve": 40.61534857142857,
+          "gap_ns_per_curve": 5.400835064935066,
+          "ticks_over_float": 1.1329752237737623,
+          "threshold_ns_per_curve": 2.2697957142857064,
+          "step_of_the_clock_ns_per_curve": 9.46969696969697e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "24000/1001",
+          "kind": "bezier"
+        },
+        {
+          "against": "f64-seconds",
+          "reading": "random",
+          "ticks_ns_per_curve": 46.016183636363635,
+          "float_ns_per_curve": 41.73211791666667,
+          "gap_ns_per_curve": 4.284065719696969,
+          "ticks_over_float": 1.1026563216430008,
+          "threshold_ns_per_curve": 2.6813716666666636,
+          "step_of_the_clock_ns_per_curve": 9.46969696969697e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "24000/1001",
+          "kind": "bezier"
+        },
+        {
+          "against": "f32-seconds",
+          "reading": "sequential",
+          "ticks_ns_per_curve": 22.07696022727273,
+          "float_ns_per_curve": 13.990485639097745,
+          "gap_ns_per_curve": 8.086474588174983,
+          "ticks_over_float": 1.5779981336442361,
+          "threshold_ns_per_curve": 0.9565105681818196,
+          "step_of_the_clock_ns_per_curve": 4.734848484848485e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "24000/1001",
+          "kind": "mixed"
+        },
+        {
+          "against": "f64-seconds",
+          "reading": "sequential",
+          "ticks_ns_per_curve": 22.07696022727273,
+          "float_ns_per_curve": 14.582490942028985,
+          "gap_ns_per_curve": 7.494469285243744,
+          "ticks_over_float": 1.5139361522689878,
+          "threshold_ns_per_curve": 1.2998187681159372,
+          "step_of_the_clock_ns_per_curve": 4.734848484848485e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "24000/1001",
+          "kind": "mixed"
+        },
+        {
+          "against": "f32-seconds",
+          "reading": "random",
+          "ticks_ns_per_curve": 25.543165584415583,
+          "float_ns_per_curve": 18.006200275229357,
+          "gap_ns_per_curve": 7.536965309186225,
+          "ticks_over_float": 1.418576112338072,
+          "threshold_ns_per_curve": 1.9539340259740214,
+          "step_of_the_clock_ns_per_curve": 5.411255411255411e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "24000/1001",
+          "kind": "mixed"
+        },
+        {
+          "against": "f64-seconds",
+          "reading": "random",
+          "ticks_ns_per_curve": 25.543165584415583,
+          "float_ns_per_curve": 18.625220588235294,
+          "gap_ns_per_curve": 6.917944996180289,
+          "ticks_over_float": 1.3714288893066877,
+          "threshold_ns_per_curve": 1.9539340259740214,
+          "step_of_the_clock_ns_per_curve": 5.411255411255411e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "24000/1001",
+          "kind": "mixed"
+        },
+        {
+          "against": "f32-seconds",
+          "reading": "sequential",
+          "ticks_ns_per_curve": 7.677161082089553,
+          "float_ns_per_curve": 3.000209548104956,
+          "gap_ns_per_curve": 4.676951533984597,
+          "ticks_over_float": 2.5588749582304122,
+          "threshold_ns_per_curve": 0.7239008208955244,
+          "step_of_the_clock_ns_per_curve": 1.554726368159204e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "120",
+          "kind": "step"
+        },
+        {
+          "against": "f64-seconds",
+          "reading": "sequential",
+          "ticks_ns_per_curve": 7.677161082089553,
+          "float_ns_per_curve": 3.201608052550232,
+          "gap_ns_per_curve": 4.475553029539321,
+          "ticks_over_float": 2.3979078500800033,
+          "threshold_ns_per_curve": 0.7239008208955244,
+          "step_of_the_clock_ns_per_curve": 1.554726368159204e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "120",
+          "kind": "step"
+        },
+        {
+          "against": "f32-seconds",
+          "reading": "random",
+          "ticks_ns_per_curve": 10.653499109947644,
+          "float_ns_per_curve": 6.091273753753754,
+          "gap_ns_per_curve": 4.56222535619389,
+          "ticks_over_float": 1.7489772321236448,
+          "threshold_ns_per_curve": 0.12912518324607092,
+          "step_of_the_clock_ns_per_curve": 2.181500872600349e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "120",
+          "kind": "step"
+        },
+        {
+          "against": "f64-seconds",
+          "reading": "random",
+          "ticks_ns_per_curve": 10.653499109947644,
+          "float_ns_per_curve": 6.376663987138263,
+          "gap_ns_per_curve": 4.276835122809381,
+          "ticks_over_float": 1.670701032928152,
+          "threshold_ns_per_curve": 0.12912518324607092,
+          "step_of_the_clock_ns_per_curve": 2.181500872600349e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "120",
+          "kind": "step"
+        },
+        {
+          "against": "f32-seconds",
+          "reading": "sequential",
+          "ticks_ns_per_curve": 7.754294507575758,
+          "float_ns_per_curve": 2.9752248773448775,
+          "gap_ns_per_curve": 4.779069630230881,
+          "ticks_over_float": 2.6062885419591453,
+          "threshold_ns_per_curve": 1.5525584090909081,
+          "step_of_the_clock_ns_per_curve": 1.5782828282828283e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "120",
+          "kind": "linear"
+        },
+        {
+          "against": "f64-seconds",
+          "reading": "sequential",
+          "ticks_ns_per_curve": 7.754294507575758,
+          "float_ns_per_curve": 3.177604327666151,
+          "gap_ns_per_curve": 4.5766901799096065,
+          "ticks_over_float": 2.44029580399994,
+          "threshold_ns_per_curve": 1.5525584090909081,
+          "step_of_the_clock_ns_per_curve": 1.5782828282828283e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "120",
+          "kind": "linear"
+        },
+        {
+          "against": "f32-seconds",
+          "reading": "random",
+          "ticks_ns_per_curve": 10.446058010471205,
+          "float_ns_per_curve": 5.775350634005764,
+          "gap_ns_per_curve": 4.670707376465441,
+          "ticks_over_float": 1.808731395279087,
+          "threshold_ns_per_curve": 0.24101225130890214,
+          "step_of_the_clock_ns_per_curve": 2.181500872600349e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "120",
+          "kind": "linear"
+        },
+        {
+          "against": "f64-seconds",
+          "reading": "random",
+          "ticks_ns_per_curve": 10.446058010471205,
+          "float_ns_per_curve": 6.000560606060605,
+          "gap_ns_per_curve": 4.4454974044106,
+          "ticks_over_float": 1.7408470135141403,
+          "threshold_ns_per_curve": 0.24101225130890214,
+          "step_of_the_clock_ns_per_curve": 2.181500872600349e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "120",
+          "kind": "linear"
+        },
+        {
+          "against": "f32-seconds",
+          "reading": "sequential",
+          "ticks_ns_per_curve": 9.931367330097087,
+          "float_ns_per_curve": 4.521731400437637,
+          "gap_ns_per_curve": 5.4096359296594505,
+          "ticks_over_float": 2.1963638373424565,
+          "threshold_ns_per_curve": 3.3966566019417463,
+          "step_of_the_clock_ns_per_curve": 2.0226537216828478e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "120",
+          "kind": "hermite"
+        },
+        {
+          "against": "f64-seconds",
+          "reading": "sequential",
+          "ticks_ns_per_curve": 9.931367330097087,
+          "float_ns_per_curve": 4.694731229698376,
+          "gap_ns_per_curve": 5.236636100398711,
+          "ticks_over_float": 2.1154283055166827,
+          "threshold_ns_per_curve": 3.3966566019417463,
+          "step_of_the_clock_ns_per_curve": 2.0226537216828478e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "120",
+          "kind": "hermite"
+        },
+        {
+          "against": "f32-seconds",
+          "reading": "random",
+          "ticks_ns_per_curve": 13.2566972,
+          "float_ns_per_curve": 7.940800277777777,
+          "gap_ns_per_curve": 5.3158969222222225,
+          "ticks_over_float": 1.669440955101048,
+          "threshold_ns_per_curve": 0.19894173333333498,
+          "step_of_the_clock_ns_per_curve": 2.7777777777777775e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "120",
+          "kind": "hermite"
+        },
+        {
+          "against": "f64-seconds",
+          "reading": "random",
+          "ticks_ns_per_curve": 13.2566972,
+          "float_ns_per_curve": 8.19633881147541,
+          "gap_ns_per_curve": 5.060358388524589,
+          "ticks_over_float": 1.6173925340226,
+          "threshold_ns_per_curve": 0.19894173333333498,
+          "step_of_the_clock_ns_per_curve": 2.7777777777777775e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "120",
+          "kind": "hermite"
+        },
+        {
+          "against": "f32-seconds",
+          "reading": "sequential",
+          "ticks_ns_per_curve": 41.0094166,
+          "float_ns_per_curve": 32.20602507936508,
+          "gap_ns_per_curve": 8.803391520634925,
+          "ticks_over_float": 1.2733461052377868,
+          "threshold_ns_per_curve": 1.9952115873015828,
+          "step_of_the_clock_ns_per_curve": 8.333333333333332e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "120",
+          "kind": "bezier"
+        },
+        {
+          "against": "f64-seconds",
+          "reading": "sequential",
+          "ticks_ns_per_curve": 41.0094166,
+          "float_ns_per_curve": 33.362316440677965,
+          "gap_ns_per_curve": 7.6471001593220365,
+          "ticks_over_float": 1.22921370501714,
+          "threshold_ns_per_curve": 2.423912542372875,
+          "step_of_the_clock_ns_per_curve": 8.333333333333332e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "120",
+          "kind": "bezier"
+        },
+        {
+          "against": "f32-seconds",
+          "reading": "random",
+          "ticks_ns_per_curve": 46.54699604651162,
+          "float_ns_per_curve": 40.2508084,
+          "gap_ns_per_curve": 6.296187646511626,
+          "ticks_over_float": 1.1564238805825233,
+          "threshold_ns_per_curve": 2.319758200000024,
+          "step_of_the_clock_ns_per_curve": 9.689922480620154e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "120",
+          "kind": "bezier"
+        },
+        {
+          "against": "f64-seconds",
+          "reading": "random",
+          "ticks_ns_per_curve": 46.54699604651162,
+          "float_ns_per_curve": 41.16876729166667,
+          "gap_ns_per_curve": 5.3782287548449546,
+          "ticks_over_float": 1.1306385667742256,
+          "threshold_ns_per_curve": 1.8819086046511444,
+          "step_of_the_clock_ns_per_curve": 9.689922480620154e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "120",
+          "kind": "bezier"
+        },
+        {
+          "against": "f32-seconds",
+          "reading": "sequential",
+          "ticks_ns_per_curve": 23.086558988764043,
+          "float_ns_per_curve": 14.387249347826087,
+          "gap_ns_per_curve": 8.699309640937956,
+          "ticks_over_float": 1.6046541232881615,
+          "threshold_ns_per_curve": 2.7344614606741686,
+          "step_of_the_clock_ns_per_curve": 4.681647940074906e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "120",
+          "kind": "mixed"
+        },
+        {
+          "against": "f64-seconds",
+          "reading": "sequential",
+          "ticks_ns_per_curve": 23.086558988764043,
+          "float_ns_per_curve": 15.09720928057554,
+          "gap_ns_per_curve": 7.989349708188504,
+          "ticks_over_float": 1.5291938105718523,
+          "threshold_ns_per_curve": 2.7344614606741686,
+          "step_of_the_clock_ns_per_curve": 4.681647940074906e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "120",
+          "kind": "mixed"
+        },
+        {
+          "against": "f32-seconds",
+          "reading": "random",
+          "ticks_ns_per_curve": 26.20606051948052,
+          "float_ns_per_curve": 18.497950818181817,
+          "gap_ns_per_curve": 7.708109701298703,
+          "ticks_over_float": 1.4167007349658605,
+          "threshold_ns_per_curve": 1.3701787012987054,
+          "step_of_the_clock_ns_per_curve": 5.411255411255411e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "120",
+          "kind": "mixed"
+        },
+        {
+          "against": "f64-seconds",
+          "reading": "random",
+          "ticks_ns_per_curve": 26.20606051948052,
+          "float_ns_per_curve": 18.80655861111111,
+          "gap_ns_per_curve": 7.399501908369409,
+          "ticks_over_float": 1.393453266032293,
+          "threshold_ns_per_curve": 1.3701787012987054,
+          "step_of_the_clock_ns_per_curve": 5.411255411255411e-6,
+          "verdict": "float seconds lower",
+          "ticks_cost_more": true,
+          "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+          "curve_rate": "120",
+          "kind": "mixed"
+        }
+      ],
+      "groups": [
+        {
+          "curve_rate": "24000/1001",
+          "kind": "step",
+          "last_tick": 1438,
+          "cases": [
+            {
+              "form": "ticks",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 7.646001254752853,
+                "q1": 7.602657642585552,
+                "q3": 8.117957851711026,
+                "iqr": 0.5153002091254741,
+                "min": 7.513946463878327,
+                "max": 12.733461673003802,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 764600.1254752852,
+                "q1": 760265.7642585551,
+                "q3": 811795.7851711027,
+                "iqr": 51530.020912547596,
+                "min": 751394.6463878327,
+                "max": 1273346.1673003803,
+                "count": 15,
+                "median_share_of_the_image_period": 0.09175201505703423
+              },
+              "step_of_the_clock_ns_per_curve": 1.5842839036755386e-6
+            },
+            {
+              "form": "ticks",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 10.632620320855615,
+                "q1": 10.502313930481284,
+                "q3": 10.774554331550801,
+                "iqr": 0.2722404010695172,
+                "min": 10.463885935828877,
+                "max": 10.945599411764706,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 1063262.0320855614,
+                "q1": 1050231.3930481283,
+                "q3": 1077455.4331550803,
+                "iqr": 27224.040106951958,
+                "min": 1046388.5935828877,
+                "max": 1094559.9411764706,
+                "count": 15,
+                "median_share_of_the_image_period": 0.12759144385026738
+              },
+              "step_of_the_clock_ns_per_curve": 2.2281639928698752e-6
+            },
+            {
+              "form": "f32-seconds",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 2.9841894100294986,
+                "q1": 2.9734083038348085,
+                "q3": 3.289810715339233,
+                "iqr": 0.3164024115044244,
+                "min": 2.9174078171091447,
+                "max": 5.357957846607669,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 298418.94100294984,
+                "q1": 297340.8303834809,
+                "q3": 328981.07153392327,
+                "iqr": 31640.241150442394,
+                "min": 291740.78171091445,
+                "max": 535795.784660767,
+                "count": 15,
+                "median_share_of_the_image_period": 0.035810272920353985
+              },
+              "step_of_the_clock_ns_per_curve": 6.145526057030482e-7
+            },
+            {
+              "form": "f32-seconds",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 6.1039827327327325,
+                "q1": 6.084614624624624,
+                "q3": 6.14764888888889,
+                "iqr": 0.06303426426426562,
+                "min": 6.010753243243244,
+                "max": 6.218045555555555,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 610398.2732732733,
+                "q1": 608461.4624624625,
+                "q3": 614764.888888889,
+                "iqr": 6303.4264264265075,
+                "min": 601075.3243243244,
+                "max": 621804.5555555555,
+                "count": 15,
+                "median_share_of_the_image_period": 0.0732477927927928
+              },
+              "step_of_the_clock_ns_per_curve": 1.2512512512512512e-6
+            },
+            {
+              "form": "f64-seconds",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 3.22059375,
+                "q1": 3.163181640625,
+                "q3": 3.47276334375,
+                "iqr": 0.3095817031250001,
+                "min": 3.1153313750000002,
+                "max": 5.339001296875,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 322059.375,
+                "q1": 316318.1640625,
+                "q3": 347276.334375,
+                "iqr": 30958.170312499977,
+                "min": 311533.1375,
+                "max": 533900.1296875,
+                "count": 15,
+                "median_share_of_the_image_period": 0.038647125000000004
+              },
+              "step_of_the_clock_ns_per_curve": 6.510416666666666e-7
+            },
+            {
+              "form": "f64-seconds",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 6.400214285714285,
+                "q1": 6.363119047619048,
+                "q3": 6.447037698412698,
+                "iqr": 0.08391865079365068,
+                "min": 6.316890222222222,
+                "max": 6.686156095238095,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 640021.4285714285,
+                "q1": 636311.9047619049,
+                "q3": 644703.7698412698,
+                "iqr": 8391.865079364972,
+                "min": 631689.0222222222,
+                "max": 668615.6095238095,
+                "count": 15,
+                "median_share_of_the_image_period": 0.07680257142857143
+              },
+              "step_of_the_clock_ns_per_curve": 1.3227513227513228e-6
+            }
+          ],
+          "comparisons": [
+            {
+              "against": "f32-seconds",
+              "reading": "sequential",
+              "ticks_ns_per_curve": 7.646001254752853,
+              "float_ns_per_curve": 2.9841894100294986,
+              "gap_ns_per_curve": 4.6618118447233545,
+              "ticks_over_float": 2.5621702258762697,
+              "threshold_ns_per_curve": 1.0306004182509483,
+              "step_of_the_clock_ns_per_curve": 1.5842839036755386e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "24000/1001",
+              "kind": "step"
+            },
+            {
+              "against": "f64-seconds",
+              "reading": "sequential",
+              "ticks_ns_per_curve": 7.646001254752853,
+              "float_ns_per_curve": 3.22059375,
+              "gap_ns_per_curve": 4.425407504752853,
+              "ticks_over_float": 2.374096780990416,
+              "threshold_ns_per_curve": 1.0306004182509483,
+              "step_of_the_clock_ns_per_curve": 1.5842839036755386e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "24000/1001",
+              "kind": "step"
+            },
+            {
+              "against": "f32-seconds",
+              "reading": "random",
+              "ticks_ns_per_curve": 10.632620320855615,
+              "float_ns_per_curve": 6.1039827327327325,
+              "gap_ns_per_curve": 4.528637588122883,
+              "ticks_over_float": 1.7419152029768974,
+              "threshold_ns_per_curve": 0.5444808021390344,
+              "step_of_the_clock_ns_per_curve": 2.2281639928698752e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "24000/1001",
+              "kind": "step"
+            },
+            {
+              "against": "f64-seconds",
+              "reading": "random",
+              "ticks_ns_per_curve": 10.632620320855615,
+              "float_ns_per_curve": 6.400214285714285,
+              "gap_ns_per_curve": 4.23240603514133,
+              "ticks_over_float": 1.6612913015410045,
+              "threshold_ns_per_curve": 0.5444808021390344,
+              "step_of_the_clock_ns_per_curve": 2.2281639928698752e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "24000/1001",
+              "kind": "step"
+            }
+          ],
+          "agreement": {
+            "images_checked": 64,
+            "values_checked_per_form": 6400000,
+            "f32-seconds": {
+              "values_on_other_keys": 0,
+              "largest_difference_on_the_same_keys": 0.0
+            },
+            "f64-seconds": {
+              "values_on_other_keys": 0,
+              "largest_difference_on_the_same_keys": 0.0
+            },
+            "bezier_largest_residual": null
+          },
+          "sequential_equals_random": {
+            "ticks": {
+              "image": 2515,
+              "values_differing": 0
+            },
+            "f32-seconds": {
+              "image": 2930,
+              "values_differing": 0
+            },
+            "f64-seconds": {
+              "image": 2892,
+              "values_differing": 0
+            }
+          },
+          "sequential_equals_random_holds": true
+        },
+        {
+          "curve_rate": "24000/1001",
+          "kind": "linear",
+          "last_tick": 1438,
+          "cases": [
+            {
+              "form": "ticks",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 7.835855358490566,
+                "q1": 7.536760226415094,
+                "q3": 8.656555792452831,
+                "iqr": 1.1197955660377374,
+                "min": 7.476754716981133,
+                "max": 15.553899358490566,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 783585.5358490566,
+                "q1": 753676.0226415094,
+                "q3": 865655.579245283,
+                "iqr": 111979.55660377361,
+                "min": 747675.4716981133,
+                "max": 1555389.9358490566,
+                "count": 15,
+                "median_share_of_the_image_period": 0.0940302643018868
+              },
+              "step_of_the_clock_ns_per_curve": 1.5723270440251571e-6
+            },
+            {
+              "form": "ticks",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 10.307836354166666,
+                "q1": 10.255404713541667,
+                "q3": 10.4475759375,
+                "iqr": 0.19217122395833286,
+                "min": 10.21771046875,
+                "max": 10.687630208333333,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 1030783.6354166666,
+                "q1": 1025540.4713541666,
+                "q3": 1044757.59375,
+                "iqr": 19217.122395833372,
+                "min": 1021771.046875,
+                "max": 1068763.0208333333,
+                "count": 15,
+                "median_share_of_the_image_period": 0.12369403625
+              },
+              "step_of_the_clock_ns_per_curve": 2.170138888888889e-6
+            },
+            {
+              "form": "f32-seconds",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 2.9688577906976743,
+                "q1": 2.8702897819767443,
+                "q3": 3.6202383139534886,
+                "iqr": 0.7499485319767443,
+                "min": 2.856544331395349,
+                "max": 4.762922122093023,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 296885.77906976745,
+                "q1": 287028.9781976744,
+                "q3": 362023.8313953488,
+                "iqr": 74994.85319767444,
+                "min": 285654.4331395349,
+                "max": 476292.21220930235,
+                "count": 15,
+                "median_share_of_the_image_period": 0.035626293488372096
+              },
+              "step_of_the_clock_ns_per_curve": 6.056201550387596e-7
+            },
+            {
+              "form": "f32-seconds",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 5.7183429768786125,
+                "q1": 5.685005419075145,
+                "q3": 5.8446224710982655,
+                "iqr": 0.15961705202312082,
+                "min": 5.6703636705202305,
+                "max": 6.035245664739885,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 571834.2976878613,
+                "q1": 568500.5419075144,
+                "q3": 584462.2471098267,
+                "iqr": 15961.705202312209,
+                "min": 567036.3670520231,
+                "max": 603524.5664739885,
+                "count": 15,
+                "median_share_of_the_image_period": 0.06862011572254335
+              },
+              "step_of_the_clock_ns_per_curve": 1.2042389210019267e-6
+            },
+            {
+              "form": "f64-seconds",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 3.0946393125,
+                "q1": 3.0510045546875,
+                "q3": 3.6961240234375,
+                "iqr": 0.6451194687499999,
+                "min": 3.0011731874999996,
+                "max": 5.020843109375,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 309463.93125,
+                "q1": 305100.45546875,
+                "q3": 369612.40234375,
+                "iqr": 64511.94687500002,
+                "min": 300117.31875,
+                "max": 502084.3109375,
+                "count": 15,
+                "median_share_of_the_image_period": 0.03713567175
+              },
+              "step_of_the_clock_ns_per_curve": 6.510416666666666e-7
+            },
+            {
+              "form": "f64-seconds",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 5.900854712990937,
+                "q1": 5.888994833836858,
+                "q3": 6.0086952567975835,
+                "iqr": 0.11970042296072592,
+                "min": 5.874031993957704,
+                "max": 6.2529632326283995,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 590085.4712990937,
+                "q1": 588899.4833836858,
+                "q3": 600869.5256797583,
+                "iqr": 11970.042296072468,
+                "min": 587403.1993957704,
+                "max": 625296.3232628399,
+                "count": 15,
+                "median_share_of_the_image_period": 0.07081025655589124
+              },
+              "step_of_the_clock_ns_per_curve": 1.2588116817724068e-6
+            }
+          ],
+          "comparisons": [
+            {
+              "against": "f32-seconds",
+              "reading": "sequential",
+              "ticks_ns_per_curve": 7.835855358490566,
+              "float_ns_per_curve": 2.9688577906976743,
+              "gap_ns_per_curve": 4.866997567792891,
+              "ticks_over_float": 2.6393501847891336,
+              "threshold_ns_per_curve": 2.239591132075475,
+              "step_of_the_clock_ns_per_curve": 1.5723270440251571e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "24000/1001",
+              "kind": "linear"
+            },
+            {
+              "against": "f64-seconds",
+              "reading": "sequential",
+              "ticks_ns_per_curve": 7.835855358490566,
+              "float_ns_per_curve": 3.0946393125,
+              "gap_ns_per_curve": 4.741216045990566,
+              "ticks_over_float": 2.5320738758923027,
+              "threshold_ns_per_curve": 2.239591132075475,
+              "step_of_the_clock_ns_per_curve": 1.5723270440251571e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "24000/1001",
+              "kind": "linear"
+            },
+            {
+              "against": "f32-seconds",
+              "reading": "random",
+              "ticks_ns_per_curve": 10.307836354166666,
+              "float_ns_per_curve": 5.7183429768786125,
+              "gap_ns_per_curve": 4.589493377288053,
+              "ticks_over_float": 1.8025914842542816,
+              "threshold_ns_per_curve": 0.3843424479166657,
+              "step_of_the_clock_ns_per_curve": 2.170138888888889e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "24000/1001",
+              "kind": "linear"
+            },
+            {
+              "against": "f64-seconds",
+              "reading": "random",
+              "ticks_ns_per_curve": 10.307836354166666,
+              "float_ns_per_curve": 5.900854712990937,
+              "gap_ns_per_curve": 4.4069816411757285,
+              "ticks_over_float": 1.746837849010857,
+              "threshold_ns_per_curve": 0.3843424479166657,
+              "step_of_the_clock_ns_per_curve": 2.170138888888889e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "24000/1001",
+              "kind": "linear"
+            }
+          ],
+          "agreement": {
+            "images_checked": 64,
+            "values_checked_per_form": 6400000,
+            "f32-seconds": {
+              "values_on_other_keys": 0,
+              "largest_difference_on_the_same_keys": 0.0001004934310913086
+            },
+            "f64-seconds": {
+              "values_on_other_keys": 0,
+              "largest_difference_on_the_same_keys": 1.1920928955078125e-7
+            },
+            "bezier_largest_residual": null
+          },
+          "sequential_equals_random": {
+            "ticks": {
+              "image": 5782,
+              "values_differing": 0
+            },
+            "f32-seconds": {
+              "image": 6205,
+              "values_differing": 0
+            },
+            "f64-seconds": {
+              "image": 6157,
+              "values_differing": 0
+            }
+          },
+          "sequential_equals_random_holds": true
+        },
+        {
+          "curve_rate": "24000/1001",
+          "kind": "hermite",
+          "last_tick": 1438,
+          "cases": [
+            {
+              "form": "ticks",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 9.601672535211268,
+                "q1": 9.515058685446009,
+                "q3": 10.11054676056338,
+                "iqr": 0.5954880751173715,
+                "min": 9.458904507042254,
+                "max": 15.007345492957747,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 960167.2535211268,
+                "q1": 951505.8685446009,
+                "q3": 1011054.676056338,
+                "iqr": 59548.807511737105,
+                "min": 945890.4507042253,
+                "max": 1500734.5492957747,
+                "count": 15,
+                "median_share_of_the_image_period": 0.11522007042253522
+              },
+              "step_of_the_clock_ns_per_curve": 1.9561815336463224e-6
+            },
+            {
+              "form": "ticks",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 13.030211038961038,
+                "q1": 12.98311012987013,
+                "q3": 13.050972662337662,
+                "iqr": 0.06786253246753127,
+                "min": 12.96755681818182,
+                "max": 13.21035987012987,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 1303021.1038961038,
+                "q1": 1298311.012987013,
+                "q3": 1305097.2662337662,
+                "iqr": 6786.253246753244,
+                "min": 1296755.6818181819,
+                "max": 1321035.987012987,
+                "count": 15,
+                "median_share_of_the_image_period": 0.15636253246753246
+              },
+              "step_of_the_clock_ns_per_curve": 2.7056277056277056e-6
+            },
+            {
+              "form": "f32-seconds",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 4.390998376623377,
+                "q1": 4.352212748917749,
+                "q3": 4.63558170995671,
+                "iqr": 0.2833689610389607,
+                "min": 4.325929826839827,
+                "max": 7.392835497835497,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 439099.83766233764,
+                "q1": 435221.27489177487,
+                "q3": 463558.17099567095,
+                "iqr": 28336.896103896084,
+                "min": 432592.9826839827,
+                "max": 739283.5497835497,
+                "count": 15,
+                "median_share_of_the_image_period": 0.05269198051948052
+              },
+              "step_of_the_clock_ns_per_curve": 9.018759018759019e-7
+            },
+            {
+              "form": "f32-seconds",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 7.8413313671875,
+                "q1": 7.816830234375,
+                "q3": 7.869302578125,
+                "iqr": 0.05247234374999987,
+                "min": 7.788443984375,
+                "max": 7.9294612890625,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 784133.13671875,
+                "q1": 781683.0234375,
+                "q3": 786930.2578125,
+                "iqr": 5247.234375,
+                "min": 778844.3984375,
+                "max": 792946.12890625,
+                "count": 15,
+                "median_share_of_the_image_period": 0.09409597640625
+              },
+              "step_of_the_clock_ns_per_curve": 1.6276041666666666e-6
+            },
+            {
+              "form": "f64-seconds",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 4.632289771689498,
+                "q1": 4.592603687214612,
+                "q3": 4.846635742009132,
+                "iqr": 0.2540320547945205,
+                "min": 4.579207557077625,
+                "max": 7.154539566210047,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 463228.9771689498,
+                "q1": 459260.36872146116,
+                "q3": 484663.57420091325,
+                "iqr": 25403.205479452095,
+                "min": 457920.75570776255,
+                "max": 715453.9566210046,
+                "count": 15,
+                "median_share_of_the_image_period": 0.05558747726027398
+              },
+              "step_of_the_clock_ns_per_curve": 9.512937595129376e-7
+            },
+            {
+              "form": "f64-seconds",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 8.049505,
+                "q1": 8.03590084,
+                "q3": 8.08705332,
+                "iqr": 0.05115248000000072,
+                "min": 7.994948320000001,
+                "max": 8.25452,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 804950.5,
+                "q1": 803590.084,
+                "q3": 808705.332,
+                "iqr": 5115.248000000021,
+                "min": 799494.832,
+                "max": 825452.0,
+                "count": 15,
+                "median_share_of_the_image_period": 0.09659406000000001
+              },
+              "step_of_the_clock_ns_per_curve": 1.6666666666666667e-6
+            }
+          ],
+          "comparisons": [
+            {
+              "against": "f32-seconds",
+              "reading": "sequential",
+              "ticks_ns_per_curve": 9.601672535211268,
+              "float_ns_per_curve": 4.390998376623377,
+              "gap_ns_per_curve": 5.210674158587891,
+              "ticks_over_float": 2.1866718480991185,
+              "threshold_ns_per_curve": 1.190976150234743,
+              "step_of_the_clock_ns_per_curve": 1.9561815336463224e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "24000/1001",
+              "kind": "hermite"
+            },
+            {
+              "against": "f64-seconds",
+              "reading": "sequential",
+              "ticks_ns_per_curve": 9.601672535211268,
+              "float_ns_per_curve": 4.632289771689498,
+              "gap_ns_per_curve": 4.96938276352177,
+              "ticks_over_float": 2.072770273114699,
+              "threshold_ns_per_curve": 1.190976150234743,
+              "step_of_the_clock_ns_per_curve": 1.9561815336463224e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "24000/1001",
+              "kind": "hermite"
+            },
+            {
+              "against": "f32-seconds",
+              "reading": "random",
+              "ticks_ns_per_curve": 13.030211038961038,
+              "float_ns_per_curve": 7.8413313671875,
+              "gap_ns_per_curve": 5.188879671773538,
+              "ticks_over_float": 1.6617345229773992,
+              "threshold_ns_per_curve": 0.13572506493506253,
+              "step_of_the_clock_ns_per_curve": 2.7056277056277056e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "24000/1001",
+              "kind": "hermite"
+            },
+            {
+              "against": "f64-seconds",
+              "reading": "random",
+              "ticks_ns_per_curve": 13.030211038961038,
+              "float_ns_per_curve": 8.049505,
+              "gap_ns_per_curve": 4.9807060389610385,
+              "ticks_over_float": 1.6187592950077103,
+              "threshold_ns_per_curve": 0.13572506493506253,
+              "step_of_the_clock_ns_per_curve": 2.7056277056277056e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "24000/1001",
+              "kind": "hermite"
+            }
+          ],
+          "agreement": {
+            "images_checked": 64,
+            "values_checked_per_form": 6400000,
+            "f32-seconds": {
+              "values_on_other_keys": 0,
+              "largest_difference_on_the_same_keys": 0.00008744001388549805
+            },
+            "f64-seconds": {
+              "values_on_other_keys": 0,
+              "largest_difference_on_the_same_keys": 8.821487426757812e-6
+            },
+            "bezier_largest_residual": null
+          },
+          "sequential_equals_random": {
+            "ticks": {
+              "image": 1118,
+              "values_differing": 0
+            },
+            "f32-seconds": {
+              "image": 1367,
+              "values_differing": 0
+            },
+            "f64-seconds": {
+              "image": 1343,
+              "values_differing": 0
+            }
+          },
+          "sequential_equals_random_holds": true
+        },
+        {
+          "curve_rate": "24000/1001",
+          "kind": "bezier",
+          "last_tick": 1438,
+          "cases": [
+            {
+              "form": "ticks",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 40.512275,
+                "q1": 40.401958300000004,
+                "q3": 40.56505,
+                "iqr": 0.1630916999999954,
+                "min": 38.9703334,
+                "max": 42.0572666,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 4051227.5,
+                "q1": 4040195.83,
+                "q3": 4056505.0,
+                "iqr": 16309.169999999925,
+                "min": 3897033.34,
+                "max": 4205726.66,
+                "count": 15,
+                "median_share_of_the_image_period": 0.4861473
+              },
+              "step_of_the_clock_ns_per_curve": 8.333333333333332e-6
+            },
+            {
+              "form": "ticks",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 46.016183636363635,
+                "q1": 45.87763727272727,
+                "q3": 46.24753795454546,
+                "iqr": 0.36990068181818714,
+                "min": 45.70310613636363,
+                "max": 47.53862704545454,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 4601618.363636363,
+                "q1": 4587763.7272727275,
+                "q3": 4624753.795454545,
+                "iqr": 36990.06818181742,
+                "min": 4570310.613636363,
+                "max": 4753862.704545454,
+                "count": 15,
+                "median_share_of_the_image_period": 0.5521942036363636
+              },
+              "step_of_the_clock_ns_per_curve": 9.46969696969697e-6
+            },
+            {
+              "form": "f32-seconds",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 32.64978131147541,
+                "q1": 32.38087778688525,
+                "q3": 32.807015,
+                "iqr": 0.4261372131147496,
+                "min": 30.914371639344264,
+                "max": 33.568975409836064,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 3264978.131147541,
+                "q1": 3238087.778688525,
+                "q3": 3280701.5,
+                "iqr": 42613.72131147515,
+                "min": 3091437.1639344264,
+                "max": 3356897.5409836066,
+                "count": 15,
+                "median_share_of_the_image_period": 0.39179737573770496
+              },
+              "step_of_the_clock_ns_per_curve": 6.830601092896175e-6
+            },
+            {
+              "form": "f32-seconds",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 40.61534857142857,
+                "q1": 40.14465989795919,
+                "q3": 41.27955775510204,
+                "iqr": 1.1348978571428532,
+                "min": 39.4365306122449,
+                "max": 41.68527204081633,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 4061534.8571428573,
+                "q1": 4014465.9897959186,
+                "q3": 4127955.775510204,
+                "iqr": 113489.78571428545,
+                "min": 3943653.06122449,
+                "max": 4168527.2040816327,
+                "count": 15,
+                "median_share_of_the_image_period": 0.4873841828571429
+              },
+              "step_of_the_clock_ns_per_curve": 8.503401360544217e-6
+            },
+            {
+              "form": "f64-seconds",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 33.43469433333333,
+                "q1": 33.098937500000005,
+                "q3": 33.6115035,
+                "iqr": 0.5125659999999925,
+                "min": 31.352111,
+                "max": 34.7318055,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 3343469.433333333,
+                "q1": 3309893.75,
+                "q3": 3361150.35,
+                "iqr": 51256.60000000009,
+                "min": 3135211.1,
+                "max": 3473180.55,
+                "count": 15,
+                "median_share_of_the_image_period": 0.401216332
+              },
+              "step_of_the_clock_ns_per_curve": 6.944444444444444e-6
+            },
+            {
+              "form": "f64-seconds",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 41.73211791666667,
+                "q1": 40.9174565625,
+                "q3": 42.25814239583333,
+                "iqr": 1.3406858333333318,
+                "min": 40.393046875,
+                "max": 42.59186625,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 4173211.7916666665,
+                "q1": 4091745.65625,
+                "q3": 4225814.239583333,
+                "iqr": 134068.58333333302,
+                "min": 4039304.6875,
+                "max": 4259186.625,
+                "count": 15,
+                "median_share_of_the_image_period": 0.500785415
+              },
+              "step_of_the_clock_ns_per_curve": 8.680555555555556e-6
+            }
+          ],
+          "comparisons": [
+            {
+              "against": "f32-seconds",
+              "reading": "sequential",
+              "ticks_ns_per_curve": 40.512275,
+              "float_ns_per_curve": 32.64978131147541,
+              "gap_ns_per_curve": 7.862493688524594,
+              "ticks_over_float": 1.2408130582412558,
+              "threshold_ns_per_curve": 0.8522744262294992,
+              "step_of_the_clock_ns_per_curve": 8.333333333333332e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "24000/1001",
+              "kind": "bezier"
+            },
+            {
+              "against": "f64-seconds",
+              "reading": "sequential",
+              "ticks_ns_per_curve": 40.512275,
+              "float_ns_per_curve": 33.43469433333333,
+              "gap_ns_per_curve": 7.07758066666667,
+              "ticks_over_float": 1.2116837257761481,
+              "threshold_ns_per_curve": 1.025131999999985,
+              "step_of_the_clock_ns_per_curve": 8.333333333333332e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "24000/1001",
+              "kind": "bezier"
+            },
+            {
+              "against": "f32-seconds",
+              "reading": "random",
+              "ticks_ns_per_curve": 46.016183636363635,
+              "float_ns_per_curve": 40.61534857142857,
+              "gap_ns_per_curve": 5.400835064935066,
+              "ticks_over_float": 1.1329752237737623,
+              "threshold_ns_per_curve": 2.2697957142857064,
+              "step_of_the_clock_ns_per_curve": 9.46969696969697e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "24000/1001",
+              "kind": "bezier"
+            },
+            {
+              "against": "f64-seconds",
+              "reading": "random",
+              "ticks_ns_per_curve": 46.016183636363635,
+              "float_ns_per_curve": 41.73211791666667,
+              "gap_ns_per_curve": 4.284065719696969,
+              "ticks_over_float": 1.1026563216430008,
+              "threshold_ns_per_curve": 2.6813716666666636,
+              "step_of_the_clock_ns_per_curve": 9.46969696969697e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "24000/1001",
+              "kind": "bezier"
+            }
+          ],
+          "agreement": {
+            "images_checked": 64,
+            "values_checked_per_form": 6400000,
+            "f32-seconds": {
+              "values_on_other_keys": 0,
+              "largest_difference_on_the_same_keys": 0.00014932453632354736
+            },
+            "f64-seconds": {
+              "values_on_other_keys": 0,
+              "largest_difference_on_the_same_keys": 6.556510925292969e-7
+            },
+            "bezier_largest_residual": 1.7881393432617188e-7
+          },
+          "sequential_equals_random": {
+            "ticks": {
+              "image": 2793,
+              "values_differing": 0
+            },
+            "f32-seconds": {
+              "image": 2804,
+              "values_differing": 0
+            },
+            "f64-seconds": {
+              "image": 2803,
+              "values_differing": 0
+            }
+          },
+          "sequential_equals_random_holds": true
+        },
+        {
+          "curve_rate": "24000/1001",
+          "kind": "mixed",
+          "last_tick": 1438,
+          "cases": [
+            {
+              "form": "ticks",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 22.07696022727273,
+                "q1": 21.851081875,
+                "q3": 22.329337159090908,
+                "iqr": 0.4782552840909098,
+                "min": 21.69606534090909,
+                "max": 24.0154025,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 2207696.022727273,
+                "q1": 2185108.1875,
+                "q3": 2232933.715909091,
+                "iqr": 47825.528409090824,
+                "min": 2169606.534090909,
+                "max": 2401540.25,
+                "count": 15,
+                "median_share_of_the_image_period": 0.26492352272727276
+              },
+              "step_of_the_clock_ns_per_curve": 4.734848484848485e-6
+            },
+            {
+              "form": "ticks",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 25.543165584415583,
+                "q1": 25.368014090909092,
+                "q3": 26.344981103896103,
+                "iqr": 0.9769670129870107,
+                "min": 25.2461525974026,
+                "max": 27.33635285714286,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 2554316.5584415584,
+                "q1": 2536801.409090909,
+                "q3": 2634498.1103896103,
+                "iqr": 97696.70129870111,
+                "min": 2524615.25974026,
+                "max": 2733635.285714286,
+                "count": 15,
+                "median_share_of_the_image_period": 0.306517987012987
+              },
+              "step_of_the_clock_ns_per_curve": 5.411255411255411e-6
+            },
+            {
+              "form": "f32-seconds",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 13.990485639097745,
+                "q1": 13.860012556390977,
+                "q3": 14.329757218045113,
+                "iqr": 0.4697446616541363,
+                "min": 13.712725563909775,
+                "max": 15.024223082706767,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 1399048.5639097744,
+                "q1": 1386001.2556390977,
+                "q3": 1432975.7218045113,
+                "iqr": 46974.466165413614,
+                "min": 1371272.5563909775,
+                "max": 1502422.3082706768,
+                "count": 15,
+                "median_share_of_the_image_period": 0.16788582766917293
+              },
+              "step_of_the_clock_ns_per_curve": 3.132832080200501e-6
+            },
+            {
+              "form": "f32-seconds",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 18.006200275229357,
+                "q1": 17.96794724770642,
+                "q3": 18.469264128440365,
+                "iqr": 0.5013168807339454,
+                "min": 17.888386788990825,
+                "max": 19.16204128440367,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 1800620.0275229358,
+                "q1": 1796794.7247706421,
+                "q3": 1846926.4128440367,
+                "iqr": 50131.68807339459,
+                "min": 1788838.6788990826,
+                "max": 1916204.128440367,
+                "count": 15,
+                "median_share_of_the_image_period": 0.2160744033027523
+              },
+              "step_of_the_clock_ns_per_curve": 3.82262996941896e-6
+            },
+            {
+              "form": "f64-seconds",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 14.582490942028985,
+                "q1": 14.402798949275363,
+                "q3": 15.052708333333332,
+                "iqr": 0.6499093840579686,
+                "min": 14.16926927536232,
+                "max": 16.97298311594203,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 1458249.0942028984,
+                "q1": 1440279.8949275361,
+                "q3": 1505270.8333333333,
+                "iqr": 64990.93840579712,
+                "min": 1416926.927536232,
+                "max": 1697298.3115942029,
+                "count": 15,
+                "median_share_of_the_image_period": 0.17498989130434783
+              },
+              "step_of_the_clock_ns_per_curve": 3.0193236714975845e-6
+            },
+            {
+              "form": "f64-seconds",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 18.625220588235294,
+                "q1": 18.491319460784315,
+                "q3": 19.003071862745095,
+                "iqr": 0.5117524019607806,
+                "min": 18.415861960784312,
+                "max": 19.793913431372548,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 1862522.0588235294,
+                "q1": 1849131.9460784313,
+                "q3": 1900307.1862745099,
+                "iqr": 51175.24019607855,
+                "min": 1841586.1960784313,
+                "max": 1979391.343137255,
+                "count": 15,
+                "median_share_of_the_image_period": 0.22350264705882353
+              },
+              "step_of_the_clock_ns_per_curve": 4.0849673202614375e-6
+            }
+          ],
+          "comparisons": [
+            {
+              "against": "f32-seconds",
+              "reading": "sequential",
+              "ticks_ns_per_curve": 22.07696022727273,
+              "float_ns_per_curve": 13.990485639097745,
+              "gap_ns_per_curve": 8.086474588174983,
+              "ticks_over_float": 1.5779981336442361,
+              "threshold_ns_per_curve": 0.9565105681818196,
+              "step_of_the_clock_ns_per_curve": 4.734848484848485e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "24000/1001",
+              "kind": "mixed"
+            },
+            {
+              "against": "f64-seconds",
+              "reading": "sequential",
+              "ticks_ns_per_curve": 22.07696022727273,
+              "float_ns_per_curve": 14.582490942028985,
+              "gap_ns_per_curve": 7.494469285243744,
+              "ticks_over_float": 1.5139361522689878,
+              "threshold_ns_per_curve": 1.2998187681159372,
+              "step_of_the_clock_ns_per_curve": 4.734848484848485e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "24000/1001",
+              "kind": "mixed"
+            },
+            {
+              "against": "f32-seconds",
+              "reading": "random",
+              "ticks_ns_per_curve": 25.543165584415583,
+              "float_ns_per_curve": 18.006200275229357,
+              "gap_ns_per_curve": 7.536965309186225,
+              "ticks_over_float": 1.418576112338072,
+              "threshold_ns_per_curve": 1.9539340259740214,
+              "step_of_the_clock_ns_per_curve": 5.411255411255411e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "24000/1001",
+              "kind": "mixed"
+            },
+            {
+              "against": "f64-seconds",
+              "reading": "random",
+              "ticks_ns_per_curve": 25.543165584415583,
+              "float_ns_per_curve": 18.625220588235294,
+              "gap_ns_per_curve": 6.917944996180289,
+              "ticks_over_float": 1.3714288893066877,
+              "threshold_ns_per_curve": 1.9539340259740214,
+              "step_of_the_clock_ns_per_curve": 5.411255411255411e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "24000/1001",
+              "kind": "mixed"
+            }
+          ],
+          "agreement": {
+            "images_checked": 64,
+            "values_checked_per_form": 6400000,
+            "f32-seconds": {
+              "values_on_other_keys": 0,
+              "largest_difference_on_the_same_keys": 0.000060558319091796875
+            },
+            "f64-seconds": {
+              "values_on_other_keys": 0,
+              "largest_difference_on_the_same_keys": 8.58306884765625e-6
+            },
+            "bezier_largest_residual": 1.7881393432617188e-7
+          },
+          "sequential_equals_random": {
+            "ticks": {
+              "image": 7074,
+              "values_differing": 0
+            },
+            "f32-seconds": {
+              "image": 7119,
+              "values_differing": 0
+            },
+            "f64-seconds": {
+              "image": 7124,
+              "values_differing": 0
+            }
+          },
+          "sequential_equals_random_holds": true
+        },
+        {
+          "curve_rate": "120",
+          "kind": "step",
+          "last_tick": 7200,
+          "cases": [
+            {
+              "form": "ticks",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 7.677161082089553,
+                "q1": 7.574591100746268,
+                "q3": 7.93654151119403,
+                "iqr": 0.3619504104477622,
+                "min": 7.478191865671642,
+                "max": 11.690887723880596,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 767716.1082089553,
+                "q1": 757459.1100746269,
+                "q3": 793654.1511194031,
+                "iqr": 36195.04104477621,
+                "min": 747819.1865671641,
+                "max": 1169088.7723880596,
+                "count": 15,
+                "median_share_of_the_image_period": 0.09212593298507464
+              },
+              "step_of_the_clock_ns_per_curve": 1.554726368159204e-6
+            },
+            {
+              "form": "ticks",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 10.653499109947644,
+                "q1": 10.634578979057592,
+                "q3": 10.699141570680627,
+                "iqr": 0.06456259162303546,
+                "min": 10.623102094240839,
+                "max": 10.795567172774868,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 1065349.9109947644,
+                "q1": 1063457.897905759,
+                "q3": 1069914.1570680628,
+                "iqr": 6456.259162303759,
+                "min": 1062310.2094240838,
+                "max": 1079556.7172774868,
+                "count": 15,
+                "median_share_of_the_image_period": 0.12784198931937174
+              },
+              "step_of_the_clock_ns_per_curve": 2.181500872600349e-6
+            },
+            {
+              "form": "f32-seconds",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 3.000209548104956,
+                "q1": 2.9534214067055395,
+                "q3": 3.2134402332361516,
+                "iqr": 0.26001882653061203,
+                "min": 2.9515725218658893,
+                "max": 5.496307711370263,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 300020.9548104956,
+                "q1": 295342.14067055396,
+                "q3": 321344.0233236152,
+                "iqr": 26001.882653061242,
+                "min": 295157.25218658894,
+                "max": 549630.7711370263,
+                "count": 15,
+                "median_share_of_the_image_period": 0.036002514577259476
+              },
+              "step_of_the_clock_ns_per_curve": 6.073858114674441e-7
+            },
+            {
+              "form": "f32-seconds",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 6.091273753753754,
+                "q1": 6.082723348348349,
+                "q3": 6.104483228228228,
+                "iqr": 0.021759879879879485,
+                "min": 6.067042042042043,
+                "max": 6.16474975975976,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 609127.3753753754,
+                "q1": 608272.3348348348,
+                "q3": 610448.3228228228,
+                "iqr": 2175.9879879880464,
+                "min": 606704.2042042043,
+                "max": 616474.975975976,
+                "count": 15,
+                "median_share_of_the_image_period": 0.07309528504504505
+              },
+              "step_of_the_clock_ns_per_curve": 1.2512512512512512e-6
+            },
+            {
+              "form": "f64-seconds",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 3.201608052550232,
+                "q1": 3.1466972488408036,
+                "q3": 3.3638533616692428,
+                "iqr": 0.21715611282843916,
+                "min": 3.1317684234930447,
+                "max": 5.40863343122102,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 320160.8052550232,
+                "q1": 314669.72488408035,
+                "q3": 336385.3361669243,
+                "iqr": 21715.61128284392,
+                "min": 313176.84234930447,
+                "max": 540863.343122102,
+                "count": 15,
+                "median_share_of_the_image_period": 0.038419296630602784
+              },
+              "step_of_the_clock_ns_per_curve": 6.439979392065945e-7
+            },
+            {
+              "form": "f64-seconds",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 6.376663987138263,
+                "q1": 6.354579324758841,
+                "q3": 6.4063169774919615,
+                "iqr": 0.05173765273312014,
+                "min": 6.285707395498392,
+                "max": 6.578254276527332,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 637666.3987138263,
+                "q1": 635457.9324758842,
+                "q3": 640631.6977491961,
+                "iqr": 5173.765273311874,
+                "min": 628570.7395498392,
+                "max": 657825.4276527332,
+                "count": 15,
+                "median_share_of_the_image_period": 0.07651996784565916
+              },
+              "step_of_the_clock_ns_per_curve": 1.3397642015005358e-6
+            }
+          ],
+          "comparisons": [
+            {
+              "against": "f32-seconds",
+              "reading": "sequential",
+              "ticks_ns_per_curve": 7.677161082089553,
+              "float_ns_per_curve": 3.000209548104956,
+              "gap_ns_per_curve": 4.676951533984597,
+              "ticks_over_float": 2.5588749582304122,
+              "threshold_ns_per_curve": 0.7239008208955244,
+              "step_of_the_clock_ns_per_curve": 1.554726368159204e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "120",
+              "kind": "step"
+            },
+            {
+              "against": "f64-seconds",
+              "reading": "sequential",
+              "ticks_ns_per_curve": 7.677161082089553,
+              "float_ns_per_curve": 3.201608052550232,
+              "gap_ns_per_curve": 4.475553029539321,
+              "ticks_over_float": 2.3979078500800033,
+              "threshold_ns_per_curve": 0.7239008208955244,
+              "step_of_the_clock_ns_per_curve": 1.554726368159204e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "120",
+              "kind": "step"
+            },
+            {
+              "against": "f32-seconds",
+              "reading": "random",
+              "ticks_ns_per_curve": 10.653499109947644,
+              "float_ns_per_curve": 6.091273753753754,
+              "gap_ns_per_curve": 4.56222535619389,
+              "ticks_over_float": 1.7489772321236448,
+              "threshold_ns_per_curve": 0.12912518324607092,
+              "step_of_the_clock_ns_per_curve": 2.181500872600349e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "120",
+              "kind": "step"
+            },
+            {
+              "against": "f64-seconds",
+              "reading": "random",
+              "ticks_ns_per_curve": 10.653499109947644,
+              "float_ns_per_curve": 6.376663987138263,
+              "gap_ns_per_curve": 4.276835122809381,
+              "ticks_over_float": 1.670701032928152,
+              "threshold_ns_per_curve": 0.12912518324607092,
+              "step_of_the_clock_ns_per_curve": 2.181500872600349e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "120",
+              "kind": "step"
+            }
+          ],
+          "agreement": {
+            "images_checked": 64,
+            "values_checked_per_form": 6400000,
+            "f32-seconds": {
+              "values_on_other_keys": 0,
+              "largest_difference_on_the_same_keys": 0.0
+            },
+            "f64-seconds": {
+              "values_on_other_keys": 0,
+              "largest_difference_on_the_same_keys": 0.0
+            },
+            "bezier_largest_residual": null
+          },
+          "sequential_equals_random": {
+            "ticks": {
+              "image": 3922,
+              "values_differing": 0
+            },
+            "f32-seconds": {
+              "image": 4340,
+              "values_differing": 0
+            },
+            "f64-seconds": {
+              "image": 4301,
+              "values_differing": 0
+            }
+          },
+          "sequential_equals_random_holds": true
+        },
+        {
+          "curve_rate": "120",
+          "kind": "linear",
+          "last_tick": 7200,
+          "cases": [
+            {
+              "form": "ticks",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 7.754294507575758,
+                "q1": 7.630187045454545,
+                "q3": 8.40646625,
+                "iqr": 0.7762792045454541,
+                "min": 7.575661325757576,
+                "max": 13.548636363636364,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 775429.4507575758,
+                "q1": 763018.7045454546,
+                "q3": 840646.625,
+                "iqr": 77627.92045454541,
+                "min": 757566.1325757576,
+                "max": 1354863.6363636365,
+                "count": 15,
+                "median_share_of_the_image_period": 0.0930515340909091
+              },
+              "step_of_the_clock_ns_per_curve": 1.5782828282828283e-6
+            },
+            {
+              "form": "ticks",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 10.446058010471205,
+                "q1": 10.406450680628271,
+                "q3": 10.526956806282723,
+                "iqr": 0.12050612565445107,
+                "min": 10.301413612565446,
+                "max": 10.91705057591623,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 1044605.8010471205,
+                "q1": 1040645.0680628272,
+                "q3": 1052695.6806282722,
+                "iqr": 12050.612565445015,
+                "min": 1030141.3612565445,
+                "max": 1091705.057591623,
+                "count": 15,
+                "median_share_of_the_image_period": 0.12535269612565447
+              },
+              "step_of_the_clock_ns_per_curve": 2.181500872600349e-6
+            },
+            {
+              "form": "f32-seconds",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 2.9752248773448775,
+                "q1": 2.9118208874458875,
+                "q3": 3.121498015873016,
+                "iqr": 0.2096771284271286,
+                "min": 2.896651038961039,
+                "max": 5.531610750360751,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 297522.48773448775,
+                "q1": 291182.0887445888,
+                "q3": 312149.8015873016,
+                "iqr": 20967.71284271282,
+                "min": 289665.1038961039,
+                "max": 553161.0750360751,
+                "count": 15,
+                "median_share_of_the_image_period": 0.03570269852813853
+              },
+              "step_of_the_clock_ns_per_curve": 6.012506012506012e-7
+            },
+            {
+              "form": "f32-seconds",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 5.775350634005764,
+                "q1": 5.762804394812681,
+                "q3": 5.811222997118156,
+                "iqr": 0.04841860230547468,
+                "min": 5.746960864553314,
+                "max": 6.107011268011527,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 577535.0634005764,
+                "q1": 576280.439481268,
+                "q3": 581122.2997118155,
+                "iqr": 4841.860230547492,
+                "min": 574696.0864553314,
+                "max": 610701.1268011527,
+                "count": 15,
+                "median_share_of_the_image_period": 0.06930420760806917
+              },
+              "step_of_the_clock_ns_per_curve": 1.2007684918347742e-6
+            },
+            {
+              "form": "f64-seconds",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 3.177604327666151,
+                "q1": 3.098463091190108,
+                "q3": 3.2891753632148375,
+                "iqr": 0.1907122720247294,
+                "min": 3.0442020865533235,
+                "max": 5.503297913446676,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 317760.4327666151,
+                "q1": 309846.3091190108,
+                "q3": 328917.5363214838,
+                "iqr": 19071.227202472975,
+                "min": 304420.20865533233,
+                "max": 550329.7913446677,
+                "count": 15,
+                "median_share_of_the_image_period": 0.03813125193199381
+              },
+              "step_of_the_clock_ns_per_curve": 6.439979392065945e-7
+            },
+            {
+              "form": "f64-seconds",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 6.000560606060605,
+                "q1": 5.991517045454545,
+                "q3": 6.012620575757576,
+                "iqr": 0.021103530303030915,
+                "min": 5.966746212121212,
+                "max": 6.153589666666667,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 600056.0606060605,
+                "q1": 599151.7045454546,
+                "q3": 601262.0575757576,
+                "iqr": 2110.3530303030275,
+                "min": 596674.6212121212,
+                "max": 615358.9666666667,
+                "count": 15,
+                "median_share_of_the_image_period": 0.07200672727272726
+              },
+              "step_of_the_clock_ns_per_curve": 1.2626262626262625e-6
+            }
+          ],
+          "comparisons": [
+            {
+              "against": "f32-seconds",
+              "reading": "sequential",
+              "ticks_ns_per_curve": 7.754294507575758,
+              "float_ns_per_curve": 2.9752248773448775,
+              "gap_ns_per_curve": 4.779069630230881,
+              "ticks_over_float": 2.6062885419591453,
+              "threshold_ns_per_curve": 1.5525584090909081,
+              "step_of_the_clock_ns_per_curve": 1.5782828282828283e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "120",
+              "kind": "linear"
+            },
+            {
+              "against": "f64-seconds",
+              "reading": "sequential",
+              "ticks_ns_per_curve": 7.754294507575758,
+              "float_ns_per_curve": 3.177604327666151,
+              "gap_ns_per_curve": 4.5766901799096065,
+              "ticks_over_float": 2.44029580399994,
+              "threshold_ns_per_curve": 1.5525584090909081,
+              "step_of_the_clock_ns_per_curve": 1.5782828282828283e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "120",
+              "kind": "linear"
+            },
+            {
+              "against": "f32-seconds",
+              "reading": "random",
+              "ticks_ns_per_curve": 10.446058010471205,
+              "float_ns_per_curve": 5.775350634005764,
+              "gap_ns_per_curve": 4.670707376465441,
+              "ticks_over_float": 1.808731395279087,
+              "threshold_ns_per_curve": 0.24101225130890214,
+              "step_of_the_clock_ns_per_curve": 2.181500872600349e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "120",
+              "kind": "linear"
+            },
+            {
+              "against": "f64-seconds",
+              "reading": "random",
+              "ticks_ns_per_curve": 10.446058010471205,
+              "float_ns_per_curve": 6.000560606060605,
+              "gap_ns_per_curve": 4.4454974044106,
+              "ticks_over_float": 1.7408470135141403,
+              "threshold_ns_per_curve": 0.24101225130890214,
+              "step_of_the_clock_ns_per_curve": 2.181500872600349e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "120",
+              "kind": "linear"
+            }
+          ],
+          "agreement": {
+            "images_checked": 64,
+            "values_checked_per_form": 6400000,
+            "f32-seconds": {
+              "values_on_other_keys": 0,
+              "largest_difference_on_the_same_keys": 0.00014358758926391602
+            },
+            "f64-seconds": {
+              "values_on_other_keys": 0,
+              "largest_difference_on_the_same_keys": 0.0
+            },
+            "bezier_largest_residual": null
+          },
+          "sequential_equals_random": {
+            "ticks": {
+              "image": 1216,
+              "values_differing": 0
+            },
+            "f32-seconds": {
+              "image": 1645,
+              "values_differing": 0
+            },
+            "f64-seconds": {
+              "image": 1599,
+              "values_differing": 0
+            }
+          },
+          "sequential_equals_random_holds": true
+        },
+        {
+          "curve_rate": "120",
+          "kind": "hermite",
+          "last_tick": 7200,
+          "cases": [
+            {
+              "form": "ticks",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 9.931367330097087,
+                "q1": 9.68189822815534,
+                "q3": 11.380226529126213,
+                "iqr": 1.6983283009708732,
+                "min": 9.50996359223301,
+                "max": 16.95778922330097,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 993136.7330097087,
+                "q1": 968189.822815534,
+                "q3": 1138022.6529126214,
+                "iqr": 169832.83009708743,
+                "min": 950996.3592233009,
+                "max": 1695778.922330097,
+                "count": 15,
+                "median_share_of_the_image_period": 0.11917640796116505
+              },
+              "step_of_the_clock_ns_per_curve": 2.0226537216828478e-6
+            },
+            {
+              "form": "ticks",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 13.2566972,
+                "q1": 13.219306933333332,
+                "q3": 13.3187778,
+                "iqr": 0.09947086666666749,
+                "min": 12.9582722,
+                "max": 14.333097266666666,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 1325669.72,
+                "q1": 1321930.6933333334,
+                "q3": 1331877.78,
+                "iqr": 9947.08666666667,
+                "min": 1295827.22,
+                "max": 1433309.7266666666,
+                "count": 15,
+                "median_share_of_the_image_period": 0.1590803664
+              },
+              "step_of_the_clock_ns_per_curve": 2.7777777777777775e-6
+            },
+            {
+              "form": "f32-seconds",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 4.521731400437637,
+                "q1": 4.434148435448577,
+                "q3": 4.755869803063458,
+                "iqr": 0.3217213676148809,
+                "min": 4.364337177242888,
+                "max": 7.596705864332604,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 452173.1400437637,
+                "q1": 443414.84354485775,
+                "q3": 475586.98030634574,
+                "iqr": 32172.136761487985,
+                "min": 436433.7177242888,
+                "max": 759670.5864332604,
+                "count": 15,
+                "median_share_of_the_image_period": 0.05426077680525164
+              },
+              "step_of_the_clock_ns_per_curve": 9.11743253099927e-7
+            },
+            {
+              "form": "f32-seconds",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 7.940800277777777,
+                "q1": 7.916919642857144,
+                "q3": 8.0153910515873,
+                "iqr": 0.09847140873015725,
+                "min": 7.837075079365079,
+                "max": 8.493472222222222,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 794080.0277777778,
+                "q1": 791691.9642857143,
+                "q3": 801539.1051587302,
+                "iqr": 9847.140873015858,
+                "min": 783707.5079365079,
+                "max": 849347.2222222222,
+                "count": 15,
+                "median_share_of_the_image_period": 0.09528960333333333
+              },
+              "step_of_the_clock_ns_per_curve": 1.6534391534391533e-6
+            },
+            {
+              "form": "f64-seconds",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 4.694731229698376,
+                "q1": 4.6761170765661255,
+                "q3": 4.964433480278423,
+                "iqr": 0.2883164037122974,
+                "min": 4.642047563805105,
+                "max": 7.388443526682134,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 469473.12296983757,
+                "q1": 467611.7076566125,
+                "q3": 496443.34802784224,
+                "iqr": 28831.640371229732,
+                "min": 464204.75638051046,
+                "max": 738844.3526682134,
+                "count": 15,
+                "median_share_of_the_image_period": 0.05633677475638051
+              },
+              "step_of_the_clock_ns_per_curve": 9.667440061871616e-7
+            },
+            {
+              "form": "f64-seconds",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 8.19633881147541,
+                "q1": 8.163198422131147,
+                "q3": 8.223710717213114,
+                "iqr": 0.06051229508196698,
+                "min": 8.045990450819673,
+                "max": 8.323483606557376,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 819633.881147541,
+                "q1": 816319.8422131147,
+                "q3": 822371.0717213114,
+                "iqr": 6051.229508196702,
+                "min": 804599.0450819673,
+                "max": 832348.3606557377,
+                "count": 15,
+                "median_share_of_the_image_period": 0.09835606573770492
+              },
+              "step_of_the_clock_ns_per_curve": 1.7076502732240437e-6
+            }
+          ],
+          "comparisons": [
+            {
+              "against": "f32-seconds",
+              "reading": "sequential",
+              "ticks_ns_per_curve": 9.931367330097087,
+              "float_ns_per_curve": 4.521731400437637,
+              "gap_ns_per_curve": 5.4096359296594505,
+              "ticks_over_float": 2.1963638373424565,
+              "threshold_ns_per_curve": 3.3966566019417463,
+              "step_of_the_clock_ns_per_curve": 2.0226537216828478e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "120",
+              "kind": "hermite"
+            },
+            {
+              "against": "f64-seconds",
+              "reading": "sequential",
+              "ticks_ns_per_curve": 9.931367330097087,
+              "float_ns_per_curve": 4.694731229698376,
+              "gap_ns_per_curve": 5.236636100398711,
+              "ticks_over_float": 2.1154283055166827,
+              "threshold_ns_per_curve": 3.3966566019417463,
+              "step_of_the_clock_ns_per_curve": 2.0226537216828478e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "120",
+              "kind": "hermite"
+            },
+            {
+              "against": "f32-seconds",
+              "reading": "random",
+              "ticks_ns_per_curve": 13.2566972,
+              "float_ns_per_curve": 7.940800277777777,
+              "gap_ns_per_curve": 5.3158969222222225,
+              "ticks_over_float": 1.669440955101048,
+              "threshold_ns_per_curve": 0.19894173333333498,
+              "step_of_the_clock_ns_per_curve": 2.7777777777777775e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "120",
+              "kind": "hermite"
+            },
+            {
+              "against": "f64-seconds",
+              "reading": "random",
+              "ticks_ns_per_curve": 13.2566972,
+              "float_ns_per_curve": 8.19633881147541,
+              "gap_ns_per_curve": 5.060358388524589,
+              "ticks_over_float": 1.6173925340226,
+              "threshold_ns_per_curve": 0.19894173333333498,
+              "step_of_the_clock_ns_per_curve": 2.7777777777777775e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "120",
+              "kind": "hermite"
+            }
+          ],
+          "agreement": {
+            "images_checked": 64,
+            "values_checked_per_form": 6400000,
+            "f32-seconds": {
+              "values_on_other_keys": 0,
+              "largest_difference_on_the_same_keys": 0.00020620226860046387
+            },
+            "f64-seconds": {
+              "values_on_other_keys": 0,
+              "largest_difference_on_the_same_keys": 2.86102294921875e-6
+            },
+            "bezier_largest_residual": null
+          },
+          "sequential_equals_random": {
+            "ticks": {
+              "image": 6364,
+              "values_differing": 0
+            },
+            "f32-seconds": {
+              "image": 6615,
+              "values_differing": 0
+            },
+            "f64-seconds": {
+              "image": 6589,
+              "values_differing": 0
+            }
+          },
+          "sequential_equals_random_holds": true
+        },
+        {
+          "curve_rate": "120",
+          "kind": "bezier",
+          "last_tick": 7200,
+          "cases": [
+            {
+              "form": "ticks",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 41.0094166,
+                "q1": 40.6393501,
+                "q3": 41.1850166,
+                "iqr": 0.5456664999999958,
+                "min": 40.390016800000005,
+                "max": 41.9262334,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 4100941.66,
+                "q1": 4063935.01,
+                "q3": 4118501.66,
+                "iqr": 54566.65000000037,
+                "min": 4039001.68,
+                "max": 4192623.34,
+                "count": 15,
+                "median_share_of_the_image_period": 0.4921129992
+              },
+              "step_of_the_clock_ns_per_curve": 8.333333333333332e-6
+            },
+            {
+              "form": "ticks",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 46.54699604651162,
+                "q1": 45.7658188372093,
+                "q3": 46.706773139534874,
+                "iqr": 0.9409543023255722,
+                "min": 44.97514534883721,
+                "max": 50.33567837209302,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 4654699.604651162,
+                "q1": 4576581.883720931,
+                "q3": 4670677.313953488,
+                "iqr": 94095.43023255747,
+                "min": 4497514.534883721,
+                "max": 5033567.837209302,
+                "count": 15,
+                "median_share_of_the_image_period": 0.5585639525581395
+              },
+              "step_of_the_clock_ns_per_curve": 9.689922480620154e-6
+            },
+            {
+              "form": "f32-seconds",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 32.20602507936508,
+                "q1": 31.796937857142858,
+                "q3": 32.79454365079365,
+                "iqr": 0.9976057936507914,
+                "min": 31.068234126984127,
+                "max": 33.70981492063492,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 3220602.507936508,
+                "q1": 3179693.7857142854,
+                "q3": 3279454.365079365,
+                "iqr": 99760.57936507976,
+                "min": 3106823.412698413,
+                "max": 3370981.492063492,
+                "count": 15,
+                "median_share_of_the_image_period": 0.38647230095238094
+              },
+              "step_of_the_clock_ns_per_curve": 6.613756613756613e-6
+            },
+            {
+              "form": "f32-seconds",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 40.2508084,
+                "q1": 39.468291699999995,
+                "q3": 40.62817080000001,
+                "iqr": 1.159879100000012,
+                "min": 38.3543666,
+                "max": 41.909966600000004,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 4025080.84,
+                "q1": 3946829.17,
+                "q3": 4062817.08,
+                "iqr": 115987.91000000015,
+                "min": 3835436.66,
+                "max": 4190996.66,
+                "count": 15,
+                "median_share_of_the_image_period": 0.4830097008
+              },
+              "step_of_the_clock_ns_per_curve": 8.333333333333332e-6
+            },
+            {
+              "form": "f64-seconds",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 33.362316440677965,
+                "q1": 32.41647245762712,
+                "q3": 33.62842872881356,
+                "iqr": 1.2119562711864376,
+                "min": 31.849512711864406,
+                "max": 34.80621474576271,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 3336231.6440677964,
+                "q1": 3241647.245762712,
+                "q3": 3362842.8728813557,
+                "iqr": 121195.62711864384,
+                "min": 3184951.2711864407,
+                "max": 3480621.474576271,
+                "count": 15,
+                "median_share_of_the_image_period": 0.4003477972881356
+              },
+              "step_of_the_clock_ns_per_curve": 7.062146892655367e-6
+            },
+            {
+              "form": "f64-seconds",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 41.16876729166667,
+                "q1": 40.84427958333333,
+                "q3": 41.3176171875,
+                "iqr": 0.4733376041666659,
+                "min": 39.926197916666666,
+                "max": 42.35698770833333,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 4116876.7291666665,
+                "q1": 4084427.958333333,
+                "q3": 4131761.71875,
+                "iqr": 47333.76041666698,
+                "min": 3992619.7916666665,
+                "max": 4235698.770833333,
+                "count": 15,
+                "median_share_of_the_image_period": 0.4940252075
+              },
+              "step_of_the_clock_ns_per_curve": 8.680555555555556e-6
+            }
+          ],
+          "comparisons": [
+            {
+              "against": "f32-seconds",
+              "reading": "sequential",
+              "ticks_ns_per_curve": 41.0094166,
+              "float_ns_per_curve": 32.20602507936508,
+              "gap_ns_per_curve": 8.803391520634925,
+              "ticks_over_float": 1.2733461052377868,
+              "threshold_ns_per_curve": 1.9952115873015828,
+              "step_of_the_clock_ns_per_curve": 8.333333333333332e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "120",
+              "kind": "bezier"
+            },
+            {
+              "against": "f64-seconds",
+              "reading": "sequential",
+              "ticks_ns_per_curve": 41.0094166,
+              "float_ns_per_curve": 33.362316440677965,
+              "gap_ns_per_curve": 7.6471001593220365,
+              "ticks_over_float": 1.22921370501714,
+              "threshold_ns_per_curve": 2.423912542372875,
+              "step_of_the_clock_ns_per_curve": 8.333333333333332e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "120",
+              "kind": "bezier"
+            },
+            {
+              "against": "f32-seconds",
+              "reading": "random",
+              "ticks_ns_per_curve": 46.54699604651162,
+              "float_ns_per_curve": 40.2508084,
+              "gap_ns_per_curve": 6.296187646511626,
+              "ticks_over_float": 1.1564238805825233,
+              "threshold_ns_per_curve": 2.319758200000024,
+              "step_of_the_clock_ns_per_curve": 9.689922480620154e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "120",
+              "kind": "bezier"
+            },
+            {
+              "against": "f64-seconds",
+              "reading": "random",
+              "ticks_ns_per_curve": 46.54699604651162,
+              "float_ns_per_curve": 41.16876729166667,
+              "gap_ns_per_curve": 5.3782287548449546,
+              "ticks_over_float": 1.1306385667742256,
+              "threshold_ns_per_curve": 1.8819086046511444,
+              "step_of_the_clock_ns_per_curve": 9.689922480620154e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "120",
+              "kind": "bezier"
+            }
+          ],
+          "agreement": {
+            "images_checked": 64,
+            "values_checked_per_form": 6400000,
+            "f32-seconds": {
+              "values_on_other_keys": 0,
+              "largest_difference_on_the_same_keys": 0.0001493692398071289
+            },
+            "f64-seconds": {
+              "values_on_other_keys": 0,
+              "largest_difference_on_the_same_keys": 0.0
+            },
+            "bezier_largest_residual": 1.7881393432617188e-7
+          },
+          "sequential_equals_random": {
+            "ticks": {
+              "image": 5365,
+              "values_differing": 0
+            },
+            "f32-seconds": {
+              "image": 5378,
+              "values_differing": 0
+            },
+            "f64-seconds": {
+              "image": 5374,
+              "values_differing": 0
+            }
+          },
+          "sequential_equals_random_holds": true
+        },
+        {
+          "curve_rate": "120",
+          "kind": "mixed",
+          "last_tick": 7200,
+          "cases": [
+            {
+              "form": "ticks",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 23.086558988764043,
+                "q1": 22.426008932584267,
+                "q3": 23.79323966292135,
+                "iqr": 1.3672307303370843,
+                "min": 22.02633426966292,
+                "max": 25.275852022471913,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 2308655.8988764044,
+                "q1": 2242600.8932584273,
+                "q3": 2379323.966292135,
+                "iqr": 136723.07303370768,
+                "min": 2202633.4269662923,
+                "max": 2527585.202247191,
+                "count": 15,
+                "median_share_of_the_image_period": 0.27703870786516854
+              },
+              "step_of_the_clock_ns_per_curve": 4.681647940074906e-6
+            },
+            {
+              "form": "ticks",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 26.20606051948052,
+                "q1": 25.94206974025974,
+                "q3": 26.627159090909092,
+                "iqr": 0.6850893506493527,
+                "min": 25.62619051948052,
+                "max": 28.0452325974026,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 2620606.051948052,
+                "q1": 2594206.974025974,
+                "q3": 2662715.909090909,
+                "iqr": 68508.93506493513,
+                "min": 2562619.051948052,
+                "max": 2804523.25974026,
+                "count": 15,
+                "median_share_of_the_image_period": 0.31447272623376626
+              },
+              "step_of_the_clock_ns_per_curve": 5.411255411255411e-6
+            },
+            {
+              "form": "f32-seconds",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 14.387249347826087,
+                "q1": 14.145943550724638,
+                "q3": 15.045387971014492,
+                "iqr": 0.8994444202898535,
+                "min": 13.994362898550724,
+                "max": 15.94663043478261,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 1438724.9347826086,
+                "q1": 1414594.3550724639,
+                "q3": 1504538.7971014492,
+                "iqr": 89944.44202898536,
+                "min": 1399436.2898550725,
+                "max": 1594663.043478261,
+                "count": 15,
+                "median_share_of_the_image_period": 0.17264699217391305
+              },
+              "step_of_the_clock_ns_per_curve": 3.0193236714975845e-6
+            },
+            {
+              "form": "f32-seconds",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 18.497950818181817,
+                "q1": 18.359632590909094,
+                "q3": 18.932759454545455,
+                "iqr": 0.5731268636363609,
+                "min": 18.12273109090909,
+                "max": 19.371121181818182,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 1849795.0818181818,
+                "q1": 1835963.2590909093,
+                "q3": 1893275.9454545453,
+                "iqr": 57312.68636363605,
+                "min": 1812273.1090909091,
+                "max": 1937112.1181818182,
+                "count": 15,
+                "median_share_of_the_image_period": 0.2219754098181818
+              },
+              "step_of_the_clock_ns_per_curve": 3.787878787878788e-6
+            },
+            {
+              "form": "f64-seconds",
+              "reading": "sequential",
+              "ns_per_curve": {
+                "median": 15.09720928057554,
+                "q1": 14.82541215827338,
+                "q3": 15.472086366906474,
+                "iqr": 0.6466742086330939,
+                "min": 14.573051510791366,
+                "max": 16.408618129496404,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 1509720.928057554,
+                "q1": 1482541.215827338,
+                "q3": 1547208.6366906473,
+                "iqr": 64667.42086330941,
+                "min": 1457305.1510791366,
+                "max": 1640861.8129496402,
+                "count": 15,
+                "median_share_of_the_image_period": 0.18116651136690648
+              },
+              "step_of_the_clock_ns_per_curve": 2.9976019184652276e-6
+            },
+            {
+              "form": "f64-seconds",
+              "reading": "random",
+              "ns_per_curve": {
+                "median": 18.80655861111111,
+                "q1": 18.689309444444444,
+                "q3": 19.01757912037037,
+                "iqr": 0.3282696759259274,
+                "min": 18.49083333333333,
+                "max": 19.906157407407406,
+                "count": 15
+              },
+              "ns_per_image": {
+                "median": 1880655.861111111,
+                "q1": 1868930.9444444445,
+                "q3": 1901757.912037037,
+                "iqr": 32826.967592592584,
+                "min": 1849083.3333333333,
+                "max": 1990615.7407407407,
+                "count": 15,
+                "median_share_of_the_image_period": 0.22567870333333334
+              },
+              "step_of_the_clock_ns_per_curve": 3.858024691358025e-6
+            }
+          ],
+          "comparisons": [
+            {
+              "against": "f32-seconds",
+              "reading": "sequential",
+              "ticks_ns_per_curve": 23.086558988764043,
+              "float_ns_per_curve": 14.387249347826087,
+              "gap_ns_per_curve": 8.699309640937956,
+              "ticks_over_float": 1.6046541232881615,
+              "threshold_ns_per_curve": 2.7344614606741686,
+              "step_of_the_clock_ns_per_curve": 4.681647940074906e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "120",
+              "kind": "mixed"
+            },
+            {
+              "against": "f64-seconds",
+              "reading": "sequential",
+              "ticks_ns_per_curve": 23.086558988764043,
+              "float_ns_per_curve": 15.09720928057554,
+              "gap_ns_per_curve": 7.989349708188504,
+              "ticks_over_float": 1.5291938105718523,
+              "threshold_ns_per_curve": 2.7344614606741686,
+              "step_of_the_clock_ns_per_curve": 4.681647940074906e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "120",
+              "kind": "mixed"
+            },
+            {
+              "against": "f32-seconds",
+              "reading": "random",
+              "ticks_ns_per_curve": 26.20606051948052,
+              "float_ns_per_curve": 18.497950818181817,
+              "gap_ns_per_curve": 7.708109701298703,
+              "ticks_over_float": 1.4167007349658605,
+              "threshold_ns_per_curve": 1.3701787012987054,
+              "step_of_the_clock_ns_per_curve": 5.411255411255411e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "120",
+              "kind": "mixed"
+            },
+            {
+              "against": "f64-seconds",
+              "reading": "random",
+              "ticks_ns_per_curve": 26.20606051948052,
+              "float_ns_per_curve": 18.80655861111111,
+              "gap_ns_per_curve": 7.399501908369409,
+              "ticks_over_float": 1.393453266032293,
+              "threshold_ns_per_curve": 1.3701787012987054,
+              "step_of_the_clock_ns_per_curve": 5.411255411255411e-6,
+              "verdict": "float seconds lower",
+              "ticks_cost_more": true,
+              "decision": "the ticks cost more beyond the noise: the gap is published, and the architect of scene.md seeks its cause by amendment, the format unchanged",
+              "curve_rate": "120",
+              "kind": "mixed"
+            }
+          ],
+          "agreement": {
+            "images_checked": 64,
+            "values_checked_per_form": 6400000,
+            "f32-seconds": {
+              "values_on_other_keys": 0,
+              "largest_difference_on_the_same_keys": 0.00013493001461029053
+            },
+            "f64-seconds": {
+              "values_on_other_keys": 0,
+              "largest_difference_on_the_same_keys": 3.814697265625e-6
+            },
+            "bezier_largest_residual": 2.384185791015625e-7
+          },
+          "sequential_equals_random": {
+            "ticks": {
+              "image": 6891,
+              "values_differing": 0
+            },
+            "f32-seconds": {
+              "image": 6940,
+              "values_differing": 0
+            },
+            "f64-seconds": {
+              "image": 6941,
+              "values_differing": 0
+            }
+          },
+          "sequential_equals_random_holds": true
+        }
+      ]
+    },
+    "roundtrip": {
+      "rule": "The round trip of the ticks must be exact: 0 key differing and 0 key on another image; one is a defect, reviewed before the gate. For the float seconds, the keys whose time read falls on another image than their exact instant are published.",
+      "ticks_defects": 0,
+      "cases": [
+        {
+          "curve_rate": "24000/1001",
+          "seconds": 60,
+          "form": "ticks",
+          "bytes": 84313819,
+          "curves_written": 100000,
+          "keys_written": 1000000,
+          "curves_read": 100000,
+          "keys_read": 1000000,
+          "curves_differing": 0,
+          "keys_differing": 0,
+          "keys_at_an_image_start": 103784,
+          "keys_on_another_image_exact": 0,
+          "keys_on_another_image_in_float": 0,
+          "misplaced": 0,
+          "verdict": "exact"
+        },
+        {
+          "curve_rate": "24000/1001",
+          "seconds": 60,
+          "form": "f32-seconds",
+          "bytes": 86436305,
+          "curves_written": 100000,
+          "keys_written": 1000000,
+          "curves_read": 100000,
+          "keys_read": 1000000,
+          "curves_differing": 0,
+          "keys_differing": 0,
+          "keys_at_an_image_start": 103784,
+          "keys_on_another_image_exact": 3784,
+          "keys_on_another_image_in_float": 1647,
+          "misplaced": 0,
+          "verdict": "every key back bit for bit; the keys on another image are published"
+        },
+        {
+          "curve_rate": "24000/1001",
+          "seconds": 60,
+          "form": "f64-seconds",
+          "bytes": 92054077,
+          "curves_written": 100000,
+          "keys_written": 1000000,
+          "curves_read": 100000,
+          "keys_read": 1000000,
+          "curves_differing": 0,
+          "keys_differing": 0,
+          "keys_at_an_image_start": 103784,
+          "keys_on_another_image_exact": 1590,
+          "keys_on_another_image_in_float": 0,
+          "misplaced": 0,
+          "verdict": "every key back bit for bit; the keys on another image are published"
+        },
+        {
+          "curve_rate": "24000/1001",
+          "seconds": 3600,
+          "form": "ticks",
+          "bytes": 85932518,
+          "curves_written": 100000,
+          "keys_written": 1000000,
+          "curves_read": 100000,
+          "keys_read": 1000000,
+          "curves_differing": 0,
+          "keys_differing": 0,
+          "keys_at_an_image_start": 104071,
+          "keys_on_another_image_exact": 0,
+          "keys_on_another_image_in_float": 0,
+          "misplaced": 0,
+          "verdict": "exact"
+        },
+        {
+          "curve_rate": "24000/1001",
+          "seconds": 3600,
+          "form": "f32-seconds",
+          "bytes": 86889150,
+          "curves_written": 100000,
+          "keys_written": 1000000,
+          "curves_read": 100000,
+          "keys_read": 1000000,
+          "curves_differing": 0,
+          "keys_differing": 0,
+          "keys_at_an_image_start": 104071,
+          "keys_on_another_image_exact": 3981,
+          "keys_on_another_image_in_float": 6368,
+          "misplaced": 0,
+          "verdict": "every key back bit for bit; the keys on another image are published"
+        },
+        {
+          "curve_rate": "24000/1001",
+          "seconds": 3600,
+          "form": "f64-seconds",
+          "bytes": 92181523,
+          "curves_written": 100000,
+          "keys_written": 1000000,
+          "curves_read": 100000,
+          "keys_read": 1000000,
+          "curves_differing": 0,
+          "keys_differing": 0,
+          "keys_at_an_image_start": 104071,
+          "keys_on_another_image_exact": 1857,
+          "keys_on_another_image_in_float": 71,
+          "misplaced": 0,
+          "verdict": "every key back bit for bit; the keys on another image are published"
+        },
+        {
+          "curve_rate": "24000/1001",
+          "seconds": 86400,
+          "form": "ticks",
+          "bytes": 87331850,
+          "curves_written": 100000,
+          "keys_written": 1000000,
+          "curves_read": 100000,
+          "keys_read": 1000000,
+          "curves_differing": 0,
+          "keys_differing": 0,
+          "keys_at_an_image_start": 104019,
+          "keys_on_another_image_exact": 0,
+          "keys_on_another_image_in_float": 0,
+          "misplaced": 0,
+          "verdict": "exact"
+        },
+        {
+          "curve_rate": "24000/1001",
+          "seconds": 86400,
+          "form": "f32-seconds",
+          "bytes": 86566197,
+          "curves_written": 100000,
+          "keys_written": 1000000,
+          "curves_read": 100000,
+          "keys_read": 1000000,
+          "curves_differing": 0,
+          "keys_differing": 0,
+          "keys_at_an_image_start": 104019,
+          "keys_on_another_image_exact": 92913,
+          "keys_on_another_image_in_float": 192063,
+          "misplaced": 0,
+          "verdict": "every key back bit for bit; the keys on another image are published"
+        },
+        {
+          "curve_rate": "24000/1001",
+          "seconds": 86400,
+          "form": "f64-seconds",
+          "bytes": 92873580,
+          "curves_written": 100000,
+          "keys_written": 1000000,
+          "curves_read": 100000,
+          "keys_read": 1000000,
+          "curves_differing": 0,
+          "keys_differing": 0,
+          "keys_at_an_image_start": 104019,
+          "keys_on_another_image_exact": 1882,
+          "keys_on_another_image_in_float": 80,
+          "misplaced": 0,
+          "verdict": "every key back bit for bit; the keys on another image are published"
+        },
+        {
+          "curve_rate": "120",
+          "seconds": 60,
+          "form": "ticks",
+          "bytes": 84570376,
+          "curves_written": 100000,
+          "keys_written": 1000000,
+          "curves_read": 100000,
+          "keys_read": 1000000,
+          "curves_differing": 0,
+          "keys_differing": 0,
+          "keys_at_an_image_start": 1000000,
+          "keys_on_another_image_exact": 0,
+          "keys_on_another_image_in_float": 0,
+          "misplaced": 0,
+          "verdict": "exact"
+        },
+        {
+          "curve_rate": "120",
+          "seconds": 60,
+          "form": "f32-seconds",
+          "bytes": 85496523,
+          "curves_written": 100000,
+          "keys_written": 1000000,
+          "curves_read": 100000,
+          "keys_read": 1000000,
+          "curves_differing": 0,
+          "keys_differing": 0,
+          "keys_at_an_image_start": 1000000,
+          "keys_on_another_image_exact": 372585,
+          "keys_on_another_image_in_float": 11477,
+          "misplaced": 0,
+          "verdict": "every key back bit for bit; the keys on another image are published"
+        },
+        {
+          "curve_rate": "120",
+          "seconds": 60,
+          "form": "f64-seconds",
+          "bytes": 90118650,
+          "curves_written": 100000,
+          "keys_written": 1000000,
+          "curves_read": 100000,
+          "keys_read": 1000000,
+          "curves_differing": 0,
+          "keys_differing": 0,
+          "keys_at_an_image_start": 1000000,
+          "keys_on_another_image_exact": 373308,
+          "keys_on_another_image_in_float": 10931,
+          "misplaced": 0,
+          "verdict": "every key back bit for bit; the keys on another image are published"
+        },
+        {
+          "curve_rate": "120",
+          "seconds": 3600,
+          "form": "ticks",
+          "bytes": 86211364,
+          "curves_written": 100000,
+          "keys_written": 1000000,
+          "curves_read": 100000,
+          "keys_read": 1000000,
+          "curves_differing": 0,
+          "keys_differing": 0,
+          "keys_at_an_image_start": 1000000,
+          "keys_on_another_image_exact": 0,
+          "keys_on_another_image_in_float": 0,
+          "misplaced": 0,
+          "verdict": "exact"
+        },
+        {
+          "curve_rate": "120",
+          "seconds": 3600,
+          "form": "f32-seconds",
+          "bytes": 86106197,
+          "curves_written": 100000,
+          "keys_written": 1000000,
+          "curves_read": 100000,
+          "keys_read": 1000000,
+          "curves_differing": 0,
+          "keys_differing": 0,
+          "keys_at_an_image_start": 1000000,
+          "keys_on_another_image_exact": 373689,
+          "keys_on_another_image_in_float": 12036,
+          "misplaced": 0,
+          "verdict": "every key back bit for bit; the keys on another image are published"
+        },
+        {
+          "curve_rate": "120",
+          "seconds": 3600,
+          "form": "f64-seconds",
+          "bytes": 90743413,
+          "curves_written": 100000,
+          "keys_written": 1000000,
+          "curves_read": 100000,
+          "keys_read": 1000000,
+          "curves_differing": 0,
+          "keys_differing": 0,
+          "keys_at_an_image_start": 1000000,
+          "keys_on_another_image_exact": 373245,
+          "keys_on_another_image_in_float": 11964,
+          "misplaced": 0,
+          "verdict": "every key back bit for bit; the keys on another image are published"
+        },
+        {
+          "curve_rate": "120",
+          "seconds": 86400,
+          "form": "ticks",
+          "bytes": 87386450,
+          "curves_written": 100000,
+          "keys_written": 1000000,
+          "curves_read": 100000,
+          "keys_read": 1000000,
+          "curves_differing": 0,
+          "keys_differing": 0,
+          "keys_at_an_image_start": 1000000,
+          "keys_on_another_image_exact": 0,
+          "keys_on_another_image_in_float": 0,
+          "misplaced": 0,
+          "verdict": "exact"
+        },
+        {
+          "curve_rate": "120",
+          "seconds": 86400,
+          "form": "f32-seconds",
+          "bytes": 86373213,
+          "curves_written": 100000,
+          "keys_written": 1000000,
+          "curves_read": 100000,
+          "keys_read": 1000000,
+          "curves_differing": 0,
+          "keys_differing": 0,
+          "keys_at_an_image_start": 1000000,
+          "keys_on_another_image_exact": 372476,
+          "keys_on_another_image_in_float": 16285,
+          "misplaced": 0,
+          "verdict": "every key back bit for bit; the keys on another image are published"
+        },
+        {
+          "curve_rate": "120",
+          "seconds": 86400,
+          "form": "f64-seconds",
+          "bytes": 91077770,
+          "curves_written": 100000,
+          "keys_written": 1000000,
+          "curves_read": 100000,
+          "keys_read": 1000000,
+          "curves_differing": 0,
+          "keys_differing": 0,
+          "keys_at_an_image_start": 1000000,
+          "keys_on_another_image_exact": 373835,
+          "keys_on_another_image_in_float": 15971,
+          "misplaced": 0,
+          "verdict": "every key back bit for bit; the keys on another image are published"
+        }
+      ]
+    },
+    "wasm": {
+      "status": "blocked",
+      "reason": "the standard library of wasm32-wasip1 is not installed for the bench's toolchain: software missing, no hardware; the runner 'wasmtime' (T3DD_PREP_PISTES_WASM_RUNNER) is not found: software missing, no hardware; the part was never compiled nor run here",
+      "blocked_by": [
+        "the standard library of wasm32-wasip1 is not installed for the bench's toolchain: software missing, no hardware",
+        "the runner 'wasmtime' (T3DD_PREP_PISTES_WASM_RUNNER) is not found: software missing, no hardware"
+      ],
+      "never_compiled": true,
+      "install_with": [
+        "(cd bench/prep-pistes/timed && rustup target add wasm32-wasip1)",
+        "curl https://wasmtime.dev/install.sh -sSf | bash"
+      ],
+      "target": "wasm32-wasip1",
+      "runner": [
+        "wasmtime",
+        "run"
+      ],
+      "build_when_unblocked": "(cd bench/prep-pistes/timed && cargo build --release --locked --target-dir ../../../target/bench/prep-pistes-timed-wasm --target wasm32-wasip1 --config profile.release.opt-level=3 --config 'profile.release.lto=\"fat\"' --config profile.release.codegen-units=1 --config 'profile.release.panic=\"abort\"' --config profile.release.debug-assertions=false --config profile.release.overflow-checks=false --config profile.release.incremental=false)"
+    },
+    "conditions_after_each_part": {
+      "evaluate": {
+        "load_percent": 73,
+        "load_averages_1_5_15_minutes": [
+          3.56,
+          7.49,
+          11.24
+        ],
+        "thermal_pressure_level": 0,
+        "thermal_pressure_unread": null,
+        "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+        "thermal_zones": null,
+        "power": [
+          "Now drawing from 'AC Power'",
+          " -InternalBattery-0 (id=38797411)\t100%; charged; 0:00 remaining present: true"
+        ],
+        "energy_mode": [
+          " powermode            2"
+        ],
+        "thermal": [
+          "Note: No thermal warning level has been recorded",
+          "Note: No performance warning level has been recorded",
+          "Note: No CPU power status has been recorded"
+        ],
+        "busiest_processes": [
+          "23.5 com.apple.Virtualization.VirtualMachine",
+          "10.3 WindowServer",
+          "9.8 Warp.app",
+          "6.7 WallpaperSonomaExtension",
+          "5.7 claude",
+          "5.7 Docker.app",
+          "2.9 VTDecoderXPCService"
+        ],
+        "compilers_running": [],
+        "benches_or_measured_programs_running": []
+      },
+      "roundtrip": {
+        "load_percent": 76,
+        "load_averages_1_5_15_minutes": [
+          3.4,
+          7.32,
+          11.14
+        ],
+        "thermal_pressure_level": 0,
+        "thermal_pressure_unread": null,
+        "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+        "thermal_zones": null,
+        "power": [
+          "Now drawing from 'AC Power'",
+          " -InternalBattery-0 (id=38797411)\t100%; charged; 0:00 remaining present: true"
+        ],
+        "energy_mode": [
+          " powermode            2"
+        ],
+        "thermal": [
+          "Note: No thermal warning level has been recorded",
+          "Note: No performance warning level has been recorded",
+          "Note: No CPU power status has been recorded"
+        ],
+        "busiest_processes": [
+          "27.4 com.apple.Virtualization.VirtualMachine",
+          "14.4 Warp.app",
+          "9.7 WindowServer",
+          "8.3 WallpaperSonomaExtension",
+          "2.8 Docker.app",
+          "2.7 VTDecoderXPCService",
+          "1.9 claude"
+        ],
+        "compilers_running": [],
+        "benches_or_measured_programs_running": []
+      },
+      "wasm": {
+        "load_percent": 69,
+        "load_averages_1_5_15_minutes": [
+          3.4,
+          7.32,
+          11.14
+        ],
+        "thermal_pressure_level": 0,
+        "thermal_pressure_unread": null,
+        "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+        "thermal_zones": null,
+        "power": [
+          "Now drawing from 'AC Power'",
+          " -InternalBattery-0 (id=38797411)\t100%; charged; 0:00 remaining present: true"
+        ],
+        "energy_mode": [
+          " powermode            2"
+        ],
+        "thermal": [
+          "Note: No thermal warning level has been recorded",
+          "Note: No performance warning level has been recorded",
+          "Note: No CPU power status has been recorded"
+        ],
+        "busiest_processes": [
+          "21.1 com.apple.Virtualization.VirtualMachine",
+          "14.8 Warp.app",
+          "9.7 WindowServer",
+          "7.6 WallpaperSonomaExtension",
+          "2.9 VTDecoderXPCService",
+          "2.0 claude",
+          "1.7 Docker.app"
+        ],
+        "compilers_running": [],
+        "benches_or_measured_programs_running": []
+      }
+    },
+    "machine_traits": {
+      "logical_processors": {
+        "read": true,
+        "value": 12
+      },
+      "available_parallelism": {
+        "read": true,
+        "value": 12
+      },
+      "levels_of_cores": {
+        "read": true,
+        "value": {
+          "levels": 2,
+          "per_kind": [
+            {
+              "kind": "Performance",
+              "cores": 8
+            },
+            {
+              "kind": "Efficiency",
+              "cores": 4
+            }
+          ],
+          "performance_logical_processors": 8,
+          "read_with": "gdt-cpus CpuInfo::detect: the kinds of core present and their cores; the logical processors of the performance kind"
+        }
+      },
+      "caches": {
+        "read": true,
+        "value": {
+          "per_kind": [
+            {
+              "kind": "Performance",
+              "l1d": {
+                "read": true,
+                "value": {
+                  "size_bytes": 131072,
+                  "line_bytes": 128
+                }
+              },
+              "l1i": {
+                "read": true,
+                "value": {
+                  "size_bytes": 196608,
+                  "line_bytes": 128
+                }
+              },
+              "l2": {
+                "read": true,
+                "value": {
+                  "size_bytes": 16777216,
+                  "line_bytes": 128
+                }
+              }
+            },
+            {
+              "kind": "Efficiency",
+              "l1d": {
+                "read": true,
+                "value": {
+                  "size_bytes": 65536,
+                  "line_bytes": 128
+                }
+              },
+              "l1i": {
+                "read": true,
+                "value": {
+                  "size_bytes": 131072,
+                  "line_bytes": 128
+                }
+              },
+              "l2": {
+                "read": true,
+                "value": {
+                  "size_bytes": 4194304,
+                  "line_bytes": 128
+                }
+              }
+            }
+          ],
+          "l3_domain_bytes": []
+        }
+      },
+      "cache_line_bytes": {
+        "read": true,
+        "value": 128
+      },
+      "cache_line_read_with": "sysctl -n hw.cachelinesize, read by the bench (gdt-cpus writes 64 when that reading fails: not taken)",
+      "page_bytes": {
+        "read": true,
+        "value": 16384
+      },
+      "page_read_with": "getconf PAGESIZE",
+      "memory_bytes": {
+        "read": true,
+        "value": 103079215104
+      },
+      "memory_read_with": "sysctl -n hw.memsize"
+    },
+    "platforms": {
+      "measured_here": {
+        "host": "aarch64-apple-darwin",
+        "arch": "aarch64",
+        "level": "apple-m2"
+      },
+      "other_platforms": {
+        "x86_64": {
+          "status": "not measured here",
+          "reason": "the host is aarch64; the same command measures it on an x86-64 Mac (the machine side of bench/shared reads its conditions with macOS programs: pmset, notifyutil, sysctl); a run under emulation is not a measure"
+        },
+        "webassembly_p8b": {
+          "status": "blocked",
+          "reason": "the standard library of wasm32-wasip1 is not installed for the bench's toolchain: software missing, no hardware; the runner 'wasmtime' (T3DD_PREP_PISTES_WASM_RUNNER) is not found: software missing, no hardware; the part was never compiled nor run here",
+          "blocked_by": [
+            "the standard library of wasm32-wasip1 is not installed for the bench's toolchain: software missing, no hardware",
+            "the runner 'wasmtime' (T3DD_PREP_PISTES_WASM_RUNNER) is not found: software missing, no hardware"
+          ],
+          "never_compiled": true,
+          "install_with": [
+            "(cd bench/prep-pistes/timed && rustup target add wasm32-wasip1)",
+            "curl https://wasmtime.dev/install.sh -sSf | bash"
+          ],
+          "target": "wasm32-wasip1",
+          "runner": [
+            "wasmtime",
+            "run"
+          ],
+          "build_when_unblocked": "(cd bench/prep-pistes/timed && cargo build --release --locked --target-dir ../../../target/bench/prep-pistes-timed-wasm --target wasm32-wasip1 --config profile.release.opt-level=3 --config 'profile.release.lto=\"fat\"' --config profile.release.codegen-units=1 --config 'profile.release.panic=\"abort\"' --config profile.release.debug-assertions=false --config profile.release.overflow-checks=false --config profile.release.incremental=false)"
+        },
+        "gpu_p6b": {
+          "status": "blocked",
+          "reason": "no graphics layer in the engine before P2; the evaluation on the GPU is P6b",
+          "would_measure": "the same evaluation on the graphics card: the 10^5 curves of 10 keys of a case in buffers of the GPU, one invocation of a compute shader per curve and per image, the image's instant given once per dispatch; the time in whole ticks (64-bit integers where the device has them, otherwise ticks rescaled on the CPU to 32 bits from the start of the sequence) against f32 seconds (f64 only where the device has it); the time of a dispatch by the GPU's timestamps, median and interquartile range over the samples, with the noise rule of bench_runner; the values read back once, out of the time, against the CPU's; the form of the time according to open question 5 of the sheet",
+          "platforms": "Metal (macOS, iOS), Vulkan (Linux, Android, Windows), Direct3D 12 (Windows, Xbox), the console's interface (PlayStation), WebGPU (export web, P8b): each through the GPU layer of P2, never a library of this bench"
+        }
+      }
+    }
+  }
+}

@@ -13,7 +13,7 @@ use t3dd_ecs::{
 };
 use t3dd_reflect::Reflect;
 
-use crate::machine;
+pub use crate::page_rules::page_rules;
 
 /// The result of a test that may fail on an error of the world.
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -816,11 +816,6 @@ pub fn burst(
     bodies.for_each(|body| bursts.send(Burst { x: body.x }))
 }
 
-/// The rules of the tests: chunks of one page, of one row at least.
-pub fn rules() -> t3dd_ecs::EcsRules {
-    machine::rules_with_chunk(1024, 1)
-}
-
 /// A world of the types of the tests, made with `rules`, its resources placed.
 pub fn duel_with(rules: &t3dd_ecs::EcsRules) -> Result<TestWorld, EcsError> {
     let mut world = TestWorld::new(&[&DUEL], &[&DUEL_RESOURCES], rules)?;
@@ -838,7 +833,7 @@ pub fn duel_with(rules: &t3dd_ecs::EcsRules) -> Result<TestWorld, EcsError> {
 
 /// A world of the types of the tests, of the rules of the tests.
 pub fn duel() -> Result<TestWorld, EcsError> {
-    duel_with(&rules())
+    duel_with(&page_rules())
 }
 
 /// Creates `count` entities of the values `values` in `world`.

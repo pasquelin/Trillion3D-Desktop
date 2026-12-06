@@ -517,8 +517,8 @@ pub(crate) struct PrimingTable {
     /// birth or an attach reads.
     #[cfg(test)]
     pub(crate) looks: AtomicU64,
-    /// Tests only: the calls out of line the look of a worker made with a request of priming in
-    /// its word.
+    /// Tests only: the calls out of line the look of a worker made, after a task, with a request
+    /// of priming in its word (a look with no task in hand decides only a departure).
     #[cfg(test)]
     pub(crate) asked_calls: AtomicU64,
 }

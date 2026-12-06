@@ -22,8 +22,10 @@ pub(crate) use set::SET as SOCLE_SET;
 pub(crate) struct SocleFacts {
     /// The facts of the memory of the machine, each with how it was known.
     pub(crate) machine: MachineMemoryFacts,
-    /// The global allocator the build installs.
-    pub(crate) allocator: InstalledAllocator,
+    /// The global allocator the build installs, as `memory.allocator` chooses it; none when
+    /// that choice has no build on this target (mimalloc in WebAssembly, `mimalloc_v2` without
+    /// its option).
+    pub(crate) allocator: Option<InstalledAllocator>,
     /// The class of the device (`device.class`).
     pub(crate) device_class: String,
     /// The resolution of the clock (`clock.resolution_ns`).
@@ -480,7 +482,15 @@ mod set {
     )]
     fn memory_info(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<MemoryInfoResult, CommandError> {
         let facts = state::<SocleFacts>(ctx.registry(), "facts of the machine")?;
-        let info = t3dd_alloc::allocator_info(facts.allocator);
+        let installed = facts.allocator.ok_or_else(|| {
+            CommandError::new(
+                command_codes::UNAVAILABLE,
+                t3dd_base::message!(
+                    "the allocator memory.allocator chooses has no build on this target"
+                ),
+            )
+        })?;
+        let info = t3dd_alloc::allocator_info(installed);
         let mut unavailable = String::new();
         if let Some(why) = info.readings_unavailable {
             let _written = write!(unavailable, "{why}");
@@ -575,7 +585,10 @@ mod set {
             capabilities: host.capabilities.names().map(str::to_owned).collect(),
             platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
             instrumented: t3dd_profiling::INSTRUMENTED,
-            allocator: facts.allocator.name().to_owned(),
+            allocator: facts
+                .allocator
+                .map(|installed| installed.name().to_owned())
+                .unwrap_or_default(),
             modules: registry.modules().map(str::to_owned).collect(),
             session_seed: host.session_seed.0,
             caller_may_wait: host.caller_may_wait,

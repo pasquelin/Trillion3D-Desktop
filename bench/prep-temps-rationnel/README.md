@@ -324,9 +324,13 @@ choix du banc ; les fractions des cadences
 décimales que donne le refus d'un nombre décimal (`DECIMAL_HINTS` : les cadences de la
 télévision et du film, des faits ; un nombre décimal y est rapproché par sa valeur, arrondie au
 nombre de chiffres tapés, et un décimal entier comme `24.0` reçoit l'entier) ; les constantes
-de SplitMix64 (le générateur des tirages et des ordres) et de FNV-1a (l'empreinte qui mêle le nom
+de SplitMix64 (le générateur des tirages et des ordres, commun aux bancs,
+`bench/shared/src/split_mix.rs` : le banc ne les tient pas) et de FNV-1a (l'empreinte qui mêle le nom
 d'un format ou d'un groupe à la graine), qui définissent ces algorithmes publics : les changer
-changerait l'algorithme, pas un réglage. La graine, elle, est un réglage
+changerait l'algorithme, pas un réglage ; `STREAM_MIX` (`timed/src/stats.rs`), le multiplicateur
+impair de l'étiquette d'une suite avant son ou exclusif avec la graine, qui sépare les suites
+d'une même graine (toute valeur impaire conviendrait ; la changer changerait les tirages, pas un
+réglage). La graine, elle, est un réglage
 (`T3DD_PREP_TEMPS_SEED`), comme le nombre de changements de l'horloge lus pour son pas : le
 réglage commun `T3DD_BENCH_CLOCK_STEP_CHANGES` (`dev.bench.clock_step_changes`, 1 000 par défaut,
 de 1 à 1 000 000, `bench/shared/README.md`).
@@ -345,7 +349,7 @@ Le résultat dit alors `"machine_at_rest": false` et pourquoi ; la fiche des chi
 
 | Métrique | Unité | Définition exacte |
 |----------|-------|-------------------|
-| `ns_per_call` (T1) | ns | temps d'un échantillon ÷ appels de l'échantillon ; médiane, quartiles, écart interquartile, plus bas, plus haut, et les échantillons |
+| `ns_per_call` (T1) | ns | temps d'un échantillon ÷ appels de l'échantillon ; médiane, quartiles, écart interquartile, plus bas, plus haut, et les échantillons ; sans échantillon, chacun `null` (non mesuré), seul `count` à 0 |
 | `tick_ns_per_call` (T1) | ns | pas de l'horloge ÷ appels d'un échantillon : la résolution d'un temps par appel |
 | `instants_not_the_floor` (T2) | nombre | indices dont l'instant échoue au contrôle de l'arrondi |
 | `largest_gap_to_the_floor_of_the_fraction_ns` (T2) | ns | plus grand écart entre l'instant et la partie entière de la fraction exacte, calculée par l'autre voie |
@@ -356,7 +360,7 @@ Le résultat dit alors `"machine_at_rest": false` et pourquoi ; la fiche des chi
 | `days_apart` (T3) | nombre, oui ou non | images d'une journée attendues et retrouvées ; dernière image d'une journée juste ; premières images d'un jour vérifiées, et fausses |
 | `skipped_codes` (T3) | nombre | codes d'une journée qui nomment un numéro sauté, et ceux refusés comme tels |
 | `published_values` (T3) | oui ou non | chaque valeur publique retrouvée dans les deux sens |
-| `ns_per_conversion` (T3) | ns | temps d'un passage sur les numéros tirés ÷ leur nombre, par sens ; médiane, quartiles, écart interquartile |
+| `ns_per_conversion` (T3) | ns | temps d'un passage sur les numéros tirés ÷ leur nombre, par sens ; médiane, quartiles, écart interquartile ; d'une série vide, chacun `null` (non mesuré) |
 
 ## Comparaison avec Unreal
 
@@ -370,7 +374,8 @@ réglages, conditions avant et après, `machine_at_rest`), dont `result` porte :
 - `toolchain`, `resolved_versions` (versions et licences de `serde_json` et `serde_core`),
   `cpu_level` (le niveau lu, son écart, et si le contrôle du build le distingue du niveau par
   défaut), `build` (la ligne qui rejoue le build), `compiled` (ce que le programme dit avoir
-  reçu) ;
+  reçu, par `bench_runner::build_description` : depuis le 2026-12-05, sa stratégie de panique
+  aussi) ;
 - `noise_rule` : le texte commun de la règle du bruit, avec le pas, suivi du pas par appel ;
 - `rules` : les quatre points de la règle, lus ; la règle 2 écrit ses cas (`cases`) et ceux
   qu'elle n'a pas pu lire (`cases_skipped`, qui rendent son verdict partiel) ; la règle 3 ses

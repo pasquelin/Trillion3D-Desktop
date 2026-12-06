@@ -145,7 +145,7 @@ fn a_full_global_queue_refuses_outside_and_runs_inline_for_a_participant() {
         assert_eq!(inline, 1);
         // The caller is the only participant: it runs everything left.
         let report = me.pump(NanoDuration(u64::MAX));
-        assert!(report.idle);
+        assert!(report.is_ok_and(|report| report.idle));
         assert_eq!(COUNTS[6].load(Ordering::Acquire), u64::from(global) + 1);
         assert_eq!(COUNTS[5].load(Ordering::Acquire), u64::from(global));
         Ok::<(), TaskError>(())

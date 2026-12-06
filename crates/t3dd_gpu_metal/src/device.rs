@@ -1,0 +1,380 @@
+//! A device of Metal (`docs/design/gpu.md` §3.6, F2, F3): its opening, from the options of the
+//! layer to those of the boundary, and the order in which its parts are given back.
+
+use core::any::Any;
+use core::num::{NonZeroU32, NonZeroUsize};
+use core::sync::atomic::{AtomicU32, Ordering};
+use core::time::Duration;
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
+use crossbeam_queue::ArrayQueue;
+use t3dd_gpu::{
+    DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError, NativeQueue, ObjectSizes,
+    QueueMap, QueueRole,
+};
+use t3dd_metal_bridge as bridge;
+
+use crate::encode_base::{Batches, ReadRings};
+use crate::image_cases::ImageCases;
+use crate::memory::ServiceSleep;
+use crate::table::{HeldUpload, ObjectTable, widen};
+use crate::watch::Watch;
+
+/// The tag the next device opened carries in its slots: two devices never share one.
+static NEXT_DEVICE: AtomicU32 = AtomicU32::new(1);
+
+/// Fixed (structure): the boundary opens a ring of readback slots with the device, at rank 0; the
+/// layer makes every ring it reads by `create_readback_ring` and never names that one, so it takes
+/// the smallest the boundary accepts: one slot of one byte, rounded up by the boundary to its step.
+const OPENING_RING_SLOTS: usize = 1;
+/// Fixed (structure): see [`OPENING_RING_SLOTS`].
+const OPENING_RING_SLOT_BYTES: u64 = 1;
+/// Fixed (structure): the one ring of the opening of the boundary.
+const OPENING_RINGS: usize = 1;
+
+/// The parts of a device a surface shares, under one reference count: a surface keeps one weak
+/// reference to them, found again once per presentation (P194).
+///
+/// Invariant of structure: its fields are given back in their order, the device of the boundary
+/// last, after the batches and the objects, which name its objects (F3).
+#[derive(Debug)]
+pub(crate) struct SurfaceShared {
+    /// The cases of the batches open, and the scratch of each submission; a presentation goes
+    /// into a batch of a case (§3.20).
+    pub(crate) batches: Batches,
+    /// The native objects, as the layer names them; a presentation finds its output in it.
+    pub(crate) objects: ObjectTable,
+    /// The device of the boundary, given back last: its destruction waits once for the work in
+    /// flight and settles what comes back (F3).
+    pub(crate) bridge: bridge::BridgeDevice,
+}
+
+/// A device of Metal opened. Its fields are given back in their order: the reserves of image,
+/// the rings and the upload ring first, then the service point and the watcher, which give what
+/// they hold back to the device, then the batches, the table of the objects and the device of the
+/// boundary, last, whose destruction waits once for the work in flight (F3); the last three are
+/// the parts shared with its surfaces, which give them back in that order.
+#[derive(Debug)]
+pub(crate) struct MetalDevice {
+    /// The cases of the reserves of image, by queue, region and part.
+    pub(crate) image_cases: ImageCases,
+    /// The rings of readback slots the layer made.
+    pub(crate) rings: ReadRings,
+    /// The upload ring the slices come from.
+    pub(crate) upload: ArcSwapOption<HeldUpload>,
+    /// The regions of every upload ring: the images in flight and the regions of background.
+    pub(crate) upload_regions: NonZeroUsize,
+    /// The service point, taken and given back by the one thread of the service point.
+    pub(crate) service: ArrayQueue<bridge::ServicePoint>,
+    /// The sleep of the threads that wait for the service point.
+    pub(crate) service_sleep: ServiceSleep,
+    /// The buffers and textures of their own allocation made since the last service point, not
+    /// ready at their creation: the next service point makes them ready, and says it
+    /// (`ServiceNote::made_ready`).
+    pub(crate) awaiting_ready: AtomicU32,
+    /// The watcher and the marks of its wait.
+    pub(crate) watch: Watch,
+    /// The batches, the objects and the device of the boundary; shared, weakly, with its
+    /// surfaces: a surface never keeps them alive (P194), and finds them again only while the
+    /// layer lends the device to a presentation.
+    pub(crate) surface_shared: Arc<SurfaceShared>,
+    /// The native queue of the layer that plays the main role, the one a surface presents on.
+    pub(crate) main_queue: NativeQueue,
+    /// The native queues of the boundary, by the rank the layer gives them.
+    pub(crate) queues: Box<[bridge::NativeQueue]>,
+    /// The sizes of its tables, which a refusal of a full one names.
+    pub(crate) sizes: ObjectSizes,
+    /// The places of a native queue for its pools, `gpu.pools.max_per_queue`.
+    pub(crate) pools_per_queue: NonZeroU32,
+    /// The largest side of a 2D texture of the adapter, in texels.
+    pub(crate) max_texture_side: u32,
+    /// The steps of the copies between a buffer and a texture its profile gives
+    /// (`docs/design/gpu.md` amendment 29 line 2), each at least 1.
+    pub(crate) texel_copy_steps: TexelCopySteps,
+}
+
+/// The steps of the copies between a buffer and a texture, in bytes, read from the limits of the
+/// profile at the opening, each at least 1.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TexelCopySteps {
+    /// The step of the offset in the buffer of a copy from a texture to a buffer.
+    pub(crate) from_texture: u64,
+    /// The step of the offset in the buffer of a copy from a buffer to a texture.
+    pub(crate) to_texture: u64,
+    /// The step of the rows of a copy between a buffer and a texture.
+    pub(crate) rows: u64,
+}
+
+impl MetalDevice {
+    /// The device of the boundary.
+    #[inline]
+    pub(crate) fn bridge(&self) -> &bridge::BridgeDevice {
+        &self.surface_shared.bridge
+    }
+
+    /// The cases of the batches open, and the scratch of each submission.
+    #[inline]
+    pub(crate) fn batches(&self) -> &Batches {
+        &self.surface_shared.batches
+    }
+
+    /// The native objects, as the layer names them.
+    #[inline]
+    pub(crate) fn objects(&self) -> &ObjectTable {
+        &self.surface_shared.objects
+    }
+}
+
+impl DeviceBackend for MetalDevice {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn set_watch_slice(&self, slice_us: u32) {
+        self.watch.set_slice(slice_us);
+    }
+}
+
+/// Opens the adapter of registry identity `registry`, as `capabilities` chose it, with `options`
+/// (F2). Off the image: it allocates.
+///
+/// # Errors
+///
+/// What an option or the boundary refused, by its code.
+pub(crate) fn open(
+    registry: u64,
+    capabilities: &GpuCapabilities,
+    options: &DeviceOptions,
+) -> Result<MetalDevice, GpuError> {
+    let profile = capabilities.profile();
+    let sizes = options.objects.sizes(profile)?;
+    let map = QueueMap::of(capabilities);
+    let natives = map.native_count();
+    let queue_count = NonZeroUsize::new(widen(natives)).ok_or(GpuError::InvalidDescription {
+        reason: "a device without a queue",
+    })?;
+    let pools = options.tapes.pool_counts()?;
+    let case_bound = options.image_case_bound()?;
+    let image_cases = options.tapes.image_cases()?;
+    let max_rings = options.watch.max_rings()?;
+    let api = match capabilities.api() {
+        GpuApiLevel::Metal3 => bridge::ApiPath::Metal3,
+        _ => bridge::ApiPath::Metal4,
+    };
+    let images = sizes.images_in_flight;
+    let slice_us = options.watch.metal_slice_us()?;
+    let close_wait_ms = options.watch.close_wait_ms()?;
+    let snapshots = options.watch.snapshots()?;
+    let chunk_slots = options.objects.table_chunk_slots()?;
+    let open_options = bridge::OpenOptions {
+        api,
+        queues: queue_count,
+        max_buffers: widen(sizes.max_buffers),
+        max_textures: widen(sizes.max_textures),
+        max_pipelines: widen(sizes.max_pipelines),
+        max_accels: widen(sizes.max_accels),
+        max_heaps: widen(sizes.max_heaps),
+        table_chunk_slots: chunk_slots,
+        close_wait: Duration::from_millis(u64::from(close_wait_ms)),
+        close_step: Duration::from_micros(u64::from(options.watch.metal_close_step_us()?)),
+        snapshots: NonZeroUsize::new(widen(snapshots)).unwrap_or(NonZeroUsize::MIN),
+        table_cases: widen(sizes.resource_slots),
+        neutral_buffer_bytes: u64::from(sizes.neutral_buffer_bytes),
+        readback_slots: OPENING_RING_SLOTS,
+        // The ring of the opening takes the rank 0 of the boundary: the layer's rings come after.
+        max_rings: widen(max_rings.get()).saturating_add(OPENING_RINGS),
+        readback_slot_bytes: OPENING_RING_SLOT_BYTES,
+        pools: bridge::PoolSizes {
+            spare: nonzero(pools.spare),
+            background: nonzero(pools.background),
+            max_growth_factor: nonzero(pools.max_growth_factor),
+            max_per_queue: nonzero(pools.max_per_queue),
+        },
+    };
+    let opened = bridge::open(registry, &open_options).map_err(refusal)?;
+    let device = opened.device;
+    let queues = (0..queue_count.get())
+        .map(|index| {
+            device.queue(index).map_err(|error| match error {
+                bridge::BridgeError::UnknownQueue => GpuError::UnknownQueue {
+                    queue: u32::try_from(index).unwrap_or(u32::MAX),
+                },
+                other => refusal(other),
+            })
+        })
+        .collect::<Result<Box<[_]>, _>>()?;
+    let cases = ImageCases::new(
+        &device,
+        &queues,
+        images,
+        case_bound.get(),
+        image_cases.get(),
+    )
+    .map_err(|error| match error {
+        bridge::BridgeError::TableFull => GpuError::TableFull {
+            table: "command pools of a native queue",
+            capacity: pools.max_per_queue.get(),
+            setting: "gpu.pools.max_per_queue",
+        },
+        other => refusal(other),
+    })?;
+    let regions = images.saturating_add(sizes.upload_background_regions);
+    // One cell per object the boundary counts, and one per case of the table of resources for
+    // the views, which the boundary counts with their resource.
+    let capacity = [
+        sizes.max_buffers,
+        sizes.max_textures,
+        sizes.max_heaps,
+        sizes.resource_slots,
+    ]
+    .into_iter()
+    .fold(0_u32, u32::saturating_add);
+    let tag = NEXT_DEVICE.fetch_add(1, Ordering::Relaxed);
+    let service = ArrayQueue::new(1);
+    // An empty queue of one place: the push never fails.
+    let _ = service.push(opened.service);
+    Ok(MetalDevice {
+        image_cases: cases,
+        rings: ReadRings::new(max_rings),
+        upload: ArcSwapOption::empty(),
+        upload_regions: NonZeroUsize::new(widen(regions)).ok_or(GpuError::InvalidDescription {
+            reason: "an upload ring without a region",
+        })?,
+        service,
+        service_sleep: ServiceSleep::default(),
+        awaiting_ready: AtomicU32::new(0),
+        watch: Watch::new(
+            opened.watcher,
+            natives,
+            options.watch.metal_mode(),
+            slice_us,
+            close_wait_ms,
+        ),
+        surface_shared: Arc::new(SurfaceShared {
+            batches: Batches::new(tag, natives, pools.max_per_queue),
+            objects: ObjectTable::new(tag, capacity, chunk_slots),
+            bridge: device,
+        }),
+        main_queue: map.native(QueueRole::Main),
+        queues,
+        sizes,
+        pools_per_queue: pools.max_per_queue,
+        max_texture_side: profile.limits.max_texture_2d_side,
+        texel_copy_steps: TexelCopySteps {
+            from_texture: u64::from(profile.limits.texture_to_buffer_align_bytes.max(1)),
+            to_texture: u64::from(profile.limits.buffer_to_texture_align_bytes.max(1)),
+            rows: u64::from(profile.limits.copy_row_pitch_align_bytes.max(1)),
+        },
+    })
+}
+
+/// A count of the settings, never zero, as the boundary takes it.
+fn nonzero(value: NonZeroU32) -> NonZeroUsize {
+    NonZeroUsize::new(widen(value.get())).unwrap_or(NonZeroUsize::MIN)
+}
+
+/// Fixed (structure): the reason a path the boundary does not carry yet is refused or skipped
+/// with.
+const LATER_LOT: &str = "not carried by the boundary of Metal yet";
+
+/// The refusal of a path the boundary does not carry yet, named by its capability.
+pub(crate) const fn blocked(capability: &'static str) -> GpuError {
+    GpuError::PathBlocked {
+        capability,
+        reason: LATER_LOT,
+    }
+}
+
+/// The refusal of the layer for a refusal of the boundary, by its code. A full table, a wait not
+/// submitted, an unknown queue and a reservoir exhausted carry what only their caller knows:
+/// each call that may meet them says them itself (`MetalDevice::table_full`,
+/// `MetalDevice::wait_refusal`, the queues of the opening, `MetalDevice::pool_refusal`); the
+/// forms here are what is left without a caller's word, and name no value.
+pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
+    use bridge::BridgeError as B;
+    match error {
+        B::WrongDevice => GpuError::WrongDevice {
+            object: "an object",
+        },
+        B::StaleHandle => GpuError::StaleHandle {
+            object: "an object",
+        },
+        B::AlreadyRetiring => GpuError::AlreadyRetiring,
+        B::NotLive => GpuError::UseAfterDestroy {
+            object: "an object",
+        },
+        // Without the call, neither the table, nor its size, nor its setting is known.
+        B::TableFull => GpuError::NativeRefused {
+            object: "a case of a table of the boundary, full",
+        },
+        B::DeviceOpensExhausted => GpuError::NativeRefused {
+            object: "a device past the openings a process may make",
+        },
+        B::InvalidDescription => GpuError::InvalidDescription {
+            reason: "refused by the boundary of Metal",
+        },
+        B::ReadbackInUse => GpuError::ReadbackInUse,
+        B::ReadbackNotRequested => GpuError::ReadbackNotRequested,
+        B::ReadbackUnavailable => GpuError::StaleHandle {
+            object: "a readback slot",
+        },
+        B::ReadbackAbandoned => GpuError::ReadbackAbandoned,
+        B::QueueBusy => GpuError::QueueBusy,
+        // Without the call, no rank is known.
+        B::UnknownQueue => GpuError::InvalidDescription {
+            reason: "a queue the boundary of Metal does not hold",
+        },
+        // Without the waits of the call, no value is known: the refusal names none.
+        B::WaitNotSubmitted => GpuError::InvalidDescription {
+            reason: "a wait for a value its queue had not submitted when the call was made",
+        },
+        B::AdapterNotFound => GpuError::NativeRefused {
+            object: "an adapter no longer listed",
+        },
+        B::BelowFloor => GpuError::PathBlocked {
+            capability: "device",
+            reason: "the adapter or the system is below the floor",
+        },
+        B::PathBlocked => GpuError::PathBlocked {
+            capability: "metal",
+            reason: "refused by the boundary of Metal",
+        },
+        B::NativeRefused => GpuError::NativeRefused {
+            object: "an object",
+        },
+        B::OutOfBounds => GpuError::OutOfBounds {
+            what: "a range, a case or a placement",
+        },
+        B::UsageMismatch => GpuError::UsageMismatch {
+            what: "a use the object was not made with",
+        },
+        B::ViewNotAllowed => GpuError::UsageMismatch {
+            what: "a view a shader writes, on memory the processor sees",
+        },
+        B::CaseTaken => GpuError::CaseTaken,
+        B::PoolBusy | B::PoolMismatch => GpuError::UsageMismatch {
+            what: "a command pool busy or of another queue",
+        },
+        B::NotWatchThread => GpuError::WaitInFrame {
+            thread: "another thread than the watcher's",
+        },
+        B::NotResidentYet => GpuError::NotResidentYet,
+        // Without the call, neither the reservoir nor its places are known.
+        B::PoolExhausted => GpuError::NativeRefused {
+            object: "a command pool past the reservoirs of the boundary",
+        },
+        B::NotMainThread => GpuError::NotMainThread { what: "a surface" },
+        B::WindowKindUnsupported => GpuError::SurfaceWindowKindUnsupported { kind: "a view" },
+        B::WindowUnavailable => GpuError::SurfaceWindowUnavailable,
+        B::LinkEnded => GpuError::SurfaceLinkEnded,
+        B::LinkOutOfBounds => GpuError::SurfaceLinkOutOfBounds {
+            what: "a latency or a range of rates",
+        },
+        B::SurfaceImageStale => GpuError::SurfaceImageStale,
+        B::TargetTimeWithLink => GpuError::SurfaceTargetTimeWithLink,
+        B::ButtonRowInvalid => GpuError::InvalidDescription {
+            reason: "the row of the buttons of the system",
+        },
+    }
+}

@@ -35,11 +35,10 @@
 //! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 
 use bench_runner::{
-    Bench, Context, Gap, IN_THE_NOISE, Stop, noise_rule_text, text_in, whole_setting,
+    Bench, Context, Gap, IN_THE_NOISE, SplitMix64, Stop, noise_rule_text, pinned_release_stripped,
+    text_in, whole_setting,
 };
-use prep_commandes_common::{
-    self as common, EmptyList, Level, PINNED_RELEASE, Scratch, list_setting,
-};
+use prep_commandes_common::{self as common, EmptyList, Level, Scratch, list_setting};
 use serde_json::{Map, Value, json};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -163,18 +162,6 @@ const COPY_REMAPPED: &str = "/copy";
 const TOOLCHAIN_FILE: &str = "rust-toolchain.toml";
 /// What Cargo writes when it waits for the lock of its package cache (another Cargo runs).
 const LOCK_WAIT: &str = "Blocking waiting for file lock";
-
-/// The symbols are removed as the release profile of the repository does.
-const RELEASE_STRIP: &str = "profile.release.strip=\"symbols\"";
-
-/// The release profile a build gives by `--config`: the engine's, and its stripping.
-fn release_profile() -> Vec<&'static str> {
-    PINNED_RELEASE
-        .iter()
-        .copied()
-        .chain([RELEASE_STRIP])
-        .collect()
-}
 
 /// The source of a leaf, in its folder: a library's or an executable's.
 const LEAF_SOURCES: [&str; 2] = ["src/lib.rs", "src/main.rs"];
@@ -339,7 +326,7 @@ fn build_args(
     ];
     let mut profile: Vec<&str> = if release {
         args.push("--release".into());
-        release_profile()
+        pinned_release_stripped()
     } else {
         PINNED_DEV.to_vec()
     };
@@ -588,25 +575,10 @@ fn same_packages_cold(
     Ok(())
 }
 
-/// SplitMix64: a small generator, the same sequence from the same seed.
-fn next_draw(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
-/// The positions `0..count` in an order drawn from `seed` (Fisher and Yates): no leaf always
-/// follows the same one.
+/// The positions `0..count` in an order drawn from `seed` (Fisher and Yates, on the generator
+/// every bench shares): no leaf always follows the same one.
 fn drawn_order(count: usize, seed: u64) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..count).collect();
-    let mut state = seed;
-    for last in (1..count).rev() {
-        let pick = (next_draw(&mut state) % (last as u64 + 1)) as usize;
-        order.swap(last, pick);
-    }
-    order
+    SplitMix64::new(seed).order(count)
 }
 
 /// The statistics of some seconds.
@@ -650,7 +622,7 @@ impl Bench for PrepCommandesCompilation {
             "release_cpu_level": p.levels.written,
             "dev_profile": PINNED_DEV,
             "echo_dev_profile": ECHO_DEV,
-            "release_profile": release_profile(),
+            "release_profile": pinned_release_stripped(),
             "copy_remapped_to": COPY_REMAPPED,
             "temporary_folder": p.temporary.display().to_string(),
             "build_environment": p.recorded,
@@ -1202,7 +1174,7 @@ mod tests {
         );
         assert!(line.contains("--remap-path-prefix=/c=/copy"));
         assert!(line.contains("--release"));
-        assert!(line.contains(RELEASE_STRIP));
+        assert!(line.contains(bench_runner::PINNED_RELEASE_STRIP));
         assert!(!line.contains("prep-commandes-echo"));
         let dev = build_args(Path::new("/c"), Path::new("/c/t"), "a-types", false, &at).join(" ");
         assert!(dev.contains("target-cpu=apple-m1") && !dev.contains("--release"));

@@ -8,7 +8,7 @@
 //! unwinds), the same CPU level, the same command. Nothing is written in the repository; the
 //! copies and their builds go with the run folder (DEC-131).
 
-use bench_runner::{CpuLevel, GIT_REDIRECTING_VARIABLES, Stop, command_line, output_of};
+use bench_runner::{CpuLevel, Stop, command_line, git_command, output_of};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -71,15 +71,9 @@ pub struct WorkCopy {
 /// Unpacks the tree of `commit` — the `paths` of it, or all of it — into `into`, through
 /// `git archive` read by `tar`: nothing is written in the repository, not even its index.
 fn extract(repository: &Path, commit: &str, paths: &[&str], into: &Path) -> Result<(), Stop> {
-    let mut archive = Command::new("git");
-    for variable in GIT_REDIRECTING_VARIABLES {
-        archive.env_remove(variable);
-    }
-    let mut archive = archive
-        .arg("--no-optional-locks")
+    let mut archive = git_command(repository)
         .args(["archive", "--format=tar", commit, "--"])
         .args(paths)
-        .current_dir(repository)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -200,10 +194,7 @@ impl WorkCopy {
 /// (`CpuLevel::check_described`), then this bench's own: no debug assertions, and a profile that
 /// unwinds.
 pub fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
-    cpu.check_described(compiled)?;
-    if compiled["debug_assertions"].as_bool() != Some(false) {
-        return Err("built with debug assertions".to_owned());
-    }
+    cpu.check_release_described(compiled)?;
     if compiled["panic"].as_str() != Some("unwind") {
         return Err(format!(
             "built with the panic strategy {}, not unwind",
@@ -216,6 +207,7 @@ pub fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::test_support::{self, cpu_level};
     use serde_json::json;
 
     /// The pinned profile is the effective `game-release` of the manifest: its own lines over
@@ -223,19 +215,8 @@ mod tests {
     #[test]
     fn the_pinned_profile_is_the_one_of_the_measured_program() {
         let manifest = include_str!("../timed/Cargo.toml");
-        let section = |name: &str| -> Vec<(String, String)> {
-            manifest
-                .split(&format!("[profile.{name}]"))
-                .nth(1)
-                .and_then(|rest| rest.split("\n[").next())
-                .unwrap_or("")
-                .lines()
-                .map(|l| l.split('#').next().unwrap_or("").trim())
-                .filter(|l| !l.is_empty())
-                .filter_map(|l| l.split_once(" = "))
-                .map(|(k, v)| (k.to_owned(), v.to_owned()))
-                .collect()
-        };
+        let section =
+            |name: &str| test_support::profile_table(manifest, &format!("[profile.{name}]"));
         let game = section(PROFILE);
         assert!(game.contains(&("inherits".to_owned(), "\"release\"".to_owned())));
         let mut effective = section("release");
@@ -258,22 +239,10 @@ mod tests {
         assert_eq!(checked, 4, "{effective:?}");
     }
 
-    fn level(host: &str, level: &str, arch: &str, features: &[&str]) -> CpuLevel {
-        CpuLevel {
-            version: String::new(),
-            host: host.to_owned(),
-            level: level.to_owned(),
-            arch: arch.to_owned(),
-            features: features.iter().map(|f| (*f).to_owned()).collect(),
-            level_features: features.iter().map(|f| (*f).to_owned()).collect(),
-            default_features: Vec::new(),
-        }
-    }
-
     /// The build line carries the profile, the lock and the level for the host read.
     #[test]
     fn the_build_line_carries_the_profile_and_the_level_for_the_host_read() {
-        let m2 = level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
+        let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
         let line = replay_build(&m2);
         assert!(line.starts_with(
             "(cd bench/ordonnanceur/timed && cargo build --profile game-release --locked"
@@ -289,18 +258,16 @@ mod tests {
 
     fn described(on: &[&str], debug: bool, panic: &str) -> Value {
         let names = ["neon", "bf16", "i8mm", "sse2", "avx2"];
-        let features: serde_json::Map<String, Value> = names
-            .iter()
-            .map(|n| ((*n).to_owned(), json!(on.contains(n))))
-            .collect();
-        json!({ "target_arch": "aarch64", "target_features": features, "debug_assertions": debug, "panic": panic })
+        let mut described = test_support::described("aarch64", &names, on, debug);
+        described["panic"] = json!(panic);
+        described
     }
 
     /// A build is checked by the common check, then by this bench's own: no debug assertions,
     /// and a profile that unwinds.
     #[test]
     fn a_build_that_does_not_unwind_is_refused() {
-        let m2 = level(
+        let m2 = cpu_level(
             "aarch64-apple-darwin",
             "apple-m2",
             "aarch64",

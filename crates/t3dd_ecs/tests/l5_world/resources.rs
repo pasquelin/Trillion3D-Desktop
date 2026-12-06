@@ -122,6 +122,20 @@ fn written_in_ignores_a_resource_that_changes_every_step() -> Outcome {
 }
 
 #[test]
+fn removing_a_resource_the_world_lacks_writes_nothing() -> Outcome {
+    // A module that stops without ever having placed its resource.
+    let mut world = world(4096)?;
+    let key = world.types().resources().key_of::<Score>().ok_or("score")?;
+    let before = world.resource_version(key);
+    world.open_step(step(10), crate::track::next(&world))?;
+    world.enter_node(WorldVersion(10))?;
+    assert!(world.remove_resource::<Score>()?.is_none());
+    assert_eq!(world.resource_version(key), before);
+    assert!(!world.written_in(step(10), &NodeSet::with_capacity(4)));
+    Ok(())
+}
+
+#[test]
 fn a_step_that_only_emits_events_has_written() -> Outcome {
     let mut world = world(4096)?;
     let writer = world.add_writer(SystemId(NodeRank(1)))?;
@@ -161,6 +175,27 @@ fn the_key_of_the_draws_follows_the_seed() -> Outcome {
     let fresh = world(4096)?;
     inserted.remove_resource::<WorldSeed>()?;
     assert_eq!(draw(&inserted), draw(&fresh));
+    // Written by a command, through the world the commands see: the key follows as well.
+    let mut commanded = world(4096)?;
+    let mut expected = world(4096)?;
+    expected.set_world_seed(WorldSeed([7, 8]))?;
+    assert_ne!(draw(&commanded), draw(&expected));
+    let seed = commanded
+        .types()
+        .resources()
+        .key_of::<WorldSeed>()
+        .ok_or("seed")?;
+    let before = commanded.resource_version(seed);
+    commanded.open_step(step(30), crate::track::next(&commanded))?;
+    commanded.enter_node(WorldVersion(30))?;
+    t3dd_command::with_resource_mut::<WorldSeed, _>(&mut commanded, |seed| {
+        *seed = WorldSeed([7, 8]);
+    })?;
+    assert_eq!(draw(&commanded), draw(&expected));
+    // Its version raised and the write noted for the step, though no node ran.
+    assert_ne!(before, WorldVersion(30));
+    assert_eq!(commanded.resource_version(seed), WorldVersion(30));
+    assert!(commanded.written_in(step(30), &NodeSet::with_capacity(4)));
     // Never written in place, where the key could not follow it.
     assert_eq!(
         set.resource_mut::<WorldSeed>().err(),
@@ -225,6 +260,8 @@ fn the_seed_of_the_world_makes_its_draws() -> Outcome {
     assert_ne!(draw(&one, 1, 2, 3), draw(&one, 1, 2, 4));
     assert_ne!(draw(&one, 1, 2, 3), draw(&one, 1, 3, 3));
     assert_ne!(draw(&one, 1, 2, 3), draw(&one, 2, 2, 3));
+    // The step counts by its low 32 bits.
+    assert_eq!(draw(&one, 1, 2, 3), draw(&one, 1, (7 << 32) | 2, 3));
     // From a share, the same.
     let share = one.storage_binding()?.share();
     assert_eq!(share.random().draw(1, TickIndex(2), 3), draw(&two, 1, 2, 3));

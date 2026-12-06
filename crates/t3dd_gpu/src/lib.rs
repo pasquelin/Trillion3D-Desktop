@@ -80,16 +80,17 @@ mod tape {
 mod test_support;
 mod watch;
 
+pub use backend::objects::{EpochHold, GrowthRefusal, ServiceNote};
 pub use backend::{
     BackendOptions, BatchKind, BatchList, ChainImage, CopiedOutput, CreateRequest, DeviceBackend,
     DeviceOptions, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc, DisplayLinkSink,
     EncodeReport, FinalPath, FinalStep, Footprint, FrameRateRange, GpuBackend, HdrMetadata,
-    KeptBatch, KeptEntry, KeptStale, LinkUpdate, MemoryReading, NativeBatch, NativePlacement,
-    NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, OutputLastWrite, PresentMode,
-    PresentedKind, PresentedTime, ReadRingId, Realization, RegionOutcome, Released, ResourceDesc,
-    RuntimeConstraints, RuntimeImages, SkipReason, SlotRead, SubmitBackend, SurfaceBackend,
-    SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking, SurfaceTarget,
-    SurfaceWindow, TargetTime, WaitOutcome, WindowKind,
+    HeadCuts, KeptBatch, KeptEntry, KeptStale, LinkUpdate, MemoryReading, NativeBatch,
+    NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, OutputLastWrite,
+    PresentMode, PresentedKind, PresentedTime, ReadRingId, Realization, RegionOutcome, Released,
+    ResourceDesc, RuntimeConstraints, RuntimeImages, SkipReason, SlotRead, SubmitBackend,
+    SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking,
+    SurfaceTarget, SurfaceWindow, TargetTime, WaitOutcome, WindowKind,
 };
 pub use binding::{
     SamplerAddress, SamplerDesc, SamplerFilter, SamplerId, ViewDesc, ViewId, ViewResource,
@@ -155,7 +156,9 @@ pub use settings::watch::{
 pub use submit::{BackgroundState, BackgroundSubmit, BackgroundTicket, SubmitTask};
 pub use surface::{DisplayLinkControl, GpuSurface, MainThreadToken, PresentTicket, SurfaceImage};
 pub use system::{AdapterChange, AdapterChoice, GpuSystem};
-pub use tape::cut::{AccessMask, Layout, StageMask, SubresourceRange, SyncCut, read_cuts};
+pub use tape::cut::{
+    AccessMask, Layout, PassKinds, StageMask, SubresourceRange, SyncCut, read_cuts,
+};
 pub use tape::format::{
     AccelBuild, BufferCopy, BufferRange, BufferRef, BufferTexels, CHANNELS, ColorAttachment,
     CommandWords, CopyKind, DepthAttachment, DrawArgs, EXTENT_AXES, GROUP_AXES, HandleKind,
@@ -167,3 +170,4 @@ pub use tape::recorder::{
     CommandTape, DeclaredAccess, DeclaredAccesses, PassHeader, PassKind, PassRecorder, PassRegion,
     TapeChunks, TapeReader,
 };
+pub use watch::ReserveCount;

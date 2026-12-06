@@ -64,7 +64,7 @@ fn step_of(changes: &mut [f64]) -> Option<f64> {
     changes.sort_by(f64::total_cmp);
     let smallest = *changes.first()?;
     let single = &changes[..changes.partition_point(|c| *c <= smallest * ONE_STEP_FACTOR)];
-    Some(single.iter().sum::<f64>() / single.len() as f64)
+    Some(crate::mean(single))
 }
 
 #[cfg(test)]

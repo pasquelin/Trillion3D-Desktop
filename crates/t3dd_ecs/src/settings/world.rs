@@ -1,7 +1,9 @@
 //! The settings of the world that the merged code reads (docs/design/ecs.md §9, amendment 25
 //! points 1, 4, 5 and 7): the chunks, the table of the entities, the application of the
-//! deferred changes, the structure log, the archetypes, the events, the authority and the
-//! depth of the walk for references, a build setting. Each is declared once, here, its
+//! deferred changes, the structure log, the archetypes, the events, the authority, and three
+//! build settings: the depth of the walk for references, the room of the verdicts kept by
+//! a judgment (docs/design/ecs.md amendment 34 point 11) and the size of the cache of the
+//! deferred writer (amendment 34 point 6). Each is declared once, here, its
 //! default and its bounds in its attributes: `EcsRules` is made from these sets
 //! (`EcsRules::from_settings`), never from a number of its own.
 //!
@@ -37,8 +39,11 @@ pub const REFERENCE_DEPTH_DEFAULT: u64 = 16;
 pub const REFERENCE_DEPTH_LEAST: u64 = 1;
 
 /// Setting bound (ecs.deferred.reference_depth): the deepest walk. The walk answers each
-/// description once, so its cost grows with the count of distinct types; this depth bounds
-/// its stack only (docs/design/ecs.md amendment 25 points 23 and 27).
+/// description once, so its cost grows with the count of distinct types. The depth bounds three
+/// things: the depth of the walk of the descriptions at the creation of the world, and, during
+/// a step, the composites a judgment enters and the chain of containers it follows; past it, a
+/// part « may hold one »: a walk more, never a wrong answer (docs/design/ecs.md amendment 25
+/// points 23 and 27, amendment 34 point 10).
 pub const REFERENCE_DEPTH_MOST: u64 = 32;
 
 /// The build setting `ecs.deferred.reference_depth`, read once, at compile time.
@@ -53,6 +58,52 @@ const REFERENCE_DEPTH_SETTING: BuildSetting = build_setting!(
 /// The depth this build was compiled with: the build setting `ecs.deferred.reference_depth`,
 /// a count of levels, read as a `u32` (a most value past it would stop the compilation).
 pub const REFERENCE_DEPTH: u32 = REFERENCE_DEPTH_SETTING.value_u32();
+
+// ----- the build setting of the room of the verdicts of a judgment ------------------------
+
+/// Setting default (ecs.deferred.judged_room): how many verdicts a judgment of a value keeps
+/// when the build says nothing.
+pub const JUDGED_ROOM_DEFAULT: u64 = 16;
+
+/// Setting bound (ecs.deferred.judged_room): the smallest room, one verdict.
+pub const JUDGED_ROOM_LEAST: u64 = 1;
+
+/// Setting bound (ecs.deferred.judged_room): the largest room. Each verdict kept is looked at
+/// for each description judged, and holds 16 bytes of the stack: 1 KiB at this bound.
+pub const JUDGED_ROOM_MOST: u64 = 64;
+
+/// The build setting `ecs.deferred.judged_room`, read once, at compile time: the replacement
+/// of the references sizes the verdicts it keeps by it (`deferred::values::JUDGED_ROOM`).
+pub(crate) const JUDGED_ROOM_SETTING: BuildSetting = build_setting!(
+    "ecs.deferred.judged_room",
+    "T3DD_ECS_DEFERRED_JUDGED_ROOM",
+    JUDGED_ROOM_DEFAULT,
+    JUDGED_ROOM_LEAST,
+    JUDGED_ROOM_MOST
+);
+
+// ----- the build setting of the cache of the deferred writer -------------------------------
+
+/// Setting default (ecs.deferred.cached_types): how many types of value a deferred writer
+/// keeps at hand when the build says nothing.
+pub const CACHED_TYPES_DEFAULT: u64 = 8;
+
+/// Setting bound (ecs.deferred.cached_types): the smallest cache, one type.
+pub const CACHED_TYPES_LEAST: u64 = 1;
+
+/// Setting bound (ecs.deferred.cached_types): the largest cache. Each record compares every
+/// entry before a hashed search; past this, the comparisons cost more than the search.
+pub const CACHED_TYPES_MOST: u64 = 32;
+
+/// The build setting `ecs.deferred.cached_types`, read once, at compile time: the deferred
+/// writer sizes its cache by it (`deferred::writer::CACHED_TYPES`).
+pub(crate) const CACHED_TYPES_SETTING: BuildSetting = build_setting!(
+    "ecs.deferred.cached_types",
+    "T3DD_ECS_DEFERRED_CACHED_TYPES",
+    CACHED_TYPES_DEFAULT,
+    CACHED_TYPES_LEAST,
+    CACHED_TYPES_MOST
+);
 
 // ----- the facts and the settings the rules read --------------------------------------------
 
@@ -154,8 +205,9 @@ pub const LOG_BYTES_MOST: u64 = 4_294_967_296;
 pub struct EcsChunkSettings {
     /// The target size of a chunk: the greatest power of two at or below `l1_fraction` times
     /// the first-level data cache of the level of the frame workers, between one page and
-    /// the upper bound of the setting. 64 KiB on a cache of 128 KiB, 16 KiB on one of 32 or
-    /// 48 KiB. Taken by the archetypes created after it changes; the others keep their chunks.
+    /// the upper bound of the setting, and never under the start of its range. 64 KiB on a
+    /// cache of 128 KiB, 16 KiB on one of 32 or 48 KiB. Taken by the archetypes created after
+    /// it changes; the others keep their chunks.
     #[reflect(range(t3dd_alloc::FALLBACK_PAGE_BYTES..=1_048_576), unit = "bytes")]
     #[setting(default = derived(chunk_target_bytes_setting_rule,
                                 reads = ["cpu.levels", "memory.page_bytes", "ecs.chunk.l1_fraction", "ecs.chunk.unread_l1d_bytes"]),
@@ -439,14 +491,33 @@ pub struct EcsChangeSettings {
 #[reflect(name = "ecs.deferred_settings", version = 1, default)]
 #[settings(domain = "ecs.deferred", group = none)]
 pub struct EcsDeferredSettings {
-    /// The deepest a description is walked for a reference to an entity: deeper, a type is
-    /// said to hold one and its values are walked, never a wrong answer, only a walk more.
+    /// The deepest a description is walked for a reference to an entity, at the creation of the
+    /// world; and, during a step, the most composites a judgment enters and the longest chain
+    /// of containers it follows. Past it, a type or a part is said to hold one and its values
+    /// are walked: never a wrong answer, only a walk more.
     #[reflect(range(REFERENCE_DEPTH_LEAST..=REFERENCE_DEPTH_MOST), unit = "count(levels)")]
     #[setting(default = REFERENCE_DEPTH_DEFAULT, machine = none,
               origin = "reasoning: the descriptions of the components nest a few levels; past 16, the cost is one walk of the values more",
               writer = author,
               takes_effect = build(reason = "the walk of the descriptions reads the depth compiled in, never a setting of a world"))]
     pub reference_depth: u64,
+    /// How many verdicts a judgment of a value keeps, during a step, for the descriptions it
+    /// already judged: too small, a judgment more, never a wrong answer.
+    #[reflect(range(JUDGED_ROOM_LEAST..=JUDGED_ROOM_MOST), unit = "count(verdicts)")]
+    #[setting(default = JUDGED_ROOM_DEFAULT, machine = none,
+              origin = "to_measure: bench/ecs-structure (the case of wide fields: 10^5 creations per step of a type of 10, 20 and 40 fields of which one handle, a room of 4, 16 and 64, in ns per value placed); the room of today at the default of ecs.deferred.reference_depth, so nothing changes at the default; it holds the tests of 10 and 11 fields; it goes with the judgment during a step if a table of verdicts made with the world replaces it",
+              writer = author,
+              takes_effect = build(reason = "the room is an array of a fixed size on the stack of the replacement; a size read at run time would put it on the heap or at the most bound, a cost at each value"))]
+    pub judged_room: u64,
+    /// How many types of value a deferred writer keeps at hand, their keys for the task and
+    /// their queues for the block: past them, a type is searched again, never a wrong answer,
+    /// only a search more.
+    #[reflect(range(CACHED_TYPES_LEAST..=CACHED_TYPES_MOST), unit = "count(types)")]
+    #[setting(default = CACHED_TYPES_DEFAULT, machine = none,
+              origin = "to_measure: bench/ecs-structure (the case of a mixed bundle: bundles of 3, 8, 9 and 17 types made again and again, caches of 4, 8 and 16 entries against the hashed search alone); eight types hold a usual bundle of creation (a placement, a shape, a few values of its own); past them, a record compares more type identities than a hashed search costs",
+              writer = author,
+              takes_effect = build(reason = "the entries are two arrays of a fixed size on the stack of the task; a size read at run time would put them on the heap or at the most bound, a cost at each record"))]
+    pub cached_types: u64,
 }
 
 // ----- the whole -------------------------------------------------------------------------
@@ -635,7 +706,7 @@ mod tests {
     use crate::entity::EntityHandle;
     use crate::entity::world::StorageBinding;
     use crate::registry::error::BorrowNow;
-    use crate::registry::rules::{RuleField, RulesApplied, rows_per_chunk_rule};
+    use crate::registry::rules::{RuleField, RulesApplied, rows_per_chunk_rule, test_facts};
     use crate::storage::Tail;
     use crate::{
         Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, GroupKey,
@@ -784,6 +855,8 @@ mod tests {
                 u64::from(defaults.events.retention_steps),
             ),
             ("ecs.deferred.reference_depth", REFERENCE_DEPTH_DEFAULT),
+            ("ecs.deferred.judged_room", JUDGED_ROOM_DEFAULT),
+            ("ecs.deferred.cached_types", CACHED_TYPES_DEFAULT),
         ];
         for (name, default) in unsigned {
             assert_eq!(
@@ -830,6 +903,18 @@ mod tests {
                 .decl()
                 .map(|setting| setting.name),
             Some(REFERENCE_DEPTH_SETTING.key())
+        );
+        assert_eq!(
+            EcsDeferredSettings::JUDGED_ROOM
+                .decl()
+                .map(|setting| setting.name),
+            Some(JUDGED_ROOM_SETTING.key())
+        );
+        assert_eq!(
+            EcsDeferredSettings::CACHED_TYPES
+                .decl()
+                .map(|setting| setting.name),
+            Some(CACHED_TYPES_SETTING.key())
         );
         Ok(())
     }
@@ -893,7 +978,7 @@ mod tests {
                 settings
                     .chunk
                     .write(EcsChunkSettings::TARGET_BYTES.field, &target)?;
-                Ok(EcsRules::from_settings(&settings, facts()))
+                Ok(EcsRules::from_settings(&settings, test_facts()))
             };
         let by_rule = resolved(&registry(machine_facts()?)?)?;
         assert_eq!(by_rule.chunk_target(), 64 * KIB_32);
@@ -1062,29 +1147,82 @@ mod tests {
         }
     }
 
+    /// The depth of the walk is the build setting `ecs.deferred.reference_depth`: the value a
+    /// build given the variable must have is worked out apart from what the setting resolved,
+    /// from the text the test reads itself, with the default and the bounds the crate
+    /// declares (checked first), by the one reading of a build setting (the default when
+    /// nothing is given, a bound for its word, else the number).
     #[test]
     fn the_depth_of_the_walk_is_the_build_setting() {
+        let setting = REFERENCE_DEPTH_SETTING;
+        assert_eq!(setting.key(), "ecs.deferred.reference_depth");
+        assert_eq!(setting.variable(), "T3DD_ECS_DEFERRED_REFERENCE_DEPTH");
+        assert_eq!(setting.default(), REFERENCE_DEPTH_DEFAULT);
         assert_eq!(
-            REFERENCE_DEPTH_SETTING.bounds(),
+            setting.bounds(),
             (REFERENCE_DEPTH_LEAST, REFERENCE_DEPTH_MOST)
         );
-        assert_eq!(u64::from(REFERENCE_DEPTH), REFERENCE_DEPTH_SETTING.value());
-        if option_env!("T3DD_ECS_DEFERRED_REFERENCE_DEPTH").is_none() {
-            assert_eq!(REFERENCE_DEPTH_SETTING.value(), REFERENCE_DEPTH_DEFAULT);
-        }
+        let expected = match BuildSetting::declare(
+            setting.key(),
+            setting.variable(),
+            option_env!("T3DD_ECS_DEFERRED_REFERENCE_DEPTH"),
+            setting.default(),
+            setting.bounds(),
+        ) {
+            Ok(declared) => declared.value(),
+            Err(refusal) => panic!("{}", refusal.message().as_str()),
+        };
+        assert_eq!(u64::from(REFERENCE_DEPTH), expected);
     }
 
-    /// The facts of a machine of a cache of 128 KiB, of pages of 4 KiB.
-    fn facts() -> EcsFacts {
-        EcsFacts {
-            l1d_bytes: Some(128 * KIB_32),
-            page_bytes: 4 * KIB_32,
-            allowed_bytes: 16 * GIB,
-            returns_to_system: true,
-            memory_budget_bytes: 8 * GIB,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        }
+    /// The room of the verdicts of a judgment is the build setting `ecs.deferred.judged_room`,
+    /// worked out as the depth of the walk is (above).
+    #[test]
+    fn the_judged_room_is_the_build_setting() {
+        let setting = JUDGED_ROOM_SETTING;
+        assert_eq!(setting.key(), "ecs.deferred.judged_room");
+        assert_eq!(setting.variable(), "T3DD_ECS_DEFERRED_JUDGED_ROOM");
+        assert_eq!(setting.default(), JUDGED_ROOM_DEFAULT);
+        assert_eq!(setting.bounds(), (JUDGED_ROOM_LEAST, JUDGED_ROOM_MOST));
+        let expected = match BuildSetting::declare(
+            setting.key(),
+            setting.variable(),
+            option_env!("T3DD_ECS_DEFERRED_JUDGED_ROOM"),
+            setting.default(),
+            setting.bounds(),
+        ) {
+            Ok(declared) => declared.value(),
+            Err(refusal) => panic!("{}", refusal.message().as_str()),
+        };
+        assert_eq!(
+            u64::try_from(crate::deferred::values::JUDGED_ROOM).ok(),
+            Some(expected)
+        );
+    }
+
+    /// The size of the cache of the deferred writer is the build setting
+    /// `ecs.deferred.cached_types`, worked out as the depth of the walk is (above).
+    #[test]
+    fn the_cache_size_is_the_build_setting() {
+        let setting = CACHED_TYPES_SETTING;
+        assert_eq!(setting.key(), "ecs.deferred.cached_types");
+        assert_eq!(setting.variable(), "T3DD_ECS_DEFERRED_CACHED_TYPES");
+        assert_eq!(setting.default(), CACHED_TYPES_DEFAULT);
+        assert_eq!(setting.bounds(), (CACHED_TYPES_LEAST, CACHED_TYPES_MOST));
+        let expected = match BuildSetting::declare(
+            setting.key(),
+            setting.variable(),
+            option_env!("T3DD_ECS_DEFERRED_CACHED_TYPES"),
+            setting.default(),
+            setting.bounds(),
+        ) {
+            Ok(declared) => declared.value(),
+            Err(refusal) => panic!("{}", refusal.message().as_str()),
+        };
+        assert_eq!(
+            u64::try_from(crate::deferred::CACHED_TYPES).ok(),
+            Some(expected)
+        );
     }
 
     /// A world of the module `glow`, made of `settings`.
@@ -1093,7 +1231,7 @@ mod tests {
         types.declare(&GLOW_TYPES);
         World::new(
             &types.freeze()?,
-            &EcsRules::from_settings(settings, facts()),
+            &EcsRules::from_settings(settings, test_facts()),
         )
     }
 
@@ -1147,7 +1285,7 @@ mod tests {
         settings.chunk.target_bytes = *EcsChunkSettings::TARGET_BYTES_RANGE.start();
         let facts = EcsFacts {
             page_bytes: 16 * KIB_32,
-            ..facts()
+            ..test_facts()
         };
         let mut types = TypeRegistry::new();
         types.declare(&GLOW_TYPES);
@@ -1184,7 +1322,7 @@ mod tests {
 
     /// A world of the sparks and the rings, made of `settings`.
     fn ring_world(settings: &EcsSettings) -> Result<World, EcsError> {
-        ring_world_of(&EcsRules::from_settings(settings, facts()))
+        ring_world_of(&EcsRules::from_settings(settings, test_facts()))
     }
 
     /// A world of the sparks and the rings made with `rules`.
@@ -1339,7 +1477,7 @@ mod tests {
         }
         assert_eq!(world.status()?.tail_fragmented_warnings, 0);
         settings.archetype.warn_tail_min_bytes = EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_DEFAULT;
-        world.apply_rules(&EcsRules::from_settings(&settings, facts()))?;
+        world.apply_rules(&EcsRules::from_settings(&settings, test_facts()))?;
         assert!(kept_tails(&world)?.empty() >= settings.archetype.warn_tail_min_bytes);
         let mut closed = Ok(());
         let allocations =
@@ -1467,7 +1605,7 @@ mod tests {
     /// destroyed, once `running` was applied to it while it ran.
     fn kept_once_applied(made: &EcsSettings, running: &EcsSettings) -> Result<u64, EcsError> {
         let mut world = world_of(made)?;
-        world.apply_rules(&EcsRules::from_settings(running, facts()))?;
+        world.apply_rules(&EcsRules::from_settings(running, test_facts()))?;
         let spark = Spark { heat: 1.0 };
         let mut sparks = Vec::new();
         for _ in 0..1024 {
@@ -1520,7 +1658,7 @@ mod tests {
         running.entity.block_entries = *EcsEntitySettings::BLOCK_ENTRIES_RANGE.start();
         running.events.retention_steps = 4;
         running.authority.check = AuthorityCheck::Remote;
-        let applied = world.apply_rules(&EcsRules::from_settings(&running, facts()))?;
+        let applied = world.apply_rules(&EcsRules::from_settings(&running, test_facts()))?;
         // At once: the reserve of the columns (read in parallel by the nodes of `trim`), the
         // budget of a batch of a service, the log and its window, the threshold, the mode (no
         // graph is bound).
@@ -1619,7 +1757,7 @@ mod tests {
             before.events_retention_steps
         );
         // A refusal leaves the world whole.
-        let mut wrong = EcsRules::from_settings(&running, facts());
+        let mut wrong = EcsRules::from_settings(&running, test_facts());
         wrong.chunk_min_rows = 0;
         let whole = *world.rules();
         assert!(matches!(
@@ -1650,7 +1788,7 @@ mod tests {
         let mut running = made.clone();
         running.authority.check = AuthorityCheck::Remote;
         running.chunk.spare_per_column = 3;
-        let rules = EcsRules::from_settings(&running, facts());
+        let rules = EcsRules::from_settings(&running, test_facts());
         let share = world.storage_binding()?.share();
         let applied = world.apply_rules(&rules)?;
         assert!(applied.at_graph_reload.contains(RuleField::AuthorityCheck));
@@ -1699,7 +1837,7 @@ mod tests {
         let mut world = world_of(&made)?;
         let mut running = made.clone();
         running.authority.check = AuthorityCheck::Remote;
-        let rules = EcsRules::from_settings(&running, facts());
+        let rules = EcsRules::from_settings(&running, test_facts());
         let bound = world.storage_binding()?.share();
         world.apply_rules(&rules)?;
         assert!(
@@ -1766,7 +1904,7 @@ mod tests {
             Ok(())
         };
         // The cache read: the share of it a chunk aims at.
-        let by_rule = EcsRules::with_rules(facts());
+        let by_rule = EcsRules::with_rules(test_facts());
         let mut world = ring_world_of(&by_rule)?;
         let mut quarter = by_rule;
         quarter.chunk_l1_fraction /= 2.0;
@@ -1779,7 +1917,7 @@ mod tests {
         // The cache unknown: the size that stands for it.
         let unknown = EcsRules::with_rules(EcsFacts {
             l1d_bytes: None,
-            ..facts()
+            ..test_facts()
         });
         let mut world = ring_world_of(&unknown)?;
         let mut wider = unknown;
@@ -1815,7 +1953,7 @@ mod tests {
         both(&world, None)?;
         let mut running = made.clone();
         running.authority.check = AuthorityCheck::Remote;
-        let rules = EcsRules::from_settings(&running, facts());
+        let rules = EcsRules::from_settings(&running, test_facts());
         // A mode received while a graph is bound waits.
         let bound = world.storage_binding()?.share();
         world.apply_rules(&rules)?;
@@ -1827,7 +1965,7 @@ mod tests {
         assert_eq!(world.authority_check(), AuthorityCheck::Remote);
         // Waiting again, then replaced by a direct call.
         let bound = world.storage_binding()?.share();
-        world.apply_rules(&EcsRules::from_settings(&made, facts()))?;
+        world.apply_rules(&EcsRules::from_settings(&made, test_facts()))?;
         both(&world, Some(AuthorityCheck::Off))?;
         drop(bound);
         world.set_authority_check(AuthorityCheck::Remote)?;
@@ -1878,7 +2016,7 @@ mod tests {
         let window = world.log_window;
         let mut running = made.clone();
         running.log.retained_ticks = Some(window.saturating_mul(2));
-        let rules = EcsRules::from_settings(&running, facts());
+        let rules = EcsRules::from_settings(&running, test_facts());
         let start = world.version().0.saturating_add(1);
         world.open_step(
             VersionRange {
@@ -1910,7 +2048,7 @@ mod tests {
         let mut running = made.clone();
         running.authority.check = AuthorityCheck::Remote;
         let bound = world.storage_binding()?.share();
-        world.apply_rules(&EcsRules::from_settings(&running, facts()))?;
+        world.apply_rules(&EcsRules::from_settings(&running, test_facts()))?;
         assert_eq!(
             world.status()?.authority_check_waiting,
             Some(AuthorityCheck::Remote)
@@ -1935,7 +2073,7 @@ mod tests {
         let mut running = made.clone();
         running.chunk.target_bytes *= 2;
         running.log.retained_ticks = Some(world.log_window.saturating_mul(8));
-        let rules = EcsRules::from_settings(&running, facts());
+        let rules = EcsRules::from_settings(&running, test_facts());
         let cells = world.cells.clone();
         let borrowed = cells.archetypes()?;
         assert_eq!(world.apply_rules(&rules).err(), Some(EcsError::Busy));
@@ -1955,7 +2093,7 @@ mod tests {
         let before = world.log_window;
         let mut running = made.clone();
         running.log.retained_backlog_factor = made.log.retained_backlog_factor.saturating_add(1);
-        let rules = EcsRules::from_settings(&running, facts());
+        let rules = EcsRules::from_settings(&running, test_facts());
         let applied = world.apply_rules(&rules)?;
         assert!(applied.now.contains(RuleField::LogRetainedBacklogFactor));
         let window = rules
@@ -2044,7 +2182,7 @@ mod tests {
         let mut running = made.clone();
         running.chunk.spare_per_column = 2;
         running.log.retained_ticks = Some(*EcsLogSettings::RETAINED_TICKS_RANGE.start());
-        let rules = EcsRules::from_settings(&running, facts());
+        let rules = EcsRules::from_settings(&running, test_facts());
         assert!(rules.log_window() < world.log_window);
         let mut applied = Ok(RulesApplied::default());
         let allocations =
@@ -2107,7 +2245,7 @@ mod tests {
         let (_, kept) = allocations_of_steps(&mut world, made_spark, first.saturating_mul(2))?;
         let mut running = made.clone();
         running.log.retained_ticks = Some(first.saturating_mul(2));
-        world.apply_rules(&EcsRules::from_settings(&running, facts()))?;
+        world.apply_rules(&EcsRules::from_settings(&running, test_facts()))?;
         let grown = world.log_window;
         assert_eq!(grown, first.saturating_mul(2));
         let (allocations, _) = allocations_of_steps(&mut world, kept, grown.saturating_mul(2))?;
@@ -2131,11 +2269,11 @@ mod tests {
     /// read, a size by the rule on the cache unknown (amendment 25 point 34 (e)).
     #[test]
     fn the_chunk_size_resolved_once_is_the_one_the_rule_gives() -> Outcome {
-        let given = EcsRules::from_settings(&EcsSettings::default(), facts());
-        let by_rule = EcsRules::with_rules(facts());
+        let given = EcsRules::from_settings(&EcsSettings::default(), test_facts());
+        let by_rule = EcsRules::with_rules(test_facts());
         let unknown = EcsRules::with_rules(EcsFacts {
             l1d_bytes: None,
-            ..facts()
+            ..test_facts()
         });
         assert!(!unknown.chunk_rule_read_the_cache());
         for rules in [given, by_rule, unknown] {
@@ -2157,7 +2295,7 @@ mod tests {
     /// `RulesApplied` does not name it; a size given stays given (amendment 25 point 34 (d)).
     #[test]
     fn a_chunk_size_left_to_the_rule_stays_so() -> Outcome {
-        let by_rule = EcsRules::with_rules(facts());
+        let by_rule = EcsRules::with_rules(test_facts());
         assert_eq!(by_rule.chunk_target_bytes, None);
         let mut world = ring_world_of(&by_rule)?;
         // The copies the registry publishes: the chunks as the rule resolves them, the events
@@ -2165,7 +2303,7 @@ mod tests {
         let chunk = EcsSettings::of_rules(&by_rule).chunk;
         let events = EcsEventsSettings { retention_steps: 4 };
         let copies: [&dyn SettingSetValue; 2] = [&chunk, &events];
-        let drawn = EcsSettings::rules_of_copies(&by_rule, facts(), copies.into_iter())?;
+        let drawn = EcsSettings::rules_of_copies(&by_rule, test_facts(), copies.into_iter())?;
         assert_eq!(drawn.chunk_target_bytes, None);
         let applied = world.apply_rules(&drawn)?;
         assert!(!applied.fields().contains(RuleField::ChunkTargetBytes));
@@ -2176,14 +2314,14 @@ mod tests {
             chunk_target_bytes: Some(by_rule.chunk_target()),
             ..by_rule
         };
-        let drawn = EcsSettings::rules_of_copies(&given, facts(), copies.into_iter())?;
+        let drawn = EcsSettings::rules_of_copies(&given, test_facts(), copies.into_iter())?;
         assert_eq!(drawn.chunk_target_bytes, given.chunk_target_bytes);
         // A copy that gives another size gives it.
         let mut other = chunk.clone();
         other.target_bytes = by_rule.chunk_target().saturating_mul(2);
         let drawn = EcsSettings::rules_of_copies(
             &by_rule,
-            facts(),
+            test_facts(),
             [&other as &dyn SettingSetValue].into_iter(),
         )?;
         assert_eq!(drawn.chunk_target_bytes, Some(other.target_bytes));
@@ -2204,16 +2342,16 @@ mod tests {
         running.archetype.warn_tail_min_bytes = 0;
         running.events.retention_steps = 4;
         running.authority.check = AuthorityCheck::Remote;
-        let rules = EcsRules::from_settings(&running, facts());
+        let rules = EcsRules::from_settings(&running, test_facts());
         // Read back from the rules alone: the same rules.
         let back = EcsSettings::of_rules(&rules);
-        assert_eq!(EcsRules::from_settings(&back, facts()), rules);
+        assert_eq!(EcsRules::from_settings(&back, test_facts()), rules);
         // A copy of a set written over them: its fields, and only them, move.
         let mut values = EcsSettings::of_rules(&rules);
         let mut chunk = running.chunk.clone();
         chunk.spare_per_column = 5;
         assert!(values.take_copy(&chunk)?);
-        let drawn = EcsRules::from_settings(&values, facts());
+        let drawn = EcsRules::from_settings(&values, test_facts());
         assert_eq!(drawn.chunk_spare_per_column, 5);
         assert_eq!(
             EcsRules {
@@ -2226,8 +2364,8 @@ mod tests {
     }
 
     /// A new rate of the track moves the step the budget of the batches of a service is drawn
-    /// from (`deferred/batch.rs` reads it at each batch), and the window `auto` of the log
-    /// (amendment 25 point 2, `frame.md` amendment 11).
+    /// from (the budget itself is checked by `the_budget_of_a_batch_follows_the_step_taken`),
+    /// and the window `auto` of the log (amendment 25 point 2, `frame.md` amendment 11).
     #[test]
     fn step_rate_change_moves_the_step_and_the_window() -> Outcome {
         let mut world = world_of(&EcsSettings::default())?;
