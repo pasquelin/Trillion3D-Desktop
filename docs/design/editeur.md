@@ -1482,6 +1482,46 @@ La ligne E1b du §14.1 renvoie à ce point ; son critère de fin gagne les cinq 
 
 **Point 4 — ce que le code a fixé en plus.** (a) **Dépendances neuves de l'éditeur** : pour inscrire leurs réglages (point 2), `t3dd_module`, `t3dd_gpu`, `t3dd_input`, `t3dd_link` et `t3dd_mcp` (celle-ci sans ses options par défaut, donc sans serveur) : l'éditeur n'en appelle que les déclarations (`ModuleDefinition::declare`), jamais `prepare` : aucun appareil, aucun fil ; et l'option `NSRange` d'`objc2-foundation`, pour la lecture bornée du presse-papiers. Elles remplacent la phrase « aucune dépendance neuve » pour ce lot. (b) **Les modules d'inscription** suivent ce que fait le moteur (le module qui déclare le jeu), non le seul préfixe du domaine. (c) **La ligne « Taille du texte »** écrit `controls.text.scale` dans le registre ; ses bornes et son pas viennent du réglage. (d) **`--icons` et `--icon-bytes`** sont bornés à la lecture de la ligne de commande par la plage déclarée de `controls.text.cache_icons` et `cache_icon_bytes` : une valeur hors plage est refusée avec un message qui la nomme (`--icon-bytes 4096` l'est). (e) **La barre de titre** : quand la sonde du système échoue, sa hauteur retombe sur celle de macOS (28 points, barre standard d'une fenêtre à titre sans barre d'outils), et les boutons restent où la plateforme les met. (f) **La fenêtre des réglages** range chaque domaine sur sa page, les bornes des caches du texte dans la section « Mémoire du texte », et grise avec sa raison une ligne qui n'a pas d'effet dans l'éditeur.
 
+### Amendement 4 — ce que le lot E2 a fixé dans les réglages (2026-12-06, brouillon)
+
+| | |
+|---|---|
+| **Écrit par** | l'implémenteur du lot E2, à la demande de l'agent qui conduit (ses décisions du 2026-12-06, DEC-090, DEC-277) |
+| **Nature** | amendement de précision ; **aucune promesse n'est retirée** (DEC-264) ; aucun `unsafe` |
+| **Validé par** | à valider par DEC-233 |
+
+**Point 1 — un nom, jamais deux.** À la table « Réglages » du §9 : la ligne `editor.tooltip.delay_ms` se lit
+`controls.look.tooltip_delay_ms` (déclaré au lot E1, le même délai) ; `editor.look.accent` se lit
+`controls.look.accent`. Aucun des deux n'est déclaré une seconde fois.
+
+**Point 2 — l'apparence de la fenêtre.** `editor.look.theme` (choix `dark`, `light`, `system` : l'apparence du
+système, lue au démarrage), `editor.look.density` (`comfortable`, `compact`) et `editor.look.reduce_motion`
+(`system` par défaut : l'option d'accessibilité du système, lue au démarrage ; `on` ou `off`, réglés à la main,
+passent avant). Les valeurs du thème clair et de la densité compacte vivent dans `t3dd_controls`, chacune son
+réglage : `controls.look_light.*` (`trillion3d-interface.md` §2.1 à §2.3 ; une couleur que la charte ne redit
+pas garde sa valeur sombre) et `controls.look_compact.*` (§2.7, et 388 et 268 de l'amendement 2, point 5).
+`LookValues::themed` les pose sur le `Look`. Un accent choisi par la personne dérive sa famille comme l'éditeur
+web (`src/shared/domain/color.ts`, commit `7a9fe9d0`) : le texte posé dessus, le survol, la ligne choisie, par le
+contraste de WCAG 2.2 ; les deux valeurs du web sont des réglages (`controls.look.accent_hover_step`,
+`controls.look.hover_seen_ratio`, avec `controls.look.accent_soft_share`). Le `Look` porte `reduce_motion`, le
+seul point de passage des transitions (il n'y en a aucune aujourd'hui) ; un essai le tient. Les quatre lignes
+d'exemple de la page Apparence écrivent leur réglage et le montrent, la ligne de la langue écrit
+`editor.language`.
+
+**Point 3 — les réglages ajoutés en codant.** `editor.view.threads_most` et `editor.view.bands_per_thread` (la
+règle de `editor.view.bands` quand il vaut 0) ; les six réglages `preview.*` deviennent `editor.*`
+(`most_boxes`, `growth`, `wheel_rows`, `key_turn`, `key_steps`, `log_lines`) ; `editor.window.default_size_pt`
+est un domaine de deux réglages, `.width` et `.height` (un couple n'est pas un type de réglage). Les commandes
+de la caméra refusent une distance au-delà de `editor.camera.travel_most_m` par le code `preview.too_far` (au
+pas 2, `editor.too_far`).
+
+**Point 4 — le grisé.** La fenêtre des réglages grise, avec sa raison, toute ligne d'un ensemble du moteur que
+l'éditeur ne lit pas (tous sauf ceux du registre, de l'éditeur et des composants) ; les ensembles de l'outil
+`t3dd_project` restent dans `LEFT_OUT` jusqu'à la demande du §13.5.
+
+**Ce qui reste au pas 5**, comme le §2 le disait déjà : `editor.region` (EX-40) et `editor.layout.save_delay_ms`
+(EX-22).
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
