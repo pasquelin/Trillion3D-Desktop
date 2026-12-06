@@ -668,12 +668,58 @@ It checks the rules the crates of the workspace keep between them:
 - no member depends on a crate the maintainer refuses, and only `t3dd_math` depends on
   the maths crates;
 - every entry of `[workspace.dependencies]` is cited by a design;
+- the option `test-support` of a crate is asked only from `[dev-dependencies]`, and turns on
+  nothing;
 - the graph of each game of the workspace;
 - no Cargo configuration file replaces crates through its `paths` key;
 - one stable compiler for the whole workspace.
 
 Dependencies of every kind are looked at, normal, build and development: a test that
 reaches up one layer couples two crates as surely as the library does.
+
+The one exception to the rule of cycles is the dependency of tests of a crate on itself that turns on its option
+`test-support` and nothing else, written with the crate's own name, never renamed:
+
+```toml
+[dev-dependencies]
+t3dd_command = { path = ".", features = ["test-support"] }
+```
+
+It is how the crate's integration tests (`tests/`) reach the aids it shares with the tests of
+other crates, and it is not a cycle. The same dependency renamed (Cargo ignores it then), or
+turning on another feature, or not of tests, is a cycle.
+
+### The option `test-support`
+
+The aids the tests of several crates share (a constructor, a stand-in, a counter) live once, in
+the crate that owns the types they make, behind an option `test-support` and the debug
+assertions:
+
+```toml
+[features]
+# For the tests of other crates only; a game shipped never has it.
+test-support = []
+```
+
+```
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
+```
+
+Another crate asks the option from its tests only:
+
+```toml
+[dev-dependencies]
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
+```
+
+So no build shipped holds an aid, even with the option turned on by mistake, since it has no
+debug assertions. The check refuses every other form: the option turned on by a declaration of
+`[dependencies]` or `[build-dependencies]`, whatever its platform (`test-support-outside-tests`);
+by a feature, of the crate itself (`default = ["test-support"]`) or of a dependency
+(`dep/test-support`, `dep?/test-support`) (`test-support-by-feature`); and an option
+`test-support` that turns on a dependency or a feature (`test-support-turns-on`). A declaration
+of `[target.'cfg(…)'.dev-dependencies]` is of tests.
 
 The layer of an engine crate is declared in three places that must agree:
 
@@ -760,6 +806,9 @@ list for the engine and for this check.
 | `cargo-paths-override` | a Cargo configuration file, in the workspace, above it or in the home of Cargo, sets the `paths` key | remove the key |
 | `second-toolchain-file` | a file other than the root's `rust-toolchain.toml` pins a compiler | remove it |
 | `unstable-feature-attribute` | a source of a member turns on a feature of a nightly compiler, `#![feature(…)]`, or under a condition, `#![cfg_attr(<cfg>, feature(…))]` | remove it: the workspace builds with the stable compiler |
+| `test-support-outside-tests` | a declaration of `[dependencies]` or `[build-dependencies]`, of any platform, turns on the option `test-support` of its dependency | ask it from `[dev-dependencies]` only |
+| `test-support-by-feature` | a feature turns on an option `test-support`: the crate's own (`default = ["test-support"]`, `foo = ["test-support"]`), or a dependency's (`dep/test-support`, `dep?/test-support`) | remove it from the feature, and ask the option from `[dev-dependencies]` |
+| `test-support-turns-on` | the option `test-support` of a crate turns on a dependency or a feature | declare it `test-support = []` |
 
 The command needs `Cargo.lock`, `tools/crates.tsv`, `docs/architecture/crates.md`, the
 designs of `docs/design/` and `docs/regles/04-stack-imposee.md`. If one is missing or
@@ -1084,7 +1133,14 @@ never more than the files; set it to `1` while a bench holds the machine, or giv
   parentheses and a cast;
 - the code of tests: an item marked `#[test]`, or `#[cfg(test)]` (and a `cfg` that holds only
   in tests, `all(test, …)`), and the files of a module of tests declared `#[cfg(test)] mod
-  name;`, with the folder of its own modules.
+  name;`, with the folder of its own modules;
+- the aids of the tests a crate shares with other crates, under
+  `#[cfg(any(test, all(feature = "test-support", debug_assertions)))]` (the two barriers in
+  either order), and under `#[cfg(any(test, feature = "test-support"))]`, the form of the
+  exceptions the rules of the project name (see the option `test-support` under
+  `dev.crate_graph.check`). The option alone, the two barriers without `test` in an `any`, another
+  name, or another barrier beside the option (`all(feature = "test-support", unix)`) leaves the
+  code checked.
 
 A number written between `::<…>` after a method or a function is in the position of an
 expression, and refused unless the list admits it: `v.as_chunks::<4>()` refuses the `4`, and
