@@ -60,6 +60,10 @@ pub(crate) struct CoreSink {
     pub(crate) pressure: Arc<PressureOut>,
     /// `engine.post_retry_us`, in nanoseconds, for the facade, which reads it at each refusal.
     pub(crate) post_retry: Arc<AtomicU64>,
+    /// The energy state passed to the scheduler last, followed on the facts.
+    pub(crate) energy: crate::tasks::EnergyFollower,
+    /// The passage of the pump, which passes a new energy state to the scheduler.
+    pub(crate) upkeep: Arc<crate::tasks::upkeep::UpkeepOut>,
 }
 
 /// `engine.post_retry_us` as `registry` resolves it, in nanoseconds.
@@ -70,6 +74,14 @@ pub(crate) fn post_retry_ns(registry: &SettingsRegistry) -> u64 {
 }
 
 impl CoreSettingsSink for CoreSink {
+    fn facts_moved(&mut self, registry: &SettingsRegistry) {
+        // Two reads of facts; a state that changed is deposited for the pump, which passes it
+        // to the scheduler off the image (`core.md` amendment 30 point 2 (d)).
+        if let Some(state) = self.energy.changed(registry.facts()) {
+            self.upkeep.deposit_energy(state);
+        }
+    }
+
     fn sets_changed(&mut self, sets: &[usize], registry: &SettingsRegistry) {
         let mut parts = ChangedParts::default();
         for &rank in sets {

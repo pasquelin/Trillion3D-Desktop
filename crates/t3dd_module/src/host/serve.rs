@@ -480,6 +480,7 @@ impl ModuleHost {
             settings.is_some() && self.board.counts.settings_missed.load(Ordering::Acquire);
         let mut sets_changed = missed;
         let mut facts_moved = false;
+        let mut generation_moved = false;
         if let Some(service) = settings.as_deref_mut() {
             let ranks = service.take_changed_sets();
             if !ranks.is_empty() {
@@ -487,7 +488,8 @@ impl ModuleHost {
                 self.ranks.extend_from_slice(ranks);
                 sets_changed = true;
             }
-            facts_moved = self.reads.moved(service.registry().facts_generation());
+            (generation_moved, facts_moved) =
+                self.reads.moved(service.registry().facts_generation());
         }
         let threads_wait = !self.waiting.is_empty();
         // A due held, or a look at a switch-on that waits: the clock is read once, here, and
@@ -507,6 +509,12 @@ impl ModuleHost {
             self.wait_due = None;
         }
         let had_work = had_work || look_due;
+        // The core is told the facts moved, before the modules and whether a module reads one.
+        if generation_moved
+            && let (Some(sink), Some(service)) = (&mut self.sink, settings.as_deref())
+        {
+            sink.facts_moved(service.registry());
+        }
         if !(had_work || sets_changed || facts_moved || threads_wait || due_passed) {
             return report;
         }
@@ -2651,5 +2659,102 @@ mod tests {
         assert_eq!(next_life(last - 1), Some(last));
         assert_eq!(next_life(last), None);
         assert_eq!(next_life(u32::MAX), None);
+    }
+
+    /// The facts the core sink is told moved: node S3 calls `facts_moved` once when the facts
+    /// of the registry moved, never when they did not (`core.md` amendment 30 point 2 (f)).
+    #[test]
+    fn facts_moved_reaches_the_core_sink() -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        use t3dd_base::{HostKind, HostProfile, ModuleName};
+        use t3dd_settings::{FactSet, FactValue, SettingsEntry};
+
+        use crate::host::test_kit::{empty_commands, host_values};
+
+        /// Counts the calls of `facts_moved`.
+        struct Counted(Arc<AtomicU32>);
+
+        impl crate::host::CoreSettingsSink for Counted {
+            fn sets_changed(
+                &mut self,
+                _sets: &[usize],
+                _registry: &t3dd_settings::SettingsRegistry,
+            ) {
+            }
+
+            fn facts_moved(&mut self, _registry: &t3dd_settings::SettingsRegistry) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let commands = empty_commands()?;
+        let mut builder =
+            t3dd_settings::SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        builder.declare_keys("modules", &[]);
+        builder.add_set(
+            ModuleName("module"),
+            crate::settings::ModuleStateSettings::DECL,
+        )?;
+        let (registry, _) = builder.freeze()?;
+        let compiler = registry.profile_compiler();
+        let mut service = t3dd_settings::commands::SettingsService::new(
+            registry,
+            compiler,
+            t3dd_command::CallSource::interface(1).id(),
+        );
+        let mut host = crate::host::ModuleHost::declare(
+            &[],
+            &[],
+            host_values(),
+            t3dd_base::MonotonicClock::start(),
+        )?;
+        let moved = Arc::new(AtomicU32::new(0));
+        host.set_core_settings(Box::new(Counted(Arc::clone(&moved))));
+        let types = t3dd_ecs::TypeRegistry::new().freeze()?;
+        let rules = t3dd_ecs::EcsRules::with_rules(t3dd_ecs::EcsFacts {
+            l1d_bytes: Some(128 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 16 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 8 << 30,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        });
+        let mut world = t3dd_ecs::World::new(&types, &rules)?;
+        let mut serve =
+            |host: &mut crate::host::ModuleHost,
+             service: &mut t3dd_settings::commands::SettingsService| {
+                let mut ctx = crate::contract::ServiceContext {
+                    track: t3dd_base::TrackId::from_raw(0),
+                    world: &mut world,
+                };
+                host.serve(
+                    &mut ctx,
+                    crate::host::ServeLent {
+                        settings: Some(service),
+                        budget: None,
+                    },
+                );
+            };
+        serve(&mut host, &mut service);
+        let first = moved.load(Ordering::Relaxed);
+        serve(&mut host, &mut service);
+        assert_eq!(
+            moved.load(Ordering::Relaxed),
+            first,
+            "no fact moved: not told"
+        );
+        let facts = FactSet::new().with("power.low_power_mode", FactValue::Bool(true));
+        service.apply(1, SettingsEntry::Facts(facts));
+        service.close_pass(&commands);
+        serve(&mut host, &mut service);
+        assert_eq!(
+            moved.load(Ordering::Relaxed),
+            first + 1,
+            "a fact moved: told once"
+        );
+        Ok(())
     }
 }

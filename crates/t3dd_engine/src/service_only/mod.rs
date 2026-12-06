@@ -47,8 +47,7 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PRESSURE};
 use t3dd_settings::{FactSet, FactValue, SettingSetDecl, SettingsEntry};
 use t3dd_tasks::{
-    Band, Scheduler, SchedulerHandle, TaskContext, TaskError, TaskEvents, TaskKind, TaskPayload,
-    TaskTraits, ThrottleEvents,
+    Band, Scheduler, SchedulerHandle, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits,
 };
 use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
 
@@ -63,7 +62,7 @@ use crate::settings::command::{CommandPlaySettings, CommandSettings};
 use crate::settings::foundation::{EngineSettings, LOT_BUDGET_US_HIGHEST, ServiceOnlySettings};
 use crate::settings::memory::PRESSURE_READING_OFF;
 use crate::settings::{memory_sets, resolved, task_sets};
-use crate::tasks::{EnergyFollower, SchedulerFacts, scheduler_config};
+use crate::tasks::{EnergyFollower, scheduler_config};
 
 /// What wakes the loop: the registry, a task of the service, the end of the server, the stop.
 /// A wake is a mark the loop takes before it sleeps, and an unpark: one that comes while the
@@ -336,9 +335,7 @@ pub struct ServiceOnlyLoop {
     pub(crate) stopped_by: Option<crate::ExitCause>,
     pub(crate) clock: MonotonicClock,
     pub(crate) waker: Arc<LoopWaker>,
-    pub(crate) throttle: ThrottleEvents,
-    pub(crate) task_events: TaskEvents,
-    pub(crate) facts: SchedulerFacts,
+    pub(crate) upkeep: crate::tasks::upkeep::SchedulerUpkeep,
     pub(crate) energy: EnergyFollower,
     pub(crate) pressure: PressureWatcher,
     pub(crate) next_pressure: Option<Nanos>,
@@ -533,10 +530,8 @@ impl ServiceOnlyLoop {
     /// The scheduler's side of a lot: its topics, the facts it gives back, a rereading of the
     /// topology asked or ended, the reading of the pressure when due.
     fn serve_scheduler(&mut self) {
-        let reading = self.scheduler.throttle_reading();
-        let _told = self.throttle.observe(&self.commands, &reading);
-        let _emitted = self.task_events.observe(&self.commands, &self.scheduler);
-        self.facts.changed(&reading, &mut self.pending_facts);
+        self.upkeep
+            .serve(&self.commands, &self.scheduler, &mut self.pending_facts);
         self.energy
             .follow(&self.scheduler, self.lent.service.registry().facts());
         if self.scheduler.take_reread_request() {

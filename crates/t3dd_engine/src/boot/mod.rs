@@ -44,7 +44,7 @@ use t3dd_settings::{
     SettingSetDecl, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry,
     VersionOut, value_before_freeze,
 };
-use t3dd_tasks::{Scheduler, SchedulerHandle, TASK_SET, TaskEvents, ThrottleEvents};
+use t3dd_tasks::{Scheduler, SchedulerHandle, TASK_SET};
 use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
 
 use self::arguments::{Launched, project_folder, read_arguments};
@@ -71,7 +71,7 @@ use crate::settings::foundation::EngineSettings;
 use crate::settings::memory::PRESSURE_READING_OFF;
 use crate::settings::{command_sets, foundation, inscribe_every_set, memory_sets, resolved};
 use crate::tasks::{
-    EnergyFollower, FIRST_SAME_LEVEL_RATIO, SchedulerFacts, scheduler_config, start_scheduler,
+    EnergyFollower, FIRST_SAME_LEVEL_RATIO, scheduler_config, start_scheduler,
     topology_after_freeze,
 };
 use crate::working::working_folder;
@@ -1157,8 +1157,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
     // The journal wakes the loop of this host asleep, until its hold is let go.
     journal_wake.set_waker(Waker::from(Arc::new(JournalWaker(Arc::clone(&waker)))));
     let service_loop = ServiceOnlyLoop {
-        throttle: ThrottleEvents::new(&commands),
-        task_events: TaskEvents::new(&commands, &scheduler),
+        upkeep: crate::tasks::upkeep::SchedulerUpkeep::new(&commands, &scheduler),
         commands,
         lent: Lent {
             service,
@@ -1179,7 +1178,6 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         stopped_by: None,
         clock,
         waker,
-        facts: SchedulerFacts::default(),
         energy,
         pressure,
         next_pressure,

@@ -3,6 +3,8 @@
 //! host without a track has none); the threads of the system; the energy state, and the facts it
 //! gives back to the registry, written only when they change.
 
+pub(crate) mod upkeep;
+
 use std::sync::Arc;
 
 use t3dd_base::{MonotonicClock, NanoDuration};
@@ -145,12 +147,20 @@ impl EnergyFollower {
 
     /// Passes the state the facts give when it changed.
     pub fn follow(&mut self, scheduler: &Scheduler, facts: &FactSet) {
+        if let Some(state) = self.changed(facts) {
+            scheduler.set_energy_state(&state);
+        }
+    }
+
+    /// The state the facts give, when it changed since the last call: two reads of facts, no
+    /// allocation when nothing changed. Who calls it passes the state to the scheduler.
+    pub fn changed(&mut self, facts: &FactSet) -> Option<EnergyState> {
         let (low_power, thermal) = power_of(facts);
         if (low_power, thermal) == (self.low_power, self.thermal) {
-            return;
+            return None;
         }
-        scheduler.set_energy_state(&energy_of(facts, &self.read));
         self.low_power = low_power;
         self.thermal = thermal;
+        Some(energy_of(facts, &self.read))
     }
 }

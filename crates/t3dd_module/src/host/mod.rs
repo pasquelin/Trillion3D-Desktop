@@ -98,6 +98,12 @@ pub trait CoreSettingsSink: Send {
     /// The sets of ranks `sets` changed, read in `registry`: writes of values only. What may
     /// make a thread or take the locks of the scheduler is handed to the facade, out of the lot.
     fn sets_changed(&mut self, sets: &[usize], registry: &SettingsRegistry);
+
+    /// The facts of `registry` moved (their generation changed): called by node S3 before the
+    /// modules are told, even when no module reads a fact. Nothing by default.
+    fn facts_moved(&mut self, registry: &SettingsRegistry) {
+        let _ = registry;
+    }
 }
 
 /// Where a module is in its steps.

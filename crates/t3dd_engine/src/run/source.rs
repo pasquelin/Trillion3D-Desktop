@@ -434,6 +434,8 @@ pub(crate) struct FacadeServices {
     retry_delay: Arc<AtomicU64>,
     /// The timers of the post again refused since the last post accepted.
     timers_refused: u32,
+    /// The passage of the pump of the scheduler, once the host has one: its facts for node S3.
+    pub(crate) upkeep: Option<Arc<crate::tasks::upkeep::UpkeepOut>>,
     /// For the tests: the next posts and timers refused.
     #[cfg(test)]
     trial: tests::FacadeTrial,
@@ -485,6 +487,7 @@ impl FacadeServices {
             retry_timer: None,
             retry_delay,
             timers_refused: 0,
+            upkeep: None,
             #[cfg(test)]
             trial: tests::FacadeTrial::default(),
         }
@@ -503,6 +506,23 @@ impl FacadeServices {
         self.pressure.stop();
         self.stop_retry();
         self.applying.stop();
+        if self.upkeep.is_some() {
+            crate::tasks::upkeep::stop_pump();
+        }
+    }
+
+    /// Posts the task of the pump of the scheduler, unless one is in flight or the stop began:
+    /// a refusal is tried again at the next return of a lot.
+    fn post_pump(&mut self) {
+        if self.stopping || self.upkeep.is_none() {
+            return;
+        }
+        #[cfg(test)]
+        if self.trial.refuse_pump() {
+            let _refused = crate::tasks::upkeep::post_pump_by(|| false);
+            return;
+        }
+        let _posted = crate::tasks::upkeep::post_pump(&self.scheduler);
     }
 
     /// The timer of the post again disarmed — a timer fallen disarms to nothing — and the mark
@@ -756,7 +776,10 @@ impl ServiceSource for FacadeServices {
         if word.contains(ModuleDemand::WORK) {
             demand = demand.with(ServiceDemand::MODULES);
         }
-        if word.contains(ModuleDemand::FACTS) || self.pressure.out().facts_waiting() {
+        if word.contains(ModuleDemand::FACTS)
+            || self.pressure.out().facts_waiting()
+            || self.upkeep.as_ref().is_some_and(|out| out.facts_waiting())
+        {
             demand = demand.with(ServiceDemand::FACTS);
         }
         if word.contains(ModuleDemand::TRIM_LEFT) {
@@ -815,6 +838,9 @@ impl ServiceSource for FacadeServices {
         if !self.stopping {
             self.pressure.follow(false);
         }
+        if host_back {
+            self.post_pump();
+        }
         // At the very end of the return that takes the host back: a bit raised from now on
         // wakes the conductor, one raised before is read by the cycle that follows this return.
         // The return of a lot of another track keeps the loan.
@@ -825,12 +851,20 @@ impl ServiceSource for FacadeServices {
 
     fn settings_entries(&mut self, track: TrackId, entries: &mut Vec<SettingsEntry>) {
         let out = self.pressure.out();
-        if self.main != Some(track) || !(self.board.facts_pending() || out.facts_waiting()) {
+        let pump = self
+            .upkeep
+            .as_ref()
+            .is_some_and(|upkeep| upkeep.facts_waiting());
+        if self.main != Some(track) || !(self.board.facts_pending() || out.facts_waiting() || pump)
+        {
             return;
         }
         let mut facts = FactSet::new();
         self.board.take_facts(&mut facts);
         out.take_facts(&mut facts);
+        if let Some(upkeep) = &self.upkeep {
+            upkeep.take_facts(&mut facts);
+        }
         entries.push(SettingsEntry::Facts(facts));
     }
 
@@ -860,6 +894,9 @@ impl ServiceSource for FacadeServices {
 impl Drop for FacadeServices {
     fn drop(&mut self) {
         self.stop_retry();
+        if self.upkeep.is_some() {
+            crate::tasks::upkeep::stop_pump();
+        }
     }
 }
 
@@ -919,6 +956,7 @@ mod tests {
     pub(super) struct FacadeTrial {
         pub(super) posts_refused: u32,
         pub(super) timers_refused: u32,
+        pub(super) pumps_refused: u32,
         pub(super) apply: Option<Arc<ApplyTrial>>,
     }
 
@@ -926,6 +964,12 @@ mod tests {
         pub(super) fn refuse_post(&mut self) -> bool {
             let refuse = self.posts_refused > 0;
             self.posts_refused = self.posts_refused.saturating_sub(1);
+            refuse
+        }
+
+        pub(super) fn refuse_pump(&mut self) -> bool {
+            let refuse = self.pumps_refused > 0;
+            self.pumps_refused = self.pumps_refused.saturating_sub(1);
             refuse
         }
 
@@ -1141,6 +1185,7 @@ mod tests {
             resolution_ns,
             journal_wake,
             modules,
+            energy,
             ..
         } = parts;
         let Some(mut host) = modules else {
@@ -1188,6 +1233,12 @@ mod tests {
         });
         let task_values = Arc::new(TaskValues::new());
         let post_retry = Arc::new(AtomicU64::new(post_retry_ns(registry)));
+        let upkeep = Arc::new(crate::tasks::upkeep::UpkeepOut::new(counter.handle.clone()));
+        crate::tasks::upkeep::start_pump(
+            Arc::clone(&commands),
+            Arc::clone(&scheduler),
+            Arc::clone(&upkeep),
+        );
         let sink = CoreSink {
             socle,
             commands,
@@ -1197,6 +1248,8 @@ mod tests {
             journal_file: Arc::new(AtomicBool::new(false)),
             pressure: Arc::clone(pressure.out()),
             post_retry: Arc::clone(&post_retry),
+            energy,
+            upkeep: Arc::clone(&upkeep),
         };
         let mut services = FacadeServices::new(
             host,
@@ -1208,6 +1261,7 @@ mod tests {
             post_retry,
         );
         services.main = Some(MAIN);
+        services.upkeep = Some(upkeep);
         serves_its_band(&services.scheduler);
         let conductor_thread = services
             .scheduler
@@ -1356,9 +1410,9 @@ mod tests {
         harness.services.give_back(bundle);
         assert!(board.take(ModuleDemand::WORK));
         board.raise(ModuleDemand::WORK);
-        assert_eq!(
-            harness.counter.wakes(before + 1),
-            before + 1,
+        // At least: the pump the return posted may wake the conductor for its facts too.
+        assert!(
+            harness.counter.wakes(before + 1) > before,
             "a bit raised once the host is back wakes"
         );
     }
@@ -1577,6 +1631,31 @@ mod tests {
         assert!(
             harness.compilation_ended(),
             "the graphs of the mode are carried"
+        );
+    }
+
+    /// The return of a lot of the main track posts the pump of the scheduler; a post refused
+    /// lowers its flag, so that the next return posts it again, and it runs (`core.md`
+    /// amendment 30 point 2 (c)).
+    #[test]
+    fn a_refused_upkeep_post_is_tried_again() {
+        let mut harness = harness();
+        harness.services.trial.pumps_refused = 1;
+        let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
+        harness.services.give_back(bundle);
+        assert!(
+            !crate::tasks::upkeep::pump_posted(),
+            "a post refused leaves no task in flight"
+        );
+        let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
+        harness.services.give_back(bundle);
+        let began = Instant::now();
+        while crate::tasks::upkeep::pump_posted() && began.elapsed() < MARGIN {
+            std::thread::sleep(LOOK);
+        }
+        assert!(
+            !crate::tasks::upkeep::pump_posted(),
+            "the post tried again ran and ended"
         );
     }
 

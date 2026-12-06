@@ -2105,3 +2105,52 @@ fn timers(registry: &Registry) -> Result<(u64, u64), String> {
     };
     Ok((read("timers_armed")?, read("timers_fired")?))
 }
+
+/// Whether the scheduler of `registry` says its background paused for the low power mode.
+fn paused_for_low_power(registry: &Registry) -> bool {
+    answer(registry, "task.status", "{}").is_some_and(|status| {
+        status["result"]["background_paused_for"]
+            .as_array()
+            .is_some_and(|reasons| reasons.iter().any(|reason| reason == "low_power"))
+    })
+}
+
+/// The energy follows the facts of the power in a host with a conductor (`core.md` amendment 30
+/// point 2 (d), (f)): a simulated low power mode reaches the scheduler, by node S3 and the pump,
+/// which pauses its background for it.
+#[test]
+fn energy_follows_simulated_power_facts_with_a_conductor() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (mut engine, lent, _) = watched(&project, &[]);
+    let driver = std::thread::spawn(move || {
+        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            wait_until(&lent, "the main track falls asleep", main_track_asleep)?;
+            if paused_for_low_power(&lent) {
+                return Err(String::from(
+                    "paused for the low power mode before it is simulated",
+                ));
+            }
+            call_asleep(
+                &lent,
+                "setting.fact.simulate",
+                r#"{"facts":[{"name":"power.low_power_mode","value":"true"}]}"#,
+            )?;
+            wait_until(
+                &lent,
+                "the background pauses for the low power mode",
+                paused_for_low_power,
+            )
+        }))
+        .unwrap_or_else(|_| Err(String::from("the driver failed")));
+        let _stop = lent.call(&mut person(), CallRequest::json("engine.stop", "{}"));
+        found
+    });
+    let run = engine
+        .run()
+        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
+    let found = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
+    let _report = engine.stop();
+    found.unwrap_or_else(|said| panic!("{said}"));
+}

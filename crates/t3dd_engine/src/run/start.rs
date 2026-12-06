@@ -43,6 +43,7 @@ use crate::boot::{StartParts, apply_facts, error};
 use crate::engine_commands::StopAsk;
 use crate::settings::foundation::EngineSettings;
 use crate::settings::resolved;
+use crate::tasks::upkeep::UpkeepOut;
 
 /// Fixed (format): the name of the main track, under which its settings per world resolve; the
 /// name of the main output is the same word.
@@ -192,6 +193,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         resolution_ns,
         memory_values,
         journal_wake,
+        energy,
         modules,
         status_board,
         pressure,
@@ -258,6 +260,14 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
     let task_values = Arc::new(TaskValues::new());
     let journal_file = Arc::new(AtomicBool::new(socle.holds_journal_file()));
     let post_retry = Arc::new(AtomicU64::new(post_retry_ns(service.registry())));
+    // The pump of the scheduler: a task of the service, posted at the return of the lots of
+    // service of the main track (`core.md` amendment 30 point 2 (c)).
+    let upkeep = Arc::new(UpkeepOut::new(conductor.wake_handle()));
+    crate::tasks::upkeep::start_pump(
+        Arc::clone(&commands),
+        Arc::clone(&scheduler),
+        Arc::clone(&upkeep),
+    );
     host.set_core_settings(Box::new(CoreSink {
         socle,
         commands: Arc::clone(&commands),
@@ -267,6 +277,8 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         journal_file: Arc::clone(&journal_file),
         pressure: Arc::clone(pressure.out()),
         post_retry: Arc::clone(&post_retry),
+        energy,
+        upkeep: Arc::clone(&upkeep),
     }));
     // The main world, and the recipe of generation 1 for it, compiled and bound off the frame.
     let registry = service.registry();
@@ -367,6 +379,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         pressure,
         post_retry,
     );
+    services.upkeep = Some(upkeep);
     services.main = Some(main);
     Ok(Engine {
         running: Some(Running {
