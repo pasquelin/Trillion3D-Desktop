@@ -3,17 +3,19 @@
 //! P27 and P28 of the audit; amendment 26 line 4 (e)).
 //!
 //! **Flat, and nothing at the opening that follows the capacity but the places of the objects.**
-//! The words of the slots are arrays of atomics asked of the allocator at zero
-//! (`t3dd_alloc::zeroed_atomics_u64`, `zeroed_atomics_u32`): a word at zero is a free slot of
-//! generation 1, the generation being held less one, and a page is given only once a slot of it is
+//! The words of the slots read off the image are arrays of atomics asked of the allocator at zero
+//! (`t3dd_alloc::zeroed_atomics_u64`, `zeroed_atomics_u32`), a page given only once a slot of it is
 //! touched. Which ranks are free is a [`RankStock`] (`t3dd_collections`): a counter of the fresh
 //! ranks and a stack of the ranks given back, nothing pushed at the opening, and no refusal while a
-//! rank is free at the instant of the refusal. The objects are a flat array of `ArcSwapOption`,
-//! written empty at the opening (8 bytes a slot, one write each, no compare-and-swap): the one part
-//! that follows the capacity. A slot is found by its rank by one indexed read, without a lock, a
-//! wait, a division or an allocation. The closing lets go of the objects of the ranks served only,
-//! the fresh ranks never taken holding nothing: their places are given back to the allocator
-//! without a visit.
+//! rank is free at the instant of the refusal. What the read of a name in the image touches, the
+//! word of the slot and its object, sits side by side in one flat array of places, so that a read
+//! touches one line of memory and checks one index: the word at zero (a free slot of generation 1,
+//! the generation being held less one) and an empty `ArcSwapOption`, written at the opening (16
+//! bytes a slot, one write each, no compare-and-swap), the one part that follows the capacity and
+//! is written (`docs/design/gpu.md` amendment 33). A slot is found by its rank by one indexed read,
+//! without a lock, a wait, a division or an allocation. The closing lets go of the objects of the
+//! ranks served only, the fresh ranks never taken holding nothing: their places are given back to
+//! the allocator without a visit.
 //!
 //! The caller never holds a native object: it holds a [`NativeSlot`] (rank, generation, device
 //! tag). Each slot of the table has, in one word, its generation and its status (vacant,
@@ -51,7 +53,7 @@
 //! object's shared count; no `load_full`, no `Arc` kept.
 
 use core::marker::PhantomData;
-use core::mem::ManuallyDrop;
+use core::mem::{ManuallyDrop, size_of};
 use core::ops::Deref;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -265,14 +267,36 @@ pub(crate) enum ViewWait {
     Gone,
 }
 
-/// The table of the native objects of one device: per slot, its words and the object it holds,
-/// each in a flat array indexed by the rank.
+/// What the read of a name in the image touches of a slot, side by side on one line of memory:
+/// its word and its object.
+struct Place<T> {
+    /// Its generation less one, its status, its marks of two steps and of readiness. Written at
+    /// zero at the opening: a word at zero is a free slot of generation 1.
+    state: AtomicU64,
+    /// The object it holds, written empty at the opening. Never dropped by the array: the
+    /// closing takes the object out of the ranks served only (see `Drop`); a place never served
+    /// holds nothing, and so leaves nothing behind.
+    object: ManuallyDrop<ArcSwapOption<T>>,
+}
+
+impl<T> Place<T> {
+    /// A free place of generation 1, holding nothing.
+    fn vacant() -> Self {
+        Self {
+            state: AtomicU64::new(0),
+            object: ManuallyDrop::new(ArcSwapOption::empty()),
+        }
+    }
+}
+
+/// The table of the native objects of one device: per slot, its place (its word and its object,
+/// side by side) and its other words, each in a flat array indexed by the rank.
 pub(crate) struct NativeTable<T> {
     epochs: Arc<Epochs>,
     device: DeviceId,
-    /// Per slot: its generation less one, its status, its marks of two steps and of readiness.
-    /// Made at zero by the allocator: a word at zero is a free slot of generation 1.
-    states: Box<[AtomicU64]>,
+    /// Per slot: what the read of a name touches, its word and its object side by side, written
+    /// at the opening: the one part that follows the capacity and is written.
+    places: Box<[Place<T>]>,
     /// Per slot: the epoch its retirement noted, or [`NOT_NOTED`]. Made at zero.
     retired_at: Box<[AtomicU64]>,
     /// Per slot: the point noted once the first step of its release is made. Made at zero.
@@ -285,10 +309,6 @@ pub(crate) struct NativeTable<T> {
     /// Per slot: the next slot under it on the stack of the slots published since the last
     /// service point. Written by the push before any read: its zero is never read.
     pending_next: Box<[AtomicU32]>,
-    /// Per slot: the object it holds, written empty at the opening. Never dropped by the array:
-    /// the closing takes the object out of the ranks served only (see `Drop`); a place never
-    /// served holds nothing, and so leaves nothing behind.
-    objects: Box<[ManuallyDrop<ArcSwapOption<T>>]>,
     /// Which slots are free: a fresh rank was never written by anyone, its zeros come from the
     /// allocation, made before the table is shared.
     ranks: RankStock,
@@ -304,7 +324,7 @@ impl<T> core::fmt::Debug for NativeTable<T> {
         formatter
             .debug_struct("NativeTable")
             .field("device", &self.device)
-            .field("capacity", &self.states.len())
+            .field("capacity", &self.places.len())
             .field("ranks", &self.ranks)
             .field("exhausted", &self.exhausted)
             .finish_non_exhaustive()
@@ -351,6 +371,20 @@ fn memory_refused(refused: ZeroedRefused) -> BridgeError {
     }
 }
 
+/// `capacity` free places, their memory asked without stopping the process when it is missing:
+/// a refusal is a memory missing (`gpu.processor_memory_refused`), as for the arrays at zero.
+fn vacant_places<T>(capacity: usize) -> Result<Box<[Place<T>]>, BridgeError> {
+    let mut places = Vec::new();
+    if places.try_reserve_exact(capacity).is_err() {
+        let bytes = u64::try_from(capacity)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(u64::try_from(size_of::<Place<T>>()).unwrap_or(u64::MAX));
+        return Err(BridgeError::ProcessorMemoryRefused { bytes });
+    }
+    places.extend((0..capacity).map(|_| Place::vacant()));
+    Ok(places.into_boxed_slice())
+}
+
 impl<T> NativeTable<T> {
     /// A table of `capacity` slots for the device of `epochs` (`gpu.objects.*`), all free: its
     /// words asked of the allocator at zero, its stock of ranks with nothing pushed, its objects
@@ -365,15 +399,12 @@ impl<T> NativeTable<T> {
         Ok(Self {
             device: epochs.device(),
             epochs,
-            states: zeroed_atomics_u64(capacity).map_err(memory_refused)?,
+            places: vacant_places(capacity)?,
             retired_at: zeroed_atomics_u64(capacity).map_err(memory_refused)?,
             step_points: zeroed_atomics_u64(capacity).map_err(memory_refused)?,
             dependants: zeroed_atomics_u32(capacity).map_err(memory_refused)?,
             holds: zeroed_atomics_u32(capacity).map_err(memory_refused)?,
             pending_next: zeroed_atomics_u32(capacity).map_err(memory_refused)?,
-            objects: (0..capacity)
-                .map(|_| ManuallyDrop::new(ArcSwapOption::empty()))
-                .collect(),
             ranks: RankStock::new(ranks).map_err(memory_refused)?,
             pending: AtomicU32::new(NO_RANK),
             exhausted: AtomicU64::new(0),
@@ -388,7 +419,7 @@ impl<T> NativeTable<T> {
         #[cfg(all(test, debug_assertions))]
         tests::count_place_lookup();
         let index = index_of(rank);
-        (index < self.states.len()).then_some(index)
+        (index < self.places.len()).then_some(index)
     }
 
     /// The index of the slot of rank `rank`, a rank this table gave: taken, published, or named
@@ -415,7 +446,7 @@ impl<T> NativeTable<T> {
 
     /// The number of slots.
     pub(crate) fn capacity(&self) -> usize {
-        self.states.len()
+        self.places.len()
     }
 
     /// The ranks ever served once: the ranks below it are the only ones that ever held an
@@ -430,8 +461,8 @@ impl<T> NativeTable<T> {
     /// GPU works (P4); never on the path of an image. Visits the ranks served only.
     pub(crate) fn keep_all(&self, counts: impl Fn(&T) -> bool) -> usize {
         let mut kept = 0;
-        for place in &self.objects[..self.served()] {
-            if let Some(object) = place.load_full() {
+        for place in &self.places[..self.served()] {
+            if let Some(object) = place.object.load_full() {
                 if counts(&object) {
                     kept += 1;
                 }
@@ -466,7 +497,7 @@ impl<T> NativeTable<T> {
         // was given with `Release` and taken with `Acquire` by the stock, so its last word is
         // seen; a fresh rank holds the zeros of its allocation, made before the table was
         // shared.
-        let state = &self.states[self.at(rank)];
+        let state = &self.places[self.at(rank)].state;
         let generation = generation_of(state.load(Ordering::Relaxed));
         state.store(word(generation, Status::Reserved, false), Ordering::Relaxed);
         Ok(Reservation {
@@ -484,9 +515,10 @@ impl<T> NativeTable<T> {
     fn hold(&self, slot: NativeSlot) -> Result<u32, BridgeError> {
         let target = self.slot_of(slot)?;
         self.dependants[target].fetch_add(1, Ordering::SeqCst);
-        if let Err(refusal) =
-            check_live(self.states[target].load(Ordering::SeqCst), slot.generation)
-        {
+        if let Err(refusal) = check_live(
+            self.places[target].state.load(Ordering::SeqCst),
+            slot.generation,
+        ) {
             self.let_go(slot.rank);
             return Err(refusal);
         }
@@ -523,20 +555,26 @@ impl<T> NativeTable<T> {
         self.resolve_word(guard, slot).map(|_| slot.rank())
     }
 
-    /// [`NativeTable::resolve`], with the index of the slot and its word read.
+    /// [`NativeTable::resolve`], with the place of the slot and its word read: the place found
+    /// by one checked index, its word and its object on one line of memory.
     #[inline]
     fn resolve_word(
         &self,
         guard: &EpochGuard,
         slot: NativeSlot,
-    ) -> Result<(usize, u64), BridgeError> {
-        if guard.device() != self.device {
+    ) -> Result<(&Place<T>, u64), BridgeError> {
+        if guard.device() != self.device || slot.device != self.device.tag() {
             return Err(BridgeError::WrongDevice);
         }
-        let target = self.slot_of(slot)?;
-        let word = self.states[target].load(Ordering::SeqCst);
+        #[cfg(all(test, debug_assertions))]
+        tests::count_place_lookup();
+        let place = self
+            .places
+            .get(index_of(slot.rank))
+            .ok_or(BridgeError::StaleHandle)?;
+        let word = place.state.load(Ordering::SeqCst);
         check_live(word, slot.generation)?;
-        Ok((target, word))
+        Ok((place, word))
     }
 
     /// The slot of this table packed by [`NativeSlot::packed`], if its rank is inside the table.
@@ -558,7 +596,7 @@ impl<T> NativeTable<T> {
         let Some(target) = self.index(rank) else {
             return ViewWait::Gone;
         };
-        let word = self.states[target].load(Ordering::SeqCst);
+        let word = self.places[target].state.load(Ordering::SeqCst);
         if generation_of(word) != generation {
             return ViewWait::Gone;
         }
@@ -567,7 +605,7 @@ impl<T> NativeTable<T> {
             Status::Live => {
                 let resource = self.holds[target].load(Ordering::Relaxed);
                 let resident = self.index(resource).is_some_and(|named| {
-                    self.states[named].load(Ordering::SeqCst) & READY_BIT != 0
+                    self.places[named].state.load(Ordering::SeqCst) & READY_BIT != 0
                 });
                 if resident {
                     ViewWait::Ready
@@ -582,7 +620,9 @@ impl<T> NativeTable<T> {
     /// Whether the object of `slot` may be named by a batch (F11 `is_ready`, P180): live, of its
     /// generation, and resident. One atomic read.
     pub(crate) fn is_ready(&self, slot: NativeSlot) -> Result<bool, BridgeError> {
-        let word = self.states[self.slot_of(slot)?].load(Ordering::Acquire);
+        let word = self.places[self.slot_of(slot)?]
+            .state
+            .load(Ordering::Acquire);
         check_live(word, slot.generation)?;
         Ok(word & READY_BIT != 0)
     }
@@ -603,7 +643,7 @@ impl<T> NativeTable<T> {
         if word & READY_BIT == 0 {
             return Err(BridgeError::NotResidentYet);
         }
-        let read = self.objects[target].load();
+        let read = target.object.load();
         // A live slot holds its object: it is stored before the publication and taken out only
         // by an accepted release, after the slot stopped being live.
         if read.is_none() {
@@ -619,7 +659,7 @@ impl<T> NativeTable<T> {
     /// caller that takes objects out: a read held for the time of `act`; none past the table.
     pub(crate) fn with_object<R>(&self, rank: usize, act: impl FnOnce(Option<&T>) -> R) -> R {
         match self.index(rank_of(rank)) {
-            Some(index) => act(self.objects[index].load().as_deref()),
+            Some(index) => act(self.places[index].object.load().as_deref()),
             None => act(None),
         }
     }
@@ -649,7 +689,9 @@ impl<T> NativeTable<T> {
     /// writes its next word (once no view names it), and no batch names a retired slot.
     pub(crate) fn mark_ready(&self, rank: usize) {
         if let Some(index) = self.index(rank_of(rank)) {
-            self.states[index].fetch_or(READY_BIT, Ordering::Release);
+            self.places[index]
+                .state
+                .fetch_or(READY_BIT, Ordering::Release);
         }
     }
 
@@ -684,7 +726,7 @@ impl<T> NativeTable<T> {
 
     /// The first step of a retirement: the mark.
     pub(crate) fn retire_mark(&self, slot: NativeSlot) -> Result<(), BridgeError> {
-        let state = &self.states[self.slot_of(slot)?];
+        let state = &self.places[self.slot_of(slot)?].state;
         let mut live = state.load(Ordering::SeqCst);
         if generation_of(live) != slot.generation {
             return Err(BridgeError::StaleHandle);
@@ -735,7 +777,7 @@ impl<T> NativeTable<T> {
         give_back: &mut dyn FnMut(usize, Option<Arc<T>>),
     ) -> Result<ReleaseStep, ReleaseRefusal> {
         let target = self.slot_of(slot).map_err(ReleaseRefusal::Refused)?;
-        let state = &self.states[target];
+        let state = &self.places[target].state;
         let before = state.load(Ordering::SeqCst);
         if generation_of(before) != slot.generation {
             return Err(ReleaseRefusal::Refused(BridgeError::StaleHandle));
@@ -778,7 +820,7 @@ impl<T> NativeTable<T> {
                 }
             }
         }
-        give_back(slot.rank(), self.objects[target].swap(None));
+        give_back(slot.rank(), self.places[target].object.swap(None));
         self.free_slot(slot);
         Ok(ReleaseStep::Freed)
     }
@@ -795,7 +837,7 @@ impl<T> NativeTable<T> {
     /// alone; off the image.
     pub(crate) fn give_never_named(&self, slot: NativeSlot) -> Result<(), BridgeError> {
         let target = self.slot_of(slot)?;
-        let state = &self.states[target];
+        let state = &self.places[target].state;
         let live = state.load(Ordering::SeqCst);
         check_live(live, slot.generation)?;
         // The slot held for the release, as `release` holds it: a retirement meanwhile fails its
@@ -811,7 +853,7 @@ impl<T> NativeTable<T> {
             state.store(live, Ordering::SeqCst);
             return Err(BridgeError::UsageMismatch);
         }
-        drop(self.objects[target].swap(None));
+        drop(self.places[target].object.swap(None));
         self.free_slot(slot);
         Ok(())
     }
@@ -823,7 +865,8 @@ impl<T> NativeTable<T> {
         let pending = word(slot.generation, Status::FirstStepPending, true);
         // `Release` on the point: published before the status that a release reads first.
         self.step_points[target].store(point, Ordering::Release);
-        self.states[target]
+        self.places[target]
+            .state
             .compare_exchange(
                 pending,
                 word(slot.generation, Status::FirstStepDone, true),
@@ -847,12 +890,14 @@ impl<T> NativeTable<T> {
         self.retired_at[target].store(NOT_NOTED, Ordering::Relaxed);
         match slot.generation.checked_add(1) {
             Some(next) => {
-                self.states[target].store(word(next, Status::Vacant, false), Ordering::SeqCst);
+                self.places[target]
+                    .state
+                    .store(word(next, Status::Vacant, false), Ordering::SeqCst);
                 // `Release` in the stock: the next taker, `Acquire`, sees the words above.
                 self.ranks.give_back(slot.rank);
             }
             None => {
-                self.states[target].store(
+                self.places[target].state.store(
                     word(slot.generation, Status::Exhausted, false),
                     Ordering::SeqCst,
                 );
@@ -870,8 +915,8 @@ impl<T> Drop for NativeTable<T> {
     /// the bulk of a closing at the defaults (`docs/plan/decisions.md` DEC-288).
     fn drop(&mut self) {
         let served = self.served();
-        for place in &self.objects[..served] {
-            drop(place.swap(None));
+        for place in &self.places[..served] {
+            drop(place.object.swap(None));
         }
     }
 }
@@ -915,11 +960,11 @@ impl<T> Reservation<'_, T> {
     pub(crate) fn publish(mut self, object: Arc<T>, two_steps: bool, resident: bool) -> NativeSlot {
         let table = self.table;
         let target = table.at(self.rank);
-        table.objects[target].store(Some(object));
+        table.places[target].object.store(Some(object));
         table.holds[target].store(self.held.unwrap_or(NO_RANK), Ordering::Relaxed);
         // Ready at once unless it waits for the residency set (P180).
         let ready = if resident { 0 } else { READY_BIT };
-        table.states[target].store(
+        table.places[target].state.store(
             word(self.generation, Status::Live, two_steps) | ready,
             Ordering::Release,
         );
@@ -940,7 +985,7 @@ impl<T> Drop for Reservation<'_, T> {
             self.table.let_go(held);
         }
         let target = self.table.at(self.rank);
-        self.table.states[target].store(
+        self.table.places[target].state.store(
             word(self.generation, Status::Vacant, false),
             Ordering::Relaxed,
         );
@@ -1050,7 +1095,7 @@ mod tests {
             .collect();
         assert_eq!(table.keep_all(|probe| probe.packed != 0), 2);
         for slot in kept {
-            let object = table.objects[slot.rank()].load_full().must();
+            let object = table.places[slot.rank()].object.load_full().must();
             assert_eq!(
                 Arc::strong_count(&object),
                 3,
@@ -1394,9 +1439,13 @@ mod tests {
 
     /// `a_table_refuses_no_creation_while_a_slot_is_left` (`docs/design/gpu.md` amendment 24 line
     /// 5, closed by amendment 26 line 4 (e)): tables filled by eight threads at once, without a
-    /// barrier, two thousand times: every thread is refused (`gpu.table_full`) only once every
-    /// slot is taken, none is left at a refusal, and every rank is given once. Fault seen failing:
-    /// a reservation dropped that does not give its rank back (slots left at the refusals).
+    /// barrier, each giving back the slot it takes once before it keeps the next, two thousand
+    /// times. Each refusal is `gpu.table_full`, and is met with no slot free at its instant: the
+    /// slots held, counted by every thread after each taking and before each giving back, leave
+    /// at most one slot per other thread uncounted (the one taking or giving back it may be
+    /// making), seven of eight. At the end, every rank is kept once. Faults seen failing: a
+    /// refusal while ten slots are free (slots left at a refusal); a reservation dropped that does
+    /// not give its rank back.
     #[test]
     fn a_table_refuses_no_creation_while_a_slot_is_left() {
         /// The threads that create together.
@@ -1406,30 +1455,46 @@ mod tests {
         /// The tables filled: enough for the race to be met.
         const ROUNDS: usize = 2_000;
         let capacity = THREADS * EACH;
+        let most_left = THREADS - 1;
         for round in 0..ROUNDS {
             let (_epochs, table) = table(capacity);
-            let taken = core::sync::atomic::AtomicUsize::new(0);
-            let ranks: Vec<usize> = std::thread::scope(|scope| {
+            let held = core::sync::atomic::AtomicUsize::new(0);
+            let mut ranks: Vec<usize> = std::thread::scope(|scope| {
                 let makers: Vec<_> = (0..THREADS)
                     .map(|_| {
                         scope.spawn(|| {
+                            let refused = |refusal: BridgeError| {
+                                let left = capacity - held.load(Ordering::SeqCst);
+                                assert_eq!(refusal, BridgeError::TableFull, "round {round}");
+                                assert!(
+                                    left <= most_left,
+                                    "round {round}: {left} slots left at a refusal, past \
+                                     {most_left}"
+                                );
+                            };
                             let mut ranks = Vec::with_capacity(capacity);
                             loop {
                                 // A reservation given back once, then kept: a give-back races
                                 // the other creations.
-                                let Ok(first) = table.reserve(None) else {
-                                    break;
+                                let first = match table.reserve(None) {
+                                    Ok(first) => first,
+                                    Err(refusal) => {
+                                        refused(refusal);
+                                        break;
+                                    }
                                 };
+                                held.fetch_add(1, Ordering::SeqCst);
+                                held.fetch_sub(1, Ordering::SeqCst);
                                 drop(first);
                                 match table.reserve(None) {
                                     Ok(reservation) => {
-                                        taken.fetch_add(1, Ordering::SeqCst);
+                                        held.fetch_add(1, Ordering::SeqCst);
                                         ranks.push(
                                             reservation.publish(probe(0), false, false).rank(),
                                         );
                                     }
                                     Err(refusal) => {
-                                        assert_eq!(refusal, BridgeError::TableFull);
+                                        refused(refusal);
                                         break;
                                     }
                                 }
@@ -1443,15 +1508,32 @@ mod tests {
                     .flat_map(|maker| maker.join().must())
                     .collect()
             });
-            let mut ranks = ranks;
             ranks.sort_unstable();
             assert_eq!(
                 ranks,
                 (0..capacity).collect::<Vec<_>>(),
-                "round {round}: every slot taken at the refusals, each once"
+                "round {round}: every slot kept once"
             );
-            assert_eq!(taken.into_inner(), capacity);
+            assert_eq!(held.into_inner(), capacity);
         }
+    }
+
+    /// `places_refused_are_a_memory_missing`: places whose memory cannot be had are refused as
+    /// a memory missing (`gpu.processor_memory_refused`, the bytes asked said), never by stopping
+    /// the process. A count past what a memory can hold takes the same path as a memory the
+    /// system refuses, without asking gigabytes of the machine of the tests: a real refusal of
+    /// the system would need a capacity the machine cannot give, which the system grants
+    /// lazily, page by page, far past what the test may write. Fault seen failing: the places
+    /// built by `collect`, the process stopped.
+    #[test]
+    fn places_refused_are_a_memory_missing() {
+        /// Places past what a memory may hold: their bytes pass `isize::MAX`.
+        const PAST_MEMORY: usize = usize::MAX / 8;
+        assert_eq!(
+            vacant_places::<Probe>(PAST_MEMORY).err(),
+            Some(BridgeError::ProcessorMemoryRefused { bytes: u64::MAX })
+        );
+        assert_eq!(vacant_places::<Probe>(3).map(|places| places.len()), Ok(3));
     }
 
     /// Creates on this thread until the table refuses, which it does only full, and gives every
@@ -1507,7 +1589,9 @@ mod tests {
         let values = TestValues::new(&timelines);
         let mut slot = create(&table);
         // Moves the slot to its last generation.
-        table.states[0].store(word(u32::MAX, Status::Live, false), Ordering::SeqCst);
+        table.places[0]
+            .state
+            .store(word(u32::MAX, Status::Live, false), Ordering::SeqCst);
         slot.generation = u32::MAX;
         table.retire(slot).must();
         settle(&epochs, &values);
@@ -1766,7 +1850,8 @@ mod tests {
             for round in 0..ROUNDS {
                 if let Ok(reservation) = table.reserve(None) {
                     let rank = reservation.rank();
-                    let generation = generation_of(table.states[rank].load(Ordering::Relaxed));
+                    let generation =
+                        generation_of(table.places[rank].state.load(Ordering::Relaxed));
                     let packed = two_halves(generation, rank_of(rank));
                     let slot = reservation.publish(probe(packed), false, false);
                     assert_eq!(slot.packed(), packed);
@@ -1855,15 +1940,24 @@ mod tests {
     const NAME_READS: usize = 1_000_000;
     /// Fixed (test): the runs of `the_time_of_reading_a_name` whose median it says.
     const NAME_READ_RUNS: usize = 20;
-    /// Fixed (test): the names `the_time_of_reading_a_name` reads in turn, and the slots left to
-    /// the thread that makes and gives back beside it.
-    const NAME_READ_SLOTS: usize = 1_024;
+    /// Fixed (test): the places of the table `the_time_of_reading_a_name` reads, the size of the
+    /// table of a device at the defaults of `gpu.objects.*` on the machine of measure (2 130 816
+    /// places, `opening_cost_follows_the_objects_made`), so that the names read leave the cache.
+    const NAME_READ_PLACES: usize = 2_130_816;
+    /// Fixed (test): the names it reads, spread over the table in an order without pattern.
+    const NAME_READ_NAMES: usize = 32_768;
+    /// Fixed (test): the places left free to the thread that takes and gives back beside it.
+    const NAME_READ_FREE: usize = 1_024;
+    /// Fixed (test): the seed of the order of the names read (a xorshift of 64 bits).
+    const NAME_READ_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 
     /// The time of reading a name in the image (`NativeTable::read`, `docs/design/gpu.md`
-    /// amendment 26 line 4 (e)): a million reads in an open guard, the median of twenty runs,
-    /// alone and with a thread that takes and gives back slots in a loop on other slots of the
-    /// same table. Said on the error output, for the report of the lot. Measured without debug
-    /// assertions, by hand:
+    /// amendment 26 line 4 (e), amendment 33): a table of the default size, full but a few
+    /// places, and tens of thousands of its names read in an order without pattern, so that each
+    /// read meets the memory, not the cache; a million reads in an open guard, the median of
+    /// twenty runs, alone and with a thread that takes and gives back the places left free. Said
+    /// on the error output: a guard of the layout of the places (the word and the object of a
+    /// slot on one line), whose change shows here. Measured without debug assertions, by hand:
     /// `cargo test --profile bridge-alloc -p t3dd_metal_bridge --lib -- --ignored the_time_of_reading_a_name --nocapture`.
     #[test]
     #[ignore = "a measure, run by hand without debug assertions"]
@@ -1871,9 +1965,20 @@ mod tests {
         use std::time::{Duration, Instant};
 
         let epochs = epochs(1, 8);
-        let table: TestTable = NativeTable::new(Arc::clone(&epochs), 2 * NAME_READ_SLOTS).must();
+        let table: TestTable = NativeTable::new(Arc::clone(&epochs), NAME_READ_PLACES).must();
         prime_this_thread();
-        let names: Vec<NativeSlot> = (0..NAME_READ_SLOTS).map(|_| create(&table)).collect();
+        let made: Vec<NativeSlot> = (0..NAME_READ_PLACES - NAME_READ_FREE)
+            .map(|_| create(&table))
+            .collect();
+        let mut seed = NAME_READ_SEED;
+        let names: Vec<NativeSlot> = (0..NAME_READ_NAMES)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                made[usize::try_from(seed % made.len() as u64).must()]
+            })
+            .collect();
         let run = || {
             let guard = epochs.open(BatchKind::Frame);
             let mut times: Vec<Duration> = (0..NAME_READ_RUNS)
@@ -1906,8 +2011,9 @@ mod tests {
             times
         });
         eprintln!(
-            "a million names read: {alone:?} alone (range {alone_range:?}), {churned:?} beside a \
-             thread that takes and gives back (range {churned_range:?})"
+            "a million reads of {NAME_READ_NAMES} names spread over {NAME_READ_PLACES} places: \
+             {alone:?} alone (range {alone_range:?}), {churned:?} beside a thread that takes and \
+             gives back (range {churned_range:?})"
         );
     }
 

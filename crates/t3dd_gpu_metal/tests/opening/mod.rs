@@ -3,9 +3,12 @@
 //! (the layer, the realization and the boundary together), timed, each in a fresh process when the
 //! series asks it. The test relaunches its own binary, on its own name, with the series in the
 //! variable `T3DD_OPENING_SERIES`: the child opens and closes once and says its time on its
-//! output. With the variable `T3DD_OPENING_PLACES` instead, the child writes as many places of 8
-//! bytes as the table of the boundary writes empty objects at its opening, frees them, and says
-//! that time: the allowance of `docs/design/gpu.md` amendment 33 (DEC-306).
+//! output. With the variable `T3DD_OPENING_PLACES` instead, the child makes and lets go of what
+//! the flat table of the boundary makes for the number of places the parent asks (the places the
+//! table holds more at the defaults of `gpu.objects.*` than at their low bound, not all of them):
+//! its arrays of words at zero, by the same maker of `t3dd_alloc`, the links of its stock of
+//! ranks, and its places of 16 bytes written one by one; it says that time, the allowance of
+//! `docs/design/gpu.md` amendment 33 (DEC-306).
 
 use core::time::Duration;
 use std::process::Command;
@@ -22,10 +25,16 @@ pub const OPENINGS: usize = 20;
 const CHILD: &str = "T3DD_OPENING_SERIES";
 /// The variable that makes a run of the test a child that writes places: how many.
 pub const PLACES: &str = "T3DD_OPENING_PLACES";
-/// Fixed (test): what each place written by [`write_places`] holds: not zero, so that the
-/// allocator cannot give the memory already zeroed without writing it, as the boundary's empty
-/// objects are written one by one.
-const PLACE_FILL: u64 = u64::MAX;
+/// Fixed (test): what each half of a place written by [`make_places`] holds: not zero, so that
+/// the allocator cannot give the memory already zeroed without writing it, as the boundary's
+/// places (a word and an empty object) are written one by one.
+const PLACE_FILL: [u64; 2] = [u64::MAX; 2];
+/// Fixed (format): the arrays of words of 64 bits at zero of the table of the boundary (the epoch
+/// of a retirement, the point of a first step).
+const WORDS_AT_ZERO: usize = 2;
+/// Fixed (format): its arrays of words of 32 bits at zero (the dependants, the slot named, the
+/// link of the published), beside the links of its stock of ranks.
+const HALF_WORDS_AT_ZERO: usize = 3;
 /// What the child writes before its time, in nanoseconds.
 const SAID: &str = "opening-and-closing-ns ";
 /// What the child writes on a machine without an adapter at the floor.
@@ -105,13 +114,22 @@ pub fn timed_opening(
     began.elapsed()
 }
 
-/// Writes `places` places of 8 bytes, one pointer each as the boundary writes its empty objects
-/// (`docs/design/gpu.md` amendment 26 line 4 (e)), in a memory asked now, then frees them: the
-/// time of both.
-pub fn write_places(places: usize) -> Duration {
+/// Makes what the flat table of the boundary makes for `places` places
+/// (`docs/design/gpu.md` amendment 26 line 4 (e), amendment 33): its arrays of words at zero, by
+/// the maker of `t3dd_alloc` the table uses, the stock of its ranks, and its places of 16 bytes
+/// written in a memory asked now; then lets go of all of it: the time of both.
+fn make_places(places: usize) -> Duration {
+    let ranks = u32::try_from(places).unwrap_or_else(|_| panic!("{places} places past a rank"));
     let began = Instant::now();
-    let written = std::hint::black_box(vec![PLACE_FILL; places]);
-    drop(written);
+    let words: Vec<_> = (0..WORDS_AT_ZERO)
+        .map(|_| t3dd_alloc::zeroed_atomics_u64(places))
+        .collect();
+    let half_words: Vec<_> = (0..HALF_WORDS_AT_ZERO)
+        .map(|_| t3dd_alloc::zeroed_atomics_u32(places))
+        .collect();
+    let stock = t3dd_collections::RankStock::new(ranks);
+    let written = vec![PLACE_FILL; places];
+    drop(std::hint::black_box((words, half_words, stock, written)));
     began.elapsed()
 }
 
@@ -122,7 +140,7 @@ pub fn child_opening() -> bool {
         .ok()
         .and_then(|places| places.parse::<usize>().ok())
     {
-        println!("{SAID}{}", write_places(places).as_nanos());
+        println!("{SAID}{}", make_places(places).as_nanos());
         return true;
     }
     let Ok(name) = std::env::var(CHILD) else {
