@@ -88,11 +88,11 @@ fn build(folder: &Path, features: &str, release: bool, log: &Path) -> Result<f64
 fn statistics(values: &[f64]) -> Value {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
-    let q = |p: f64| crate::rules::quantile(&sorted, p);
+    let q = |p: f64| bench_runner::quantile(&sorted, p);
     json!({
         "count": sorted.len(),
         "samples": values,
-        "mean": values.iter().sum::<f64>() / values.len().max(1) as f64,
+        "mean": bench_runner::mean(values),
         "min": sorted.first(),
         "p10": q(0.10),
         "q1": q(0.25),

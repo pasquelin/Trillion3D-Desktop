@@ -9,8 +9,8 @@
 //! result as one JSON line, then ends. Between `start` and `stop`, the main thread is blocked on
 //! its input and the waiting thread is the only one to wake.
 
-use crate::params::Reader;
 use crate::{NS_PER_SECOND, nanos};
+use bench_runner::ParamsReader;
 use cpu_time::ProcessTime;
 use serde_json::json;
 use std::io::{BufRead, Write};
@@ -77,7 +77,7 @@ fn process_cpu() -> Result<Duration, String> {
 }
 
 /// Runs the sleeping process; never returns before `stop` (or an error).
-pub fn run(r: &Reader) -> Result<(), String> {
+pub fn run(r: &ParamsReader) -> Result<(), String> {
     let period_ns = r.whole("period_ns")?;
     let counts = &COUNTS;
     // Detached: it waits until the process ends.

@@ -47,7 +47,8 @@ mod summary;
 
 use bench_runner::{
     Bench, Context, Resolved, RunFolder, SplitMix64, Stop, bench_folder, command_line,
-    given_folder, noise_rule_text, output_of, setting_text, text_in, whole_setting,
+    given_folder, mode_setting, noise_rule_text, output_of, pinned_release_stripped, setting_text,
+    text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -139,19 +140,6 @@ const BASES: [(&str, Option<&str>); 2] = [
     (summary::F6_JUDGED_BASE, None),
 ];
 
-/// The release profile of `work/Cargo.toml` and `minimal/Cargo.toml`, given again by
-/// `--config`: a configuration file of Cargo would change it otherwise, while `--config`
-/// comes before every file. `strip` with the others: F6 reads a size, which it changes.
-const PINNED_RELEASE: [&str; 8] = [
-    "profile.release.opt-level=3",
-    "profile.release.lto=\"fat\"",
-    "profile.release.codegen-units=1",
-    "profile.release.panic=\"abort\"",
-    "profile.release.strip=\"symbols\"",
-    "profile.release.debug-assertions=false",
-    "profile.release.overflow-checks=false",
-    "profile.release.incremental=false",
-];
 /// The development profile of the root (`[profile.dev]`, `[profile.dev.package."*"]`), the one
 /// C-1 measures, given again by `--config` for F5.
 const PINNED_DEV: [&str; 5] = [
@@ -221,17 +209,6 @@ struct PrepReglagesFormats {
 
 fn main() -> ExitCode {
     bench_runner::main(&mut PrepReglagesFormats::default())
-}
-
-/// A whole-number setting whose default depends on the mode: a measure or a trial.
-fn mode_setting(
-    name: &str,
-    trial: bool,
-    measure: u64,
-    in_trial: u64,
-    least: u64,
-) -> Result<u64, Stop> {
-    whole_setting(name, if trial { in_trial } else { measure }, least)
 }
 
 /// The fewest keys of C4: two values of each kind, one with a comment at the end of its line
@@ -306,22 +283,11 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         build_warmup: mode_setting("T3DD_PREP_REGLAGES_FORMATS_BUILD_WARMUP", trial, 5, 0, 0)?,
         seed: whole_setting("T3DD_PREP_REGLAGES_FORMATS_SEED", 20_261_117, 0)?,
         scratch: own,
-        recorded: build_environment()?,
-    })
-}
-
-/// The environment of the builds: refused when it would change a build, recorded otherwise.
-fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::build_environment(
-        bench_runner::changes_a_build,
-        bench_runner::situates_a_build,
-    )
-    .map_err(|changing| {
-        Stop::Usage(format!(
-            "these variables would change the builds behind the bench's level and profiles; unset \
-             them: {}",
-            changing.join(", ")
-        ))
+        recorded: bench_runner::build_environment_or_stop(
+            bench_runner::changes_a_build,
+            bench_runner::situates_a_build,
+            "the builds behind the bench's level and profiles",
+        )?,
     })
 }
 
@@ -347,7 +313,9 @@ fn work_build_args(variant: &Variant) -> Vec<String> {
     ]
     .map(str::to_owned)
     .to_vec();
-    args.extend(configs(&PINNED_RELEASE));
+    // The release profile of `work/Cargo.toml` and `minimal/Cargo.toml`, `strip` with it: F6
+    // reads a size, which it changes.
+    args.extend(configs(&pinned_release_stripped()));
     if !variant.features.is_empty() {
         args.extend(["--features".to_owned(), variant.features.to_owned()]);
     }
@@ -376,11 +344,11 @@ fn minimal_build_args(features: &str, release: bool, target: &Path) -> Vec<Strin
         args.extend(["--features".to_owned(), features.to_owned()]);
     }
     args.extend(["--target-dir".to_owned(), target.display().to_string()]);
-    args.extend(configs(if release {
-        &PINNED_RELEASE
+    args.extend(if release {
+        configs(&pinned_release_stripped())
     } else {
-        &PINNED_DEV
-    }));
+        configs(&PINNED_DEV)
+    });
     args
 }
 
@@ -1015,6 +983,7 @@ fn copy_file(from: &Path, to: &Path) -> Result<(), Stop> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::test_support::profile_table;
 
     #[test]
     fn a_mark_is_changed_on_its_line_only() {
@@ -1165,22 +1134,10 @@ mod tests {
             std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
                 .unwrap_or_default()
         };
-        let section = |manifest: &str, header: &str| -> Vec<(String, String)> {
-            manifest
-                .split(&format!("{header}\n"))
-                .nth(1)
-                .and_then(|rest| rest.split("\n[").next())
-                .unwrap_or("")
-                .lines()
-                .map(|l| l.split('#').next().unwrap_or("").trim())
-                .filter(|l| !l.is_empty())
-                .filter_map(|l| l.split_once(" = "))
-                .map(|(k, v)| (k.to_owned(), v.to_owned()))
-                .collect()
-        };
         let root = read("../../Cargo.toml");
+        let release = pinned_release_stripped();
         for (header, pinned, prefix) in [
-            ("[profile.release]", &PINNED_RELEASE[..], "profile.release."),
+            ("[profile.release]", &release[..], "profile.release."),
             ("[profile.dev]", &PINNED_DEV[..], "profile.dev."),
             (
                 "[profile.dev.package.\"*\"]",
@@ -1188,13 +1145,13 @@ mod tests {
                 "profile.dev.package.\"*\".",
             ),
         ] {
-            let of_root = section(&root, header);
+            let of_root = profile_table(&root, header);
             assert!(of_root.len() >= 2, "{header}");
             for manifest in ["work/Cargo.toml", "minimal/Cargo.toml"] {
                 if manifest.starts_with("work") && header != "[profile.release]" {
                     continue;
                 }
-                let ours = section(&read(manifest), header);
+                let ours = profile_table(&read(manifest), header);
                 assert_eq!(ours, of_root, "{manifest} {header}");
             }
             for (key, value) in of_root {
@@ -1329,7 +1286,7 @@ mod tests {
         let release = minimal_build_args("", true, Path::new("/t"));
         assert_eq!(
             release.iter().filter(|a| *a == "--config").count(),
-            PINNED_RELEASE.len()
+            pinned_release_stripped().len()
         );
         assert!(release.contains(&"profile.release.strip=\"symbols\"".to_owned()));
         assert!(!release.contains(&"--features".to_owned()));

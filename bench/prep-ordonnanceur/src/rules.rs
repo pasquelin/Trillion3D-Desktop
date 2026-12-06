@@ -10,7 +10,7 @@
 use crate::params::{CHASE_LEV, FIXED_CAPACITY, LOADS, PAIRS, Params, SERVICE_SERIES};
 use bench_runner::{
     BELOW_THE_CLOCK, Gap, IN_THE_NOISE, ONE_STEP_FACTOR, noise_gap, noise_gap_of_means, noise_iqrs,
-    noise_rule_text_with_the_clock, noise_threshold,
+    noise_rule_text_with_the_clock, noise_threshold, quantile,
 };
 use serde_json::{Map, Value, json};
 
@@ -171,17 +171,6 @@ fn dec_130_bar_rule() -> String {
     )
 }
 const DEC_130_STEALING_RULE: &str = "DEC-130: no threshold between two measured options; on C4, the form whose frame p50 is under the other's beyond the noise (DEC-103) is faster, whatever the gap; in the noise, neither";
-
-/// The `q` quantile of sorted values, interpolated between the two nearest ranks.
-pub fn quantile(sorted: &[f64], q: f64) -> f64 {
-    if sorted.is_empty() {
-        return f64::NAN;
-    }
-    let at = q * (sorted.len() - 1) as f64;
-    // Whole numbers between 0 and the last rank: nothing is dropped.
-    let (low, high) = (at.floor() as usize, at.ceil() as usize);
-    sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
-}
 
 /// What two series compared publish, which says how the noise rule of `bench_runner` (DEC-103,
 /// one definition under two names) reads them.
@@ -3502,12 +3491,6 @@ mod tests {
             Some(true)
         );
         assert_eq!(reread(&e(60.0, 55.0))["verdict"], "10000 ms");
-    }
-
-    #[test]
-    fn quantiles() {
-        assert_eq!(quantile(&[1.0, 2.0, 3.0, 4.0], 0.5), 2.5);
-        assert!(quantile(&[], 0.5).is_nan());
     }
 
     #[test]

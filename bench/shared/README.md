@@ -29,21 +29,62 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
 
 - **Les petites pièces d'un banc et de son programme mesuré** (`src/lib.rs`), une écriture
   chacune, au lieu d'une copie par banc : `quantile(triées, q)`, le quantile `q` de valeurs
-  triées, interpolé entre les deux rangs voisins, 0 quand il n'y en a aucune ;
+  triées, interpolé entre les deux rangs voisins ; d'une série vide, aucun : pas un nombre
+  (`NaN`), que le JSON d'un résultat écrit `null`, à côté du compte de la série (un 0 se lirait
+  comme une mesure) ; `mean(valeurs)`, la moyenne, de même `null` d'une série vide (comme la plus
+  petite et la plus grande valeur que les résumés des bancs en écrivent) ;
   `ParamsReader(&json)`, la lecture des réglages qu'une commande donne à son programme mesuré
-  (`--params`), `whole` (un nombre entier) et `texts` (une liste de textes), un champ absent ou
-  mal formé étant une erreur, jamais un défaut du programme ; `build_description()`, ce pour quoi
+  (`--params`), `whole` (un nombre entier), `wholes` (une liste d'entiers), `text` (un texte),
+  `texts` (une liste de textes), et pour un type propre au programme `field` (un champ) et
+  `list` (une liste), un champ absent ou mal formé étant une erreur, jamais un défaut du
+  programme ; `build_description()`, ce pour quoi
   le programme mesuré a été compilé (`--describe` : assertions de débogage, stratégie de panique,
   architecture et quelques extensions de chaque architecture visée), que
   `CpuLevel::check_described` contrôle ; appelée dans le programme mesuré, elle décrit son build,
   Cargo compilant toutes les crates d'un build au même profil et aux mêmes drapeaux de cible ;
   `machine_facts()`, la machine telle que l'enveloppe d'un résultat l'écrit (`machine` : modèle,
   puce, cœurs, mémoire, système), la seule lecture de ces faits, pour l'enveloppe et pour un banc
-  qui compare un résultat à cette machine.
-  Servent : `ordonnanceur` (sa commande et son programme `timed/`). Les copies d'autres bancs
-  (`quantile` de plusieurs, `Reader` et `compiled()` de leurs programmes mesurés) restent les
-  leurs jusqu'à un lot de ménage.
+  qui compare un résultat à cette machine ; `mode_setting(nom, essai, mesure, en_essai,
+  plancher)`, un réglage entier dont le défaut dépend du mode, une mesure ou un essai
+  (`prep-reglages-formats`, `prep-scene-formats`).
+  Servent : `ordonnanceur` (sa commande et son programme `timed/`) ; `quantile`, la seule
+  écriture du dépôt pour les bancs qui en dépendent : `prep-commandes-common`, `prep-ecs`,
+  `prep-frame-attente` (`timed/`), `prep-maths`, `prep-memoire`, `prep-ordonnanceur` (sa
+  commande et sa sonde), `prep-pistes`, `prep-reglages-formats`, `prep-reglages-lecture`
+  (`timed/`), `prep-scene-formats`, `prep-temps-rationnel` (`timed/`). Le ménage du 2026-12-05
+  a retiré leurs copies, qui rendaient pour une série vide les unes 0, les autres `NaN`, les
+  dernières une panique ; les résultats versés avant gardent ce qu'elles y écrivaient (0 pour
+  `earliness_ns` de `prep-frame-attente` quand aucun appel ne revient en avance).
+  `ParamsReader` sert aussi les programmes mesurés de `prep-frame-attente`,
+  `prep-reglages-lecture` et `prep-temps-rationnel` (qui y lit ses cadences par un trait à lui,
+  `RateParams`) ; `build_description()` celui de `prep-temps-rationnel`. Gardent leur
+  description, qui ajoute à la commune ce que leur contrôle lit : `prep-pistes/timed`
+  (`simd128`), `prep-reglages-lecture/timed` (`rcpc`, `lse`, les cœurs et la ligne de cache),
+  `prep-frame-attente/timed` (l'attente active par défaut, les cœurs).
 
+- **Le profil `release` épinglé** (`src/profile.rs`) : `PINNED_RELEASE`, le profil `release`
+  du moteur (`Cargo.toml` de la racine, T-BUILD-1) sans `strip`, en réglages `--config` qu'un
+  banc redonne à son build, un fichier de configuration de Cargo ne pouvant plus le changer ;
+  `PINNED_RELEASE_STRIP`, `strip` en plus, pour un banc qui lit une taille ou garde chaque clé
+  de son manifeste (`prep-ecs`, `prep-reglages-formats`, `prep-commandes-compilation`), qui
+  prennent les deux ensemble par `pinned_release_stripped()`. L'essai
+  `the_pinned_release_is_the_engine_s` le tient égal au profil de la racine (une clé épinglée
+  que la racine n'écrit pas vaut le défaut de Cargo). Servent : `prep-commandes-common` (et
+  les bancs qui passent par lui), `prep-ecs`, `prep-frame-attente`, `prep-maths`,
+  `prep-memoire`, `prep-ordonnanceur`, `prep-pistes`, `prep-reglages-formats`,
+  `prep-reglages-lecture`, `prep-scene-formats`, `prep-temps-rationnel`. `ordonnanceur`, qui
+  construit le profil `game-release` (qui se déroule), garde le sien.
+- **Les aides des essais des bancs** (`src/test_support.rs`, option `test-support`, qu'un banc
+  demande dans ses `[dev-dependencies]` : aucun build d'un banc ne la porte) :
+  `pinned_profile_mismatch(manifeste, profil, épinglés)`, ce qui sépare les réglages épinglés
+  de la table `[profile.<profil>]` d'un manifeste (`None` quand chaque clé écrite est épinglée
+  à sa valeur, `strip` passé quand il n'est pas épinglé, quatre clés au moins), que l'essai
+  de chaque banc appelle sur le manifeste de son programme mesuré ; `profile_table`, les
+  lignes d'une table de profil, dont `ordonnanceur` compose le profil effectif de
+  `game-release` (ses lignes sur celles de `release`, dont il hérite) ; `cpu_level(hôte, niveau, arch,
+  extensions)`, un niveau fait à la main (son nom et `native` aux mêmes extensions, aucune au
+  défaut), et `described(arch, noms, posées, assertions)`, la description d'un build par son
+  programme mesuré, auxquels un banc ajoute ses champs (`counts_allocations`, `panic`).
 - **Le générateur pseudo-aléatoire** (`SplitMix64`, `src/split_mix.rs`) : SplitMix64, la même
   suite pour une graine sur toute machine, écrit une fois. `new(état)` part de l'état donné (la
   graine, ou la graine mêlée à la façon du banc) ; `labelled(graine, étiquette)` donne un flux à
@@ -201,9 +242,12 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   dans deux groupes (test `every_build_variable_is_in_one_list_only`). `xtask` enregistre
   dans un résultat toute variable de ces groupes qui est posée (`is_build_variable`) ; un
   banc refuse celles qui changent son build (`changes_a_build`) et enregistre celles qui le
-  situent (`situates_a_build`), par `build_environment` (l'environnement du processus, lu
-  par `sort_environment`), une seule fois ici ; chaque banc n'y ajoute que son message de
-  refus, et ses propres tests de variables pour `prep-memoire` : les refusées
+  situent (`situates_a_build`), par `sort_environment`, une seule fois ici, et
+  `build_environment_or_stop`, son arrêt (une erreur d'usage, « these variables would change
+  <ce que dit le banc>; unset them: … ») écrit une seule fois aussi : il lit l'environnement
+  du processus en un seul endroit et le passe à une fonction d'arrêt qui prend la liste des
+  variables, celle que son essai lui donne en table, quel que soit le système ; chaque banc n'y ajoute que ce que changeraient les variables
+  refusées, en ses mots, et ses propres tests de variables pour `prep-memoire` : les refusées
   et les enregistrées sortent triées par nom, quel que soit l'ordre que donne le shell (les
   variables `T3DD_*` d'un résultat aussi). Ce qu'un
   banc qui ne construit que du Rust écarte volontairement est une liste à part, avec sa
@@ -307,7 +351,8 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   un banc. Un test
   (`cargo_takes_the_config_as_written`) vérifie seulement que Cargo accepte cette forme de
   `--config` ; que le niveau agisse, c'est le contrôle du build du banc qui le vérifie, à chaque
-  lancement. `differing_from_default(noms)` rend, parmi les extensions nommées, celles que
+  lancement. `described_differing_from_default(décrit)` rend, parmi les extensions que décrit le
+  programme mesuré, celles que
   `native` pose autrement que le défaut : un build contrôlé extension par extension ne prouve
   que le niveau a agi que par elles. `written(lu_dans)` rend ce que le résultat en écrit : les
   parties (dont `level_target_features` et `feature_gap`), la commande qui a lu chacune
@@ -319,11 +364,22 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   décrit, présente ou non) : la même architecture ; chaque extension décrite présente si et
   seulement si `native` l'a ; l'une d'elles au moins présente, car une liste qui ne vérifie rien
   est refusée (sur une autre architecture, un niveau jamais appliqué passerait). C'est la partie
-  commune du contrôle du build ; chaque banc y ajoute la sienne : `prep-frame-attente` et
-  `prep-temps-rationnel`, pas d'assertions de débogage ; `prep-pistes`, pas d'assertions de débogage ; `prep-reglages-lecture`, pas d'assertions de débogage, puis une
-  ligne de cache lue au départ qui tient dans l'alignement que le programme mesuré dit donner à
-  ses sources (`lines_hold`, comme `prep-memoire`) ; `bench/prep-commandes-common/`, pas
-  d'assertions de débogage et le compte des allocations tel que demandé. Ses messages : « built
+  commune du contrôle du build. `check_release_described(décrit)` la fait, puis refuse un build
+  avec assertions de débogage (`check_no_debug_assertions`, « built with debug assertions »,
+  seul pour un build WebAssembly, qui n'a pas de niveau à contrôler) : le contrôle d'un
+  programme mesuré construit en `release`, écrit une fois. Chaque banc y ajoute le sien :
+  `prep-frame-attente`, `prep-temps-rationnel`, `prep-pistes` rien de plus ;
+  `prep-reglages-lecture`, une ligne de cache lue au départ qui tient dans l'alignement que le
+  programme mesuré dit donner à ses sources (`lines_hold`, comme `prep-memoire`) ;
+  `bench/prep-commandes-common/`, le compte des allocations tel que demandé ; `ordonnanceur`,
+  un profil qui se déroule. `written_with_default_check(décrit, lu_dans)` écrit le niveau
+  (`written`) et si le contrôle du build distingue `native` du défaut
+  (`level_checked_against_default`, `features_differing_from_default`, les extensions décrites
+  que `described_differing_from_default` trouve posées autrement par les deux) : le
+  `result.cpu_level` de `prep-frame-attente`, `prep-pistes`, `prep-reglages-lecture` et
+  `prep-temps-rationnel`. Les essais de ces bancs fabriquent leur niveau et leur description
+  par `test_support::cpu_level` et `test_support::described` (option `test-support`). Ses
+  messages : « built
   for the architecture <lue ou none>, not <arch> of the host <hôte> » ; « the program describes
   no target features » ;
   « these features are not as the level <nom> with its gap [<écart>] sets them: <extensions> » ;

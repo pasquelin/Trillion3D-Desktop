@@ -41,8 +41,8 @@
 //! | `T3DD_TRILLION3D_MOTOR` | `Trillion3D-Motor` beside the main working tree | the repository of Trillion3D |
 
 use bench_runner::{
-    Bench, Context, Stop, command_line, git, noise_gap, noise_rule_text, noise_threshold,
-    output_of, setting_text, text_in, whole_setting,
+    Bench, Context, PINNED_RELEASE, Stop, command_line, git, noise_gap, noise_rule_text,
+    noise_threshold, output_of, quantile, setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -147,20 +147,6 @@ const OTHER_PARTIAL_OUTPUT: &str = "bench/resultats/P1/prep-maths-partial.json";
 /// The widest group of a structure-of-arrays loop (`WIDEST_GROUP` of `kernels/src/main.rs`):
 /// every size is a multiple of it, and holds at least two groups.
 const WIDEST_GROUP: u64 = 8;
-
-/// The release profile of `kernels/Cargo.toml`, given again by `--config`: a configuration file
-/// of Cargo (`~/.cargo/config.toml`, a `.cargo/config.toml` above the repository) would change
-/// it otherwise, while `--config` comes before every file. Not reachable this way: a profile
-/// for one named package in such a file, which comes before the profile itself.
-const PINNED_PROFILE: [&str; 7] = [
-    "profile.release.opt-level=3",
-    "profile.release.lto=\"fat\"",
-    "profile.release.codegen-units=1",
-    "profile.release.panic=\"abort\"",
-    "profile.release.debug-assertions=false",
-    "profile.release.overflow-checks=false",
-    "profile.release.incremental=false",
-];
 
 /// The programs the bench runs and measures, as `ps` names them.
 const MEASURED_PROGRAMS: &[&str] = &["prep-maths-kernels"];
@@ -276,21 +262,6 @@ fn locate(root: &Path) -> Result<(PathBuf, &'static str), Stop> {
     Ok((motor, located_by))
 }
 
-/// The environment of the builds: refused when it would change a build, recorded otherwise.
-fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::build_environment(
-        bench_runner::changes_a_build,
-        bench_runner::situates_a_build,
-    )
-    .map_err(|changing| {
-        Stop::Usage(format!(
-            "these variables would change the builds behind the bench's level and profile; unset \
-             them: {}",
-            changing.join(", ")
-        ))
-    })
-}
-
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let sizes_text = setting_text("T3DD_PREP_MATHS_SIZES")?.unwrap_or_else(|| DEFAULT_SIZES.into());
     let mut sizes: Vec<u64> = sizes_text
@@ -365,7 +336,11 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         loops,
         motor,
         located_by,
-        recorded: build_environment()?,
+        recorded: bench_runner::build_environment_or_stop(
+            bench_runner::changes_a_build,
+            bench_runner::situates_a_build,
+            "the builds behind the bench's level and profile",
+        )?,
     })
 }
 
@@ -411,7 +386,7 @@ fn build_args(variant: &Variant) -> Vec<String> {
             variant.cpu
         ),
     ];
-    for setting in PINNED_PROFILE {
+    for setting in PINNED_RELEASE {
         args.extend(["--config".to_owned(), setting.to_owned()]);
     }
     if !variant.features.is_empty() {
@@ -824,15 +799,6 @@ fn summarise(result: &mut Value) {
     }
 }
 
-/// The `q` quantile of sorted values, interpolated between the two nearest ranks.
-fn quantile(sorted: &[f64], q: f64) -> f64 {
-    let at = q * (sorted.len().saturating_sub(1)) as f64;
-    // Whole numbers already, between 0 and the last rank (`q` is in [0, 1]): the conversions
-    // drop nothing.
-    let (low, high) = (at.floor() as usize, at.ceil() as usize);
-    sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
-}
-
 /// One timed case of one variant.
 struct Timed<'a> {
     variant: &'static str,
@@ -946,6 +912,7 @@ fn pairs(question: &str, a: &Timed, b: &Timed) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::test_support::pinned_profile_mismatch;
 
     fn case(id: &str, op: &str, precision: &str, candidate: &str, median: f64, iqr: f64) -> Value {
         json!({
@@ -1133,33 +1100,14 @@ mod tests {
     #[test]
     fn the_pinned_profile_is_the_one_of_the_loops() {
         let manifest = include_str!("../kernels/Cargo.toml");
-        let release = manifest
-            .split("[profile.release]")
-            .nth(1)
-            .and_then(|rest| rest.split("\n[").next())
-            .unwrap_or("");
-        // Every key the manifest writes is pinned with the same value, but `strip`: it removes
-        // the symbols of the program after it is built, and changes no instruction measured.
-        let written: Vec<(&str, &str)> = release
-            .lines()
-            .map(|l| l.split('#').next().unwrap_or("").trim())
-            .filter(|l| !l.is_empty())
-            .filter_map(|l| l.split_once(" = "))
-            .collect();
-        assert!(written.len() >= 4, "{written:?}");
-        for (key, value) in written {
-            if key == "strip" {
-                continue;
-            }
-            let pinned = PINNED_PROFILE
-                .iter()
-                .find_map(|s| s.strip_prefix(&format!("profile.release.{key}=")));
-            assert_eq!(pinned, Some(value), "{key}");
-        }
+        assert_eq!(
+            pinned_profile_mismatch(manifest, "release", &PINNED_RELEASE),
+            None
+        );
         let args = build_args(&VARIANTS[0]);
         assert_eq!(
             args.iter().filter(|a| *a == "--config").count(),
-            1 + PINNED_PROFILE.len()
+            1 + PINNED_RELEASE.len()
         );
     }
 
@@ -1168,20 +1116,6 @@ mod tests {
             .iter()
             .find(|v| v.name == name)
             .unwrap_or(&VARIANTS[0])
-    }
-
-    #[test]
-    fn quantiles_of_one_an_even_count_and_twenty_one() {
-        assert_eq!(quantile(&[5.0], 0.5), 5.0);
-        assert_eq!(quantile(&[5.0], 0.25), 5.0);
-        let even = [1.0, 2.0, 3.0, 4.0];
-        assert_eq!(quantile(&even, 0.5), 2.5);
-        assert_eq!(quantile(&even, 0.25), 1.75);
-        assert_eq!(quantile(&even, 0.75), 3.25);
-        let twenty_one: Vec<f64> = (0..21).map(f64::from).collect();
-        assert_eq!(quantile(&twenty_one, 0.5), 10.0);
-        assert_eq!(quantile(&twenty_one, 0.25), 5.0);
-        assert_eq!(quantile(&twenty_one, 0.75), 15.0);
     }
 
     #[test]

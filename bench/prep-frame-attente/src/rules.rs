@@ -1042,6 +1042,33 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_series_writes_a_null_cost_that_no_rule_reads_as_under_the_clock() {
+        // The corrected cost of an empty series is not a number, so `null`: not measured, never
+        // "no more than the clock".
+        let b = |series: Vec<Value>| json!({ "result": { "kept_percent": 99, "series": series } });
+        let empty = || {
+            json!({ "wake": "B1", "waker": "idle", "conductor": "awake",
+                    "latency_ns": { "p99": 10_000.0 },
+                    "waker_cost_lowest_mean_less_clock_ns": f64::NAN,
+                    "waker_cost_ns": { "iqr": 1.0 } })
+        };
+        let read = q_w3(&b(vec![empty()]));
+        assert_eq!(
+            read["figures"][0]["below_the_clock_resolution"],
+            Value::Null
+        );
+        assert_eq!(read["cost_awake_at_most_50_ns"], json!(false));
+        let other = json!({ "wake": "B2", "waker": "idle", "conductor": "awake",
+                            "waker_cost_lowest_mean_less_clock_ns": -3.0,
+                            "waker_cost_ns": { "iqr": 1.0 } });
+        let w4 = q_w4(&b(vec![empty(), other]));
+        assert_eq!(
+            w4["comparisons"][0]["verdict_on_the_lowest_means"],
+            Value::Null
+        );
+    }
+
+    #[test]
     fn q_w4_reads_a_gap_within_the_threshold_as_noise() {
         // B1 awake at +3.4 ns, B2 at +3.1 ns, calls of 0 or 1 tick.
         assert_eq!(means_verdict((3.4, 41.0), (3.1, 41.0)), "in the noise");

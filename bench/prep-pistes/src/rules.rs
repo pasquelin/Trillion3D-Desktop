@@ -3,7 +3,7 @@
 //! « Règles de décision »): the statistics of each case, the forms of the time read against each
 //! other by the shared noise rule, the share of an image's period, and the round trip.
 
-use bench_runner::{Gap, noise_gap, noise_rule_text_with_the_clock, noise_threshold};
+use bench_runner::{Gap, noise_gap, noise_rule_text_with_the_clock, noise_threshold, quantile};
 use serde_json::{Value, json};
 
 /// The forms of the time, as the timed program names them: (a) first, the one read against the
@@ -35,17 +35,6 @@ const ROUNDTRIP_RULE: &str = "The round trip of the ticks must be exact: 0 key d
                               key on another image; one is a defect, reviewed before the gate. \
                               For the float seconds, the keys whose time read falls on another \
                               image than their exact instant are published.";
-
-/// The `q` quantile of `sorted`, linear between ranks.
-pub fn quantile(sorted: &[f64], q: f64) -> f64 {
-    if sorted.is_empty() {
-        return f64::NAN;
-    }
-    let at = q * (sorted.len() - 1) as f64;
-    // Whole numbers already, between 0 and the last rank: the conversions drop nothing.
-    let (low, high) = (at.floor() as usize, at.ceil() as usize);
-    sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
-}
 
 /// Median, quartiles, interquartile range, extremes and count.
 pub fn stats(samples: &[f64]) -> Value {
@@ -276,19 +265,6 @@ mod tests {
             ],
             "sequential_equals_random": {},
         })
-    }
-
-    #[test]
-    fn quantiles_of_one_an_even_count_and_twenty_one() {
-        assert_eq!(quantile(&[5.0], 0.5), 5.0);
-        let even = [1.0, 2.0, 3.0, 4.0];
-        assert_eq!(quantile(&even, 0.5), 2.5);
-        assert_eq!(quantile(&even, 0.25), 1.75);
-        let twenty_one: Vec<f64> = (0..21).map(f64::from).collect();
-        assert_eq!(quantile(&twenty_one, 0.5), 10.0);
-        assert_eq!(quantile(&twenty_one, 0.25), 5.0);
-        assert_eq!(quantile(&twenty_one, 0.75), 15.0);
-        assert!(quantile(&[], 0.5).is_nan());
     }
 
     #[test]

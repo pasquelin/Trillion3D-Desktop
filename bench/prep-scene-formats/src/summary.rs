@@ -4,7 +4,7 @@
 //! the numbers next to the budget each rule names.
 
 use crate::{FORMS, PARSER_CASES, READ_CASES, form_of};
-use bench_runner::{Gap, noise_gap, noise_threshold};
+use bench_runner::{Gap, noise_gap, noise_threshold, quantile};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -41,17 +41,6 @@ const RULE4_PAIRS: [(&str, &str); 5] = [
     ("ryu", "std-debug"),
     ("ryu", "std-display"),
 ];
-
-/// The `q` quantile of sorted values, interpolated between the two nearest ranks.
-pub fn quantile(sorted: &[f64], q: f64) -> f64 {
-    if sorted.is_empty() {
-        return f64::NAN;
-    }
-    let at = q * (sorted.len() - 1) as f64;
-    // Whole numbers already, between 0 and the last rank: the conversions drop nothing.
-    let (low, high) = (at.floor() as usize, at.ceil() as usize);
-    sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
-}
 
 /// Median, quartiles, interquartile range, 95th percentile, extremes and count.
 pub fn stats(samples: &[f64]) -> Value {
@@ -791,17 +780,6 @@ pub fn summarise(raw: &Map<String, Value>, generated: &Value, largest: u64) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn quantiles_of_one_an_even_count_and_twenty_one() {
-        assert_eq!(quantile(&[5.0], 0.5), 5.0);
-        let even = [1.0, 2.0, 3.0, 4.0];
-        assert_eq!(quantile(&even, 0.5), 2.5);
-        assert_eq!(quantile(&even, 0.25), 1.75);
-        let twenty_one: Vec<f64> = (0..21).map(f64::from).collect();
-        assert_eq!(quantile(&twenty_one, 0.95), 19.0);
-        assert!(quantile(&[], 0.5).is_nan());
-    }
 
     #[test]
     fn the_noise_rule_reads_the_common_threshold() {
