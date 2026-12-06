@@ -1,8 +1,9 @@
-//! Statistics over the samples of a series: quantiles and the mean. The quantiles (none for an
-//! empty series, written `null`), the noise rule of DEC-103 and the step of the clock it reads
-//! are bench/shared's (`quantile`, `noise_gap`, `clock_step_ns`).
+//! Statistics over the samples of a series: quantiles and the mean. The quantiles and the mean
+//! (none for an empty series, written `null`, as its maximum), the noise rule of DEC-103 and the
+//! step of the clock it reads are bench/shared's (`quantile`, `mean`, `noise_gap`,
+//! `clock_step_ns`).
 
-use bench_runner::quantile;
+use bench_runner::{mean, quantile};
 use serde_json::{Value, json};
 
 /// The median and the interquartile range of sorted values, the two numbers the noise rule
@@ -22,23 +23,18 @@ pub fn durations(samples: &mut [u64]) -> Value {
     summary(&sorted)
 }
 
-/// [`durations`] for values already sorted.
+/// [`durations`] for values already sorted; of an empty series, every figure but the count is
+/// `null`.
 pub fn summary(sorted: &[f64]) -> Value {
-    let count = sorted.len();
-    let mean = if count == 0 {
-        0.0
-    } else {
-        sorted.iter().sum::<f64>() / count as f64
-    };
     let q = |p| quantile(sorted, p);
     json!({
-        "count": count,
-        "mean": mean,
+        "count": sorted.len(),
+        "mean": mean(sorted),
         "p50": q(0.5),
         "p90": q(0.9),
         "p99": q(0.99),
         "p99_9": q(0.999),
-        "max": sorted.last().copied().unwrap_or(0.0),
+        "max": sorted.last().copied().unwrap_or(f64::NAN),
         "q1": q(0.25),
         "q3": q(0.75),
         "iqr": q(0.75) - q(0.25),
@@ -78,6 +74,11 @@ mod tests {
         assert_eq!(s["max"], json!(30.0));
         assert_eq!(s["mean"], json!(20.0));
         assert_eq!(s["count"], json!(3));
+        let empty = summary(&[]);
+        assert_eq!(empty["count"], json!(0));
+        for figure in ["mean", "p50", "p99_9", "max", "iqr"] {
+            assert_eq!(empty[figure], json!(null), "{figure}");
+        }
     }
 
     #[test]

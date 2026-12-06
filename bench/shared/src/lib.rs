@@ -2567,6 +2567,15 @@ pub fn quantile(sorted: &[f64], q: f64) -> f64 {
     sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
 }
 
+/// The mean of `values`. Not a number when there is none, as [`quantile`]: a result writes it
+/// `null`, never a figure of 0.
+pub fn mean(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        return f64::NAN;
+    }
+    values.iter().sum::<f64>() / values.len() as f64
+}
+
 /// What the measured program of a bench was compiled for, as it describes itself
 /// (`--describe`): its debug assertions, its panic strategy, its architecture, and a few
 /// extensions of each architecture the engine targets, which [`CpuLevel::check_described`]
@@ -2756,14 +2765,19 @@ mod tests {
         assert!((quantile(&thousand, 0.999) - 998.001).abs() < 1e-9);
     }
 
-    /// An empty series has no quantile: not a number, which a result writes `null`, never a
-    /// figure of 0.
+    /// An empty series has no quantile and no mean: not a number, which a result writes
+    /// `null`, never a figure of 0.
     #[test]
-    fn an_empty_series_has_no_quantile() {
+    fn an_empty_series_has_no_quantile_and_no_mean() {
         for q in [0.0, 0.25, 0.5, 0.99, 1.0] {
             assert!(quantile(&[], q).is_nan(), "{q}");
         }
-        assert_eq!(json!({ "p50": quantile(&[], 0.5) }), json!({ "p50": null }));
+        assert!(mean(&[]).is_nan());
+        assert_eq!(mean(&[1.0, 2.0, 6.0]), 3.0);
+        assert_eq!(
+            json!({ "p50": quantile(&[], 0.5), "mean": mean(&[]) }),
+            json!({ "p50": null, "mean": null })
+        );
     }
 
     /// The description names the build this test is: its debug assertions, its architecture,

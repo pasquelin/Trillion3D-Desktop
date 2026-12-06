@@ -377,6 +377,7 @@ autre tête, donner `--output`.
 | valeur d'un lot | ns par tir | temps du lot (une lecture d'`Instant` avant, une après) divisé par N = R × K |
 | `p50_ns`, `p99_ns`, `iqr_ns` (de `head`, `reference`) | ns par tir | 50ᵉ et 99ᵉ centiles et écart interquartile (3ᵉ moins 1ᵉʳ quartile) des valeurs de tous les lots gardés de tous les lancements d'un bâti, pour un chemin ; la règle lit au p50 la médiane et cet écart |
 | `p99_of_each_execution_ns` | ns par tir | le p99 de chaque lancement d'un bâti, tiré de ses seuls lots gardés |
+| `summary` (de chaque chemin d'un lancement) | ns par tir | `count`, `p50_ns`, `p99_ns`, `q1_ns`, `q3_ns`, `iqr_ns`, `min_ns`, `max_ns` des lots gardés de ce lancement ; sans lot, chacun `null` (non mesuré), seul `count` à 0 |
 | `p99_of_the_executions` | ns par tir | la médiane (`p50_ns`) et l'écart interquartile (`iqr_ns`) de ces p99 : ce que la règle lit au p99 |
 | `threshold_ns` | ns par tir | seuil de la règle du bruit entre les deux bâtis (`noise_threshold`) |
 | `tick_ns` | ns par tir | le pas de l'horloge (le plus grand lu) divisé par N |

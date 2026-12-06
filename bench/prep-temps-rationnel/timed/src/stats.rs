@@ -13,7 +13,8 @@ pub fn nanos(start: Instant) -> u64 {
 }
 
 /// The summary of the samples of a series, in the order they were taken: the samples, their
-/// median, quartiles and interquartile range (what the noise rule reads), lowest and highest.
+/// median, quartiles and interquartile range (what the noise rule reads), lowest and highest;
+/// of an empty series, every figure but the count is `null`.
 pub fn series(samples: &[f64]) -> Value {
     let mut sorted = samples.to_vec();
     sorted.sort_by(f64::total_cmp);
@@ -24,8 +25,8 @@ pub fn series(samples: &[f64]) -> Value {
         "q1": q(0.25),
         "q3": q(0.75),
         "iqr": q(0.75) - q(0.25),
-        "min": sorted.first().copied().unwrap_or(0.0),
-        "max": sorted.last().copied().unwrap_or(0.0),
+        "min": sorted.first().copied().unwrap_or(f64::NAN),
+        "max": sorted.last().copied().unwrap_or(f64::NAN),
         "samples": samples,
     })
 }
@@ -63,6 +64,15 @@ mod tests {
         assert_eq!(s["median"], json!(3.0));
         assert_eq!(s["iqr"], json!(2.0));
         assert_eq!(s["samples"], json!([5.0, 1.0, 3.0, 2.0, 4.0]));
+        assert_eq!(
+            (s["min"].as_f64(), s["max"].as_f64()),
+            (Some(1.0), Some(5.0))
+        );
+        let empty = series(&[]);
+        assert_eq!(empty["count"], json!(0));
+        for figure in ["median", "iqr", "min", "max"] {
+            assert_eq!(empty[figure], json!(null), "{figure}");
+        }
     }
 
     #[test]

@@ -31,7 +31,8 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   chacune, au lieu d'une copie par banc : `quantile(triées, q)`, le quantile `q` de valeurs
   triées, interpolé entre les deux rangs voisins ; d'une série vide, aucun : pas un nombre
   (`NaN`), que le JSON d'un résultat écrit `null`, à côté du compte de la série (un 0 se lirait
-  comme une mesure) ;
+  comme une mesure) ; `mean(valeurs)`, la moyenne, de même `null` d'une série vide (comme la plus
+  petite et la plus grande valeur que les résumés des bancs en écrivent) ;
   `ParamsReader(&json)`, la lecture des réglages qu'une commande donne à son programme mesuré
   (`--params`), `whole` (un nombre entier), `wholes` (une liste d'entiers), `text` (un texte),
   `texts` (une liste de textes), et pour un type propre au programme `field` (un champ) et

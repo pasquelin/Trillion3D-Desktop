@@ -349,7 +349,7 @@ Le résultat dit alors `"machine_at_rest": false` et pourquoi ; la fiche des chi
 
 | Métrique | Unité | Définition exacte |
 |----------|-------|-------------------|
-| `ns_per_call` (T1) | ns | temps d'un échantillon ÷ appels de l'échantillon ; médiane, quartiles, écart interquartile, plus bas, plus haut, et les échantillons |
+| `ns_per_call` (T1) | ns | temps d'un échantillon ÷ appels de l'échantillon ; médiane, quartiles, écart interquartile, plus bas, plus haut, et les échantillons ; sans échantillon, chacun `null` (non mesuré), seul `count` à 0 |
 | `tick_ns_per_call` (T1) | ns | pas de l'horloge ÷ appels d'un échantillon : la résolution d'un temps par appel |
 | `instants_not_the_floor` (T2) | nombre | indices dont l'instant échoue au contrôle de l'arrondi |
 | `largest_gap_to_the_floor_of_the_fraction_ns` (T2) | ns | plus grand écart entre l'instant et la partie entière de la fraction exacte, calculée par l'autre voie |

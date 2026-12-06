@@ -389,8 +389,9 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
                 }));
                 let cost = stats::durations(&mut s.costs);
                 let clock_pairs_ns = stats::durations(&mut s.clock_pairs_ns);
-                let corrected = cost["mean"].as_f64().unwrap_or(0.0)
-                    - clock_pairs_ns["mean"].as_f64().unwrap_or(0.0);
+                // A mean not measured (`null`) gives none (`null`), never a figure of 0.
+                let corrected = cost["mean"].as_f64().unwrap_or(f64::NAN)
+                    - clock_pairs_ns["mean"].as_f64().unwrap_or(f64::NAN);
                 // The same, on the lowest share of each (both lists sorted by `durations`): what
                 // a few preempted calls add to the mean is left out on both sides. The cut is not
                 // free of bias: with no call preempted, it lowers each mean by at most the share
