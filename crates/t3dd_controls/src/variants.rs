@@ -320,7 +320,8 @@ fn hover_for(fill: u32, ink: u32, (step, seen): (f64, f64)) -> u32 {
 
 /// The accent `accent` written as text on `backdrop` (the ink of the accent, `--color-accent-ink`
 /// of the style): moved towards white on a dark backdrop, or towards black on a light one, the
-/// first step that reads at [`AA_NORMAL_TEXT`] (docs/references/trillion3d-interface.md §2.3).
+/// first step that reads at the contrast of a normal text, 4.5
+/// (docs/references/trillion3d-interface.md §2.3).
 pub fn ink_for(accent: u32, backdrop: u32) -> u32 {
     let target = if luminance(backdrop) < LUMINANCE_HALF {
         WHITE
