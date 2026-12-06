@@ -870,8 +870,9 @@ pub(crate) struct ChartValues {
     #[setting(default = 10, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_major: u32,
-    /// Sizes of cells of the floor.
-    #[reflect(range(1..=16), unit = "count(sizes)", editor(title = "Sizes of cells of the floor", category = "view"))]
+    /// Sizes of cells of the floor, each ten times the one before (`floor_major`): eight span a
+    /// hundred million times the finest step, past any view.
+    #[reflect(range(1..=8), unit = "count(sizes)", editor(title = "Sizes of cells of the floor", category = "view"))]
     #[setting(default = 5, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_sizes: u32,

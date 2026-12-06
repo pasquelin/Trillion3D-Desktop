@@ -332,11 +332,12 @@ impl Bands {
     /// Bands for a view of at most `largest_pixels` pixels, drawn on `threads` threads, the
     /// composing one among them: the others are started here. A thread the system refuses is
     /// gone without: its bands are dealt to the others.
-    /// Each thread is dealt `per_thread` bands.
-    pub(crate) fn new(largest_pixels: usize, (threads, per_thread): (usize, usize)) -> Self {
-        let threads = threads.max(1);
-        let per_thread = per_thread.max(1);
-        let (done_sender, done) = sync_channel(threads * per_thread);
+    /// `count` bands in all, dealt in turn to the threads (no more threads than bands).
+    pub(crate) fn new(largest_pixels: usize, (threads, count): (usize, usize)) -> Self {
+        let count = count.max(1);
+        let threads = threads.clamp(1, count);
+        let per_thread = count.div_ceil(threads);
+        let (done_sender, done) = sync_channel(count);
         // The thread that composes, the one that makes the bands: the workers wake it.
         let composer = std::thread::current();
         let workers = (1..threads)
@@ -353,7 +354,6 @@ impl Bands {
             .collect::<Vec<_>>();
         // Only the workers hold a way back: were they all gone, a wait for them would end.
         drop(done_sender);
-        let count = (workers.len() + 1) * per_thread;
         // Each band at most its share of the largest view, and a row more.
         let per_band =
             largest_pixels.div_ceil(count) + largest_pixels.isqrt() * crate::numbers::TWICE_USIZE;
@@ -368,6 +368,12 @@ impl Bands {
             #[cfg(test)]
             worker_allocations: 0,
         }
+    }
+
+    /// How many bands the rows are cut into.
+    #[cfg(test)]
+    pub(crate) fn count(&self) -> usize {
+        self.bands.len()
     }
 
     /// The marks of the next image, of the view `view`, emptied, to be filled: each laid is dealt

@@ -429,13 +429,14 @@ impl FloorGrid {
             places: [at.x, at.z],
             depth: self.depth_at_one / (self.ahead * at.inverse),
             spreads: [across_x, across_z],
-            shows: std::array::from_fn(|size| {
-                if size < self.sizes {
-                    self.shows(size, foot)
-                } else {
-                    0.0
+            shows: {
+                // Only the sizes laid are read; the others stay naught.
+                let mut shows = [0.0; GRID_SIZES_MOST];
+                for (size, shown) in shows.iter_mut().enumerate().take(self.sizes) {
+                    *shown = self.shows(size, foot);
                 }
-            }),
+                shows
+            },
             haze: self.hazed(at),
         }
     }
@@ -2307,15 +2308,15 @@ impl Space {
     /// Its rows are cut into bands as the settings `view` say (`editor.view.*`).
     pub(crate) fn new(largest_pixels: usize, view: &crate::settings::ViewSettings) -> Self {
         let threads = crate::bands::threads(usize::try_from(view.threads_most).unwrap_or(1));
-        let per_thread = match usize::try_from(view.bands).unwrap_or(0) {
-            0 => usize::try_from(view.bands_per_thread).unwrap_or(1),
-            bands => bands.div_ceil(threads),
+        // The bands asked, exactly; else the rule, so many bands a thread.
+        let count = match usize::try_from(view.bands).unwrap_or(0) {
+            0 => threads * usize::try_from(view.bands_per_thread).unwrap_or(1),
+            bands => bands,
         };
-        Self::with_threads(largest_pixels, (threads, per_thread))
+        Self::with_threads(largest_pixels, (threads, count))
     }
 
-    /// The same, drawn on `threads` threads (the one that draws among them), each dealt
-    /// `per_thread` bands.
+    /// The same, drawn on `threads` threads (the one that draws among them), `count` bands in all.
     pub(crate) fn with_threads(largest_pixels: usize, threads: (usize, usize)) -> Self {
         Self {
             bands: Bands::new(largest_pixels, threads),
@@ -3887,7 +3888,7 @@ mod tests {
         };
         // Drawn on three threads: the workers count what they allocate themselves.
         let per_thread = crate::settings::ViewSettings::BANDS_PER_THREAD_DEFAULT as usize;
-        let mut space = Space::with_threads(240 * 140, (3, per_thread));
+        let mut space = Space::with_threads(240 * 140, (3, 3 * per_thread));
         let mut image = canvas();
         let mut camera = Camera::start();
         let mut draw = |space: &mut Space, camera: &Camera, image: &mut Canvas| {
@@ -3939,7 +3940,7 @@ mod tests {
         above.turn(-0.8, 0.5);
         let per_thread = crate::settings::ViewSettings::BANDS_PER_THREAD_DEFAULT as usize;
         let mut spaces =
-            [2, 3, 5].map(|threads| Space::with_threads(pixels, (threads, per_thread)));
+            [2, 3, 5].map(|threads| Space::with_threads(pixels, (threads, threads * per_thread)));
         for camera in [Camera::start(), low, above] {
             let shot = Shot {
                 camera: &camera,
@@ -4069,5 +4070,17 @@ mod measure {
                 .all(|(_, best)| *best <= FLOOR_FULL_SCREEN_MOST_MS),
             "{costs:?}"
         );
+    }
+
+    /// A count of bands asked is the count drawn: three are three, on no more threads than
+    /// bands (finding 33).
+    #[test]
+    fn the_bands_asked_are_the_bands_drawn() {
+        let view = crate::settings::ViewSettings {
+            bands: 3,
+            ..crate::settings::ViewSettings::default()
+        };
+        let space = Space::new(240 * 140, &view);
+        assert_eq!(space.bands.count(), 3);
     }
 }
