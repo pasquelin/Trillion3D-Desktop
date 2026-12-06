@@ -53,8 +53,11 @@ pub(super) fn canvas(width: u32, height: u32) -> Canvas {
     canvas
 }
 
+/// Fixed (structure): the events of a click: a press, then its release.
+const CLICK_EVENTS: usize = 2;
+
 /// A press and a release at `point`.
-pub fn click(point: (f32, f32)) -> [Event<'static>; 2] {
+pub fn click(point: (f32, f32)) -> [Event<'static>; CLICK_EVENTS] {
     [Event::Down(point, NONE), Event::Up(point, NONE)]
 }
 

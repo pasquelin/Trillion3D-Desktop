@@ -445,8 +445,11 @@ fn every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out() {
         Ok(inscribed) => inscribed,
         Err(message) => panic!("{message}"),
     };
+    // The registry's own settings: its builder declares them itself, before any set inscribed.
+    let own = t3dd_settings::RegistrySettings::DECL.type_name;
     let named = |name: &str| {
-        inscribed.sets.iter().any(|(_, set)| set.type_name == name)
+        name == own
+            || inscribed.sets.iter().any(|(_, set)| set.type_name == name)
             || crate::engine_settings::LEFT_OUT
                 .iter()
                 .any(|(left, _)| *left == name)

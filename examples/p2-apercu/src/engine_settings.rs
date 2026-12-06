@@ -49,7 +49,8 @@ pub(crate) struct Inscribed {
 }
 
 /// The one list of what the editor inscribes, as the engine inscribes it at its start: the
-/// registry's own sets and the scheduler's, the engine's, the world's, the conductor's, as their
+/// sets of the crate of the registry (the registry's own settings, `setting.*`, the builder of
+/// the registry declares itself, never here) and the scheduler's, the engine's, the world's, the conductor's, as their
 /// crates declare them; the sets of the modules of the engine (`gpu`, `input`, `link`, the host of
 /// the modules), as their declarations give them; those of the program (the project's, the
 /// scene's, the server of MCP's), each for the module its domain names; the preview's own, and
@@ -69,7 +70,6 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
     ];
     let mut sets: Vec<(ModuleName, &'static SettingSetDecl)> =
         each(t3dd_settings::SETTING_SETS, SETTING_MODULE)
-            .chain([(SETTING_MODULE, t3dd_settings::RegistrySettings::DECL)])
             .chain(each(t3dd_tasks::TASK_SETS, t3dd_tasks::TASK_MODULE))
             .chain(each(
                 t3dd_engine::settings::memory::MEMORY_SETS,
@@ -286,7 +286,7 @@ impl EngineSettings {
         let mut builder = SettingsBuilder::new(&[], HostKind::Editor, HostProfile::Development);
         let inscribed = inscribed()?;
         for (name, keys) in &inscribed.keys {
-            builder.declare_keys(*name, keys);
+            builder.declare_keys(name, keys);
         }
         for (module, set) in inscribed.sets {
             builder
