@@ -17,6 +17,7 @@ pub mod settings;
 pub mod snapshot;
 pub mod text;
 pub mod theme;
+pub mod variants;
 pub mod widgets;
 
 #[cfg(test)]

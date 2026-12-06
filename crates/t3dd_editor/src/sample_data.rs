@@ -7,6 +7,9 @@
 use crate::labels::{Label, Language};
 use t3dd_controls::canvas::{Pixel, rgb};
 use t3dd_controls::settings::TextValues;
+use t3dd_settings::SettingValue;
+
+use crate::settings::ReduceMotion;
 
 /// The pages of the window of settings, in the order of its list (the editor of the style's).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,9 +109,6 @@ pub(crate) struct SampleRow {
     pub(crate) help: Option<Label>,
     pub(crate) kind: Kind,
     pub(crate) default: Initial,
-    /// Why the window shows the line greyed, without setting it, if it does: what it sets has no
-    /// effect in the editor yet.
-    pub(crate) greyed: Option<Label>,
 }
 
 /// The default of a line of example (a text without its storage).
@@ -259,15 +259,6 @@ const fn row(
         help,
         kind,
         default,
-        greyed: None,
-    }
-}
-
-/// `row`, greyed in the window, which says why: the editor does not apply it yet.
-const fn not_applied(row: SampleRow) -> SampleRow {
-    SampleRow {
-        greyed: Some(Label::SetNotAppliedYet),
-        ..row
     }
 }
 
@@ -280,23 +271,48 @@ const fn number(min: f64, max: f64, step: f64, decimals: usize) -> Kind {
     }
 }
 
-/// The setting of the language of the window, which its line writes.
-pub(crate) const LANGUAGE_SETTING: &str = "editor.language";
-
-/// The line of the language of the window: it writes `editor.language` too
-/// ([`Samples::language_setting`]).
+/// The line of the language of the window.
 pub(crate) const LANGUAGE_ROW: &str = "general.language";
+
+/// How a line shows the value of the setting it writes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Mirror {
+    /// A language, by its rank among the languages after « the system's », the setting by its
+    /// code (empty: the system's).
+    Language,
+    /// A choice, of the same ranks as the setting's.
+    Choice,
+    /// A switch the setting holds as a choice: on and off set by hand; the line shows what holds.
+    Motion,
+    /// A colour, the setting a word `0xRRGGBB`.
+    Color,
+}
+
+/// The lines of example that write a setting of the editor or of the controls and show what it
+/// holds: the setting is the one source, the line its face (`Samples::mirrored_setting`,
+/// `Samples::mirror`).
+pub(crate) const MIRRORED: &[(&str, &str, Mirror)] = &[
+    (LANGUAGE_ROW, "editor.language", Mirror::Language),
+    ("appearance.theme", "editor.look.theme", Mirror::Choice),
+    ("appearance.density", "editor.look.density", Mirror::Choice),
+    ("appearance.accent", "controls.look.accent", Mirror::Color),
+    (
+        "appearance.reduce_motion",
+        "editor.look.reduce_motion",
+        Mirror::Motion,
+    ),
+];
 
 /// The lines of example, page by page, in the order the window shows them.
 #[rustfmt::skip]
 pub(crate) static ROWS: &[SampleRow] = &[
     row(PageId::General, LANGUAGE_ROW, (Label::RowLanguage, Some(Label::RowLanguageHelp)), Kind::Choice(LANGUAGES), Initial::Choice(0)),
     row(PageId::General, "general.autosave", (Label::RowAutosave, Some(Label::RowAutosaveHelp)), Kind::Toggle, Initial::Bool(false)),
-    not_applied(row(PageId::Appearance, "appearance.theme", (Label::RowTheme, Some(Label::RowThemeHelp)), Kind::Choice(THEMES), Initial::Choice(0))),
-    not_applied(row(PageId::Appearance, "appearance.density", (Label::RowDensity, Some(Label::RowDensityHelp)), Kind::Choice(DENSITIES), Initial::Choice(0))),
-    not_applied(row(PageId::Appearance, "appearance.accent", (Label::RowAccent, Some(Label::RowAccentHelp)), Kind::Color, Initial::Color(ACCENT))),
+    row(PageId::Appearance, "appearance.theme", (Label::RowTheme, Some(Label::RowThemeHelp)), Kind::Choice(THEMES), Initial::Choice(0)),
+    row(PageId::Appearance, "appearance.density", (Label::RowDensity, Some(Label::RowDensityHelp)), Kind::Choice(DENSITIES), Initial::Choice(0)),
+    row(PageId::Appearance, "appearance.accent", (Label::RowAccent, Some(Label::RowAccentHelp)), Kind::Color, Initial::Color(ACCENT)),
     row(PageId::Appearance, TEXT_SIZE,(Label::RowFontScale, Some(Label::RowFontScaleHelp)), TEXT_SIZE_SLIDER, Initial::Number(TextValues::SCALE_DEFAULT as f64)),
-    not_applied(row(PageId::Appearance, "appearance.reduce_motion", (Label::RowReduceMotion, Some(Label::RowReduceMotionHelp)), Kind::Toggle, Initial::Bool(false))),
+    row(PageId::Appearance, "appearance.reduce_motion", (Label::RowReduceMotion, Some(Label::RowReduceMotionHelp)), Kind::Toggle, Initial::Bool(false)),
     row(PageId::Project, "project.title", (Label::RowProjectName, Some(Label::RowProjectNameHelp)), Kind::Text, Initial::Text(PROJECT_NAME)),
     row(PageId::Project, "project.summary", (Label::RowProjectSummary, Some(Label::RowProjectSummaryHelp)), Kind::Text, Initial::Text("")),
     row(PageId::Quality, "quality.preset", (Label::RowQualityPreset, Some(Label::RowQualityPresetHelp)), Kind::Choice(PRESETS), Initial::Choice(0)),
@@ -1328,21 +1344,67 @@ impl Samples {
         TextValues::SCALE.decl().map(|setting| setting.name)
     }
 
-    /// The setting the line of the language writes too, `editor.language`, and the words it
-    /// gives it for the value `value` of the line: the code of the language chosen, or empty for
-    /// the language of the system. None for another line.
-    pub(crate) fn language_setting(&self, rank: usize) -> Option<(&'static str, &'static str)> {
-        if ROWS.get(rank)?.name != LANGUAGE_ROW {
-            return None;
-        }
-        let code = match self.values.get(rank) {
-            Some(Value::Choice(chosen)) if *chosen > 0 => {
-                crate::labels::Language::of_rank(usize::from(*chosen) - 1)
-                    .map_or("", crate::labels::Language::code)
+    /// The setting the line of rank `rank` writes too ([`MIRRORED`]), and the words its value
+    /// gives the setting; none for another line. Off the images: it allocates the words.
+    pub(crate) fn mirrored_setting(&self, rank: usize) -> Option<(&'static str, String)> {
+        let row = ROWS.get(rank)?;
+        let (_, setting, kind) = MIRRORED.iter().find(|(name, ..)| *name == row.name)?;
+        let words = match (kind, self.values.get(rank)?) {
+            (Mirror::Language, Value::Choice(chosen)) => usize::from(*chosen)
+                .checked_sub(1)
+                .and_then(crate::labels::Language::of_rank)
+                .map_or("", crate::labels::Language::code)
+                .to_owned(),
+            (Mirror::Choice, Value::Choice(chosen)) => chosen.to_string(),
+            (Mirror::Motion, Value::Bool(on)) => {
+                let motion = if *on {
+                    ReduceMotion::On
+                } else {
+                    ReduceMotion::Off
+                };
+                (motion as u16).to_string()
             }
-            _ => "",
+            (Mirror::Color, Value::Color([blue, green, red, _])) => {
+                u32::from_be_bytes([0, *red, *green, *blue]).to_string()
+            }
+            _ => return None,
         };
-        Some((LANGUAGE_SETTING, code))
+        Some((setting, words))
+    }
+
+    /// Shows in the lines of [`MIRRORED`] what their settings hold in `settings`: at the opening,
+    /// and after any write. A value a line cannot show leaves the line as it was.
+    pub(crate) fn mirror(&mut self, settings: &crate::engine_settings::EngineSettings) {
+        for (name, setting, kind) in MIRRORED {
+            let (Some(rank), Some(key)) = (Self::rank(name), settings.key(setting)) else {
+                continue;
+            };
+            let value = match (kind, settings.value(key)) {
+                (Mirror::Language, Some(SettingValue::Text(code))) => {
+                    let chosen = crate::labels::Language::from_code(code)
+                        .map_or(0, |language| language.rank() + 1);
+                    Value::Choice(u16::try_from(chosen).unwrap_or(0))
+                }
+                (Mirror::Choice, Some(SettingValue::Choice(chosen))) => Value::Choice(*chosen),
+                (Mirror::Motion, Some(SettingValue::Choice(_))) => Value::Bool(
+                    settings
+                        .followed()
+                        .reduce_motion(crate::input::system_reduces_motion()),
+                ),
+                (Mirror::Color, Some(SettingValue::Unsigned(word))) => {
+                    let word = u32::try_from(*word).unwrap_or_default();
+                    let [_, red, green, blue] = word.to_be_bytes();
+                    Value::Color(rgb(red, green, blue))
+                }
+                _ => continue,
+            };
+            if let Some(slot) = self.values.get_mut(rank)
+                && *slot != value
+            {
+                *slot = value;
+                self.version += 1;
+            }
+        }
     }
 
     /// The rank of the line « Text size », which shows the scale of the text the registry holds.

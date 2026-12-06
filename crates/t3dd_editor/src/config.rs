@@ -669,7 +669,7 @@ impl Config {
     fn add_samples(&mut self, samples: &Samples) {
         let language = self.language;
         for (rank, row) in sample_data::ROWS.iter().enumerate() {
-            let mut control = match row.kind {
+            let control = match row.kind {
                 Kind::Toggle => Control::Toggle(Toggle::new(), false),
                 Kind::Choice(choices) => {
                     Control::Choice(Select::default(), choice_words(choices, language), 0)
@@ -711,10 +711,6 @@ impl Config {
                     Control::Action(state, words.text(language))
                 }
             };
-            let greyed = row.greyed.map(|why| why.text(language));
-            if greyed.is_some() {
-                disable(&mut control);
-            }
             let title = row.title.text(language);
             self.rows.push(Row {
                 page: row.page,
@@ -733,7 +729,7 @@ impl Config {
                 differs: samples.changed(rank),
                 reset: ResetButton::default(),
                 whole: false,
-                greyed,
+                greyed: None,
                 fixed: false,
                 width: None,
             });
@@ -837,7 +833,10 @@ impl Config {
             let Some(key) = settings.key(name) else {
                 continue;
             };
-            if written_by_a_line.contains(&name) || name == sample_data::LANGUAGE_SETTING {
+            let mirrored = sample_data::MIRRORED
+                .iter()
+                .any(|(_, setting, _)| *setting == name);
+            if written_by_a_line.contains(&name) || mirrored {
                 continue;
             }
             let domain = name.split('.').next().unwrap_or_default();
@@ -3354,7 +3353,9 @@ mod tests {
                 Source::Engine(_) => true,
                 Source::Sample(rank) => {
                     Samples::engine_setting(rank).is_some()
-                        || Samples::rank(sample_data::LANGUAGE_ROW) == Some(rank)
+                        || sample_data::MIRRORED
+                            .iter()
+                            .any(|(row, ..)| Samples::rank(row) == Some(rank))
                 }
                 Source::Shown => false,
             })
@@ -3743,42 +3744,57 @@ mod tests {
         assert_eq!(english.words[2], Label::SetOk.text(Language::English));
     }
 
-    /// The theme, the density, the accent and the reduced motion, which the editor does not apply
-    /// yet, are greyed: a click changes nothing, no colour picker opens, and the tooltip of each
-    /// says why; the size of the text, which it applies, is set.
+    /// The theme, the density, the accent and the reduced motion are set by the window: each line
+    /// writes its setting (`editor.look.*`, `controls.look.accent`), which is the one source, and
+    /// shows what it holds; put back, the setting's default shows again.
     #[test]
-    fn the_appearance_the_editor_does_not_apply_yet_is_greyed_and_says_why() {
-        let (_host, session) = opened();
+    fn the_appearance_lines_write_their_settings_and_show_what_they_hold() {
+        let (_host, mut session) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
-        let setup = (&text, &look);
-        let mut config = window(&session, setup, PageId::Appearance);
-        let mods = Mods::default();
+        let config = window(&session, (&text, &look), PageId::Appearance);
         for name in [
             "appearance.theme",
             "appearance.density",
             "appearance.accent",
             "appearance.reduce_motion",
+            "appearance.font_scale",
         ] {
             let index = row_named(&config, name);
-            let pick = |row: &Row| row.name == name;
-            let (_, control) = shown_line(&mut config, PageId::Appearance, &pick, setup);
-            assert!(!config.rows[index].settable(), "{name} greyed");
-            let _ = click(&mut config, Rect::middle(control), setup, &session);
-            let _ = config.event(Event::Key(Key::Down, mods), setup, &session);
-            let _ = config.event(Event::Key(Key::Enter, mods), setup, &session);
-            assert_eq!(config.rows[index].staged, None, "{name} set nothing");
-            assert_eq!(config.open_popup(), None, "{name} opened nothing");
-            assert!(!config.colour_clicked, "{name} opened no picker");
-            let (_, control) = shown_line(&mut config, PageId::Appearance, &pick, setup);
-            let _ = config.event(Event::Move(Rect::middle(control), mods), setup, &session);
-            let Some((_, tip)) = config.tip() else {
-                panic!("{name} has a tooltip");
-            };
-            assert_eq!(tip.explains, Label::SetNotAppliedYet.text(Language::French));
+            assert!(config.rows[index].settable(), "{name} set by the window");
         }
-        let size = row_named(&config, "appearance.font_scale");
-        assert!(config.rows[size].settable(), "the size of the text is set");
+        let appearance = |session: &Session| session.settings.followed().appearance.now().clone();
+        assert_eq!(session.set_setting("appearance.theme", "1"), Ok(()));
+        assert_eq!(appearance(&session).theme, crate::settings::Theme::Light);
+        assert_eq!(session.set_setting("appearance.density", "1"), Ok(()));
+        assert_eq!(
+            appearance(&session).density,
+            crate::settings::Density::Compact
+        );
+        assert_eq!(
+            session.set_setting("appearance.reduce_motion", "true"),
+            Ok(())
+        );
+        assert_eq!(
+            appearance(&session).reduce_motion,
+            crate::settings::ReduceMotion::On
+        );
+        assert_eq!(session.set_setting("appearance.accent", "#ff0000"), Ok(()));
+        assert_eq!(session.settings.followed().look.now().accent, 0xff_00_00);
+        // Written by its name, the line shows it.
+        assert_eq!(session.settings.set("editor.look.theme", "0"), Ok(()));
+        session.samples.mirror(&session.settings);
+        let rank = Samples::rank("appearance.theme");
+        assert_eq!(
+            rank.and_then(|rank| session.samples.value(rank)),
+            Some(&Value::Choice(0))
+        );
+        // Put back: the setting's default.
+        assert_eq!(session.reset_setting("appearance.accent"), Ok(()));
+        assert_eq!(
+            session.settings.followed().look.now().accent,
+            t3dd_controls::settings::LookValues::ACCENT_DEFAULT
+        );
     }
 
     /// Tab passes from a field typed in to the next one of the page, the field left validated
@@ -3893,19 +3909,22 @@ mod tests {
         assert!(config.search.is_editing());
     }
 
-    /// A line greyed because the editor does not apply it yet, not at its default, keeps its button
+    /// A line greyed because the editor does not apply it, not at its default, keeps its button
     /// that puts the default back.
     #[test]
     fn a_line_greyed_until_the_editor_applies_it_can_be_put_back_to_its_default() {
         let (_host, session) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
-        let config = &mut window(&session, (&text, &look), PageId::Appearance);
-        let theme = row_named(config, "appearance.theme");
-        assert!(!config.rows[theme].settable());
-        assert_eq!(config.rows[theme].reset_differs(), Some(false));
-        config.rows[theme].differs = true;
-        assert_eq!(config.rows[theme].reset_differs(), Some(true));
+        let config = &mut window(&session, (&text, &look), PageId::Rendering);
+        let Some(greyed) = config.rows.iter().position(|row| {
+            !row.settable() && !row.fixed && matches!(row.source, Source::Engine(_))
+        }) else {
+            panic!("a line of the engine the editor does not apply");
+        };
+        assert_eq!(config.rows[greyed].reset_differs(), Some(false));
+        config.rows[greyed].differs = true;
+        assert_eq!(config.rows[greyed].reset_differs(), Some(true));
     }
 
     /// The lines of the settings of the engine of `config` whose names begin with `prefix`.
@@ -4519,20 +4538,15 @@ mod tests {
         }
     }
 
-    /// The line of a colour of the page of the appearance and its swatch, set by the window as it
-    /// will be once the editor applies the accent: until then the window greys it.
+    /// The line of a colour of the page of the appearance, the accent, set by the window, and its
+    /// swatch.
     fn colour_line(config: &mut Config, setup: (&Text, &Look)) -> (usize, Rect) {
         let is_colour = |row: &Row| matches!(row.control, Control::Color(_));
         let (index, swatch) = shown_line(config, PageId::Appearance, &is_colour, setup);
-        let row = &mut config.rows[index];
         assert!(
-            !row.settable(),
-            "the accent is greyed while the editor does not apply it"
+            config.rows[index].settable(),
+            "the accent is set by the window"
         );
-        row.greyed = None;
-        if let Control::Color(field) = &mut row.control {
-            field.disabled = false;
-        }
         (index, swatch)
     }
 

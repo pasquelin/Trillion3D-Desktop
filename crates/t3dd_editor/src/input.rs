@@ -119,6 +119,31 @@ fn system_scroll_setting() -> Option<String> {
     None
 }
 
+/// Whether the appearance of the system is dark (`AppleInterfaceStyle` is `Dark`), read once at
+/// the opening: the theme `system` of the editor follows it.
+pub(crate) fn system_is_dark() -> bool {
+    static DARK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DARK.get_or_init(|| {
+        let key = objc2_foundation::NSString::from_str("AppleInterfaceStyle");
+        objc2_foundation::NSUserDefaults::standardUserDefaults()
+            .stringForKey(&key)
+            .is_some_and(|style| style.to_string() == "Dark")
+    })
+}
+
+/// Whether the accessibility of the system asks to reduce motion (its option « Reduce motion »),
+/// read once at the opening: `editor.look.reduce_motion` follows it unless set by hand.
+pub(crate) fn system_reduces_motion() -> bool {
+    static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REDUCED.get_or_init(|| {
+        let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
+        defaults.addSuiteNamed(&objc2_foundation::NSString::from_str(
+            "com.apple.universalaccess",
+        ));
+        defaults.boolForKey(&objc2_foundation::NSString::from_str("reduceMotion"))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

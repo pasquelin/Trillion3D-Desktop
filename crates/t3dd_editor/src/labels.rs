@@ -77,6 +77,14 @@ impl Language {
         self == Self::Arabic
     }
 
+    /// Its rank in the order of the table, the one [`Self::of_rank`] reads.
+    pub(crate) fn rank(self) -> usize {
+        LANGUAGES
+            .iter()
+            .position(|(language, _)| *language == self)
+            .unwrap_or_default()
+    }
+
     /// The language at `rank` in the order of the table (the order of the list of languages).
     pub(crate) fn of_rank(rank: usize) -> Option<Self> {
         LANGUAGES.get(rank).map(|(language, _)| *language)

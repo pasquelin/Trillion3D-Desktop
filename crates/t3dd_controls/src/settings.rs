@@ -12,7 +12,12 @@ use t3dd_settings::{SettingList, SettingSetDecl, SettingValue, Settings};
 use crate::{text, theme};
 
 /// Every set of settings the controls declare, in the order a host inscribes them.
-pub const SETTING_SETS: &[&SettingSetDecl] = &[LookValues::DECL, TextValues::DECL];
+pub const SETTING_SETS: &[&SettingSetDecl] = &[
+    LookValues::DECL,
+    crate::variants::LightValues::DECL,
+    crate::variants::CompactValues::DECL,
+    TextValues::DECL,
+];
 
 /// The values of the look of the controls, the settings `controls.look.*` read: the colours, the
 /// measures, the shares, the delays of the chart of the interface. [`Look::chart`] makes the look
@@ -95,6 +100,25 @@ pub struct LookValues {
     #[setting(default = theme::ACCENT_SOFT, machine = none, origin = "trillion3d: the chart of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub accent_soft: u32,
+
+    /// The share of the accent in the row chosen, out of 255, when a person picks another accent:
+    /// the accent at 55 % over a panel.
+    #[reflect(range(0..=255), unit = "ratio", editor(title = "Share of the chosen row", category = "appearance"))]
+    #[setting(default = 140, machine = none, origin = "trillion3d: --color-accent-soft, the accent at 55 % (docs/references/trillion3d-interface.md §2.3)",
+              scope = user, sources = "user, session", writer = player)]
+    pub accent_soft_share: u8,
+
+    /// How far the fill of a picked accent moves under the pointer, towards black or white.
+    #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Step of a hover", category = "appearance"))]
+    #[setting(default = 0.2, machine = none, origin = "trillion3d: HOVER_STEP of the web editor, the step its create pair was drawn at (src/shared/domain/color.ts, commit 7a9fe9d0)",
+              scope = user, sources = "user, session", writer = player)]
+    pub accent_hover_step: f64,
+
+    /// The least contrast between a fill and its hover for the hover to be seen.
+    #[reflect(range(1.0..=21.0), unit = "ratio", editor(title = "Contrast of a hover seen", category = "appearance"))]
+    #[setting(default = 1.1, machine = none, origin = "trillion3d: HOVER_IS_SEEN of the web editor (src/shared/domain/color.ts, commit 7a9fe9d0)",
+              scope = user, sources = "user, session", writer = player)]
+    pub hover_seen_ratio: f64,
 
     /// A refusal, an alert (`--color-error`).
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Danger", category = "appearance"))]

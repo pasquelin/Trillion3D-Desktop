@@ -591,7 +591,7 @@ impl Session {
                 Some(setting) => setting,
                 None => {
                     self.samples.set(rank, words).map_err(|_| Refusal::Unfit)?;
-                    return self.language_follows(rank);
+                    return self.row_follows(rank);
                 }
             },
             None => name,
@@ -609,7 +609,7 @@ impl Session {
                 Some(setting) => setting,
                 None => {
                     self.samples.reset(rank);
-                    return self.language_follows(rank);
+                    return self.row_follows(rank);
                 }
             },
             None => name,
@@ -620,13 +620,15 @@ impl Session {
         Ok(())
     }
 
-    /// The line of the language, written or put back at `rank`, writes `editor.language` with
-    /// it: the registry holds the language the window speaks.
-    fn language_follows(&mut self, rank: usize) -> Result<(), Refusal> {
-        match self.samples.language_setting(rank) {
-            Some((setting, code)) => self.settings.set(setting, code),
+    /// A line that writes a setting ([`crate::sample_data::MIRRORED`]), written or put back at
+    /// `rank`, writes its setting with it: the registry holds the value, the line shows it.
+    fn row_follows(&mut self, rank: usize) -> Result<(), Refusal> {
+        let written = match self.samples.mirrored_setting(rank) {
+            Some((setting, words)) => self.settings.set(setting, &words),
             None => Ok(()),
-        }
+        };
+        self.samples.mirror(&self.settings);
+        written
     }
 
     /// The line « Text size » shows the scale of the text the registry holds, once the setting
@@ -756,12 +758,15 @@ impl Host {
         } else {
             crate::readout::ReadoutMode::Period
         };
+        // The lines that write a setting show what it holds from the opening.
+        let mut samples = Samples::new();
+        samples.mirror(&engine_settings);
         let session = Session {
             swarm,
             names: crate::swarm::GivenNames::default(),
             editor,
             settings: engine_settings,
-            samples: Samples::new(),
+            samples,
             shortcuts: command::Shortcuts::new(),
             reads: BoundaryReads::new(&track),
             players,

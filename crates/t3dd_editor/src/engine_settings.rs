@@ -139,8 +139,7 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
         .chain([host, t3dd_mcp::McpSettings::DECL]);
     sets.extend(program.map(|set| (module_of(set), set)));
     sets.extend(each(crate::settings::SETTING_SETS, EDITOR_MODULE));
-    sets.push((CONTROLS_MODULE, LookValues::DECL));
-    sets.push((CONTROLS_MODULE, TextValues::DECL));
+    sets.extend(each(t3dd_controls::settings::SETTING_SETS, CONTROLS_MODULE));
     Ok(Inscribed {
         keys,
         sets,
@@ -523,7 +522,10 @@ pub(crate) struct FollowedSets {
     pub(crate) measure: Followed<crate::settings::MeasureSettings>,
     pub(crate) navigation: Followed<crate::settings::NavigationSettings>,
     pub(crate) camera: Followed<crate::settings::CameraSettings>,
+    pub(crate) appearance: Followed<crate::settings::LookSettings>,
     pub(crate) look: Followed<LookValues>,
+    pub(crate) light: Followed<t3dd_controls::variants::LightValues>,
+    pub(crate) compact: Followed<t3dd_controls::variants::CompactValues>,
     pub(crate) text: Followed<TextValues>,
 }
 
@@ -547,9 +549,55 @@ impl FollowedSets {
             measure: Followed::of(registry, own::MeasureSettings::DECL)?,
             navigation: Followed::of(registry, own::NavigationSettings::DECL)?,
             camera: Followed::of(registry, own::CameraSettings::DECL)?,
+            appearance: Followed::of(registry, own::LookSettings::DECL)?,
             look: Followed::of(registry, LookValues::DECL)?,
+            light: Followed::of(registry, t3dd_controls::variants::LightValues::DECL)?,
+            compact: Followed::of(registry, t3dd_controls::variants::CompactValues::DECL)?,
             text: Followed::of(registry, TextValues::DECL)?,
         })
+    }
+
+    /// How many times the look of the controls moved: its values, its variants, the appearance
+    /// of the window that chooses them.
+    pub(crate) fn look_version(&self) -> u64 {
+        [
+            self.appearance.version(),
+            self.look.version(),
+            self.light.version(),
+            self.compact.version(),
+        ]
+        .iter()
+        .sum()
+    }
+
+    /// The values of the look of the controls the window draws with: the chart as its settings
+    /// hold it, with the variants the appearance of the window chooses laid over it (the light
+    /// theme when it is light, or the system's appearance is light under `system`; the compact
+    /// density), an accent picked derived into its family. Off the images.
+    pub(crate) fn look_values(&self, system_dark: bool) -> LookValues {
+        use crate::settings::{Density, Theme};
+        let appearance = self.appearance.now();
+        let light = match appearance.theme {
+            Theme::Dark => false,
+            Theme::Light => true,
+            Theme::System => !system_dark,
+        };
+        let compact = appearance.density == Density::Compact;
+        self.look.now().themed(
+            light.then(|| self.light.now()),
+            compact.then(|| self.compact.now()),
+        )
+    }
+
+    /// Whether the motions of the interface are cut: as `editor.look.reduce_motion` says, set by
+    /// hand, or as the system says (`system_reduces`).
+    pub(crate) fn reduce_motion(&self, system_reduces: bool) -> bool {
+        use crate::settings::ReduceMotion;
+        match self.appearance.now().reduce_motion {
+            ReduceMotion::System => system_reduces,
+            ReduceMotion::On => true,
+            ReduceMotion::Off => false,
+        }
     }
 
     /// Reads again the set `key` belongs to, after a write of it.
@@ -570,7 +618,10 @@ impl FollowedSets {
             &mut self.measure,
             &mut self.navigation,
             &mut self.camera,
+            &mut self.appearance,
             &mut self.look,
+            &mut self.light,
+            &mut self.compact,
             &mut self.text,
         ];
         for followed in every {
@@ -816,5 +867,38 @@ mod tests {
             t3dd_controls::widgets::Look::chart(settings.followed().look.now(), &system, 1.0);
         let chart = t3dd_controls::widgets::Look::chart(&LookValues::default(), &system, 1.0);
         assert_ne!(look.accent, chart.accent, "the accent written");
+    }
+
+    /// The appearance of the window chooses the variants of the look: the light theme (or the
+    /// system's appearance under `system`), the compact density; the motions are cut as the
+    /// system says, unless set by hand, which wins.
+    #[test]
+    fn the_theme_the_density_and_the_motions_follow_the_appearance_of_the_window() {
+        let Ok(mut settings) = EngineSettings::open() else {
+            panic!("the registry of settings opens");
+        };
+        let chart = LookValues::default();
+        let followed = settings.followed();
+        assert_eq!(followed.look_values(true), chart, "dark by default");
+        assert!(followed.reduce_motion(true) && !followed.reduce_motion(false));
+        let version = followed.look_version();
+        assert_eq!(settings.set("editor.look.theme", "2"), Ok(()));
+        let followed = settings.followed();
+        assert!(followed.look_version() > version);
+        assert_eq!(followed.look_values(true), chart, "a dark system");
+        let light = t3dd_controls::variants::LightValues::default();
+        assert_eq!(
+            followed.look_values(false).panel,
+            light.panel,
+            "a light system"
+        );
+        assert_eq!(settings.set("editor.look.density", "1"), Ok(()));
+        let compact = t3dd_controls::variants::CompactValues::default();
+        assert_eq!(
+            settings.followed().look_values(true).control,
+            compact.control
+        );
+        assert_eq!(settings.set("editor.look.reduce_motion", "2"), Ok(()));
+        assert!(!settings.followed().reduce_motion(true), "off by hand wins");
     }
 }

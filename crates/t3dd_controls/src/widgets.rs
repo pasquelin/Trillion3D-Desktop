@@ -729,6 +729,10 @@ pub struct Look {
     /// Whether the language of the interface runs from right to left: the box of a slider then
     /// fills from its right edge, a drag and the sideways arrows read from there.
     pub right_to_left: bool,
+    /// Whether the motions of the interface are cut (a person, or the system, asked to reduce
+    /// them): every transition of a control reads it, the one point they pass by, and goes at
+    /// once while it holds. Off in the chart; the host sets it.
+    pub reduce_motion: bool,
     /// The delay before a tooltip opens, in milliseconds.
     pub tooltip_delay: u64,
     /// The space between a tooltip and what it explains.
@@ -1016,6 +1020,7 @@ impl Look {
             shift_factor: v.fast_steps,
             decimal: ',',
             right_to_left: false,
+            reduce_motion: false,
             tooltip_delay: v.tooltip_delay_ms,
             tooltip_offset: px(v.tooltip_offset),
             tooltip_padding: (px(v.tooltip_padding_across), px(v.tooltip_padding_down)),

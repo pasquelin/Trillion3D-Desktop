@@ -661,9 +661,12 @@ struct Running {
     /// the system puts the buttons of a window in its head, the height of its bar of title over
     /// the other windows): kept, and given to the look each time it is made again.
     system: widgets::SystemLook,
-    /// The version of the settings of the look of the controls (`controls.look.*`) the look was
-    /// made with last.
+    /// The version of the settings of the look of the controls (`controls.look.*`, its variants,
+    /// `editor.look.*`) the look was made with last, the values it made of them, and whether they
+    /// cut the motions.
     look_version: u64,
+    look_values: LookValues,
+    reduce_motion: bool,
     /// The version of the settings of the text of the controls the text took last.
     text_version: u64,
     /// The version of the settings of the navigation the list of the speeds was made with.
@@ -979,8 +982,8 @@ impl Running {
     /// The look of the controls at the density of the window, numbers written with the decimal
     /// sign of the regional formats of the system.
     fn chart(&self) -> widgets::Look {
-        let values = self.session.settings.followed().look.now();
-        let mut look = look_of(values, &self.system, (self.screen(), self.zoom));
+        let mut look = look_of(&self.look_values, &self.system, (self.screen(), self.zoom));
+        look.reduce_motion = self.reduce_motion;
         look.decimal = labels::decimal_sign();
         look.right_to_left = self.language.runs_right_to_left();
         look.scroll_shown = input::scroll_bars_shown();
@@ -1901,11 +1904,14 @@ impl Running {
     /// no restart: made again at the next painting with what the editor read of the system, every
     /// window drawn again, what was laid out with the look laid out again.
     fn follow_look_values(&mut self) {
-        let version = self.session.settings.followed().look.version();
+        let followed = self.session.settings.followed();
+        let version = followed.look_version();
         if version == self.look_version {
             return;
         }
         self.look_version = version;
+        self.look_values = followed.look_values(input::system_is_dark());
+        self.reduce_motion = followed.reduce_motion(input::system_reduces_motion());
         self.inputs.look = self.chart();
         self.text_laid_again();
     }
@@ -6092,6 +6098,10 @@ impl App {
         let speeds = crate::view_tools::Speeds::of(navigation);
         let navigation_version = session.settings.followed().navigation.version();
         let space = Space::new(largest_pixels, session.settings.followed().view.now());
+        let followed = session.settings.followed();
+        let look_version = followed.look_version();
+        let look_values = followed.look_values(input::system_is_dark());
+        let reduce_motion = followed.reduce_motion(input::system_reduces_motion());
         // The bounds of the cache of icons the command line gave, for the session.
         let bounds = [
             (TextValues::CACHE_ICONS, self.options.icon_bounds.0),
@@ -6133,7 +6143,9 @@ impl App {
             window,
             system_buttons,
             system,
-            look_version: session.settings.followed().look.version(),
+            look_version,
+            look_values,
+            reduce_motion,
             text_version: session.settings.text_version(),
             navigation_version,
             adapter_name: adapter.name,

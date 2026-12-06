@@ -28,6 +28,7 @@ pub(crate) const SETTING_SETS: &[&SettingSetDecl] = &[
     MeasureSettings::DECL,
     NavigationSettings::DECL,
     CameraSettings::DECL,
+    LookSettings::DECL,
 ];
 
 /// The settings of the editor of the domain `editor`: the size of the swarm, the keys of the
@@ -505,4 +506,75 @@ pub(crate) struct CameraSettings {
               origin = "reasoning: farther than any world of the editor is wide",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) travel_most_m: f64,
+}
+
+/// The theme of the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "editor.theme", version = 1, default)]
+pub(crate) enum Theme {
+    /// Dark: the chart (`controls.look.*`).
+    #[default]
+    Dark,
+    /// Light: the chart with the light theme's colours (`controls.look_light.*`).
+    Light,
+    /// The appearance of the system, read at the opening.
+    System,
+}
+
+/// The density of the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "editor.density", version = 1, default)]
+pub(crate) enum Density {
+    /// Comfortable: the chart's measures.
+    #[default]
+    Comfortable,
+    /// Compact: the chart with the compact density's measures (`controls.look_compact.*`).
+    Compact,
+}
+
+/// Whether the motions of the interface are cut.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "editor.reduce_motion", version = 1, default)]
+pub(crate) enum ReduceMotion {
+    /// As the option « Reduce motion » of the accessibility of the system, read at the opening.
+    #[default]
+    System,
+    /// Cut, whatever the system says.
+    On,
+    /// Kept, whatever the system says.
+    Off,
+}
+
+/// The appearance of the window (`editor.look.*`): its theme, its density and its motions. Its
+/// accent is that of the controls, `controls.look.accent`, one name.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "editor.look_settings",
+    version = 1,
+    default,
+    editor(title = "Appearance", category = "appearance")
+)]
+#[settings(domain = "editor.look", group = none)]
+pub(crate) struct LookSettings {
+    /// The theme: `dark`, `light`, or `system`, the appearance of the system.
+    #[reflect(editor(title = "Theme", category = "appearance"))]
+    #[setting(default = Theme::Dark, machine = none,
+              origin = "trillion3d: the dark theme of the web editor, its default (docs/references/trillion3d-interface.md §2)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) theme: Theme,
+
+    /// The density: `comfortable` or `compact`.
+    #[reflect(editor(title = "Density", category = "appearance"))]
+    #[setting(default = Density::Comfortable, machine = none,
+              origin = "trillion3d: the comfortable density of the web editor, its default (docs/references/trillion3d-interface.md §2.7)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) density: Density,
+
+    /// Whether the motions of the interface are cut: `system`, as the accessibility of the
+    /// system says, or `on` or `off`, set by hand, which wins.
+    #[reflect(editor(title = "Reduce motion", category = "appearance"))]
+    #[setting(default = ReduceMotion::System, machine = none,
+              origin = "reasoning: the option of the accessibility of the system, as its applications follow it",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) reduce_motion: ReduceMotion,
 }
