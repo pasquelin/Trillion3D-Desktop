@@ -340,7 +340,7 @@ pub struct ShortcutArgs {
 }
 
 /// Fixed (format): the name of the window of settings in the list of what is not built yet.
-const UNBUILT_SETTINGS_PANEL: &str = "Settings";
+pub(crate) const UNBUILT_SETTINGS_PANEL: &str = "Settings";
 
 /// A field the preview shows but cannot apply yet (`unbuilt`).
 #[t3dd_command::command_result]
@@ -676,18 +676,15 @@ pub mod preview {
                     .unwrap_or(line);
                 (setting, why.text(english))
             }))
-            .map(|(section, field)| UnbuiltField {
-                panel: super::UNBUILT_SETTINGS_PANEL.to_owned(),
-                section: section.to_owned(),
-                field: field.to_owned(),
-            });
+            .map(|(section, field)| (super::UNBUILT_SETTINGS_PANEL.to_owned(), section, field));
         let fields: Vec<UnbuiltField> = crate::panels::unbuilt_fields(english)
+            .map(|(panel, section, field)| (format!("{panel:?}"), section, field))
+            .chain(settings)
             .map(|(panel, section, field)| UnbuiltField {
-                panel: format!("{panel:?}"),
+                panel,
                 section: section.to_owned(),
                 field: field.to_owned(),
             })
-            .chain(settings)
             .collect();
         Ok(UnbuiltList {
             count: u32::try_from(fields.len()).unwrap_or(u32::MAX),

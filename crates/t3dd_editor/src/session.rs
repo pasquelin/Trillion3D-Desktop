@@ -589,8 +589,9 @@ impl Session {
     }
 
     /// Gives the setting `name` the value `words`: a line of example, or a setting of the
-    /// engine read as its kind holds it. A line that writes a setting of the engine writes it in
-    /// the registry, the one source, and shows what it holds.
+    /// engine read as its kind holds it. A line that shows a setting of the engine is refused,
+    /// naming the setting (one name, never two); a line that shows the setting written shows what
+    /// it holds, the registry the one source.
     pub(crate) fn set_setting(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
         if let Some(rank) = Samples::rank(name) {
             // A line that shows a setting is written by the setting's name alone.

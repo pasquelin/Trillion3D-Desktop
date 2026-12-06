@@ -1943,10 +1943,7 @@ impl Running {
     /// screen (`system_ui.full_screen.*`) follow their settings when one changed, at once.
     fn follow_readout_and_full_screen(&mut self) {
         let followed = self.session.settings.followed();
-        let versions = (
-            followed.readout.version(),
-            followed.full_screen.version() + followed.system_buttons.version(),
-        );
+        let versions = live_versions(followed);
         if versions == self.live_versions {
             return;
         }
@@ -1969,7 +1966,7 @@ impl Running {
     /// of its screen again. Off the images.
     fn follow_history_and_rate(&mut self) {
         let followed = self.session.settings.followed();
-        let versions = (followed.history.version(), followed.present.version());
+        let versions = kept_versions(followed);
         if versions == self.kept_versions {
             return;
         }
@@ -1984,11 +1981,11 @@ impl Running {
         self.presenter.set_assumed_period_ms(assumed);
         self.screen.set_assumed(assumed);
         self.period_ms = screen_period_ms(&self.window, assumed);
-        let followed = main_marker().and_then(|main| {
+        let asked = main_marker().and_then(|main| {
             self.presenter.follow_screen(self.period_ms, main)?;
             self.for_each_pane(|pane, _| pane.follow_assumed(assumed, main))
         });
-        if let Err(message) = followed {
+        if let Err(message) = asked {
             self.events
                 .fact(format_args!("the rate assumed of the screens: {message}"));
         }
@@ -6262,11 +6259,8 @@ impl App {
             reduce_motion,
             text_version: session.settings.text_version(),
             navigation_version,
-            live_versions: (
-                followed.readout.version(),
-                followed.full_screen.version() + followed.system_buttons.version(),
-            ),
-            kept_versions: (followed.history.version(), followed.present.version()),
+            live_versions: live_versions(followed),
+            kept_versions: kept_versions(followed),
             least_size: (!self.options.self_test).then_some(least),
             adapter_name: adapter.name,
             layer: Canvas::with_capacity(largest_pixels),
@@ -9236,6 +9230,21 @@ struct TipSources<'a> {
     categories: Option<widgets::Rect>,
     /// The thing to place under the pointer that waits, greyed, where it lies, and why.
     waiting: Option<(widgets::Rect, Label)>,
+}
+
+/// The versions of the settings of the readout and of the full screen (its head declared by the
+/// system's interface, the editor's rules of its buttons): what `Running::live_versions` keeps.
+fn live_versions(followed: &crate::engine_settings::FollowedSets) -> (u64, u64) {
+    (
+        followed.readout.version(),
+        followed.full_screen.version() + followed.system_buttons.version(),
+    )
+}
+
+/// The versions of the settings of the history and of the presentation: what
+/// `Running::kept_versions` keeps.
+fn kept_versions(followed: &crate::engine_settings::FollowedSets) -> (u64, u64) {
+    (followed.history.version(), followed.present.version())
 }
 
 /// The look of the controls as its settings (`controls.look.*`, its variants, `editor.look.*`)

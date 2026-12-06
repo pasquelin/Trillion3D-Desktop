@@ -2402,14 +2402,12 @@ impl Config {
             return Some(ConfigIntent::None);
         }
         row.staged = None;
-        let name = match row.source {
+        // A line that shows a setting puts the setting back, by its own name.
+        let name: Option<&str> = match row.source {
             Source::Sample(rank) => Samples::setting_of(rank),
             _ => None,
         };
-        let call = (
-            name.map_or_else(|| row.name.to_string(), str::to_owned),
-            None,
-        );
+        let call = (name.unwrap_or(&row.name).to_owned(), None);
         if let Source::Sample(rank) = row.source
             && let Some(sample) = sample_data::ROWS.get(rank)
         {
@@ -5716,9 +5714,10 @@ mod tests {
         };
         for setting in ["editor.tooltip.host", "editor.look.reduce_motion"] {
             assert!(
-                list.fields
-                    .iter()
-                    .any(|field| field.panel == "Settings" && field.section == setting),
+                list.fields.iter().any(|field| {
+                    field.panel == crate::command::UNBUILT_SETTINGS_PANEL
+                        && field.section == setting
+                }),
                 "{setting}"
             );
         }
