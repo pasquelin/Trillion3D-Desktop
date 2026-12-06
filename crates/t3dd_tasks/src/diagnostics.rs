@@ -271,13 +271,11 @@ impl TaskSignals {
         if let Some(head) = self.worker_panic_heads.get(place) {
             head.store(name_head(message), Ordering::Relaxed);
         }
-        let origin = u32::try_from(source.index()).unwrap_or(u32::MAX);
-        let family = u32::try_from(family.index()).unwrap_or(u32::MAX);
         self.raise(
             Signal::WorkerPanicked,
             pair_word(
                 u32::try_from(place).unwrap_or(u32::MAX),
-                (family << u16::BITS) | origin,
+                panic_kind(family, source),
             ),
         );
     }
@@ -323,6 +321,19 @@ pub(crate) fn panic_values(counts: [u64; PanicSource::ALL.len()]) -> Vec<Counter
             value,
         })
         .collect()
+}
+
+/// The kind of a panic a frontier caught, in the word of `task.worker_panicked`: the family of
+/// the worker above the origin of the panic, each in its half.
+fn panic_kind(family: Family, source: PanicSource) -> u32 {
+    let family = u32::try_from(family.index()).unwrap_or(u32::MAX);
+    let origin = u32::try_from(source.index()).unwrap_or(u32::MAX);
+    (family << u16::BITS) | origin
+}
+
+/// The family and the origin `panic_kind` put in `kind`.
+pub(crate) fn panic_kind_parts(kind: u32) -> (u32, u32) {
+    (kind >> u16::BITS, kind & u32::from(u16::MAX))
 }
 
 /// The first eight bytes of the hash of `text`: how a name travels in an event.
@@ -502,6 +513,36 @@ pub(crate) fn panics_counted() -> u64 {
 pub(crate) fn mark_application_panic() {
     let number = panics_counted();
     let _ = APPLICATION_MARK.try_with(|mark| mark.set(number));
+}
+
+/// A guard around a call to the code of the application: unwound by a panic, it marks the
+/// thread with the number of that panic (§3.24 « 1 bis »); `returned` once the call returned.
+pub(crate) struct ApplicationCall {
+    /// Whether the call returned.
+    returned: bool,
+}
+
+impl ApplicationCall {
+    /// A call to the code of the application begins.
+    #[inline]
+    pub(crate) const fn begin() -> Self {
+        Self { returned: false }
+    }
+
+    /// The call returned: the guard falls without a mark.
+    #[inline]
+    pub(crate) fn returned(mut self) {
+        self.returned = true;
+    }
+}
+
+impl Drop for ApplicationCall {
+    #[inline]
+    fn drop(&mut self) {
+        if !self.returned {
+            mark_application_panic();
+        }
+    }
 }
 
 /// Where a panic the frontier of a worker caught came from (§3.24 « 1 bis »).

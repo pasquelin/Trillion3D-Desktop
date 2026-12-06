@@ -815,25 +815,9 @@ impl Frontier {
 /// application, and a panic of it one of the application, marked as a guard marks it.
 #[inline(never)]
 fn let_go_payload(payload: Box<dyn core::any::Any + Send>) {
-    let mut call = ApplicationCall { returned: false };
+    let call = crate::diagnostics::ApplicationCall::begin();
     drop(payload);
-    call.returned = true;
-}
-
-/// A call to the code of the application: unwound by a panic, it marks the thread with the
-/// number of that panic (§3.24 « 1 bis »).
-struct ApplicationCall {
-    /// Whether the call returned.
-    returned: bool,
-}
-
-impl Drop for ApplicationCall {
-    #[inline]
-    fn drop(&mut self) {
-        if !self.returned {
-            crate::diagnostics::mark_application_panic();
-        }
-    }
+    call.returned();
 }
 
 /// The mark of the worker of service that runs what was due as the keeper of time, taken off
@@ -2008,7 +1992,7 @@ pub(super) mod tests {
             crate::fixed::TaskTraits::default(),
             Box::new(|_| {
                 let caught = std::panic::catch_unwind(|| {
-                    let _call = super::ApplicationCall { returned: false };
+                    let _call = crate::diagnostics::ApplicationCall::begin();
                     panic!("a panic of the task, caught by the task");
                 });
                 assert!(caught.is_err());
@@ -2034,7 +2018,7 @@ pub(super) mod tests {
             _: &TaskContext<'_>,
             _: &mut dyn crate::graph::RunInput,
         ) -> Result<crate::graph::ExclusiveOutcome, crate::graph::TaskFault> {
-            let _call = super::ApplicationCall { returned: false };
+            let _call = crate::diagnostics::ApplicationCall::begin();
             panic!("a node of the test panics through a guard");
         }
     }
@@ -2141,7 +2125,8 @@ pub(super) mod tests {
         assert_eq!(told, 1, "the topic has the panic to tell");
         let (at, kind) = crate::diagnostics::word_pair(word);
         assert_eq!(usize::try_from(at).ok(), Some(place));
-        assert_eq!(kind & u32::from(u16::MAX), 0, "the origin: the application");
+        let (_, origin) = crate::diagnostics::panic_kind_parts(kind);
+        assert_eq!(origin, 0, "the origin: the application");
         Ok(())
     }
 
