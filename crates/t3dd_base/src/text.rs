@@ -17,7 +17,7 @@ const HEX_LETTER_A_VALUE: u8 = 10;
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 /// Fixed (math): the hexadecimal digits of a byte, four bits each.
-const HEX_DIGITS_PER_BYTE: usize = 2;
+pub const HEX_DIGITS_PER_BYTE: usize = 2;
 
 /// Fixed (math): the hexadecimal digits of 64 bits.
 pub(crate) const HEX_DIGITS_64: usize = HEX_DIGITS_PER_BYTE * size_of::<u64>();
@@ -141,14 +141,25 @@ pub(crate) fn read_keyword<T: Copy>(
         .ok_or(BaseError::TextInvalid { expected })
 }
 
-/// Writes two lowercase hexadecimal digits per byte of `bytes` at the start of `out`.
-pub(crate) fn write_hex(bytes: &[u8], out: &mut [u8]) {
+/// Writes two lowercase hexadecimal digits per byte of `bytes` at the start of `out`, the high
+/// digit first; the bytes past the room of `out` are not written.
+pub fn write_hex(bytes: &[u8], out: &mut [u8]) {
     let (pairs, _) = out.as_chunks_mut::<HEX_DIGITS_PER_BYTE>();
     for (pair, byte) in pairs.iter_mut().zip(bytes) {
         *pair = [
             HEX_DIGITS[usize::from(byte >> 4)],
             HEX_DIGITS[usize::from(byte & 0x0f)],
         ];
+    }
+}
+
+/// The value of the lowercase hexadecimal digit `digit`; `None` for any other byte, upper case
+/// included: each value has one text.
+pub const fn hex_digit_value(digit: u8) -> Option<u8> {
+    match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + HEX_LETTER_A_VALUE),
+        _ => None,
     }
 }
 
@@ -160,12 +171,7 @@ pub(crate) fn parse_hex_lower(text: &[u8]) -> Option<u128> {
     }
     let mut value: u128 = 0;
     for &byte in text {
-        let digit = match byte {
-            b'0'..=b'9' => byte - b'0',
-            b'a'..=b'f' => byte - b'a' + HEX_LETTER_A_VALUE,
-            _ => return None,
-        };
-        value = (value << 4) | u128::from(digit);
+        value = (value << 4) | u128::from(hex_digit_value(byte)?);
     }
     Some(value)
 }
