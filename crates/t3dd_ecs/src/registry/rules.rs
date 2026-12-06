@@ -730,6 +730,16 @@ pub(crate) fn small_test_facts() -> EcsFacts {
     }
 }
 
+/// The rules of the tests on the smaller machine, their chunks of a page, the least a world
+/// takes, from one row: so that a few entities fill several chunks.
+#[cfg(test)]
+pub(crate) fn small_page_rules() -> EcsRules {
+    let mut rules = EcsRules::with_rules(small_test_facts());
+    rules.chunk_target_bytes = Some(rules.facts.page_bytes);
+    rules.chunk_min_rows = 1;
+    rules
+}
+
 #[cfg(test)]
 mod tests {
     use t3dd_base::{GIB, MIB};

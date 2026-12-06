@@ -19,7 +19,7 @@ use crate::registry::decl::{Component, ComponentSet};
 use crate::registry::error::codes;
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::TypeRegistry;
-use crate::registry::rules::{EcsRules, small_test_facts};
+use crate::registry::rules::small_page_rules;
 use crate::resource::{ResourceRead, ResourceSet};
 use crate::stage::need::{RowsAdded, WakeAt};
 use crate::stage::node::{StageNode, StageTask};
@@ -204,10 +204,7 @@ fn world(movers: u32) -> Result<World, EcsError> {
     registry.declare(&UNIT);
     registry.declare_resources(&UNIT_RESOURCES);
     let types = registry.freeze()?;
-    let mut rules = EcsRules::with_rules(small_test_facts());
-    rules.chunk_target_bytes = Some(rules.facts.page_bytes);
-    rules.chunk_min_rows = 1;
-    let mut world = World::new(&types, &rules)?;
+    let mut world = World::new(&types, &small_page_rules())?;
     world.insert_resource(Clock::default())?;
     for at in 0..movers {
         let start = Position { x: at as f32 };

@@ -9,15 +9,16 @@ mod read_value;
 #[path = "../common/type_key.rs"]
 mod type_key;
 
+pub use crate::rows_rules::rules;
 pub use mix::mix;
 pub use read_value::read;
 pub use type_key::key;
 
 use t3dd_ecs::{
     BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
-    EcsRules, EntityHandle, Event, EventDecl, FingerprintForm, FrozenTypes, GroupKey,
-    OnTargetDestroyed, QueryFilter, RelationDecl, RelationOrder, RelationTargets, Resource,
-    ResourceDecl, ResourceSet, Role, StableIdentity, Storage, Tracking, TypeRegistry, World,
+    EntityHandle, Event, EventDecl, FingerprintForm, FrozenTypes, GroupKey, OnTargetDestroyed,
+    QueryFilter, RelationDecl, RelationOrder, RelationTargets, Resource, ResourceDecl, ResourceSet,
+    Role, StableIdentity, Storage, Tracking, TypeRegistry, World,
 };
 use t3dd_reflect::Reflect;
 
@@ -332,11 +333,6 @@ pub fn types_with(other_first: bool) -> Result<FrozenTypes, EcsError> {
     registry.declare(&GAME_TYPES);
     registry.declare_resources(&GAME_RESOURCES);
     registry.freeze()
-}
-
-/// The rules of a world whose chunks aim at `target_bytes` bytes, 64 rows at least.
-pub fn rules(target_bytes: u32) -> EcsRules {
-    crate::machine::rules_with_chunk(target_bytes, 64)
 }
 
 /// A world of the module `game`, its chunks of `target_bytes` bytes.
