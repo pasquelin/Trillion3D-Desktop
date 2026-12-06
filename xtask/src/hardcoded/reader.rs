@@ -444,13 +444,9 @@ fn opens_shared_test_aids(meta: &Meta) -> bool {
                 let barrier = |meta: &Meta| {
                     matches!(meta, Meta::Path(path) if path.is_ident("debug_assertions"))
                 };
-                match inner.iter().collect::<Vec<_>>().as_slice() {
-                    [first, second] => {
-                        (is_test_support_feature(first) && barrier(second))
-                            || (barrier(first) && is_test_support_feature(second))
-                    }
-                    _ => false,
-                }
+                inner.len() == 2
+                    && ((is_test_support_feature(&inner[0]) && barrier(&inner[1]))
+                        || (barrier(&inner[0]) && is_test_support_feature(&inner[1])))
             }),
         _ => false,
     }

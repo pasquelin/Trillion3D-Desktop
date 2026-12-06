@@ -123,7 +123,7 @@ pub fn check(
     }
 
     // The indices of the edges are those of the members: `Workspace::edges` numbers them.
-    let edges = workspace.edges();
+    let mut edges = workspace.edges();
     let name_of = |index: usize| members[index].name.clone();
     for edge in &edges {
         match (placements[edge.from], placements[edge.to]) {
@@ -171,16 +171,13 @@ pub fn check(
         }
     }
 
-    let circling: Vec<Edge> = edges
-        .iter()
-        .copied()
-        .filter(|edge| {
-            !(edge.from == edge.to
-                && edge.kind == DependencyKind::Development
-                && self_tests.contains(members[edge.from].name.as_str()))
-        })
-        .collect();
-    for cycle in find_cycles(members.len(), &circling) {
+    let dependencies = edges.len();
+    edges.retain(|edge| {
+        !(edge.from == edge.to
+            && edge.kind == DependencyKind::Development
+            && self_tests.contains(members[edge.from].name.as_str()))
+    });
+    for cycle in find_cycles(members.len(), &edges) {
         violations.push(Violation::Cycle {
             path: cycle.into_iter().map(name_of).collect(),
         });
@@ -188,7 +185,7 @@ pub fn check(
 
     LayerCounts {
         engine_crates: engine_names.len(),
-        dependencies: edges.len(),
+        dependencies,
     }
 }
 

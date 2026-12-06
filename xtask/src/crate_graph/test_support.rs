@@ -15,16 +15,12 @@ use std::collections::BTreeSet;
 use crate::workspace::DependencyKind;
 
 use super::manifest::Package;
+use super::platform_features::DEPENDENCY_FEATURE_SEPARATOR;
 use super::violation::Violation;
 
 /// The name of the option that opens the aids of the tests a crate shares with the tests of
 /// other crates.
 pub const TEST_SUPPORT: &str = "test-support";
-
-/// What separates, in a value of a feature, a dependency from the feature of it the value
-/// turns on: `dep/feature`, and `dep?/feature`, which turns it on only when something else
-/// turns the dependency on.
-const DEPENDENCY_FEATURE_SEPARATOR: char = '/';
 
 /// Adds to `violations` every way the members `packages` turn on an option `test-support`
 /// elsewhere than from `[dev-dependencies]`, and every option `test-support` that turns on
