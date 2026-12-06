@@ -56,10 +56,20 @@ pub(crate) enum CompileEnd {
     Nothing,
 }
 
-/// A set of graphs compiled in the background: its generation, and how it ended.
+/// A set of graphs compiled in the background: its generation, whether its recipe carried a
+/// mode of authority, and how it ended.
 pub(crate) struct Compiled {
     generation: u64,
+    authority: bool,
     end: CompileEnd,
+}
+
+/// Whether the graphs of `generation` are out of date beside the generation `in_force`: below
+/// it; or at it, unless they carry a mode of authority the main world waits for, which node S3
+/// builds at the generation in force (the set of modules does not change) and which must come
+/// in force all the same.
+fn out_of_date(generation: u64, authority: bool, in_force: u64) -> bool {
+    generation < in_force || (generation == in_force && !authority)
 }
 
 /// What a lot of the main track carried of the graphs: their generation, and whether they are
@@ -111,6 +121,7 @@ struct CompileHold<'a> {
     job: &'a CompileJob,
     recipe: Option<GraphRecipe>,
     generation: Option<u64>,
+    authority: bool,
     end: Option<CompileEnd>,
 }
 
@@ -126,6 +137,7 @@ impl Drop for CompileHold<'_> {
         });
         let compiled = Compiled {
             generation: self.generation.unwrap_or(0),
+            authority: self.authority,
             end,
         };
         // One compilation in flight: its place is free. Were it not, the last end wins.
@@ -144,6 +156,7 @@ fn compile_body(job: CompileJob) {
         job: &job,
         recipe: None,
         generation: None,
+        authority: false,
         end: None,
     };
     let Some(recipe) = job.board.take_recipe() else {
@@ -152,10 +165,11 @@ fn compile_body(job: CompileJob) {
     };
     let generation = recipe.generation();
     hold.generation = Some(generation);
+    hold.authority = recipe.authority().is_some();
     let recipe = hold.recipe.insert(recipe);
     #[cfg(test)]
     assert!(!job.panics, "the trial compilation panics");
-    if generation <= job.board.generation_in_force() {
+    if out_of_date(generation, hold.authority, job.board.generation_in_force()) {
         // Out of date: given back by the hold, with nothing.
         hold.end = Some(CompileEnd::Nothing);
         return;
@@ -520,7 +534,13 @@ impl FacadeServices {
                 None
             }
             CompileEnd::Nothing => None,
-            CompileEnd::Graphs(_) if compiled.generation <= self.board.generation_in_force() => {
+            CompileEnd::Graphs(_)
+                if out_of_date(
+                    compiled.generation,
+                    compiled.authority,
+                    self.board.generation_in_force(),
+                ) =>
+            {
                 None
             }
             CompileEnd::Graphs(graphs) => Some((
@@ -1266,9 +1286,8 @@ mod tests {
 
         /// The compilation in flight ended, its recipe taken: its end taken by the lot of the
         /// main track that takes the host, which comes back at once; the compilation no longer
-        /// in flight. The recipes of a host without a module are of the generation in force:
-        /// each ends with nothing to compile.
-        fn compilation_ended(&mut self) {
+        /// in flight. Whether it carried graphs.
+        fn compilation_ended(&mut self) -> bool {
             assert!(
                 self.raised(ModuleDemand::COMPILED, MARGIN),
                 "the compilation ended"
@@ -1282,12 +1301,13 @@ mod tests {
                 "its recipe was taken"
             );
             let mut bundle = self.services.take(MAIN, ServiceDemand::GRAPHS);
-            assert!(bundle.graphs.take().is_none(), "nothing compiled");
+            let graphs = bundle.graphs.take().is_some();
             self.services.give_back(bundle);
             assert!(
                 self.services.compiling.is_none(),
                 "no compilation in flight"
             );
+            graphs
         }
 
         /// Writes `engine.post_retry_us` at `us` by the session, and tells the sink of the
@@ -1411,7 +1431,7 @@ mod tests {
         );
         assert!(board.take(ModuleDemand::WORK));
         harness.lot_back();
-        harness.compilation_ended();
+        let _graphs = harness.compilation_ended();
         // Two refusals in a row: the return of the lot of the post again refused in turn.
         harness.recipe_for(AuthorityCheck::Off);
         harness.services.trial.posts_refused = 2;
@@ -1428,7 +1448,7 @@ mod tests {
         );
         assert!(board.take(ModuleDemand::WORK));
         harness.lot_back();
-        harness.compilation_ended();
+        let _graphs = harness.compilation_ended();
         // The values of `task.*`.
         let trial = Arc::new(ApplyTrial::default());
         harness.services.trial.apply = Some(Arc::clone(&trial));
@@ -1470,7 +1490,7 @@ mod tests {
             "the second timer refused raises nothing"
         );
         harness.lot_back();
-        harness.compilation_ended();
+        let _graphs = harness.compilation_ended();
     }
 
     /// `engine.post_retry_us` written while the host runs, by the path of a pass of the settings:
@@ -1518,23 +1538,46 @@ mod tests {
     fn a_compilation_with_nothing_to_compile_frees_the_next() {
         let mut harness = harness();
         let board = harness.board();
-        // A recipe of the generation in force: out of date.
-        harness.recipe_for(AuthorityCheck::Remote);
-        assert!(
-            board.generation_in_force() >= board.wanted_generation(),
-            "the recipe is of the generation in force"
-        );
-        harness.lot_back();
-        harness.compilation_ended();
-        // An empty place.
+        // An empty place: nothing, and the next recipe compiled.
         board.raise(ModuleDemand::RECIPE_READY);
         harness.lot_back();
-        harness.compilation_ended();
-        // The next recipe, taken by its compilation: the recipe out of date came back to node
-        // S3, which builds it.
+        assert!(
+            !harness.compilation_ended(),
+            "an empty place compiles nothing"
+        );
+        harness.recipe_for(AuthorityCheck::Remote);
+        harness.lot_back();
+        assert!(harness.compilation_ended(), "the next recipe is compiled");
+        // A recipe below the generation in force: given back, nothing; the next posted.
+        let Some(host) = harness.services.host_mut() else {
+            panic!("the host is at home");
+        };
+        host.graphs_in_force(board.wanted_generation().saturating_add(1));
         harness.recipe_for(AuthorityCheck::Off);
         harness.lot_back();
-        harness.compilation_ended();
+        assert!(
+            !harness.compilation_ended(),
+            "a recipe out of date compiles nothing"
+        );
+        board.raise(ModuleDemand::RECIPE_READY);
+        harness.lot_back();
+        assert!(!harness.compilation_ended(), "the next is posted");
+    }
+
+    /// A recipe node S3 builds for a mode of authority the main world waits for, at the
+    /// generation in force (the set of modules unchanged), is compiled and carried, never given
+    /// back as out of date.
+    #[test]
+    fn an_authority_recipe_of_the_generation_in_force_is_compiled() {
+        let mut harness = harness();
+        let board = harness.board();
+        harness.recipe_for(AuthorityCheck::Remote);
+        assert_eq!(board.wanted_generation(), board.generation_in_force());
+        harness.lot_back();
+        assert!(
+            harness.compilation_ended(),
+            "the graphs of the mode are carried"
+        );
     }
 
     /// The body of a compilation and of an application that panic still end: the compilation
