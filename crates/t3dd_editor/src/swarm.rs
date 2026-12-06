@@ -26,26 +26,28 @@ use t3dd_reflect::Reflect;
 
 use t3dd_controls::canvas::{Pixel, rgb};
 
-/// The entities of the swarm at the start.
+/// Fixed (structure): data of example: the entities of the swarm at the start.
 pub(crate) const BASE_ENTITIES: u64 = 400;
 
-/// The fastest an entity moves on an axis, in shares of the side of the box per step.
+/// Fixed (structure): data of example: the fastest an entity of the swarm moves on an axis, in shares of the side of the box per step.
 const MAX_SPEED: f32 = 0.004;
 
-/// The slowest an entity moves on an axis, in shares of the side of the box per step.
+/// Fixed (structure): data of example: the slowest an entity of the swarm moves on an axis, in shares of the side of the box per step.
 const MIN_SPEED: f32 = 0.0005;
 
-/// Half the side of the cube of an entity, in metres.
+/// Fixed (structure): data of example: half the side of the cube of an entity, in metres.
 pub(crate) const CUBE_HALF: f32 = 0.25;
 
-/// The corner of the box the centres of the entities keep within, lowest on every axis, in
+/// Fixed (structure): data of example: the corner of the box the centres of the entities keep within, lowest on every axis, in
 /// metres: the floor is at height zero, a cube rests on it.
 pub(crate) const BOX_MIN: Vec3 = Vec3::new(-10.0, CUBE_HALF, -10.0);
 
-/// The opposite corner of the box, highest on every axis, in metres.
+/// Fixed (structure): data of example: the opposite corner of the box, highest on every axis, in
+/// metres.
 pub(crate) const BOX_MAX: Vec3 = Vec3::new(10.0, 6.0, 10.0);
 
-/// The colours an entity takes at its birth, one drawn from the seed.
+/// Fixed (structure): data of example: the colours an entity of the swarm takes at its birth, one
+/// drawn from the seed.
 const PALETTE: [[u8; 3]; 8] = [
     [255, 196, 40],
     [80, 200, 255],
@@ -57,25 +59,33 @@ const PALETTE: [[u8; 3]; 8] = [
     [240, 240, 240],
 ];
 
-/// The seed of the starting places and speeds: the swarm is the same at each launch.
+/// Fixed (structure): data of example: the seed of the starting places and speeds: the swarm is the same at each launch.
 const SEED: u32 = 0x5EED_1234;
 
 /// Fixed (format): the steps of the generator of the starting values (a linear congruential
 /// generator, the constants of Numerical Recipes).
 const GENERATOR_MULTIPLIER: u32 = 1_664_525;
 
-/// See [`GENERATOR_MULTIPLIER`].
+/// Fixed (format): the increment of the generator ([`GENERATOR_MULTIPLIER`]).
 const GENERATOR_INCREMENT: u32 = 1_013_904_223;
 
 /// The rate the world's steps are numbered at when none is given, in steps a second: the default
 /// of `editor.present.assumed_rate_hz` (the editor gives the setting's value, resolved once).
 const ASSUMED_RATE_HZ: u32 = crate::settings::PresentSettings::ASSUMED_RATE_HZ_DEFAULT;
 
-/// The steps of the world that may wait to be played at once: one, the preview plays one step
+/// Fixed (structure): the steps of the world that may wait to be played at once: one, the editor
+/// plays one step
 /// per image and never catches up.
 const MAX_BACKLOG_TICKS: u32 = 1;
 
-/// Fixed (unit): nanoseconds in a second.
+/// Fixed (math): a half: a draw of the generator under it, one way; over it, the other.
+const HALF_A_DRAW: f32 = 0.5;
+
+/// Fixed (structure): the number the first box of the swarm is named with, after the box of the
+/// scene (« Box 1 »).
+const FIRST_NUMBER: u64 = 2;
+
+/// Fixed (math): nanoseconds in a second.
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
 /// Where the centre of an entity is, in metres: x across, y up, z towards the viewer at the start.
@@ -137,7 +147,7 @@ pub(crate) enum EntityKind {
 }
 
 impl EntityKind {
-    /// The kinds, by their numbers.
+    /// Fixed (structure): the kinds, by their numbers.
     const ALL: [Self; 5] = [
         Self::Plane,
         Self::Cube,
@@ -195,7 +205,7 @@ pub(crate) struct Naming {
 /// Fixed (format): the longest name a rename gives an entity, in bytes.
 pub(crate) const NAME_BYTES: usize = 48;
 
-/// The names of the entities of the scene: data of the scene, as a project would hold them,
+/// Fixed (structure): the names of the entities of the scene: data of the scene, as a project would hold them,
 /// not words of the window.
 pub(crate) const NAMES: [&str; 5] = ["Floor", "Box", "DirectionalLight", "AmbientLight", "Camera"];
 
@@ -265,22 +275,23 @@ pub(crate) struct EntityValues {
     pub(crate) visibility: Visibility,
 }
 
-/// Half the side of a box made by a command, in metres.
+/// Fixed (structure): data of example: half the side of a box made by a command, in metres.
 const BOX_HALF: f32 = 0.5;
 
-/// The colour of a box made by a command, and of the floor.
+/// Fixed (structure): data of example: the colour of a box made by a command.
 const BOX_TINT: Tint = Tint {
     red: 0xca,
     green: 0xb4,
     blue: 0x8c,
 };
+/// Fixed (structure): data of example: the colour of the floor of the scene.
 const FLOOR_TINT: Tint = Tint {
     red: 0x86,
     green: 0x8a,
     blue: 0x91,
 };
 
-/// The entities of the scene at the opening: the floor, a box on it, the light of the sun and
+/// Fixed (structure): data of example: the entities of the scene at the opening: the floor, a box on it, the light of the sun and
 /// the light of everywhere, a camera. Their kind, place, half size and colour.
 const SCENE: [(EntityKind, Vec3, Vec3, Tint); 5] = [
     (
@@ -357,7 +368,7 @@ impl EntityValues {
     }
 }
 
-/// The height a box made by a command is born at, in metres.
+/// Fixed (structure): data of example: the height a box made by a command is born at, in metres.
 const NEWBORN_HEIGHT: f32 = 2.0;
 
 /// The number of an entity: its index in the table of the entities.
@@ -509,7 +520,7 @@ impl Swarm {
             let share = Vec3::new(draw(), draw(), draw());
             let mut speed = || {
                 let magnitude = MIN_SPEED + (MAX_SPEED - MIN_SPEED) * draw();
-                if draw() < 0.5 { -magnitude } else { magnitude }
+                if draw() < HALF_A_DRAW { -magnitude } else { magnitude }
             };
             let velocity = Velocity {
                 per_step: side * Vec3::new(speed(), speed(), speed()),
@@ -528,7 +539,7 @@ impl Swarm {
                 },
                 naming: Naming {
                     name: 1,
-                    number: u32::try_from(rank + 2).unwrap_or(u32::MAX),
+                    number: u32::try_from(rank + FIRST_NUMBER).unwrap_or(u32::MAX),
                 },
                 visibility: Visibility { shown: true },
             };
@@ -915,7 +926,7 @@ impl Swarm {
 
 /// Makes an entity of `values` in `world`, at once.
 fn create(world: &mut World, values: &EntityValues) -> Result<EntityHandle, EcsError> {
-    let components: [(&ComponentDecl, &dyn Reflect); 7] = [
+    let components: [(&ComponentDecl, &dyn Reflect); _] = [
         (Position::DECL, &values.position),
         (Velocity::DECL, &values.velocity),
         (Tint::DECL, &values.tint),
