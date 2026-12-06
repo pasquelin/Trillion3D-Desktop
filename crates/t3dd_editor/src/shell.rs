@@ -1852,7 +1852,7 @@ mod tests {
             Ok(swarm) => swarm,
             Err(error) => panic!("a world: {error}"),
         };
-        let (mut host, mut session) = match Host::open(swarm, 120, 64) {
+        let (mut host, mut session) = match Host::open(swarm, 120, crate::test_kit::settings()) {
             Ok(opened) => opened,
             Err(error) => panic!("the registry: {error}"),
         };

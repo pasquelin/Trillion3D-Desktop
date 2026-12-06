@@ -468,9 +468,10 @@ pub mod preview {
         RowArgs, ScrollArgs, SettingArgs, SettingNameArgs, ShortcutArgs, ShowArgs, SlideArgs,
         SpeedArgs, SwitchArgs, UnbuiltField, UnbuiltList, WindowArgs, codes,
     };
-    use crate::engine_settings::{PreviewSettings, Refusal};
+    use crate::engine_settings::Refusal;
     use crate::history::Edit;
     use crate::session::{PanelId, PanelZone, Session, WindowKind};
+    use crate::settings::EditorSettings;
     use crate::swarm::{BASE_ENTITIES, EntityKind, EntityValues};
 
     /// The session the commands play on; its absence is a fault of the host, answered with the
@@ -565,15 +566,15 @@ pub mod preview {
     }
 
     /// The boxes of the world asked by more boxes (`more`) or fewer, with `session` as it stands:
-    /// ten times more by default (`preview.growth`), up to `preview.most_boxes`, or ten times
+    /// ten times more by default (`editor.growth`), up to `editor.most_boxes`, or ten times
     /// fewer, none below the first size. Refused while a world is being made, and at the bound
     /// already. **The one rule** the commands and the caller that validates what is typed before
     /// a world is called read ([`super::Action::asks_world`]).
     pub(crate) fn boxes_asked(session: &Session, more: bool) -> Result<u64, CommandError> {
         not_making(&session.editor)?;
-        let PreviewSettings {
+        let EditorSettings {
             most_boxes, growth, ..
-        } = *session.settings.preview();
+        } = *session.settings.editor();
         let boxes = session.swarm.swarm();
         if more {
             if boxes >= most_boxes {
@@ -653,7 +654,7 @@ pub mod preview {
 
     /// More boxes in the swarm, made on a thread of their own.
     ///
-    /// Ten times more by default (`preview.growth`), up to `preview.most_boxes`; refused at that
+    /// Ten times more by default (`editor.growth`), up to `editor.most_boxes`; refused at that
     /// size, or past it.
     #[command(name = "preview.swarm.add", effect = control,
               errors(codes::MAKING, codes::AT_BOUND),
@@ -668,7 +669,7 @@ pub mod preview {
         nothing(args)
     }
 
-    /// Fewer boxes in the swarm, ten times fewer by default (`preview.growth`); none below the
+    /// Fewer boxes in the swarm, ten times fewer by default (`editor.growth`); none below the
     /// first size.
     #[command(name = "preview.swarm.remove", effect = control,
               errors(codes::MAKING, codes::AT_BOUND),
@@ -1375,14 +1376,14 @@ pub mod preview {
 
     /// Scroll the tree of the scene by lines of a wheel.
     ///
-    /// A line is `preview.wheel_rows` rows, three by default.
+    /// A line is `editor.wheel_rows` rows, three by default.
     #[command(name = "preview.scroll.move", effect = control,
               example(args = r#"{"lines": -1.0}"#))]
     fn scroll_move(args: &ScrollArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         let rows = usize::try_from(session.swarm.entities()).unwrap_or(usize::MAX);
         let moved =
-            super::wheel_rows(args.lines, session.settings.preview().wheel_rows).round() as i64;
+            super::wheel_rows(args.lines, session.settings.editor().wheel_rows).round() as i64;
         let first = i64::try_from(session.editor.tree_first)
             .unwrap_or(0)
             .saturating_add(moved);
@@ -1894,14 +1895,14 @@ pub mod preview {
 }
 
 /// The lines of the wheel that scroll the tree of the scene down by `rows` rows, a line being
-/// `rows_per_line` rows (`preview.wheel_rows`): what [`Action::Scroll`] carries when the tree
+/// `rows_per_line` rows (`editor.wheel_rows`): what [`Action::Scroll`] carries when the tree
 /// scrolled by itself (its wheel, its bar, its keys).
 pub(crate) fn wheel_lines(rows: i64, rows_per_line: f32) -> f32 {
     -(rows as f32) / rows_per_line
 }
 
 /// The rows `lines` lines of the wheel scroll the tree of the scene down by, a line being
-/// `rows_per_line` rows (`preview.wheel_rows`): what the wheel turned over the tree scrolls it,
+/// `rows_per_line` rows (`editor.wheel_rows`): what the wheel turned over the tree scrolls it,
 /// the inverse of [`wheel_lines`].
 pub(crate) fn wheel_rows(lines: f32, rows_per_line: f32) -> f32 {
     -lines * rows_per_line
@@ -2263,14 +2264,14 @@ impl Action {
         }
     }
 
-    /// The action as a key plays it: a step of the camera turned by `preview.key_turn` and
-    /// brought closer by `preview.key_steps`; any other as it is.
-    pub(crate) fn stepped(self, preview: &crate::engine_settings::PreviewSettings) -> Self {
+    /// The action as a key plays it: a step of the camera turned by `editor.key_turn` and
+    /// brought closer by `editor.key_steps`; any other as it is.
+    pub(crate) fn stepped(self, editor: &crate::settings::EditorSettings) -> Self {
         match self {
             Self::Camera(across, up, closer) => Self::Camera(
-                across * preview.key_turn,
-                up * preview.key_turn,
-                closer * preview.key_steps,
+                across * editor.key_turn,
+                up * editor.key_turn,
+                closer * editor.key_steps,
             ),
             other => other,
         }
@@ -2362,8 +2363,8 @@ pub(crate) type Combination = (t3dd_controls::widgets::Key, t3dd_controls::widge
 /// The places of the shortcut of an action, side by side on the page of the shortcuts.
 pub(crate) const SLOTS: usize = 2;
 
-/// A step of the camera a key plays, each way: one `preview.key_turn` across or up, one
-/// `preview.key_steps` closer ([`Action::stepped`]). No key plays them by default (the letters of
+/// A step of the camera a key plays, each way: one `editor.key_turn` across or up, one
+/// `editor.key_steps` closer ([`Action::stepped`]). No key plays them by default (the letters of
 /// the left hand fly the camera while a button holds it, and are the tools' otherwise): the page
 /// of the shortcuts gives them one.
 const TURN_LEFT: Action = Action::Camera(1.0, 0.0, 0.0);
@@ -3240,9 +3241,9 @@ impl Source {
     }
 }
 
-/// The most lines the log keeps (`preview.log_lines`, at most): the room of the lists that show
+/// The most lines the log keeps (`editor.log_lines`, at most): the room of the lists that show
 /// them.
-pub(crate) const LOG_ROOM: usize = crate::engine_settings::LOG_LINES_MOST as usize;
+pub(crate) const LOG_ROOM: usize = *crate::settings::EditorSettings::LOG_LINES_RANGE.end() as usize;
 
 /// The room of a line of the log, in bytes.
 const LINE_BYTES: usize = 160;
@@ -3393,7 +3394,7 @@ pub(crate) struct Log {
 type CountedFor = (u64, (u32, u32));
 
 impl Log {
-    /// An empty log that keeps the last `lines` lines (`preview.log_lines`), one at least and
+    /// An empty log that keeps the last `lines` lines (`editor.log_lines`), one at least and
     /// [`LOG_ROOM`] at most.
     pub(crate) fn new(lines: usize) -> Self {
         let lines = lines.clamp(1, LOG_ROOM);
@@ -3408,13 +3409,13 @@ impl Log {
     }
 
     /// An empty log that keeps the lines `preview` says.
-    pub(crate) fn of(preview: &crate::engine_settings::PreviewSettings) -> Self {
-        Self::new(Self::lines_of(preview))
+    pub(crate) fn of(editor: &crate::settings::EditorSettings) -> Self {
+        Self::new(Self::lines_of(editor))
     }
 
-    /// The lines `preview` says a log keeps (`preview.log_lines`).
-    fn lines_of(preview: &crate::engine_settings::PreviewSettings) -> usize {
-        usize::try_from(preview.log_lines).unwrap_or(LOG_ROOM)
+    /// The lines `preview` says a log keeps (`editor.log_lines`).
+    fn lines_of(editor: &crate::settings::EditorSettings) -> usize {
+        usize::try_from(editor.log_lines).unwrap_or(LOG_ROOM)
     }
 
     /// How many lines it keeps.
@@ -3424,11 +3425,11 @@ impl Log {
 
     /// Keeps from now the lines `preview` says ([`Self::resize`]): read after each command, at
     /// no cost while the setting stands.
-    pub(crate) fn follow(&mut self, preview: &crate::engine_settings::PreviewSettings) {
-        self.resize(Self::lines_of(preview));
+    pub(crate) fn follow(&mut self, editor: &crate::settings::EditorSettings) {
+        self.resize(Self::lines_of(editor));
     }
 
-    /// Keeps the last `lines` lines from now (`preview.log_lines`), one at least and
+    /// Keeps the last `lines` lines from now (`editor.log_lines`), one at least and
     /// [`LOG_ROOM`] at most: the newest written that fit stay, in their order. Nothing when it
     /// keeps that many already; else a reservation, once per change of the setting.
     fn resize(&mut self, lines: usize) {
@@ -3631,7 +3632,7 @@ mod tests {
             Ok(swarm) => swarm,
             Err(error) => panic!("a world: {error}"),
         };
-        match crate::session::Host::open(swarm, 120, 64) {
+        match crate::session::Host::open(swarm, 120, crate::test_kit::settings()) {
             Ok(opened) => opened,
             Err(error) => panic!("the registry: {error}"),
         }
@@ -3708,7 +3709,7 @@ mod tests {
     #[test]
     fn a_key_given_to_the_camera_turns_and_brings_closer_by_its_settings() {
         let (mut host, mut session) = opened();
-        for (name, value) in [("preview.key_turn", "0.25"), ("preview.key_steps", "2")] {
+        for (name, value) in [("editor.key_turn", "0.25"), ("editor.key_steps", "2")] {
             let json = format!(r#"{{"name": "{name}", "value": "{value}"}}"#);
             assert_eq!(
                 code_of((&mut host, &mut session), "preview.setting.set", &json),
@@ -4239,8 +4240,8 @@ mod tests {
         assert_eq!(shown(&mut session), Some(false));
     }
 
-    /// More boxes never means fewer: a swarm at `preview.most_boxes` or past it (from `--swarm`)
-    /// refuses; under it, the swarm grows by `preview.growth`, up to that bound.
+    /// More boxes never means fewer: a swarm at `editor.most_boxes` or past it (from `--swarm`)
+    /// refuses; under it, the swarm grows by `editor.growth`, up to that bound.
     #[test]
     fn more_boxes_grows_by_its_setting_up_to_its_bound_and_refuses_past_it() {
         let (mut host, mut session) = opened_with(crate::swarm::BASE_ENTITIES);
@@ -4255,17 +4256,17 @@ mod tests {
             (code, session.editor.asked_world)
         };
         assert_eq!(
-            play(&mut session, ("preview.most_boxes", boxes - 1)),
+            play(&mut session, ("editor.most_boxes", boxes - 1)),
             (Some(codes::AT_BOUND), None),
             "past the bound: refused, never fewer boxes"
         );
         assert_eq!(
-            play(&mut session, ("preview.most_boxes", boxes * 5)),
+            play(&mut session, ("editor.most_boxes", boxes * 5)),
             (None, Some(boxes * 5)),
             "up to the bound"
         );
         assert_eq!(
-            play(&mut session, ("preview.growth", 2)),
+            play(&mut session, ("editor.growth", 2)),
             (None, Some(boxes * 2)),
             "by the growth"
         );
@@ -4354,16 +4355,16 @@ mod tests {
         );
         assert_eq!(
             session.editor.asked_world,
-            Some(boxes.saturating_mul(session.settings.preview().growth)),
+            Some(boxes.saturating_mul(session.settings.editor().growth)),
             "the first is the one asked"
         );
     }
 
-    /// A line of the wheel is `preview.wheel_rows` rows of the tree.
+    /// A line of the wheel is `editor.wheel_rows` rows of the tree.
     #[test]
     fn a_line_of_the_wheel_scrolls_the_rows_its_setting_gives() {
         let (mut host, mut session) = opened_with(crate::swarm::BASE_ENTITIES);
-        let json = r#"{"name": "preview.wheel_rows", "value": "1"}"#;
+        let json = r#"{"name": "editor.wheel_rows", "value": "1"}"#;
         assert_eq!(
             code_of((&mut host, &mut session), "preview.setting.set", json),
             None
@@ -4383,7 +4384,7 @@ mod tests {
         assert_eq!(wheel_lines(rows, rows_per_line), -1.0);
     }
 
-    /// A log keeps the lines `preview.log_lines` gives it, the last ones.
+    /// A log keeps the lines `editor.log_lines` gives it, the last ones.
     #[test]
     fn a_log_keeps_the_count_of_lines_it_was_given() {
         let mut log = Log::new(8);
@@ -4430,12 +4431,12 @@ mod tests {
     fn the_lines_of_the_log_follow_their_setting_at_once() {
         let (mut host, mut session) = opened();
         let mut log = Log::new(LOG_ROOM);
-        let json = r#"{"name": "preview.log_lines", "value": "16"}"#;
+        let json = r#"{"name": "editor.log_lines", "value": "16"}"#;
         assert_eq!(
             code_of((&mut host, &mut session), "preview.setting.set", json),
             None
         );
-        log.follow(session.settings.preview());
+        log.follow(session.settings.editor());
         assert_eq!(log.room(), 16);
     }
 

@@ -5282,10 +5282,11 @@ mod tests {
             Ok(swarm) => swarm,
             Err(error) => panic!("a world: {error}"),
         };
-        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (mut host, mut session) =
+            match crate::session::Host::open(swarm, 120, crate::test_kit::settings()) {
+                Ok(opened) => opened,
+                Err(error) => panic!("the registry: {error}"),
+            };
         assert_eq!(
             session.editor.folders_open,
             [true, true],
@@ -5410,7 +5411,8 @@ mod tests {
             Ok(swarm) => swarm,
             Err(error) => panic!("a world: {error}"),
         };
-        let (_, session) = match crate::session::Host::open(swarm, 120, 64) {
+        let (_, session) = match crate::session::Host::open(swarm, 120, crate::test_kit::settings())
+        {
             Ok(opened) => opened,
             Err(error) => panic!("the registry: {error}"),
         };
@@ -5476,10 +5478,11 @@ mod tests {
                 Ok(swarm) => swarm,
                 Err(error) => panic!("a world: {error}"),
             };
-            let (host, session) = match crate::session::Host::open(swarm, 120, 64) {
-                Ok(opened) => opened,
-                Err(error) => panic!("the registry: {error}"),
-            };
+            let (host, session) =
+                match crate::session::Host::open(swarm, 120, crate::test_kit::settings()) {
+                    Ok(opened) => opened,
+                    Err(error) => panic!("the registry: {error}"),
+                };
             Self {
                 text: crate::test_kit::text(scale),
                 canvas,
@@ -5685,7 +5688,8 @@ mod tests {
             Ok(swarm) => swarm,
             Err(error) => panic!("a world: {error}"),
         };
-        let (_, session) = match crate::session::Host::open(swarm, 120, 64) {
+        let (_, session) = match crate::session::Host::open(swarm, 120, crate::test_kit::settings())
+        {
             Ok(opened) => opened,
             Err(error) => panic!("the registry: {error}"),
         };
@@ -5773,10 +5777,11 @@ mod tests {
             Ok(swarm) => swarm,
             Err(error) => panic!("a world: {error}"),
         };
-        let (_host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (_host, mut session) =
+            match crate::session::Host::open(swarm, 120, crate::test_kit::settings()) {
+                Ok(opened) => opened,
+                Err(error) => panic!("the registry: {error}"),
+            };
         let look = crate::test_kit::look(1.0);
         // Ten rows in view.
         let list = t3dd_controls::widgets::Rect::new(0, 0, 444, 10 * look.control);
@@ -5867,10 +5872,11 @@ mod tests {
             Ok(swarm) => swarm,
             Err(error) => panic!("a world: {error}"),
         };
-        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (mut host, mut session) =
+            match crate::session::Host::open(swarm, 120, crate::test_kit::settings()) {
+                Ok(opened) => opened,
+                Err(error) => panic!("the registry: {error}"),
+            };
         session.editor.tree_first = 40;
         for (open, name) in [(false, "folded"), (true, "opened")] {
             let (command, args) = Action::SceneOpen(open).request(false);

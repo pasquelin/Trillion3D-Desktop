@@ -28,3 +28,11 @@ pub(crate) fn text(scale: f64) -> Text {
     text.prepare(scale);
     text
 }
+
+/// The engine's settings as the editor opens them, every value at its default.
+pub(crate) fn settings() -> crate::engine_settings::EngineSettings {
+    match crate::engine_settings::EngineSettings::open() {
+        Ok(settings) => settings,
+        Err(error) => panic!("the registry of settings opens: {error}"),
+    }
+}

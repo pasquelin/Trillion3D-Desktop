@@ -579,7 +579,7 @@ impl Session {
         modifiers: winit::keyboard::ModifiersState,
     ) -> Option<command::Action> {
         let action = self.shortcuts.action_of(logical, physical, modifiers)?;
-        Some(action.stepped(self.settings.preview()))
+        Some(action.stepped(self.settings.editor()))
     }
 
     /// Gives the setting `name` the value `words`: a line of example, or a setting of the
@@ -589,7 +589,10 @@ impl Session {
         let name = match Samples::rank(name) {
             Some(rank) => match Samples::engine_setting(rank) {
                 Some(setting) => setting,
-                None => return self.samples.set(rank, words).map_err(|_| Refusal::Unfit),
+                None => {
+                    self.samples.set(rank, words).map_err(|_| Refusal::Unfit)?;
+                    return self.language_follows(rank);
+                }
             },
             None => name,
         };
@@ -606,7 +609,7 @@ impl Session {
                 Some(setting) => setting,
                 None => {
                     self.samples.reset(rank);
-                    return Ok(());
+                    return self.language_follows(rank);
                 }
             },
             None => name,
@@ -615,6 +618,15 @@ impl Session {
         self.settings.reset(name)?;
         self.text_size_follows(name, scale);
         Ok(())
+    }
+
+    /// The line of the language, written or put back at `rank`, writes `editor.language` with
+    /// it: the registry holds the language the window speaks.
+    fn language_follows(&mut self, rank: usize) -> Result<(), Refusal> {
+        match self.samples.language_setting(rank) {
+            Some((setting, code)) => self.settings.set(setting, code),
+            None => Ok(()),
+        }
     }
 
     /// The line « Text size » shows the scale of the text the registry holds, once the setting
@@ -697,11 +709,12 @@ pub(crate) struct Host {
 impl Host {
     /// The registry of the commands of the preview and of the engine's own, its main track
     /// opened at `rate_hz` steps a second, and the session its commands play on: the world of
-    /// `swarm`, an editor keeping `depth` edits. At the opening: it allocates.
+    /// `swarm`, an editor keeping the edits `editor.history.depth` of `engine_settings` says, and
+    /// those settings. At the opening: it allocates.
     pub(crate) fn open(
         swarm: Swarm,
         rate_hz: u32,
-        depth: usize,
+        engine_settings: EngineSettings,
     ) -> Result<(Self, Session), String> {
         let failed = |what: &str, error: &dyn std::fmt::Display| format!("{what}: {error}");
         let settings = CommandSettingsValues::with_rules(None, SETTINGS_MEMORY_BYTES);
@@ -737,8 +750,11 @@ impl Host {
         let session = Session {
             swarm,
             names: crate::swarm::GivenNames::default(),
-            editor: Editor::new(depth),
-            settings: EngineSettings::open()?,
+            editor: Editor::new(
+                usize::try_from(engine_settings.followed().history.now().depth)
+                    .unwrap_or(usize::MAX),
+            ),
+            settings: engine_settings,
             samples: Samples::new(),
             shortcuts: command::Shortcuts::new(),
             reads: BoundaryReads::new(&track),
@@ -857,7 +873,8 @@ mod tests {
             Ok(swarm) => swarm,
             Err(message) => panic!("{message}"),
         };
-        let (_host, mut session) = match super::Host::open(swarm, 120, 64) {
+        let (_host, mut session) = match super::Host::open(swarm, 120, crate::test_kit::settings())
+        {
             Ok(opened) => opened,
             Err(message) => panic!("{message}"),
         };

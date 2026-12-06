@@ -8,13 +8,7 @@ use std::path::PathBuf;
 use t3dd_controls::settings::TextValues;
 
 use crate::labels::Language;
-
-/// Default: the width of the window at its opening, in points (logical pixels): room for the
-/// list, the view and the fiche side by side.
-const DEFAULT_WIDTH_POINTS: f64 = 1440.0;
-
-/// Default: the height of the window at its opening, in points (logical pixels).
-const DEFAULT_HEIGHT_POINTS: f64 = 900.0;
+use crate::settings::{MeasureSettings, ReadoutSettings, WindowSizeSettings};
 
 /// Default: the boxes of the swarm at the opening: none, the scene alone.
 const DEFAULT_SWARM: u64 = 0;
@@ -22,23 +16,9 @@ const DEFAULT_SWARM: u64 = 0;
 /// Default: the zoom of the interface: one point of the style is one point of the screen.
 const DEFAULT_ZOOM: f64 = 1.0;
 
-/// Default: the folder of the project the files show, the sample beside the preview.
-const DEFAULT_PROJECT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/sample-project");
-
-/// Default: the period of the readout of the header, in milliseconds: how often the memory it
-/// shows is read again while images are drawn (the rate is written at each image); and the
-/// longest time between two images that is still the time of an image: past one period without
-/// an image, the rate leaves the readout.
-const DEFAULT_READOUT_PERIOD_MS: f64 = 200.0;
-
-/// Default: the share of the images a measured run asks that must be presented at least: half of
-/// those composed on the screen, and with `--spin` half of those the rate of the screen allows;
-/// fewer, and the self-test or the run fails.
-const DEFAULT_LEAST_PRESENTED: f64 = 0.5;
-
-/// Default: the most turns of the loop in a row woken by its time without an image in a measured
-/// run; more, and it fails: the loop turns empty.
-const DEFAULT_MOST_IDLE_WAKES: usize = 1000;
+/// The folder of the project the files show when `editor.project.path` names none: the sample of
+/// the crate.
+const SAMPLE_PROJECT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/sample-project");
 
 /// What a measured run (the self-test, `--spin`) holds the images it asks to.
 #[derive(Debug, Clone, Copy)]
@@ -228,6 +208,10 @@ pub(crate) struct Options {
     pub(crate) readout_period_ms: f64,
     /// The head of the window in the full screen of the system (`system_ui.full_screen.*`).
     pub(crate) full_screen_head: crate::system_buttons::FullScreenSettings,
+    /// The settings of the editor the command line gives, each by its name with its words,
+    /// written for the session at the opening: the command line is one of their sources
+    /// (docs/design/editeur.md §9).
+    pub(crate) given: Vec<(&'static str, String)>,
 }
 
 /// What the command line asks.
@@ -247,6 +231,32 @@ pub(crate) fn usage() -> &'static str {
 }
 
 impl Options {
+    /// Takes the values of the settings of the editor the run reads at the opening from
+    /// `settings`, where the command line wrote what it gave (`given`) for the session, over the
+    /// file of the user, over the defaults.
+    pub(crate) fn adopt(&mut self, settings: &crate::engine_settings::EngineSettings) {
+        let followed = settings.followed();
+        let size = followed.window_size.now();
+        (self.width_points, self.height_points) = (size.width, size.height);
+        self.size_given |= !followed.window.now().open_maximized;
+        let measure = followed.measure.now();
+        self.cadence = CadenceRules {
+            least_presented: measure.least_presented,
+            most_idle_wakes: usize::try_from(measure.most_idle_wakes).unwrap_or(usize::MAX),
+        };
+        self.readout_period_ms = followed.readout.now().period_ms;
+        self.history = usize::try_from(followed.history.now().depth).unwrap_or(usize::MAX);
+        let project = &followed.project.now().path;
+        self.project = PathBuf::from(if project.is_empty() {
+            SAMPLE_PROJECT
+        } else {
+            project
+        });
+        let font = &followed.font.now().path;
+        self.font = (!font.is_empty()).then(|| PathBuf::from(font));
+        self.language = Language::from_code(&settings.editor().language);
+    }
+
     /// Whether the run closes by itself (the self-test, a snapshot, a run of seconds): it then
     /// never takes the hand from the application the person works in.
     pub(crate) fn unattended(&self) -> bool {
@@ -259,8 +269,8 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
     let mut options = Options {
         seconds: None,
         snapshot: None,
-        width_points: DEFAULT_WIDTH_POINTS,
-        height_points: DEFAULT_HEIGHT_POINTS,
+        width_points: WindowSizeSettings::WIDTH_DEFAULT,
+        height_points: WindowSizeSettings::HEIGHT_DEFAULT,
         size_given: false,
         full_screen: false,
         self_test: false,
@@ -268,21 +278,22 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         font: None,
         language: None,
         zoom: DEFAULT_ZOOM,
-        project: PathBuf::from(DEFAULT_PROJECT),
+        project: PathBuf::from(SAMPLE_PROJECT),
         history: crate::history::DEPTH,
         icon_bounds: (None, None),
         camera: None,
         spin: None,
         cadence: CadenceRules {
-            least_presented: DEFAULT_LEAST_PRESENTED,
-            most_idle_wakes: DEFAULT_MOST_IDLE_WAKES,
+            least_presented: MeasureSettings::LEAST_PRESENTED_DEFAULT,
+            most_idle_wakes: MeasureSettings::MOST_IDLE_WAKES_DEFAULT as usize,
         },
         settings: None,
         open: None,
         window: None,
         panels: Vec::new(),
         events_log: None,
-        readout_period_ms: DEFAULT_READOUT_PERIOD_MS,
+        readout_period_ms: ReadoutSettings::PERIOD_MS_DEFAULT,
+        given: Vec::new(),
         full_screen_head: crate::system_buttons::FullScreenSettings::DEFAULT,
     };
     let mut arguments = arguments.into_iter();
@@ -294,14 +305,19 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
             "--full-screen" => options.full_screen = true,
             "--swarm" => {
                 // The bound of the boxes of a swarm, the one the settings of the preview keep.
-                let most = crate::engine_settings::SWARM_MOST;
+                let most = *crate::settings::EditorSettings::MOST_BOXES_RANGE.end();
                 let value = positive(&name, arguments.next())?;
                 if value.fract() != 0.0 || value > most as f64 {
                     return Err(format!("{name} needs a whole number up to {most}"));
                 }
                 options.swarm = value as u64;
             }
-            "--history" => options.history = whole(&name, arguments.next())?,
+            "--history" => {
+                options.history = whole(&name, arguments.next())?;
+                options
+                    .given
+                    .push(("editor.history.depth", options.history.to_string()));
+            }
             "--icons" => {
                 let bounds = TextValues::CACHE_ICONS_RANGE;
                 options.icon_bounds.0 = Some(whole_within(&name, arguments.next(), bounds)?);
@@ -366,15 +382,25 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                     return Err(format!("{name} needs a share from 0 to 1, not {share}"));
                 }
                 options.cadence.least_presented = share;
+                options
+                    .given
+                    .push(("editor.measure.least_presented", share.to_string()));
             }
             "--most-idle-wakes" => {
                 options.cadence.most_idle_wakes = whole(&name, arguments.next())?;
+                let wakes = options.cadence.most_idle_wakes.to_string();
+                options
+                    .given
+                    .push(("editor.measure.most_idle_wakes", wakes));
             }
             "--language" => {
                 let code = arguments
                     .next()
                     .ok_or_else(|| format!("{name} needs a code"))?;
                 let code = code.to_string_lossy();
+                options
+                    .given
+                    .push(("editor.language", code.clone().into_owned()));
                 options.language = match code.as_ref() {
                     "system" => None,
                     other => Some(
@@ -387,21 +413,35 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 let path = arguments
                     .next()
                     .ok_or_else(|| format!("{name} needs a path"))?;
+                options
+                    .given
+                    .push(("editor.project.path", path.to_string_lossy().into_owned()));
                 options.project = PathBuf::from(path);
             }
             "--seconds" => options.seconds = Some(positive(&name, arguments.next())?),
             "--width" => {
                 options.width_points = positive(&name, arguments.next())?;
                 options.size_given = true;
+                let width = options.width_points.to_string();
+                options
+                    .given
+                    .push(("editor.window.default_size_pt.width", width));
             }
             "--height" => {
                 options.height_points = positive(&name, arguments.next())?;
                 options.size_given = true;
+                let height = options.height_points.to_string();
+                options
+                    .given
+                    .push(("editor.window.default_size_pt.height", height));
             }
             "--font" => {
                 let path = arguments
                     .next()
                     .ok_or_else(|| format!("{name} needs a path"))?;
+                options
+                    .given
+                    .push(("editor.font.path", path.to_string_lossy().into_owned()));
                 options.font = Some(PathBuf::from(path));
             }
             "--snapshot" => {
@@ -418,6 +458,8 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
             }
             "--readout-period" => {
                 options.readout_period_ms = positive(&name, arguments.next())?;
+                let period = options.readout_period_ms.to_string();
+                options.given.push(("editor.readout.period_ms", period));
             }
             "--hold-head" => options.full_screen_head.hold_head = on_off(&name, arguments.next())?,
             "--reserve-menu-band" => {
@@ -704,7 +746,7 @@ mod tests {
             panic!("no argument runs with the defaults");
         };
         assert_eq!(options.seconds, None);
-        assert_eq!(options.width_points, DEFAULT_WIDTH_POINTS);
+        assert_eq!(options.width_points, WindowSizeSettings::WIDTH_DEFAULT);
         let Ok(Parsed::Run(options)) = parse(words("--seconds 5 --snapshot out.bmp --width 640"))
         else {
             panic!("the arguments are read");

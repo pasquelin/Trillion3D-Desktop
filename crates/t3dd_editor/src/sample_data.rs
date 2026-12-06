@@ -280,10 +280,17 @@ const fn number(min: f64, max: f64, step: f64, decimals: usize) -> Kind {
     }
 }
 
+/// The setting of the language of the window, which its line writes.
+pub(crate) const LANGUAGE_SETTING: &str = "editor.language";
+
+/// The line of the language of the window: it writes `editor.language` too
+/// ([`Samples::language_setting`]).
+pub(crate) const LANGUAGE_ROW: &str = "general.language";
+
 /// The lines of example, page by page, in the order the window shows them.
 #[rustfmt::skip]
 pub(crate) static ROWS: &[SampleRow] = &[
-    row(PageId::General, "general.language", (Label::RowLanguage, Some(Label::RowLanguageHelp)), Kind::Choice(LANGUAGES), Initial::Choice(0)),
+    row(PageId::General, LANGUAGE_ROW, (Label::RowLanguage, Some(Label::RowLanguageHelp)), Kind::Choice(LANGUAGES), Initial::Choice(0)),
     row(PageId::General, "general.autosave", (Label::RowAutosave, Some(Label::RowAutosaveHelp)), Kind::Toggle, Initial::Bool(false)),
     not_applied(row(PageId::Appearance, "appearance.theme", (Label::RowTheme, Some(Label::RowThemeHelp)), Kind::Choice(THEMES), Initial::Choice(0))),
     not_applied(row(PageId::Appearance, "appearance.density", (Label::RowDensity, Some(Label::RowDensityHelp)), Kind::Choice(DENSITIES), Initial::Choice(0))),
@@ -1319,6 +1326,23 @@ impl Samples {
             return None;
         }
         TextValues::SCALE.decl().map(|setting| setting.name)
+    }
+
+    /// The setting the line of the language writes too, `editor.language`, and the words it
+    /// gives it for the value `value` of the line: the code of the language chosen, or empty for
+    /// the language of the system. None for another line.
+    pub(crate) fn language_setting(&self, rank: usize) -> Option<(&'static str, &'static str)> {
+        if ROWS.get(rank)?.name != LANGUAGE_ROW {
+            return None;
+        }
+        let code = match self.values.get(rank) {
+            Some(Value::Choice(chosen)) if *chosen > 0 => {
+                crate::labels::Language::of_rank(usize::from(*chosen) - 1)
+                    .map_or("", crate::labels::Language::code)
+            }
+            _ => "",
+        };
+        Some((LANGUAGE_SETTING, code))
     }
 
     /// The rank of the line « Text size », which shows the scale of the text the registry holds.

@@ -75,7 +75,7 @@ const TEXT_MEMORY: &str = "text_memory";
 /// The pages, in the order of the list.
 #[rustfmt::skip]
 const PAGES: [PageDecl; 15] = [
-    PageDecl { id: PageId::General, name: "general", title: Label::PageGeneral, about: Some(Label::PageGeneralAbout), engine: &["history", "gesture", "confirmation", "preview"], scoped: false },
+    PageDecl { id: PageId::General, name: "general", title: Label::PageGeneral, about: Some(Label::PageGeneralAbout), engine: &["history", "gesture", "confirmation", "editor"], scoped: false },
     PageDecl { id: PageId::Appearance, name: "appearance", title: Label::PageAppearance, about: Some(Label::PageAppearanceAbout), engine: &["controls"], scoped: false },
     PageDecl { id: PageId::Account, name: "keys", title: Label::PageAccount, about: Some(Label::PageAccountAbout), engine: &[], scoped: false },
     PageDecl { id: PageId::Project, name: "project", title: Label::PageProject, about: Some(Label::PageProjectAbout), engine: &["project", "scene", "engine", "id", "module", "name", "persist", "setting"], scoped: false },
@@ -837,7 +837,7 @@ impl Config {
             let Some(key) = settings.key(name) else {
                 continue;
             };
-            if written_by_a_line.contains(&name) {
+            if written_by_a_line.contains(&name) || name == sample_data::LANGUAGE_SETTING {
                 continue;
             }
             let domain = name.split('.').next().unwrap_or_default();
@@ -3292,7 +3292,7 @@ mod tests {
             Ok(swarm) => swarm,
             Err(error) => panic!("a world: {error}"),
         };
-        match Host::open(swarm, 120, 64) {
+        match Host::open(swarm, 120, crate::test_kit::settings()) {
             Ok(opened) => opened,
             Err(error) => panic!("the registry: {error}"),
         }
@@ -3352,7 +3352,10 @@ mod tests {
             .iter()
             .filter(|row| match row.source {
                 Source::Engine(_) => true,
-                Source::Sample(rank) => Samples::engine_setting(rank).is_some(),
+                Source::Sample(rank) => {
+                    Samples::engine_setting(rank).is_some()
+                        || Samples::rank(sample_data::LANGUAGE_ROW) == Some(rank)
+                }
                 Source::Shown => false,
             })
             .count();
@@ -4016,7 +4019,7 @@ mod tests {
             said > 0,
             "a setting the window writes and the editor does not read"
         );
-        for prefix in ["controls.", "preview."] {
+        for prefix in ["controls.", "editor."] {
             assert!(engine_rows(&config, prefix).next().is_some(), "{prefix}");
             for row in engine_rows(&config, prefix) {
                 assert!(row.settable(), "{} set by the window", row.name);

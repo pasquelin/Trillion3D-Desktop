@@ -119,7 +119,6 @@ impl Language {
     }
 
     /// Its code.
-    #[cfg(test)]
     pub(crate) fn code(self) -> &'static str {
         LANGUAGES[self.column()].1
     }

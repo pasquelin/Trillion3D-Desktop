@@ -12,21 +12,21 @@
 use t3dd_base::{HostKind, HostProfile, ModuleName};
 use t3dd_controls::settings::TextValues;
 use t3dd_module::ModuleDefinition;
-use t3dd_reflect::{NumericRange, Reflect, VariantDesc};
+use t3dd_reflect::{NumericRange, VariantDesc};
 use t3dd_settings::commands::SETTING_MODULE;
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, DeclaredKey, EntryValue, FieldIndex, Lookup, Position,
     ReplyOutcome, ScalarKind, SettingKey, SettingKind, SettingSetDecl, SettingSetValue,
-    SettingTarget, SettingValue, Settings, SettingsBatch, SettingsBuilder, SettingsEntry,
-    SettingsRegistry, Source, VersionOut, WriteRequest,
+    SettingTarget, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry,
+    Source, VersionOut, WriteRequest,
 };
 
-/// The modules the sets are inscribed for, as the engine inscribes them; the preview's own.
+/// The modules the sets are inscribed for, as the engine inscribes them; the editor's own.
 const ENGINE_MODULE: ModuleName = ModuleName("engine");
 const ECS_MODULE: ModuleName = ModuleName("ecs");
 const FRAME_MODULE: ModuleName = ModuleName("frame");
 const CONTROLS_MODULE: ModuleName = ModuleName("controls");
-const PREVIEW_MODULE: ModuleName = ModuleName("preview");
+const EDITOR_MODULE: ModuleName = ModuleName("editor");
 
 /// The module `gpu`, for its declarations alone: no realization, the editor opens no device
 /// through it.
@@ -73,7 +73,7 @@ pub(crate) struct Inscribed {
 /// conductor's, as their crates declare them; the sets of the modules of the engine (`gpu`,
 /// `input`, `link`, the host of the modules), as their declarations give them; those of the
 /// program (the scene's, the server of MCP's; not the project's, `LEFT_OUT`), each for the module
-/// its domain names; the preview's own, and the text of the controls. Each list is read from its
+/// its domain names; the editor's own, and the text of the controls. Each list is read from its
 /// crate, never copied. At the opening: it allocates.
 pub(crate) fn inscribed() -> Result<Inscribed, String> {
     let each = |sets: &'static [&'static SettingSetDecl], module: ModuleName| {
@@ -142,7 +142,7 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
         .copied()
         .chain([host, t3dd_mcp::McpSettings::DECL]);
     sets.extend(program.map(|set| (module_of(set), set)));
-    sets.push((PREVIEW_MODULE, PreviewSettings::DECL));
+    sets.extend(each(crate::settings::SETTING_SETS, EDITOR_MODULE));
     sets.push((CONTROLS_MODULE, TextValues::DECL));
     Ok(Inscribed {
         keys,
@@ -155,109 +155,6 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
 /// domain, as the engine inscribes the sets a host passes.
 fn module_of(set: &SettingSetDecl) -> ModuleName {
     ModuleName(set.domain.split('.').next().unwrap_or(set.domain))
-}
-
-/// Setting bound (preview.most_boxes): the most boxes a swarm takes, from `--swarm` as from the
-/// command that adds boxes: a world beyond would not fit the memory of a machine.
-pub(crate) const SWARM_MOST: u64 = 100_000_000;
-/// Setting default (preview.most_boxes): the most boxes the command that adds boxes makes.
-const MOST_BOXES_DEFAULT: u64 = 4_000_000;
-/// Setting bound (preview.most_boxes): at least one box.
-const MOST_BOXES_LEAST: u64 = 1;
-
-/// Setting default (preview.growth): ten times more boxes, or fewer, at each step.
-const GROWTH_DEFAULT: u64 = 10;
-/// Setting bounds (preview.growth): twice at least; a thousand times at most.
-const GROWTH_LEAST: u64 = 2;
-const GROWTH_MOST: u64 = 1000;
-
-/// Setting default (preview.wheel_rows): the rows of the tree one line of a wheel scrolls.
-const WHEEL_ROWS_DEFAULT: f32 = 3.0;
-/// Setting bounds (preview.wheel_rows).
-const WHEEL_ROWS_LEAST: f32 = 0.25;
-const WHEEL_ROWS_MOST: f32 = 100.0;
-
-/// Setting default (preview.key_turn): the turn of the camera at a press of its key, in radians.
-const KEY_TURN_DEFAULT: f32 = 0.1;
-/// Setting bounds (preview.key_turn): a thousandth of a radian at least, a quarter turn at most.
-const KEY_TURN_LEAST: f32 = 0.001;
-const KEY_TURN_MOST: f32 = std::f32::consts::FRAC_PI_2;
-
-/// Setting default (preview.key_steps): the steps closer of the camera at a press of its key.
-const KEY_STEPS_DEFAULT: f32 = 1.0;
-/// Setting bounds (preview.key_steps).
-const KEY_STEPS_LEAST: f32 = 0.01;
-const KEY_STEPS_MOST: f32 = 100.0;
-
-/// Setting default (preview.log_lines): the lines the log keeps, the last ones.
-const LOG_LINES_DEFAULT: u32 = 64;
-/// Setting bounds (preview.log_lines): the room of the lists that show the log is the greatest.
-const LOG_LINES_LEAST: u32 = 8;
-pub(crate) const LOG_LINES_MOST: u32 = 256;
-
-/// The settings of the preview itself, `preview.*`: the size of the swarm, the keys of the
-/// camera, the wheel of the tree, the log. A person sets them, for the session or in their own
-/// file; the commands and the keys read them when they play.
-#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
-#[reflect(name = "preview.settings", version = 1, default)]
-#[settings(domain = "preview", group = none)]
-pub(crate) struct PreviewSettings {
-    /// The most boxes the command that adds boxes makes; a swarm larger already, from
-    /// `--swarm`, takes no more.
-    #[reflect(range(MOST_BOXES_LEAST..=SWARM_MOST), unit = "count(objects)")]
-    #[setting(default = MOST_BOXES_DEFAULT, machine = none,
-              origin = "to_measure: four million boxes, the load the preview is meant to stay fluid with, not measured by a bench yet (the benches of the editor, step 1); more is a choice",
-              sources = "user, session", writer = author)]
-    pub(crate) most_boxes: u64,
-
-    /// How many times more boxes, or fewer, at each step of the commands that add or remove
-    /// boxes.
-    #[reflect(range(GROWTH_LEAST..=GROWTH_MOST), unit = "count(units)")]
-    #[setting(default = GROWTH_DEFAULT, machine = none,
-              origin = "reasoning: a power of ten at each step, the sizes a person reads at a glance",
-              sources = "user, session", writer = author)]
-    pub(crate) growth: u64,
-
-    /// The rows of the tree of the scene one line of a wheel scrolls, turned over it or sent by
-    /// `preview.scroll.move`.
-    #[reflect(range(WHEEL_ROWS_LEAST..=WHEEL_ROWS_MOST), unit = "count(rows)")]
-    #[setting(default = WHEEL_ROWS_DEFAULT, machine = none,
-              origin = "reasoning: three rows a line, as the lists of the systems scroll",
-              sources = "user, session", writer = author)]
-    pub(crate) wheel_rows: f32,
-
-    /// The turn of the camera at a press of a key that turns it, in radians.
-    #[reflect(range(KEY_TURN_LEAST..=KEY_TURN_MOST), unit = "rad")]
-    #[setting(default = KEY_TURN_DEFAULT, machine = none,
-              origin = "reasoning: a tenth of a radian, a small turn that a key held repeats smoothly",
-              sources = "user, session", writer = author)]
-    pub(crate) key_turn: f32,
-
-    /// The steps closer of the camera at a press of a key that brings it closer or farther.
-    #[reflect(range(KEY_STEPS_LEAST..=KEY_STEPS_MOST), unit = "count(steps)")]
-    #[setting(default = KEY_STEPS_DEFAULT, machine = none,
-              origin = "reasoning: one step of the wheel of the view per press",
-              sources = "user, session", writer = author)]
-    pub(crate) key_steps: f32,
-
-    /// The lines the log of the commands keeps, the last ones; changed, the log keeps its newest
-    /// lines that fit.
-    #[reflect(range(LOG_LINES_LEAST..=LOG_LINES_MOST), unit = "count(records)")]
-    #[setting(default = LOG_LINES_DEFAULT, machine = none,
-              origin = "reasoning: a screen of lines and more; the log reserves them once",
-              sources = "user, session", writer = author)]
-    pub(crate) log_lines: u32,
-}
-
-/// The keys of the settings of the preview, found once at the opening.
-#[derive(Debug, Clone, Copy)]
-struct PreviewKeys {
-    most_boxes: SettingKey,
-    growth: SettingKey,
-    wheel_rows: SettingKey,
-    key_turn: SettingKey,
-    key_steps: SettingKey,
-    log_lines: SettingKey,
 }
 
 /// Why a setting refused a value: what the command that wrote it answers.
@@ -285,17 +182,10 @@ pub(crate) struct EngineSettings {
     out: VersionOut,
     /// The number of the next write, for its answer.
     invocation: u64,
-    /// Where the settings of the preview lie.
-    preview: PreviewKeys,
-    /// The settings of the preview as they stand, read again after each write: a key pressed,
-    /// a line of the wheel or a command reads them without a search of the registry.
-    preview_now: PreviewSettings,
-    /// Where the settings of the text of the controls lie, each with the field of the set it fills.
-    text_keys: Box<[(SettingKey, FieldIndex)]>,
-    /// The settings of the text of the controls as they stand, read again after each write that
-    /// changed one, and how many times they changed: the text of the editor follows them.
-    text_now: TextValues,
-    text_version: u64,
+    /// The sets the editor reads, each as it stands, read again after each write of one of its
+    /// settings: a key pressed, a line of the wheel or a command reads them without a search of
+    /// the registry.
+    followed: FollowedSets,
 }
 
 impl std::fmt::Debug for EngineSettings {
@@ -334,104 +224,39 @@ impl EngineSettings {
                 })
             })
             .collect();
-        let found = |name: &str| match registry.decl_index().lookup(name) {
-            Lookup::Found { key, .. } => Ok(key),
-            Lookup::ModuleAbsent(_) | Lookup::Unknown => Err(format!("{name} is not declared")),
-        };
-        let preview = PreviewKeys {
-            most_boxes: found("preview.most_boxes")?,
-            growth: found("preview.growth")?,
-            wheel_rows: found("preview.wheel_rows")?,
-            key_turn: found("preview.key_turn")?,
-            key_steps: found("preview.key_steps")?,
-            log_lines: found("preview.log_lines")?,
-        };
-        // Each setting with the field of the set its path names: one rank, a field of the set.
-        let text_keys = TextValues::DECL
-            .settings
-            .iter()
-            .map(|setting| {
-                let field = match setting.path {
-                    [rank] => u16::try_from(*rank).ok().map(FieldIndex),
-                    _ => None,
-                };
-                let field = field.ok_or_else(|| format!("{} names no field", setting.name))?;
-                Ok((found(setting.name)?, field))
-            })
-            .collect::<Result<_, String>>()?;
-        let mut settings = Self {
+        let followed = FollowedSets::of(&registry)?;
+        let settings = Self {
             registry,
             sources,
             applied,
             batch: SettingsBatch::new(),
             out: VersionOut::new(),
             invocation: 0,
-            preview,
-            preview_now: PreviewSettings::default(),
-            text_keys,
-            text_now: TextValues::default(),
-            text_version: 0,
+            followed,
         };
-        settings.preview_now = settings.read_preview();
-        settings.text_now = settings.read_text();
         Ok(settings)
     }
 
-    /// The settings of the preview as they stand: what the commands and the keys read when
-    /// they play.
-    pub(crate) fn preview(&self) -> &PreviewSettings {
-        &self.preview_now
+    /// The settings of the editor of the domain `editor` as they stand: what the commands and the
+    /// keys read when they play.
+    pub(crate) fn editor(&self) -> &crate::settings::EditorSettings {
+        self.followed.editor.now()
     }
 
-    /// The settings of the preview read from the registry. A value the registry would not hold
-    /// (none: never) is its default.
-    fn read_preview(&self) -> PreviewSettings {
-        let keys = self.preview;
-        let defaults = PreviewSettings::default();
-        let whole = |key, default| match self.value(key) {
-            Some(SettingValue::Unsigned(value)) => *value,
-            _ => default,
-        };
-        let number = |key, default| match self.value(key) {
-            Some(SettingValue::Float(value)) => *value as f32,
-            _ => default,
-        };
-        PreviewSettings {
-            most_boxes: whole(keys.most_boxes, defaults.most_boxes),
-            growth: whole(keys.growth, defaults.growth),
-            wheel_rows: number(keys.wheel_rows, defaults.wheel_rows),
-            key_turn: number(keys.key_turn, defaults.key_turn),
-            key_steps: number(keys.key_steps, defaults.key_steps),
-            log_lines: u32::try_from(whole(keys.log_lines, defaults.log_lines.into()))
-                .unwrap_or(defaults.log_lines),
-        }
+    /// Every set of the editor and of the controls as it stands, and how many times it changed.
+    pub(crate) fn followed(&self) -> &FollowedSets {
+        &self.followed
     }
 
     /// The settings of the text of the controls as they stand.
     pub(crate) fn text(&self) -> &TextValues {
-        &self.text_now
+        self.followed.text.now()
     }
 
     /// How many times the settings of the text of the controls changed since the opening: the
     /// text of the editor takes them again only when it moved.
     pub(crate) fn text_version(&self) -> u64 {
-        self.text_version
-    }
-
-    /// The settings of the text of the controls read from the registry, each into the field of
-    /// the set its path names. A value the registry would not hold (none: never) leaves its
-    /// default.
-    fn read_text(&self) -> TextValues {
-        let mut values = TextValues::default();
-        for (key, field) in &self.text_keys {
-            if let Some(value) = self.value(*key) {
-                // A kind that does not fit (none: the registry holds the kind declared) leaves
-                // the default.
-                let written = values.write(*field, value);
-                debug_assert!(written.is_ok(), "the registry holds the kind declared");
-            }
-        }
-        values
+        self.followed.text.version()
     }
 
     /// How many writes were asked (each written or refused): what reads the settings reads them
@@ -588,19 +413,168 @@ impl EngineSettings {
         if let Some(version) = self.registry.apply_batch(&mut self.batch, &mut self.out) {
             self.batch.give_back_version(version);
         }
-        self.preview_now = self.read_preview();
-        if self.text_keys.iter().any(|(text, _)| *text == key) {
-            let text = self.read_text();
-            if text != self.text_now {
-                self.text_now = text;
-                self.text_version += 1;
-            }
-        }
+        self.followed.take(&self.registry, key);
         match self.out.replies.first().map(|reply| &reply.outcome) {
             Some(ReplyOutcome::Written(Err(_)) | ReplyOutcome::Cleared(Err(_))) => {
                 Err(Refusal::Unfit)
             }
             _ => Ok(()),
+        }
+    }
+}
+
+/// A set of settings the editor follows: where its settings lie in the registry, each with the
+/// field of the set it fills, its values as they stand, and how many times they changed.
+#[derive(Debug)]
+pub(crate) struct Followed<T> {
+    keys: Box<[(SettingKey, FieldIndex)]>,
+    now: T,
+    version: u64,
+}
+
+impl<T: SettingSetValue + Default + PartialEq> Followed<T> {
+    /// The set `decl` found in `registry`, its values read from it. At the opening: it allocates.
+    fn of(registry: &SettingsRegistry, decl: &SettingSetDecl) -> Result<Self, String> {
+        let keys = decl
+            .settings
+            .iter()
+            .map(|setting| {
+                let field = match setting.path {
+                    [rank] => u16::try_from(*rank).ok().map(FieldIndex),
+                    _ => None,
+                };
+                let field = field.ok_or_else(|| format!("{} names no field", setting.name))?;
+                match registry.decl_index().lookup(setting.name) {
+                    Lookup::Found { key, .. } => Ok((key, field)),
+                    Lookup::ModuleAbsent(_) | Lookup::Unknown => {
+                        Err(format!("{} is not declared", setting.name))
+                    }
+                }
+            })
+            .collect::<Result<_, String>>()?;
+        let mut followed = Self {
+            keys,
+            now: T::default(),
+            version: 0,
+        };
+        followed.now = followed.read(registry);
+        Ok(followed)
+    }
+
+    /// The values as they stand.
+    pub(crate) fn now(&self) -> &T {
+        &self.now
+    }
+
+    /// How many times the values changed since the opening: what follows them takes them again
+    /// only when it moved.
+    pub(crate) fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The values read from `registry`, each into the field of the set its path names. A value the
+    /// registry would not hold (none: never) leaves its default.
+    fn read(&self, registry: &SettingsRegistry) -> T {
+        let mut values = T::default();
+        for (key, field) in &self.keys {
+            if let Some(value) = registry.effective(*key, Address::Common) {
+                // A kind that does not fit (none: the registry holds the kind declared) leaves
+                // the default.
+                let written = values.write(*field, value);
+                debug_assert!(written.is_ok(), "the registry holds the kind declared");
+            }
+        }
+        values
+    }
+}
+
+/// What every followed set does after a write, whatever its type.
+trait Follow {
+    /// Reads the values again if `key` is one of the set's, and counts a change.
+    fn take(&mut self, registry: &SettingsRegistry, key: SettingKey);
+}
+
+impl<T: SettingSetValue + Default + PartialEq> Follow for Followed<T> {
+    fn take(&mut self, registry: &SettingsRegistry, key: SettingKey) {
+        if !self.keys.iter().any(|(own, _)| *own == key) {
+            return;
+        }
+        let values = self.read(registry);
+        if values != self.now {
+            self.now = values;
+            self.version += 1;
+        }
+    }
+}
+
+/// Every set the editor follows: the editor's own (`editor.*`) and the controls'
+/// (`controls.look.*`, `controls.text.*`).
+#[derive(Debug)]
+pub(crate) struct FollowedSets {
+    pub(crate) editor: Followed<crate::settings::EditorSettings>,
+    pub(crate) history: Followed<crate::settings::HistorySettings>,
+    pub(crate) readout: Followed<crate::settings::ReadoutSettings>,
+    pub(crate) tooltip: Followed<crate::settings::TooltipSettings>,
+    pub(crate) click: Followed<crate::settings::ClickSettings>,
+    pub(crate) wheel: Followed<crate::settings::WheelSettings>,
+    pub(crate) window: Followed<crate::settings::WindowSettings>,
+    pub(crate) window_size: Followed<crate::settings::WindowSizeSettings>,
+    pub(crate) project: Followed<crate::settings::ProjectSettings>,
+    pub(crate) font: Followed<crate::settings::FontSettings>,
+    pub(crate) present: Followed<crate::settings::PresentSettings>,
+    pub(crate) view: Followed<crate::settings::ViewSettings>,
+    pub(crate) measure: Followed<crate::settings::MeasureSettings>,
+    pub(crate) navigation: Followed<crate::settings::NavigationSettings>,
+    pub(crate) camera: Followed<crate::settings::CameraSettings>,
+    pub(crate) text: Followed<TextValues>,
+}
+
+impl FollowedSets {
+    /// Every set found in `registry`. At the opening: it allocates.
+    fn of(registry: &SettingsRegistry) -> Result<Self, String> {
+        use crate::settings as own;
+        Ok(Self {
+            editor: Followed::of(registry, own::EditorSettings::DECL)?,
+            history: Followed::of(registry, own::HistorySettings::DECL)?,
+            readout: Followed::of(registry, own::ReadoutSettings::DECL)?,
+            tooltip: Followed::of(registry, own::TooltipSettings::DECL)?,
+            click: Followed::of(registry, own::ClickSettings::DECL)?,
+            wheel: Followed::of(registry, own::WheelSettings::DECL)?,
+            window: Followed::of(registry, own::WindowSettings::DECL)?,
+            window_size: Followed::of(registry, own::WindowSizeSettings::DECL)?,
+            project: Followed::of(registry, own::ProjectSettings::DECL)?,
+            font: Followed::of(registry, own::FontSettings::DECL)?,
+            present: Followed::of(registry, own::PresentSettings::DECL)?,
+            view: Followed::of(registry, own::ViewSettings::DECL)?,
+            measure: Followed::of(registry, own::MeasureSettings::DECL)?,
+            navigation: Followed::of(registry, own::NavigationSettings::DECL)?,
+            camera: Followed::of(registry, own::CameraSettings::DECL)?,
+            text: Followed::of(registry, TextValues::DECL)?,
+        })
+    }
+
+    /// Reads again the set `key` belongs to, after a write of it.
+    fn take(&mut self, registry: &SettingsRegistry, key: SettingKey) {
+        let every: [&mut dyn Follow; _] = [
+            &mut self.editor,
+            &mut self.history,
+            &mut self.readout,
+            &mut self.tooltip,
+            &mut self.click,
+            &mut self.wheel,
+            &mut self.window,
+            &mut self.window_size,
+            &mut self.project,
+            &mut self.font,
+            &mut self.present,
+            &mut self.view,
+            &mut self.measure,
+            &mut self.navigation,
+            &mut self.camera,
+            &mut self.text,
+        ];
+        for followed in every {
+            followed.take(registry, key);
         }
     }
 }
@@ -686,21 +660,30 @@ mod tests {
         );
     }
 
-    /// The settings of the preview are declared with their defaults, set like any other, and
+    /// The settings of the editor are declared with their defaults, set like any other, and
     /// read back as they stand.
     #[test]
-    fn the_settings_of_the_preview_hold_their_defaults_and_follow_a_write() {
+    fn the_settings_of_the_editor_hold_their_defaults_and_follow_a_write() {
         let Ok(mut settings) = EngineSettings::open() else {
             panic!("the registry of settings opens");
         };
-        assert_eq!(*settings.preview(), PreviewSettings::default());
-        assert_eq!(settings.preview().most_boxes, MOST_BOXES_DEFAULT);
-        assert_eq!(settings.set("preview.key_turn", "0.25"), Ok(()));
-        assert_eq!(settings.set("preview.log_lines", "16"), Ok(()));
-        let preview = settings.preview();
-        assert_eq!((preview.key_turn, preview.log_lines), (0.25, 16));
         assert_eq!(
-            settings.set("preview.most_boxes", &(SWARM_MOST + 1).to_string()),
+            *settings.editor(),
+            crate::settings::EditorSettings::default()
+        );
+        assert_eq!(
+            settings.editor().most_boxes,
+            crate::settings::EditorSettings::MOST_BOXES_DEFAULT
+        );
+        assert_eq!(settings.set("editor.key_turn", "0.25"), Ok(()));
+        assert_eq!(settings.set("editor.log_lines", "16"), Ok(()));
+        let editor = settings.editor();
+        assert_eq!((editor.key_turn, editor.log_lines), (0.25, 16));
+        assert_eq!(
+            settings.set(
+                "editor.most_boxes",
+                &(crate::settings::EditorSettings::MOST_BOXES_RANGE.end() + 1).to_string()
+            ),
             Err(Refusal::Unfit),
             "no more boxes than a machine holds"
         );
@@ -715,7 +698,7 @@ mod tests {
         };
         assert_eq!(*settings.text(), TextValues::default());
         let version = settings.text_version();
-        assert_eq!(settings.set("preview.log_lines", "16"), Ok(()));
+        assert_eq!(settings.set("editor.log_lines", "16"), Ok(()));
         assert_eq!(settings.text_version(), version, "another setting written");
         assert_eq!(settings.set("controls.text.size_body", "20"), Ok(()));
         assert_eq!(settings.text().size_body, 20.0);

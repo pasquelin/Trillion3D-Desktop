@@ -67,8 +67,9 @@ const GENERATOR_MULTIPLIER: u32 = 1_664_525;
 /// See [`GENERATOR_MULTIPLIER`].
 const GENERATOR_INCREMENT: u32 = 1_013_904_223;
 
-/// The rate the world's steps are numbered at when the screen gives none, in steps a second.
-const ASSUMED_RATE_HZ: u32 = 60;
+/// The rate the world's steps are numbered at when none is given, in steps a second: the default
+/// of `editor.present.assumed_rate_hz` (the editor gives the setting's value, resolved once).
+const ASSUMED_RATE_HZ: u32 = crate::settings::PresentSettings::ASSUMED_RATE_HZ_DEFAULT;
 
 /// The steps of the world that may wait to be played at once: one, the preview plays one step
 /// per image and never catches up.

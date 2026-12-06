@@ -91,6 +91,9 @@ mod scene_menu;
 mod selftest;
 #[cfg(target_os = "macos")]
 mod session;
+// The settings of the editor itself, `editor.*`.
+#[cfg(target_os = "macos")]
+mod settings;
 #[cfg(target_os = "macos")]
 mod shell;
 #[cfg(target_os = "macos")]

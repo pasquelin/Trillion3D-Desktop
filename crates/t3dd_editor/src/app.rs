@@ -68,9 +68,6 @@ const TITLE: Label = Label::Brand;
 /// The layer of the main window: opaque, it fills its window.
 const MAIN_LAYER: t3dd_metal_bridge::LayerDesc = crate::presenter::layer(true);
 
-/// The rate the world's steps are numbered at when the screen gives none, in steps a second.
-const ASSUMED_RATE_HZ: u32 = 60;
-
 /// How far the mouse may move between the press and the release of a click in the view, in
 /// pixels, and still be a click rather than a drag.
 const CLICK_SLOP_PIXELS: f64 = 4.0;
@@ -146,7 +143,7 @@ pub(crate) enum Wake {
 /// Runs the editor: reads the arguments of its command line, opens the window, runs its loop until it
 /// closes.
 pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
-    let options = match args::parse(arguments) {
+    let mut options = match args::parse(arguments) {
         Ok(Parsed::Run(options)) => *options,
         Ok(Parsed::Help) => {
             println!("{}", args::usage());
@@ -172,6 +169,16 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // The engine's settings, before the window: the command line is one of their sources, written
+    // for the session; the run takes what it reads at the opening from them.
+    let settings = match open_settings(&options.given) {
+        Ok(settings) => settings,
+        Err(message) => {
+            eprintln!("t3dd-editor: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    options.adopt(&settings);
     // A run that closes by itself (the self-test, a snapshot, a run of seconds) never takes the
     // hand from the application the person works in: the application is not made active, and
     // its windows open without the focus.
@@ -203,12 +210,26 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
         tap.row_given(&event.id.0);
         let _ = menu_proxy.send_event(Wake::Menu(event));
     }));
-    let mut app = App::new(options, proxy, events);
+    let mut app = App::new(options, settings, proxy, events);
     if let Err(error) = event_loop.run_app(&mut app) {
         eprintln!("t3dd-editor: the loop of events: {error}");
         return ExitCode::FAILURE;
     }
     app.exit_code()
+}
+
+/// The engine's settings opened, with the values `given` by the command line written for the
+/// session; a value a setting refuses stops the opening, named.
+fn open_settings(
+    given: &[(&'static str, String)],
+) -> Result<crate::engine_settings::EngineSettings, String> {
+    let mut settings = crate::engine_settings::EngineSettings::open()?;
+    for (name, words) in given {
+        settings
+            .set(name, words)
+            .map_err(|refusal| format!("{name} refuses {words}: {refusal:?}"))?;
+    }
+    Ok(settings)
 }
 
 /// The counts of the images handed over to the thread of presentation of the main window, for the
@@ -1683,7 +1704,7 @@ impl Running {
             .hand
             .following(|panel| editor.open(panel), editor.maximized());
         // Its count of lines changed by a command: the log keeps the newest that fit.
-        self.log.follow(self.session.settings.preview());
+        self.log.follow(self.session.settings.editor());
         // A turn of the camera changes the view alone: the panels are painted again only when
         // what they show changed.
         let log_shown = self.session.editor.open(PanelId::Log);
@@ -4468,7 +4489,7 @@ impl Running {
         let moved = first - i64::try_from(self.inputs.tree_first).unwrap_or(i64::MAX);
         if moved != 0 {
             self.inputs.tree_first = usize::try_from(first).unwrap_or(0);
-            let rows_per_line = self.session.settings.preview().wheel_rows;
+            let rows_per_line = self.session.settings.editor().wheel_rows;
             self.call(
                 Action::Scroll(command::wheel_lines(moved, rows_per_line)),
                 source,
@@ -5877,6 +5898,9 @@ fn frame_of(window: &Window) -> Option<crate::layout::Frame> {
 /// The preview.
 struct App {
     options: Options,
+    /// The engine's settings, opened before the window with what the command line wrote, until
+    /// the session takes them at the opening of the window.
+    settings: Option<crate::engine_settings::EngineSettings>,
     proxy: EventLoopProxy<Wake>,
     running: Option<Running>,
     stats: Stats,
@@ -5892,11 +5916,17 @@ struct App {
 }
 
 impl App {
-    fn new(options: Options, proxy: EventLoopProxy<Wake>, events: EventsLog) -> Self {
+    fn new(
+        options: Options,
+        settings: crate::engine_settings::EngineSettings,
+        proxy: EventLoopProxy<Wake>,
+        events: EventsLog,
+    ) -> Self {
         let period = Duration::from_secs_f64(options.readout_period_ms / crate::readout::MILLI);
         Self {
             events,
             options,
+            settings: Some(settings),
             proxy,
             running: None,
             stats: Stats::new(period),
@@ -5987,12 +6017,15 @@ impl App {
             .current_monitor()
             .and_then(|monitor| monitor.refresh_rate_millihertz())
             .map(|millihertz| (f64::from(millihertz) / crate::readout::MILLI).round() as u32);
-        let swarm = Swarm::new(self.options.swarm, rate_hz)?;
-        let (host, mut session) = Host::open(
-            swarm,
-            rate_hz.filter(|hz| *hz > 0).unwrap_or(ASSUMED_RATE_HZ),
-            self.options.history,
-        )?;
+        let settings = self
+            .settings
+            .take()
+            .ok_or("the engine's settings are taken once")?;
+        // The rate of the screen, or the one `editor.present.assumed_rate_hz` assumes.
+        let assumed = settings.followed().present.now().assumed_rate_hz;
+        let rate_hz = rate_hz.filter(|hz| *hz > 0).unwrap_or(assumed);
+        let swarm = Swarm::new(self.options.swarm, Some(rate_hz))?;
+        let (host, mut session) = Host::open(swarm, rate_hz, settings)?;
         // The bounds of the cache of icons the command line gave, for the session.
         let bounds = [
             (TextValues::CACHE_ICONS, self.options.icon_bounds.0),
@@ -6007,7 +6040,7 @@ impl App {
             }
         }
         // The layout the person left, unless the self-test or a snapshot wants the opening's.
-        let mut log = Log::of(session.settings.preview());
+        let mut log = Log::of(session.settings.editor());
         if let Some(path) = self.preferences_file(crate::layout::FILE_NAME) {
             let log = (&mut log, language);
             restore_layout(&path, &mut session.editor, log, &mut self.events);
@@ -6112,7 +6145,7 @@ impl App {
             moved_outside: false,
             naming: None,
             making: None,
-            rate_hz,
+            rate_hz: Some(rate_hz),
             period_ms,
             screen,
             readout: Readout::new(Duration::from_secs_f64(
@@ -6870,7 +6903,7 @@ impl App {
             ));
             running.scrolled();
         } else if running.ui.at(cursor) == Some(Hit::Tree) {
-            let rows_per_line = running.session.settings.preview().wheel_rows;
+            let rows_per_line = running.session.settings.editor().wheel_rows;
             let down = tree_rows(delta, lines, rows_per_line) * running.inputs.look.control as f32;
             // The clock first: the bar shows from now.
             running.give_tree(running.tick());
@@ -9943,7 +9976,7 @@ fn wheel_down(delta: MouseScrollDelta, scale: f64, control: i64) -> f32 {
 }
 
 /// The rows `delta`, `lines` lines, scrolls the tree of the scene down by: a notch of a wheel the
-/// rows its setting says (`rows_per_line`, `preview.wheel_rows`), as the command that scrolls it;
+/// rows its setting says (`rows_per_line`, `editor.wheel_rows`), as the command that scrolls it;
 /// two fingers on a trackpad follow the fingers, a line a row, as every other list.
 fn tree_rows(delta: MouseScrollDelta, lines: f32, rows_per_line: f32) -> f32 {
     match delta {
@@ -10861,8 +10894,9 @@ mod tests {
             .place(PanelId::Log, crate::session::PanelZone::RightTop, 0);
         // The readout switched to its window of time, by its command: kept for the next launch.
         let swarm = Swarm::new(0, Some(120)).unwrap_or_else(|error| panic!("{error}"));
-        let (mut host, mut session) = crate::session::Host::open(swarm, 120, 64)
-            .unwrap_or_else(|error| panic!("the registry: {error}"));
+        let (mut host, mut session) =
+            crate::session::Host::open(swarm, 120, crate::test_kit::settings())
+                .unwrap_or_else(|error| panic!("the registry: {error}"));
         session.editor = moved;
         let (name, args) = Action::ReadoutPerImage(false).request(false);
         assert!(host.call(name, args).is_none(), "refused at once");
@@ -11361,10 +11395,11 @@ mod tests {
             Ok(swarm) => swarm,
             Err(message) => panic!("{message}"),
         };
-        let (_host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(message) => panic!("{message}"),
-        };
+        let (_host, mut session) =
+            match crate::session::Host::open(swarm, 120, crate::test_kit::settings()) {
+                Ok(opened) => opened,
+                Err(message) => panic!("{message}"),
+            };
         let mut cube = None;
         let walked = session.swarm.visit(|entity, seen| {
             if seen.kind == EntityKind::Cube {
@@ -11404,10 +11439,11 @@ mod tests {
             Ok(swarm) => swarm,
             Err(message) => panic!("{message}"),
         };
-        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(message) => panic!("{message}"),
-        };
+        let (mut host, mut session) =
+            match crate::session::Host::open(swarm, 120, crate::test_kit::settings()) {
+                Ok(opened) => opened,
+                Err(message) => panic!("{message}"),
+            };
         let mut cube = None;
         let walked = session.swarm.visit(|entity, seen| {
             if seen.kind == EntityKind::Cube {
@@ -11997,10 +12033,11 @@ mod tests {
             Ok(swarm) => swarm,
             Err(message) => panic!("{message}"),
         };
-        let (_host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(message) => panic!("{message}"),
-        };
+        let (_host, mut session) =
+            match crate::session::Host::open(swarm, 120, crate::test_kit::settings()) {
+                Ok(opened) => opened,
+                Err(message) => panic!("{message}"),
+            };
         let Some(line) = crate::sample_data::Samples::text_size() else {
             panic!("the line of the size of the text");
         };
