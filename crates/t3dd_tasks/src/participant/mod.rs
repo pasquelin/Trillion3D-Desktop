@@ -12,6 +12,7 @@ mod error;
 mod perf_hint;
 mod post;
 mod rest;
+pub(crate) use rest::gone_at_rest;
 mod scheduler;
 mod take;
 mod throttle;

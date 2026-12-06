@@ -1924,3 +1924,62 @@ fn a_switch_with_graphs_costs_its_named_waits() {
         ],
     );
 }
+
+/// Runs the engine of the module that forms the graphs, switched off then on — two recipes
+/// compiled, each replacing the graphs in force — on a project whose file of settings holds
+/// `project_toml`, and stops it: what the stop said.
+fn stopped_after_two_recipes(project_toml: Option<&str>) -> t3dd_engine::ExitReport {
+    let project = Project::new(project_toml);
+    let engine = started(builder(&project, &[]).modules(&BUDGETED_LIST, &DIRECTORY, BuildMark("")));
+    let lent = LENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unwrap_or_else(|| panic!("the module was prepared"));
+    let mut engine = engine;
+    let driver = std::thread::spawn(move || {
+        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            switched_off_then_on(&lent, "budgeted")
+        }))
+        .unwrap_or_else(|_| Err(String::from("the driver failed")));
+        let _stop = lent.call(&mut person(), CallRequest::json("engine.stop", "{}"));
+        found
+    });
+    let run = engine
+        .run()
+        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
+    let found = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
+    found.unwrap_or_else(|said| panic!("{said}"));
+    // The registry the module's new preparation was lent, let go before the stop.
+    drop(LENT.lock().unwrap_or_else(PoisonError::into_inner).take());
+    engine.stop()
+}
+
+/// A host with a conductor ends its registry of commands on the thread of the facade, after
+/// recipes compiled and replaced (`core.md` amendment 30 point 1 (g)): the stop frees the bodies
+/// retired on its thread before it lets the registry go.
+#[test]
+fn a_host_with_a_conductor_ends_its_registry_here() {
+    let _alone = alone();
+    let report = stopped_after_two_recipes(None);
+    let stop = report
+        .stop
+        .unwrap_or_else(|| panic!("the stop said what it did"));
+    assert!(stop.registry_ended_here, "{stop:?}");
+}
+
+/// The same, the workers of service helping the frame (`task.service_helps_frame = steal`):
+/// a worker of service that ran a node of the graphs replaced and sleeps is waited for until it
+/// empties its cache.
+#[test]
+fn a_host_with_a_conductor_ends_its_registry_here_when_service_helps_frame() {
+    let _alone = alone();
+    let report = stopped_after_two_recipes(Some(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_helps_frame\" = \"steal\"\n",
+    ));
+    let stop = report
+        .stop
+        .unwrap_or_else(|| panic!("the stop said what it did"));
+    assert!(stop.registry_ended_here, "{stop:?}");
+}

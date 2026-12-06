@@ -220,6 +220,10 @@ impl Engine {
                 None
             }
         };
+        // On the thread of the facade, before the common end: what holds graphs, the scheduler
+        // or the registry let go — the conductor by its close, then the source of service (the
+        // host of the modules, the compiler of the recipes, the timers) (amendment 30 point 1
+        // (c)).
         drop(services);
         finish(
             (),

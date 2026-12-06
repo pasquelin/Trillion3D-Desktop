@@ -22,7 +22,7 @@ use t3dd_topology::{
 use super::attached::{AttachedRole, AttachedThread, attach};
 use super::perf_hint::{PerfHintMessage, PerfHintSession, PerfHintSink, PerfHintState};
 use super::post::{Placed, Poster, post, post_to_inbox};
-use super::rest::{at_rest, end_wait, pose_wait, waiter_to_wake, write_stop};
+use super::rest::{end_wait, pose_wait, waiter_to_wake, write_stop};
 use super::take::{SleeperWork, sleeper_work};
 use super::throttle::{Throttle, ThrottleReading};
 use super::worker::spawn_worker;
@@ -1644,6 +1644,9 @@ impl Scheduler {
             // Each wake looks again: a worker of service at work is waited for until its task
             // ends — it then poses its mark and wakes this thread — not until it leaves.
             park_until(|| look_at_workers(shared, &mut left));
+            // Its wait ended, the stop frees here, on its own thread, the bodies retired the
+            // task of retirement had not freed yet (amendment 36 point 1 (a)).
+            shared.graphs.free_retired_at_stop(shared);
         }
         // Nobody waits any more, if this stop waited: a worker of service that leaves later
         // wakes no one. A stop that did not wait leaves the wait of another as it is.
@@ -1681,10 +1684,13 @@ impl Scheduler {
 /// places.
 fn look_at_workers(shared: &Shared, left: &mut [bool]) -> bool {
     let mut all_left = true;
-    for (slot, left) in shared.slots.iter().zip(left.iter_mut()) {
+    for (place, (slot, left)) in shared.slots.iter().zip(left.iter_mut()).enumerate() {
+        // A worker of service at rest counts as gone only when its cache is clean of every
+        // installation (amendment 36 point 1 (b)); one behind is waited for until its place is
+        // given back.
         *left = *left
             || (slot.occupant() == Occupant::ServiceWorker
-                && at_rest::<Hardware>(&slot.state.resting));
+                && shared.graphs.gone_at_rest(place, &slot.state.resting));
         all_left &= *left || !holds_worker(slot);
     }
     all_left
