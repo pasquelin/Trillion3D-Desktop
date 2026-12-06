@@ -10,7 +10,10 @@ pub const PARTS: [&str; 4] = ["A", "B", "C", "D"];
 pub const LOADS: [&str; 3] = ["A-repos", "A-charge", "A-charge-12"];
 /// The forms of part A; `W3` stands for one form per margin.
 pub const FORMS: [&str; 5] = ["W1", "W2", "W3", "W4-default", "W4-spin-hint"];
-pub const WAKES: [&str; 3] = ["B1", "B2", "B3"];
+/// The wakes of part B: B1 to B3, then B1 on a flag (`B1F`) and the write of the flag alone
+/// (`B1F-store`, read by no comparison of Q-W4), measured in the same launches as B1
+/// (`frame.md` amendment 32 point 3).
+pub const WAKES: [&str; 5] = ["B1", "B2", "B3", "B1F", "B1F-store"];
 /// The states of the waker of part B: sleeping, or computing, between two wakes.
 pub const WAKER_STATES: [&str; 2] = ["idle", "computing"];
 /// The states of the conductor of part B when the wake comes: in its wait, or spinning.

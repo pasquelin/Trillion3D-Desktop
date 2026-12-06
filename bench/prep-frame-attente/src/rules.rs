@@ -397,7 +397,12 @@ fn q_w4(b: &Value) -> Value {
     let tick = f(&b["result"]["clock_tick_ns"]);
     let share = kept_share(b);
     let mut out = Vec::new();
-    for s in all.iter().filter(|s| s["wake"] != "B1") {
+    // Q-W4 reads wakes only: B1F-store, which wakes nothing and would be the cheapest series,
+    // never enters its comparison.
+    for s in all
+        .iter()
+        .filter(|s| s["wake"] != "B1" && s["wake"] != "B1F-store")
+    {
         let Some(b1) = all.iter().find(|x| {
             x["wake"] == "B1" && x["waker"] == s["waker"] && x["conductor"] == s["conductor"]
         }) else {
@@ -814,6 +819,21 @@ mod tests {
                 "latency_ns": { "p99": 10_000.0 }, "waker_cost_mean_less_clock_ns": mean,
                 "waker_cost_lowest_mean_less_clock_ns": lowest,
                 "waker_cost_ns": { "p50": lowest, "iqr": 1.0 } })
+    }
+
+    /// Q-W4 reads wakes only: B1F is compared to B1, B1F-store, which wakes nothing, never.
+    #[test]
+    fn q_w4_leaves_the_write_of_the_flag_alone_out() {
+        let read = q_w4(&json!({ "result": { "kept_percent": 99, "series": [
+            wake_series("B1", "idle", "asleep", 1_000.0, 900.0),
+            wake_series("B1F", "idle", "asleep", 1_000.0, 910.0),
+            wake_series("B1F-store", "idle", "asleep", 5.0, 4.0),
+        ] } }));
+        let compared: Vec<&Value> = read["comparisons"]
+            .as_array()
+            .map(|all| all.iter().map(|c| &c["wake"]).collect())
+            .unwrap_or_default();
+        assert_eq!(compared, [&json!("B1F")]);
     }
 
     #[test]

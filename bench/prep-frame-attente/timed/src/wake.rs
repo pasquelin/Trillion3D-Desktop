@@ -14,7 +14,7 @@ use crate::stats;
 use crate::{Line, NS_PER_US, load, nanos};
 use bench_runner::{ParamsReader, SplitMix64};
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, Thread};
@@ -29,6 +29,15 @@ enum Mechanism {
     Channel,
     /// B3: a `Mutex<bool>` and a `Condvar`, waited on with no deadline.
     Condvar,
+    /// B1F: B1 on a flag (`frame.md` amendment 32 point 3): the waker sets an `AtomicBool`
+    /// (`SeqCst`) then calls `Thread::unpark`; the conductor takes the flag just before it parks
+    /// and at each return of `park`, and counts a wake only with the flag up — a return without
+    /// it counted in `spurious_returns` and followed by a new `park`.
+    FlaggedUnpark,
+    /// B1F-store: what the write of the flag alone costs the waker, timed as the cost of the
+    /// other series; then, out of the timing, an `unpark` when the conductor sleeps, so that the
+    /// series ends. Its latency is not read: its wake comes from a call out of the timing.
+    FlagStore,
 }
 
 fn mechanism(id: &str) -> Result<Mechanism, String> {
@@ -36,6 +45,8 @@ fn mechanism(id: &str) -> Result<Mechanism, String> {
         "B1" => Ok(Mechanism::Unpark),
         "B2" => Ok(Mechanism::Channel),
         "B3" => Ok(Mechanism::Condvar),
+        "B1F" => Ok(Mechanism::FlaggedUnpark),
+        "B1F-store" => Ok(Mechanism::FlagStore),
         _ => Err(format!("unknown wake '{id}'")),
     }
 }
@@ -65,10 +76,15 @@ enum Waker<'a> {
     Unpark(Thread),
     Channel(SyncSender<()>),
     Condvar(&'a (Mutex<bool>, Condvar)),
+    /// B1F: the flag set, then the unpark.
+    Flagged(Thread, &'a AtomicBool),
+    /// B1F-store: the flag set; the unpark comes after the timing (`after_timing`).
+    FlagStore(Thread, &'a AtomicBool),
 }
 
 impl Waker<'_> {
-    /// Wakes the conductor; false when the wake could not be given (a full channel).
+    /// Wakes the conductor — or, for B1F-store, sets its flag only —; false when the wake could
+    /// not be given (a full channel). What the series times.
     fn wake(&self) -> bool {
         match self {
             Waker::Unpark(thread) => {
@@ -81,6 +97,25 @@ impl Waker<'_> {
                 pair.1.notify_one();
                 true
             }
+            Waker::Flagged(thread, flag) => {
+                flag.store(true, Ordering::SeqCst);
+                thread.unpark();
+                true
+            }
+            Waker::FlagStore(_, flag) => {
+                flag.store(true, Ordering::SeqCst);
+                true
+            }
+        }
+    }
+
+    /// Out of the timing: B1F-store unparks a conductor that sleeps, so that its series ends;
+    /// nothing for the others.
+    fn after_timing(&self, asleep: bool) {
+        if let Waker::FlagStore(thread, _) = self
+            && asleep
+        {
+            thread.unpark();
         }
     }
 }
@@ -103,7 +138,7 @@ fn conduct(
     awake: bool,
     (count, warmup): (u64, u64),
     shared: &Shared,
-    (pair, receiver): (&(Mutex<bool>, Condvar), &Receiver<()>),
+    (pair, receiver, flag): (&(Mutex<bool>, Condvar), &Receiver<()>, &AtomicBool),
     timeout: Duration,
     seen: &mut Seen,
 ) -> Result<(), String> {
@@ -129,6 +164,17 @@ fn conduct(
                     return Err("B3: no flag after a wake".into());
                 }
                 *flag = false;
+            }
+            // The flag taken; a token the unpark left stays, as in the engine's wait.
+            Mechanism::FlaggedUnpark | Mechanism::FlagStore if given => {
+                if !flag.swap(false, Ordering::SeqCst) {
+                    return Err("B1F: no flag after a wake".into());
+                }
+            }
+            Mechanism::FlaggedUnpark | Mechanism::FlagStore => {
+                while !flag.swap(false, Ordering::SeqCst) {
+                    thread::park();
+                }
             }
         }
         Ok(())
@@ -167,6 +213,19 @@ fn conduct(
                     }
                     *flag = false;
                 }
+                // The flag taken just before the park, and at each return: a return without it
+                // is not a wake, and parks again.
+                Mechanism::FlaggedUnpark | Mechanism::FlagStore => {
+                    if !flag.swap(false, Ordering::SeqCst) {
+                        loop {
+                            thread::park();
+                            if flag.swap(false, Ordering::SeqCst) {
+                                break;
+                            }
+                            seen.spurious += 1;
+                        }
+                    }
+                }
             }
             if shared.issued.0.load(Ordering::Acquire) > i {
                 break;
@@ -174,7 +233,8 @@ fn conduct(
             seen.spurious += 1;
         }
         let resumed = shared.now();
-        if i >= warmup {
+        // B1F-store is woken by a call out of the timing: its latency is not read.
+        if i >= warmup && mechanism != Mechanism::FlagStore {
             let sent = shared.sent_at.0.load(Ordering::Relaxed);
             seen.latencies.push(resumed.saturating_sub(sent));
         }
@@ -254,6 +314,8 @@ struct Series {
     clock_pairs_ns: Vec<u64>,
     refused: u64,
     rounds: u64,
+    /// The number of latencies kept at the end of each round: where each round's begin.
+    round_ends: Vec<usize>,
 }
 
 impl Series {
@@ -270,6 +332,7 @@ impl Series {
             },
             costs: Vec::with_capacity(wakes),
             clock_pairs_ns: Vec::with_capacity(size(p.clock_pairs.saturating_mul(rounds))?),
+            round_ends: Vec::with_capacity(size(rounds)?),
             ..Series::default()
         })
     }
@@ -291,6 +354,7 @@ fn round(
         base: Instant::now(),
     };
     let pair = (Mutex::new(false), Condvar::new());
+    let flag = AtomicBool::new(false);
     let (sender, receiver) = sync_channel::<()>(p.channel_capacity);
     let total = count + p.warmup_wakes;
     for _ in 0..p.clock_pairs {
@@ -298,7 +362,7 @@ fn round(
         let b = shared.now();
         series.clock_pairs_ns.push(b - a);
     }
-    let (shared, pair, timeout) = (&shared, &pair, p.timeout);
+    let (shared, pair, flag, timeout) = (&shared, &pair, &flag, p.timeout);
     // The conductor writes into the series' own lists, reserved for every round.
     let seen = &mut series.seen;
     thread::scope(|scope| {
@@ -308,7 +372,7 @@ fn round(
                 awake,
                 (total, p.warmup_wakes),
                 shared,
-                (pair, &receiver),
+                (pair, &receiver, flag),
                 timeout,
                 seen,
             )
@@ -317,6 +381,8 @@ fn round(
             Mechanism::Unpark => Waker::Unpark(conductor.thread().clone()),
             Mechanism::Channel => Waker::Channel(sender),
             Mechanism::Condvar => Waker::Condvar(pair),
+            Mechanism::FlaggedUnpark => Waker::Flagged(conductor.thread().clone(), flag),
+            Mechanism::FlagStore => Waker::FlagStore(conductor.thread().clone(), flag),
         };
         for i in 0..total {
             while shared.ready.0.load(Ordering::Acquire) != i {
@@ -341,7 +407,9 @@ fn round(
                 shared.issued.0.store(i + 1, Ordering::Release);
                 let a = shared.now();
                 let given = waker.wake();
-                (given, shared.now() - a)
+                let cost = shared.now() - a;
+                waker.after_timing(true);
+                (given, cost)
             };
             if i >= p.warmup_wakes {
                 series.costs.push(cost);
@@ -355,7 +423,37 @@ fn round(
             .map_err(|_| "the conductor thread panicked".to_owned())?
     })?;
     series.rounds += 1;
+    series.round_ends.push(series.seen.latencies.len());
     Ok(())
+}
+
+/// The p99 of the latencies of each round (`frame.md` amendment 32 point 3, the entry of the
+/// rule of the latency of B1F against B1): each round's latencies sorted apart, a hundred values
+/// or so each at the default; then their median and interquartile range, the two numbers the
+/// noise rule reads. `null` when no latency is read.
+fn latency_p99_per_round(latencies: &[u64], round_ends: &[usize]) -> Value {
+    let mut p99s = Vec::with_capacity(round_ends.len());
+    let mut begin = 0;
+    for &end in round_ends {
+        let mut round: Vec<f64> = latencies
+            .get(begin..end)
+            .unwrap_or_default()
+            .iter()
+            .map(|&x| x as f64)
+            .collect();
+        begin = end;
+        if round.is_empty() {
+            continue;
+        }
+        round.sort_unstable_by(f64::total_cmp);
+        p99s.push(bench_runner::quantile(&round, 0.99));
+    }
+    if p99s.is_empty() {
+        return Value::Null;
+    }
+    p99s.sort_unstable_by(f64::total_cmp);
+    let (median, iqr) = stats::median_iqr(&p99s);
+    json!({ "rounds": p99s.len(), "median": median, "iqr": iqr, "p99s": p99s })
 }
 
 pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
@@ -382,7 +480,14 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
                     }
                 }
             }
-            for ((id, _), mut s) in p.mechanisms.iter().zip(all) {
+            for ((id, mechanism), mut s) in p.mechanisms.iter().zip(all) {
+                // B1F-store reads no latency; a conductor awake neither.
+                let latencies_read = !awake && *mechanism != Mechanism::FlagStore;
+                let per_round = if latencies_read {
+                    latency_p99_per_round(&s.seen.latencies, &s.round_ends)
+                } else {
+                    Value::Null
+                };
                 raw.push(json!({
                     "wake": id, "waker": waker_state, "conductor": conductor_state,
                     "latency_ns": s.seen.latencies, "cost_ns": s.costs,
@@ -405,7 +510,8 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
                     "conductor": conductor_state,
                     "wakes": s.costs.len(),
                     "rounds": s.rounds,
-                    "latency_ns": if awake { Value::Null } else { stats::durations(&mut s.seen.latencies) },
+                    "latency_ns": if latencies_read { stats::durations(&mut s.seen.latencies) } else { Value::Null },
+                    "latency_p99_per_round": per_round,
                     "waker_cost_ns": cost,
                     "clock_pair_ns": clock_pairs_ns,
                     "waker_cost_mean_less_clock_ns": corrected,
@@ -457,7 +563,7 @@ mod tests {
 
     #[test]
     fn every_wake_reaches_the_conductor_asleep_or_awake() {
-        let p = params_for_test(&["B1", "B2", "B3"]);
+        let p = params_for_test(&["B1", "B2", "B3", "B1F", "B1F-store"]);
         for (_, m) in &p.mechanisms {
             for awake in [false, true] {
                 for computing in [false, true] {
@@ -466,7 +572,8 @@ mod tests {
                     assert!(done.is_ok(), "{m:?} awake {awake}: {done:?}");
                     assert_eq!(s.costs.len(), 10, "{m:?}");
                     assert_eq!(s.refused, 0, "{m:?}");
-                    if awake {
+                    if awake || *m == Mechanism::FlagStore {
+                        // Awake, or woken out of the timing: no latency read.
                         assert!(s.seen.latencies.is_empty());
                     } else {
                         assert_eq!(
@@ -482,7 +589,12 @@ mod tests {
 
     #[test]
     fn a_wake_announced_before_it_is_given_is_waited_for() {
-        for m in [Mechanism::Unpark, Mechanism::Channel, Mechanism::Condvar] {
+        for m in [
+            Mechanism::Unpark,
+            Mechanism::Channel,
+            Mechanism::Condvar,
+            Mechanism::FlaggedUnpark,
+        ] {
             // The waker has announced wake 0 (as it does, asleep, before it calls), not given it.
             let shared = Shared {
                 issued: Line(AtomicU64::new(1)),
@@ -491,8 +603,9 @@ mod tests {
                 base: Instant::now(),
             };
             let pair = (Mutex::new(false), Condvar::new());
+            let flag = AtomicBool::new(false);
             let (sender, receiver) = sync_channel::<()>(1);
-            let (shared, pair) = (&shared, &pair);
+            let (shared, pair, flag) = (&shared, &pair, &flag);
             let mut seen = Seen::default();
             let written = &mut seen;
             let done = thread::scope(|scope| {
@@ -502,7 +615,7 @@ mod tests {
                         false,
                         (1, 0),
                         shared,
-                        (pair, &receiver),
+                        (pair, &receiver, flag),
                         Duration::from_millis(100),
                         written,
                     )
@@ -516,6 +629,8 @@ mod tests {
                     Mechanism::Unpark => Waker::Unpark(conductor.thread().clone()),
                     Mechanism::Channel => Waker::Channel(sender),
                     Mechanism::Condvar => Waker::Condvar(pair),
+                    Mechanism::FlaggedUnpark => Waker::Flagged(conductor.thread().clone(), flag),
+                    Mechanism::FlagStore => Waker::FlagStore(conductor.thread().clone(), flag),
                 };
                 assert!(waker.wake(), "{m:?}");
                 conductor.join()
@@ -538,6 +653,7 @@ mod tests {
             base: Instant::now(),
         };
         let pair = (Mutex::new(false), Condvar::new());
+        let flag = AtomicBool::new(false);
         let (sender, receiver) = sync_channel::<()>(2);
         for _ in 0..2 {
             assert!(sender.try_send(()).is_ok());
@@ -548,7 +664,7 @@ mod tests {
             false,
             (2, 1),
             &shared,
-            (&pair, &receiver),
+            (&pair, &receiver, &flag),
             Duration::from_millis(100),
             &mut seen,
         );
