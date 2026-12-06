@@ -4717,6 +4717,8 @@ mod tests {
     /// While a world is being made, the thing the engine places waits, greyed by the rule its key
     /// and its row of a menu play by: a double click takes it no more, and its bubble says why,
     /// hung from where its line lies as last drawn; after, it is taken again.
+    // It reads an aid of the tests of the controls, held only with the debug assertions.
+    #[cfg(debug_assertions)]
     #[test]
     fn the_thing_that_places_waits_greyed_while_a_world_is_being_made_and_says_why() {
         use t3dd_controls::widgets::{
@@ -6540,6 +6542,8 @@ mod tests {
     /// Each step of the history is a row of a list, as the web editor's: the step the scene stands
     /// on chosen, the others on the ground of the panel, and a name with no glyph starting at the
     /// padding of its row.
+    // It reads an aid of the tests of the controls, held only with the debug assertions.
+    #[cfg(debug_assertions)]
     #[test]
     fn each_step_of_the_history_is_a_row_of_a_list_the_step_stood_on_chosen() {
         use crate::history::Edit;

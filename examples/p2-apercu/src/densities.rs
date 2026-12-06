@@ -217,6 +217,8 @@ mod tests {
     /// The text at a density is made once and kept while a window draws at it: drawn again at
     /// the same density, its caches stay (a text measured again is not laid out again); the scale
     /// of the text of the main window followed; forgotten once no window draws at it.
+    // It reads an aid of the tests of the controls, held only with the debug assertions.
+    #[cfg(debug_assertions)]
     #[test]
     fn the_text_at_a_density_is_made_once_kept_while_drawn_at_and_forgotten_after() {
         let words = "Background of the sky";

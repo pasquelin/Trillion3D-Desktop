@@ -83,7 +83,10 @@ allocation-counter = { workspace = true }
 # kit of the tests), so that the tests of the editor prove what they lay out. Cargo turns the option
 # on for every target of a build that also builds the tests (`cargo test`, or `--all-targets`): the
 # program built there holds the aids, unused. A build shipped (`cargo build`, `cargo run`, with or
-# without `--release`, no test built) never turns it on, and holds none of it.
+# without `--release`, no test built) never turns it on, and holds none of it; a build without the
+# debug assertions holds none of it either, even with the option on: the tests of the editor that
+# read an aid are built with the debug assertions only (`cargo test`), and a `cargo test --release`
+# builds the others, the measures among them.
 t3dd_controls = { path = "../../crates/t3dd_controls", features = ["test-support"] }
 
 [lints]

@@ -46,6 +46,10 @@ pub(crate) const LEFT_OUT: [(&str, &str); 1] = [(
 pub(crate) struct Inscribed {
     keys: Vec<(&'static str, Vec<DeclaredKey>)>,
     pub(crate) sets: Vec<(ModuleName, &'static SettingSetDecl)>,
+    /// The sets inscribed for their declarations alone: nothing in the editor reads their values
+    /// (no device of the GPU, no reading of the devices of input, no link, no server of MCP runs
+    /// in it), so the window shows their lines greyed, said.
+    read_alone: Vec<&'static SettingSetDecl>,
 }
 
 /// The one list of what the editor inscribes, as the engine inscribes it at its start: the
@@ -93,6 +97,7 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
             .collect();
     let modules: [&dyn ModuleDefinition; 3] =
         [&GPU_MODULE, &t3dd_input::MODULE, &t3dd_link::MODULE];
+    let mut read_alone = vec![t3dd_mcp::McpSettings::DECL];
     for module in modules {
         let declared = module.declare().map_err(|error| error.to_string())?;
         keys.extend(
@@ -107,6 +112,7 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
                 .iter()
                 .map(|set| (module_of(set), *set)),
         );
+        read_alone.extend(declared.setting_sets().iter().copied());
     }
     // The host of the modules: one value per module (`modules`), none named here.
     let host = t3dd_module::ModuleStateSettings::DECL;
@@ -124,7 +130,11 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
     sets.extend(program.map(|set| (module_of(set), set)));
     sets.push((PREVIEW_MODULE, PreviewSettings::DECL));
     sets.push((CONTROLS_MODULE, TextValues::DECL));
-    Ok(Inscribed { keys, sets })
+    Ok(Inscribed {
+        keys,
+        sets,
+        read_alone,
+    })
 }
 
 /// The module a set is inscribed for when its crate names none: the first segment of its
@@ -254,6 +264,9 @@ pub(crate) struct EngineSettings {
     /// setting takes it, else the file of the user; none for a setting only the files of the
     /// project set, or only the build: the window shows it and does not set it.
     sources: Vec<Option<Source>>,
+    /// For each setting, by its key, whether the editor reads its value: false for those of a
+    /// set inscribed for its declarations alone ([`Inscribed`]).
+    applied: Vec<bool>,
     batch: SettingsBatch,
     out: VersionOut,
     /// The number of the next write, for its answer.
@@ -285,6 +298,7 @@ impl EngineSettings {
         let failed = |what: &str, error: &dyn std::fmt::Display| format!("{what}: {error}");
         let mut builder = SettingsBuilder::new(&[], HostKind::Editor, HostProfile::Development);
         let inscribed = inscribed()?;
+        let read_alone = inscribed.read_alone;
         for (name, keys) in &inscribed.keys {
             builder.declare_keys(name, keys);
         }
@@ -298,6 +312,13 @@ impl EngineSettings {
             .map_err(|error| failed("the registry of settings", &error))?;
         let sources = every_key(&registry)
             .map(|key| writable(&registry, key))
+            .collect();
+        let applied = every_key(&registry)
+            .map(|key| {
+                registry.decl_index().location(key).is_none_or(|(set, _)| {
+                    !read_alone.iter().any(|alone| std::ptr::eq(*alone, set))
+                })
+            })
             .collect();
         let found = |name: &str| match registry.decl_index().lookup(name) {
             Lookup::Found { key, .. } => Ok(key),
@@ -327,6 +348,7 @@ impl EngineSettings {
         let mut settings = Self {
             registry,
             sources,
+            applied,
             batch: SettingsBatch::new(),
             out: VersionOut::new(),
             invocation: 0,
@@ -479,6 +501,19 @@ impl EngineSettings {
             .field_desc(key)
             .and_then(|field| field.texts.doc())
             .unwrap_or_default()
+    }
+
+    /// The category its declaration gives `key` (`appearance`, `text_memory`…), or none.
+    pub(crate) fn category(&self, key: SettingKey) -> Option<&'static str> {
+        self.registry
+            .field_desc(key)
+            .and_then(|field| field.texts.category())
+    }
+
+    /// Whether the editor reads the value of `key`: false for a setting of a set inscribed for
+    /// its declarations alone, which a value written changes nothing in the editor.
+    pub(crate) fn applied(&self, key: SettingKey) -> bool {
+        self.applied.get(key.index()).copied().unwrap_or(true)
     }
 
     /// The names of the variants of the choice `key` holds, in the order of their ranks.

@@ -450,7 +450,7 @@ const LIGHT_TOWARDS: Vec3 = Vec3::new(
 );
 
 /// Half the side of a box with no size of its own, for the tests.
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 const CUBE_HALF: f32 = crate::swarm::CUBE_HALF;
 
 /// The light every face receives, and the share the fixed light adds to a face that faces it.
@@ -487,7 +487,7 @@ const MIN_AREA: f32 = 1.0e-6;
 
 /// Fixed (math): a half, and the square root of three (the half diagonal of a cube of half side 1).
 const HALF: f32 = 0.5;
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 const SQRT_3: f32 = 1.732_050_8;
 
 /// Fixed (format): the vertices of a polygon of four once cut by one plane, at most.
@@ -1210,8 +1210,9 @@ pub(crate) struct Target<'a> {
 impl<'a> Target<'a> {
     /// A target of the `viewport` of `canvas`; `depth` holds a value per pixel of the viewport,
     /// set to [`FAR`] here. `None` when the viewport is empty, not wholly in the image or wholly
-    /// out of its clip. For the tests, which draw without the bands.
-    #[cfg(test)]
+    /// out of its clip. For the tests, which draw without the bands; it reads the canvas by the
+    /// aids of the tests of the controls, held only with the debug assertions (`test-support`).
+    #[cfg(all(test, debug_assertions))]
     pub(crate) fn new(
         canvas: &'a mut Canvas,
         depth: &'a mut [f32],
@@ -2183,8 +2184,12 @@ pub(crate) fn fingerprint(canvas: &Canvas, viewport: Viewport) -> u64 {
     hash
 }
 
-#[cfg(test)]
+// The tests of the drawing read the canvas by the aids of the tests of the controls, held only with
+// the debug assertions (`t3dd_controls`, option `test-support`); the measure below is built for
+// release, without them.
+#[cfg(all(test, debug_assertions))]
 mod tests {
+    use super::measure::{camera_written, maintainer_cameras};
     use super::*;
     use t3dd_controls::canvas::rgb;
 
@@ -3322,17 +3327,6 @@ mod tests {
         }
     }
 
-    /// A camera as the bar of the view writes it: where it stands (x, y, z, in metres), its turn
-    /// and its tilt in degrees; placed as `--camera` places it, by the moves of the camera from
-    /// the start.
-    fn camera_written(eye: [f32; 3], yaw: f32, tilt: f32) -> Camera {
-        let mut camera = Camera::START;
-        let (across, up, closer) = Camera::moves_to(Vec3::new(eye[0], eye[1], eye[2]), (yaw, tilt));
-        camera.turn(across, up);
-        camera.approach(closer);
-        camera
-    }
-
     #[test]
     fn the_camera_is_placed_where_the_bar_of_the_view_says_it_stood() {
         for (camera, name) in maintainer_cameras().into_iter().take(2) {
@@ -3351,16 +3345,6 @@ mod tests {
                 "{name}: {pitch}"
             );
         }
-    }
-
-    /// The cameras of the maintainer's images: 165 (low, aslant) and 153 (high, aslant), and one
-    /// that grazes the floor.
-    fn maintainer_cameras() -> [(Camera, &'static str); 3] {
-        [
-            (camera_written([-6.60, 4.78, -9.07], 216.0, -21.0), "165"),
-            (camera_written([-5.00, 9.47, 6.21], 321.0, -48.0), "153"),
-            (camera_written([-3.0, 0.9, 8.0], 340.0, -3.0), "grazing"),
-        ]
     }
 
     /// Where the middle of the pixel `x`, `y` of `view` lies on the floor seen by `camera` (its x
@@ -3807,6 +3791,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_fingerprint_sees_a_change_in_the_view() {
+        let mut image = canvas();
+        let before = fingerprint(&image, VIEW);
+        image.fill(10, 20, 10, 10, RED);
+        assert_ne!(fingerprint(&image, VIEW), before);
+        image.fill(10, 20, 10, 10, Pixel::default());
+        assert_eq!(fingerprint(&image, VIEW), before);
+    }
+}
+
+/// The measure of the floor, built for release, and the cameras it draws from.
+#[cfg(test)]
+mod measure {
+    use super::*;
+
+    /// A camera as the bar of the view writes it: where it stands (x, y, z, in metres), its turn
+    /// and its tilt in degrees; placed as `--camera` places it, by the moves of the camera from
+    /// the start.
+    pub(super) fn camera_written(eye: [f32; 3], yaw: f32, tilt: f32) -> Camera {
+        let mut camera = Camera::START;
+        let (across, up, closer) = Camera::moves_to(Vec3::new(eye[0], eye[1], eye[2]), (yaw, tilt));
+        camera.turn(across, up);
+        camera.approach(closer);
+        camera
+    }
+
+    /// The cameras of the maintainer's images: 165 (low, aslant) and 153 (high, aslant), and one
+    /// that grazes the floor.
+    pub(super) fn maintainer_cameras() -> [(Camera, &'static str); 3] {
+        [
+            (camera_written([-6.60, 4.78, -9.07], 216.0, -21.0), "165"),
+            (camera_written([-5.00, 9.47, 6.21], 321.0, -48.0), "153"),
+            (camera_written([-3.0, 0.9, 8.0], 340.0, -3.0), "grazing"),
+        ]
+    }
+
     /// The most the floor of the full screen of the maintainer (4112 by 2658 pixels) may take,
     /// drawn on one thread band after band as the view draws it, in milliseconds: a bound for this
     /// test run by its name, not measured by a bench (the benches of the editor, step 1, will).
@@ -3860,15 +3881,5 @@ mod tests {
                 .all(|(_, best)| *best <= FLOOR_FULL_SCREEN_MOST_MS),
             "{costs:?}"
         );
-    }
-
-    #[test]
-    fn the_fingerprint_sees_a_change_in_the_view() {
-        let mut image = canvas();
-        let before = fingerprint(&image, VIEW);
-        image.fill(10, 20, 10, 10, RED);
-        assert_ne!(fingerprint(&image, VIEW), before);
-        image.fill(10, 20, 10, 10, Pixel::default());
-        assert_eq!(fingerprint(&image, VIEW), before);
     }
 }

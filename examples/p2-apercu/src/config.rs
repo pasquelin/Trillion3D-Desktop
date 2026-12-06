@@ -67,24 +67,29 @@ struct PageDecl {
 /// The settings of the engine whose domain no page names go to the page of the debug.
 const FALLBACK: PageId = PageId::Debug;
 
+/// Fixed (format): the category the bounds of the caches of the text declare
+/// (`t3dd_controls::settings::TextValues`): their lines go to a section of their own, « Text
+/// memory », not among the sizes and the families (docs/design/editeur.md, amendment 2, point 2).
+const TEXT_MEMORY: &str = "text_memory";
+
 /// The pages, in the order of the list.
 #[rustfmt::skip]
 const PAGES: [PageDecl; 15] = [
     PageDecl { id: PageId::General, name: "general", title: Label::PageGeneral, about: Some(Label::PageGeneralAbout), engine: &["history", "gesture", "confirmation", "preview"], scoped: false },
-    PageDecl { id: PageId::Appearance, name: "appearance", title: Label::PageAppearance, about: Some(Label::PageAppearanceAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Appearance, name: "appearance", title: Label::PageAppearance, about: Some(Label::PageAppearanceAbout), engine: &["controls"], scoped: false },
     PageDecl { id: PageId::Account, name: "keys", title: Label::PageAccount, about: Some(Label::PageAccountAbout), engine: &[], scoped: false },
     PageDecl { id: PageId::Project, name: "project", title: Label::PageProject, about: Some(Label::PageProjectAbout), engine: &["project", "scene", "engine", "id", "module", "name", "persist", "setting"], scoped: false },
     PageDecl { id: PageId::Quality, name: "quality", title: Label::PageQuality, about: Some(Label::PageQualityAbout), engine: &["task", "memory", "math"], scoped: true },
-    PageDecl { id: PageId::Rendering, name: "rendering", title: Label::PageRendering, about: Some(Label::PageRenderingAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Rendering, name: "rendering", title: Label::PageRendering, about: Some(Label::PageRenderingAbout), engine: &["gpu"], scoped: false },
     PageDecl { id: PageId::World, name: "world", title: Label::PageWorld, about: Some(Label::PageWorldAbout), engine: &["ecs", "frame"], scoped: true },
     PageDecl { id: PageId::Physics, name: "physics", title: Label::PagePhysics, about: Some(Label::PagePhysicsAbout), engine: &[], scoped: true },
     PageDecl { id: PageId::Audio, name: "audio", title: Label::PageAudio, about: Some(Label::PageAudioAbout), engine: &[], scoped: false },
     PageDecl { id: PageId::Debug, name: "debug", title: Label::PageDebug, about: Some(Label::PageDebugAbout), engine: &["journal", "profiling", "reflect", "script"], scoped: false },
     PageDecl { id: PageId::Compiler, name: "compiler", title: Label::PageCompiler, about: Some(Label::PageCompilerAbout), engine: &[], scoped: false },
     PageDecl { id: PageId::Three, name: "view", title: Label::PageThree, about: Some(Label::PageThreeAbout), engine: &[], scoped: false },
-    PageDecl { id: PageId::Input, name: "devices", title: Label::PageInput, about: Some(Label::PageInputAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Input, name: "devices", title: Label::PageInput, about: Some(Label::PageInputAbout), engine: &["input"], scoped: false },
     PageDecl { id: PageId::Shortcuts, name: "shortcuts", title: Label::PageShortcuts, about: Some(Label::PageShortcutsAbout), engine: &[], scoped: false },
-    PageDecl { id: PageId::Mcp, name: "mcp", title: Label::PageMcp, about: Some(Label::PageMcpAbout), engine: &["command", "event", "job", "session"], scoped: false },
+    PageDecl { id: PageId::Mcp, name: "mcp", title: Label::PageMcp, about: Some(Label::PageMcpAbout), engine: &["command", "event", "job", "session", "mcp", "link"], scoped: false },
 ];
 
 /// A page as the list shows it: its place among [`PAGES`] (or a group of the rendering), its words.
@@ -238,8 +243,12 @@ struct Row {
     /// Whether its setting is a whole number (written without decimals).
     whole: bool,
     /// Why the window shows it greyed, its control inactive, if it does: a setting only the files of
-    /// the project set, a line of example the editor does not apply yet. Said by its tooltip.
+    /// the project set, a setting or a line of example the editor does not apply yet. Said by its
+    /// tooltip.
     greyed: Option<&'static str>,
+    /// Whether it is a setting only the files of the project, or the build, set: the window writes
+    /// nothing to it, not even its default.
+    fixed: bool,
     /// The width of its control ([`own_width`]), measured when the page area shows it.
     width: Option<i64>,
 }
@@ -251,16 +260,16 @@ impl Row {
     }
 
     /// Whether its button that puts the default back plays, if it has one: a value of the window,
-    /// not at its default (waiting for Apply or written), a line the editor does not apply yet
-    /// included, which goes back to its default as any other; a shortcut, either place not at its
-    /// default. None for a button that acts, for what is only shown, and for a setting only the
-    /// files of the project set.
+    /// not at its default (waiting for Apply or written), a setting or a line the editor does not
+    /// apply yet included, which goes back to its default as any other; a shortcut, either place
+    /// not at its default. None for a button that acts, for what is only shown, and for a setting
+    /// only the files of the project set.
     fn reset_differs(&self) -> Option<bool> {
         match &self.control {
             Control::Capture(shortcut) => Some(shortcut.changed()),
             Control::Action(..) => None,
             _ if self.source == Source::Shown => None,
-            _ if matches!(self.source, Source::Engine(_)) && !self.settable() => None,
+            _ if self.fixed => None,
             _ => Some(self.differs || self.staged.is_some()),
         }
     }
@@ -713,7 +722,11 @@ impl Config {
                 name: Cow::Borrowed(row.name),
                 title: Cow::Borrowed(title),
                 help: row.help.map_or("", |help| help.text(language)),
-                words: format!("{title} {}", row.name),
+                // The setting of the engine it writes, if any, found by its name too.
+                words: match Samples::engine_setting(rank) {
+                    Some(setting) => format!("{title} {} {setting}", row.name),
+                    None => format!("{title} {}", row.name),
+                },
                 source: Source::Sample(rank),
                 control,
                 staged: None,
@@ -721,6 +734,7 @@ impl Config {
                 reset: ResetButton::default(),
                 whole: false,
                 greyed,
+                fixed: false,
                 width: None,
             });
         }
@@ -745,6 +759,7 @@ impl Config {
                 reset: ResetButton::default(),
                 whole: false,
                 greyed: None,
+                fixed: false,
                 width: None,
             });
         };
@@ -809,23 +824,36 @@ impl Config {
         self.find_clashes();
     }
 
-    /// The settings of the engine, a section per domain, on the page that names their domain.
+    /// The settings of the engine, a section per domain, on the page that names their domain; the
+    /// bounds of the caches of the text in a section of their own. A setting a line of example
+    /// writes and shows (the scale of the text, by « Text size ») has no line of its own.
     fn add_engine(&mut self, settings: &EngineSettings) {
         // The lines of each section, counted as they come.
         let mut counts = vec![0_usize; self.sections.len()];
+        let written_by_a_line: Vec<&str> = (0..sample_data::ROWS.len())
+            .filter_map(Samples::engine_setting)
+            .collect();
         for name in settings.names() {
             let Some(key) = settings.key(name) else {
                 continue;
             };
+            if written_by_a_line.contains(&name) {
+                continue;
+            }
             let domain = name.split('.').next().unwrap_or_default();
             let page = PAGES
                 .iter()
                 .find(|page| page.engine.contains(&domain))
                 .map_or(FALLBACK, |page| page.id);
+            let title = if settings.category(key) == Some(TEXT_MEMORY) {
+                Label::SectionTextMemory.text(self.language)
+            } else {
+                domain
+            };
             let section = match self
                 .sections
                 .iter()
-                .position(|section| section.page == page && section.title == domain)
+                .position(|section| section.page == page && section.title == title)
             {
                 Some(found) => found,
                 None => {
@@ -833,7 +861,7 @@ impl Config {
                     let first = !self.sections.iter().any(|section| section.page == page);
                     self.sections.push(Section {
                         page,
-                        title: Cow::Owned(domain.to_owned()),
+                        title: Cow::Owned(title.to_owned()),
                         count: String::new(),
                         head: SectionHead::new(first),
                     });
@@ -885,10 +913,14 @@ impl Config {
                 ),
                 _ => (Control::Readout(String::new()), false),
             };
-            let greyed = settings
-                .source(key)
-                .is_none()
-                .then(|| Label::SetFixedByProject.text(self.language));
+            // Only the files of the project set it; else, if the editor does not read it, a value
+            // written would change nothing there: said, never in silence.
+            let fixed = settings.source(key).is_none();
+            let greyed = if fixed {
+                Some(Label::SetFixedByProject.text(self.language))
+            } else {
+                (!settings.applied(key)).then(|| Label::SetNotAppliedYet.text(self.language))
+            };
             if greyed.is_some() {
                 disable(&mut control);
             }
@@ -907,6 +939,7 @@ impl Config {
                 reset: ResetButton::default(),
                 whole,
                 greyed,
+                fixed,
                 width: None,
             });
         }
@@ -1001,7 +1034,9 @@ impl Config {
                 }
             }
             for (index, section) in self.sections.iter().enumerate() {
-                if section.page != page.id {
+                // The sections of the engine of the page of the rendering are on it, not on the
+                // pages of its groups.
+                if section.page != page.id || page.group.is_some() {
                     continue;
                 }
                 self.items.push(Item::Section(index));
@@ -3186,6 +3221,8 @@ mod tests {
         assert_ne!(config.nav, NavList::default());
     }
 
+    // It reads an aid of the tests of the controls, held only with the debug assertions.
+    #[cfg(debug_assertions)]
     #[test]
     fn time_passing_lays_nothing_out_in_the_window_of_the_settings() {
         let (_, session) = opened();
@@ -3309,11 +3346,15 @@ mod tests {
             bounds,
             Some(PageId::World),
         );
-        // Every setting of the engine has a line.
+        // Every setting of the engine has a line: its own, or the line of example that writes it.
         let engine = config
             .rows
             .iter()
-            .filter(|row| matches!(row.source, Source::Engine(_)))
+            .filter(|row| match row.source {
+                Source::Engine(_) => true,
+                Source::Sample(rank) => Samples::engine_setting(rank).is_some(),
+                Source::Shown => false,
+            })
             .count();
         assert_eq!(engine, session.settings.len());
         // A switch of the engine the window sets, on the page of the debug: every section folded
@@ -3862,6 +3903,136 @@ mod tests {
         assert_eq!(config.rows[theme].reset_differs(), Some(false));
         config.rows[theme].differs = true;
         assert_eq!(config.rows[theme].reset_differs(), Some(true));
+    }
+
+    /// The lines of the settings of the engine of `config` whose names begin with `prefix`.
+    fn engine_rows<'a>(config: &'a Config, prefix: &'a str) -> impl Iterator<Item = &'a Row> {
+        config.rows.iter().filter(move |row| {
+            matches!(row.source, Source::Engine(_)) && row.name.starts_with(prefix)
+        })
+    }
+
+    /// Each domain of the engine the editor inscribes with the modules is on the page the web
+    /// gives it: the text of the controls on Appearance, the GPU on Rendering, the input on
+    /// Devices, MCP and the link on the page of MCP; the bounds of the caches of the text in a
+    /// section of their own, folded; the sections of the rendering on its page, not on its groups.
+    #[test]
+    fn every_domain_of_the_engine_is_on_the_page_the_web_gives_it() {
+        let (_host, session) = opened();
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
+        let mut config = window(&session, (&text, &look), PageId::General);
+        let pages = [
+            ("controls.", PageId::Appearance),
+            ("gpu.", PageId::Rendering),
+            ("input.", PageId::Input),
+            ("mcp.", PageId::Mcp),
+            ("link.", PageId::Mcp),
+        ];
+        for (prefix, page) in pages {
+            assert!(engine_rows(&config, prefix).next().is_some(), "{prefix}");
+            for row in engine_rows(&config, prefix) {
+                assert_eq!(row.page, page, "{}", row.name);
+            }
+        }
+        let memory = Label::SectionTextMemory.text(Language::French);
+        let Some(section) = config
+            .sections
+            .iter()
+            .position(|section| section.title == memory)
+        else {
+            panic!("a section of the memory of the text");
+        };
+        assert_eq!(config.sections[section].page, PageId::Appearance);
+        assert!(!config.sections[section].head.open, "folded at first");
+        for row in engine_rows(&config, "controls.text.") {
+            let cache = row.name.starts_with("controls.text.cache_");
+            assert_eq!(row.section == Some(section), cache, "{}", row.name);
+        }
+        assert_eq!(config.sections[section].count, "9");
+        // A page of a group of the rendering shows none of the sections of its page.
+        let Some(group) = config
+            .pages
+            .iter()
+            .position(|page| page.id == PageId::Rendering && page.group.is_some())
+        else {
+            panic!("a page of a group of the rendering");
+        };
+        config.show_line(group, &text, &look);
+        assert!(
+            !config
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::Section(_))),
+            "no section of the engine on a group"
+        );
+    }
+
+    /// The scale of the text has one line, « Text size » of the page Appearance, which writes it
+    /// and which its name finds; no line of the engine shows it a second time.
+    #[test]
+    fn the_scale_of_the_text_has_one_line() {
+        let (_host, session) = opened();
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
+        let mut config = window(&session, (&text, &look), PageId::Appearance);
+        let scale = "controls.text.scale";
+        assert!(
+            config.rows.iter().all(|row| row.name != scale),
+            "no line of the engine"
+        );
+        let size = row_named(&config, "appearance.font_scale");
+        let Source::Sample(rank) = config.rows[size].source else {
+            panic!("a line of example");
+        };
+        assert_eq!(Samples::engine_setting(rank), Some(scale));
+        assert_eq!(config.rows[size].page, PageId::Appearance);
+        config.search.set(scale);
+        config.show(&text, &look);
+        assert!(config.items.contains(&Item::Row(size)), "found by its name");
+    }
+
+    /// A setting the editor does not read (the GPU, the input, the link, MCP: inscribed for their
+    /// declarations alone) is greyed and says why, its button that puts the default back kept; the
+    /// settings the editor reads (the text of the controls, the preview's) are not.
+    #[test]
+    fn a_setting_the_editor_does_not_read_is_greyed_and_says_why() {
+        let (_host, session) = opened();
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
+        let mut config = window(&session, (&text, &look), PageId::General);
+        let fixed = Label::SetFixedByProject.text(Language::French);
+        let not_applied = Label::SetNotAppliedYet.text(Language::French);
+        let mut said = 0;
+        for prefix in ["gpu.", "input.", "link.", "mcp."] {
+            for row in engine_rows(&config, prefix) {
+                assert!(!row.settable(), "{} greyed", row.name);
+                let why = if row.fixed { fixed } else { not_applied };
+                assert_eq!(row.greyed, Some(why), "{}", row.name);
+                said += usize::from(!row.fixed);
+            }
+        }
+        assert!(
+            said > 0,
+            "a setting the window writes and the editor does not read"
+        );
+        for prefix in ["controls.", "preview."] {
+            assert!(engine_rows(&config, prefix).next().is_some(), "{prefix}");
+            for row in engine_rows(&config, prefix) {
+                assert!(row.settable(), "{} set by the window", row.name);
+            }
+        }
+        // Not at its default, its button that puts the default back plays.
+        let Some(index) = config.rows.iter().position(|row| {
+            matches!(row.source, Source::Engine(_))
+                && row.name.starts_with("input.")
+                && row.greyed == Some(not_applied)
+        }) else {
+            panic!("a setting of the input the editor does not read");
+        };
+        assert_eq!(config.rows[index].reset_differs(), Some(false));
+        config.rows[index].differs = true;
+        assert_eq!(config.rows[index].reset_differs(), Some(true));
     }
 
     #[test]
@@ -4824,6 +4995,8 @@ mod tests {
         assert_eq!(config.answer(true, &session), ConfigIntent::Close);
     }
 
+    // It reads an aid of the tests of the controls, held only with the debug assertions.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_move_lays_nothing_out_and_a_key_in_the_search_allocates_nothing() {
         let (_host, session) = opened();

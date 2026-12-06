@@ -738,12 +738,9 @@ impl ViewTools {
 
     /// The instant of the clock a submenu of the list open of the bar `bar` waited for opens at,
     /// if one waits.
-    #[cfg(test)]
-    pub(crate) fn due(&mut self, bar: Bar) -> Option<u64> {
-        self.bars[bar.index()]
-            .menus_mut()
-            .find(|menu| menu.is_open())
-            .and_then(|menu| menu.due())
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn due(&self, bar: Bar) -> Option<u64> {
+        self.bars[bar.index()].due()
     }
 
     /// Whether the list open of the bar `bar`, if any, was asked for by a click or the keys: only
@@ -1734,6 +1731,8 @@ mod tests {
         assert_eq!(views[0], line("Rayons X", Some(false), true));
     }
 
+    // It reads an aid of the tests of the controls, held only with the debug assertions.
+    #[cfg(debug_assertions)]
     #[test]
     fn the_menu_of_the_views_closes_when_a_choice_lays_the_column_again() {
         use crate::test_kit::text;
@@ -1768,6 +1767,8 @@ mod tests {
         assert_eq!(tools.due(Bar::Column), None);
     }
 
+    // It reads an aid of the tests of the controls, held only with the debug assertions.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_family_of_the_views_opens_its_submenu_at_the_right_of_its_line_and_a_view_greyed_is_not_chosen()
      {

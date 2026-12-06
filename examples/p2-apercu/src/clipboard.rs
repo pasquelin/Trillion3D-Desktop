@@ -74,7 +74,10 @@ mod tests {
     const TEST_BOARD: &str = "org.trillion3d.desktop.tests.clipboard";
 
     /// Fixed (format): the name of the file, in the system's temporary folder, whose lock keeps
-    /// two runs of the test at once from writing the shared pasteboard together.
+    /// two runs of the test at once from writing the shared pasteboard together. The file stays
+    /// there, empty, one for every run, on purpose: a run that removed it at its end would let the
+    /// next run lock a file of its own while a third still waits on the one removed, and the two
+    /// would write the pasteboard together again.
     const TEST_BOARD_LOCK: &str = "org.trillion3d.desktop.tests.clipboard.lock";
 
     /// Empties the pasteboard of a test when the test ends, fallen or not: nothing it wrote stays
