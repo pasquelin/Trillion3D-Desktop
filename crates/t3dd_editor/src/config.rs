@@ -3361,14 +3361,14 @@ mod tests {
             })
             .count();
         assert_eq!(engine, session.settings.len());
-        // A switch of the engine the window sets, on the page of the debug: every section folded
-        // but its own.
-        let name = "script.stop_on_error";
+        // A switch of the editor the window sets, on the page General: every section folded but
+        // its own.
+        let name = "editor.readout.per_image";
         config.choose(
             config
                 .pages
                 .iter()
-                .position(|page| page.id == PageId::Debug)
+                .position(|page| page.id == PageId::General)
                 .unwrap_or_default(),
             &text,
             &look,
@@ -3380,7 +3380,7 @@ mod tests {
         };
         for index in 0..config.sections.len() {
             let wanted = index == section;
-            if config.sections[index].page != PageId::Debug
+            if config.sections[index].page != PageId::General
                 || config.sections[index].head.open == wanted
             {
                 continue;
@@ -3465,7 +3465,7 @@ mod tests {
         // A line of example, changed then forgotten by Cancel (the page scrolled back up).
         let up = Event::Wheel(Rect::middle(layout.view), -1.0e6);
         let _ = config.event(up, setup, &session);
-        let sample = row_named(&config, "debug.stats");
+        let sample = row_named(&config, "general.autosave");
         config.place(&look);
         let Some(control) = config.control_of(sample, &text, &look) else {
             panic!("seen")
@@ -4026,7 +4026,9 @@ mod tests {
         let fixed = Label::SetFixedByProject.text(Language::French);
         let not_applied = Label::SetNotAppliedYet.text(Language::French);
         let mut said = 0;
-        for prefix in ["gpu.", "input.", "link.", "mcp."] {
+        for prefix in [
+            "gpu.", "input.", "link.", "mcp.", "task.", "ecs.", "history.", "frame.",
+        ] {
             for row in engine_rows(&config, prefix) {
                 assert!(!row.settable(), "{} greyed", row.name);
                 let why = if row.fixed { fixed } else { not_applied };

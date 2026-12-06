@@ -57,10 +57,13 @@ const PROJECT_LEFT_OUT: &str = "declared by the tool t3dd_project, which no host
 pub(crate) struct Inscribed {
     keys: Vec<(&'static str, Vec<DeclaredKey>)>,
     pub(crate) sets: Vec<(ModuleName, &'static SettingSetDecl)>,
-    /// The sets inscribed for their declarations alone: nothing in the editor reads their values
-    /// (no device of the GPU, no reading of the devices of input, no link, no server of MCP runs
-    /// in it), so the window shows their lines greyed, said.
-    read_alone: Vec<&'static SettingSetDecl>,
+    /// The sets whose values the editor reads: the registry's own (which applies them itself),
+    /// the editor's and the controls'. Every other set is inscribed for its declarations alone:
+    /// nothing in the editor reads its values (it runs no scheduler of the engine, no world of
+    /// the engine's, no conductor, no history of the engine, no device of the GPU, no reading of
+    /// the devices of input, no link, no server of MCP), so the window shows its lines greyed,
+    /// said (the decision of the conductor of 2026-12-06 for the lot E2).
+    read: Vec<&'static SettingSetDecl>,
 }
 
 /// The one list of what the editor inscribes, as the engine inscribes it at its start: the
@@ -83,8 +86,9 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
         // The families of systems of the host: none yet.
         (t3dd_frame::FAMILY_KEYS, Vec::new()),
     ];
-    let mut sets: Vec<(ModuleName, &'static SettingSetDecl)> =
-        each(t3dd_settings::SETTING_SETS, SETTING_MODULE)
+    let mut sets: Vec<(ModuleName, &'static SettingSetDecl)> = each(t3dd_settings::SETTING_SETS, SETTING_MODULE)
+            // The editor's own first: on the page General, its section comes first, open.
+            .chain(each(crate::settings::SETTING_SETS, EDITOR_MODULE))
             .chain(each(t3dd_tasks::TASK_SETS, t3dd_tasks::TASK_MODULE))
             .chain(each(
                 t3dd_engine::settings::memory::MEMORY_SETS,
@@ -108,7 +112,6 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
             .collect();
     let modules: [&dyn ModuleDefinition; 3] =
         [&GPU_MODULE, &t3dd_input::MODULE, &t3dd_link::MODULE];
-    let mut read_alone = vec![t3dd_mcp::McpSettings::DECL];
     for module in modules {
         let declared = module.declare().map_err(|error| error.to_string())?;
         keys.extend(
@@ -123,7 +126,6 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
                 .iter()
                 .map(|set| (module_of(set), *set)),
         );
-        read_alone.extend(declared.setting_sets().iter().copied());
     }
     // The host of the modules: one value per module (`modules`), none named here.
     let host = t3dd_module::ModuleStateSettings::DECL;
@@ -138,13 +140,14 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
         .copied()
         .chain([host, t3dd_mcp::McpSettings::DECL]);
     sets.extend(program.map(|set| (module_of(set), set)));
-    sets.extend(each(crate::settings::SETTING_SETS, EDITOR_MODULE));
     sets.extend(each(t3dd_controls::settings::SETTING_SETS, CONTROLS_MODULE));
-    Ok(Inscribed {
-        keys,
-        sets,
-        read_alone,
-    })
+    let read = t3dd_settings::SETTING_SETS
+        .iter()
+        .chain(crate::settings::SETTING_SETS)
+        .chain(t3dd_controls::settings::SETTING_SETS)
+        .copied()
+        .collect();
+    Ok(Inscribed { keys, sets, read })
 }
 
 /// The module a set is inscribed for when its crate names none: the first segment of its
@@ -198,7 +201,7 @@ impl EngineSettings {
         let failed = |what: &str, error: &dyn std::fmt::Display| format!("{what}: {error}");
         let mut builder = SettingsBuilder::new(&[], HostKind::Editor, HostProfile::Development);
         let inscribed = inscribed()?;
-        let read_alone = inscribed.read_alone;
+        let read = inscribed.read;
         for (name, keys) in &inscribed.keys {
             builder.declare_keys(name, keys);
         }
@@ -215,9 +218,10 @@ impl EngineSettings {
             .collect();
         let applied = every_key(&registry)
             .map(|key| {
-                registry.decl_index().location(key).is_none_or(|(set, _)| {
-                    !read_alone.iter().any(|alone| std::ptr::eq(*alone, set))
-                })
+                registry
+                    .decl_index()
+                    .location(key)
+                    .is_none_or(|(set, _)| read.iter().any(|one| std::ptr::eq(*one, set)))
             })
             .collect();
         let followed = FollowedSets::of(&registry)?;
