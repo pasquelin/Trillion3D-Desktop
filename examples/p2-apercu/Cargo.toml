@@ -31,8 +31,9 @@ muda = { version = "=0.21.2", default-features = false }
 # which `winit` already takes): a question that loses work, a file to choose, are the system's.
 rfd = { version = "=0.18.0", default-features = false }
 # The regional formats of the system (the sign of the decimals of a number) and when the bars of
-# scrolling show, read once at the opening (MIT; already taken by `winit` and `rfd`).
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSLocale", "NSString", "NSUserDefaults"] }
+# scrolling show, read once at the opening, and the part of a text of the clipboard kept, copied
+# alone (`NSRange`) (MIT; already taken by `winit` and `rfd`).
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSLocale", "NSRange", "NSString", "NSUserDefaults"] }
 # The clock of Core Animation, the clock of the times a display link gives (MIT, Zlib or
 # Apache-2.0; already taken by the bridge): an image of an update is presented only before its time.
 objc2-quartz-core = { workspace = true }

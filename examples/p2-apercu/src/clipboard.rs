@@ -9,7 +9,7 @@
 //! they read and write a pasteboard of their own, and never give the system's to the fields.
 
 use objc2_app_kit::NSPasteboard;
-use objc2_foundation::NSString;
+use objc2_foundation::{NSRange, NSString};
 use t3dd_controls::widgets::{SystemClipboard, kept_units, use_system_clipboard};
 
 /// Fixed (format): the type of a plain text on the system's clipboard, its uniform type
@@ -42,23 +42,23 @@ fn text_of(board: &NSPasteboard, most: usize, past_blanks: bool) -> Option<Strin
 
 /// The text `whole` holds, at most `most` units of UTF-16 of it, never cut inside a character;
 /// with `past_blanks`, the spaces and the breaks at its start left out before it is bounded; none
-/// when nothing is left. The part past the bound is never copied out of the system's string.
+/// when nothing is left. Only what is kept is copied out of the system's string: neither the
+/// blanks left out nor the part past the bound.
 fn read(whole: &NSString, most: usize, past_blanks: bool) -> Option<String> {
     let length = whole.length();
     let (lead, end) = kept_units(length, (most, past_blanks), &|at| {
         whole.characterAtIndex(at)
     });
-    let mut text = if end == length {
-        whole.to_string()
-    } else {
-        whole.substringToIndex(end).to_string()
-    };
-    // The blanks left out are signs of one byte, as many as their units: taken off in place, the
-    // text read never copied a second time.
-    if !text.is_char_boundary(lead) {
+    if end <= lead {
         return None;
     }
-    text.drain(..lead);
+    let text = if (lead, end) == (0, length) {
+        whole.to_string()
+    } else {
+        whole
+            .substringWithRange(NSRange::new(lead, end - lead))
+            .to_string()
+    };
     (!text.is_empty()).then_some(text)
 }
 
@@ -66,9 +66,20 @@ fn read(whole: &NSString, most: usize, past_blanks: bool) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// Fixed (format): the name of the pasteboard of the tests, the system's general one never
-    /// touched; one alone, emptied after each test that writes it.
+    /// Fixed (format): the start of the name of the pasteboard of the tests, the system's general
+    /// one never touched; the number of the process that runs them follows it, so that two runs at
+    /// once never write each other's.
     const TEST_BOARD: &str = "org.trillion3d.desktop.tests.clipboard";
+
+    /// Empties the pasteboard of a test when the test ends, fallen or not: nothing it wrote stays
+    /// on the machine's pasteboards.
+    struct Emptied<'a>(&'a NSPasteboard);
+
+    impl Drop for Emptied<'_> {
+        fn drop(&mut self) {
+            self.0.clearContents();
+        }
+    }
 
     /// A text read from the system's string is bounded, never cut inside a character, its blanks
     /// at the start left out when asked, and an empty one is none.
@@ -92,7 +103,9 @@ mod tests {
     /// other than the general one.
     #[test]
     fn a_text_copied_is_read_by_another_application_and_the_other_way_round() {
-        let board = NSPasteboard::pasteboardWithName(&NSString::from_str(TEST_BOARD));
+        let name = format!("{TEST_BOARD}.{}", std::process::id());
+        let board = NSPasteboard::pasteboardWithName(&NSString::from_str(&name));
+        let _emptied = Emptied(&board);
         let kind = NSString::from_str(PLAIN_TEXT);
         put_on(&board, "Cube 12");
         let read_there = board.stringForType(&kind).map(|text| text.to_string());
