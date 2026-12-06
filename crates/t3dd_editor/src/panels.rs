@@ -36,11 +36,11 @@ pub(crate) struct Folds {
     folded: [u32; crate::session::PANEL_COUNT],
 }
 
-/// The sections of the properties with no entity chosen that are folded at the opening, as the
+/// Fixed (structure): the sections of the properties with no entity chosen that are folded at the opening, as the
 /// web editor's: the five parts of the sky and the HLOD.
 const PROPERTIES_FOLDED: u32 = 0b1111_1100;
 
-/// The first section of the panel of the game setup that is a group of the character: after the
+/// Fixed (structure): the first section of the panel of the game setup that is a group of the character: after the
 /// project and this scene.
 const GAME_GROUPS_FIRST: u8 = 2;
 
@@ -290,7 +290,7 @@ const AUDIO_VOLUME: Placeable = placeable(
     theme::TINT_AUDIO,
 );
 
-/// The groups of the palette and their rows: the box alone is placed by the engine now.
+/// Fixed (structure): the groups of the palette and their rows: the box alone is placed by the engine now.
 const PALETTE: [(Label, &[Placeable]); 7] = [
     (
         Label::GroupBasic,
@@ -440,12 +440,17 @@ const PALETTE: [(Label, &[Placeable]); 7] = [
 /// The search of the properties (§3.1): a line under the title, the search across it; a rule under
 /// it. The body under it.
 fn properties_search(paint: &mut Paint<'_>, body: Rect) -> Rect {
-    let line = paint.p(theme::CONTROL) + 2 * paint.p(theme::INSET);
+    let line = paint.p(theme::CONTROL) + crate::numbers::TWICE * paint.p(theme::INSET);
     let (bar, rest) = body.split_top(line);
     let inset = paint.p(theme::INSET);
     let control = paint.p(theme::CONTROL);
     if let Some(index) = crate::ui::search_of(PanelId::Properties) {
-        let search = Rect::new(bar.x + inset, bar.y + inset, bar.width - 2 * inset, control);
+        let search = Rect::new(
+            bar.x + inset,
+            bar.y + inset,
+            bar.width - crate::numbers::TWICE * inset,
+            control,
+        );
         paint.search(search, index);
     }
     paint.rule(body.x, bar.bottom() - paint.edge(), body.width);
@@ -464,7 +469,7 @@ pub(crate) fn empty_panel(
     empty(paint, body, icon, sentence);
 }
 
-/// The sections of the quality of the rendering, in the order of the editor of the style: the
+/// Fixed (structure): the sections of the quality of the rendering, in the order of the editor of the style: the
 /// preset, the resolution, the groups, the diagnostics (folded at the opening).
 const QUALITY_SECTIONS: [Label; 4] = [
     Label::RowQualityPreset,
@@ -472,9 +477,13 @@ const QUALITY_SECTIONS: [Label; 4] = [
     Label::QualityGroups,
     Label::QualityDebug,
 ];
+/// Fixed (structure): its place or its count, in the group above.
 const QUALITY_PRESET: u8 = 0;
+/// Fixed (structure): its place or its count, in the group above.
 const QUALITY_RESOLUTION: u8 = 1;
+/// Fixed (structure): its place or its count, in the group above.
 const QUALITY_GROUPS: u8 = 2;
+/// Fixed (structure): its place or its count, in the group above.
 const QUALITY_DIAGNOSTIC: u8 = 3;
 
 /// The lists of the settings of example each section of the quality shows: the preset in the
@@ -726,61 +735,68 @@ impl Models for SampleModels {
     }
 }
 
-/// The place of the list of the background of the scene in [`crate::ui::Inputs::lists`]; those
+/// Fixed (structure): the place of the list of the background of the scene in [`crate::ui::Inputs::lists`]; those
 /// of the quality of the rendering follow it, a line of the settings of the quality each.
 pub(crate) const LIST_BACKGROUND: u8 = 0;
+/// Fixed (structure): its place or its count, in the group above.
 const LIST_QUALITY_FIRST: u8 = 1;
-/// The place past the lists of the quality.
+/// Fixed (structure): the place past the lists of the quality.
 const LIST_QUALITY_END: u8 = 10;
-/// The places of the lists the engine does not hold yet, whose choice the list keeps: the order
+/// Fixed (structure): the places of the lists the engine does not hold yet, whose choice the list keeps: the order
 /// of the tree of the scene (chosen in the bar of the tree, [`BAR_SCENE`]), the family and the
 /// operation of a generation, the view of the game of the project, then the view of the scene.
 pub(crate) const LIST_SCENE_ORDER: u8 = 10;
+/// Fixed (structure): its place or its count, in the group above.
 pub(crate) const LIST_GEN_FAMILY: u8 = 11;
+/// Fixed (structure): its place or its count, in the group above.
 pub(crate) const LIST_GEN_OPERATION: u8 = 12;
+/// Fixed (structure): its place or its count, in the group above.
 pub(crate) const LIST_GAME_VIEW: u8 = 13;
+/// Fixed (structure): its place or its count, in the group above.
 const LIST_SCENE_VIEW: u8 = 14;
-/// The places of the lists of the quality of the rendering the engine does not hold yet: where
+/// Fixed (structure): the places of the lists of the quality of the rendering the engine does not hold yet: where
 /// its settings are written, the mode of its resolution.
 const LIST_QUALITY_SCOPE: u8 = 15;
+/// Fixed (structure): its place or its count, in the group above.
 const LIST_QUALITY_MODE: u8 = 16;
-/// The place of the list of the curve of display of the grading of the scene.
+/// Fixed (structure): the place of the list of the curve of display of the grading of the scene.
 const LIST_TONE_MAPPING: u8 = 17;
-/// The place of the list of what follows the end of the sequence the game starts with.
+/// Fixed (structure): the place of the list of what follows the end of the sequence the game starts with.
 const LIST_SEQUENCE_THEN: u8 = 18;
 
-/// The names of the fields of a colour of the properties, by their places in
+/// Fixed (structure): the names of the fields of a colour of the properties, by their places in
 /// [`crate::ui::Inputs::colours`]: the colour of the entity chosen, the colour of the background of
 /// the scene. The title of the window of the picker of each too.
 pub(crate) const COLOUR_LABELS: [Label; 2] = [Label::FieldColour, Label::FieldBackgroundColour];
 
-/// The default of each field of a colour of the properties, by the same places, when it has one:
+/// Fixed (structure): the default of each field of a colour of the properties, by the same places, when it has one:
 /// the colour of an entity is its own and has none; the background's is the ground of the view.
 const COLOUR_DEFAULTS: [Option<Pixel>; 2] = [None, Some(theme::VIEWPORT)];
 
-/// The places of the colour of the entity chosen and of that of the viewport among the fields of
+/// Fixed (structure): the places of the colour of the entity chosen and of that of the viewport among the fields of
 /// colour ([`COLOUR_LABELS`]).
 pub(crate) const ENTITY_COLOUR: u8 = 0;
+/// Fixed (structure): its place or its count, in the group above.
 pub(crate) const VIEWPORT_COLOUR: u8 = 1;
 
 /// The count of the lists of the panels: the background, the preset and the eight groups of the
 /// quality, then the lists the engine does not hold yet.
 pub(crate) const LISTS: usize = LIST_SEQUENCE_THEN as usize + 1;
 
-/// The most choices a list of a panel offers.
+/// Fixed (structure): the most choices a list of a panel offers.
 pub(crate) const LIST_CHOICES_MOST: usize = 8;
 
-/// The backgrounds of example of a scene.
+/// Fixed (structure): the backgrounds of example of a scene.
 const BACKGROUNDS: [Label; 2] = [Label::PhysicalSky, Label::FieldBackgroundColour];
 
-/// The orders of the tree of the scene.
+/// Fixed (structure): the orders of the tree of the scene.
 const SCENE_ORDERS: [Label; 3] = [
     Label::SceneOrder,
     Label::SortAscending,
     Label::SortDescending,
 ];
 
-/// The families of a generation, with what each makes (as the editor of the style names them).
+/// Fixed (structure): the families of a generation, with what each makes (as the editor of the style names them).
 const GEN_FAMILIES: [(Label, &[Label]); 7] = [
     (
         Label::GenFamilyImage,
@@ -838,10 +854,10 @@ const GEN_FAMILIES: [(Label, &[Label]); 7] = [
     ),
 ];
 
-/// Where the settings of the quality are written.
+/// Fixed (structure): where the settings of the quality are written.
 const QUALITY_SCOPES: [Label; 2] = [Label::ScopeProject, Label::ScopeThisScene];
 
-/// The modes of the resolution, the engine's own first, in the order of the editor of the style.
+/// Fixed (structure): the modes of the resolution, the engine's own first, in the order of the editor of the style.
 const RESOLUTION_MODES: [Label; 6] = [
     Label::ModeStandard,
     Label::ModeNative,
@@ -851,24 +867,24 @@ const RESOLUTION_MODES: [Label; 6] = [
     Label::ModeTurbo,
 ];
 
-/// The share of the view per side, in whole percent, each mode of [`RESOLUTION_MODES`] draws, in
+/// Fixed (structure): the share of the view per side, in whole percent, each mode of [`RESOLUTION_MODES`] draws, in
 /// their order: none for the engine's own, which follows the size of the view; then the web
 /// editor's fractions, native 1, then 1/1.5, 1/1.7, 1/2 and 1/3, rounded to the whole percent it
 /// compares a scale in.
 const RESOLUTION_SHARES: [Option<i64>; 6] =
     [None, Some(100), Some(67), Some(59), Some(50), Some(33)];
 
-/// The curves of display of the grading of a scene, the engine's own first.
+/// Fixed (structure): the curves of display of the grading of a scene, the engine's own first.
 const TONE_MAPPINGS: [Label; 2] = [Label::PostFilmic, Label::PostToneNone];
 
-/// What may follow the end of a sequence played: nothing, a scene opened, another sequence.
+/// Fixed (structure): what may follow the end of a sequence played: nothing, a scene opened, another sequence.
 const SEQUENCE_ENDS: [Label; 3] = [
     Label::SeqEndNothing,
     Label::SeqEndOpenScene,
     Label::SeqEndPlaySequence,
 ];
 
-/// The views a game is played in.
+/// Fixed (structure): the views a game is played in.
 const GAME_VIEWS: [Label; 5] = [
     Label::SetupFirstPerson,
     Label::SetupThirdPerson,
@@ -877,7 +893,7 @@ const GAME_VIEWS: [Label; 5] = [
     Label::SetupAircraft,
 ];
 
-/// The glyph of each mode of [`GAME_VIEWS`], in their order, worn wherever a mode is drawn: one
+/// Fixed (structure): the glyph of each mode of [`GAME_VIEWS`], in their order, worn wherever a mode is drawn: one
 /// glyph a mode, worn by no other control nor kind of file.
 const MODE_GLYPHS: [Icon; 5] = [
     Icon::PersonEye,
@@ -1074,15 +1090,27 @@ const ASSET_KINDS: [AssetKind; crate::sample_data::ASSET_FIELDS] = [
     ),
 ];
 
-/// The place of the field of the sky of the scene, then those of the game setup: the scene the game
+/// Fixed (structure): the place of the field of the sky of the scene, then those of the game setup: the scene the game
 /// starts on, the avatar, the interface, the keys, the scene the editor opens, the sequence the
 /// game starts with, the avatar, the keys and the interface of this scene.
 const ASSET_SKY: u8 = 0;
+/// Fixed (structure): its place or its count, in the group above.
 const ASSET_GAME_FIRST: u8 = 1;
+/// Fixed (structure): its place or its count, in the group above.
 const ASSET_EDITOR_START: u8 = 5;
+/// Fixed (structure): the place of the field of the interface of the game.
+const ASSET_GAME_INTERFACE: u8 = ASSET_GAME_FIRST + 2;
+/// Fixed (structure): the place of the field of the controls of the game.
+const ASSET_GAME_CONTROLS: u8 = ASSET_GAME_FIRST + 3;
+/// Fixed (structure): the fields of the game that play (a sequence, a scene, a level).
+const ASSET_PLAYABLE: usize = 3;
+/// Fixed (structure): its place or its count, in the group above.
 const ASSET_START_SEQUENCE: u8 = 6;
+/// Fixed (structure): its place or its count, in the group above.
 const ASSET_SCENE_AVATAR: u8 = 7;
+/// Fixed (structure): its place or its count, in the group above.
 const ASSET_SCENE_CONTROLS: u8 = 8;
+/// Fixed (structure): its place or its count, in the group above.
 const ASSET_SCENE_INTERFACE: u8 = 9;
 
 /// What the field of a file of place `place` shows in `language`, `chosen` the file of example it
@@ -1112,17 +1140,17 @@ pub(crate) fn asset_spec(
         empty: empty.text(language),
         empty_glyph,
         missing_word: "",
-        playable: [false; 3],
+        playable: [false; ASSET_PLAYABLE],
     }
 }
 
-/// The most fields a form of example has.
+/// Fixed (structure): the most fields a form of example has.
 pub(crate) const FORM_FIELDS_MOST: usize = 12;
 
-/// The place of the form of the panel of generation in [`crate::ui::Inputs::forms`].
+/// Fixed (structure): the place of the form of the panel of generation in [`crate::ui::Inputs::forms`].
 pub(crate) const FORM_GENERATION: u8 = 0;
 
-/// The place of the form of the first group of the character of the panel of the game setup in
+/// Fixed (structure): the place of the form of the first group of the character of the panel of the game setup in
 /// [`crate::ui::Inputs::forms`]; the others follow it.
 const FORM_CHARACTER_FIRST: u8 = 1;
 
@@ -1135,18 +1163,26 @@ const FORM_DIAGNOSTIC: u8 = FORM_RESOLUTION + 1;
 /// then the grading, the vignette, the sharpening, the bloom and the depth of field of its image.
 const FORM_WORLD: u8 = FORM_DIAGNOSTIC + 1;
 const FORM_GRADING: u8 = FORM_WORLD + 1;
+/// Fixed (structure): its place or its count, in the group above.
 const FORM_VIGNETTE: u8 = FORM_WORLD + 2;
+/// Fixed (structure): its place or its count, in the group above.
 const FORM_SHARPEN: u8 = FORM_WORLD + 3;
+/// Fixed (structure): its place or its count, in the group above.
 const FORM_BLOOM: u8 = FORM_WORLD + 4;
+/// Fixed (structure): its place or its count, in the group above.
 const FORM_FOCUS: u8 = FORM_WORLD + 5;
 
 /// The places of the forms of the five parts of the sky of the scene and of its HLOD, after those
 /// of its image: the atmosphere, the sun, the light of the sky, the fog of height, the clouds.
 const FORM_ATMOSPHERE: u8 = FORM_FOCUS + 1;
 const FORM_SUN: u8 = FORM_ATMOSPHERE + 1;
+/// Fixed (structure): its place or its count, in the group above.
 const FORM_SKY_LIGHT: u8 = FORM_ATMOSPHERE + 2;
+/// Fixed (structure): its place or its count, in the group above.
 const FORM_FOG: u8 = FORM_ATMOSPHERE + 3;
+/// Fixed (structure): its place or its count, in the group above.
 const FORM_CLOUDS: u8 = FORM_ATMOSPHERE + 4;
+/// Fixed (structure): its place or its count, in the group above.
 const FORM_HLOD: u8 = FORM_ATMOSPHERE + 5;
 
 /// The places of the forms of the sequence the game starts with, after the HLOD: how it plays,
@@ -1156,7 +1192,7 @@ const FORM_WHILE_PLAYING: u8 = FORM_PLAYBACK + 1;
 
 /// How many forms the panels hold: the last is what the start sequence does while it plays.
 pub(crate) const FORM_COUNT: usize = FORM_WHILE_PLAYING as usize + 1;
-/// The groups of each part of the sky, after its lines, folded, in the web editor's order: the
+/// Fixed (structure): the groups of each part of the sky, after its lines, folded, in the web editor's order: the
 /// form of the part, the title of each of its groups and what the group holds. The preview has
 /// none of their lines yet: each is greyed and cannot open (`unbuilt`), and the sentence the web
 /// editor writes under its open head is said by its tooltip, after « Not developed yet ».
@@ -1217,9 +1253,10 @@ fn sky_groups(form: u8) -> &'static [(Label, Label)] {
         .map_or(&[], |(_, titles)| titles)
 }
 
-/// The fields of the HLOD: its switch « At any distance », and its last stage, whose far end that
+/// Fixed (structure): the fields of the HLOD: its switch « At any distance », and its last stage, whose far end that
 /// switch opens.
 const HLOD_FOREVER: usize = 6;
+/// Fixed (structure): its place or its count, in the group above.
 const HLOD_LAST_STAGE: usize = 5;
 
 /// The fields of the form of example of place `place`, as its schema would declare them.
@@ -1279,7 +1316,7 @@ fn form_section(place: u8) -> Option<(PanelId, Label, bool)> {
 /// section, its name, and what the setting does, when the line has words for it.
 type UnbuiltLine = (PanelId, Label, Label, Option<Label>);
 
-/// The lines drawn outside a form that the preview cannot apply yet (`unbuilt`): a setting is
+/// Fixed (structure): the lines drawn outside a form that the preview cannot apply yet (`unbuilt`): a setting is
 /// applied only when changing it has an effect in the preview today. A line of a list, a file or
 /// a colour here is drawn greyed at its place and played by nothing, its tooltip saying so first,
 /// then what the setting does; the others are greyed by their own control.
@@ -1746,7 +1783,7 @@ fn character_help(name: Label) -> Option<Label> {
     })
 }
 
-/// The sections of the panel of generation.
+/// Fixed (structure): the sections of the panel of generation.
 const GENERATION_SECTIONS: [Label; 2] = [Label::GenModel, Label::GenParameters];
 
 /// Paints the panel of generation at `rect` (§7.6bis « Génération par IA cloud »), as the
@@ -1776,7 +1813,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
     let inset = paint.p(theme::INSET);
     let look = paint.inputs.look;
     // The foot keeps the button in view under the sections (§3.1, rule 7).
-    let foot_height = control + 2 * inset;
+    let foot_height = control + crate::numbers::TWICE * inset;
     let foot = Rect::new(body.x, body.bottom() - foot_height, body.width, foot_height);
     let area = Rect::new(body.x, body.y, body.width, foot.y - body.y);
     let mut lines = Lines::new(paint, (panel, area), 0, "");
@@ -1823,7 +1860,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
     let button = Rect::new(
         foot.x + inset,
         foot.y + inset,
-        foot.width - 2 * inset,
+        foot.width - crate::numbers::TWICE * inset,
         control,
     );
     paint.note_inert(button);
@@ -1921,8 +1958,8 @@ pub(crate) fn game_setup(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scrol
             }
         }
         lines.close_groups(paint);
-        lines.asset(paint, Label::SetupInterface, ASSET_GAME_FIRST + 2);
-        lines.asset(paint, Label::SetupControls, ASSET_GAME_FIRST + 3);
+        lines.asset(paint, Label::SetupInterface, ASSET_GAME_INTERFACE);
+        lines.asset(paint, Label::SetupControls, ASSET_GAME_CONTROLS);
         // No game has saved anything yet: nothing to clear.
         lines.waiting_button(paint, Label::SetupSave, Label::SetupClearSave);
     }
@@ -1977,7 +2014,7 @@ pub(crate) fn game_setup(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scrol
 /// the project, its groups and this scene.
 const GAME_START_SEQUENCE: u8 = GAME_GROUPS_FIRST + CHARACTER_HEADS.len() as u8;
 
-/// The groups of the sequence the game starts with, after its line, each folding as the section
+/// Fixed (structure): the groups of the sequence the game starts with, after its line, each folding as the section
 /// after the one before: how it plays, what it does while it plays, what follows its end.
 const START_SEQUENCE_GROUPS: [Label; 3] =
     [Label::SeqPlayback, Label::SeqWhilePlaying, Label::SeqAtEnd];
@@ -2350,7 +2387,8 @@ pub(crate) fn library_browser(
     // and two tiles, it gives way to the tiles.
     let side = paint.p(theme::LIBRARY_TILE);
     let preview_width = paint.p(theme::LIBRARY_PREVIEW);
-    let shows_preview = area.right() - preview_width - column.right() >= 2 * side + 4 * inset;
+    let shows_preview = area.right() - preview_width - column.right()
+        >= crate::numbers::TWICE * side + crate::numbers::QUADRUPLE * inset;
     let preview = Rect::new(
         area.right() - if shows_preview { preview_width } else { 0 },
         area.y,
@@ -2370,7 +2408,7 @@ pub(crate) fn library_browser(
     let tiles = Rect::new(
         column.right() + inset,
         area.y + inset,
-        preview.x - column.right() - 2 * inset,
+        preview.x - column.right() - crate::numbers::TWICE * inset,
         area.height - inset,
     );
     if on_recent {
@@ -2593,7 +2631,7 @@ fn kind_icon(kind: EntityKind) -> (Icon, Pixel) {
     }
 }
 
-/// The rows of the tree read at most: a column taller shows this many.
+/// Fixed (structure): the rows of the tree read at most: a column taller shows this many.
 pub(crate) const TREE_ROWS: usize = 256;
 
 /// What the tree keeps between two paintings: the entities read (those in view) and their names,
@@ -2625,7 +2663,7 @@ struct TreeWalk {
 /// The room of a name, in bytes: the longest a rename gives, and the room of a number after it.
 const NAME_BYTES: usize = swarm::NAME_BYTES + NUMBER_BYTES;
 
-/// The room of a number after a name, in bytes: a space and the ten digits of the largest.
+/// Fixed (structure): the room of a number after a name, in bytes: a space and the ten digits of the largest.
 const NUMBER_BYTES: usize = 11;
 
 impl TreeRows {
@@ -2904,7 +2942,7 @@ fn tree_list(paint: &Paint<'_>, body: Rect) -> Rect {
     Rect::new(
         body.x + inset,
         body.y + inset,
-        body.width - 2 * inset,
+        body.width - crate::numbers::TWICE * inset,
         body.height - paint.p(theme::RADIUS_LARGE) - inset,
     )
 }
@@ -2922,16 +2960,38 @@ fn empty_seen() -> Seen {
     }
 }
 
+/// Fixed (structure): the texts of the entity chosen the properties keep: its name and its colour.
+const ENTITY_TEXTS: usize = 2;
+
+/// Fixed (math): a size is two halves.
+const SIDES_OF_A_HALF: f32 = 2.0;
+
+/// Fixed (structure): the decimals of a velocity in its field.
+const VELOCITY_DECIMALS: usize = 3;
+
+/// Fixed (structure): the orders of the files: by name, then by date.
+const FILE_ORDERS: usize = 2;
+
+/// Fixed (structure): the widths of the columns of the files the style gives: the modified, the
+/// size, the name.
+const FILE_WIDTHS: usize = 3;
+
+/// Fixed (structure): the column of the type of a file gives way third when the panel narrows.
+const DROPS_TYPE: u8 = 3;
+
+/// Fixed (structure): the column of the modified gives way second.
+const DROPS_MODIFIED: u8 = 2;
+
 /// The texts of the properties, written in their rooms when they change.
 pub(crate) struct PropertyTexts {
     /// The counts of the entities and of the lights of the scene; the name and the colour of the
     /// entity chosen.
-    values: [String; 2],
+    values: [String; ENTITY_TEXTS],
     /// How far the properties are scrolled down.
     pub(crate) scroll: Scroll,
 }
 
-/// The room of a value, in bytes.
+/// Fixed (structure): the room of a value, in bytes.
 const VALUE_BYTES: usize = 32;
 
 impl PropertyTexts {
@@ -2972,7 +3032,7 @@ pub(crate) fn part_title(part: u32) -> Option<Label> {
     section.1.map(|_| section.0)
 }
 
-/// The sections of the properties with no entity chosen, in the order of the web editor's, each
+/// Fixed (structure): the sections of the properties with no entity chosen, in the order of the web editor's, each
 /// with its switch if it has one, and the form of example of its lines if it has one: the scene,
 /// its background, the five parts of the sky, the HLOD, the world, then the image (its grading,
 /// its vignette, its sharpening, its bloom, its depth of field), with the sentence that says what
@@ -3024,11 +3084,11 @@ const SCENE_SECTIONS: [SceneSection; 14] = [
     ),
 ];
 
-/// The place of the first section of the properties of an entity among the sections of the
+/// Fixed (structure): the place of the first section of the properties of an entity among the sections of the
 /// properties, after those of the scene.
 const ENTITY_FIRST: u8 = 16;
 
-/// The sections of the properties of an entity, in order, as the web editor's: the transform
+/// Fixed (structure): the sections of the properties of an entity, in order, as the web editor's: the transform
 /// first, its name heading it; no line of its kind nor of its visibility (the eye of the scene tree
 /// says it).
 const ENTITY_SECTIONS: [Label; 3] = [
@@ -3178,9 +3238,19 @@ pub(crate) fn properties(
                 let position = (Label::FieldPosition, VECTOR_POSITION);
                 lines.transform(paint, position, three(at, 1.0), (decimals, live, refused));
                 let rotation = (Label::FieldRotation, VECTOR_ROTATION);
-                lines.transform(paint, rotation, [0.0; 3], (0, false, None));
+                lines.transform(
+                    paint,
+                    rotation,
+                    [0.0; crate::numbers::AXES],
+                    (0, false, None),
+                );
                 let scale = (Label::FieldScale, VECTOR_SCALE);
-                lines.transform(paint, scale, three(half, 2.0), (decimals, false, None));
+                lines.transform(
+                    paint,
+                    scale,
+                    three(half, SIDES_OF_A_HALF),
+                    (decimals, false, None),
+                );
             }
             1 => {
                 if kind.has_shape() {
@@ -3191,22 +3261,26 @@ pub(crate) fn properties(
             }
             _ => {
                 let velocity = (Label::FieldVelocity, VECTOR_VELOCITY);
-                lines.vector(paint, velocity, three(step, 1.0), 3);
+                lines.vector(paint, velocity, three(step, 1.0), VELOCITY_DECIMALS);
             }
         }
     }
     texts.scroll.end_seen = lines.ended();
 }
 
-/// The places of the vectors of the entity chosen in [`crate::ui::Inputs::vectors`].
+/// Fixed (structure): the places of the vectors of the entity chosen in [`crate::ui::Inputs::vectors`].
 pub(crate) const VECTOR_POSITION: u8 = 0;
+/// Fixed (structure): its place or its count, in the group above.
 pub(crate) const VECTOR_ROTATION: u8 = 1;
+/// Fixed (structure): its place or its count, in the group above.
 pub(crate) const VECTOR_SCALE: u8 = 2;
+/// Fixed (structure): its place or its count, in the group above.
 const VECTOR_VELOCITY: usize = 3;
 
 /// Fixed (format): the transform that leaves an entity as it is: where its parent is, not
 /// turned, at its size.
 const STILL_PLACE: [f64; 3] = [0.0; 3];
+/// Fixed (structure): its place or its count, in the group above.
 const STILL_SCALE: [f64; 3] = [1.0; 3];
 
 /// The vector of place `place` of [`crate::ui::Inputs::vectors`]: a line of the transform puts
@@ -3214,7 +3288,7 @@ const STILL_SCALE: [f64; 3] = [1.0; 3];
 /// its padlock; the scale alone keeps its proportions on demand. The velocity is a row of three.
 pub(crate) fn vector_field(place: usize) -> t3dd_controls::widgets::VectorField {
     use t3dd_controls::widgets::VectorField;
-    let line = |still: [f64; 3], link: bool| {
+    let line = |still: [f64; crate::numbers::AXES], link: bool| {
         VectorField::new(still, link)
             .with_defaults(still)
             .with_holds()
@@ -3285,7 +3359,7 @@ struct Lines<'f> {
     cut: bool,
 }
 
-/// The sections a line of which wears a glyph of its own (a field of a file, a list of the modes
+/// Fixed (structure): the sections a line of which wears a glyph of its own (a field of a file, a list of the modes
 /// of play): each list of them keeps the column of the glyph, so that all start at the same place;
 /// in any other, a list fills its control.
 const GLYPH_SECTIONS: [Label; 4] = [
@@ -3349,7 +3423,7 @@ impl Lines<'_> {
 
     /// The width of a line of property: the room of a section.
     fn row_width(&self) -> i64 {
-        self.area.width - 2 * self.inset
+        self.area.width - crate::numbers::TWICE * self.inset
     }
 
     /// The room of a line of property at `y`, `height` pixels high: across the section, inside
@@ -3748,7 +3822,7 @@ impl Lines<'_> {
         &mut self,
         paint: &mut Paint<'_>,
         (name, place): (Label, u8),
-        values: [f64; 3],
+        values: [f64; crate::numbers::AXES],
         (decimals, live, refused): (usize, bool, Option<Label>),
     ) {
         let look = paint.inputs.look;
@@ -3795,7 +3869,7 @@ impl Lines<'_> {
         &mut self,
         paint: &mut Paint<'_>,
         (name, place): (Label, usize),
-        values: [f64; 3],
+        values: [f64; crate::numbers::AXES],
         decimals: usize,
     ) {
         let Some(row) = self.next(paint, name) else {
@@ -3875,7 +3949,7 @@ pub(crate) fn folder_icon(name: &str) -> (Icon, Pixel) {
     }
 }
 
-/// The row of the collections in the column of folders of the file browser: its « + » makes
+/// Fixed (structure): the row of the collections in the column of folders of the file browser: its « + » makes
 /// one.
 pub(crate) const FOLDER_COLLECTIONS: usize = 1;
 
@@ -3900,9 +3974,10 @@ pub(crate) struct FolderBranches<'a> {
     pub(crate) open: [bool; crate::session::FOLDER_BRANCHES],
 }
 
-/// The number of the branch of the collections, and of the project, among the branches of the
+/// Fixed (structure): the number of the branch of the collections, and of the project, among the branches of the
 /// column of folders.
 const BRANCH_COLLECTIONS: u32 = 0;
+/// Fixed (structure): its place or its count, in the group above.
 const BRANCH_PROJECT: u32 = 1;
 
 impl FolderBranches<'_> {
@@ -4096,7 +4171,7 @@ impl t3dd_controls::widgets::Branches for FileBranches<'_> {
     }
 }
 
-/// The most tiles the file browser shows as icons.
+/// Fixed (structure): the most tiles the file browser shows as icons.
 const FILE_TILES_MOST: usize = 64;
 
 /// Paints the folders of `project` at `rows` as tiles in `list` (the browser shows icons): each
@@ -4136,13 +4211,15 @@ fn files_as_tiles(
     );
 }
 
-/// The places of the bars of the collections in [`crate::ui::Inputs::bars`]: the file
+/// Fixed (structure): the places of the bars of the collections in [`crate::ui::Inputs::bars`]: the file
 /// browser's, in its line of title; the tree of the scene's, on a line of its own; the library's,
 /// in its line of title.
 pub(crate) const BAR_FILES: u8 = 0;
+/// Fixed (structure): its place or its count, in the group above.
 pub(crate) const BAR_SCENE: u8 = 1;
+/// Fixed (structure): its place or its count, in the group above.
 pub(crate) const BAR_LIBRARY: u8 = 2;
-/// The count of the bars of the collections.
+/// Fixed (structure): the count of the bars of the collections.
 pub(crate) const BARS: usize = 3;
 
 /// The panel whose search the bar of place `place` holds.
@@ -4246,7 +4323,7 @@ impl BarSetup {
             lay: BarLay::Header,
             words,
             orders,
-            count: 2,
+            count: FILE_ORDERS,
             order: usize::from(descending),
             display: true,
             grid: inputs.files_grid,
@@ -4315,7 +4392,7 @@ impl InlineLine {
     /// `ends` from its top and its bottom, `gap` between the tool and the bar; the rule under them,
     /// `edge` high.
     fn at(body: Rect, (control, (sides, ends), gap, edge): (i64, (i64, i64), i64, i64)) -> Self {
-        let (line, rest) = body.split_top(control + 2 * ends + edge);
+        let (line, rest) = body.split_top(control + crate::numbers::TWICE * ends + edge);
         let (x, y) = (line.x + sides, line.y + ends);
         let start = x + control + gap;
         Self {
@@ -4349,7 +4426,7 @@ fn draw_bar(paint: &mut Paint<'_>, rect: Rect, place: u8, descending: bool) -> B
 /// folds as the bar narrows (none: never); whether it is a switch, and on.
 type BrowserTool = (Icon, Option<Label>, bool, Option<u8>, Option<bool>);
 
-/// The file browser's own tools on its bar, as the web editor's: add, throw away, back,
+/// Fixed (structure): the file browser's own tools on its bar, as the web editor's: add, throw away, back,
 /// forward, up and the filters before the search, the eye of the trash (the trash hidden) after
 /// it. Throw away folds at 4, the steps back and forward at 3, the eye at 2 (the order and the
 /// sizes at 1, the views last); add, up and the filters never leave the bar.
@@ -4458,7 +4535,7 @@ pub(crate) fn files(
     let list = Rect::new(
         folders.right() + inset,
         area.y,
-        area.right() - folders.right() - 2 * inset,
+        area.right() - folders.right() - crate::numbers::TWICE * inset,
         area.height,
     );
     let folder_word = paint.word(Label::Folder);
@@ -4468,7 +4545,7 @@ pub(crate) fn files(
     if paint.inputs.files_grid {
         files_as_tiles(paint, list, (project, rows), folder_word);
     } else {
-        let widths: [i64; 3] = theme::FILE_COLUMNS.map(|points| paint.p(points));
+        let widths: [i64; FILE_WIDTHS] = theme::FILE_COLUMNS.map(|points| paint.p(points));
         let column = |title, width, drops| Column {
             title,
             width,
@@ -4477,9 +4554,13 @@ pub(crate) fn files(
         };
         let columns = [
             column(paint.word(Label::ColumnName), widths[2], 0),
-            column(paint.word(Label::ColumnType), widths[0] + widths[1], 3),
+            column(
+                paint.word(Label::ColumnType),
+                widths[0] + widths[1],
+                DROPS_TYPE,
+            ),
             column(paint.word(Label::ColumnSize), widths[1], 1),
-            column(paint.word(Label::ColumnModified), widths[0], 2),
+            column(paint.word(Label::ColumnModified), widths[0], DROPS_MODIFIED),
         ];
         let mut head = ColumnHead::default();
         head.sort = Some((0, if descending { Order::Down } else { Order::Up }));
@@ -4532,7 +4613,11 @@ pub(crate) fn files(
     });
     labels::fill(count, template, &[Small::of(&total).as_str()]);
     paint.write_right(
-        (foot_rect.right() - inset * 2, foot_rect.y, foot),
+        (
+            foot_rect.right() - inset * crate::numbers::TWICE,
+            foot_rect.y,
+            foot,
+        ),
         Style::Label,
         theme::MUTED,
         count,
@@ -4553,9 +4638,9 @@ fn browser_foot(body: Rect, (foot, edge): (i64, i64)) -> (Rect, Rect) {
 fn crumbs_rect(paint: &Paint<'_>, foot: Rect) -> Rect {
     let inset = paint.p(theme::INSET);
     Rect::new(
-        foot.x + inset * 2,
+        foot.x + inset * crate::numbers::TWICE,
         foot.y,
-        (foot.width / 2 - inset * 2).max(0),
+        (foot.width / crate::numbers::HALVES - inset * crate::numbers::TWICE).max(0),
         foot.height,
     )
 }
@@ -4564,7 +4649,10 @@ fn crumbs_rect(paint: &Paint<'_>, foot: Rect) -> Rect {
 type FilterValue = (&'static str, Option<Icon>);
 
 /// The values of the two families of filters of the log: its levels, its subjects.
-pub(crate) type LogValues = ([FilterValue; 3], [FilterValue; 8]);
+pub(crate) type LogValues = (
+    [FilterValue; crate::command::LogLevel::ALL.len()],
+    [FilterValue; crate::command::LogTopic::ALL.len()],
+);
 
 /// The values of the two families of filters of the log in `language`: its levels, each with its
 /// glyph, and its subjects, in the order of their bits.
@@ -4667,7 +4755,12 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
         );
         let words = paint.word(Label::LogShowAll);
         let width = Button::width(paint.text, &look, words);
-        let button = Rect::new(area.x + (area.width - width) / 2, under, width, row);
+        let button = Rect::new(
+            area.x + (area.width - width) / crate::numbers::HALVES,
+            under,
+            width,
+            row,
+        );
         paint.note(button, Hit::LogShowAll);
         let state =
             ButtonState::hovering(paint.ui.look(Hit::LogShowAll) != crate::ui::Look::Resting);

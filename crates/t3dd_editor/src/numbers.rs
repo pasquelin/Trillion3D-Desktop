@@ -22,3 +22,6 @@ pub(crate) const AXES: usize = 3;
 
 /// Fixed (math): the quarters of a length: a quarter of a span is the most a padding takes of it.
 pub(crate) const QUARTERS: i64 = 4;
+
+/// Fixed (math): a length taken four times: twice at each side of a thing.
+pub(crate) const QUADRUPLE: i64 = 4;

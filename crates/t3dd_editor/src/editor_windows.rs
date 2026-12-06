@@ -1135,7 +1135,7 @@ impl EditorWindow {
                 layout.project = Rect::new(
                     crate::numbers::TWICE * inset,
                     head.bottom() + above,
-                    (column - crate::numbers::QUARTERS * inset).max(0),
+                    (column - crate::numbers::QUADRUPLE * inset).max(0),
                     look.control,
                 );
                 let top = layout.project.bottom() + under_button - inset;
