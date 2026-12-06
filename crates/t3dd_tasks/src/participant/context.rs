@@ -321,7 +321,10 @@ mod tests {
                 .load(Ordering::Acquire),
             0
         );
-        assert!(me.pump(NanoDuration(u64::MAX)).idle);
+        assert!(
+            me.pump(NanoDuration(u64::MAX))
+                .is_ok_and(|report| report.idle)
+        );
         // Each global and each own queue of the two bands, and the four run on the spot.
         assert_eq!(
             RUNS.load(Ordering::Acquire),

@@ -339,6 +339,9 @@ impl<A: Atomics> TimerWords<A> {
     /// the period is read again (amendment 24 point 11). A change of period that comes after
     /// the exchange may leave the tolerance of the old period until the next departure, which
     /// derives it again (amendment 24 point 12).
+    /// In line where it is called, so that the return of a fire runs what it ran before its
+    /// guard (§3.12).
+    #[inline(always)]
     pub(crate) fn end_fire(
         &self,
         generation: u64,
@@ -760,11 +763,17 @@ fn next_due(due: u64, period: u64, now: u64) -> (u64, u64) {
 }
 
 /// The task of the table, on the keeper: every timer whose due passed fires, in the order of
-/// their dues; then the deadline is set again. The dues are sorted in the arena of the task:
-/// no allocation.
+/// their dues; then the deadline is set again, as the guard of the round falls — on the return
+/// as on the unwinding of a panic of a timer: the timers due the round did not fire stay armed,
+/// their due past, and the next round fires them at once. The dues are sorted in the arena of
+/// the task: no allocation.
 fn fire(ctx: &TaskContext<'_>, _payload: TaskPayload) {
     let shared = ctx.shared;
     let table = &shared.timers;
+    let _round = RoundEnd {
+        shared,
+        poser: ctx.participant,
+    };
     let now = shared.clock.now().0;
     let due = ctx
         .scratch()
@@ -789,12 +798,29 @@ fn fire(ctx: &TaskContext<'_>, _payload: TaskPayload) {
             fire_case(ctx, table, case, now);
         }
     }
-    table_changed::<Hardware>(&table.version);
-    settle(shared, Some(ctx.participant));
+}
+
+/// The end of a round of the table: the version moved, then the deadline set again from the
+/// table, as it falls.
+struct RoundEnd<'a> {
+    shared: &'a Shared,
+    /// The participant that ran the round.
+    poser: usize,
+}
+
+impl Drop for RoundEnd<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        table_changed::<Hardware>(&self.shared.timers.version);
+        settle(self.shared, Some(self.poser));
+    }
 }
 
 /// Fires the timer of `case` when its due passed at `now`: what it runs is copied first, then
-/// the departure begins by an exchange that proves nothing was written since.
+/// the departure begins by an exchange that proves nothing was written since; its end — the
+/// next due of a periodic timer, the case armed again or its place given back — is played as
+/// the guard of the departure falls, a panic of the timer included. A timer that panics is not
+/// counted fired.
 fn fire_case(ctx: &TaskContext<'_>, table: &TimerTable, case: &TimerCase, now: u64) {
     let seen = case.words.word.load(Ordering::Acquire);
     let Some(entry) = copy_cell(&case.entry) else {
@@ -803,8 +829,28 @@ fn fire_case(ctx: &TaskContext<'_>, table: &TimerTable, case: &TimerCase, now: u
     let Some(due) = case.words.begin_fire(seen, now) else {
         return;
     };
+    let mut departure = Departure {
+        table,
+        case,
+        seen,
+        due,
+        now,
+        returned: false,
+    };
     (entry.kind.run)(ctx, entry.payload);
+    departure.returned = true;
     table.fired.fetch_add(1, Ordering::Relaxed);
+    end_departure(table, case, seen, due, now);
+}
+
+/// The end of the departure of the timer of `case`, its word `seen` when it began, fired for
+/// `due` in the round of `now`: the next due of a periodic timer, its periods passed skipped and
+/// counted, then the case armed again, or its place given back. Bounded on the unwinding as on
+/// the return: only `retime` holds the phase `period_after_fire` waits out, between its exchange
+/// and a few writes of the crate, with no code of the application. In line on the return, as it
+/// was before the guard.
+#[inline(always)]
+fn end_departure(table: &TimerTable, case: &TimerCase, seen: u64, due: u64, now: u64) {
     let period = case.words.period_after_fire();
     let next = (period > 0).then(|| {
         let (next, skipped) = next_due(due, period, now);
@@ -815,6 +861,42 @@ fn fire_case(ctx: &TaskContext<'_>, table: &TimerTable, case: &TimerCase, now: u
     case.words.end_fire(generation_of(seen), next, |period| {
         (!given).then(|| table.derived_tolerance(period))
     });
+}
+
+/// A timer was unwound by a panic: the thread is marked with the number of that panic, a panic
+/// of the application (§3.24 « 1 bis »), then its departure ends. Given values, not the guard,
+/// so that the guard is never stored for it.
+#[cold]
+#[inline(never)]
+fn departure_unwound(table: &TimerTable, case: &TimerCase, seen: u64, due: u64, now: u64) {
+    crate::diagnostics::mark_application_panic();
+    end_departure(table, case, seen, due, now);
+}
+
+/// The departure of a timer, ended whatever way the timer leaves: on the return by the code
+/// after it, which marks the guard `returned`, so that a timer that returns runs what it ran
+/// before; unwound by a panic, by the guard as it falls, out of line. Atomic operations and a
+/// bounded wait only: nothing in it can panic.
+struct Departure<'a> {
+    table: &'a TimerTable,
+    case: &'a TimerCase,
+    /// The word of the case when the departure began.
+    seen: u64,
+    /// The due it fired for.
+    due: u64,
+    /// The time of the round.
+    now: u64,
+    /// Whether the timer returned.
+    returned: bool,
+}
+
+impl Drop for Departure<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        if !self.returned {
+            departure_unwound(self.table, self.case, self.seen, self.due, self.now);
+        }
+    }
 }
 
 #[cfg(test)]

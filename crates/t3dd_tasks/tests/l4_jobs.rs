@@ -831,7 +831,7 @@ fn a_blocking_step_without_workers_of_service_never_runs_on_a_frame_worker() {
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let ended = until(|| {
-            me.pump(NanoDuration(5_000_000));
+            assert!(me.pump(NanoDuration(5_000_000)).is_ok());
             ran.load(Ordering::Acquire) == BLOCKING_STEPS
         });
         drop(me);
@@ -943,7 +943,7 @@ fn a_blocking_step_posted_before_the_service_goes_is_never_left_waiting() {
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let ended = until(|| {
-            me.pump(NanoDuration(5_000_000));
+            assert!(me.pump(NanoDuration(5_000_000)).is_ok());
             ran.load(Ordering::Acquire) == 5
         });
         drop(me);

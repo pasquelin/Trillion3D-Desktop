@@ -109,6 +109,9 @@ pub(crate) struct Sleep {
     pub(crate) calibration: AtomicRefCell<Option<SpinCalibration>>,
     /// The ball the two workers of the calibration throw.
     ball: CacheAligned<AtomicU32>,
+    /// Tests only: the calls to `hand_over_time`, whether they woke anybody or not.
+    #[cfg(test)]
+    pub(crate) hand_overs: AtomicU64,
 }
 
 impl Sleep {
@@ -124,6 +127,8 @@ impl Sleep {
             wake_cost_ns: AtomicU64::new(0),
             calibration: AtomicRefCell::new(None),
             ball: CacheAligned(AtomicU32::new(BALL_IDLE)),
+            #[cfg(test)]
+            hand_overs: AtomicU64::new(0),
         }
     }
 
@@ -361,6 +366,8 @@ pub(crate) fn keeper_leaves(shared: &Shared, place: usize) {
 /// bit before its look at the deadline the same way: one of the two sees the other. `counted`:
 /// the caller counts among the searchers itself.
 pub(crate) fn hand_over_time(shared: &Shared, place: usize, counted: bool) {
+    #[cfg(test)]
+    shared.sleep.hand_overs.fetch_add(1, Ordering::Relaxed);
     fence(Ordering::SeqCst);
     if shared.sleep.deadline().is_some()
         && !shared.sleep.has_keeper()

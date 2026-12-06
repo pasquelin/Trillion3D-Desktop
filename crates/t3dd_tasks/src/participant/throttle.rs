@@ -197,6 +197,14 @@ const SIGN_NO: u8 = 1;
 /// Fixed (structure): the sign of the main thread says yes.
 const SIGN_YES: u8 = 2;
 
+/// Fixed (structure): the loop of the probe, in its byte: no calibration waits for a worker.
+const LENGTH_SETTLED: u8 = 0;
+/// Fixed (structure): a start that did not wait left the calibration of the loop to a worker
+/// of frame at rest.
+const LENGTH_ASKED: u8 = 1;
+/// Fixed (structure): a worker of frame calibrates the loop now.
+const LENGTH_TAKEN: u8 = 2;
+
 /// Fixed (structure): no measure runs, in the word of the epoch that runs.
 pub(crate) const NO_MEASURE: u64 = 0;
 /// The measure that ran is being read by the one that closed it.
@@ -297,6 +305,13 @@ pub(crate) struct LevelMeasure {
     /// Tests only: a closer is held at its point now.
     #[cfg(test)]
     held_close: AtomicBool,
+    /// Tests only: the pinger of the calibration of the spinning is held once it calibrated,
+    /// before it clears the roles, while this is set.
+    #[cfg(test)]
+    hold_calibration: AtomicBool,
+    /// Tests only: the pinger is held at its point now.
+    #[cfg(test)]
+    held_calibration: AtomicBool,
     /// Not before this instant, in `Nanos`.
     next_try: AtomicU64,
     /// The ratio measured, as bits; with `measured_present`.
@@ -326,6 +341,12 @@ pub(crate) struct Throttle {
     /// The probes judged slower than the factor, since the start: what an author reads to
     /// see the false alerts of a margin too low (§3.25 point 3, TM-3).
     probes_slow: AtomicU64,
+    /// Whether the calibration of the loop waits for a worker of frame at rest
+    /// (`LENGTH_SETTLED`, `LENGTH_ASKED`, `LENGTH_TAKEN`).
+    length: AtomicU8,
+    /// The calibrations of the loop made, for the tests that count them.
+    #[cfg(test)]
+    length_calibrations: AtomicU32,
     pub(crate) level: LevelMeasure,
 }
 
@@ -353,6 +374,9 @@ impl Throttle {
             main_sign: AtomicU8::new(SIGN_UNKNOWN),
             main_rereads: AtomicU64::new(0),
             probes_slow: AtomicU64::new(0),
+            length: AtomicU8::new(LENGTH_SETTLED),
+            #[cfg(test)]
+            length_calibrations: AtomicU32::new(0),
             level: LevelMeasure {
                 places: (0..participants.max(1))
                     .map(|_| AtomicRefCell::new(Vec::new()))
@@ -378,6 +402,10 @@ impl Throttle {
                 hold_close: AtomicBool::new(false),
                 #[cfg(test)]
                 held_close: AtomicBool::new(false),
+                #[cfg(test)]
+                hold_calibration: AtomicBool::new(false),
+                #[cfg(test)]
+                held_calibration: AtomicBool::new(false),
                 next_try: AtomicU64::new(0),
                 measured: AtomicU64::new(0),
                 measured_present: AtomicBool::new(false),
@@ -398,17 +426,28 @@ impl Throttle {
     }
 
     /// Takes new settings (`Scheduler::apply`), and the factor they give. A probe turned on
-    /// after the start is calibrated now, off the frame.
+    /// after the start is calibrated now, off the frame, on this thread — once the
+    /// calibration of the spinning ended, and when no worker is asked the loop: one
+    /// calibration, never with the spinning.
     pub(crate) fn configure(&self, shared: &Shared, config: ThrottleConfig) {
         *lock(&self.settings) = config;
         self.set_rhythm(&config);
-        let uncalibrated = {
+        // Asked or taken, the loop is left to the worker that will take it or takes it. The word
+        // is read first: a worker that settles it stored its reference before, so a settled word
+        // read here shows that reference too, and the loop is never calibrated twice.
+        let settled = self.length.load(Ordering::Acquire) == LENGTH_SETTLED;
+        let uncalibrated = settled && {
             let state = lock(&self.state);
             state.reference.is_none() && state.blocked != Some(ProbeBlocked::ClockTooCoarse)
         };
         if uncalibrated {
-            self.calibrate_length(shared);
-            self.reserve_places();
+            if shared.calibration_roles.load(Ordering::Acquire) == 0 {
+                self.calibrate_length(shared);
+                self.reserve_places();
+            } else {
+                // The spinning is calibrated now: the loop after it, by a worker at rest.
+                self.ask_length();
+            }
         }
         self.refresh_factor(shared);
     }
@@ -467,12 +506,16 @@ impl Throttle {
         }
     }
 
-    /// Calibrates the length of the loop, off the frame: at start on the starting thread, or
-    /// when the probe is turned on.
+    /// Calibrates the length of the loop, off the frame and never with the calibration of the
+    /// spinning: at start on the starting thread — on a worker of frame at rest, for a start
+    /// that did not wait (`settle_length`) —, or when the probe is turned on, on the thread
+    /// that applies the settings — on a worker of frame at rest, the spinning calibrated then.
     pub(crate) fn calibrate_length(&self, shared: &Shared) {
         if !self.on.load(Ordering::Relaxed) {
             return;
         }
+        #[cfg(test)]
+        self.length_calibrations.fetch_add(1, Ordering::Relaxed);
         let config = self.settings();
         let rule = ProbeLengthRule {
             min_resolution_multiple: config.min_resolution_multiple,
@@ -486,6 +529,47 @@ impl Throttle {
             Ok(length) => state.reference = Some(ProbeReference::new(length)),
             Err(blocked) => state.blocked = Some(blocked),
         }
+    }
+
+    /// Leaves the calibration of the loop to a worker of frame at rest (`settle_length`), never
+    /// with the calibration of the spinning: a start that did not wait, or settings applied
+    /// while the spinning is calibrated. The probe off, nothing is asked — the read of `on`
+    /// that `calibrate_length` makes —, and the loop stays settled; a loop already asked or
+    /// taken is asked no second time.
+    pub(crate) fn ask_length(&self) {
+        if !self.on.load(Ordering::Relaxed) {
+            return;
+        }
+        let _already_asked_or_taken = self.length.compare_exchange(
+            LENGTH_SETTLED,
+            LENGTH_ASKED,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
+    }
+
+    /// A worker of frame at rest calibrates the loop left to it, once the calibration of the
+    /// spinning ended: one worker, once, the places of the measure reserved after it. Called
+    /// by `maybe_probe` only, once the time of the probe came and no image is in flight: off
+    /// the frame, a rest during an image leaves it to a later one.
+    fn settle_length(&self, shared: &Shared) {
+        if shared.calibration_roles.load(Ordering::Acquire) != 0
+            || self
+                .length
+                .compare_exchange(
+                    LENGTH_ASKED,
+                    LENGTH_TAKEN,
+                    Ordering::AcqRel,
+                    Ordering::Relaxed,
+                )
+                .is_err()
+        {
+            return;
+        }
+        self.calibrate_length(shared);
+        self.reserve_places();
+        self.refresh_factor(shared);
+        self.length.store(LENGTH_SETTLED, Ordering::Release);
     }
 
     /// The best duration of the loop seen: the reference.
@@ -508,6 +592,15 @@ impl Throttle {
         let now = shared.clock.now();
         let next = self.next_at.load(Ordering::Relaxed);
         if now.0 < next || shared.frame_in_flight() {
+            return;
+        }
+        // The loop left to a worker is calibrated first; until then, no probe: it has no
+        // reference. Read once the time of the probe came only — once per interval in the
+        // steady state, never at each rest —, and before the interval is taken: a rest that
+        // settles the loop, or cannot yet, leaves `next_at` as it was, so that the next rest
+        // tries again.
+        if self.length.load(Ordering::Acquire) != LENGTH_SETTLED {
+            self.settle_length(shared);
             return;
         }
         let interval = self.interval_ns.load(Ordering::Relaxed);
@@ -687,6 +780,16 @@ impl Throttle {
             let topology = lock(&shared.topology);
             !topology.capacities_given() && topology.levels_in_use() > 1
         }
+    }
+
+    /// Tests only: the point of the pinger between its calibration of the spinning and the
+    /// clearing of the roles (`calibrate`).
+    #[cfg(test)]
+    pub(crate) fn hold_calibration_point(&self) {
+        crate::participant::worker::tests::hold_at_point(
+            &self.level.hold_calibration,
+            &self.level.held_calibration,
+        );
     }
 
     /// Asks a measure again (a reread changed a fact): it runs when nothing is in flight.
@@ -873,6 +976,13 @@ impl Throttle {
     pub(crate) fn maybe_launch(&self, shared: &Shared) {
         let level = &self.level;
         if !level.pending.load(Ordering::Acquire) {
+            return;
+        }
+        // The calibration of the spinning first, then the loop the measure plays, then the
+        // measure, never together.
+        if shared.calibration_roles.load(Ordering::Acquire) != 0
+            || self.length.load(Ordering::Acquire) != LENGTH_SETTLED
+        {
             return;
         }
         let now = shared.clock.now();
@@ -1097,15 +1207,20 @@ mod tests {
 
 #[cfg(test)]
 mod measure_tests {
-    use core::sync::atomic::Ordering;
+    use core::sync::atomic::{AtomicBool, Ordering};
     use core::time::Duration;
+    use std::sync::{Arc, Mutex};
 
     use t3dd_base::NanoDuration;
 
-    use super::lock;
+    use super::{LENGTH_ASKED, LENGTH_SETTLED, lock};
+    use crate::fixed::TaskTraits;
     use crate::participant::worker::tests::until;
-    use crate::participant::{Scheduler, SchedulerConfig, TaskError, given_machine};
-    use crate::threads::NoThreads;
+    use crate::participant::{
+        Count, Scheduler, SchedulerConfig, TaskError, ThrottleConfig, given_machine,
+    };
+    use crate::queue::Band;
+    use crate::threads::{NativeThreads, NoThreads, ThreadProvider};
 
     /// A scheduler without threads on two levels, whose measures last `window`. The window is
     /// given to the measure itself, after the start: a window of no length, or longer than
@@ -1410,6 +1525,347 @@ mod measure_tests {
         assert!(
             report.started_ns.is_some() && report.ended_ns.is_some(),
             "{report:?}"
+        );
+        Ok(())
+    }
+
+    /// The threads of the system, each body held until `go`; whether the caller may block is
+    /// given.
+    struct HeldThreads {
+        go: Arc<AtomicBool>,
+        caller_may_block: bool,
+    }
+
+    impl ThreadProvider for HeldThreads {
+        fn spawn(
+            &self,
+            name: &str,
+            stack_bytes: usize,
+            body: Box<dyn FnOnce() + Send>,
+        ) -> Result<(), TaskError> {
+            let go = Arc::clone(&self.go);
+            NativeThreads.spawn(
+                name,
+                stack_bytes,
+                Box::new(move || {
+                    // Past the bound, the body runs anyway: a worker held for good would hold
+                    // the stop that ends the test.
+                    let _ = until(|| go.load(Ordering::Acquire));
+                    body();
+                }),
+            )
+        }
+
+        fn max_threads(&self) -> u32 {
+            NativeThreads.max_threads()
+        }
+
+        fn caller_may_block(&self) -> bool {
+            self.caller_may_block
+        }
+    }
+
+    /// Two workers of frame, none of service, the probe on (it is by default).
+    fn two_of_frame() -> SchedulerConfig {
+        SchedulerConfig {
+            frame_workers: Count::Set(2),
+            service_workers: Count::Set(0),
+            ..SchedulerConfig::default()
+        }
+    }
+
+    /// A task of a first scheduler starts a second, on two levels without their capacities, the
+    /// probe on, whose workers are held until the start returned: the start waits for none of
+    /// them and returns; the measure of the ratio is asked, then played by the workers at rest
+    /// and read, its end said.
+    #[test]
+    fn a_scheduler_started_inside_a_task_returns_and_measures_later() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 2), ("Efficiency", 2)])?;
+        let first = Scheduler::start(&two_of_frame(), &topology)?;
+        let go = Arc::new(AtomicBool::new(false));
+        let started = Arc::new(Mutex::new(None));
+        let (held, noted) = (Arc::clone(&go), Arc::clone(&started));
+        let inner = topology.clone();
+        first.spawn_boxed(
+            Band::Frame,
+            TaskTraits::default(),
+            Box::new(move |_| {
+                let provider = HeldThreads {
+                    go: held,
+                    caller_may_block: true,
+                };
+                let second = Scheduler::start_with(&two_of_frame(), &inner, Box::new(provider));
+                if let Ok(mut started) = noted.lock() {
+                    *started = Some(second);
+                }
+            }),
+        )?;
+        assert!(
+            until(|| lock(&started).is_some()),
+            "the start inside a task never returned"
+        );
+        let Some(second) = lock(&started).take() else {
+            panic!("the start was taken");
+        };
+        let second = second?;
+        let report = crate::diagnostics::topology_of(&second).level_measure;
+        go.store(true, Ordering::Release);
+        assert!(report.remeasure_pending, "{report:?}");
+        assert!(
+            until(|| crate::diagnostics::topology_of(&second)
+                .level_measure
+                .ended_ns
+                .is_some()),
+            "the measure was never read"
+        );
+        Ok(())
+    }
+
+    /// A start that did not wait asks the measure while the calibration of the spinning runs
+    /// between its two workers of frame: held between the calibration and the clearing of its
+    /// roles, the pinger keeps the measure from launching — a worker at rest that finds it
+    /// asked does not launch it —; let go, the measure launches.
+    #[test]
+    fn a_measure_asked_at_a_start_that_did_not_wait_never_runs_with_the_calibration()
+    -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 2), ("Efficiency", 2)])?;
+        let go = Arc::new(AtomicBool::new(false));
+        let provider = HeldThreads {
+            go: Arc::clone(&go),
+            caller_may_block: false,
+        };
+        let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        let level = &throttle.level;
+        assert!(throttle.remeasure_pending(), "the start asked no measure");
+        level.hold_calibration.store(true, Ordering::Release);
+        go.store(true, Ordering::Release);
+        let held = until(|| level.held_calibration.load(Ordering::Acquire));
+        throttle.maybe_launch(shared);
+        let launched_held = lock(&level.report).launched;
+        level.hold_calibration.store(false, Ordering::Release);
+        assert!(held, "the pinger never came to its point");
+        assert_eq!(launched_held, 0, "the measure ran with the calibration");
+        assert!(
+            until(|| lock(&level.report).launched > 0),
+            "the measure never launched"
+        );
+        Ok(())
+    }
+
+    /// A start that did not wait leaves the loop of the probe to a worker of frame at rest,
+    /// once the calibration of the spinning between its two workers of frame ended: it returns
+    /// with the loop not calibrated; held between the calibration and the clearing of its
+    /// roles, the pinger keeps it so — a worker at rest that finds it asked does not calibrate
+    /// it —; let go, the loop is calibrated.
+    #[test]
+    fn the_loop_of_a_start_that_did_not_wait_is_never_calibrated_with_the_spinning()
+    -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let go = Arc::new(AtomicBool::new(false));
+        let provider = HeldThreads {
+            go: Arc::clone(&go),
+            caller_may_block: false,
+        };
+        let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        let level = &throttle.level;
+        let calibrated_at_start = throttle.reference().is_some();
+        level.hold_calibration.store(true, Ordering::Release);
+        go.store(true, Ordering::Release);
+        let held = until(|| level.held_calibration.load(Ordering::Acquire));
+        throttle.maybe_probe(shared, 0);
+        let calibrated_held = throttle.reference().is_some();
+        level.hold_calibration.store(false, Ordering::Release);
+        assert!(
+            !calibrated_at_start,
+            "the start calibrated the loop with the spinning"
+        );
+        assert!(held, "the pinger never came to its point");
+        assert!(
+            !calibrated_held,
+            "the loop was calibrated with the spinning"
+        );
+        assert!(
+            until(|| throttle.reference().is_some()),
+            "the loop was never calibrated"
+        );
+        Ok(())
+    }
+
+    /// A start that did not wait leaves the loop of the probe to a worker of frame at rest:
+    /// while an image is in flight — a run of a frame band open —, no rest calibrates it, the
+    /// calibration of the spinning ended or not; the image over, the next rest does.
+    #[test]
+    fn the_loop_of_a_start_that_did_not_wait_is_never_calibrated_during_an_image()
+    -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let go = Arc::new(AtomicBool::new(false));
+        let provider = HeldThreads {
+            go: Arc::clone(&go),
+            caller_may_block: false,
+        };
+        let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        shared.runs_open.fetch_add(1, Ordering::AcqRel);
+        go.store(true, Ordering::Release);
+        let spun = until(|| shared.calibration_roles.load(Ordering::Acquire) == 0);
+        throttle.maybe_probe(shared, 0);
+        let calibrated_in_flight = throttle.reference().is_some();
+        shared.runs_open.fetch_sub(1, Ordering::AcqRel);
+        assert!(spun, "the calibration of the spinning never ended");
+        assert!(
+            !calibrated_in_flight,
+            "the loop was calibrated during an image"
+        );
+        // A worker at rest may have taken it first: its calibration is waited for.
+        throttle.maybe_probe(shared, 0);
+        assert!(
+            until(|| throttle.reference().is_some()),
+            "the loop was not calibrated at a rest after the image"
+        );
+        Ok(())
+    }
+
+    /// `config`, the probe off.
+    fn probe_off(mut config: SchedulerConfig) -> SchedulerConfig {
+        config.throttle.probe = false;
+        config
+    }
+
+    /// The settings in force of `throttle`, the probe on.
+    fn probe_on(throttle: &super::Throttle) -> ThrottleConfig {
+        ThrottleConfig {
+            probe: true,
+            ..throttle.settings()
+        }
+    }
+
+    /// Whether the loop of `throttle` is in the state `word` of its byte.
+    fn loop_is(throttle: &super::Throttle, word: u8) -> bool {
+        throttle.length.load(Ordering::Acquire) == word
+    }
+
+    /// A start that did not wait, the probe off, asks no loop of its workers: once they are
+    /// let go and the calibration of the spinning ended, settings that turn the probe on
+    /// calibrate the loop on the thread that applies them, before they return.
+    #[test]
+    fn a_probe_turned_on_after_a_start_that_did_not_wait_calibrates_its_loop_at_once()
+    -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let provider = HeldThreads {
+            go: Arc::new(AtomicBool::new(true)),
+            caller_may_block: false,
+        };
+        let scheduler =
+            Scheduler::start_with(&probe_off(two_of_frame()), &topology, Box::new(provider))?;
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        assert!(
+            until(|| shared.calibration_roles.load(Ordering::Acquire) == 0),
+            "the calibration of the spinning never ended"
+        );
+        throttle.configure(shared, probe_on(throttle));
+        assert!(
+            throttle.reference().is_some(),
+            "the probe turned on had no loop calibrated as its settings returned"
+        );
+        Ok(())
+    }
+
+    /// The same start, its workers held, so that the calibration of the spinning is still to
+    /// do: settings that turn the probe on leave the loop to a worker of frame — no reference
+    /// as they return, the loop asked —; the workers let go, the loop is calibrated after the
+    /// spinning — held between the calibration and the clearing of its roles, the pinger keeps
+    /// it so —, and once.
+    #[test]
+    fn a_probe_turned_on_during_the_spinning_leaves_its_loop_to_a_worker() -> Result<(), TaskError>
+    {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let go = Arc::new(AtomicBool::new(false));
+        let provider = HeldThreads {
+            go: Arc::clone(&go),
+            caller_may_block: false,
+        };
+        let scheduler =
+            Scheduler::start_with(&probe_off(two_of_frame()), &topology, Box::new(provider))?;
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        let level = &throttle.level;
+        throttle.configure(shared, probe_on(throttle));
+        let calibrated_at_return = throttle.reference().is_some();
+        let asked = loop_is(throttle, LENGTH_ASKED);
+        level.hold_calibration.store(true, Ordering::Release);
+        go.store(true, Ordering::Release);
+        let held = until(|| level.held_calibration.load(Ordering::Acquire));
+        throttle.maybe_probe(shared, 0);
+        let calibrated_held = throttle.reference().is_some();
+        level.hold_calibration.store(false, Ordering::Release);
+        assert!(
+            !calibrated_at_return,
+            "the settings calibrated the loop with the spinning still to do"
+        );
+        assert!(asked, "the settings left the loop to no worker");
+        assert!(held, "the pinger never came to its point");
+        assert!(
+            !calibrated_held,
+            "the loop was calibrated with the spinning"
+        );
+        assert!(
+            until(|| loop_is(throttle, LENGTH_SETTLED) && throttle.reference().is_some()),
+            "the loop was never calibrated"
+        );
+        assert_eq!(
+            throttle.length_calibrations.load(Ordering::Relaxed),
+            1,
+            "the loop was not calibrated once"
+        );
+        Ok(())
+    }
+
+    /// A start that did not wait, the probe on, leaves the loop to its one worker of frame —
+    /// no spinning to calibrate between two —, held: settings applied meanwhile leave the
+    /// loop asked and calibrate nothing; the worker let go calibrates it, once.
+    #[test]
+    fn a_setting_applied_while_the_loop_is_asked_leaves_it_to_a_worker() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let go = Arc::new(AtomicBool::new(false));
+        let provider = HeldThreads {
+            go: Arc::clone(&go),
+            caller_may_block: false,
+        };
+        let config = SchedulerConfig {
+            frame_workers: Count::Set(1),
+            ..two_of_frame()
+        };
+        let scheduler = Scheduler::start_with(&config, &topology, Box::new(provider))?;
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        let asked_at_start = loop_is(throttle, LENGTH_ASKED);
+        throttle.configure(shared, throttle.settings());
+        let calibrated_at_return = throttle.reference().is_some();
+        let asked_at_return = loop_is(throttle, LENGTH_ASKED);
+        go.store(true, Ordering::Release);
+        assert!(asked_at_start, "the start left the loop to no worker");
+        assert!(
+            !calibrated_at_return,
+            "the settings calibrated the loop left to a worker"
+        );
+        assert!(
+            asked_at_return,
+            "the settings took the loop from the worker"
+        );
+        assert!(
+            until(|| loop_is(throttle, LENGTH_SETTLED) && throttle.reference().is_some()),
+            "the worker never calibrated the loop"
+        );
+        assert_eq!(
+            throttle.length_calibrations.load(Ordering::Relaxed),
+            1,
+            "the loop was not calibrated once"
         );
         Ok(())
     }

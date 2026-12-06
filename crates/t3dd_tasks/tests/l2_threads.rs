@@ -74,8 +74,10 @@ fn zero_worker_threads_run_everything_on_caller() {
             Some(TaskError::BlockingWithoutWorker)
         );
         let report = me.pump(NanoDuration(u64::MAX));
-        assert!(report.idle);
-        assert_eq!(report.ran, 81);
+        assert_eq!(
+            report.map(|report| (report.idle, report.ran)),
+            Ok((true, 81))
+        );
         assert_eq!(me.wait_task(boxed)?, WaitReport::Done);
         let caller = std::thread::current().id();
         let ran = RAN_ON.lock().map(|ran| ran.clone()).unwrap_or_default();
@@ -392,7 +394,7 @@ fn a_value_per_participant_reduces_exactly() {
             me.spawn_fixed(&ADD_ONE, TaskPayload::default(), Band::Frame)?;
         }
         assert!(until(|| {
-            me.pump(NanoDuration(1_000_000));
+            assert!(me.pump(NanoDuration(1_000_000)).is_ok());
             scheduler.status().pool_in_use == 0
         }));
         if let Ok(mut slot) = ADD_ONE_LOCAL.lock() {
@@ -1580,8 +1582,8 @@ fn wait_inside_task_refused() {
         };
         scheduler.spawn_fixed_to(id, &WAIT_FROM_TASK, TaskPayload::default(), Band::Frame)?;
         // The task runs here, and gives the hand back while the task waited for is still held.
-        let ran = me.pump(NanoDuration(u64::MAX)).ran;
-        assert_eq!(ran, 1);
+        let ran = me.pump(NanoDuration(u64::MAX)).map(|report| report.ran);
+        assert_eq!(ran, Ok(1));
         assert_eq!(WAITED.take(), Some(Err(TaskError::WaitInsideTask)));
         assert!(!scheduler.is_finished(held));
         // No thread slept, none was attached by a task: the two attachments of the test only.
@@ -1692,7 +1694,10 @@ fn wait_inside_timer_task_refused() {
             &WAIT_FROM_TASK,
             TaskPayload::default(),
         );
-        assert!(me.pump(NanoDuration(u64::MAX)).ran >= 1);
+        assert!(
+            me.pump(NanoDuration(u64::MAX))
+                .is_ok_and(|report| report.ran >= 1)
+        );
         assert_eq!(WAITED.take(), Some(Err(TaskError::WaitInsideTask)));
         assert!(!scheduler.is_finished(held));
         assert_eq!(scheduler.status().counter(Counter::BlockingWaits), 0);
@@ -1784,6 +1789,11 @@ fn a_caught_panic_leaves_no_task_running() {
             me.pump(NanoDuration(u64::MAX))
         }));
         assert!(pumped.is_err(), "the task did not panic");
+        assert_eq!(
+            scheduler.status().pool_in_use,
+            0,
+            "its slot of the reserve came back"
+        );
         let after = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), Box::new(|_| {}))?;
         assert_eq!(second.wait_task(after), Ok(WaitReport::Done));
         Ok::<(), TaskError>(())

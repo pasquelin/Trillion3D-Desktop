@@ -978,6 +978,16 @@ pub struct TaskSettings {
               takes_effect = reload(host, reason = "the table of the lanes is made at start"))]
     pub max_lanes: u32,
 
+    /// The most elements the queue of a lane may hold, all reserved when it opens: a lane
+    /// asked larger is refused (`task.lane_too_large`), before anything is allocated. Taken by
+    /// the lanes opened after a change; a lane open keeps its queue. The address space of the
+    /// target may bound lower.
+    #[reflect(range(1..=4294967295), unit = "count(elements)")]
+    #[setting(default = 1048576, machine = none,
+              origin = "reasoning: the queue of a lane is reserved whole when it opens; a million elements waiting is past the use of a module, the lanes of the repository asking 1 to 64",
+              sources = "project", writer = author)]
+    pub max_lane_capacity: u32,
+
     /// The class of the service family: with slower levels, economy for a host that plays no
     /// image, idle under macOS for one that plays images (TM-1), economy on the other systems;
     /// standard on one level.
@@ -2489,6 +2499,7 @@ impl TaskSettingSets {
             graph: self.graph_config(),
             lanes: LaneConfig {
                 max_lanes: task.max_lanes,
+                max_lane_capacity: task.max_lane_capacity,
             },
             timers: TimerConfig {
                 max_timers: task.max_timers,
