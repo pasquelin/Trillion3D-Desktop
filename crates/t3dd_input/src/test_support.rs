@@ -1,7 +1,11 @@
 //! What the tests of the crate share.
 
+use t3dd_base::Nanos;
 use t3dd_tasks::{Count, Scheduler, SchedulerConfig};
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+
+use crate::record::InputRecord;
+use crate::ring::InputRings;
 
 /// What a test gives back: a failure is said by its message.
 pub(crate) type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -29,4 +33,11 @@ pub(crate) fn threads_only_scheduler() -> Outcome<Scheduler> {
     config.service_workers = Count::Set(0);
     config.max_participants = Count::Set(*t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_RANGE.start());
     Ok(Scheduler::start(&config, &given_machine(2)?)?)
+}
+
+/// Every record a drain of `rings` at `now` hands over.
+pub(crate) fn drained(rings: &mut InputRings, now: u64) -> Vec<InputRecord> {
+    let mut seen = Vec::new();
+    rings.drain(Nanos(now), &mut |record| seen.push(*record));
+    seen
 }

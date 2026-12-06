@@ -1785,7 +1785,7 @@ mod tests {
         InputKind, InputRecord, NO_WINDOW, RecordFlags, TEXT_PIECE_BYTES, TouchPhase,
     };
     use crate::settings::Background;
-    use crate::test_support::Outcome;
+    use crate::test_support::{Outcome, drained};
 
     /// Rings of `records` records over a board of four slots.
     fn rings(records: usize, max_skew_ms: u32) -> Outcome<InputRings> {
@@ -1821,13 +1821,6 @@ mod tests {
 
     fn at(ns: u64) -> EventTime {
         EventTime::received(Nanos(ns))
-    }
-
-    /// Every record a drain hands over.
-    fn drained(rings: &mut InputRings, now: u64) -> Vec<InputRecord> {
-        let mut seen = Vec::new();
-        rings.drain(Nanos(now), &mut |record| seen.push(*record));
-        seen
     }
 
     fn key(
