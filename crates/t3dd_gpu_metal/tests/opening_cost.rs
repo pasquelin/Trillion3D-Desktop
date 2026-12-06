@@ -6,9 +6,13 @@
 //! `gpu.objects.*` and `gpu.table.resource_slots` at their low bound, each in a fresh process; (4)
 //! at the defaults, each opening right after the closing of the one before, in one process (under
 //! the purge delay of mimalloc). The first two agree within the noise (twice the larger
-//! interquartile range, DEC-103): what an opening costs follows the objects made, never the
-//! capacity. The times are said on the error output, for the report of the lot. Measured without
-//! debug assertions, in the step `bridge-alloc`.
+//! interquartile range, DEC-103), past one allowance alone: what an opening costs follows the
+//! objects made, never the capacity, but for the empty objects the flat table of the boundary
+//! writes at its opening, one pointer per place (`docs/design/gpu.md` amendment 33, DEC-306). The
+//! allowance is measured on the machine, not written: the median of twenty writes, each in a fresh
+//! process, of as many places of 8 bytes as the boundary's table holds more at the defaults than
+//! at the low bound, its spread counted in the noise. The times are said on the error output, for
+//! the report of the lot. Measured without debug assertions, in the step `bridge-alloc`.
 #![cfg(any(
     target_os = "macos",
     target_os = "ios",
@@ -18,12 +22,40 @@
 
 mod opening;
 
-use opening::{OPENINGS, Series, child_opening, fresh_series, metal_system, spread, timed_opening};
+use opening::{
+    OPENINGS, PLACES, Series, child_opening, fresh_runs, fresh_series, metal_system, spread,
+    timed_opening,
+};
+use t3dd_gpu::{AdapterId, GpuSystem};
 
 t3dd_alloc::install_engine_allocator!(mimalloc);
 
 /// The name of the test, which its children run.
 const TEST: &str = "opening_cost_follows_the_objects_made";
+
+/// The places of the table of the native objects of the boundary under `series`: the sum of the
+/// five limits of `gpu.objects.*` as the device of `adapter` resolves them (the capacity the
+/// boundary's `OpenOptions` receive).
+fn boundary_places(system: &mut GpuSystem, adapter: AdapterId, series: Series) -> usize {
+    let options = series.options();
+    let device = system
+        .open(adapter, &options)
+        .unwrap_or_else(|error| panic!("the device opens: {error:?}"));
+    let sizes = options
+        .objects
+        .sizes(device.capabilities().profile())
+        .unwrap_or_else(|error| panic!("the sizes of {series:?}: {error:?}"));
+    [
+        sizes.max_buffers,
+        sizes.max_textures,
+        sizes.max_pipelines,
+        sizes.max_accels,
+        sizes.max_heaps,
+    ]
+    .into_iter()
+    .map(|limit| usize::try_from(limit).unwrap_or(usize::MAX))
+    .fold(0, usize::saturating_add)
+}
 
 #[test]
 #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
@@ -48,6 +80,10 @@ fn opening_cost_follows_the_objects_made() {
         eprintln!("skipped: no adapter of this machine meets the floor");
         return;
     };
+    let more_places = boundary_places(&mut system, adapter, Series::Defaults)
+        .saturating_sub(boundary_places(&mut system, adapter, Series::LowObjects));
+    let mut written = fresh_runs(TEST, PLACES, &more_places.to_string())
+        .unwrap_or_else(|| panic!("a child that writes places is never skipped"));
     let defaults = Series::Defaults.options();
     let mut fourth: Vec<_> = (0..OPENINGS)
         .map(|_| timed_opening(&mut system, adapter, &defaults))
@@ -56,17 +92,20 @@ fn opening_cost_follows_the_objects_made() {
     let (second_median, second_range) = spread(&mut second);
     let (third_median, third_range) = spread(&mut third);
     let (fourth_median, fourth_range) = spread(&mut fourth);
-    let noise = 2 * first_range.max(second_range);
+    let (written_median, written_range) = spread(&mut written);
+    let noise = 2 * first_range.max(second_range).max(written_range);
     eprintln!(
         "an opening and a closing of the layer's device under mimalloc, median (interquartile \
          range): (1) defaults, fresh process {first_median:?} ({first_range:?}); (2) gpu.objects.* \
          low, fresh process {second_median:?} ({second_range:?}); (3) gpu.objects.* and \
          gpu.table.resource_slots low, fresh process {third_median:?} ({third_range:?}); (4) \
-         defaults, reopened in one process {fourth_median:?} ({fourth_range:?}); noise of (1) and \
-         (2) {noise:?}"
+         defaults, reopened in one process {fourth_median:?} ({fourth_range:?}); the allowance, \
+         {more_places} places of the boundary written in a fresh process, {written_median:?} \
+         ({written_range:?}); noise {noise:?}"
     );
     assert!(
-        first_median <= second_median + noise,
-        "the opening follows the capacity: {first_median:?} against {second_median:?}"
+        first_median <= second_median + written_median + noise,
+        "the opening follows the capacity: {first_median:?} against {second_median:?} and the \
+         allowance {written_median:?}"
     );
 }

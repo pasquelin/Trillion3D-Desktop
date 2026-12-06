@@ -4825,8 +4825,13 @@ pub(crate) mod tests {
     /// amendment 20 line 9 (b)): the time of an opening then a closing of a device whose
     /// `gpu.objects.*` are at their defaults is, at the median of 20, no more than that of a device
     /// whose `gpu.objects.*` are at their low bound, past the noise of DEC-103 (twice the larger
-    /// interquartile range of the two series): the capacity is a reserve of names, never made.
-    /// The medians and the ranges are said, for the report. Run in the step `bridge-alloc` of
+    /// interquartile range of the series) and one allowance alone: the empty objects the flat
+    /// table writes at the opening, one pointer per place (`docs/design/gpu.md` amendment 33,
+    /// DEC-306). The allowance is measured, in turn with the openings: the median of twenty
+    /// makings and closings of the table itself, of as many places as it holds more at the
+    /// defaults, its spread counted in the noise. Anything else that follows the capacity still fails: the
+    /// capacity is a reserve of names, never made. The medians and the ranges are said, for the
+    /// report. Run in the step `bridge-alloc` of
     /// `tools/check.sh`, without debug assertions, as a game shipped. Faults seen failing, at the
     /// chunks of the table before it was flat: every chunk of the table made at the opening;
     /// flat, each place of an object let go at the closing.
@@ -4837,6 +4842,9 @@ pub(crate) mod tests {
         const OPENINGS: usize = 20;
         /// The low bound of each of `gpu.objects.*` (`docs/design/gpu.md` §9).
         const LOW_BOUND: usize = 64;
+        /// The snapshots of the epochs of the table timed for the allowance: any count, the table
+        /// names none.
+        const SNAPSHOTS_OF_A_TABLE: usize = 8;
         /// The defaults of `gpu.objects.max_pipelines` and `.max_accels` (§9).
         const DEFAULT_PIPELINES: usize = 65_536;
         /// The default of `gpu.objects.max_heaps`, the budget over the size of a block: the
@@ -4876,10 +4884,22 @@ pub(crate) mod tests {
             drop(open(adapter.registry_id, options).must());
             began.elapsed()
         };
-        let (mut low_times, mut default_times) = (Vec::new(), Vec::new());
+        let places = |options: &OpenOptions| ObjectCounts::new(options).capacity().must();
+        let more_places = places(&defaults) - places(&low);
+        let table_epochs = crate::epoch::tests::epochs(1, SNAPSHOTS_OF_A_TABLE);
+        let written = || {
+            let began = std::time::Instant::now();
+            let table: NativeTable<NativeObject> =
+                NativeTable::new(Arc::clone(&table_epochs), more_places).must();
+            drop(core::hint::black_box(table));
+            began.elapsed()
+        };
+        let (mut low_times, mut default_times, mut written_times) =
+            (Vec::new(), Vec::new(), Vec::new());
         for _ in 0..OPENINGS {
             low_times.push(timed(&low));
             default_times.push(timed(&defaults));
+            written_times.push(written());
         }
         // The median and the interquartile range of a series.
         let spread = |times: &mut Vec<Duration>| {
@@ -4889,15 +4909,18 @@ pub(crate) mod tests {
         };
         let (low_median, low_range) = spread(&mut low_times);
         let (default_median, default_range) = spread(&mut default_times);
-        let noise = 2 * low_range.max(default_range);
+        let (written_median, written_range) = spread(&mut written_times);
+        let noise = 2 * low_range.max(default_range).max(written_range);
         eprintln!(
             "an opening and a closing: {default_median:?} at the defaults (range \
-             {default_range:?}), {low_median:?} at the low bound (range {low_range:?}), noise \
-             {noise:?}"
+             {default_range:?}), {low_median:?} at the low bound (range {low_range:?}); the \
+             allowance, a table of {more_places} places made and closed, {written_median:?} (range \
+             {written_range:?}); noise {noise:?}"
         );
         assert!(
-            default_median <= low_median + noise,
-            "the opening follows the capacity: {default_median:?} against {low_median:?}"
+            default_median <= low_median + written_median + noise,
+            "the opening follows the capacity: {default_median:?} against {low_median:?} and the \
+             allowance {written_median:?}"
         );
     }
 

@@ -3,7 +3,9 @@
 //! (the layer, the realization and the boundary together), timed, each in a fresh process when the
 //! series asks it. The test relaunches its own binary, on its own name, with the series in the
 //! variable `T3DD_OPENING_SERIES`: the child opens and closes once and says its time on its
-//! output.
+//! output. With the variable `T3DD_OPENING_PLACES` instead, the child writes as many places of 8
+//! bytes as the table of the boundary writes empty objects at its opening, frees them, and says
+//! that time: the allowance of `docs/design/gpu.md` amendment 33 (DEC-306).
 
 use core::time::Duration;
 use std::process::Command;
@@ -18,6 +20,12 @@ use t3dd_gpu::{
 pub const OPENINGS: usize = 20;
 /// The variable that makes a run of the test a child: the series it opens once.
 const CHILD: &str = "T3DD_OPENING_SERIES";
+/// The variable that makes a run of the test a child that writes places: how many.
+pub const PLACES: &str = "T3DD_OPENING_PLACES";
+/// Fixed (test): what each place written by [`write_places`] holds: not zero, so that the
+/// allocator cannot give the memory already zeroed without writing it, as the boundary's empty
+/// objects are written one by one.
+const PLACE_FILL: u64 = u64::MAX;
 /// What the child writes before its time, in nanoseconds.
 const SAID: &str = "opening-and-closing-ns ";
 /// What the child writes on a machine without an adapter at the floor.
@@ -97,8 +105,26 @@ pub fn timed_opening(
     began.elapsed()
 }
 
-/// When this run is a child: opens and closes once, says the time, and gives true.
+/// Writes `places` places of 8 bytes, one pointer each as the boundary writes its empty objects
+/// (`docs/design/gpu.md` amendment 26 line 4 (e)), in a memory asked now, then frees them: the
+/// time of both.
+pub fn write_places(places: usize) -> Duration {
+    let began = Instant::now();
+    let written = std::hint::black_box(vec![PLACE_FILL; places]);
+    drop(written);
+    began.elapsed()
+}
+
+/// When this run is a child: opens and closes once, or writes the places asked, says the time,
+/// and gives true.
 pub fn child_opening() -> bool {
+    if let Some(places) = std::env::var(PLACES)
+        .ok()
+        .and_then(|places| places.parse::<usize>().ok())
+    {
+        println!("{SAID}{}", write_places(places).as_nanos());
+        return true;
+    }
     let Ok(name) = std::env::var(CHILD) else {
         return false;
     };
@@ -116,6 +142,13 @@ pub fn child_opening() -> bool {
 /// The times of `series`, each opening in a fresh process: the binary of this test relaunched on
 /// the test `test`. `None` on a machine without an adapter at the floor.
 pub fn fresh_series(test: &str, series: Series) -> Option<Vec<Duration>> {
+    fresh_runs(test, CHILD, series.name())
+}
+
+/// The times of twenty children, the binary of this test relaunched on the test `test` with the
+/// variable `variable` at `value`. `None` if a child says the machine has no adapter at the
+/// floor.
+pub fn fresh_runs(test: &str, variable: &str, value: &str) -> Option<Vec<Duration>> {
     let binary =
         std::env::current_exe().unwrap_or_else(|error| panic!("the binary of the test: {error}"));
     let mut times = Vec::with_capacity(OPENINGS);
@@ -128,13 +161,13 @@ pub fn fresh_series(test: &str, series: Series) -> Option<Vec<Duration>> {
                 "--nocapture",
                 "--test-threads=1",
             ])
-            .env(CHILD, series.name())
+            .env(variable, value)
             .output()
             .unwrap_or_else(|error| panic!("the child runs: {error}"));
         let said = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success(),
-            "the child of {series:?}: {said}\n{}",
+            "the child {variable}={value}: {said}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
         if said.contains(SKIPPED) {
