@@ -1270,7 +1270,7 @@ mod tests {
             body.contains("rect.right() - paint.p(theme::GUTTER) - button"),
             "the settings end the header, a gutter in"
         );
-        let icons = include_str!("../../../crates/t3dd_controls/src/icons.rs");
+        let icons = include_str!("../../t3dd_controls/src/icons.rs");
         assert!(!icons.contains("Fullscreen"), "no glyph of the full screen");
         let labels = include_str!("labels.rs");
         assert!(!labels.contains("Fullscreen"), "no words of its button");

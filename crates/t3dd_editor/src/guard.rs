@@ -45,7 +45,7 @@ const ASIDE: [(&str, &str); 3] = [
 
 /// The sources of the components, beside those of the editor.
 fn controls_sources() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/t3dd_controls/src")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../t3dd_controls/src")
 }
 
 /// The primitives of drawing, as written without spaces.
@@ -542,7 +542,7 @@ fn every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out() {
                 .iter()
                 .any(|(left, _)| *left == name)
     };
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates");
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let entries = match std::fs::read_dir(&crates) {
         Ok(entries) => entries,
         Err(error) => panic!("{}: {error}", crates.display()),
