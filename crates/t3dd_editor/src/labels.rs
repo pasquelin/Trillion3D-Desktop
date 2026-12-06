@@ -609,6 +609,7 @@ pub(crate) enum Label {
     Yaw,
     Pitch,
     Metres,
+    MetresPerSecond,
     // The files.
     MyLibrary,
     Collections,
@@ -1801,6 +1802,7 @@ impl Label {
             L::Yaw => ["Lacet", "Yaw", "Gieren", "Guiñada", "यॉ", "Yaw", "Imbardata", "ヨー", "요", "Guinada", "Рыскание", "Sapma", "Góc lệch", "偏航", "الانعراج"],
             L::Pitch => ["Tangage", "Pitch", "Neigung", "Cabeceo", "पिच", "Pitch", "Beccheggio", "ピッチ", "피치", "Arfagem", "Тангаж", "Yunuslama", "Góc nghiêng", "俯仰", "الميل"],
             L::Metres => ["m", "m", "m", "m", "मी", "m", "m", "m", "m", "m", "м", "m", "m", "米", "م"],
+            L::MetresPerSecond => ["m/s", "m/s", "m/s", "m/s", "मी/से", "m/s", "m/s", "m/s", "m/s", "m/s", "м/с", "m/sn", "m/s", "米/秒", "م/ث"],
             L::MyLibrary => ["Ma bibliothèque", "My library", "Meine Bibliothek", "Mi biblioteca", "मेरी लाइब्रेरी", "Pustaka saya", "La mia libreria", "マイライブラリ", "내 라이브러리", "Minha biblioteca", "Моя библиотека", "Kitaplığım", "Thư viện của tôi", "我的库", "مكتبتي"],
             L::Collections => ["Collections", "Collections", "Sammlungen", "Colecciones", "संग्रह", "Koleksi", "Raccolte", "コレクション", "컬렉션", "Coleções", "Коллекции", "Koleksiyonlar", "Bộ sưu tập", "收藏集", "المجموعات"],
             L::Favourites => ["Favoris", "Favourites", "Favoriten", "Favoritos", "पसंदीदा", "Favorit", "Preferiti", "お気に入り", "즐겨찾기", "Favoritos", "Избранное", "Sık kullanılanlar", "Yêu thích", "收藏夹", "المفضلة"],

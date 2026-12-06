@@ -636,3 +636,210 @@ fn the_third_guard_fails_on_a_file_it_cannot_read() {
         "{refused:?}"
     );
 }
+
+/// The files whose texts are not the words of the window, each with its reason: the guard of the
+/// texts shown reads every other source of the editor.
+const TEXTS_ASIDE: [(&str, &str); 7] = [
+    (
+        "selftest.rs",
+        "the self-test: what it reports goes to the terminal",
+    ),
+    (
+        "labels.rs",
+        "the one table of the words of the window, in the fifteen languages",
+    ),
+    (
+        "sample_data.rs",
+        "the data of example (names of documents, of licences, of languages in their own words)",
+    ),
+    (
+        "args.rs",
+        "the help of the command line, written in the terminal",
+    ),
+    (
+        "bundle.rs",
+        "the property list of the bundle, read by the system",
+    ),
+    (
+        "settings.rs",
+        "the declarations of the settings: their help, the engine's own words",
+    ),
+    ("guard.rs", "this guard: it names what it looks for"),
+];
+
+/// How a module of tests starts: its code is no text of the window.
+const TEST_MODULES: [&str; 2] = ["#[cfg(test)]\nmod ", "#[cfg(all(test"];
+
+/// The texts that go to the terminal or to the journal of the events by a name a function gives
+/// them, never to the window, each with where it goes.
+const TEXTS_NOT_SHOWN: [(&str, &str); 13] = [
+    (
+        "Library/Application Support",
+        "the folder of macOS the files of the editor are kept in",
+    ),
+    (
+        "panel window",
+        "the journal of the events: the name of a window",
+    ),
+    (
+        "hidden window",
+        "the journal of the events: the name of a window",
+    ),
+    (
+        "the system",
+        "the journal of the events: why an image was drawn",
+    ),
+    (
+        "images asked one after another",
+        "the journal of the events: why the loop woke",
+    ),
+    ("an event", "the journal of the events: why the loop woke"),
+    ("its time", "the journal of the events: why the loop woke"),
+    (
+        "the opening",
+        "the journal of the events: why the loop woke",
+    ),
+    (
+        "the layout",
+        "the terminal: what a file that does not read held",
+    ),
+    (
+        "the shortcuts",
+        "the terminal: what a file that does not read held",
+    ),
+    (
+        "self-test: ended before its last step",
+        "the terminal: the end of the self-test",
+    ),
+    (
+        "Metal 3",
+        "the terminal: the path of Metal of the last line of a measured run",
+    ),
+    (
+        "Metal 4",
+        "the terminal: the path of Metal of the last line of a measured run",
+    ),
+];
+
+/// The calls whose texts go to the terminal, to a journal, to a file or to an error, never to the
+/// window: a line that holds one of them is not read for texts shown.
+const NOT_SHOWN: [&str; 21] = [
+    "eprintln!",
+    "println!",
+    "format!",
+    "format_args!",
+    "message!",
+    "panic!",
+    "assert",
+    "Err(",
+    "map_err",
+    "ok_or",
+    "expect(",
+    "fact(",
+    "write!",
+    "writeln!",
+    "#[",
+    "concat!",
+    "refused(",
+    "failed(",
+    "unreachable!",
+    "set_title(",
+    "Some(\"",
+];
+
+/// The texts of `source` that read as words of a language, outside its comments, its tests and
+/// its lines that write elsewhere than the window ([`NOT_SHOWN`]): a text with a letter outside its
+/// places for values (`{…}`) and a space or a letter beyond ASCII. The signs of the keys of macOS
+/// before a letter (`⌘X`, `⇧⌘G`) are no words.
+fn texts_shown(source: &str) -> Vec<String> {
+    let mut code = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(at) = TEST_MODULES.iter().filter_map(|head| rest.find(head)).min() {
+        code.push_str(&rest[..at]);
+        rest = &rest[at..];
+        rest = &rest[module_end(rest)..];
+    }
+    code.push_str(rest);
+    let lines: String = code
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| !line.starts_with("//"))
+        .flat_map(|line| line.chars().chain(['\n']))
+        .collect();
+    let mut found = Vec::new();
+    // A statement, to its semicolon, read whole: a call cut over several lines is one.
+    for statement in lines.split(';') {
+        if NOT_SHOWN.iter().any(|call| statement.contains(call)) {
+            continue;
+        }
+        for (index, text) in statement.split('"').enumerate() {
+            // The texts are the parts between two quotes: every second one.
+            if index % 2 == 0 {
+                continue;
+            }
+            let mut plain = String::new();
+            let mut depth = 0_usize;
+            for one in text.chars() {
+                match one {
+                    '{' => depth += 1,
+                    '}' => depth = depth.saturating_sub(1),
+                    _ if depth == 0 => plain.push(one),
+                    _ => {}
+                }
+            }
+            let keys = plain
+                .trim_start_matches(['⌘', '⇧', '⌃', '⌥'])
+                .chars()
+                .all(|one| one.is_ascii_uppercase());
+            let lettered = plain.chars().any(char::is_alphabetic);
+            let worded = plain.contains(' ') || plain.chars().any(|one| !one.is_ascii());
+            let aside = TEXTS_NOT_SHOWN.iter().any(|(said, _)| *said == text);
+            if lettered && worded && !keys && !aside {
+                found.push(text.to_owned());
+            }
+        }
+    }
+    found
+}
+
+/// Every word the window shows is in the one table of the words (`labels.rs`), in its fifteen
+/// languages: no source of the editor writes a text the window shows (écart C 9 of
+/// docs/plan/ETAT.md, docs/design/editeur.md §14.1, lot E2). The data of example and the texts
+/// that go to the terminal, a journal or an error are not shown in the window.
+#[test]
+fn no_text_shown_is_written_in_the_code() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    let aside = |named: &str| TEXTS_ASIDE.iter().any(|(file, _)| *file == named);
+    sources(&folder, "", aside, &mut files);
+    assert!(files.len() > 10, "the sources are read: {files:?}");
+    let mut written = Vec::new();
+    for (name, path) in files {
+        let source = match std::fs::read_to_string(&path) {
+            Ok(source) => source,
+            Err(error) => panic!("{}: {error}", path.display()),
+        };
+        written.extend(
+            texts_shown(&source)
+                .into_iter()
+                .map(|text| (name.clone(), text)),
+        );
+    }
+    assert!(
+        written.is_empty(),
+        "texts the window shows written outside the table of the words: {written:?}"
+    );
+}
+
+#[test]
+fn the_guard_of_the_texts_sees_a_word_and_not_a_log_a_comment_a_key_nor_a_test() {
+    let source = "let a = \"Bonjour le monde\";\n\
+                  // let b = \"a comment\";\n\
+                  eprintln!(\"to the terminal\");\n\
+                  let c = \"⇧⌘G\";\n\
+                  let d = \"{shown} / {}\";\n\
+                  let e = \"plain_name\";\n\
+                  #[cfg(test)]\nmod tests {\n    let f = \"in a test\";\n}\n\
+                  let g = \" m/s\";\n";
+    assert_eq!(texts_shown(source), ["Bonjour le monde", " m/s"]);
+}

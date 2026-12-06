@@ -368,7 +368,10 @@ fn write_value(word: &mut String, value: f64, unit: Unit, language: Language) {
     let sign = crate::labels::decimal_sign();
     let _ = write_number(word, value, decimals(value, unit), sign);
     match unit {
-        Unit::Speed => word.push_str(" m/s"),
+        Unit::Speed => {
+            word.push(' ');
+            word.push_str(Label::MetresPerSecond.text(language));
+        }
         Unit::Degrees => word.push('°'),
         Unit::Metres => {
             word.push(' ');
