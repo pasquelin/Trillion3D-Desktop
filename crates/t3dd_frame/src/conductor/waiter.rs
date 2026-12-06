@@ -3,7 +3,7 @@
 
 use core::num::NonZeroUsize;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::task::{Wake, Waker};
 use std::thread::Thread;
 
@@ -64,6 +64,10 @@ pub struct WaitPrecision {
 
 /// The handle that wakes the conductor: lock-free, it never allocates. Waking a conductor
 /// that does not sleep costs one exchange; one that sleeps, the signal of its semaphore.
+///
+/// Every wake of the conductor goes through its handle: the waits of the engine sleep on a
+/// flag of their own, which only a handle sets, so that an unpark of the conductor's thread
+/// from anywhere else ends no wait.
 #[derive(Clone, Debug)]
 pub struct WakeHandle {
     target: Arc<WakeTarget>,
@@ -75,14 +79,13 @@ enum WakeTarget {
     /// The thread, unparked.
     Thread(Thread),
     /// The thread, unparked after its flag is set: a wait that loops on its flag tells a wake
-    /// from a token left by anyone else (the waiter with helpers, absent where the host
-    /// drives).
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    /// from a token left, or taken, by any other park of the same thread (`ParkWaiter`, the
+    /// waiter with helpers).
     Flagged {
         /// The thread.
         thread: Thread,
         /// Set by a wake, taken by the wait.
-        woken: Arc<std::sync::atomic::AtomicBool>,
+        woken: Arc<AtomicBool>,
     },
     /// The word of a futex wait (Linux, Android).
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -95,9 +98,8 @@ impl WakeTarget {
     fn wake_now(&self) {
         match self {
             Self::Thread(thread) => thread.unpark(),
-            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             Self::Flagged { thread, woken } => {
-                woken.store(true, std::sync::atomic::Ordering::SeqCst);
+                woken.store(true, Ordering::SeqCst);
                 thread.unpark();
             }
             #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -125,8 +127,7 @@ impl WakeHandle {
     }
 
     /// The handle of the calling thread, which sets `woken` before it unparks the thread.
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-    pub(crate) fn of_flagged_thread(woken: Arc<std::sync::atomic::AtomicBool>) -> Self {
+    pub(crate) fn of_flagged_thread(woken: Arc<AtomicBool>) -> Self {
         Self {
             target: Arc::new(WakeTarget::Flagged {
                 thread: std::thread::current(),
@@ -397,10 +398,19 @@ impl LatenessReader {
 /// with a relative delay: no lock, no allocation, no yield of the core), woken by an unpark.
 /// With a margin (`frame.wait.spin_margin_us`, 0 by default), it parks until the margin
 /// before the deadline, then spins to it.
+///
+/// It sleeps on a flag of its own, which its handle sets before the unpark: it takes the flag
+/// just before it parks and at each return of a park, and only a flag set ends the wait as
+/// woken. A token of the thread left or taken by another park of the same thread (a lock or a
+/// one-time initialisation of the standard library, which park the thread under macOS; a
+/// library) neither ends a wait for nothing nor loses a wake; an unpark of the thread that does
+/// not go through its handle ends no wait.
 #[derive(Debug)]
 pub struct ParkWaiter {
     clock: MonotonicClock,
     handle: WakeHandle,
+    /// Set by a wake through `handle`, taken by the wait.
+    woken: Arc<AtomicBool>,
     spin_margin_ns: u64,
     window: LatenessWindow,
 }
@@ -416,9 +426,11 @@ impl ParkWaiter {
     ///     t3dd_frame::conductor::ParkWaiter::new(clock, t3dd_base::NanoDuration(0), 0);
     /// ```
     pub fn new(clock: MonotonicClock, spin_margin: NanoDuration, window: NonZeroUsize) -> Self {
+        let woken = Arc::new(AtomicBool::new(false));
         Self {
             clock,
-            handle: WakeHandle::of_current_thread(),
+            handle: WakeHandle::of_flagged_thread(Arc::clone(&woken)),
+            woken,
             spin_margin_ns: spin_margin.0,
             window: LatenessWindow::new(window),
         }
@@ -436,7 +448,11 @@ impl ParkWaiter {
 impl ConductorWaiter for ParkWaiter {
     fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
         let Some(deadline) = deadline else {
-            std::thread::park();
+            // The flag taken just before each park, nothing else between the two: a return
+            // without it is another park's token, and parks again.
+            while !self.woken.swap(false, Ordering::SeqCst) {
+                std::thread::park();
+            }
             return WakeCause::Woken;
         };
         let now = self.clock.now();
@@ -447,16 +463,29 @@ impl ConductorWaiter for ParkWaiter {
         let margin_start = Nanos(deadline.0.saturating_sub(self.spin_margin_ns));
         let mut after = now;
         if margin_start > now {
-            std::thread::park_timeout(core::time::Duration::from_nanos(margin_start.0 - now.0));
-            after = self.clock.now();
-            if after < margin_start {
-                // Woken before the margin: back at once.
+            if self.woken.swap(false, Ordering::SeqCst) {
+                // Woken while awake: back at once.
                 return WakeCause::Woken;
             }
+            loop {
+                std::thread::park_timeout(core::time::Duration::from_nanos(
+                    margin_start.0 - after.0,
+                ));
+                after = self.clock.now();
+                if self.woken.swap(false, Ordering::SeqCst) {
+                    // Woken: back at once.
+                    return WakeCause::Woken;
+                }
+                if after >= margin_start {
+                    break;
+                }
+                // A return without the flag before the margin: a token of another park of the
+                // thread, or a return of the system for nothing; parked again for the rest.
+            }
         }
-        // Inside the margin, it spins to the deadline. A wake that comes during the spin is
-        // kept in the token of the thread and makes the next wait return at once: it is
-        // served at most one margin late.
+        // Inside the margin, it spins to the deadline without reading the flag. A wake that
+        // comes during the spin stays in the flag and makes the next wait return at once: it
+        // is served at most one margin late.
         while after < deadline {
             core::hint::spin_loop();
             after = self.clock.now();
@@ -480,6 +509,42 @@ impl ConductorWaiter for ParkWaiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fixed (test): the deadline of the wait whose wake had its token taken.
+    const TOKEN_TAKEN_DEADLINE: core::time::Duration = core::time::Duration::from_secs(2);
+    /// Fixed (test): how soon that wait returns woken.
+    const TOKEN_TAKEN_MARGIN: core::time::Duration = core::time::Duration::from_millis(100);
+    /// Fixed (test): the park that takes the token, as a lock of the standard library would.
+    const TOKEN_TAKER: core::time::Duration = core::time::Duration::from_millis(5);
+
+    /// Another thread wakes the wait by its handle; the thread of the wait then takes the token
+    /// by a short park of its own (what a lock of the standard library does) and waits for a
+    /// deadline two seconds away: the wake still ends it, at once (`core.md` amendment 35
+    /// point 4 (e)).
+    #[test]
+    fn a_wake_whose_token_was_taken_still_ends_the_wait() {
+        let Some(wakes) = NonZeroUsize::new(8) else {
+            panic!("a window of wakes");
+        };
+        let clock = MonotonicClock::start();
+        let mut waiter = ParkWaiter::new(clock, NanoDuration(0), wakes);
+        let handle = waiter.wake_handle();
+        let waker = std::thread::spawn(move || handle.wake());
+        if waker.join().is_err() {
+            panic!("the thread that wakes ended badly");
+        }
+        // The token the wake left, taken by another park of the same thread.
+        std::thread::park_timeout(TOKEN_TAKER);
+        let began = std::time::Instant::now();
+        let deadline =
+            Nanos(clock.now().0.saturating_add(
+                u64::try_from(TOKEN_TAKEN_DEADLINE.as_nanos()).unwrap_or(u64::MAX),
+            ));
+        let cause = waiter.wait_until(Some(deadline));
+        let waited = began.elapsed();
+        assert_eq!(cause, WakeCause::Woken);
+        assert!(waited < TOKEN_TAKEN_MARGIN, "the wait lasted {waited:?}");
+    }
 
     #[test]
     fn classes_cover_their_values_within_a_quarter() {
