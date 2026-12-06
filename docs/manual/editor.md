@@ -217,8 +217,16 @@ nor rendering of text yet); the icons are glyphs of the web editor, the outlines
 Icons 7.4.47, filled by their coverage (`crates/t3dd_controls/src/icons.rs`): each icon is the glyph the web draws for
 the element its documentation names, but where an icon also serves another element, that element
 may still show another glyph than the web's, until a later task gives it its own. The values of
-the editor itself are named constants (`src/theme.rs`) and arguments of its command line: they
-are not settings of the registry yet.
+the editor itself are settings of the engine's registry, shown in the window of settings: its
+behaviour (`editor.*`: the history, the readout, the bubbles of help, a click, the wheel, the
+window, the project, the font, the presentation, the view, the measures, the navigation and the
+camera), its appearance (`editor.look.theme`, `.density`, `.reduce_motion`, with the accent of the
+controls, `controls.look.accent`), its chart (`editor.chart.*`, `editor.chart_light.*`) and the
+head of its window in full screen (`system_ui.full_screen.*`). The command line is one of their
+sources: `--history`, `--readout-period`, `--width`, `--height`, `--language`, `--project`,
+`--font`, `--zoom`, `--swarm`, `--least-presented`, `--most-idle-wakes` and the options of the full
+screen write their setting for the session. The settings of the engine the editor does not apply
+are shown greyed, their bubble saying so.
 
 `--self-test` plays by itself what a person would do: sizes, minimized, hidden; the swarm, the pause;
 a button of a rail pointed at, held, released, released off it; a box made, undone, removed; an entity
