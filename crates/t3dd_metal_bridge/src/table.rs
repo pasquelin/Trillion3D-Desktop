@@ -1998,15 +1998,6 @@ mod tests {
 
         use super::*;
 
-        /// Raises its flag when dropped.
-        struct RaisedOnDrop<'a>(&'a AtomicBool);
-
-        impl Drop for RaisedOnDrop<'_> {
-            fn drop(&mut self) {
-                self.0.store(true, Ordering::Relaxed);
-            }
-        }
-
         /// Fixed (test): the runs of `the_time_of_reading_a_name` whose median it says.
         const NAME_READ_RUNS: usize = 20;
         /// Fixed (test): the places of the table `the_time_of_reading_a_name` reads, the size of the
@@ -2075,7 +2066,7 @@ mod tests {
                     }
                 });
                 // Raised when the runs end, or when one panics: the scope joins the thread either way.
-                let _stop = RaisedOnDrop(&stop);
+                let _stop = RaiseOnDrop(&stop);
                 run()
             });
             eprintln!(

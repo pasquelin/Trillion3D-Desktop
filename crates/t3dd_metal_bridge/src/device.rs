@@ -4832,12 +4832,12 @@ pub(crate) mod tests {
     /// as many places as it holds more at the defaults, its spread counted in the noise. Anything
     /// else that follows the capacity, out of the table, still fails: the capacity is a reserve of
     /// names, never made. A cost added inside the table is excused here with it: openings made
-    /// one after another in one process pay for the arrays at zero too (0.85 ms for the whole
-    /// table against 0.29 ms for its places alone, measured on 2026-12-06), so the allowance
+    /// one after another in one process pay for the arrays at zero too (measured in
+    /// `docs/design/gpu.md` amendment 35), so the allowance
     /// cannot be its places alone; the measure of the layer (`t3dd_gpu_metal`,
     /// `tests/opening_cost.rs`), each opening the first of a fresh process, excuses the places
-    /// alone and catches it. The medians and the ranges are said, for the report. Run in the step `bridge-alloc` of `tools/check.sh`, without debug assertions, as a
-    /// game shipped. Faults seen failing: at the chunks of the table before it was flat, every
+    /// alone and catches it. The medians and the ranges are said, for the report. Run in the step `bridge-alloc` of
+    /// `tools/check.sh`, without debug assertions, as a game shipped. Faults seen failing: at the chunks of the table before it was flat, every
     /// chunk of the table made at the opening; flat, an array more that follows the capacity,
     /// written at the opening out of the table.
     #[test]
@@ -5171,6 +5171,8 @@ pub(crate) mod tests {
                 opened.device.completed_parts(first).0 >= before.value,
                 "{api:?}"
             );
+            // The feedback of queue 0's commit still comes back, on its own time.
+            wait_done(&opened, first, before.value);
             let spent_c = spent.pop().must();
             pool_c.recycle(spent_c).must();
             pool_b.recycle(spent.pop().must()).must();
