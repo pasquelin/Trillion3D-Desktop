@@ -290,17 +290,20 @@ impl<T> Place<T> {
     }
 }
 
-/// The bytes of a place of the table of the native objects: its word and its object. What a
-/// measure of the opening outside this crate makes for each place (`docs/design/gpu.md`
-/// amendment 33 line 6); held to the table by `the_layout_the_measures_copy_is_the_table_s`.
+/// Fixed (format): the bytes of a place of the table of the native objects: its word and its
+/// object. What a measure of the opening outside this crate makes for each place
+/// (`docs/design/gpu.md` amendment 33 line 6); held to the table by
+/// `the_layout_the_measures_copy_is_the_table_s`.
 pub const TABLE_PLACE_BYTES: usize = 16;
 
-/// The arrays of words of 64 bits the table of the native objects asks at zero (the epoch of a
-/// retirement, the point of a first step), beside its places: for the same measure.
+/// Fixed (format): the arrays of words of 64 bits the table of the native objects asks at zero
+/// (the epoch of a retirement, the point of a first step), beside its places: for the same
+/// measure.
 pub const TABLE_WORDS_AT_ZERO: usize = 2;
 
-/// The arrays of words of 32 bits it asks at zero (the dependants, the slot named, the link of the
-/// published), beside the links of its stock of ranks: for the same measure.
+/// Fixed (format): the arrays of words of 32 bits it asks at zero (the dependants, the slot
+/// named, the link of the published), beside the links of its stock of ranks: for the same
+/// measure.
 pub const TABLE_HALF_WORDS_AT_ZERO: usize = 3;
 
 /// The table of the native objects of one device: per slot, its place (its word and its object,
