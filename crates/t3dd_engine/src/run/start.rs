@@ -228,6 +228,9 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
     if let Some(ask) = t3dd_command::published::<StopAsk>(&commands) {
         ask.follow_conductor(conductor.stop_handle());
     }
+    // The journal wakes the conductor at rest, by its handle, until the hold of its waker is
+    // let go: the first record written in an empty ring while the loop rests.
+    journal_wake.set_waker(conductor.wake_handle().to_waker());
     // Before any preparation is posted: a module that publishes or asks wakes the conductor.
     let board = host.board();
     board.set_wake(conductor.wake_handle());
