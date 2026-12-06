@@ -2,7 +2,10 @@
 //! be changed by an argument (the preview does not go through the registry of settings).
 
 use std::ffi::OsString;
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
+
+use t3dd_controls::settings::TextValues;
 
 use crate::labels::Language;
 
@@ -201,9 +204,10 @@ pub(crate) struct Options {
     pub(crate) project: PathBuf,
     /// The edits undo keeps.
     pub(crate) history: usize,
-    /// The icons and the bytes each of the two generations of the cache of icons holds, if given:
-    /// written for the session in the settings of the text of the controls.
-    pub(crate) icon_bounds: (Option<usize>, Option<usize>),
+    /// The icons and the bytes each of the two generations of the cache of icons holds, if given,
+    /// within the bounds their settings declare: written for the session in the settings of the
+    /// text of the controls.
+    pub(crate) icon_bounds: (Option<u32>, Option<u32>),
     /// Where the camera of the view stands at the opening (x, y, z in metres), its yaw and its
     /// tilt in degrees, as the bar of the view writes them, if asked.
     pub(crate) camera: Option<([f32; 3], f32, f32)>,
@@ -301,8 +305,14 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 options.swarm = value as u64;
             }
             "--history" => options.history = whole(&name, arguments.next())?,
-            "--icons" => options.icon_bounds.0 = Some(whole(&name, arguments.next())?),
-            "--icon-bytes" => options.icon_bounds.1 = Some(whole(&name, arguments.next())?),
+            "--icons" => {
+                let bounds = TextValues::CACHE_ICONS_RANGE;
+                options.icon_bounds.0 = Some(whole_within(&name, arguments.next(), bounds)?);
+            }
+            "--icon-bytes" => {
+                let bounds = TextValues::CACHE_ICON_BYTES_RANGE;
+                options.icon_bounds.1 = Some(whole_within(&name, arguments.next(), bounds)?);
+            }
             "--zoom" => options.zoom = positive(&name, arguments.next())?,
             "--settings" => {
                 let page = arguments
@@ -521,6 +531,25 @@ fn whole(name: &str, value: Option<OsString>) -> Result<usize, String> {
     }
 }
 
+/// The value of `name`: a whole number within `bounds`, both included, the bounds its setting
+/// declares; a number past them is refused here, said with them, before the editor opens.
+fn whole_within(
+    name: &str,
+    value: Option<OsString>,
+    bounds: RangeInclusive<u32>,
+) -> Result<u32, String> {
+    let value = value.ok_or_else(|| format!("{name} needs a number"))?;
+    let text = value.to_string_lossy();
+    match text.parse::<u32>() {
+        Ok(number) if bounds.contains(&number) => Ok(number),
+        _ => Err(format!(
+            "{name} needs a whole number from {} to {}, not {text}",
+            bounds.start(),
+            bounds.end()
+        )),
+    }
+}
+
 /// The value of `name`: whole milliseconds within `bounds`, both included.
 fn millis_within(
     name: &str,
@@ -572,12 +601,36 @@ mod tests {
     }
 
     #[test]
-    fn the_bounds_of_the_cache_of_icons_are_read() {
-        let Ok(Parsed::Run(options)) = parse(words("--icons 64 --icon-bytes 4096")) else {
+    fn the_bounds_of_the_cache_of_icons_are_read_within_those_their_settings_declare() {
+        let Ok(Parsed::Run(options)) = parse(words("--icons 64 --icon-bytes 1048576")) else {
             panic!("the bounds are read");
         };
-        assert_eq!(options.icon_bounds, (Some(64), Some(4096)));
-        assert!(parse(words("--icons 0")).is_err());
+        assert_eq!(options.icon_bounds, (Some(64), Some(1_048_576)));
+        let (icons, bytes) = (
+            TextValues::CACHE_ICONS_RANGE,
+            TextValues::CACHE_ICON_BYTES_RANGE,
+        );
+        let edges = format!("--icons {} --icon-bytes {}", icons.start(), bytes.end());
+        let Ok(Parsed::Run(options)) = parse(words(&edges)) else {
+            panic!("the edges of the bounds are taken");
+        };
+        assert_eq!(
+            options.icon_bounds,
+            (Some(*icons.start()), Some(*bytes.end()))
+        );
+        // Past the bounds: refused, the bounds said, rather than an editor that does not open.
+        for (asked, bounds) in [
+            (format!("--icons {}", icons.start() - 1), &icons),
+            (format!("--icon-bytes {}", bytes.start() - 1), &bytes),
+            ("--icon-bytes 4096".to_owned(), &bytes),
+            ("--icons 0".to_owned(), &icons),
+        ] {
+            let Err(said) = parse(words(&asked)) else {
+                panic!("{asked} is refused");
+            };
+            let named = format!("from {} to {}", bounds.start(), bounds.end());
+            assert!(said.contains(&named), "{said}");
+        }
         assert!(parse(words("--history 1.5")).is_err());
     }
 
