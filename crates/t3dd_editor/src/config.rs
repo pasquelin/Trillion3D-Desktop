@@ -92,6 +92,10 @@ const FALLBACK: PageId = PageId::Debug;
 /// memory », not among the sizes and the families (docs/design/editeur.md, amendment 2, point 2).
 const TEXT_MEMORY: &str = "text_memory";
 
+/// Fixed (structure): the domains of the settings the editor declares itself, filed by their
+/// category.
+const OWN_DOMAINS: [&str; 2] = ["editor", "system_ui"];
+
 /// Fixed (structure): the pages, in the order of the list.
 #[rustfmt::skip]
 const PAGES: [PageDecl; 15] = [
@@ -613,7 +617,7 @@ impl Config {
             untold: false,
             skipped: None,
         };
-        config.add_samples(&session.samples);
+        config.add_samples(&session.samples, &session.settings);
         config.add_specials();
         config.add_engine(&session.settings);
         config.list_pages();
@@ -687,7 +691,7 @@ impl Config {
     }
 
     /// The lines of example.
-    fn add_samples(&mut self, samples: &Samples) {
+    fn add_samples(&mut self, samples: &Samples, settings: &EngineSettings) {
         let language = self.language;
         for (rank, row) in sample_data::ROWS.iter().enumerate() {
             let control = match row.kind {
@@ -747,7 +751,7 @@ impl Config {
                 source: Source::Sample(rank),
                 control,
                 staged: None,
-                differs: samples.changed(rank),
+                differs: samples.changed_in(rank, settings),
                 reset: ResetButton::default(),
                 whole: false,
                 greyed: None,
@@ -861,12 +865,24 @@ impl Config {
                 continue;
             }
             let domain = name.split('.').next().unwrap_or_default();
+            // The editor's own settings are filed by the category their declaration gives (a
+            // page of the window), each set a section; the engine's by their domain.
+            let category = settings.category(key);
+            let own = OWN_DOMAINS.contains(&domain);
             let page = PAGES
                 .iter()
-                .find(|page| page.engine.contains(&domain))
+                .find(|page| {
+                    if own {
+                        category == Some(page.name)
+                    } else {
+                        page.engine.contains(&domain)
+                    }
+                })
                 .map_or(FALLBACK, |page| page.id);
-            let title = if settings.category(key) == Some(TEXT_MEMORY) {
+            let title = if category == Some(TEXT_MEMORY) {
                 Label::SectionTextMemory.text(self.language)
+            } else if own {
+                name.rsplit_once('.').map_or(domain, |(set, _)| set)
             } else {
                 domain
             };
@@ -3170,7 +3186,7 @@ fn read_row(row: &mut Row, session: &Session) {
             {
                 spec.step = f64::from(session.settings.text().scale_step);
             }
-            row.differs = session.samples.changed(rank);
+            row.differs = session.samples.changed_in(rank, &session.settings);
             if let Some(value) = session.samples.value(rank) {
                 show_value(&mut row.control, value);
             }
@@ -3807,13 +3823,20 @@ mod tests {
         );
         assert_eq!(session.set_setting("appearance.accent", "#ff0000"), Ok(()));
         assert_eq!(session.settings.followed().look.now().accent, 0xff_00_00);
-        // Written by its name, the line shows it.
-        assert_eq!(session.settings.set("editor.look.theme", "0"), Ok(()));
-        session.samples.mirror(&session.settings);
+        // Written by its name, as a command of the terminal writes it, the line shows it
+        // (finding 28).
+        assert_eq!(session.set_setting("editor.look.theme", "0"), Ok(()));
         let rank = Samples::rank("appearance.theme");
         assert_eq!(
             rank.and_then(|rank| session.samples.value(rank)),
             Some(&Value::Choice(0))
+        );
+        // A line put back puts its setting back: the reduced motion follows the system again,
+        // never « off » (finding 29).
+        assert_eq!(session.reset_setting("appearance.reduce_motion"), Ok(()));
+        assert_eq!(
+            session.settings.followed().appearance.now().reduce_motion,
+            crate::settings::ReduceMotion::System
         );
         // Put back: the setting's default.
         assert_eq!(session.reset_setting("appearance.accent"), Ok(()));
@@ -5562,5 +5585,30 @@ mod tests {
         }
         assert_eq!(page_named("rendering"), Some(PageId::Rendering));
         assert_eq!(page_named("rendering-1"), None);
+    }
+
+    /// The editor's own settings are on the page their category names, a section a set: the
+    /// navigation on the page of the view, the full screen on General, the presentation on
+    /// Rendering (finding 17).
+    #[test]
+    fn the_settings_of_the_editor_are_on_the_page_their_category_names() {
+        let (_host, session) = opened();
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
+        let config = window(&session, (&text, &look), PageId::General);
+        for (name, page) in [
+            ("editor.navigation.fly_speed", PageId::Three),
+            ("system_ui.full_screen.hold_head", PageId::General),
+            ("editor.present.images_in_flight", PageId::Rendering),
+            ("editor.history.depth", PageId::General),
+        ] {
+            let row = row_named(&config, name);
+            assert_eq!(config.rows[row].page, page, "{name}");
+        }
+        let navigation = row_named(&config, "editor.navigation.fly_speed");
+        let Some(section) = config.rows[navigation].section else {
+            panic!("in a section");
+        };
+        assert_eq!(config.sections[section].title, "editor.navigation");
     }
 }

@@ -2310,6 +2310,20 @@ impl Action {
         }
     }
 
+    /// The action with each distance of the camera within `most` metres each way
+    /// (`editor.camera.travel_most_m`): a step of a gesture of the window is cut there, never
+    /// refused (a command called by its name, longer, is refused: `TOO_FAR`).
+    pub(crate) fn within_travel(self, most: f64) -> Self {
+        let most = most as f32;
+        let cut = |metres: f32| metres.clamp(-most, most);
+        match self {
+            Self::Fly(forward, right, rise, metres) => Self::Fly(forward, right, rise, cut(metres)),
+            Self::Look(across, up, forward) => Self::Look(across, up, cut(forward)),
+            Self::Slide(right, up) => Self::Slide(cut(right), cut(up)),
+            other => other,
+        }
+    }
+
     /// The action as a key plays it: a step of the camera turned by `editor.key_turn` and
     /// brought closer by `editor.key_steps`; any other as it is.
     pub(crate) fn stepped(self, editor: &crate::settings::EditorSettings) -> Self {
@@ -6167,5 +6181,24 @@ mod capture_tests {
             PhysicalKey::Code(KeyCode::KeyQ),
         );
         assert_eq!(shortcuts.action_of(&marked_a.0, marked_a.1, command), None);
+    }
+
+    /// A step of a gesture longer than the farthest the camera goes at once is cut there, so that
+    /// a slow image never leaves the camera stuck on refusals (finding 15).
+    #[test]
+    fn a_step_of_a_gesture_past_the_travel_of_the_camera_is_cut_not_refused() {
+        let most = 10.0;
+        assert_eq!(
+            Action::Fly(1.0, 0.0, 0.0, 25.0).within_travel(most),
+            Action::Fly(1.0, 0.0, 0.0, 10.0)
+        );
+        assert_eq!(
+            Action::Slide(-40.0, 3.0).within_travel(most),
+            Action::Slide(-10.0, 3.0)
+        );
+        assert_eq!(
+            Action::Look(0.1, 0.0, 12.0).within_travel(most),
+            Action::Look(0.1, 0.0, 10.0)
+        );
     }
 }

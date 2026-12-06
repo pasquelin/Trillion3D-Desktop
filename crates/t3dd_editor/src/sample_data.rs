@@ -1440,6 +1440,32 @@ impl Samples {
         }
     }
 
+    /// Whether the line of rank `rank` holds another value than its default, read from the
+    /// setting it writes when it writes one ([`MIRRORED`]: the setting is the one source).
+    pub(crate) fn changed_in(
+        &self,
+        rank: usize,
+        settings: &crate::engine_settings::EngineSettings,
+    ) -> bool {
+        let mirrored = ROWS
+            .get(rank)
+            .and_then(|row| MIRRORED.iter().find(|(name, ..)| *name == row.name))
+            .and_then(|(_, setting, _)| settings.key(setting));
+        match mirrored {
+            Some(key) => settings.changed(key),
+            None => self.changed(rank),
+        }
+    }
+
+    /// The setting the line of rank `rank` writes, if it is one of [`MIRRORED`].
+    pub(crate) fn mirror_of(rank: usize) -> Option<&'static str> {
+        let row = ROWS.get(rank)?;
+        MIRRORED
+            .iter()
+            .find(|(name, ..)| *name == row.name)
+            .map(|(_, setting, _)| *setting)
+    }
+
     /// Sets the line of rank `rank` from the words `words` (as the command carries them); the
     /// refusal, said, if they do not fit its kind.
     pub(crate) fn set(&mut self, rank: usize, words: &str) -> Result<(), String> {

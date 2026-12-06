@@ -608,6 +608,8 @@ impl Session {
         let scale = self.settings.text().scale;
         self.settings.set(name, words)?;
         self.text_size_follows(name, scale);
+        // A line that shows the setting shows it, however it was written.
+        self.samples.mirror(&self.settings);
         Ok(())
     }
 
@@ -616,16 +618,21 @@ impl Session {
         let name = match Samples::rank(name) {
             Some(rank) => match Samples::engine_setting(rank) {
                 Some(setting) => setting,
-                None => {
-                    self.samples.reset(rank);
-                    return self.row_follows(rank);
-                }
+                // A line that writes a setting puts the setting back, and shows it.
+                None => match Samples::mirror_of(rank) {
+                    Some(setting) => setting,
+                    None => {
+                        self.samples.reset(rank);
+                        return Ok(());
+                    }
+                },
             },
             None => name,
         };
         let scale = self.settings.text().scale;
         self.settings.reset(name)?;
         self.text_size_follows(name, scale);
+        self.samples.mirror(&self.settings);
         Ok(())
     }
 

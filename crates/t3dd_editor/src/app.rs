@@ -1089,7 +1089,9 @@ impl Running {
         let faster = match rules.boost_key {
             crate::settings::BoostKey::Shift => self.modifiers.shift_key(),
         };
+        let most = self.session.settings.followed().camera.now().travel_most_m;
         if let Some(step) = self.flight.step(Instant::now(), (speed, faster), rules) {
+            let step = step.within_travel(most);
             self.camera_moved = true;
             self.call_step(step, Source::Key);
         }
@@ -6825,7 +6827,16 @@ impl App {
                 let moved = (at.0 - from.0, at.1 - from.1);
                 let rules = running.session.settings.followed().navigation.now();
                 let camera = &running.session.editor.camera;
-                let action = gesture.action(moved, sizes, camera, rules);
+                let most = running
+                    .session
+                    .settings
+                    .followed()
+                    .camera
+                    .now()
+                    .travel_most_m;
+                let action = gesture
+                    .action(moved, sizes, camera, rules)
+                    .within_travel(most);
                 running.camera_moved = true;
                 running.call_step(action, Source::Mouse);
             }
