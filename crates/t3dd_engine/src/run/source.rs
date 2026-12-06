@@ -355,6 +355,13 @@ fn post_retry_due(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
     }
 }
 
+/// Fixed (structure): the first timer of the post again refused in a run of refusals, which
+/// raises the work at once.
+const FIRST_TIMER_REFUSED: u32 = 1;
+/// Fixed (structure): the second, past which the post again waits for a lot that comes for
+/// another reason, said once.
+const SECOND_TIMER_REFUSED: u32 = 2;
+
 /// What a refusal of the scheduler to take a job of the facade means.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Refusal {
@@ -666,7 +673,7 @@ impl FacadeServices {
             Err(refused) => {
                 self.retry.armed.store(false, Ordering::SeqCst);
                 self.timers_refused = self.timers_refused.saturating_add(1);
-                if self.timers_refused == 1 {
+                if self.timers_refused == FIRST_TIMER_REFUSED {
                     t3dd_journal::journal!(
                         warn,
                         "engine",
@@ -674,7 +681,7 @@ impl FacadeServices {
                         refused.to_string()
                     );
                     self.board.raise(ModuleDemand::WORK);
-                } else if self.timers_refused == 2 {
+                } else if self.timers_refused == SECOND_TIMER_REFUSED {
                     t3dd_journal::journal!(
                         error,
                         "engine",
