@@ -25,11 +25,12 @@ use t3dd_controls::canvas::{Canvas, Pixel};
 const MARKS_RESERVED: usize = 4096;
 
 /// The threads that draw the view, the one that composes the image among them: as many as the
-/// machine has cores, within the bound of the theme. Read once, when the view is made.
-pub(crate) fn threads() -> usize {
+/// machine has cores, `most` at most (`editor.view.threads_most`). Read once, when the view is
+/// made.
+pub(crate) fn threads(most: usize) -> usize {
     std::thread::available_parallelism()
         .map_or(1, NonZeroUsize::get)
-        .clamp(1, theme::VIEW_THREADS_AT_MOST.max(1))
+        .clamp(1, most.max(1))
 }
 
 /// How the rows of a view are cut: `count` bands of `rows` rows each (the last ones shorter, or
@@ -330,9 +331,10 @@ impl Bands {
     /// Bands for a view of at most `largest_pixels` pixels, drawn on `threads` threads, the
     /// composing one among them: the others are started here. A thread the system refuses is
     /// gone without: its bands are dealt to the others.
-    pub(crate) fn new(largest_pixels: usize, threads: usize) -> Self {
+    /// Each thread is dealt `per_thread` bands.
+    pub(crate) fn new(largest_pixels: usize, (threads, per_thread): (usize, usize)) -> Self {
         let threads = threads.max(1);
-        let per_thread = theme::VIEW_BANDS_PER_THREAD.max(1);
+        let per_thread = per_thread.max(1);
         let (done_sender, done) = sync_channel(threads * per_thread);
         // The thread that composes, the one that makes the bands: the workers wake it.
         let composer = std::thread::current();

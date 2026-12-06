@@ -68,17 +68,11 @@ const TITLE: Label = Label::Brand;
 /// The layer of the main window: opaque, it fills its window.
 const MAIN_LAYER: t3dd_metal_bridge::LayerDesc = crate::presenter::layer(true);
 
-/// How far the mouse may move between the press and the release of a click in the view, in
-/// pixels, and still be a click rather than a drag.
-const CLICK_SLOP_PIXELS: f64 = 4.0;
-
-/// Whether the mouse, pressed at `from`, is at `to` still within the reach of a click.
-fn within_click(from: (f64, f64), to: (f64, f64)) -> bool {
-    (to.0 - from.0).hypot(to.1 - from.1) <= CLICK_SLOP_PIXELS
+/// Whether the mouse, pressed at `from`, is at `to` still within the reach of a click: `slop`
+/// pixels at most (`editor.click.slop_px`).
+fn within_click(from: (f64, f64), to: (f64, f64), slop: f64) -> bool {
+    (to.0 - from.0).hypot(to.1 - from.1) <= slop
 }
-
-/// The move of the wheel of a trackpad, in points, that counts as one line.
-const WHEEL_POINTS_PER_STEP: f64 = 40.0;
 
 /// Where the self-test points away from any button and from the box of the scene: these shares
 /// of the view across and down.
@@ -220,7 +214,7 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
 
 /// The engine's settings opened, with the values `given` by the command line written for the
 /// session; a value a setting refuses stops the opening, named.
-fn open_settings(
+pub(crate) fn open_settings(
     given: &[(&'static str, String)],
 ) -> Result<crate::engine_settings::EngineSettings, String> {
     let mut settings = crate::engine_settings::EngineSettings::open()?;
@@ -2391,6 +2385,18 @@ impl Running {
         )?;
         self.tip_surface.request(&self.gpu);
         Ok(())
+    }
+
+    /// How far the mouse may move between the press and the release of a click, in pixels
+    /// (`editor.click.slop_px`).
+    fn click_slop(&self) -> f64 {
+        self.session.settings.followed().click.now().slop_px
+    }
+
+    /// The points of a smooth scroll that make a line of the wheel
+    /// (`editor.wheel.points_per_step`).
+    fn wheel_points(&self) -> f64 {
+        self.session.settings.followed().wheel.now().points_per_step
     }
 
     /// The clock the controls read: the milliseconds since the opening.
@@ -6014,7 +6020,11 @@ impl App {
             .create_window(hidden_until_ready(attributes))
             .map_err(|error| format!("the window: {error}"))?;
         let adapter = presenter::choose_adapter()?;
-        let mut gpu = Gpu::open(&adapter, self.proxy.clone())?;
+        let images = self.settings.as_ref().map_or(1, |settings| {
+            let images = settings.followed().present.now().images_in_flight;
+            usize::try_from(images).unwrap_or(1)
+        });
+        let mut gpu = Gpu::open(&adapter, self.proxy.clone(), images)?;
         let extent = extent_of(window.inner_size())
             .ok_or_else(|| "the window opened without a size".to_owned())?;
         let largest_pixels = event_loop
@@ -6053,6 +6063,7 @@ impl App {
         session.editor.camera.set_speed(navigation.fly_speed as f32);
         let speeds = crate::view_tools::Speeds::of(navigation);
         let navigation_version = session.settings.followed().navigation.version();
+        let space = Space::new(largest_pixels, session.settings.followed().view.now());
         // The bounds of the cache of icons the command line gave, for the session.
         let bounds = [
             (TextValues::CACHE_ICONS, self.options.icon_bounds.0),
@@ -6105,7 +6116,7 @@ impl App {
             text: Text::load(self.options.font.as_deref(), session.settings.text()),
             host,
             session,
-            space: Space::new(largest_pixels),
+            space,
             view_kept: ViewKept::new(),
             zones: Zones::default(),
             sashes: [widgets::Sash::default(); Edge::ALL.len()],
@@ -6705,7 +6716,7 @@ impl App {
                     && !running.camera_moved
                     && running
                         .pressed_at
-                        .is_some_and(|pressed| within_click(pressed, at))
+                        .is_some_and(|pressed| within_click(pressed, at, running.click_slop()))
                 {
                     return;
                 }
@@ -6893,7 +6904,7 @@ impl App {
         let Some(cursor) = running.cursor else {
             return;
         };
-        let lines = lines_moved(delta, running.screen());
+        let lines = lines_moved(delta, (running.screen(), running.wheel_points()));
         let step = (lines * running.inputs.look.control as f32) as i64;
         let over = |zone: Option<crate::ui::Rect>| {
             zone.is_some_and(|rect| rect.contains(cursor.0, cursor.1))
@@ -7132,7 +7143,7 @@ impl App {
                 // a flight on the keys), which moved the view (charte §5.1).
                 let camera_moved = std::mem::take(&mut running.camera_moved);
                 if let (Some(from), Some(to)) = (running.pressed_at.take(), running.cursor)
-                    && within_click(from, to)
+                    && within_click(from, to, running.click_slop())
                     && !camera_moved
                 {
                     let picked = running.pick(to);
@@ -7408,7 +7419,11 @@ impl App {
                         .settings_pane
                         .as_ref()
                         .map_or(1.0, |pane| pane.window.scale_factor());
-                    let down = wheel_down(delta, scale, running.inputs.look.control);
+                    let down = wheel_down(
+                        delta,
+                        (scale, running.wheel_points()),
+                        running.inputs.look.control,
+                    );
                     // The clock first: the bar shows from now.
                     running.give_settings(running.tick());
                     running.give_settings(widgets::Event::Wheel(point, down));
@@ -7732,7 +7747,11 @@ impl App {
                         .windows
                         .get(index)
                         .map_or(1.0, |window| window.pane.window.scale_factor());
-                    let down = wheel_down(delta, scale, running.inputs.look.control);
+                    let down = wheel_down(
+                        delta,
+                        (scale, running.wheel_points()),
+                        running.inputs.look.control,
+                    );
                     // The clock first: the bar shows from now.
                     running.give_window(index, running.tick());
                     running.give_window(index, widgets::Event::Wheel(point, down));
@@ -9987,21 +10006,19 @@ fn settings_closing(intent: &ConfigIntent, source: Source) -> Option<Source> {
 }
 
 /// The lines `delta` moves the wheel by, upward positive: its notches, or the move of two fingers
-/// on a trackpad, a line each [`WHEEL_POINTS_PER_STEP`] points of a screen of `scale` pixels a
-/// point.
-fn lines_moved(delta: MouseScrollDelta, scale: f64) -> f32 {
+/// on a trackpad, a line each `points` points (`editor.wheel.points_per_step`) of a screen of
+/// `scale` pixels a point.
+fn lines_moved(delta: MouseScrollDelta, (scale, points): (f64, f64)) -> f32 {
     match delta {
         MouseScrollDelta::LineDelta(_, lines) => lines,
-        MouseScrollDelta::PixelDelta(position) => {
-            (position.y / (WHEEL_POINTS_PER_STEP * scale)) as f32
-        }
+        MouseScrollDelta::PixelDelta(position) => (position.y / (points * scale)) as f32,
     }
 }
 
 /// The distance `delta` scrolls a window of `scale` pixels a point down by, a line `control`
 /// high: its lines ([`lines_moved`]: winit gives the move of two fingers in real pixels already,
 /// never to be multiplied by the scale again).
-fn wheel_down(delta: MouseScrollDelta, scale: f64, control: i64) -> f32 {
+fn wheel_down(delta: MouseScrollDelta, scale: (f64, f64), control: i64) -> f32 {
     -lines_moved(delta, scale) * control as f32
 }
 
@@ -11983,33 +12000,97 @@ mod tests {
     fn the_tree_scrolls_by_its_setting_for_a_wheel_and_follows_the_fingers_on_a_trackpad() {
         let (rows_per_line, scale) = (3.0, 2.0);
         let notch = MouseScrollDelta::LineDelta(0.0, 1.0);
-        assert_eq!(lines_moved(notch, scale), 1.0, "a notch, a line");
         assert_eq!(
-            tree_rows(notch, lines_moved(notch, scale), rows_per_line),
+            lines_moved(
+                notch,
+                (
+                    scale,
+                    crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT
+                )
+            ),
+            1.0,
+            "a notch, a line"
+        );
+        assert_eq!(
+            tree_rows(
+                notch,
+                lines_moved(
+                    notch,
+                    (
+                        scale,
+                        crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT
+                    )
+                ),
+                rows_per_line
+            ),
             -3.0
         );
         // The move of a line, in the pixels of a screen of two pixels a point.
-        let position = winit::dpi::PhysicalPosition::new(0.0, WHEEL_POINTS_PER_STEP * scale);
+        let position = winit::dpi::PhysicalPosition::new(
+            0.0,
+            crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT * scale,
+        );
         let fingers = MouseScrollDelta::PixelDelta(position);
-        assert_eq!(lines_moved(fingers, scale), 1.0, "its points, a line");
         assert_eq!(
-            tree_rows(fingers, lines_moved(fingers, scale), rows_per_line),
+            lines_moved(
+                fingers,
+                (
+                    scale,
+                    crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT
+                )
+            ),
+            1.0,
+            "its points, a line"
+        );
+        assert_eq!(
+            tree_rows(
+                fingers,
+                lines_moved(
+                    fingers,
+                    (
+                        scale,
+                        crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT
+                    )
+                ),
+                rows_per_line
+            ),
             -1.0
         );
     }
 
     /// The window of settings and the windows of the editor: a notch scrolls a line, `control`
-    /// high; two fingers scroll a line each [`WHEEL_POINTS_PER_STEP`] points, the same on a screen
+    /// high; two fingers scroll a line each `editor.wheel.points_per_step` points, the same on a screen
     /// of one or two pixels a point (winit gives their move in real pixels).
     #[test]
     fn two_fingers_scroll_a_window_by_their_points_whatever_the_scale() {
         let control = 24;
         let notch = MouseScrollDelta::LineDelta(0.0, 1.0);
-        assert_eq!(wheel_down(notch, 2.0, control), -24.0);
+        assert_eq!(
+            wheel_down(
+                notch,
+                (2.0, crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT),
+                control
+            ),
+            -24.0
+        );
         for scale in [1.0, 2.0] {
-            let position = winit::dpi::PhysicalPosition::new(0.0, WHEEL_POINTS_PER_STEP * scale);
+            let position = winit::dpi::PhysicalPosition::new(
+                0.0,
+                crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT * scale,
+            );
             let fingers = MouseScrollDelta::PixelDelta(position);
-            assert_eq!(wheel_down(fingers, scale, control), -24.0, "scale {scale}");
+            assert_eq!(
+                wheel_down(
+                    fingers,
+                    (
+                        scale,
+                        crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT
+                    ),
+                    control
+                ),
+                -24.0,
+                "scale {scale}"
+            );
         }
     }
 

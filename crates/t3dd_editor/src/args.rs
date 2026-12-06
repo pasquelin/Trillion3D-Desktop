@@ -740,6 +740,48 @@ mod tests {
         assert!(usage().contains("--full-screen"), "the help says it");
     }
 
+    /// The command line writes the settings of the editor it gives for the session, and the run
+    /// takes them back from the registry; a value a setting refuses stops the opening.
+    #[test]
+    fn the_command_line_is_one_source_of_the_settings_of_the_editor() {
+        let Ok(Parsed::Run(options)) = parse(words(
+            "--history 9 --width 800 --language fr --readout-period 500 --most-idle-wakes 7",
+        )) else {
+            panic!("the arguments are read");
+        };
+        let mut options = *options;
+        let settings = match crate::app::open_settings(&options.given) {
+            Ok(settings) => settings,
+            Err(error) => panic!("{error}"),
+        };
+        let followed = settings.followed();
+        assert_eq!(followed.history.now().depth, 9);
+        assert_eq!(followed.window_size.now().width, 800.0);
+        assert_eq!(settings.editor().language, "fr");
+        assert_eq!(followed.readout.now().period_ms, 500.0);
+        assert_eq!(followed.measure.now().most_idle_wakes, 7);
+        options.adopt(&settings);
+        assert_eq!(
+            (
+                options.history,
+                options.width_points,
+                options.readout_period_ms
+            ),
+            (9, 800.0, 500.0)
+        );
+        assert_eq!(options.language, Language::from_code("fr"));
+        assert!(options.size_given);
+        // Past its bounds, refused by the setting, named.
+        let Ok(Parsed::Run(narrow)) = parse(words("--width 100")) else {
+            panic!("the arguments are read");
+        };
+        let refused = crate::app::open_settings(&narrow.given).err();
+        assert!(
+            refused.is_some_and(|message| message.contains("editor.window.default_size_pt.width")),
+            "a width the setting refuses"
+        );
+    }
+
     #[test]
     fn defaults_and_values_are_read() {
         let Ok(Parsed::Run(options)) = parse(words("")) else {

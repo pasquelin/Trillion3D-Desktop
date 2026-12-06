@@ -747,13 +747,19 @@ impl Host {
             .open_track(MAIN_TRACK, &limits)
             .map_err(|error| failed("the main track", &error))?;
         let players = PlayerTable::new(&limits).map_err(|error| failed("the players", &error))?;
+        let followed = engine_settings.followed();
+        let mut editor =
+            Editor::new(usize::try_from(followed.history.now().depth).unwrap_or(usize::MAX));
+        // The readout starts as `editor.readout.per_image` says; the layout kept says better.
+        editor.readout = if followed.readout.now().per_image {
+            crate::readout::ReadoutMode::Image
+        } else {
+            crate::readout::ReadoutMode::Period
+        };
         let session = Session {
             swarm,
             names: crate::swarm::GivenNames::default(),
-            editor: Editor::new(
-                usize::try_from(engine_settings.followed().history.now().depth)
-                    .unwrap_or(usize::MAX),
-            ),
+            editor,
             settings: engine_settings,
             samples: Samples::new(),
             shortcuts: command::Shortcuts::new(),

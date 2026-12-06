@@ -14,6 +14,7 @@
 //! composed once the one before is taken.
 
 use crate::readout::MILLI;
+use crate::settings::PresentSettings;
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::time::Duration;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -44,14 +45,9 @@ use t3dd_controls::canvas::pixel_count;
 /// it is being corrected elsewhere. Metal 3 does not have it.
 const API: ApiPath = ApiPath::Metal3;
 
-/// The images in flight: as many command pools and regions of the upload ring. One more than
-/// the images of a layer of Metal (three), so that a region is free by the time the next image is
-/// composed.
-const IMAGES_IN_FLIGHT: usize = 4;
-
-/// Fixed (count): the regions of a window alive at once: those of its ring, and as many of the
-/// ring before a growth, given back by the thread after it.
-const REGIONS_ALIVE: usize = 2 * IMAGES_IN_FLIGHT;
+/// The most images in flight a window has: as many command pools and regions of the upload ring,
+/// the highest value of `editor.present.images_in_flight`, which sizes the pools of the device.
+const IMAGES_IN_FLIGHT_MOST: usize = *PresentSettings::IMAGES_IN_FLIGHT_RANGE.end() as usize;
 
 /// The format of the images of a layer: 8-bit BGRA in sRGB.
 const LAYER_FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
@@ -235,7 +231,7 @@ const PRESENT_RESERVES: NonZeroU32 = NonZeroU32::MIN;
 const POOLS: PoolSizes = {
     let smallest = NonZeroUsize::MIN;
     let reservoirs = (smallest.get() + smallest.get()) * smallest.get();
-    let per_window = PRESENT_RESERVES.get() as usize + IMAGES_IN_FLIGHT;
+    let per_window = PRESENT_RESERVES.get() as usize + IMAGES_IN_FLIGHT_MOST;
     PoolSizes {
         spare: smallest,
         background: smallest,
@@ -321,12 +317,20 @@ pub(crate) struct Gpu {
     retired_in: Receiver<NativeSlot>,
     /// What wakes the loop of the main thread.
     wake: EventLoopProxy<Wake>,
+    /// The images in flight of each window (`editor.present.images_in_flight`): as many command
+    /// pools and regions of its upload ring.
+    images: usize,
 }
 
 impl Gpu {
     /// The device of `adapter`, on the path [`API`], and its queue; `wake` wakes the loop of the
-    /// main thread for the threads of presentation. Off the images.
-    pub(crate) fn open(adapter: &AdapterInfo, wake: EventLoopProxy<Wake>) -> Result<Self, String> {
+    /// main thread for the threads of presentation; each window has `images` images in flight,
+    /// one at least, [`IMAGES_IN_FLIGHT_MOST`] at most. Off the images.
+    pub(crate) fn open(
+        adapter: &AdapterInfo,
+        wake: EventLoopProxy<Wake>,
+        images: usize,
+    ) -> Result<Self, String> {
         let opened = open_device(adapter)?;
         let queue = opened
             .device
@@ -342,6 +346,7 @@ impl Gpu {
             retired,
             retired_in,
             wake,
+            images: images.clamp(1, IMAGES_IN_FLIGHT_MOST),
         })
     }
 
@@ -454,6 +459,8 @@ pub(crate) struct Presenter {
     rate: FrameRateRange,
     /// Whether its link is paused, the window at rest.
     paused: bool,
+    /// Its images in flight: the regions of its ring.
+    images: usize,
 }
 
 impl Presenter {
@@ -473,7 +480,10 @@ impl Presenter {
             // A loop already ended wakes for nothing.
             let _ = proxy.send_event(Wake::Presentation);
         });
-        let mut handoff = Handoff::spawn(PRESENT_THREAD, REGIONS_ALIVE, wake)?;
+        // The regions of a window alive at once: those of its ring, and as many of the ring before
+        // a growth, given back by the thread after it.
+        let images = gpu.images;
+        let mut handoff = Handoff::spawn(PRESENT_THREAD, images.saturating_mul(2), wake)?;
         let times = SurfaceTimes {
             history_images: PRESENTED_HISTORY,
             mode: PresentedTimesMode::Keep,
@@ -504,10 +514,14 @@ impl Presenter {
             )
             .map_err(|error| refused("the display link of the window", error))?;
         let retirer = gpu.retirer();
-        let ring = new_ring(device, largest_pixels.max(image_pixels(extent)), &retirer)?;
+        let ring = new_ring(
+            device,
+            (largest_pixels.max(image_pixels(extent)), images),
+            &retirer,
+        )?;
         let taken = surface.extent();
         let output = new_output(device, taken)?;
-        let pools = (0..IMAGES_IN_FLIGHT)
+        let pools = (0..images)
             .map(|_| {
                 device
                     .create_pool(queue)
@@ -529,7 +543,8 @@ impl Presenter {
             handoff,
             extent: taken,
             taken,
-            free: Vec::with_capacity(IMAGES_IN_FLIGHT),
+            free: Vec::with_capacity(images),
+            images,
             ring,
             opened: None,
             retirer,
@@ -545,7 +560,7 @@ impl Presenter {
     fn fill_regions(&mut self) {
         self.free.clear();
         self.opened = None;
-        self.free.extend((0..IMAGES_IN_FLIGHT).map(|index| Region {
+        self.free.extend((0..self.images).map(|index| Region {
             ring: Arc::clone(&self.ring),
             index,
             after: 0,
@@ -620,7 +635,7 @@ impl Presenter {
             ring_grown(self.ring.ring.region_bytes(), image_pixels(extent), screen)
         {
             // The regions of the ring before, given back by the thread, are let go with it.
-            self.ring = new_ring(&gpu.device, pixels, &self.retirer)?;
+            self.ring = new_ring(&gpu.device, (pixels, self.images), &self.retirer)?;
             self.fill_regions();
         }
         gpu.service()
@@ -965,13 +980,13 @@ pub(crate) fn screen_pixels(window: &winit::window::Window) -> Option<usize> {
     })
 }
 
-/// An upload ring of [`IMAGES_IN_FLIGHT`] regions of `pixels` pixels each, let go by `retirer`.
+/// An upload ring of `images` regions of `pixels` pixels each, let go by `retirer`.
 fn new_ring(
     device: &BridgeDevice,
-    pixels: usize,
+    (pixels, images): (usize, usize),
     retirer: &Retirer,
 ) -> Result<Arc<SharedRing>, String> {
-    let regions = NonZeroUsize::new(IMAGES_IN_FLIGHT).unwrap_or(NonZeroUsize::MIN);
+    let regions = NonZeroUsize::new(images).unwrap_or(NonZeroUsize::MIN);
     let bytes = pixels
         .checked_mul(PIXEL_BYTES)
         .and_then(|bytes| bytes.checked_mul(regions.get()))

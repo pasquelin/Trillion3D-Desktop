@@ -2133,12 +2133,19 @@ impl Space {
     /// A view of at most `largest_pixels` pixels (the largest screen), drawn on as many threads
     /// as the machine has cores, within the bound of the theme. Off the images: it allocates and
     /// starts the threads.
-    pub(crate) fn new(largest_pixels: usize) -> Self {
-        Self::with_threads(largest_pixels, crate::bands::threads())
+    /// Its rows are cut into bands as the settings `view` say (`editor.view.*`).
+    pub(crate) fn new(largest_pixels: usize, view: &crate::settings::ViewSettings) -> Self {
+        let threads = crate::bands::threads(usize::try_from(view.threads_most).unwrap_or(1));
+        let per_thread = match usize::try_from(view.bands).unwrap_or(0) {
+            0 => usize::try_from(view.bands_per_thread).unwrap_or(1),
+            bands => bands.div_ceil(threads),
+        };
+        Self::with_threads(largest_pixels, (threads, per_thread))
     }
 
-    /// The same, drawn on `threads` threads (the one that draws among them).
-    pub(crate) fn with_threads(largest_pixels: usize, threads: usize) -> Self {
+    /// The same, drawn on `threads` threads (the one that draws among them), each dealt
+    /// `per_thread` bands.
+    pub(crate) fn with_threads(largest_pixels: usize, threads: (usize, usize)) -> Self {
         Self {
             bands: Bands::new(largest_pixels, threads),
         }
@@ -2883,7 +2890,7 @@ mod tests {
             Ok(swarm) => swarm,
             Err(message) => panic!("{message}"),
         };
-        let mut space = Space::new(240 * 140);
+        let mut space = Space::new(240 * 140, &crate::settings::ViewSettings::default());
         let mut image = canvas();
         let camera = Camera::START;
         let shot = Shot {
@@ -3703,7 +3710,8 @@ mod tests {
             Err(message) => panic!("{message}"),
         };
         // Drawn on three threads: the workers count what they allocate themselves.
-        let mut space = Space::with_threads(240 * 140, 3);
+        let per_thread = crate::settings::ViewSettings::BANDS_PER_THREAD_DEFAULT as usize;
+        let mut space = Space::with_threads(240 * 140, (3, per_thread));
         let mut image = canvas();
         let mut camera = Camera::START;
         let mut draw = |space: &mut Space, camera: &Camera, image: &mut Canvas| {
@@ -3753,7 +3761,9 @@ mod tests {
         low.turn(0.3, -0.33);
         let mut above = Camera::START;
         above.turn(-0.8, 0.5);
-        let mut spaces = [2, 3, 5].map(|threads| Space::with_threads(pixels, threads));
+        let per_thread = crate::settings::ViewSettings::BANDS_PER_THREAD_DEFAULT as usize;
+        let mut spaces =
+            [2, 3, 5].map(|threads| Space::with_threads(pixels, (threads, per_thread)));
         for camera in [Camera::START, low, above] {
             let shot = Shot {
                 camera: &camera,

@@ -344,13 +344,31 @@ pub(crate) struct PresentSettings {
 #[settings(domain = "editor.view", group = none)]
 pub(crate) struct ViewSettings {
     /// The bands of rows the view in space is cut into, dealt to the threads; 0, the rule: as
-    /// many threads as the cores, eight at most, four bands each.
+    /// many threads as the cores, `threads_most` at most, `bands_per_thread` bands each.
     #[reflect(range(0..=1024), unit = "count(bands)", editor(title = "Bands of the view", category = "rendering"))]
     #[setting(default = 0, machine = none,
               origin = "reasoning: the rule reads the cores of the machine; a number sets them",
               scope = global, sources = "user, session", writer = player,
               takes_effect = reload(host, reason = "the threads of the view start with it"))]
     pub(crate) bands: u32,
+
+    /// The most threads the view is drawn on, the one that composes the image among them, when
+    /// `bands` is 0: as many as the cores of the machine, up to this.
+    #[reflect(range(1..=1024), unit = "count(threads)", editor(title = "Threads of the view at most", category = "rendering"))]
+    #[setting(default = 8, machine = none,
+              origin = "to_measure: past eight threads the bands of a view of a screen are too thin to pay their wake; not measured by a bench yet (the benches of the editor, step 1)",
+              scope = global, sources = "user, session", writer = player,
+              takes_effect = reload(host, reason = "the threads of the view start with it"))]
+    pub(crate) threads_most: u32,
+
+    /// The bands each thread is dealt in turn when `bands` is 0, so that the sky and the floor are
+    /// shared alike.
+    #[reflect(range(1..=64), unit = "count(bands)", editor(title = "Bands of a thread", category = "rendering"))]
+    #[setting(default = 4, machine = none,
+              origin = "reasoning: a few bands a thread deal the light rows of the sky and the heavy rows of the floor alike",
+              scope = global, sources = "user, session", writer = player,
+              takes_effect = reload(host, reason = "the threads of the view start with it"))]
+    pub(crate) bands_per_thread: u32,
 }
 
 /// What a measured run holds its images to (`editor.measure.*`): the self-test, `--spin`.

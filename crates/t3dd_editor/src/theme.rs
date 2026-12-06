@@ -56,11 +56,6 @@ pub(crate) const FLOOR_FAR_LEAST: f64 = 5.0;
 /// they never take the eye from the objects. The axes are laid whole.
 pub(crate) const FLOOR_INK_SHARE: f64 = 0.7;
 
-/// The view in space is drawn on as many threads as the machine has cores, at most this many (the
-/// thread that composes the image among them), each given this many bands of its rows, dealt in
-/// turn so that the sky and the floor are shared alike.
-pub(crate) const VIEW_THREADS_AT_MOST: usize = 8;
-pub(crate) const VIEW_BANDS_PER_THREAD: usize = 4;
 /// The longest the thread that composes sleeps at once while it waits for a band, in
 /// milliseconds: a thread that hands one back wakes it before.
 pub(crate) const VIEW_BAND_WAIT_MS: u64 = 2;
