@@ -353,6 +353,24 @@ pub(crate) struct PresentSettings {
               scope = global, sources = "user, session", writer = player,
               takes_effect = reload(host, reason = "the rate is read at the opening"))]
     pub(crate) assumed_rate_hz: u32,
+
+    /// How long before the deadline of rendering of an update of the screen the thread of
+    /// presentation stops taking an image handed over into it, in milliseconds: the two copies of
+    /// an image of a large screen and the hand to the system, done by the deadline.
+    #[reflect(range(0..=50), unit = "ms", editor(title = "Margin before the deadline of an image", category = "rendering"))]
+    #[setting(default = 4, machine = none,
+              origin = "to_measure: the copies of an image of a large screen on the GPU of the machine of measure, not measured by a bench yet (the benches of the editor, step 1)",
+              scope = global, sources = "user, session", writer = player,
+              takes_effect = reload(host, reason = "the threads of presentation take it when they start"))]
+    pub(crate) display_margin_ms: u64,
+
+    /// How long the end of the device waits for the GPU to finish, in milliseconds.
+    #[reflect(range(100..=60_000), unit = "ms", editor(title = "Wait of the end of the device", category = "rendering"))]
+    #[setting(default = 2000, machine = none,
+              origin = "reasoning: longer than any work of an image of the editor, short enough not to hold a closing",
+              scope = global, sources = "user, session", writer = player,
+              takes_effect = reload(host, reason = "the device is opened once"))]
+    pub(crate) close_wait_ms: u64,
 }
 
 /// The view in space (`editor.view.*`).
@@ -424,11 +442,10 @@ pub(crate) struct MeasureSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
 #[reflect(name = "editor.boost_key", version = 1, default)]
 pub(crate) enum BoostKey {
-    /// Either key Shift.
+    /// Either key Shift. Option is not offered: with a button it makes the gestures of the camera
+    /// (an orbit, a slide), which a flight would take.
     #[default]
     Shift,
-    /// Either key Option (Alt).
-    Alt,
 }
 
 /// How the mouse and the keys drive the camera of the view (`editor.navigation.*`), the web
@@ -465,8 +482,8 @@ pub(crate) struct NavigationSettings {
               scope = user, sources = "user, session", writer = player)]
     pub(crate) boost_factor: f64,
 
-    /// The key held that makes a flight faster: `shift` or `alt`; never Control nor Command,
-    /// which never take the flight.
+    /// The key held that makes a flight faster: `shift`; never Option, which makes the gestures of
+    /// the camera with a button, nor Control nor Command, which never take the flight.
     #[reflect(editor(title = "Key of the boost", category = "view"))]
     #[setting(default = BoostKey::Shift, machine = none,
               origin = "trillion3d: the web editor holds Shift (shared/domain/shortcut.ts, commit 7a9fe9d0); here either Shift",
@@ -669,6 +686,30 @@ pub(crate) struct FullScreenSettings {
               origin = "reasoning: four resends at the default wait (presentation.md 16.17 (n))",
               scope = global, sources = "user, session", writer = player)]
     pub(crate) exit_resend_span_ms: u64,
+
+    /// The calls the pointer may make, crossing the top of the header while the detached bar of
+    /// the full screen is not hidden yet, before the full screen is left or a new row is asked:
+    /// one going up, one coming down (presentation.md 16.6).
+    #[reflect(range(0..=16), unit = "count(calls)", editor(title = "Calls of the pointer at the top", category = "general"))]
+    #[setting(default = 2, machine = none,
+              origin = "reasoning: the rule of presentation.md 16.6, one call going up, one coming down",
+              scope = global, sources = "user, session", writer = player)]
+    pub(crate) pointer_recalls: u8,
+
+    /// The looks at the system after a change of the full screen of the window, at most, while
+    /// its style does not say the same yet or the head is not held: they span its animation.
+    #[reflect(range(1..=255), unit = "count(times)", editor(title = "Looks while the full screen settles", category = "general"))]
+    #[setting(default = 15, machine = none,
+              origin = "to_measure: the looks span the animation of the full screen, half a second to a second, seen in the runs of the window, not measured by a bench",
+              scope = global, sources = "user, session", writer = player)]
+    pub(crate) settle_looks: u8,
+
+    /// How often the system is looked at again while the full screen settles, in milliseconds.
+    #[reflect(range(10..=1000), unit = "ms", editor(title = "Period of the looks while the full screen settles", category = "general"))]
+    #[setting(default = 100, machine = none,
+              origin = "to_measure: a tenth of a second, under the step of the animation of the full screen, not measured by a bench",
+              scope = global, sources = "user, session", writer = player)]
+    pub(crate) settle_every_ms: u64,
 }
 
 /// The chart of the editor itself (`editor.chart.*`): the colours, the sizes and the shares of its

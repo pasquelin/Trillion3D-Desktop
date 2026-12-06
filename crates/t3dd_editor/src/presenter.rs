@@ -59,16 +59,6 @@ const LAYER_FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
 /// composed on the processor, do not hold in one period at the size of a large screen.
 const LINK_LATENCY_FRAMES: u8 = 2;
 
-/// Fixed (structure): how long before the deadline of rendering of an update the thread stops taking an
-/// image handed over into the image of that update: the two copies of an image of a large screen
-/// on the GPU and the hand of the presentation to the system, so that an image presented into it
-/// is done by its deadline. Past it, an image of an update kept from an earlier turn waits for
-/// the next update; an image already waiting when the update is read is still presented, at the
-/// next refresh at the latest, never later than waiting would show it. Fixed, not a setting, for
-/// the reason of
-/// [`LINK_LATENCY_FRAMES`].
-const DISPLAY_MARGIN: Duration = Duration::from_millis(4);
-
 /// Fixed (structure): the updates of the screen in a row with nothing to present after which the
 /// display link of a window pauses (its delegate, on the main thread, wakes the loop at each
 /// update): two, so that an image asked within a period of the last never waits for the link to
@@ -215,9 +205,6 @@ const READBACK_SLOT_BYTES: u64 = 256;
 /// Fixed (structure): the rings of readback slots: the one of the opening.
 const READBACK_RINGS: usize = 1;
 
-/// Fixed (structure): how long the end of the device waits for the GPU to finish.
-const CLOSE_WAIT: Duration = Duration::from_secs(2);
-
 /// The sleep of the end of the device between two looks at the GPU.
 const CLOSE_STEP: Duration = Duration::from_millis(1);
 
@@ -324,6 +311,9 @@ pub(crate) struct Gpu {
     images: usize,
     /// The period of a screen that gives none, in milliseconds (`editor.present.assumed_rate_hz`).
     pub(crate) assumed_period_ms: f32,
+    /// How long before the deadline of rendering of an update a thread of presentation stops
+    /// taking an image into it (`editor.present.display_margin_ms`).
+    display_margin: Duration,
 }
 
 impl Gpu {
@@ -334,8 +324,9 @@ impl Gpu {
         adapter: &AdapterInfo,
         wake: EventLoopProxy<Wake>,
         (images, assumed_period_ms): (usize, f32),
+        (display_margin, close_wait): (Duration, Duration),
     ) -> Result<Self, String> {
-        let opened = open_device(adapter)?;
+        let opened = open_device(adapter, close_wait)?;
         let queue = opened
             .device
             .queue(0)
@@ -352,6 +343,7 @@ impl Gpu {
             wake,
             images: images.clamp(1, IMAGES_IN_FLIGHT_MOST),
             assumed_period_ms,
+            display_margin,
         })
     }
 
@@ -402,7 +394,11 @@ pub(crate) fn choose_adapter() -> Result<AdapterInfo, String> {
 }
 
 /// The device opened on `adapter`, on the path [`API`].
-fn open_device(adapter: &AdapterInfo) -> Result<t3dd_metal_bridge::OpenedDevice, String> {
+/// `close_wait`, how long its end waits for the GPU (`editor.present.close_wait_ms`).
+fn open_device(
+    adapter: &AdapterInfo,
+    close_wait: Duration,
+) -> Result<t3dd_metal_bridge::OpenedDevice, String> {
     let options = OpenOptions {
         api: API,
         queues: QUEUES,
@@ -412,7 +408,7 @@ fn open_device(adapter: &AdapterInfo) -> Result<t3dd_metal_bridge::OpenedDevice,
         max_accels: 0,
         max_heaps: MAX_HEAPS,
         table_chunk_slots: TABLE_CHUNK_SLOTS,
-        close_wait: CLOSE_WAIT,
+        close_wait,
         close_step: CLOSE_STEP,
         snapshots: EPOCH_SNAPSHOTS,
         table_cases: TABLE_CASES,
@@ -548,6 +544,7 @@ impl Presenter {
             next: 0,
             batches: Vec::with_capacity(1),
             spent: Vec::with_capacity(1),
+            margin: gpu.display_margin,
         })?;
         gpu.service()?;
         let mut presenter = Self {
@@ -842,6 +839,8 @@ struct WindowScreen {
     next: usize,
     batches: Vec<NativeBatch>,
     spent: Vec<SpentBatch>,
+    /// How long before the deadline of rendering of an update it stops taking an image into it.
+    margin: Duration,
 }
 
 impl Screen for WindowScreen {
@@ -849,12 +848,17 @@ impl Screen for WindowScreen {
     type Lent = LentSurface;
 
     /// The deadline of rendering of the update, brought from the clock of Core Animation to the
-    /// thread's, less [`DISPLAY_MARGIN`] ([`taken_until`]).
+    /// thread's, less `margin` (`editor.present.display_margin_ms`) ([`taken_until`]).
     ///
     /// Cost: the update read; one read of each clock. No allocation.
     fn updated(&mut self) -> Option<Instant> {
         let update = self.surface.as_mut()?.link_update()?;
-        Some(taken_until(&update, CACurrentMediaTime(), Instant::now()))
+        Some(taken_until(
+            &update,
+            CACurrentMediaTime(),
+            Instant::now(),
+            self.margin,
+        ))
     }
 
     fn extent(&self) -> Option<LayerExtent> {
@@ -962,12 +966,12 @@ fn encode(
 /// Until when the image of `update` takes an image handed over, on the clock of `now`, the clock of
 /// Core Animation reading `media_now` at the same moment: its deadline of rendering (the time
 /// the system gives to have the image rendered, presentation.md §3.12, E), less
-/// [`DISPLAY_MARGIN`]; not the time it expects the image to show, a period later, by which an
+/// `margin` (`editor.present.display_margin_ms`); not the time it expects the image to show, a period later, by which an
 /// image presented would show a period late. `now` itself when the deadline is past.
-fn taken_until(update: &LinkUpdate, media_now: f64, now: Instant) -> Instant {
+fn taken_until(update: &LinkUpdate, media_now: f64, now: Instant, margin: Duration) -> Instant {
     let left = Duration::try_from_secs_f64(update.render_deadline - media_now)
         .unwrap_or(Duration::ZERO)
-        .saturating_sub(DISPLAY_MARGIN);
+        .saturating_sub(margin);
     now.checked_add(left).unwrap_or(now)
 }
 
@@ -1065,9 +1069,11 @@ mod tests {
             render_deadline: 1.010,
             target_display: 1.026,
         };
-        let until = taken_until(&update, 1.0, now);
+        let margin =
+            Duration::from_millis(crate::settings::PresentSettings::DISPLAY_MARGIN_MS_DEFAULT);
+        let until = taken_until(&update, 1.0, now, margin);
         let left = until.saturating_duration_since(now);
-        let expected = Duration::from_millis(10) - DISPLAY_MARGIN;
+        let expected = Duration::from_millis(10) - margin;
         assert!(
             left.abs_diff(expected) < Duration::from_micros(10),
             "taken for {left:?}, not {expected:?}"
@@ -1076,7 +1082,7 @@ mod tests {
             render_deadline: 0.990,
             target_display: 1.006,
         };
-        assert_eq!(taken_until(&past, 1.0, now), now, "a deadline past");
+        assert_eq!(taken_until(&past, 1.0, now, margin), now, "a deadline past");
     }
 
     /// A window grown by hand, a few pixels at each step, from a small window to a large screen,

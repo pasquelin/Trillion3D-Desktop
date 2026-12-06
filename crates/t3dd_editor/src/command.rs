@@ -2816,11 +2816,11 @@ impl Shortcuts {
     /// ([`may_hold`]): the key pressed is read without Shift and Option. A letter typed with Option
     /// may be another sign than the key's (on a Mac), never the one given: with Option held, a
     /// letter is heard only when the key read with no key held (`unheld`, where the system tells
-    /// it: [`crate::input::plain_key`]) is that letter; else only the keys by default, at their
+    /// it) is that letter; else only the keys by default, at their
     /// places.
     pub(crate) fn way_of(
         &self,
-        (logical, unheld): (&Key, Option<&Key>),
+        (logical, unheld): (&Key, &Key),
         physical: PhysicalKey,
         modifiers: ModifiersState,
     ) -> Option<Way> {
@@ -2828,7 +2828,7 @@ impl Shortcuts {
             return None;
         }
         let plain = modifiers - ModifiersState::SHIFT - ModifiersState::ALT;
-        let unheld = unheld.and_then(|key| pressed(key, ModifiersState::empty()));
+        let unheld = pressed(unheld, ModifiersState::empty());
         let pressed = pressed(logical, plain)
             .filter(|(key, _)| {
                 !modifiers.alt_key()
@@ -3688,14 +3688,7 @@ mod tests {
     /// The registry and the session of the preview over the world of the opening and a swarm of
     /// `boxes` boxes.
     fn opened_with(boxes: u64) -> (crate::session::Host, crate::session::Session) {
-        let swarm = match crate::swarm::Swarm::new(boxes, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        match crate::session::Host::open(swarm, 120, crate::test_kit::settings()) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        }
+        crate::test_kit::opened(boxes)
     }
 
     #[test]
@@ -3908,7 +3901,7 @@ mod tests {
             ModifiersState::SHIFT,
         ] {
             assert_eq!(
-                session.shortcuts.way_of((&up, Some(&up)), up_place, held),
+                session.shortcuts.way_of((&up, &up), up_place, held),
                 Some(Way::Back),
                 "{held:?}"
             );
@@ -6037,26 +6030,18 @@ mod capture_tests {
         let a = Logical::Character("a".into());
         let a_place = PhysicalKey::Code(KeyCode::KeyA);
         let alt = ModifiersState::ALT;
-        assert_eq!(shortcuts.way_of((&option_a, Some(&a)), a_place, alt), None);
+        assert_eq!(shortcuts.way_of((&option_a, &a), a_place, alt), None);
         let none = ModifiersState::empty();
-        assert_eq!(
-            shortcuts.way_of((&a, Some(&a)), a_place, none),
-            Some(Way::Left)
-        );
+        assert_eq!(shortcuts.way_of((&a, &a), a_place, none), Some(Way::Left));
         let w = Logical::Character("∑".into());
         let w_plain = Logical::Character("w".into());
         let w_place = PhysicalKey::Code(KeyCode::KeyW);
         assert_eq!(
-            shortcuts.way_of((&w, Some(&w_plain)), w_place, alt),
+            shortcuts.way_of((&w, &w_plain), w_place, alt),
             Some(Way::Forward)
         );
         // Alt and A type a on Windows and Linux: the letter given flies.
-        assert_eq!(
-            shortcuts.way_of((&a, Some(&a)), a_place, alt),
-            Some(Way::Left)
-        );
-        // The key under Alt unknown: the letter is not heard.
-        assert_eq!(shortcuts.way_of((&a, None), a_place, alt), None);
+        assert_eq!(shortcuts.way_of((&a, &a), a_place, alt), Some(Way::Left));
     }
 
     /// The keys of the flight are shortcuts of their own, on the page with the others: W or ↑
@@ -6069,11 +6054,8 @@ mod capture_tests {
         let mut shortcuts = Shortcuts::new();
         let w_key = Logical::Character("w".into());
         let up_key = Logical::Named(NamedKey::ArrowUp);
-        let w = ((&w_key, Some(&w_key)), PhysicalKey::Code(KeyCode::KeyW));
-        let up = (
-            (&up_key, Some(&up_key)),
-            PhysicalKey::Code(KeyCode::ArrowUp),
-        );
+        let w = ((&w_key, &w_key), PhysicalKey::Code(KeyCode::KeyW));
+        let up = ((&up_key, &up_key), PhysicalKey::Code(KeyCode::ArrowUp));
         let none = ModifiersState::empty();
         let forward = super::FLY_WAYS[0].1;
         assert!(BOUND.contains(&forward), "on the page of the shortcuts");
@@ -6102,7 +6084,7 @@ mod capture_tests {
         let small = Logical::Character("i".into());
         let i_place = PhysicalKey::Code(KeyCode::KeyI);
         assert_eq!(
-            shortcuts.way_of((&capital, Some(&small)), i_place, ModifiersState::SHIFT),
+            shortcuts.way_of((&capital, &small), i_place, ModifiersState::SHIFT),
             Some(Way::Forward)
         );
         assert_eq!(shortcuts.way_of(w.0, w.1, none), None);
@@ -6116,7 +6098,7 @@ mod capture_tests {
             PhysicalKey::Code(KeyCode::KeyS),
         );
         assert_eq!(
-            shortcuts.way_of((&s_key.0, Some(&s_key.0)), s_key.1, none),
+            shortcuts.way_of((&s_key.0, &s_key.0), s_key.1, none),
             Some(Way::Back)
         );
         assert_eq!(

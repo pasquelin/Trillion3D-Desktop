@@ -57,7 +57,7 @@ use crate::theme;
 use crate::ui::{Edge, Hit, Inputs, Look, Paint, Rect, Ui};
 use crate::view_tools::{self, ToolAsk, ViewTools};
 use t3dd_controls::canvas::{Canvas, pixel_count};
-use t3dd_controls::settings::{LookValues, TextValues};
+use t3dd_controls::settings::LookValues;
 use t3dd_controls::snapshot;
 use t3dd_controls::text::Text;
 use t3dd_controls::widgets::{self, Intent, middle_of};
@@ -694,6 +694,8 @@ struct Running {
     reduce_motion: bool,
     /// The version of the settings of the text of the controls the text took last.
     text_version: u64,
+    /// The versions of the settings of the readout and of the full screen taken last.
+    live_versions: (u64, u64),
     /// The version of the settings of the navigation the list of the speeds was made with.
     navigation_version: u64,
     system_menu: SystemMenu,
@@ -1086,7 +1088,6 @@ impl Running {
         // The key of the boost, as the keyboard says it at this image.
         let faster = match rules.boost_key {
             crate::settings::BoostKey::Shift => self.modifiers.shift_key(),
-            crate::settings::BoostKey::Alt => self.modifiers.alt_key(),
         };
         if let Some(step) = self.flight.step(Instant::now(), (speed, faster), rules) {
             self.camera_moved = true;
@@ -1926,6 +1927,25 @@ impl Running {
         self.follow_text_values();
         self.follow_navigation();
         self.follow_look_values();
+        self.follow_readout_and_full_screen();
+    }
+
+    /// The period of the readout (`editor.readout.period_ms`) and the head of the window in full
+    /// screen (`system_ui.full_screen.*`) follow their settings when one changed, at once.
+    fn follow_readout_and_full_screen(&mut self) {
+        let followed = self.session.settings.followed();
+        let versions = (followed.readout.version(), followed.full_screen.version());
+        if versions == self.live_versions {
+            return;
+        }
+        self.live_versions = versions;
+        self.readout.period =
+            Duration::from_secs_f64(followed.readout.now().period_ms / crate::readout::MILLI);
+        self.system_buttons
+            .follow_settings(system_buttons::FullScreenSettings::of(
+                followed.full_screen.now(),
+            ));
+        self.woken = true;
     }
 
     /// The look of the controls follows its settings (`controls.look.*`) when one changed, with
@@ -2432,7 +2452,10 @@ impl Running {
             };
             let over_readout = running.ui.hovered == Some(Hit::Readout)
                 && running.surface.owner().is_none()
-                && !running.tip_sources().over_settings;
+                && !running
+                    .settings_pane
+                    .as_ref()
+                    .is_some_and(|pane| pane.cursor.is_some());
             let asked = asked.filter(|_| bubble_shown(host, over_readout));
             tooltip.follow(asked.map(|(anchor, ..)| anchor), now);
             let look = &running.inputs.look;
@@ -6084,6 +6107,10 @@ impl App {
         let images = usize::try_from(present.images_in_flight).unwrap_or(1);
         // The rate of the screen when it gives none (`editor.present.assumed_rate_hz`).
         let assumed_rate_hz = present.assumed_rate_hz;
+        let ends = (
+            Duration::from_millis(present.display_margin_ms),
+            Duration::from_millis(present.close_wait_ms),
+        );
         // Where the system puts the buttons of a window in its head (macOS: at its start), the
         // header is the bar of the title of the window: its title hidden, the content under it
         // (winit says so without `unsafe`).
@@ -6107,7 +6134,7 @@ impl App {
             .map_err(|error| format!("the window: {error}"))?;
         let adapter = presenter::choose_adapter()?;
         let assumed = crate::presenter::period_at(assumed_rate_hz);
-        let mut gpu = Gpu::open(&adapter, self.proxy.clone(), (images, assumed))?;
+        let mut gpu = Gpu::open(&adapter, self.proxy.clone(), (images, assumed), ends)?;
         let extent = extent_of(window.inner_size())
             .ok_or_else(|| "the window opened without a size".to_owned())?;
         let largest_pixels = event_loop
@@ -6143,19 +6170,6 @@ impl App {
         let navigation_version = followed.navigation.version();
         let space = Space::new(largest_pixels, followed.view.now());
         let (look_version, look_values, reduce_motion) = read_look(followed);
-        // The bounds of the cache of icons the command line gave, for the session.
-        let bounds = [
-            (TextValues::CACHE_ICONS, self.options.icon_bounds.0),
-            (TextValues::CACHE_ICON_BYTES, self.options.icon_bounds.1),
-        ];
-        for (setting, bound) in bounds {
-            if let (Some(bound), Some(decl)) = (bound, setting.decl()) {
-                session
-                    .settings
-                    .set(decl.name, &bound.to_string())
-                    .map_err(|refusal| format!("{}: {refusal:?}", decl.name))?;
-            }
-        }
         // The layout the person left, unless the self-test or a snapshot wants the opening's.
         let mut log = Log::of(session.settings.editor());
         if let Some(path) = self.preferences_file(crate::layout::FILE_NAME) {
@@ -6189,6 +6203,7 @@ impl App {
             reduce_motion,
             text_version: session.settings.text_version(),
             navigation_version,
+            live_versions: (followed.readout.version(), followed.full_screen.version()),
             adapter_name: adapter.name,
             layer: Canvas::with_capacity(largest_pixels),
             layer_stale: true,
@@ -6641,11 +6656,12 @@ impl App {
     }
 
     /// The key of `event` pressed, given to `to` ([`Self::key`]), with the key it is read with no
-    /// key held where the system tells it ([`input::plain_key`]).
+    /// key held (the letter under Option, not the sign it may type with it), as macOS tells it.
     fn key_event(&mut self, event: &KeyEvent, to: KeysTo) {
-        let unheld = input::plain_key(event);
+        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
+        let unheld = event.key_without_modifiers();
         self.key(
-            (&event.logical_key, unheld.as_ref()),
+            (&event.logical_key, &unheld),
             event.physical_key,
             event.text.as_deref(),
             to,
@@ -6656,7 +6672,7 @@ impl App {
     /// command that has it plays (see the keys of `command.rs`); Escape closes an open menu first.
     fn key(
         &mut self,
-        (logical, unheld): (&Key, Option<&Key>),
+        (logical, unheld): (&Key, &Key),
         physical: PhysicalKey,
         typed: Option<&str>,
         to: KeysTo,
@@ -8172,7 +8188,10 @@ impl App {
                 self.point_at(Target::Away)?;
                 self.view_button(ViewButton::Right, ElementState::Pressed);
                 self.key(
-                    (&Key::Unidentified(NativeKey::Unidentified), None),
+                    (
+                        &Key::Unidentified(NativeKey::Unidentified),
+                        &Key::Unidentified(NativeKey::Unidentified),
+                    ),
                     PhysicalKey::Code(code),
                     None,
                     KeysTo::Main,
@@ -8301,7 +8320,10 @@ impl App {
                 let mods = widgets::Mods::default();
                 running.give_focused(widgets::Event::Key(widgets::Key::Down, mods));
                 self.key(
-                    (&Key::Named(winit::keyboard::NamedKey::Enter), None),
+                    (
+                        &Key::Named(winit::keyboard::NamedKey::Enter),
+                        &Key::Named(winit::keyboard::NamedKey::Enter),
+                    ),
                     PhysicalKey::Code(winit::keyboard::KeyCode::Enter),
                     None,
                     KeysTo::Main,
@@ -8647,12 +8669,7 @@ impl App {
                     Some(running) if running.settings_pane.is_some() => KeysTo::Settings,
                     _ => KeysTo::Main,
                 };
-                self.key(
-                    (&logical, Some(&logical)),
-                    PhysicalKey::Code(code),
-                    None,
-                    to,
-                );
+                self.key((&logical, &logical), PhysicalKey::Code(code), None, to);
                 if let Some(running) = self.running.as_mut() {
                     running.modifiers = ModifiersState::empty();
                 }
@@ -8873,7 +8890,7 @@ impl App {
             running.give_focused(widgets::Event::Text(letter.encode_utf8(&mut sign)));
         }
         self.key(
-            (&Key::Named(leave.0), None),
+            (&Key::Named(leave.0), &Key::Named(leave.0)),
             PhysicalKey::Code(leave.1),
             None,
             KeysTo::Main,
@@ -8997,7 +9014,7 @@ impl App {
                 running.presenter.times().presented,
                 running.period_ms,
                 Instant::now(),
-                &self.options.cadence,
+                &crate::args::CadenceRules::of(running.session.settings.followed().measure.now()),
             )
         {
             eprintln!("t3dd-editor: {message}");
@@ -11083,10 +11100,7 @@ mod tests {
             .layout
             .place(PanelId::Log, crate::session::PanelZone::RightTop, 0);
         // The readout switched to its window of time, by its command: kept for the next launch.
-        let swarm = Swarm::new(0, Some(120)).unwrap_or_else(|error| panic!("{error}"));
-        let (mut host, mut session) =
-            crate::session::Host::open(swarm, 120, crate::test_kit::settings())
-                .unwrap_or_else(|error| panic!("the registry: {error}"));
+        let (mut host, mut session) = crate::test_kit::opened(0);
         session.editor = moved;
         let (name, args) = Action::ReadoutPerImage(false).request(false);
         assert!(host.call(name, args).is_none(), "refused at once");
@@ -11478,6 +11492,11 @@ mod tests {
             let Ok(crate::args::Parsed::Run(options)) = crate::args::parse(words) else {
                 panic!("{line}: the arguments are read");
             };
+            let mut options = *options;
+            match open_settings(&options.given) {
+                Ok(settings) => options.adopt(&settings),
+                Err(error) => panic!("{line}: {error}"),
+            }
             options
         };
         let opening = |line: &str| opening_size(Window::default_attributes(), &read(line));
@@ -11490,7 +11509,7 @@ mod tests {
             Some(smaller.into()),
             "the size it takes back once made smaller"
         );
-        for line in ["--width 640", "--height 480", "--width 640 --height 480"] {
+        for line in ["--width 640", "--height 720", "--width 640 --height 720"] {
             assert!(!opening(line).maximized, "{line}: the size asked");
         }
         assert!(!opening("--self-test").maximized, "the self-test's size");
@@ -11581,15 +11600,7 @@ mod tests {
 
     #[test]
     fn the_tool_that_chooses_arms_no_handle_and_the_tool_that_moves_arms_the_entity_chosen() {
-        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(message) => panic!("{message}"),
-        };
-        let (_host, mut session) =
-            match crate::session::Host::open(swarm, 120, crate::test_kit::settings()) {
-                Ok(opened) => opened,
-                Err(message) => panic!("{message}"),
-            };
+        let (_host, mut session) = crate::test_kit::opened(0);
         let mut cube = None;
         let walked = session.swarm.visit(|entity, seen| {
             if seen.kind == EntityKind::Cube {
@@ -11625,15 +11636,7 @@ mod tests {
     /// sort goes on.
     #[test]
     fn what_edits_the_world_under_way_is_given_up_and_put_back_as_a_world_starts_to_be_made() {
-        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(message) => panic!("{message}"),
-        };
-        let (mut host, mut session) =
-            match crate::session::Host::open(swarm, 120, crate::test_kit::settings()) {
-                Ok(opened) => opened,
-                Err(message) => panic!("{message}"),
-            };
+        let (mut host, mut session) = crate::test_kit::opened(0);
         let mut cube = None;
         let walked = session.swarm.visit(|entity, seen| {
             if seen.kind == EntityKind::Cube {
@@ -12218,15 +12221,7 @@ mod tests {
                 .filter(|_| take_text_settings(&session.settings, seen, text, densities))
                 .count()
         }
-        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(message) => panic!("{message}"),
-        };
-        let (_host, mut session) =
-            match crate::session::Host::open(swarm, 120, crate::test_kit::settings()) {
-                Ok(opened) => opened,
-                Err(message) => panic!("{message}"),
-            };
+        let (_host, mut session) = crate::test_kit::opened(0);
         let Some(line) = crate::sample_data::Samples::text_size() else {
             panic!("the line of the size of the text");
         };

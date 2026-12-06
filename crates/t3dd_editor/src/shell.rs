@@ -1274,8 +1274,6 @@ fn status_button(line: Rect, (x, width): (i64, i64), control: i64) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::Host;
-    use crate::swarm::Swarm;
 
     /// The full screen is the system's (the button of the window, its menu): the header never
     /// draws a button for it, nor a place, a glyph or words for one; the settings end the header,
@@ -1881,14 +1879,7 @@ mod tests {
 
     #[test]
     fn every_row_of_the_menus_plays_its_command_of_the_registry() {
-        let swarm = match Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (mut host, mut session) = match Host::open(swarm, 120, crate::test_kit::settings()) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (mut host, mut session) = crate::test_kit::opened(0);
         let mut played = 0;
         let rows = MENUS.iter().enumerate().flat_map(|(menu, (_, lines))| {
             lines

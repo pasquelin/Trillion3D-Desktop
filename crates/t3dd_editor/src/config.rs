@@ -3234,7 +3234,6 @@ mod tests {
     use super::*;
     use crate::command::{SettingArgs, SettingNameArgs};
     use crate::session::Host;
-    use crate::swarm::Swarm;
     use t3dd_controls::widgets::Mods;
 
     #[test]
@@ -3321,14 +3320,7 @@ mod tests {
 
     /// The registry of commands and the session of a world of 120 entities.
     fn opened() -> (Host, Session) {
-        let swarm = match Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        match Host::open(swarm, 120, crate::test_kit::settings()) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        }
+        crate::test_kit::opened(0)
     }
 
     /// A click at `point`.

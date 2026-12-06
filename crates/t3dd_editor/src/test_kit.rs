@@ -36,3 +36,19 @@ pub(crate) fn settings() -> crate::engine_settings::EngineSettings {
         Err(error) => panic!("the registry of settings opens: {error}"),
     }
 }
+
+/// The registry of the commands and the session of the editor over the world of the opening and a
+/// swarm of `boxes` boxes, every setting at its default: the one opening of the tests.
+pub(crate) fn opened(boxes: u64) -> (crate::session::Host, crate::session::Session) {
+    let swarm = match crate::swarm::Swarm::new(boxes, Some(TEST_RATE_HZ)) {
+        Ok(swarm) => swarm,
+        Err(error) => panic!("a world: {error}"),
+    };
+    match crate::session::Host::open(swarm, TEST_RATE_HZ, settings()) {
+        Ok(opened) => opened,
+        Err(error) => panic!("the registry: {error}"),
+    }
+}
+
+/// The rate of the steps of the world of the tests, a screen at 120 images a second.
+const TEST_RATE_HZ: u32 = 120;

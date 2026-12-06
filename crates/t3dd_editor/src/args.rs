@@ -14,6 +14,16 @@ use crate::settings::{MeasureSettings, ReadoutSettings, WindowSizeSettings};
 /// the crate.
 const SAMPLE_PROJECT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/sample-project");
 
+impl CadenceRules {
+    /// The rules the settings `measure` give (`editor.measure.*`).
+    pub(crate) fn of(measure: &MeasureSettings) -> Self {
+        Self {
+            least_presented: measure.least_presented,
+            most_idle_wakes: usize::try_from(measure.most_idle_wakes).unwrap_or(usize::MAX),
+        }
+    }
+}
+
 /// What a measured run (the self-test, `--spin`) holds the images it asks to.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CadenceRules {
@@ -173,12 +183,6 @@ pub(crate) struct Options {
     pub(crate) zoom: f64,
     /// The folder of the project.
     pub(crate) project: PathBuf,
-    /// The edits undo keeps.
-    pub(crate) history: usize,
-    /// The icons and the bytes each of the two generations of the cache of icons holds, if given,
-    /// within the bounds their settings declare: written for the session in the settings of the
-    /// text of the controls.
-    pub(crate) icon_bounds: (Option<u32>, Option<u32>),
     /// Where the camera of the view stands at the opening (x, y, z in metres), its yaw and its
     /// tilt in degrees, as the bar of the view writes them, if asked.
     pub(crate) camera: Option<([f32; crate::numbers::AXES], f32, f32)>,
@@ -206,6 +210,9 @@ pub(crate) struct Options {
     /// written for the session at the opening: the command line is one of their sources
     /// (docs/design/editeur.md §9).
     pub(crate) given: Vec<(&'static str, String)>,
+    /// The folder of the project and the font the command line gave, as it gave them: a path of
+    /// the system need not be words its setting holds whole.
+    given_paths: (Option<PathBuf>, Option<PathBuf>),
 }
 
 /// What the command line asks.
@@ -238,21 +245,23 @@ impl Options {
         let size = followed.window_size.now();
         (self.width_points, self.height_points) = (size.width, size.height);
         self.size_given |= !followed.window.now().open_maximized;
-        let measure = followed.measure.now();
-        self.cadence = CadenceRules {
-            least_presented: measure.least_presented,
-            most_idle_wakes: usize::try_from(measure.most_idle_wakes).unwrap_or(usize::MAX),
-        };
+        self.cadence = CadenceRules::of(followed.measure.now());
         self.readout_period_ms = followed.readout.now().period_ms;
-        self.history = usize::try_from(followed.history.now().depth).unwrap_or(usize::MAX);
+        // A path the command line gave is kept as it gave it.
         let project = &followed.project.now().path;
-        self.project = PathBuf::from(if project.is_empty() {
-            SAMPLE_PROJECT
-        } else {
-            project
+        self.project = self.given_paths.0.clone().unwrap_or_else(|| {
+            PathBuf::from(if project.is_empty() {
+                SAMPLE_PROJECT
+            } else {
+                project
+            })
         });
         let font = &followed.font.now().path;
-        self.font = (!font.is_empty()).then(|| PathBuf::from(font));
+        self.font = self
+            .given_paths
+            .1
+            .clone()
+            .or_else(|| (!font.is_empty()).then(|| PathBuf::from(font)));
         self.language = Language::from_code(&settings.editor().language);
         (self.zoom, self.swarm) = (settings.editor().zoom, settings.editor().swarm);
         self.full_screen_head =
@@ -281,8 +290,6 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         language: None,
         zoom: crate::settings::EditorSettings::ZOOM_DEFAULT,
         project: PathBuf::from(SAMPLE_PROJECT),
-        history: crate::history::DEPTH,
-        icon_bounds: (None, None),
         camera: None,
         spin: None,
         cadence: CadenceRules {
@@ -296,6 +303,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         events_log: None,
         readout_period_ms: ReadoutSettings::PERIOD_MS_DEFAULT,
         given: Vec::new(),
+        given_paths: (None, None),
         full_screen_head: crate::system_buttons::FullScreenSettings::DEFAULT,
     };
     let mut arguments = arguments.into_iter();
@@ -306,30 +314,36 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
             "--self-test" => options.self_test = true,
             "--full-screen" => options.full_screen = true,
             "--swarm" => {
-                // The bound of the boxes of a swarm, the one the settings of the preview keep.
-                let most = *crate::settings::EditorSettings::MOST_BOXES_RANGE.end();
-                let value = positive(&name, arguments.next())?;
-                if value.fract() != 0.0 || value > most as f64 {
-                    return Err(format!("{name} needs a whole number up to {most}"));
-                }
-                options.swarm = value as u64;
-                options.give("editor.swarm", options.swarm);
+                let boxes = within(
+                    &name,
+                    arguments.next(),
+                    &crate::settings::EditorSettings::SWARM_RANGE,
+                )?;
+                options.give("editor.swarm", boxes);
             }
             "--history" => {
-                options.history = whole(&name, arguments.next())?;
-                options.give("editor.history.depth", options.history);
+                let depth = within(
+                    &name,
+                    arguments.next(),
+                    &crate::settings::HistorySettings::DEPTH_RANGE,
+                )?;
+                options.give("editor.history.depth", depth);
             }
             "--icons" => {
-                let bounds = TextValues::CACHE_ICONS_RANGE;
-                options.icon_bounds.0 = Some(whole_within(&name, arguments.next(), bounds)?);
+                let icons = within(&name, arguments.next(), &TextValues::CACHE_ICONS_RANGE)?;
+                options.give("controls.text.cache_icons", icons);
             }
             "--icon-bytes" => {
-                let bounds = TextValues::CACHE_ICON_BYTES_RANGE;
-                options.icon_bounds.1 = Some(whole_within(&name, arguments.next(), bounds)?);
+                let bytes = within(&name, arguments.next(), &TextValues::CACHE_ICON_BYTES_RANGE)?;
+                options.give("controls.text.cache_icon_bytes", bytes);
             }
             "--zoom" => {
-                options.zoom = positive(&name, arguments.next())?;
-                options.give("editor.zoom", options.zoom);
+                let zoom = within(
+                    &name,
+                    arguments.next(),
+                    &crate::settings::EditorSettings::ZOOM_RANGE,
+                )?;
+                options.give("editor.zoom", zoom);
             }
             "--settings" => {
                 let page = arguments
@@ -381,61 +395,55 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 })?);
             }
             "--least-presented" => {
-                let share = positive(&name, arguments.next())?;
-                if share > 1.0 {
-                    return Err(format!("{name} needs a share from 0 to 1, not {share}"));
-                }
-                options.cadence.least_presented = share;
+                let range = MeasureSettings::LEAST_PRESENTED_RANGE;
+                let share = within(&name, arguments.next(), &range)?;
                 options.give("editor.measure.least_presented", share);
             }
             "--most-idle-wakes" => {
-                options.cadence.most_idle_wakes = whole(&name, arguments.next())?;
-                options.give(
-                    "editor.measure.most_idle_wakes",
-                    options.cadence.most_idle_wakes,
-                );
+                let range = MeasureSettings::MOST_IDLE_WAKES_RANGE;
+                let wakes = within(&name, arguments.next(), &range)?;
+                options.give("editor.measure.most_idle_wakes", wakes);
             }
             "--language" => {
                 let code = arguments
                     .next()
                     .ok_or_else(|| format!("{name} needs a code"))?;
                 let code = code.to_string_lossy();
-                options.give("editor.language", &code);
-                options.language = match code.as_ref() {
-                    "system" => None,
-                    other => Some(
-                        Language::from_code(other)
-                            .ok_or_else(|| format!("{name}: no language {other}"))?,
-                    ),
+                // « system »: the language of the system, the setting left empty.
+                let code = match code.as_ref() {
+                    "system" => "",
+                    other => Language::from_code(other)
+                        .map(Language::code)
+                        .ok_or_else(|| format!("{name}: no language {other}"))?,
                 };
+                options.give("editor.language", code);
             }
             "--project" => {
                 let path = arguments
                     .next()
                     .ok_or_else(|| format!("{name} needs a path"))?;
                 options.give("editor.project.path", path.to_string_lossy());
-                options.project = PathBuf::from(path);
+                options.given_paths.0 = Some(PathBuf::from(path));
             }
             "--seconds" => options.seconds = Some(positive(&name, arguments.next())?),
             "--width" => {
-                options.width_points = positive(&name, arguments.next())?;
+                let range = WindowSizeSettings::WIDTH_RANGE;
+                let width = within(&name, arguments.next(), &range)?;
                 options.size_given = true;
-                options.give("editor.window.default_size_pt.width", options.width_points);
+                options.give("editor.window.default_size_pt.width", width);
             }
             "--height" => {
-                options.height_points = positive(&name, arguments.next())?;
+                let range = WindowSizeSettings::HEIGHT_RANGE;
+                let height = within(&name, arguments.next(), &range)?;
                 options.size_given = true;
-                options.give(
-                    "editor.window.default_size_pt.height",
-                    options.height_points,
-                );
+                options.give("editor.window.default_size_pt.height", height);
             }
             "--font" => {
                 let path = arguments
                     .next()
                     .ok_or_else(|| format!("{name} needs a path"))?;
                 options.give("editor.font.path", path.to_string_lossy());
-                options.font = Some(PathBuf::from(path));
+                options.given_paths.1 = Some(PathBuf::from(path));
             }
             "--snapshot" => {
                 let path = arguments
@@ -450,22 +458,20 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 return Ok(Parsed::Bundle(PathBuf::from(path)));
             }
             "--readout-period" => {
-                options.readout_period_ms = positive(&name, arguments.next())?;
-                options.give("editor.readout.period_ms", options.readout_period_ms);
+                let range = ReadoutSettings::PERIOD_MS_RANGE;
+                let period = within(&name, arguments.next(), &range)?;
+                options.give("editor.readout.period_ms", period);
             }
             "--hold-head" => {
                 let on = on_off(&name, arguments.next())?;
-                options.full_screen_head.hold_head = on;
                 options.give("system_ui.full_screen.hold_head", on);
             }
             "--reserve-menu-band" => {
                 let on = on_off(&name, arguments.next())?;
-                options.full_screen_head.reserve_menu_band = on;
                 options.give("system_ui.full_screen.reserve_menu_band", on);
             }
             "--hover-signs" => {
                 let on = on_off(&name, arguments.next())?;
-                options.full_screen_head.hover_signs = on;
                 options.give("system_ui.full_screen.hover_signs", on);
             }
             "--band-fill" => {
@@ -473,32 +479,21 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                     .next()
                     .ok_or_else(|| format!("{name} needs black or header"))?;
                 let value = value.to_string_lossy();
-                let fill = crate::system_buttons::BandFill::named(&value)
-                    .ok_or_else(|| format!("{name} needs black or header, not {value}"))?;
-                options.full_screen_head.band_fill = fill;
                 let rank = crate::system_buttons::BandFill::NAMED
                     .iter()
-                    .position(|(named, _)| *named == fill)
-                    .unwrap_or_default();
+                    .position(|(_, named)| *named == value)
+                    .ok_or_else(|| format!("{name} needs black or header, not {value}"))?;
                 options.give("system_ui.full_screen.band_fill", rank);
             }
             "--exit-answer-wait" => {
                 let range = crate::settings::FullScreenSettings::EXIT_ANSWER_WAIT_MS_RANGE;
-                let wait = millis_within(&name, arguments.next(), (*range.start(), *range.end()))?;
-                options.full_screen_head.exit_answer_wait = wait;
-                options.give(
-                    "system_ui.full_screen.exit_answer_wait_ms",
-                    wait.as_millis(),
-                );
+                let wait = within(&name, arguments.next(), &range)?;
+                options.give("system_ui.full_screen.exit_answer_wait_ms", wait);
             }
             "--exit-resend-span" => {
                 let range = crate::settings::FullScreenSettings::EXIT_RESEND_SPAN_MS_RANGE;
-                let span = millis_within(&name, arguments.next(), (*range.start(), *range.end()))?;
-                options.full_screen_head.exit_resend_span = span;
-                options.give(
-                    "system_ui.full_screen.exit_resend_span_ms",
-                    span.as_millis(),
-                );
+                let span = within(&name, arguments.next(), &range)?;
+                options.give("system_ui.full_screen.exit_resend_span_ms", span);
             }
             "--events-log" => {
                 let path = arguments
@@ -510,6 +505,24 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         }
     }
     Ok(Parsed::Run(Box::new(options)))
+}
+
+/// The value of `name`, within the bounds `range` of the setting it writes; refused with them
+/// said.
+fn within<T>(name: &str, value: Option<OsString>, range: &RangeInclusive<T>) -> Result<T, String>
+where
+    T: std::str::FromStr + PartialOrd + std::fmt::Display,
+{
+    let value = value.ok_or_else(|| format!("{name} needs a value"))?;
+    let text = value.to_string_lossy();
+    match text.parse::<T>() {
+        Ok(read) if range.contains(&read) => Ok(read),
+        _ => Err(format!(
+            "{name} needs a value from {} to {}, not {text}",
+            range.start(),
+            range.end()
+        )),
+    }
 }
 
 /// The value of `name`: a finite number above zero.
@@ -568,55 +581,6 @@ fn on_off(name: &str, value: Option<OsString>) -> Result<bool, String> {
     }
 }
 
-/// The value of `name`: a whole number above zero.
-fn whole(name: &str, value: Option<OsString>) -> Result<usize, String> {
-    let value = value.ok_or_else(|| format!("{name} needs a number"))?;
-    let text = value.to_string_lossy();
-    match text.parse::<usize>() {
-        Ok(number) if number > 0 => Ok(number),
-        _ => Err(format!(
-            "{name} needs a whole number above zero, not {text}"
-        )),
-    }
-}
-
-/// The value of `name`: a whole number within `bounds`, both included, the bounds its setting
-/// declares; a number past them is refused here, said with them, before the editor opens.
-fn whole_within(
-    name: &str,
-    value: Option<OsString>,
-    bounds: RangeInclusive<u32>,
-) -> Result<u32, String> {
-    let value = value.ok_or_else(|| format!("{name} needs a number"))?;
-    let text = value.to_string_lossy();
-    match text.parse::<u32>() {
-        Ok(number) if bounds.contains(&number) => Ok(number),
-        _ => Err(format!(
-            "{name} needs a whole number from {} to {}, not {text}",
-            bounds.start(),
-            bounds.end()
-        )),
-    }
-}
-
-/// The value of `name`: whole milliseconds within `bounds`, both included.
-fn millis_within(
-    name: &str,
-    value: Option<OsString>,
-    (least, most): (u64, u64),
-) -> Result<std::time::Duration, String> {
-    let value = value.ok_or_else(|| format!("{name} needs milliseconds"))?;
-    let text = value.to_string_lossy();
-    match text.parse::<u64>() {
-        Ok(millis) if (least..=most).contains(&millis) => {
-            Ok(std::time::Duration::from_millis(millis))
-        }
-        _ => Err(format!(
-            "{name} needs whole milliseconds from {least} to {most}, not {text}"
-        )),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -649,24 +613,53 @@ mod tests {
         assert_eq!(options.camera, None);
     }
 
+    /// The options of `line` as a run takes them: read, its settings written for the session, then
+    /// taken back from the registry, the one writer of the values of the settings.
+    fn opened(line: &str) -> Options {
+        let Ok(Parsed::Run(options)) = parse(words(line)) else {
+            panic!("{line} is read");
+        };
+        let mut options = *options;
+        let settings = match crate::app::open_settings(&options.given) {
+            Ok(settings) => settings,
+            Err(error) => panic!("{line}: {error}"),
+        };
+        options.adopt(&settings);
+        options
+    }
+
+    /// The written value of `setting` the command line `line` gives, if it gives one.
+    fn given(line: &str, setting: &str) -> Option<String> {
+        let Ok(Parsed::Run(options)) = parse(words(line)) else {
+            panic!("{line} is read");
+        };
+        options
+            .given
+            .iter()
+            .find(|(name, _)| *name == setting)
+            .map(|(_, words)| words.clone())
+    }
+
     #[test]
     fn the_bounds_of_the_cache_of_icons_are_read_within_those_their_settings_declare() {
-        let Ok(Parsed::Run(options)) = parse(words("--icons 64 --icon-bytes 1048576")) else {
-            panic!("the bounds are read");
-        };
-        assert_eq!(options.icon_bounds, (Some(64), Some(1_048_576)));
         let (icons, bytes) = (
             TextValues::CACHE_ICONS_RANGE,
             TextValues::CACHE_ICON_BYTES_RANGE,
         );
+        // Written for the session with the other settings the command line gives (finding 20).
         let edges = format!("--icons {} --icon-bytes {}", icons.start(), bytes.end());
-        let Ok(Parsed::Run(options)) = parse(words(&edges)) else {
-            panic!("the edges of the bounds are taken");
-        };
         assert_eq!(
-            options.icon_bounds,
-            (Some(*icons.start()), Some(*bytes.end()))
+            given(&edges, "controls.text.cache_icons"),
+            Some(icons.start().to_string())
         );
+        let settings = match crate::app::open_settings(&[
+            ("controls.text.cache_icons", icons.start().to_string()),
+            ("controls.text.cache_icon_bytes", bytes.end().to_string()),
+        ]) {
+            Ok(settings) => settings,
+            Err(error) => panic!("{error}"),
+        };
+        assert_eq!(settings.text().cache_icons, *icons.start());
         // Past the bounds: refused, the bounds said, rather than an editor that does not open.
         for (asked, bounds) in [
             (format!("--icons {}", icons.start() - 1), &icons),
@@ -683,21 +676,58 @@ mod tests {
         assert!(parse(words("--history 1.5")).is_err());
     }
 
+    /// A value its setting refuses is refused by the command line, its bounds said, never by an
+    /// editor that does not open (finding 18); « system » leaves the language empty (finding 23).
+    #[test]
+    fn a_value_past_the_bounds_of_its_setting_is_refused_by_the_command_line() {
+        for asked in [
+            "--height 480",
+            "--zoom 9",
+            "--readout-period 20",
+            "--history 0",
+            "--width 100",
+        ] {
+            let Err(said) = parse(words(asked)) else {
+                panic!("{asked} is refused");
+            };
+            assert!(said.contains("from "), "{asked}: {said}");
+        }
+        assert_eq!(
+            given("--language system", "editor.language"),
+            Some(String::new())
+        );
+        assert_eq!(opened("--language system").language, None);
+    }
+
+    /// A path the command line gives is kept as given, the words of its setting aside (finding
+    /// 19).
+    #[cfg(unix)]
+    #[test]
+    fn a_path_of_the_command_line_is_kept_whole() {
+        use std::os::unix::ffi::OsStringExt;
+        let odd = OsString::from_vec(b"/tmp/a\xffb".to_vec());
+        let Ok(Parsed::Run(options)) = parse([OsString::from("--project"), odd.clone()]) else {
+            panic!("a path is read");
+        };
+        let mut options = *options;
+        let settings = match crate::app::open_settings(&options.given) {
+            Ok(settings) => settings,
+            Err(error) => panic!("{error}"),
+        };
+        options.adopt(&settings);
+        assert_eq!(options.project, PathBuf::from(odd));
+    }
+
     #[test]
     fn the_head_in_full_screen_is_held_by_default_and_each_of_its_settings_is_read() {
         use crate::system_buttons::{BandFill, FullScreenSettings};
-        let Ok(Parsed::Run(options)) = parse(words("")) else {
-            panic!("the defaults");
-        };
+        let options = opened("");
         assert_eq!(options.full_screen_head, FullScreenSettings::DEFAULT);
         assert!(options.full_screen_head.hold_head);
         let line = "--hold-head off --reserve-menu-band off --hover-signs off --band-fill header \
                     --exit-answer-wait 250 --exit-resend-span 0";
-        let Ok(Parsed::Run(options)) = parse(words(line)) else {
-            panic!("{line}");
-        };
         assert_eq!(
-            options.full_screen_head,
+            opened(line).full_screen_head,
             FullScreenSettings {
                 hold_head: false,
                 reserve_menu_band: false,
@@ -705,6 +735,7 @@ mod tests {
                 band_fill: BandFill::Header,
                 exit_answer_wait: std::time::Duration::from_millis(250),
                 exit_resend_span: std::time::Duration::ZERO,
+                ..FullScreenSettings::DEFAULT
             }
         );
         assert!(parse(words("--hold-head yes")).is_err());
@@ -723,10 +754,7 @@ mod tests {
 
     #[test]
     fn the_rules_of_a_measured_run_are_read_and_a_share_is_at_most_one() {
-        let Ok(Parsed::Run(options)) = parse(words("--least-presented 0.8 --most-idle-wakes 20"))
-        else {
-            panic!("the rules are read");
-        };
+        let options = opened("--least-presented 0.8 --most-idle-wakes 20");
         assert_eq!(options.cadence.least_presented, 0.8);
         assert_eq!(options.cadence.most_idle_wakes, 20);
         assert!(parse(words("--least-presented 1.5")).is_err());
@@ -751,15 +779,13 @@ mod tests {
     }
 
     /// The command line writes the settings of the editor it gives for the session, and the run
-    /// takes them back from the registry; a value a setting refuses stops the opening.
+    /// takes them back from the registry, its one writer.
     #[test]
     fn the_command_line_is_one_source_of_the_settings_of_the_editor() {
-        let Ok(Parsed::Run(options)) = parse(words(
-            "--history 9 --width 800 --language fr --readout-period 500 --most-idle-wakes 7",
-        )) else {
+        let line = "--history 9 --width 800 --language fr --readout-period 500 --most-idle-wakes 7";
+        let Ok(Parsed::Run(options)) = parse(words(line)) else {
             panic!("the arguments are read");
         };
-        let mut options = *options;
         let settings = match crate::app::open_settings(&options.given) {
             Ok(settings) => settings,
             Err(error) => panic!("{error}"),
@@ -770,39 +796,21 @@ mod tests {
         assert_eq!(settings.editor().language, "fr");
         assert_eq!(followed.readout.now().period_ms, 500.0);
         assert_eq!(followed.measure.now().most_idle_wakes, 7);
-        options.adopt(&settings);
+        let options = opened(line);
         assert_eq!(
-            (
-                options.history,
-                options.width_points,
-                options.readout_period_ms
-            ),
-            (9, 800.0, 500.0)
+            (options.width_points, options.readout_period_ms),
+            (800.0, 500.0)
         );
         assert_eq!(options.language, Language::from_code("fr"));
         assert!(options.size_given);
-        // Past its bounds, refused by the setting, named.
-        let Ok(Parsed::Run(narrow)) = parse(words("--width 100")) else {
-            panic!("the arguments are read");
-        };
-        let refused = crate::app::open_settings(&narrow.given).err();
-        assert!(
-            refused.is_some_and(|message| message.contains("editor.window.default_size_pt.width")),
-            "a width the setting refuses"
-        );
     }
 
     #[test]
     fn defaults_and_values_are_read() {
-        let Ok(Parsed::Run(options)) = parse(words("")) else {
-            panic!("no argument runs with the defaults");
-        };
+        let options = opened("");
         assert_eq!(options.seconds, None);
         assert_eq!(options.width_points, WindowSizeSettings::WIDTH_DEFAULT);
-        let Ok(Parsed::Run(options)) = parse(words("--seconds 5 --snapshot out.bmp --width 640"))
-        else {
-            panic!("the arguments are read");
-        };
+        let options = opened("--seconds 5 --snapshot out.bmp --width 640");
         assert_eq!(options.seconds, Some(5.0));
         assert_eq!(options.snapshot, Some(PathBuf::from("out.bmp")));
         assert_eq!(options.width_points, 640.0);
@@ -810,18 +818,13 @@ mod tests {
             parse(words("--pattern card")).is_err(),
             "no pattern but the 3D view"
         );
-        let Ok(Parsed::Run(options)) = parse(words("--self-test")) else {
-            panic!("the self-test is read");
-        };
+        let options = opened("--self-test");
         assert!(options.self_test);
         assert_eq!(
             options.swarm,
             crate::settings::EditorSettings::SWARM_DEFAULT
         );
-        let Ok(Parsed::Run(options)) = parse(words("--swarm 40000 --language fr --zoom 0.8"))
-        else {
-            panic!("the values are read");
-        };
+        let options = opened("--swarm 40000 --language fr --zoom 0.8");
         assert_eq!(options.swarm, 40_000);
         assert_eq!(options.language, Some(Language::French));
         assert!(parse(words("--menus window")).is_err());

@@ -235,14 +235,6 @@ impl BandFill {
     /// Fixed (format): each fill, and its name on the command line.
     pub(crate) const NAMED: [(Self, &'static str); 2] =
         [(Self::Black, "black"), (Self::Header, "header")];
-
-    /// The fill of `name` on the command line, if one.
-    pub(crate) fn named(name: &str) -> Option<Self> {
-        Self::NAMED
-            .iter()
-            .find(|(_, named)| *named == name)
-            .map(|(fill, _)| *fill)
-    }
 }
 
 /// The settings of the head of the window in full screen (`system_ui.full_screen.*`, 16.7), set
@@ -264,6 +256,12 @@ pub(crate) struct FullScreenSettings {
     /// How long, in bounds after the first send, an exit the system did not take is sent again
     /// (`exit_resend_span_ms`, 16.17 (n)).
     pub(crate) exit_resend_span: Duration,
+    /// The calls the pointer may make at the top of the header (`pointer_recalls`, 16.6).
+    pub(crate) pointer_recalls: u8,
+    /// The looks at the system while the full screen settles, and how often (`settle_looks`,
+    /// `settle_every_ms`).
+    pub(crate) settle_looks: u8,
+    pub(crate) settle_every: Duration,
 }
 
 impl FullScreenSettings {
@@ -279,6 +277,9 @@ impl FullScreenSettings {
             band_fill: BandFill::Black,
             exit_answer_wait: Duration::from_millis(Declared::EXIT_ANSWER_WAIT_MS_DEFAULT),
             exit_resend_span: Duration::from_millis(Declared::EXIT_RESEND_SPAN_MS_DEFAULT),
+            pointer_recalls: Declared::POINTER_RECALLS_DEFAULT,
+            settle_looks: Declared::SETTLE_LOOKS_DEFAULT,
+            settle_every: Duration::from_millis(Declared::SETTLE_EVERY_MS_DEFAULT),
         }
     };
 
@@ -294,6 +295,9 @@ impl FullScreenSettings {
             },
             exit_answer_wait: Duration::from_millis(declared.exit_answer_wait_ms),
             exit_resend_span: Duration::from_millis(declared.exit_resend_span_ms),
+            pointer_recalls: declared.pointer_recalls,
+            settle_looks: declared.settle_looks,
+            settle_every: Duration::from_millis(declared.settle_every_ms),
         }
     }
 
@@ -327,21 +331,6 @@ fn menu_band_reading(band: &MenuBand) -> MenuBandReading {
 fn band_height(band: Option<ReservedBand>) -> f64 {
     band.map_or(0.0, |band| band.pt)
 }
-
-/// Fixed (structure): the rule of 16.6: the calls the pointer may make, crossing the top of the header while
-/// the detached bar is not hidden yet, before the full screen is left or a new row is asked: one
-/// going up, one coming down.
-const POINTER_RECALLS: u8 = 2;
-
-/// Fixed (structure): the rule of the full screen's settling: after a change of the window's flag of the full
-/// screen, the system is looked at again every [`SETTLE_EVERY`], [`SETTLE_LOOKS`] times at most,
-/// while its style of the window does not say the same yet or the head is not held: the looks
-/// span its animation (half a second to a second), which ends with no event of the window, and
-/// never one image more than what they find changed asks.
-const SETTLE_LOOKS: u8 = 15;
-/// Fixed (structure): the rule of the full screen's settling: how often the system is looked at
-/// again ([`SETTLE_LOOKS`]).
-const SETTLE_EVERY: Duration = Duration::from_millis(100);
 
 /// What the editor asks of the bridge for the head of its window: what [`Follow`] calls, the
 /// window's own in the editor, a double in the tests. Every code is that of a refusal.
@@ -533,7 +522,7 @@ impl Follow {
     /// change since the last wait (the entry started, the exit ended, which no event of the window
     /// tells) asks the moment of the system at once; while the system's style does not say the
     /// same yet, or the head is not held in full screen, it is asked again every
-    /// [`SETTLE_EVERY`], [`SETTLE_LOOKS`] times at most (a refusal then is no refusal of the row:
+    /// `settle_every`, `settle_looks` times at most (`system_ui.full_screen.*`) (a refusal then is no refusal of the row:
     /// the animation may be going on). In transition, the style is read again at each wait, the
     /// looks left untouched. The flag turned off is the « out » of winit (16.17 (d)): the exit
     /// sent or kept ends there. Whether the flag, the full screen the system says or the band
@@ -556,7 +545,7 @@ impl Follow {
                 self.exit_ends(events);
             }
             self.window_full = Some(window_full);
-            self.settle_looks = SETTLE_LOOKS;
+            self.settle_looks = self.settings.settle_looks;
         }
         if looks {
             self.settle_looks = self.settle_looks.saturating_sub(1);
@@ -569,7 +558,7 @@ impl Follow {
         if settled {
             self.settle_due = None;
         } else if looks {
-            self.settle_due = (self.settle_looks > 0).then(|| now + SETTLE_EVERY);
+            self.settle_due = (self.settle_looks > 0).then(|| now + self.settings.settle_every);
         }
         (self.window_full, self.full_screen, self.band) != before
     }
@@ -904,7 +893,7 @@ impl Follow {
             && self.settings.hold_head
             && self.held_out.is_none()
             && !self.bar_hidden
-            && self.recalls < POINTER_RECALLS
+            && self.recalls < self.settings.pointer_recalls
     }
 
     /// Whether a move of the pointer may call the bridge at all: a head held (its signs), or a
@@ -1114,6 +1103,11 @@ impl SystemButtons {
     /// when none is kept.
     pub(crate) fn band_pt(&self) -> f64 {
         band_height(self.follow.band())
+    }
+
+    /// Follows the settings `settings` from now on (`system_ui.full_screen.*` written).
+    pub(crate) fn follow_settings(&mut self, settings: FullScreenSettings) {
+        self.follow.settings = settings;
     }
 
     /// The settings it follows.
@@ -1738,15 +1732,18 @@ mod tests {
         // Asked at the looks alone, spaced over the animation, never at each wait; the editor
         // follows and paints again for what changed alone: the flag, then the band once held.
         let asked = bridge.holds.len() - holds;
-        assert!(asked <= usize::from(SETTLE_LOOKS), "{asked} looks");
+        assert!(
+            asked <= usize::from(FullScreenSettings::DEFAULT.settle_looks),
+            "{asked} looks"
+        );
         assert_eq!(changes, 2);
         assert_eq!(follow.settle_due(), None, "nothing to wake for once held");
         // (2) The menu bar shown and hidden: the waits ask nothing more.
         let holds = bridge.holds.len();
         bridge.band.menu_shown_pt = 24.0;
-        for _ in 0..2 * SETTLE_LOOKS {
+        for _ in 0..2 * FullScreenSettings::DEFAULT.settle_looks {
             assert!(!wait(&mut follow, &mut bridge, (true, at)));
-            at += SETTLE_EVERY;
+            at += FullScreenSettings::DEFAULT.settle_every;
         }
         assert_eq!(bridge.holds.len(), holds);
         // (3) The exit: a resize during its animation, the style still full screen, holds the head
@@ -1769,7 +1766,10 @@ mod tests {
             at += step;
             wait(&mut follow, &mut bridge, (true, at));
         }
-        assert_eq!(bridge.holds.len() - holds, usize::from(SETTLE_LOOKS));
+        assert_eq!(
+            bridge.holds.len() - holds,
+            usize::from(FullScreenSettings::DEFAULT.settle_looks)
+        );
         assert_eq!(follow.settle_due(), None, "no wake without end");
     }
 

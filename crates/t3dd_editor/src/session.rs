@@ -889,15 +889,7 @@ mod tests {
     #[test]
     fn the_line_of_the_text_size_takes_the_scale_written_even_unmoved() {
         use crate::sample_data::{Samples, Value};
-        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(message) => panic!("{message}"),
-        };
-        let (_host, mut session) = match super::Host::open(swarm, 120, crate::test_kit::settings())
-        {
-            Ok(opened) => opened,
-            Err(message) => panic!("{message}"),
-        };
+        let (_host, mut session) = crate::test_kit::opened(0);
         let Some(line) = Samples::text_size() else {
             panic!("the line of the size of the text");
         };

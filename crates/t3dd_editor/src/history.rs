@@ -13,6 +13,7 @@ use t3dd_math::Vec3;
 use crate::swarm::{EntityValues, Naming, Tint};
 
 /// The edits kept to undo, at most, by default: the default of `editor.history.depth`.
+#[cfg(test)]
 pub(crate) const DEPTH: usize = crate::settings::HistorySettings::DEPTH_DEFAULT as usize;
 
 /// An edit of the world, with what it takes to play it back.

@@ -943,4 +943,34 @@ mod tests {
         assert_eq!(settings.set("editor.look.reduce_motion", "2"), Ok(()));
         assert!(!settings.followed().reduce_motion(true), "off by hand wins");
     }
+
+    /// Option is no choice of the key of the boost (finding 24); the margin before the deadline
+    /// of an image, the wait of the end of the device, the looks while the full screen settles
+    /// and the calls of the pointer are settings, written like any other (finding 37).
+    #[test]
+    fn the_boost_takes_no_option_and_the_values_of_the_presentation_are_settings() {
+        let Ok(mut settings) = EngineSettings::open() else {
+            panic!("the registry of settings opens");
+        };
+        assert_eq!(settings.set("editor.navigation.boost_key", "0"), Ok(()));
+        assert_eq!(
+            settings.set("editor.navigation.boost_key", "1"),
+            Err(Refusal::Unfit),
+            "Option is no choice"
+        );
+        for (name, words) in [
+            ("editor.present.display_margin_ms", "6"),
+            ("editor.present.close_wait_ms", "3000"),
+            ("system_ui.full_screen.settle_looks", "20"),
+            ("system_ui.full_screen.settle_every_ms", "50"),
+            ("system_ui.full_screen.pointer_recalls", "3"),
+        ] {
+            assert_eq!(settings.set(name, words), Ok(()), "{name}");
+        }
+        let head =
+            crate::system_buttons::FullScreenSettings::of(settings.followed().full_screen.now());
+        assert_eq!((head.settle_looks, head.pointer_recalls), (20, 3));
+        assert_eq!(head.settle_every, std::time::Duration::from_millis(50));
+        assert_eq!(settings.followed().present.now().display_margin_ms, 6);
+    }
 }

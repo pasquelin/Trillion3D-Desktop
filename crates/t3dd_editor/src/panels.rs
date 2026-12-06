@@ -5404,15 +5404,7 @@ mod tests {
 
     #[test]
     fn the_command_of_a_branch_of_the_folders_opens_and_folds_it_and_refuses_one_it_has_not() {
-        let swarm = match crate::swarm::Swarm::new(crate::swarm::BASE_ENTITIES, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (mut host, mut session) =
-            match crate::session::Host::open(swarm, 120, crate::test_kit::settings()) {
-                Ok(opened) => opened,
-                Err(error) => panic!("the registry: {error}"),
-            };
+        let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
         assert_eq!(
             session.editor.folders_open,
             [true, true],
@@ -5533,15 +5525,7 @@ mod tests {
         let mut ui = crate::ui::Ui::new();
         let mut inputs = crate::ui::Inputs::new();
         inputs.look = crate::test_kit::look(scale);
-        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (_, session) = match crate::session::Host::open(swarm, 120, crate::test_kit::settings())
-        {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (_, session) = crate::test_kit::opened(0);
         let rect = Rect::new(0, 1100, 1800, 480);
         let mut image = |inputs: &mut crate::ui::Inputs, ui: &mut crate::ui::Ui| {
             let started = std::time::Instant::now();
@@ -5600,15 +5584,7 @@ mod tests {
             canvas.resize(BENCH.0, BENCH.1);
             let mut inputs = crate::ui::Inputs::new();
             inputs.look = crate::test_kit::look(scale);
-            let swarm = match crate::swarm::Swarm::new(crate::swarm::BASE_ENTITIES, Some(120)) {
-                Ok(swarm) => swarm,
-                Err(error) => panic!("a world: {error}"),
-            };
-            let (host, session) =
-                match crate::session::Host::open(swarm, 120, crate::test_kit::settings()) {
-                    Ok(opened) => opened,
-                    Err(error) => panic!("the registry: {error}"),
-                };
+            let (host, session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
             Self {
                 text: crate::test_kit::text(scale),
                 canvas,
@@ -5810,15 +5786,7 @@ mod tests {
         let mut inputs = crate::ui::Inputs::new();
         inputs.look = crate::test_kit::look(scale);
         let (wide, least) = inputs.look.header_search;
-        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (_, session) = match crate::session::Host::open(swarm, 120, crate::test_kit::settings())
-        {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (_, session) = crate::test_kit::opened(0);
         let mut search_at = |width: i64| {
             let mut ui = crate::ui::Ui::new();
             let mut paint = Paint {
@@ -5899,15 +5867,7 @@ mod tests {
     #[test]
     fn the_tree_of_the_scene_reads_its_rows_in_view_its_root_first_and_follows_its_search() {
         use t3dd_controls::widgets::Branches;
-        let swarm = match crate::swarm::Swarm::new(crate::swarm::BASE_ENTITIES, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (_host, mut session) =
-            match crate::session::Host::open(swarm, 120, crate::test_kit::settings()) {
-                Ok(opened) => opened,
-                Err(error) => panic!("the registry: {error}"),
-            };
+        let (_host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
         let look = crate::test_kit::look(1.0);
         // Ten rows in view.
         let list = t3dd_controls::widgets::Rect::new(0, 0, 444, 10 * look.control);
@@ -5994,15 +5954,7 @@ mod tests {
     #[test]
     fn the_root_of_the_tree_of_the_scene_folds_by_its_command_and_its_tree_starts_again_at_its_top()
     {
-        let swarm = match crate::swarm::Swarm::new(crate::swarm::BASE_ENTITIES, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (mut host, mut session) =
-            match crate::session::Host::open(swarm, 120, crate::test_kit::settings()) {
-                Ok(opened) => opened,
-                Err(error) => panic!("the registry: {error}"),
-            };
+        let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
         session.editor.tree_first = 40;
         for (open, name) in [(false, "folded"), (true, "opened")] {
             let (command, args) = Action::SceneOpen(open).request(false);
