@@ -36,7 +36,7 @@ pub(crate) enum ReadoutMode {
 }
 
 impl ReadoutMode {
-    /// Each mode, and its name in the file of the layout.
+    /// Fixed (format): each mode, and its name in the file of the layout.
     pub(crate) const NAMED: [(Self, &'static str); 2] =
         [(Self::Image, "image"), (Self::Period, "period")];
 
@@ -65,32 +65,43 @@ impl ReadoutMode {
     }
 }
 
+/// Fixed (structure): the parts of the work of an image: the view, the interface, the copy of the
+/// layer into the image, the presentation.
+pub(crate) const PART_COUNT: usize = 4;
+
 /// The time of each part of the work of an image: the view, the interface (the frame, the panels,
 /// the bars over the view), the copy of the layer into the image, the presentation.
-pub(crate) type Parts = [Duration; 4];
+pub(crate) type Parts = [Duration; PART_COUNT];
 
 /// The words of each part, in the order of [`Parts`].
-const PARTS: [Label; 4] = [
+const PARTS: [Label; PART_COUNT] = [
     Label::PartView,
     Label::PartInterface,
     Label::PartCopy,
     Label::PartPresent,
 ];
 
-/// Fixed (unit): the bytes of a kibibyte, and each unit of a size so many of the one before.
+/// Fixed (standard): the bytes of a kibibyte (IEC 80000-13), and each unit of a size so many of
+/// the one before.
 const KIBI: f64 = 1024.0;
 
-/// Fixed (unit): milliseconds in a second (and millihertz in a hertz), tenths in one,
-/// hundredths in one. The one writing of the thousand, read by the other modules.
+/// Fixed (math): milliseconds in a second (and millihertz in a hertz). The one writing of the
+/// thousand, read by the other modules.
 pub(crate) const MILLI: f64 = 1000.0;
+/// Fixed (math): tenths in one.
 const TENTHS: f64 = 10.0;
+/// Fixed (math): hundredths in one.
 const PERCENT: f64 = 100.0;
+
+/// Fixed (structure): the figures of the readout: the images a second, the time of an image, the
+/// memory.
+pub(crate) const FIGURES: usize = 3;
 
 /// Fixed (format): what stands between two figures of a sentence, in the bubble and in the status
 /// bar (the header parts its figures with the rule of a bar).
 const SEPARATOR: &str = " · ";
 
-/// The words of a size: those of `units` of the web editor.
+/// Fixed (structure): the words of a size: those of `units` of the web editor.
 const UNITS: [Label; 4] = [
     Label::UnitByte,
     Label::UnitKibibyte,
@@ -121,7 +132,7 @@ fn size_shown(bytes: u64) -> (usize, u64) {
 /// before, one decimal below ten, none above, the unit after a space that does not break. Where
 /// its number lies.
 fn write_size(out: &mut String, (unit, tenths): (usize, u64), language: Language) -> Number {
-    let digits = usize::from(tenths < 100 && unit > 0);
+    let digits = usize::from(tenths < PERCENT as u64 && unit > 0);
     let start = out.len();
     let _ = widgets::write_number(out, tenths as f64 / TENTHS, digits, labels::decimal_sign());
     let end = out.len();
@@ -251,7 +262,7 @@ pub(crate) struct Figures {
     standing: Budget,
     budget: (u32, u32),
     /// The time of each part of that work, in tenths of a millisecond.
-    parts: [u32; 4],
+    parts: [u32; PART_COUNT],
     /// The period of the screen in tenths of a millisecond, and its rate a second.
     screen: (u32, u32),
     /// The images presented a second over the window, and those late in it; none at rest.
@@ -284,15 +295,15 @@ pub(crate) struct Words {
     pub(crate) memory: String,
     /// Where the number of each of `rate`, `work` and `memory` lies in it: written in the colour
     /// of its figure, the words around it muted.
-    pub(crate) numbers: [Number; 3],
+    pub(crate) numbers: [Number; FIGURES],
     /// The usual reading of each figure, in the same order: its widest number of its usual size
     /// (as many digits as the rate of the screen, three at least; 99,9 ms; 999 Mio) with its
     /// words. A figure takes the room of the wider of its usual reading and of itself, set at its
     /// end: its unit never moves while it reads no wider, as in the web editor's readout.
-    pub(crate) usual: [String; 3],
+    pub(crate) usual: [String; FIGURES],
     /// Where the number of each usual reading lies in it: measured in the same parts as its
     /// figure, so that a figure as wide as its usual reading takes no more room.
-    pub(crate) usual_numbers: [Number; 3],
+    pub(crate) usual_numbers: [Number; FIGURES],
     pub(crate) bubble: String,
     pub(crate) status: String,
 }
@@ -304,9 +315,9 @@ impl Words {
             rate: String::with_capacity(bytes),
             work: String::with_capacity(bytes),
             memory: String::with_capacity(bytes),
-            numbers: [(0, 0); 3],
+            numbers: [(0, 0); FIGURES],
             usual: std::array::from_fn(|_| String::with_capacity(bytes)),
-            usual_numbers: [(0, 0); 3],
+            usual_numbers: [(0, 0); FIGURES],
             bubble: String::with_capacity(bytes),
             status: String::with_capacity(bytes),
         }
@@ -314,7 +325,7 @@ impl Words {
 
     /// The three figures of the header in their order, each with where its number lies, and its
     /// usual reading with where its number lies; an empty one is not shown.
-    pub(crate) fn figures(&self) -> [(Numbered<'_>, Numbered<'_>); 3] {
+    pub(crate) fn figures(&self) -> [(Numbered<'_>, Numbered<'_>); FIGURES] {
         let lines = [&self.rate, &self.work, &self.memory];
         std::array::from_fn(|index| {
             (
@@ -340,7 +351,7 @@ impl Words {
         for words in [&mut *rate, &mut *work, &mut *memory, &mut *status] {
             words.clear();
         }
-        *numbers = [(0, 0); 3];
+        *numbers = [(0, 0); FIGURES];
         let per_second = Label::PerSecond.text(language);
         let memory_name = Label::ReadoutMemory.text(language);
         // The usual reading of each figure: as many digits as the rate of the screen (three at
@@ -503,7 +514,7 @@ impl Readout {
             window: None,
             measured: 0,
             viewed: 0,
-            parts: [Duration::ZERO; 4],
+            parts: [Duration::ZERO; PART_COUNT],
             presented: 0,
             late: 0,
             gaps: Duration::ZERO,
@@ -721,7 +732,7 @@ impl Readout {
         self.window = None;
         (self.measured, self.viewed, self.presented, self.late) = (0, 0, 0, 0);
         (self.gaps, self.gapped) = (Duration::ZERO, 0);
-        self.parts = [Duration::ZERO; 4];
+        self.parts = [Duration::ZERO; PART_COUNT];
     }
 
     /// Where it lies in the header, as last drawn.
