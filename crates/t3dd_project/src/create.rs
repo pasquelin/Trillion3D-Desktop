@@ -995,6 +995,7 @@ impl NewProject<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::NotingWriter;
 
     #[test]
     fn the_main_file_names_the_feature_of_development() {
@@ -1162,17 +1163,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_tries_of_the_setting_are_those_of_the_creation() -> Outcome {
-        /// Notes the files it is asked to write, and writes none.
-        #[derive(Default)]
-        struct Noting(Vec<PathBuf>);
-
-        impl ProjectWriter for Noting {
-            fn replace_file(&mut self, path: &Path, _bytes: &[u8]) -> Result<(), EngineError> {
-                self.0.push(path.to_path_buf());
-                Ok(())
-            }
-        }
-
         let catalog = crate::catalog::tests::sample();
         let tools = RustTools::default();
         let vcs = VcsSettings::default();
@@ -1205,7 +1195,7 @@ mod tests {
                 let _ = std::fs::remove_file(at);
                 Ok(opened)
             };
-            let mut writer = Noting::default();
+            let mut writer = NotingWriter::default();
             let refused = game
                 .create_opening(&vcs, &git, &mut writer, &mut open)
                 .err();
