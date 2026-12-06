@@ -3,8 +3,10 @@
 //! `--config` comes before every file. And, for the tests of a bench, the check that it pins
 //! the profile its manifest writes.
 
-/// The release profile of the engine (root `Cargo.toml`, T-BUILD-1), as the `--config` settings
-/// a bench gives its build; a configuration file of Cargo (`~/.cargo/config.toml`, a
+/// Fixed (format): the release profile of the engine (root `Cargo.toml`, T-BUILD-1), as the
+/// `--config` settings Cargo reads: the keys and the values are what the manifest writes, a copy
+/// that a test of each bench checks against it, not a choice of a bench. A bench gives them to its
+/// build; a configuration file of Cargo (`~/.cargo/config.toml`, a
 /// `.cargo/config.toml` above the repository) cannot change it then. Not reachable this way: a
 /// profile for one named package in such a file, which comes before the profile itself. `strip`
 /// is not among them: it removes the symbols once the program
@@ -33,8 +35,9 @@ pub fn pinned_release_stripped() -> Vec<&'static str> {
         .collect()
 }
 
-/// The fewest keys of a profile [`pinned_profile_mismatch`] checks: a table that writes fewer
-/// was not read as a profile.
+/// Fixed (structure): the fewest keys of a profile [`pinned_profile_mismatch`] checks: a table
+/// that writes fewer was not read as a profile; four is the least a release profile writes (opt-level, lto,
+/// codegen-units, panic), a shape of the manifest and not a threshold of a measure.
 #[cfg(any(test, feature = "test-support"))]
 const LEAST_CHECKED: usize = 4;
 

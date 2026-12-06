@@ -360,7 +360,7 @@ Le résultat dit alors `"machine_at_rest": false` et pourquoi ; la fiche des chi
 | `days_apart` (T3) | nombre, oui ou non | images d'une journée attendues et retrouvées ; dernière image d'une journée juste ; premières images d'un jour vérifiées, et fausses |
 | `skipped_codes` (T3) | nombre | codes d'une journée qui nomment un numéro sauté, et ceux refusés comme tels |
 | `published_values` (T3) | oui ou non | chaque valeur publique retrouvée dans les deux sens |
-| `ns_per_conversion` (T3) | ns | temps d'un passage sur les numéros tirés ÷ leur nombre, par sens ; médiane, quartiles, écart interquartile |
+| `ns_per_conversion` (T3) | ns | temps d'un passage sur les numéros tirés ÷ leur nombre, par sens ; médiane, quartiles, écart interquartile ; d'une série vide, chacun `null` (non mesuré) |
 
 ## Comparaison avec Unreal
 
