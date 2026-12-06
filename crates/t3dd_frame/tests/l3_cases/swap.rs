@@ -86,7 +86,8 @@ impl CodeSwap for Reloader {
 /// registry of `frame.reload.*`.
 fn main_rig() -> (Rig, TrackId, t3dd_ecs::WorldId, TestSettings) {
     let mut rig = Rig::new(2, &FrameSettings::default());
-    let main_service = ServiceTemplate::main(Arc::new(test_commands()), rig.scheduler.clock());
+    // The registry on the clock of the scheduler, as the facade builds it.
+    let main_service = ServiceTemplate::main(Arc::new(test_commands(Some(rig.scheduler.clock()))));
     let service = service_graph(&rig, main_service);
     let (main, world) = add_served_track(&mut rig, "l3.swap", &[core(&SECOND)], false, service);
     let mut settings = TestSettings::new(&[("frame", FrameReloadSettings::DECL)]);

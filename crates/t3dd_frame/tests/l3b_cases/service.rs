@@ -93,8 +93,9 @@ pub(crate) fn two_tracks_served(
     other: impl FnOnce(&Rig) -> ServiceGraph,
 ) -> (Rig, TrackId, TrackId) {
     let mut rig = Rig::new(2, &FrameSettings::default());
-    let registry = Arc::new(test_commands());
-    let main_service = ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock());
+    // The registry on the clock of the scheduler, as the facade builds it.
+    let registry = Arc::new(test_commands(Some(rig.scheduler.clock())));
+    let main_service = ServiceTemplate::main(Arc::clone(&registry));
     let service = main(&rig, main_service);
     let (main, _) = add_served_track(&mut rig, "l3b.main", &[core(&SECOND)], false, service);
     let service = other(&rig);
@@ -402,9 +403,10 @@ fn main_service_overrunning(
     registry: &Arc<Registry>,
     overrun: &Arc<AtomicBool>,
 ) -> ServiceGraph {
-    let clock = rig.scheduler.clock();
+    // The clock the lot dates its budget on: the registry's.
+    let clock = registry.clock();
     let overrun = Arc::clone(overrun);
-    let template = ServiceTemplate::main(Arc::clone(registry), clock);
+    let template = ServiceTemplate::main(Arc::clone(registry));
     let run = move |_: &TaskContext<'_>, input: &mut dyn RunInput| {
         if overrun.swap(false, Ordering::AcqRel)
             && let Some(end) = lot(input)
@@ -430,7 +432,8 @@ fn service_respects_budget() {
             ("frame", FrameServiceSettings::DECL),
         ];
         let mut rig = Rig::new(2, &FrameSettings::default());
-        let registry = Arc::new(test_commands());
+        // The registry on the clock of the scheduler, as the facade builds it.
+        let registry = Arc::new(test_commands(Some(rig.scheduler.clock())));
         let overrun = Arc::new(AtomicBool::new(false));
         let service = main_service_overrunning(&rig, &registry, &overrun);
         let (main, _) = add_served_track(&mut rig, "l3b.main", &[core(&SECOND)], false, service);

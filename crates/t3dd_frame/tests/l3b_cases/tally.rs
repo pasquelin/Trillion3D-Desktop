@@ -8,7 +8,7 @@
 //! crate (`BoundarySettingsReader`), its nominal step (`SimStep`) and the commands of the tests
 //! (`commands`), each by its own path.
 
-use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, Rate};
+use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, Rate};
 use t3dd_command::{
     BoundaryBudget, PlayLimits, PlayValues, Registry, command_args, command_result, command_set,
 };
@@ -19,7 +19,7 @@ use t3dd_ecs::{
 use t3dd_reflect::{Reflect, TypeDesc, ValueKind};
 use t3dd_settings::{SettingValue, Settings};
 
-use super::commands::commands_of;
+use super::commands::commands_on;
 use super::{BoundarySettingsReader, STEP_RESOURCES, SimStep};
 
 /// The digits a call appends, in the order they came: the order of a few calls is read in its
@@ -200,7 +200,12 @@ static DIRECTORY: &[KnownModule] = &[KnownModule {
 /// The registry of the commands of the tests of the boundary: the module `tally`, the host of
 /// the tests.
 pub fn tally_commands() -> Registry {
-    commands_of(DIRECTORY, &[&calls::SET])
+    tally_commands_on(None)
+}
+
+/// The registry of `tally_commands`, reading its deadlines on `clock` when given.
+pub fn tally_commands_on(clock: Option<MonotonicClock>) -> Registry {
+    commands_on(clock, DIRECTORY, &[&calls::SET])
 }
 
 /// The first digit `tally.send` sends at each step.

@@ -2,7 +2,7 @@
 //! of a registry, and the entry of a file of the project, written once: read by the tests of
 //! the step and by the tests of the crate itself, which take this file by its path.
 
-use t3dd_base::{HostKind, HostProfile, KnownModule, SessionSeed};
+use t3dd_base::{HostKind, HostProfile, KnownModule, MonotonicClock, SessionSeed};
 use t3dd_collections::ContentHash;
 use t3dd_command::{
     CallSource, Capabilities, CommandSet, CommandSettingsValues, HostFacts, Registry,
@@ -32,16 +32,25 @@ pub fn test_host() -> HostFacts {
 /// registry of commands is derived.
 const TEST_MEMORY_ALLOWED_BYTES: u64 = 1 << 30;
 
-/// The registry of commands of the tests: no command, the host of the tests.
-pub fn test_commands() -> Registry {
-    commands_of(&[], &[])
+/// The registry of commands of the tests: no command, the host of the tests, reading its
+/// deadlines on `clock` when given.
+pub fn test_commands(clock: Option<MonotonicClock>) -> Registry {
+    commands_on(clock, &[], &[])
 }
 
 /// The registry of commands of the tests with the modules `directory` and the commands of
-/// `sets`, the host of the tests.
-pub fn commands_of(directory: &'static [KnownModule], sets: &[&'static CommandSet]) -> Registry {
+/// `sets`, the host of the tests, reading its deadlines on `clock` when given
+/// (`RegistryBuilder::with_clock`), as the facade gives it the clock of its host.
+pub fn commands_on(
+    clock: Option<MonotonicClock>,
+    directory: &'static [KnownModule],
+    sets: &[&'static CommandSet],
+) -> Registry {
     let settings = CommandSettingsValues::with_rules(None, TEST_MEMORY_ALLOWED_BYTES);
     let mut builder = RegistryBuilder::new(directory, &settings, test_host());
+    if let Some(clock) = clock {
+        builder.with_clock(clock);
+    }
     for set in sets {
         if let Err(error) = builder.add_set(set) {
             panic!("the commands of the tests: {error}");

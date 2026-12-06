@@ -141,7 +141,9 @@ impl ExclusiveTask for SettingsIntake {
 /// first step the track had not planned when the lot left (step 0 for a track the conductor
 /// does not know yet: born in this lot); a profile's goes back to the service at once, no owner
 /// holding copies per profile in P1; then the shell of the version goes back. What the lot took
-/// up to its end is measured against the budget of the lot. Adds to the progress of the lot
+/// up to its end is measured against the budget of the lot: node S2 reads the clock once per lot
+/// of service of the main track, for that measure; the global pass receives the end of the budget
+/// as an instant, without a read. Adds to the progress of the lot
 /// the commands played, the slices of ends applied, the envelopes given to the outbound queue
 /// and the starts held spawned, the tracks born, and one for a version closed (a fact that
 /// matured alone makes one).
@@ -202,10 +204,9 @@ impl ExclusiveTask for SettingsPublication {
             // accepted the newest of these commands.
             let tick = TickIndex(planned(track).0.saturating_sub(1));
             let mut lent = ServiceLent { service, world };
-            // The pass receives what remains of the budget of the lot: what it does not begin by
-            // its end waits for the next pass. Remains after what node S1 took: only a read of
-            // the clock knows it, the pass taking a duration, not an instant.
-            let left = NanoDuration(budget.end().0.saturating_sub(self.clock.now().0));
+            // The pass receives the end of the budget of the lot, an instant on the clock of the
+            // registry, on which node S1 dated the lot: what it does not begin by then waits for
+            // the next pass. No read of the clock here.
             let report = t3dd_command::apply_global_writes(
                 &self.commands,
                 global.input(
@@ -213,7 +214,7 @@ impl ExclusiveTask for SettingsPublication {
                     &mut *boundary.steps,
                     tick,
                     global_record.as_mut(),
-                    Some(left),
+                    Some(budget.end()),
                 ),
             );
             *progress = progress

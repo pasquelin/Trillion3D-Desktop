@@ -307,7 +307,7 @@ fn the_global_pass_stops_at_the_end_of_its_budget() -> Outcome {
             waiting: &mut waiting,
             ids: &mut main.commands.ids,
             record: None,
-            budget: Some(t3dd_base::NanoDuration(0)),
+            budget: Some(t3dd_base::Nanos(0)),
         },
     );
     assert_eq!(spent.applied, 1);
@@ -316,6 +316,56 @@ fn the_global_pass_stops_at_the_end_of_its_budget() -> Outcome {
     let rest = service_lot(&registry, &mut main, &mut lent, &mut waiting, None);
     assert_eq!(rest.applied, 2);
     assert!(!registry.global_work());
+    Ok(())
+}
+
+/// Fixed (test): how far past the start of the pass a distant end of its budget lies.
+const DISTANT_END_NS: u64 = 60 * t3dd_base::NS_PER_SECOND;
+
+/// The global pass ends at the instant given (`core.md` amendment 35 point 7): an end already
+/// passed, the first element alone begins; a distant end, all of them.
+#[test]
+fn a_global_pass_ends_at_the_instant_given() -> Outcome {
+    let registry = gi_registry(None)?;
+    let mut main = Track::open(&registry, MAIN)?;
+    let mut lent = TestWorld::lent(&main.limits);
+    let mut waiting = VecDeque::new();
+    let mut source = interface();
+    source.set_grants(crate::endpoint::Grants::interface().grant_all());
+    for end in [None, Some(DISTANT_END_NS)] {
+        for value in 0..3 {
+            queued(registry.call(
+                &mut source,
+                CallRequest::json("gi.set", &format!("{{\"value\":{value}}}")),
+            ))?;
+        }
+        let played = TickIndex(main.tick);
+        main.step(&registry);
+        // The end: the instant of this read, already passed when the pass begins; or far after.
+        let now = registry.clock().now().0;
+        let budget = t3dd_base::Nanos(end.map_or(now, |distant| now + distant));
+        let report = crate::boundary::apply_global_writes(
+            &registry,
+            crate::boundary::GlobalInput {
+                lent: &mut lent,
+                steps: &mut main.history,
+                tick: played,
+                waiting: &mut waiting,
+                ids: &mut main.commands.ids,
+                record: None,
+                budget: Some(budget),
+            },
+        );
+        match end {
+            None => {
+                assert_eq!(report.applied, 1, "an end passed: the first alone");
+                let rest = service_lot(&registry, &mut main, &mut lent, &mut waiting, None);
+                assert_eq!(rest.applied, 2);
+            }
+            Some(_) => assert_eq!(report.applied, 3, "a distant end: all"),
+        }
+        assert!(!registry.global_work());
+    }
     Ok(())
 }
 
@@ -834,16 +884,16 @@ impl Prepared3 {
     fn late_lot(&mut self) -> BoundaryReport {
         let played = TickIndex(self.main.tick);
         self.main.step(&self.registry);
-        let (registry, input) = self.input(played, Some(t3dd_base::NanoDuration(0)));
+        let (registry, input) = self.input(played, Some(t3dd_base::Nanos(0)));
         crate::boundary::apply_global_writes(registry, input)
     }
 
-    /// The registry, and what a pass of node S2 takes for the step `tick`, its budget
-    /// `budget`.
+    /// The registry, and what a pass of node S2 takes for the step `tick`, its budget ending
+    /// at `budget`.
     fn input(
         &mut self,
         tick: TickIndex,
-        budget: Option<t3dd_base::NanoDuration>,
+        budget: Option<t3dd_base::Nanos>,
     ) -> (&Registry, crate::boundary::GlobalInput<'_>) {
         (
             &self.registry,
@@ -3185,12 +3235,13 @@ fn newer_prepared_command_waits_for_a_retry_the_deadline_cut() -> Outcome {
     let newer = host.save(3, false)?;
     let played = TickIndex(host.main.tick);
     host.main.step(&host.registry);
-    // The preparation lasts past the end of the budget, which the pass counts from its start.
+    // The preparation lasts past the end of the budget, given from the start of the pass.
+    let start = host.registry.clock.now().0;
     host.lent
         .resource::<ToolSlot>()
         .ok_or("the tool slot")?
-        .slow_until = host.registry.clock.now().0 + 2 * SLOW_PASS_BUDGET_NS;
-    let budget = t3dd_base::NanoDuration(SLOW_PASS_BUDGET_NS);
+        .slow_until = start + 2 * SLOW_PASS_BUDGET_NS;
+    let budget = t3dd_base::Nanos(start + SLOW_PASS_BUDGET_NS);
     let (registry, input) = host.input(played, Some(budget));
     crate::boundary::apply_global_writes(registry, input);
     // The newer one waits at the head of the global queue, behind the retry.

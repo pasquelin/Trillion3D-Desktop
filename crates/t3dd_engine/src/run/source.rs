@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::Thread;
 
-use t3dd_base::{ErrorCode, MonotonicClock, Nanos, TrackId};
+use t3dd_base::{ErrorCode, Nanos, TrackId};
 use t3dd_collections::BoundedQueue;
 use t3dd_command::Registry;
 use t3dd_ecs::AuthorityCheck;
@@ -75,7 +75,6 @@ struct Carried {
 pub(crate) struct RecipeCompiler {
     pub(crate) compiler: GraphCompiler,
     pub(crate) commands: Arc<Registry>,
-    pub(crate) clock: MonotonicClock,
     /// The cases of the publication of a step: the places of the participants of the scheduler.
     pub(crate) cases: NonZeroU32,
 }
@@ -88,7 +87,7 @@ impl RecipeCompiler {
             StepTemplate::ordinary()
                 .with_commands(Arc::clone(&self.commands), MAIN_BOUNDARY)
                 .publish_cases(self.cases),
-            ServiceTemplate::main(Arc::clone(&self.commands), self.clock),
+            ServiceTemplate::main(Arc::clone(&self.commands)),
             None,
         )
     }
@@ -1105,7 +1104,6 @@ mod tests {
         let parts = start_parts(&launch, Some(&conductor), host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let crate::boot::StartParts {
-            clock,
             commands,
             service,
             scheduler,
@@ -1159,7 +1157,6 @@ mod tests {
         let recipes = Arc::new(RecipeCompiler {
             compiler: scheduler.graph_compiler(),
             commands: Arc::clone(&commands),
-            clock,
             cases: core::num::NonZeroU32::MIN,
         });
         let task_values = Arc::new(TaskValues::new());

@@ -292,7 +292,6 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
     let recipes = Arc::new(RecipeCompiler {
         compiler: scheduler.graph_compiler(),
         commands: Arc::clone(&commands),
-        clock,
         cases,
     });
     let compiled = recipes.compile(&recipe);

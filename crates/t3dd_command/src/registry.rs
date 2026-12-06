@@ -1312,6 +1312,13 @@ impl Registry {
             .find(|state| Any::type_id(*state) == ty)
     }
 
+    /// The clock the registry reads its deadlines on (`RegistryBuilder::with_clock`, or one it
+    /// started at its freeze): a copy, the same origin. What the lot of service dates its
+    /// budget on, so that the global pass compares the end of that budget on the same clock.
+    pub fn clock(&self) -> MonotonicClock {
+        self.clock
+    }
+
     /// The facts of the host.
     pub fn host(&self) -> &HostFacts {
         &self.host
