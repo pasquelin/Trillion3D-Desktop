@@ -3,30 +3,25 @@
 //! release, and the object of the boundary it holds.
 //!
 //! The boundary keeps its slots to itself: the layer receives a slot of this table, and an
-//! encoding finds the slot of the boundary through it, by one multiplication, two indexed reads
-//! and one `OnceLock::get`, one comparison of generation and one load of the cell, without a
-//! lock, a division or an allocation. A cell is written off the image only (a creation, a
-//! release at the service point).
+//! encoding finds the slot of the boundary through it, by one indexed read, one comparison of
+//! generation and one load of the cell, without a lock, a division or an allocation. A cell is
+//! written off the image only (a creation, a release at the service point).
 //!
-//! Its capacity and its ranks are fixed at the opening, never grown nor moved; its cells are made
-//! by chunks of `gpu.objects.table_chunk_slots`, as the table of the boundary makes its own
-//! (`docs/design/gpu.md` amendment 20 line 9 (b), amendment 24 line 5): the directory of the
-//! chunks and the first chunk at the opening, its cells on the free stack. A creation that finds
-//! the free stack empty takes a whole chunk by one atomic update bounded at the chunks of the
-//! directory, given up when the free stack is no longer empty (each taker its own index, never
-//! two on one), makes it, publishes it (`OnceLock::set`, never contended), chains its cells but
-//! one on the free stack in one compare-and-swap and keeps that one: no thread waits for another.
-//! A creation that finds every chunk taken reads the free stack again and takes from it if it is
-//! no longer empty. The one refusal while a cell is left: every chunk taken, the free stack empty
-//! when read again, and chunks taken by other creations not chained yet, at most one by each
-//! other creation under way: at most (creations at once − 1) chunks of free cells, only when the
-//! table is nearly full.
+//! Its capacity and its ranks are fixed at the opening, never grown nor moved, and it is flat, as
+//! the table of the boundary is (`docs/design/gpu.md` amendment 26 line 4 (e)): its words are
+//! arrays of atomics asked of the allocator at zero (a cell at zero is free, of generation 1, the
+//! generation being held less one), its free ranks a `RankStock` (nothing pushed at the opening,
+//! no refusal while a rank is free at the instant of the refusal), its objects a flat array of
+//! `ArcSwapOption` written empty at the opening, the one part that follows the capacity. The
+//! closing lets go of the objects of the ranks served only (`docs/plan/decisions.md` DEC-288).
 
-use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use core::mem::ManuallyDrop;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwapOption;
+use t3dd_alloc::{ZeroedRefused, zeroed_atomics_u32};
+use t3dd_collections::RankStock;
 use t3dd_gpu::{
     BufferUsage, EXTENT_AXES, GpuError, MemoryKind, NativeSlot, TextureFormat, TextureUsage,
 };
@@ -130,120 +125,65 @@ impl Native {
     }
 }
 
-/// Fixed (structure): a cell whose object is live, not retired.
-const LIVE: u8 = 0;
+/// Fixed (structure): a cell whose object is live, not retired; the zero of a cell never taken.
+const LIVE: u32 = 0;
 /// Fixed (structure): a cell whose retirement is being marked: the boundary has not said yes yet.
-const MARKING: u8 = 1;
+const MARKING: u32 = 1;
 /// Fixed (structure): a cell whose retirement the boundary took: its release may be tried.
-const RETIRED: u8 = 2;
+const RETIRED: u32 = 2;
 
-/// One cell of the table.
-#[derive(Debug)]
-struct ObjectCell {
-    /// The live generation of the slot; it moves on when the object is given back.
-    generation: AtomicU32,
-    /// Its retirement: [`LIVE`], [`MARKING`] while the boundary is asked, [`RETIRED`] once it
-    /// took it; back to [`LIVE`] by the release that gives the object back.
-    retiring: AtomicU8,
-    /// Set once the first step of a release in two steps is made.
-    stepped: AtomicBool,
-    /// The object, `None` while the cell is free.
-    object: ArcSwapOption<Native>,
-    /// The next free cell under this one on the free stack, or [`NO_RANK`].
-    next_free: AtomicU32,
+/// Fixed (structure): the mark of a cell whose first step of a release in two steps is made; not
+/// made is the zero of a cell never taken.
+const STEPPED: u32 = 1;
+
+/// Fixed (structure): the generation held of a cell whose generations are spent: the generation 0
+/// (held less one), which no slot carries, so that every slot of it is stale.
+const SPENT: u32 = u32::MAX;
+
+/// The generation held in a cell: the generation less one, so that a cell at zero is of
+/// generation 1.
+#[inline]
+fn held_generation(generation: u32) -> u32 {
+    generation.wrapping_sub(1)
 }
 
-impl ObjectCell {
-    /// A cell never taken, `next_free` under it on the free stack.
-    fn vacant(next_free: u32) -> Self {
-        Self {
-            generation: AtomicU32::new(1),
-            retiring: AtomicU8::new(LIVE),
-            stepped: AtomicBool::new(false),
-            object: ArcSwapOption::empty(),
-            next_free: AtomicU32::new(next_free),
-        }
-    }
+/// The generation of a cell from what it holds: an addition, no load.
+#[inline]
+fn generation_held(held: u32) -> u32 {
+    held.wrapping_add(1)
 }
 
-/// Fixed (structure): the rank of no cell, the bottom of the free stack. A table's capacity stays
-/// below it.
-const NO_RANK: u32 = u32::MAX;
-
-/// The word of the free stack: a tag against reuse in its high half, the rank of its top in its
-/// low half.
-fn stack_word(tag: u32, rank: u32) -> u64 {
-    (u64::from(tag) << u32::BITS) | u64::from(rank)
-}
-
-/// The tag and the rank of a word of the free stack.
-fn stack_halves(word: u64) -> (u32, u32) {
-    let tag = u32::try_from(word >> u32::BITS).unwrap_or(u32::MAX);
-    let rank = u32::try_from(word & u64::from(u32::MAX)).unwrap_or(NO_RANK);
-    (tag, rank)
-}
-
-/// How a rank finds its chunk and its place in it without a division on the path of an image:
-/// `rank / cells` is `⌊rank × ⌈2^64 / cells⌉ / 2^64⌋` for every rank of 32 bits and every count of
-/// cells from 1 to 2^32 inclusive (Lemire, Kaser and Kurz, « Faster remainder by direct
-/// computation », 2019, theorem 1, with F = 64 and N = 32), as the table of the boundary finds
-/// its own.
-#[derive(Debug, Clone, Copy)]
-struct ChunkSplit {
-    /// The cells of a chunk.
-    cells: u64,
-    /// `⌈2^64 / cells⌉`, made once at the opening.
-    inverse: u128,
-}
-
-impl ChunkSplit {
-    /// The split for chunks of `cells` cells.
-    fn new(cells: NonZeroUsize) -> Self {
-        let cells = u64::try_from(cells.get()).unwrap_or(u64::MAX);
-        Self {
-            cells,
-            inverse: (1_u128 << u64::BITS).div_ceil(u128::from(cells)),
-        }
-    }
-
-    /// The chunk of `rank` and its place in it: one multiplication of 64 bits by 65, one
-    /// multiplication and one subtraction.
-    #[inline]
-    fn split(self, rank: u32) -> (usize, usize) {
-        let chunk = u64::try_from((u128::from(rank) * self.inverse) >> u64::BITS).unwrap_or(0);
-        let within = u64::from(rank) - chunk * self.cells;
-        (wide(chunk), wide(within))
-    }
-}
-
-/// What a creation that found the free stack empty got from [`ObjectTable::make_chunk`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Making {
-    /// A chunk taken, made and chained: its first rank, the caller's.
-    Made(u32),
-    /// A chunk is left, but the free stack is no longer empty: take from it.
-    StackRefilled,
-    /// Every chunk is taken.
-    NoneLeft,
-}
-
-/// The table of the native objects of one device.
-#[derive(Debug)]
+/// The table of the native objects of one device: per cell, its generation, its marks and its
+/// object, each in a flat array indexed by the rank.
 pub(crate) struct ObjectTable {
     /// The tag of the device the slots carry.
     device: u32,
-    /// The cells it may hold: fixed at the opening, never grown.
-    capacity: u32,
-    /// The cells of a chunk, and how a rank finds its chunk; the last chunk holds what is left of
-    /// the capacity.
-    split: ChunkSplit,
-    /// The directory of the chunks, one place each, made at the opening; a chunk once made, never
-    /// moved nor let go before the table.
-    chunks: Box<[OnceLock<Box<[ObjectCell]>>]>,
-    /// The chunks taken by a making: their index given once each.
-    chunks_taken: AtomicUsize,
-    /// The free stack: tag and rank of its top.
-    free: AtomicU64,
+    /// Per cell: its live generation less one; it moves on when the object is given back. Made at
+    /// zero by the allocator: a cell never taken is of generation 1.
+    generations: Box<[AtomicU32]>,
+    /// Per cell: its retirement, [`LIVE`], [`MARKING`] while the boundary is asked, [`RETIRED`]
+    /// once it took it; back to [`LIVE`] by the release that gives the object back. Made at zero.
+    retiring: Box<[AtomicU32]>,
+    /// Per cell: [`STEPPED`] once the first step of a release in two steps is made. Made at zero.
+    stepped: Box<[AtomicU32]>,
+    /// Per cell: the object, `None` while the cell is free; written empty at the opening. Never
+    /// dropped by the array: the closing takes the object out of the ranks served only (see
+    /// `Drop`); a place never served holds nothing, and so leaves nothing behind.
+    objects: Box<[ManuallyDrop<ArcSwapOption<Native>>]>,
+    /// Which cells are free: a fresh rank was never written by anyone, its zeros come from the
+    /// allocation, made before the table is shared.
+    ranks: RankStock,
+}
+
+impl core::fmt::Debug for ObjectTable {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("ObjectTable")
+            .field("device", &self.device)
+            .field("capacity", &self.generations.len())
+            .field("ranks", &self.ranks)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a resolution of a slot found.
@@ -257,194 +197,91 @@ pub(crate) enum Found {
 }
 
 impl ObjectTable {
-    /// A table of `capacity` cells for the device tagged `device`, made by chunks of
-    /// `chunk_cells` (`gpu.objects.table_chunk_slots`; one chunk for the whole table when it is
-    /// the larger): its directory and its first chunk now, the next ones by the creations that
-    /// need them. A capacity past what a rank counts is held below [`NO_RANK`]. Off the image.
-    pub(crate) fn new(device: u32, capacity: u32, chunk_cells: NonZeroUsize) -> Self {
-        let capacity = capacity.min(NO_RANK - 1);
-        let chunk_cells = NonZeroUsize::new(chunk_cells.get().min(wide(u64::from(capacity))))
-            .unwrap_or(NonZeroUsize::MIN);
-        let table = Self {
-            device,
-            capacity,
-            split: ChunkSplit::new(chunk_cells),
-            chunks: (0..wide(u64::from(capacity)).div_ceil(chunk_cells.get()))
-                .map(|_| OnceLock::new())
-                .collect(),
-            chunks_taken: AtomicUsize::new(0),
-            free: AtomicU64::new(stack_word(0, NO_RANK)),
-        };
-        // The first chunk, its first rank given back to the stack: the table opens with every
-        // cell of its first chunk free.
-        if let Making::Made(first) = table.make_chunk() {
-            table.push(first);
-        }
-        table
-    }
-
-    /// The cell `rank`, once its chunk is made: one multiplication, two indexed reads and one
-    /// `OnceLock::get`.
-    #[inline]
-    fn at(&self, rank: u32) -> Option<&ObjectCell> {
-        let (chunk, within) = self.split.split(rank);
-        self.chunks.get(chunk)?.get()?.get(within)
-    }
-
-    /// Takes the next chunk, if one is left and the free stack is still empty, read again just
-    /// before each try of the update (each taker its own index, never two on one), makes it,
-    /// publishes it, chains every rank of it but the first on the free stack in one
-    /// compare-and-swap, and gives that first rank. Off the image: one allocation, of a chunk. No
-    /// thread waits for another.
-    fn make_chunk(&self) -> Making {
-        let count = self.chunks.len();
-        // Tests only: where a test stops this thread to order a race; nothing in the delivered
-        // code.
-        #[cfg(test)]
-        tests::before_taking();
-        let taking = self
-            .chunks_taken
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |taken| {
-                let stack_empty = stack_halves(self.free.load(Ordering::Relaxed)).1 == NO_RANK;
-                (taken < count && stack_empty).then_some(taken + 1)
-            });
-        let index = match taking {
-            Ok(index) => index,
-            Err(taken) if taken < count => return Making::StackRefilled,
-            Err(_) => return Making::NoneLeft,
-        };
-        let cells = u32::try_from(self.split.cells).unwrap_or(NO_RANK);
-        let first = u32::try_from(index)
-            .unwrap_or(NO_RANK)
-            .saturating_mul(cells);
-        let last = first
-            .saturating_add(cells.min(self.capacity - first))
-            .saturating_sub(1);
-        let chunk: Box<[ObjectCell]> = (first..=last)
-            .map(|rank| {
-                ObjectCell::vacant(if rank > first && rank < last {
-                    rank + 1
-                } else {
-                    NO_RANK
-                })
-            })
-            .collect();
-        // The index is this caller's alone: the place is empty, `set` never fails. It publishes
-        // the chunk with `Release`, before any rank of it is pushed.
-        let published = self.chunks.get(index).map(|place| place.set(chunk));
-        if !matches!(published, Some(Ok(()))) {
-            unreachable!("a chunk index is given once, within the directory");
-        }
-        if last > first {
-            self.push_chain(first + 1, last);
-        }
-        Making::Made(first)
-    }
-
-    /// Takes a free cell for an object about to be made: the top of the free stack; the stack
-    /// empty, the first rank of the next chunk, made here. Every chunk taken, it reads the stack
-    /// again and takes from it if another creation chained a chunk since; `None` only if it is
-    /// still empty, which the caller says by the table of the kind it makes (at most (creations at
-    /// once − 1) chunks of free cells are then left, see the module). Off the image.
+    /// A table of `capacity` cells for the device tagged `device`, all free: its words asked of
+    /// the allocator at zero, its stock of ranks with nothing pushed, its objects written empty.
+    /// A capacity past what a rank counts is held below `u32::MAX`. Off the image.
     ///
-    /// `Acquire` on the reading and the swap: they pair with the `Release` of the swap that put
-    /// the rank on the stack, so that its link to the next cell, written before, is seen, and so
-    /// that its chunk, published before, is seen.
+    /// # Errors
+    ///
+    /// `gpu.processor_memory_refused` when the allocator refuses an array of the table.
+    pub(crate) fn new(device: u32, capacity: u32) -> Result<Self, GpuError> {
+        let capacity = capacity.min(u32::MAX - 1);
+        let cells = widen(capacity);
+        let refused = |refused: ZeroedRefused| GpuError::ProcessorMemoryRefused {
+            what: "the table of the native objects of the realization of Metal",
+            bytes: refused.bytes,
+        };
+        Ok(Self {
+            device,
+            generations: zeroed_atomics_u32(cells).map_err(refused)?,
+            retiring: zeroed_atomics_u32(cells).map_err(refused)?,
+            stepped: zeroed_atomics_u32(cells).map_err(refused)?,
+            objects: (0..cells)
+                .map(|_| ManuallyDrop::new(ArcSwapOption::empty()))
+                .collect(),
+            ranks: RankStock::new(capacity).map_err(refused)?,
+        })
+    }
+
+    /// The index of the cell `rank`, if inside the table: one comparison with the capacity, no
+    /// read of the memory of the table. Every array of the table holds the capacity: an index it
+    /// gives is inside each of them.
+    #[inline]
+    fn index(&self, rank: u32) -> Option<usize> {
+        #[cfg(all(test, debug_assertions))]
+        tests::count_place_lookup();
+        let index = widen(rank);
+        (index < self.generations.len()).then_some(index)
+    }
+
+    /// The generation of the cell at `index`. `Acquire`: read after the cell was given back by the
+    /// release that moved it on.
+    #[inline]
+    fn generation(&self, index: usize) -> u32 {
+        generation_held(self.generations[index].load(Ordering::Acquire))
+    }
+
+    /// Takes a free cell for an object about to be made: the last one given back, else a fresh
+    /// one; `None` only when every cell is held at the instant of the refusal, which the caller
+    /// says by the table of the kind it makes. Off the image.
     pub(crate) fn reserve(&self) -> Option<u32> {
-        let mut top = self.free.load(Ordering::Acquire);
-        loop {
-            let (tag, rank) = stack_halves(top);
-            if rank == NO_RANK {
-                match self.make_chunk() {
-                    Making::Made(first) => return Some(first),
-                    Making::StackRefilled => top = self.free.load(Ordering::Acquire),
-                    Making::NoneLeft => {
-                        top = self.free.load(Ordering::Acquire);
-                        if stack_halves(top).1 == NO_RANK {
-                            return None;
-                        }
-                    }
-                }
-                continue;
-            }
-            let next = self
-                .at(rank)
-                .map_or(NO_RANK, |cell| cell.next_free.load(Ordering::Relaxed));
-            match self.free.compare_exchange_weak(
-                top,
-                stack_word(tag.wrapping_add(1), next),
-                Ordering::Acquire,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return Some(rank),
-                Err(now) => top = now,
-            }
-        }
+        self.ranks.take()
     }
 
     /// Gives back the cell `rank` taken by [`Self::reserve`] for an object the boundary refused.
     pub(crate) fn unreserve(&self, rank: u32) {
-        self.push(rank);
-    }
-
-    /// Puts `rank` on top of the free stack.
-    fn push(&self, rank: u32) {
-        self.push_chain(rank, rank);
-    }
-
-    /// Puts the chain of ranks from `head` to `tail`, linked by their `next_free`, on top of the
-    /// free stack, in one compare-and-swap. `Release` on the swap: the links written before are
-    /// seen by the next taker; `Relaxed` on the reading, which only builds the last link.
-    fn push_chain(&self, head: u32, tail: u32) {
-        let Some(tail) = self.at(tail) else {
-            return;
-        };
-        let mut top = self.free.load(Ordering::Relaxed);
-        loop {
-            let (tag, below) = stack_halves(top);
-            tail.next_free.store(below, Ordering::Relaxed);
-            match self.free.compare_exchange_weak(
-                top,
-                stack_word(tag.wrapping_add(1), head),
-                Ordering::Release,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => return,
-                Err(now) => top = now,
-            }
-        }
+        self.ranks.give_back(rank);
     }
 
     /// Puts `object` into the cell `rank` taken by [`Self::reserve`]: its slot.
     pub(crate) fn fill(&self, rank: u32, object: Native) -> NativeSlot {
-        let generation = self.at(rank).map_or(0, |cell| {
-            cell.retiring.store(LIVE, Ordering::Relaxed);
-            cell.stepped.store(false, Ordering::Relaxed);
-            cell.object.store(Some(Arc::new(object)));
-            // `Acquire`: read after the cell was given back by the release that moved it on.
-            cell.generation.load(Ordering::Acquire)
+        let generation = self.index(rank).map_or(0, |index| {
+            self.retiring[index].store(LIVE, Ordering::Relaxed);
+            self.stepped[index].store(0, Ordering::Relaxed);
+            self.objects[index].store(Some(Arc::new(object)));
+            self.generation(index)
         });
         NativeSlot::new(rank, generation, self.device)
     }
 
-    /// The object of `slot`: its cell found, one load of the cell between two comparisons of
-    /// its generation, so that a cell given back and taken again between the first comparison
-    /// and the load is never read as the object of `slot`.
+    /// The object of `slot`: its cell found by one indexed read, one load of the cell between two
+    /// comparisons of its generation, so that a cell given back and taken again between the first
+    /// comparison and the load is never read as the object of `slot`.
     #[inline]
     pub(crate) fn find(&self, slot: NativeSlot) -> Found {
         if slot.device() != self.device {
             return Found::OtherDevice;
         }
-        let Some(cell) = self.at(slot.rank()) else {
+        let Some(index) = self.index(slot.rank()) else {
             return Found::Stale;
         };
-        if cell.generation.load(Ordering::Acquire) != slot.generation() {
+        if self.generation(index) != slot.generation() {
             return Found::Stale;
         }
-        let object = cell.object.load();
+        let object = self.objects[index].load();
         // `Acquire`: an object stored by a creation after a release is read with the generation
         // that release moved on.
-        if object.is_none() || cell.generation.load(Ordering::Acquire) != slot.generation() {
+        if object.is_none() || self.generation(index) != slot.generation() {
             return Found::Stale;
         }
         Found::Live(object)
@@ -466,14 +303,14 @@ impl ObjectTable {
     /// Starts marking `slot` retiring, before the boundary is asked: refused for a slot already
     /// retiring or being marked (`gpu.already_retiring`).
     pub(crate) fn mark_retiring(&self, slot: NativeSlot) -> Result<(), GpuError> {
-        let cell = self.cell(slot)?;
-        cell.retiring
+        let index = self.cell(slot)?;
+        self.retiring[index]
             .compare_exchange(LIVE, MARKING, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| GpuError::AlreadyRetiring)?;
         // The cell given back and taken again since the comparison: the mark is the new
         // object's, taken off.
-        if cell.generation.load(Ordering::Acquire) != slot.generation() {
-            cell.retiring.store(LIVE, Ordering::Release);
+        if self.generation(index) != slot.generation() {
+            self.retiring[index].store(LIVE, Ordering::Release);
             return Err(GpuError::StaleHandle { object: "a slot" });
         }
         Ok(())
@@ -482,52 +319,72 @@ impl ObjectTable {
     /// Ends the marking of `slot`: retired once the boundary took its retirement (`taken`), live
     /// again after a refusal.
     pub(crate) fn end_marking(&self, slot: NativeSlot, taken: bool) {
-        if let Ok(cell) = self.cell(slot) {
-            cell.retiring
-                .store(if taken { RETIRED } else { LIVE }, Ordering::Release);
+        if let Ok(index) = self.cell(slot) {
+            self.retiring[index].store(if taken { RETIRED } else { LIVE }, Ordering::Release);
         }
     }
 
     /// Whether the retirement of `slot` is taken: a slot still being marked is not.
     pub(crate) fn is_retiring(&self, slot: NativeSlot) -> bool {
-        self.cell(slot).is_ok_and(|cell| {
-            cell.retiring.load(Ordering::Acquire) == RETIRED
-                && cell.generation.load(Ordering::Acquire) == slot.generation()
+        self.cell(slot).is_ok_and(|index| {
+            self.retiring[index].load(Ordering::Acquire) == RETIRED
+                && self.generation(index) == slot.generation()
         })
     }
 
     /// Notes that the first step of the release of `slot` was made: whether this call noted it.
     pub(crate) fn note_first_step(&self, slot: NativeSlot) -> bool {
         self.cell(slot)
-            .is_ok_and(|cell| !cell.stepped.swap(true, Ordering::AcqRel))
+            .is_ok_and(|index| self.stepped[index].swap(STEPPED, Ordering::AcqRel) != STEPPED)
     }
 
     /// Gives the cell of `slot` back: its object let go, its generation moved on, the cell free.
-    /// At the service point.
+    /// A cell whose generations are spent is never given back: it holds the generation no slot
+    /// carries, so that a stale slot never names a next occupant. At the service point.
     pub(crate) fn remove(&self, slot: NativeSlot) {
-        let Ok(cell) = self.cell(slot) else {
+        let Ok(index) = self.cell(slot) else {
             return;
         };
-        cell.object.store(None);
-        // `Release`: the object let go before a resolution can see the new generation.
-        cell.generation.fetch_add(1, Ordering::Release);
-        cell.retiring.store(LIVE, Ordering::Relaxed);
-        cell.stepped.store(false, Ordering::Relaxed);
-        self.push(slot.rank());
+        self.objects[index].store(None);
+        self.retiring[index].store(LIVE, Ordering::Relaxed);
+        self.stepped[index].store(0, Ordering::Relaxed);
+        // `Release`: the object let go before a resolution can see the new generation; the next
+        // taker of the rank, `Acquire` in the stock, sees it too.
+        match slot.generation().checked_add(1) {
+            Some(next) => {
+                self.generations[index].store(held_generation(next), Ordering::Release);
+                self.ranks.give_back(slot.rank());
+            }
+            None => self.generations[index].store(SPENT, Ordering::Release),
+        }
     }
 
-    /// The cell of `slot`, of this device and of its generation.
-    fn cell(&self, slot: NativeSlot) -> Result<&ObjectCell, GpuError> {
+    /// The index of the cell of `slot`, of this device and of its generation.
+    fn cell(&self, slot: NativeSlot) -> Result<usize, GpuError> {
         if slot.device() != self.device {
             return Err(GpuError::WrongDevice { object: "a slot" });
         }
-        let cell = self
-            .at(slot.rank())
+        let index = self
+            .index(slot.rank())
             .ok_or(GpuError::StaleHandle { object: "a slot" })?;
-        if cell.generation.load(Ordering::Acquire) != slot.generation() {
+        if self.generation(index) != slot.generation() {
             return Err(GpuError::StaleHandle { object: "a slot" });
         }
-        Ok(cell)
+        Ok(index)
+    }
+}
+
+impl Drop for ObjectTable {
+    /// Lets go of the objects the table still holds, in the ranks served only: a fresh rank never
+    /// taken never held an object, and its place, empty, owns nothing; the array then gives its
+    /// memory back without visiting it (`ManuallyDrop` has no destructor to run). A visit of
+    /// every place would pay, for each, the readers' check of `arc-swap`, even on an empty one:
+    /// the bulk of a closing at the defaults (`docs/plan/decisions.md` DEC-288).
+    fn drop(&mut self) {
+        let served = widen(self.ranks.fresh_taken());
+        for place in &self.objects[..served] {
+            drop(place.swap(None));
+        }
     }
 }
 
@@ -537,122 +394,149 @@ pub(crate) fn widen(value: u32) -> usize {
     usize::try_from(value).unwrap_or(usize::MAX)
 }
 
-/// A `u64` as an index: never truncated on the targets of Metal, whose pointers have 64 bits.
-#[inline]
-fn wide(value: u64) -> usize {
-    usize::try_from(value).unwrap_or(usize::MAX)
-}
-
 #[cfg(test)]
 mod tests {
-    use core::cell::RefCell;
-    use core::sync::atomic::AtomicBool;
+    use core::cell::Cell;
+    use core::sync::atomic::{AtomicBool, AtomicUsize};
     use core::time::Duration;
-    use std::sync::{Barrier, mpsc};
     use std::time::Instant;
 
     use super::*;
 
     /// How long the cell is given back and taken again under the reads.
     const TURNS_FOR: Duration = Duration::from_millis(300);
-    /// The cells of a chunk of the small tables of these tests.
-    const SMALL_CHUNK: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
-    /// The cells of a chunk of a table of the default size, as `gpu.objects.table_chunk_slots`
-    /// may be.
-    const CHUNK: NonZeroUsize = NonZeroUsize::MIN.saturating_add(63);
     /// The threads that create together.
     const CREATORS: usize = 8;
-    /// The chunks of the table the creators fill together.
-    const RACED_CHUNKS: u32 = 64;
+    /// The cells of the table the creators fill together.
+    const RACED_CELLS: u32 = 128;
     /// The times the creators fill a table together.
     const RACES: usize = 2_000;
 
     thread_local! {
-        /// What this thread runs before it takes a chunk, set by a test that orders a race.
-        static BEFORE_TAKING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+        /// The places of cells this thread looked up by their rank (`ObjectTable::index`).
+        static PLACE_LOOKUPS: Cell<u64> = const { Cell::new(0) };
     }
 
-    /// Runs the stop set on this thread, if any, before a chunk is taken.
-    pub(super) fn before_taking() {
-        BEFORE_TAKING.with_borrow_mut(|stop| {
-            if let Some(stop) = stop {
-                stop();
-            }
-        });
+    /// Counts one look-up of the place of a cell on this thread. Under the debug assertions only:
+    /// the measures, run without them, read the table as a game shipped does.
+    #[cfg(debug_assertions)]
+    pub(super) fn count_place_lookup() {
+        PLACE_LOOKUPS.with(|count| count.set(count.get() + 1));
     }
 
-    /// The chunks of `table` made.
-    fn chunks_made(table: &ObjectTable) -> usize {
-        table
-            .chunks
-            .iter()
-            .filter(|chunk| chunk.get().is_some())
-            .count()
+    /// A table of `capacity` cells, of the device tagged 1.
+    fn table(capacity: u32) -> ObjectTable {
+        ObjectTable::new(1, capacity).unwrap_or_else(|error| panic!("a table: {error}"))
     }
 
-    /// `the_table_makes_its_chunks_on_demand` (`docs/design/gpu.md` amendment 20 line 9 (b)): one
-    /// chunk at the opening; two after a chunk and one more creations; four threads that create
-    /// together across the limit of a chunk get distinct ranks; a creation past the last chunk is
-    /// refused. Fault seen failing: every chunk made at the opening.
+    /// Takes a cell and fills it: its slot.
+    fn make(table: &ObjectTable) -> Option<NativeSlot> {
+        table.reserve().map(|rank| table.fill(rank, heap()))
+    }
+
+    /// `the_metal_table_reads_a_name_by_one_indexed_read` (`docs/design/gpu.md` amendment 26 line
+    /// 4 (e)): the read of a name looks up the place of its cell once, by its rank, with no
+    /// directory between: one indexed read into each array, none dependent on another. Fault seen
+    /// failing: a directory of chunks put back in front of the place (a second look-up by the
+    /// rank of the chunk), two look-ups per name.
+    #[cfg(debug_assertions)]
     #[test]
-    fn the_table_makes_its_chunks_on_demand() {
-        let cells = u32::try_from(CHUNK.get()).unwrap_or(u32::MAX);
-        let table = ObjectTable::new(1, 4 * cells, CHUNK);
-        assert_eq!(chunks_made(&table), 1, "at the opening");
-        let mut ranks: Vec<u32> = (0..=cells).filter_map(|_| table.reserve()).collect();
+    fn the_metal_table_reads_a_name_by_one_indexed_read() {
+        /// The names read.
+        const NAMES: u32 = 64;
+        let table = table(NAMES);
+        let names: Vec<NativeSlot> = (0..NAMES).filter_map(|_| make(&table)).collect();
+        let before = PLACE_LOOKUPS.with(Cell::get);
+        for &name in &names {
+            assert!(table.live(name, "a buffer").is_ok());
+        }
+        let lookups = PLACE_LOOKUPS.with(Cell::get) - before;
         assert_eq!(
-            chunks_made(&table),
-            2,
-            "after a chunk and one more creations"
+            lookups,
+            u64::from(NAMES),
+            "one look-up of the place per name read"
         );
-        let start = Barrier::new(4);
+    }
+
+    /// `the_table_takes_nothing_at_the_opening` (`docs/design/gpu.md` amendment 26 line 4 (e)): at
+    /// the opening, no rank is served; after a run of creations, as many; a cell given back is
+    /// taken again first, without a fresh rank, at its next generation; four threads that create
+    /// together take distinct ranks; a creation past the capacity is refused. Fault seen failing:
+    /// every rank pushed on the stock at the opening (the fresh ranks all served).
+    #[test]
+    fn the_table_takes_nothing_at_the_opening() {
+        /// The capacity of the table.
+        const CAPACITY: u32 = 1_024;
+        /// The creations made one by one.
+        const MADE: u32 = 257;
+        /// The threads that create together, and the creations of each.
+        const THREADS: usize = 4;
+        const EACH: usize = 64;
+        let table = table(CAPACITY);
+        assert_eq!(
+            table.ranks.fresh_taken(),
+            0,
+            "nothing served at the opening"
+        );
+        let mut slots: Vec<NativeSlot> = (0..MADE).filter_map(|_| make(&table)).collect();
+        assert_eq!(table.ranks.fresh_taken(), MADE);
+        let given = slots.swap_remove(widen(MADE / 2));
+        table.remove(given);
+        let again = make(&table).unwrap_or_else(|| panic!("a cell is free"));
+        assert_eq!(
+            again.rank(),
+            given.rank(),
+            "the rank given back taken first"
+        );
+        assert_eq!(again.generation(), given.generation() + 1);
+        assert_eq!(table.ranks.fresh_taken(), MADE, "no fresh rank for it");
+        slots.push(again);
+        let mut ranks: Vec<u32> = slots.iter().map(|slot| slot.rank()).collect();
         let raced: Vec<u32> = std::thread::scope(|scope| {
-            let creators: Vec<_> = (0..4)
+            let makers: Vec<_> = (0..THREADS)
                 .map(|_| {
                     scope.spawn(|| {
-                        start.wait();
-                        (0..cells / 2)
+                        (0..EACH)
                             .filter_map(|_| table.reserve())
                             .collect::<Vec<_>>()
                     })
                 })
                 .collect();
-            creators
+            makers
                 .into_iter()
-                .flat_map(|creator| creator.join().unwrap_or_default())
+                .flat_map(|maker| maker.join().unwrap_or_default())
                 .collect()
         });
         ranks.extend(raced);
         ranks.extend(core::iter::from_fn(|| table.reserve()));
         ranks.sort_unstable();
-        assert_eq!(ranks, (0..4 * cells).collect::<Vec<_>>(), "each rank once");
-        assert_eq!(table.reserve(), None, "past the last chunk");
+        assert_eq!(ranks, (0..CAPACITY).collect::<Vec<_>>(), "each rank once");
+        assert_eq!(table.reserve(), None, "past the capacity");
     }
 
-    /// `a_table_refuses_no_creation_while_a_chunk_is_left` (amendment 24 line 5), without a
-    /// barrier: eight threads fill a table of chunks of two cells together, two thousand times; a
-    /// refusal is admitted only once every chunk is taken and at most seven chunks of cells are
-    /// left (eight threads − 1); each rank once. Faults seen failing: a creation refused while the
-    /// stack filled again and chunks are left; a chunk made whose ranks are never chained.
+    /// `a_table_refuses_no_creation_while_a_cell_is_left` (`docs/design/gpu.md` amendment 24 line
+    /// 5, closed by amendment 26 line 4 (e)): eight threads fill a table together without a
+    /// barrier, each giving back the cell it takes once before it keeps the next, two thousand
+    /// times: each is refused only once every cell is taken, none is left at the refusals, and
+    /// each rank is given once. Fault seen failing: a cell given back that does not go back to
+    /// the stock (cells left at the refusals).
     #[test]
-    fn a_table_refuses_no_creation_while_a_chunk_is_left() {
-        let cells = u32::try_from(SMALL_CHUNK.get()).unwrap_or(u32::MAX);
-        let capacity = RACED_CHUNKS * cells;
-        let most_left = u32::try_from(CREATORS - 1).unwrap_or(u32::MAX) * cells;
-        for _ in 0..RACES {
-            let table = ObjectTable::new(1, capacity, SMALL_CHUNK);
-            let refusals = AtomicU32::new(0);
+    fn a_table_refuses_no_creation_while_a_cell_is_left() {
+        for race in 0..RACES {
+            let table = table(RACED_CELLS);
+            let refusals = AtomicUsize::new(0);
             let mut ranks: Vec<u32> = std::thread::scope(|scope| {
                 let creators: Vec<_> = (0..CREATORS)
                     .map(|_| {
                         scope.spawn(|| {
                             let mut taken = Vec::new();
-                            while let Some(rank) = table.reserve() {
-                                taken.push(rank);
+                            while let Some(first) = table.reserve() {
+                                table.unreserve(first);
+                                let Some(kept) = table.reserve() else {
+                                    break;
+                                };
+                                taken.push(kept);
                             }
-                            let all_taken =
-                                table.chunks_taken.load(Ordering::Relaxed) == table.chunks.len();
-                            assert!(all_taken, "a refusal while a chunk is left");
                             refusals.fetch_add(1, Ordering::Relaxed);
                             taken
                         })
@@ -663,51 +547,124 @@ mod tests {
                     .flat_map(|creator| creator.join().unwrap_or_default())
                     .collect()
             });
-            let taken = u32::try_from(ranks.len()).unwrap_or(u32::MAX);
-            assert!(
-                capacity - taken <= most_left,
-                "{} cells left at the refusals",
-                capacity - taken
-            );
-            ranks.extend(core::iter::from_fn(|| table.reserve()));
             ranks.sort_unstable();
-            assert_eq!(ranks, (0..capacity).collect::<Vec<_>>(), "each rank once");
-            assert_eq!(refusals.into_inner(), u32::try_from(CREATORS).unwrap_or(0));
+            assert_eq!(
+                ranks,
+                (0..RACED_CELLS).collect::<Vec<_>>(),
+                "race {race}: every cell taken at the refusals, each once"
+            );
+            assert_eq!(refusals.into_inner(), CREATORS);
         }
     }
 
-    /// `a_creation_takes_a_chunk_chained_while_it_found_none_left` (amendment 24 line 5): the race
-    /// played in order on a table of two chunks of two cells, the first taken: a creation finds
-    /// the free stack empty and stops before taking a chunk; another takes the last chunk and
-    /// chains it; the first resumes, finds every chunk taken, reads the free stack again and
-    /// takes the cell chained. Fault seen failing: the free stack not read again.
+    /// `an_exhausted_cell_is_never_taken_again` (`docs/design/gpu.md` amendment 26 line 4 (d) and
+    /// (e)): a cell at its last generation, given back, is never taken again, and its slots are
+    /// all stale, the last one too. Fault seen failing: the generation moved back to 1 and the
+    /// cell given back (taken again).
     #[test]
-    fn a_creation_takes_a_chunk_chained_while_it_found_none_left() {
-        let cells = u32::try_from(SMALL_CHUNK.get()).unwrap_or(u32::MAX);
-        let table = ObjectTable::new(1, 2 * cells, SMALL_CHUNK);
-        let first: Vec<u32> = (0..cells).filter_map(|_| table.reserve()).collect();
-        assert_eq!(first, [0, 1]);
-        let (stopped, on_stop) = mpsc::channel::<()>();
-        let (resume, on_resume) = mpsc::channel::<()>();
-        let taken = std::thread::scope(|scope| {
-            let late = scope.spawn(|| {
-                let mut once = Some((stopped, on_resume));
-                BEFORE_TAKING.with_borrow_mut(|stop| {
-                    *stop = Some(Box::new(move || {
-                        if let Some((stopped, on_resume)) = once.take() {
-                            let _ = stopped.send(());
-                            let _ = on_resume.recv();
-                        }
-                    }));
-                });
-                table.reserve()
+    fn an_exhausted_cell_is_never_taken_again() {
+        let table = table(1);
+        let rank = table.reserve().unwrap_or_else(|| panic!("a cell is free"));
+        table.generations[0].store(held_generation(u32::MAX), Ordering::Release);
+        let last = table.fill(rank, heap());
+        assert_eq!(last.generation(), u32::MAX);
+        assert!(table.live(last, "a heap").is_ok());
+        table.remove(last);
+        assert_eq!(
+            table.reserve(),
+            None,
+            "the exhausted cell never taken again"
+        );
+        assert!(matches!(table.find(last), Found::Stale));
+        assert!(matches!(table.find(NativeSlot::new(0, 1, 1)), Found::Stale));
+    }
+
+    /// `the_closing_lets_go_of_the_objects_of_the_ranks_served` (DEC-288): a table closed with
+    /// objects still held lets go of each once, and of nothing else; the ranks never served hold
+    /// nothing to let go. Fault seen failing: the closing that visits no place (the objects still
+    /// held kept forever).
+    #[test]
+    fn the_closing_lets_go_of_the_objects_of_the_ranks_served() {
+        let table = table(64);
+        let slots: Vec<NativeSlot> = (0..8).filter_map(|_| make(&table)).collect();
+        let objects: Vec<Arc<Native>> = slots
+            .iter()
+            .filter_map(|&slot| match table.find(slot) {
+                Found::Live(held) => held.as_ref().map(Arc::clone),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(objects.len(), slots.len());
+        table.remove(slots[1]);
+        assert_eq!(Arc::strong_count(&objects[1]), 1);
+        assert!(
+            objects
+                .iter()
+                .enumerate()
+                .all(|(index, object)| index == 1 || Arc::strong_count(object) == 2)
+        );
+        drop(table);
+        assert!(
+            objects.iter().all(|object| Arc::strong_count(object) == 1),
+            "every object held let go once by the closing"
+        );
+    }
+
+    /// Fixed (test): the names `the_time_of_reading_a_name` reads in one run.
+    const NAME_READS: usize = 1_000_000;
+    /// Fixed (test): the runs of `the_time_of_reading_a_name` whose median it says.
+    const NAME_READ_RUNS: usize = 20;
+    /// Fixed (test): the names `the_time_of_reading_a_name` reads in turn, and the cells left to
+    /// the thread that makes and gives back beside it.
+    const NAME_READ_CELLS: u32 = 1_024;
+
+    /// The time of reading a name in the image (`ObjectTable::live`, `docs/design/gpu.md`
+    /// amendment 26 line 4 (e)): a million reads, the median of twenty runs, alone and with a
+    /// thread that makes and gives back in a loop on other cells of the same table. Said on the
+    /// error output, for the report of the lot. Measured without debug assertions, by hand:
+    /// `cargo test --profile bridge-alloc -p t3dd_gpu_metal --lib -- --ignored the_time_of_reading_a_name --nocapture`.
+    #[test]
+    #[ignore = "a measure, run by hand without debug assertions"]
+    fn the_time_of_reading_a_name() {
+        let table = table(2 * NAME_READ_CELLS);
+        let names: Vec<NativeSlot> = (0..NAME_READ_CELLS)
+            .filter_map(|_| table.reserve().map(|rank| table.fill(rank, heap())))
+            .collect();
+        let run = || {
+            let mut times: Vec<Duration> = (0..NAME_READ_RUNS)
+                .map(|_| {
+                    let began = Instant::now();
+                    for read in 0..NAME_READS {
+                        let name = names[read % names.len()];
+                        let found = table.live(core::hint::black_box(name), "buffer");
+                        core::hint::black_box(found.is_ok());
+                    }
+                    began.elapsed()
+                })
+                .collect();
+            times.sort_unstable();
+            let quartile = |part: usize| times[(NAME_READ_RUNS - 1) * part / 4];
+            (quartile(2), quartile(3).saturating_sub(quartile(1)))
+        };
+        let (alone, alone_range) = run();
+        let stop = AtomicBool::new(false);
+        let (churned, churned_range) = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    if let Some(rank) = table.reserve() {
+                        let slot = table.fill(rank, heap());
+                        table.remove(slot);
+                    }
+                }
             });
-            assert!(on_stop.recv().is_ok(), "the first creation stops");
-            assert_eq!(table.reserve(), Some(2), "the other takes the last chunk");
-            assert!(resume.send(()).is_ok());
-            late.join().unwrap_or_default()
+            let times = run();
+            stop.store(true, Ordering::Relaxed);
+            times
         });
-        assert_eq!(taken, Some(3), "the cell chained since");
+        eprintln!(
+            "a million names read: {alone:?} alone (range {alone_range:?}), {churned:?} beside a \
+             thread that makes and gives back (range {churned_range:?})"
+        );
     }
 
     /// An object that names nothing of the boundary.
@@ -720,7 +677,7 @@ mod tests {
 
     #[test]
     fn a_cell_taken_again_is_never_read_as_its_old_slot() {
-        let table = ObjectTable::new(1, 1, NonZeroUsize::MIN);
+        let table = table(1);
         // The slot made last and its object, kept so that its place is never a new object's.
         let latest: ArcSwapOption<(NativeSlot, Arc<Native>)> = ArcSwapOption::empty();
         let make = || {

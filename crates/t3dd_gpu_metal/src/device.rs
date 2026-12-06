@@ -166,7 +166,6 @@ pub(crate) fn open(
     let slice_us = options.watch.metal_slice_us()?;
     let close_wait_ms = options.watch.close_wait_ms()?;
     let snapshots = options.watch.snapshots()?;
-    let chunk_slots = options.objects.table_chunk_slots()?;
     let open_options = bridge::OpenOptions {
         api,
         queues: queue_count,
@@ -252,7 +251,7 @@ pub(crate) fn open(
         ),
         surface_shared: Arc::new(SurfaceShared {
             batches: Batches::new(tag, natives, pools.max_per_queue),
-            objects: ObjectTable::new(tag, capacity, chunk_slots),
+            objects: ObjectTable::new(tag, capacity)?,
             bridge: device,
         }),
         main_queue: map.native(QueueRole::Main),

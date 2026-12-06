@@ -27,6 +27,11 @@ t3dd_base = { path = "../t3dd_base" }
 crossbeam-queue = { workspace = true }
 # The objects of the table, read on the path of an image without a lock (§3.12).
 arc-swap = { workspace = true }
+# The table of the native objects, flat (docs/design/gpu.md amendment 26 line 4 (e)): its words
+# made at zero by the allocator, and its free ranks without a lock; the tests take from them the
+# accounts and the names of the objects they make too.
+t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_collections = { path = "../t3dd_collections" }
 # The handle of the window a surface is made on, read once, at its making (§3.20).
 raw-window-handle = { workspace = true }
 
@@ -39,9 +44,6 @@ t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance"] }
 t3dd_metal_bridge = { path = "../t3dd_metal_bridge", features = ["hold-on-gpu"] }
 # The allocations counted on the path of an image.
 allocation-counter = { workspace = true }
-# The accounts and the names of the objects the tests make.
-t3dd_alloc = { path = "../t3dd_alloc" }
-t3dd_collections = { path = "../t3dd_collections" }
 # The history of the journal the line of a refused adapter is read in.
 t3dd_journal = { path = "../t3dd_journal" }
 # The scheduler the images of the tests run on: their encoding node and their submission node.
