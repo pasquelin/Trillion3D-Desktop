@@ -661,9 +661,9 @@ struct Running {
     /// the system puts the buttons of a window in its head, the height of its bar of title over
     /// the other windows): kept, and given to the look each time it is made again.
     system: widgets::SystemLook,
-    /// The values the look of the controls is made from (`controls.look.*`): their defaults, the
-    /// chart.
-    look_values: LookValues,
+    /// The version of the settings of the look of the controls (`controls.look.*`) the look was
+    /// made with last.
+    look_version: u64,
     /// The version of the settings of the text of the controls the text took last.
     text_version: u64,
     /// The version of the settings of the navigation the list of the speeds was made with.
@@ -979,7 +979,8 @@ impl Running {
     /// The look of the controls at the density of the window, numbers written with the decimal
     /// sign of the regional formats of the system.
     fn chart(&self) -> widgets::Look {
-        let mut look = look_of(&self.look_values, &self.system, (self.screen(), self.zoom));
+        let values = self.session.settings.followed().look.now();
+        let mut look = look_of(values, &self.system, (self.screen(), self.zoom));
         look.decimal = labels::decimal_sign();
         look.right_to_left = self.language.runs_right_to_left();
         look.scroll_shown = input::scroll_bars_shown();
@@ -1893,6 +1894,20 @@ impl Running {
         self.follow_language();
         self.follow_text_values();
         self.follow_navigation();
+        self.follow_look_values();
+    }
+
+    /// The look of the controls follows its settings (`controls.look.*`) when one changed, with
+    /// no restart: made again at the next painting with what the editor read of the system, every
+    /// window drawn again, what was laid out with the look laid out again.
+    fn follow_look_values(&mut self) {
+        let version = self.session.settings.followed().look.version();
+        if version == self.look_version {
+            return;
+        }
+        self.look_version = version;
+        self.inputs.look = self.chart();
+        self.text_laid_again();
     }
 
     /// The list « Speed » of the bar of the view follows its settings
@@ -6118,7 +6133,7 @@ impl App {
             window,
             system_buttons,
             system,
-            look_values: LookValues::default(),
+            look_version: session.settings.followed().look.version(),
             text_version: session.settings.text_version(),
             navigation_version,
             adapter_name: adapter.name,

@@ -10,7 +10,7 @@
 //! session, through one batch of the registry.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName};
-use t3dd_controls::settings::TextValues;
+use t3dd_controls::settings::{LookValues, TextValues};
 use t3dd_module::ModuleDefinition;
 use t3dd_reflect::{NumericRange, VariantDesc};
 use t3dd_settings::commands::SETTING_MODULE;
@@ -36,11 +36,7 @@ static GPU_MODULE: t3dd_gpu::GpuModule = t3dd_gpu::GpuModule::new(&[], None);
 /// by its stable name, with its reason: every other set is in [`inscribed`], which the guard
 /// `every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out` holds to, the one reader.
 #[cfg(test)]
-pub(crate) const LEFT_OUT: [(&str, &str); 7] = [
-    (
-        "controls.look_values",
-        "the look of the controls follows its settings with the lot E2 (docs/design/editeur.md §14.1)",
-    ),
+pub(crate) const LEFT_OUT: [(&str, &str); 6] = [
     ("project.build_mark_settings", PROJECT_LEFT_OUT),
     ("project.presence_settings", PROJECT_LEFT_OUT),
     ("project.create_settings", PROJECT_LEFT_OUT),
@@ -143,6 +139,7 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
         .chain([host, t3dd_mcp::McpSettings::DECL]);
     sets.extend(program.map(|set| (module_of(set), set)));
     sets.extend(each(crate::settings::SETTING_SETS, EDITOR_MODULE));
+    sets.push((CONTROLS_MODULE, LookValues::DECL));
     sets.push((CONTROLS_MODULE, TextValues::DECL));
     Ok(Inscribed {
         keys,
@@ -526,6 +523,7 @@ pub(crate) struct FollowedSets {
     pub(crate) measure: Followed<crate::settings::MeasureSettings>,
     pub(crate) navigation: Followed<crate::settings::NavigationSettings>,
     pub(crate) camera: Followed<crate::settings::CameraSettings>,
+    pub(crate) look: Followed<LookValues>,
     pub(crate) text: Followed<TextValues>,
 }
 
@@ -549,6 +547,7 @@ impl FollowedSets {
             measure: Followed::of(registry, own::MeasureSettings::DECL)?,
             navigation: Followed::of(registry, own::NavigationSettings::DECL)?,
             camera: Followed::of(registry, own::CameraSettings::DECL)?,
+            look: Followed::of(registry, LookValues::DECL)?,
             text: Followed::of(registry, TextValues::DECL)?,
         })
     }
@@ -571,6 +570,7 @@ impl FollowedSets {
             &mut self.measure,
             &mut self.navigation,
             &mut self.camera,
+            &mut self.look,
             &mut self.text,
         ];
         for followed in every {
@@ -796,5 +796,25 @@ mod tests {
             "{} released after 200 writes, {after_one} after one",
             released(&settings.out)
         );
+    }
+
+    /// The look of the controls follows its settings: a write of one moves their version alone,
+    /// and the look made from them again shows it, with no restart.
+    #[test]
+    fn the_look_of_the_controls_follows_a_write_of_its_settings() {
+        let Ok(mut settings) = EngineSettings::open() else {
+            panic!("the registry of settings opens");
+        };
+        assert_eq!(*settings.followed().look.now(), LookValues::default());
+        let version = settings.followed().look.version();
+        assert_eq!(settings.set("editor.log_lines", "16"), Ok(()));
+        assert_eq!(settings.followed().look.version(), version, "another set");
+        assert_eq!(settings.set("controls.look.accent", "16711680"), Ok(()));
+        assert_eq!(settings.followed().look.version(), version + 1);
+        let system = t3dd_controls::widgets::SystemLook::default();
+        let look =
+            t3dd_controls::widgets::Look::chart(settings.followed().look.now(), &system, 1.0);
+        let chart = t3dd_controls::widgets::Look::chart(&LookValues::default(), &system, 1.0);
+        assert_ne!(look.accent, chart.accent, "the accent written");
     }
 }
