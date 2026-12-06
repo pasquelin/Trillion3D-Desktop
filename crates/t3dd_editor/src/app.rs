@@ -98,6 +98,10 @@ const WORLD_FIELDS: [Hit; 3] = [
     Hit::Colour(panels::ENTITY_COLOUR),
 ];
 
+/// Fixed (structure): what the edits given up put back of the world: the entity a position field
+/// moved, the one a handle of the view moved, the one a colour field painted.
+const PUT_BACK: usize = 3;
+
 /// Fixed (structure): the first room of a text of the frame, in bytes: it grows past it.
 const TEXT_BYTES: usize = 128;
 
@@ -1839,7 +1843,7 @@ impl Running {
     /// validated when the world is called ([`Self::leave_typed_edits`]): a text still typed here
     /// was begun after that call, in the same image, and the world would refuse it. The entities
     /// whose values are put back.
-    fn give_up_edits(&mut self) -> [Option<EntityHandle>; WORLD_FIELDS.len()] {
+    fn give_up_edits(&mut self) -> [Option<EntityHandle>; PUT_BACK] {
         let given_up = give_up_edits(
             &mut self.inputs,
             UnderWay {
@@ -1965,7 +1969,9 @@ impl Running {
         self.view_kept.forget();
         let speeds =
             crate::view_tools::Speeds::of(self.session.settings.followed().navigation.now());
-        self.tools.follow_speeds(speeds);
+        if let Some(start) = self.tools.follow_speeds(speeds) {
+            self.session.editor.camera.set_speed(start as f32);
+        }
         self.tools.relay();
         if let Some(picker) = self.picker.as_mut() {
             picker.pane.stale = true;
@@ -1982,12 +1988,12 @@ impl Running {
         }
         self.navigation_version = followed.version();
         // A speed of the camera set to start at goes to the camera at once.
-        let start = followed.now().fly_speed;
-        if (start - self.tools.speed_start()).abs() > theme::NUMBER_EPSILON {
+        if let Some(start) = self
+            .tools
+            .follow_speeds(crate::view_tools::Speeds::of(followed.now()))
+        {
             self.session.editor.camera.set_speed(start as f32);
         }
-        self.tools
-            .follow_speeds(crate::view_tools::Speeds::of(followed.now()));
         self.layer_stale = true;
         self.woken = true;
     }
@@ -10472,8 +10478,9 @@ struct VectorPlayed {
 /// Gives `event` to the line of the vector of place `place` in `inputs`, laid where `ui` drew it:
 /// one not drawn (scrolled out of view) is laid nowhere, and so still ends a value typed, as
 /// leaving it does, validated and never lost. A vector the engine does not move only unfolds: a
-/// press elsewhere than on its name is taken and not given to it. Whether it took the event: a key or a text only while a value is typed
-/// (else it is a shortcut). None for no vector of that place.
+/// press elsewhere than on its name is taken and not given to it. Whether it took the event: a key
+/// or a text only while a value is typed (else it is a shortcut). None for no vector of that
+/// place.
 fn play_vector(
     inputs: &mut Inputs,
     ui: &Ui,
@@ -10558,7 +10565,7 @@ impl GivenUp {
     /// Puts back in `swarm` what the edits given up showed of it, as it was, no step of undo: on
     /// the world itself, by no command, so that nothing else reaches the world between the start of
     /// a world and the rule that refuses its edits. The entities whose values are put back.
-    fn put_back(&self, swarm: &mut Swarm) -> [Option<EntityHandle>; WORLD_FIELDS.len()] {
+    fn put_back(&self, swarm: &mut Swarm) -> [Option<EntityHandle>; PUT_BACK] {
         let place = |swarm: &mut Swarm, placed: Option<(EntityHandle, Vec3)>| {
             placed.map(|(entity, at)| {
                 swarm.place(entity, at);

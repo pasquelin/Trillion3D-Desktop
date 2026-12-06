@@ -1396,83 +1396,83 @@ pub(crate) struct ChartValues {
     #[setting(default = 0.9, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) split_most: f64,
-    /// Width of the window modules.
-    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Width of the window modules", category = "general"))]
+    /// Width of the window of the modules.
+    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Width of the window of the modules", category = "general"))]
     #[setting(default = 640.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) modules_window_width: f64,
-    /// Height of the window modules.
-    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Height of the window modules", category = "general"))]
+    /// Height of the window of the modules.
+    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Height of the window of the modules", category = "general"))]
     #[setting(default = 560.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) modules_window_height: f64,
-    /// Least width of the window modules.
-    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least width of the window modules", category = "general"))]
+    /// Least width of the window of the modules.
+    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least width of the window of the modules", category = "general"))]
     #[setting(default = 420.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) modules_window_least_width: f64,
-    /// Least height of the window modules.
-    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least height of the window modules", category = "general"))]
+    /// Least height of the window of the modules.
+    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least height of the window of the modules", category = "general"))]
     #[setting(default = 320.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) modules_window_least_height: f64,
-    /// Width of the window new_document.
-    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Width of the window new_document", category = "general"))]
+    /// Width of the window of a new document.
+    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Width of the window of a new document", category = "general"))]
     #[setting(default = 860.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_window_width: f64,
-    /// Height of the window new_document.
-    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Height of the window new_document", category = "general"))]
+    /// Height of the window of a new document.
+    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Height of the window of a new document", category = "general"))]
     #[setting(default = 680.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_window_height: f64,
-    /// Least width of the window new_document.
-    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least width of the window new_document", category = "general"))]
+    /// Least width of the window of a new document.
+    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least width of the window of a new document", category = "general"))]
     #[setting(default = 720.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_window_least_width: f64,
-    /// Least height of the window new_document.
-    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least height of the window new_document", category = "general"))]
+    /// Least height of the window of a new document.
+    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least height of the window of a new document", category = "general"))]
     #[setting(default = 520.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_window_least_height: f64,
-    /// Width of the window licences.
-    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Width of the window licences", category = "general"))]
+    /// Width of the window of the licences.
+    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Width of the window of the licences", category = "general"))]
     #[setting(default = 720.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) licences_window_width: f64,
-    /// Height of the window licences.
-    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Height of the window licences", category = "general"))]
+    /// Height of the window of the licences.
+    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Height of the window of the licences", category = "general"))]
     #[setting(default = 600.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) licences_window_height: f64,
-    /// Least width of the window licences.
-    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least width of the window licences", category = "general"))]
+    /// Least width of the window of the licences.
+    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least width of the window of the licences", category = "general"))]
     #[setting(default = 480.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) licences_window_least_width: f64,
-    /// Least height of the window licences.
-    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least height of the window licences", category = "general"))]
+    /// Least height of the window of the licences.
+    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least height of the window of the licences", category = "general"))]
     #[setting(default = 360.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) licences_window_least_height: f64,
-    /// Width of the window about.
-    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Width of the window about", category = "general"))]
+    /// Width of the window « About ».
+    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Width of the window « About »", category = "general"))]
     #[setting(default = 420.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) about_window_width: f64,
-    /// Height of the window about.
-    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Height of the window about", category = "general"))]
+    /// Height of the window « About ».
+    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Height of the window « About »", category = "general"))]
     #[setting(default = 360.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) about_window_height: f64,
-    /// Least width of the window about.
-    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least width of the window about", category = "general"))]
+    /// Least width of the window « About ».
+    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least width of the window « About »", category = "general"))]
     #[setting(default = 360.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) about_window_least_width: f64,
-    /// Least height of the window about.
-    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least height of the window about", category = "general"))]
+    /// Least height of the window « About ».
+    #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least height of the window « About »", category = "general"))]
     #[setting(default = 320.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) about_window_least_height: f64,

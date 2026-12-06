@@ -760,7 +760,7 @@ struct Layout {
     /// The button that makes a project, over the list of the kinds (a new document).
     project: Rect,
     /// The tops of the captions of the templates, of the scene and of the place (a new document).
-    captions: [i64; FOOT_BUTTONS],
+    captions: [i64; NEW_CAPTIONS],
     /// The answers of the scene a new sequence works with; none on another page.
     scene: Rect,
     /// The path and the folders in columns under it (a new document).
@@ -829,6 +829,10 @@ const CANCEL: usize = 1;
 /// Fixed (structure): the buttons of the foot of a window: a new folder, cancel, and the one that
 /// acts.
 const FOOT_BUTTONS: usize = 3;
+
+/// Fixed (structure): the captions of a new document: over the templates, over the scene, over
+/// the place.
+const NEW_CAPTIONS: usize = 3;
 
 /// Fixed (structure): the answers of a question: the one that keeps, the one that acts.
 const ROUNDS: usize = 2;

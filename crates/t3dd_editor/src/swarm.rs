@@ -78,15 +78,9 @@ const ASSUMED_RATE_HZ: u32 = crate::settings::PresentSettings::ASSUMED_RATE_HZ_D
 /// per image and never catches up.
 const MAX_BACKLOG_TICKS: u32 = 1;
 
-/// Fixed (math): a half: a draw of the generator under it, one way; over it, the other.
-const HALF_A_DRAW: f32 = 0.5;
-
 /// Fixed (structure): the number the first box of the swarm is named with, after the box of the
 /// scene (« Box 1 »).
 const FIRST_NUMBER: u64 = 2;
-
-/// Fixed (math): nanoseconds in a second.
-const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
 /// Where the centre of an entity is, in metres: x across, y up, z towards the viewer at the start.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Component)]
@@ -481,7 +475,7 @@ impl Swarm {
             returns_to_system: true,
             memory_budget_bytes: memory_budget_rule(memory.allowed_bytes, None),
             max_backlog_ticks: MAX_BACKLOG_TICKS,
-            step_nanos: NANOS_PER_SECOND / u64::from(rate_hz),
+            step_nanos: crate::numbers::NANOS_PER_SECOND / u64::from(rate_hz),
         };
         let failed = |error: EcsError| format!("the world of the scene: {error:?}");
         let mut registry = TypeRegistry::new();
@@ -520,7 +514,7 @@ impl Swarm {
             let share = Vec3::new(draw(), draw(), draw());
             let mut speed = || {
                 let magnitude = MIN_SPEED + (MAX_SPEED - MIN_SPEED) * draw();
-                if draw() < HALF_A_DRAW {
+                if draw() < crate::numbers::HALF_F32 {
                     -magnitude
                 } else {
                     magnitude

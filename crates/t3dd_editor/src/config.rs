@@ -67,9 +67,9 @@ const ENGINE_DECIMALS: usize = 3;
 /// Fixed (structure): the gaps across between the column of the pages and the page.
 const GAPS_ACROSS: i64 = 3;
 
-/// Fixed (structure): the room of a text a line edits, and of the search, in bytes.
+/// Fixed (structure): the room of a text a line edits, in bytes.
 const TEXT_BYTES: usize = 256;
-/// Fixed (structure): its place or its count, in the group above.
+/// Fixed (structure): the room of the words of the search of the window, in bytes.
 const SEARCH_BYTES: usize = 64;
 
 /// A page: what names it, on the command line (`--settings`) and in the list, what it is for, the
@@ -446,7 +446,8 @@ pub(crate) struct Config {
 /// Fixed (structure): the identity of the tooltip of a choice of where the values are written; of a
 /// line, from it; of the mark of a combination two commands hold, from it.
 const TIP_SCOPE: u64 = 1;
-/// Fixed (structure): its place or its count, in the group above.
+/// Fixed (structure): the identity of the tooltip of the first line, past those of the choices of
+/// where the values are written; that of the mark of a combination, past every line.
 const TIP_ROW: u64 = 16;
 const TIP_CLASH: u64 = 1 << 32;
 

@@ -124,10 +124,11 @@ command (`+` and `-`, or the menu Acteur).
 **What the engine has not yet** (the other things to place, the lights and the camera as objects
 of a renderer, the background and the sky, the rotation and the scale, the steps of the bar of the
 view, play and stop, the AI bridge) is drawn as the style draws it, dim, and does nothing; in the
-menus it says « pas encore dans le moteur ». In the window of settings, the settings of the engine
-are written, while the editor's own preferences that it does not apply yet (theme, density,
-accent, reduced motion) are greyed, and the bubble of each says so. The history goes back to a step at a click, and is forgotten once the
-person agreed.
+menus it says « pas encore dans le moteur ». In the window of settings, every setting of the
+engine and of the editor is written and taken at once: the theme, the density, the accent and the
+reduced motion change the window as soon as they are chosen, and the editor's own settings
+(`editor.*`, `system_ui.*`) sit on the page their category names. The history goes back to a step
+at a click, and is forgotten once the person agreed.
 
 ## The actions are commands of the engine
 

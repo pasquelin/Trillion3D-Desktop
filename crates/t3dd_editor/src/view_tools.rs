@@ -1195,12 +1195,16 @@ impl ViewTools {
     }
 
     /// Takes the speeds of the camera `speeds` when they changed (their settings were written):
-    /// the words of the list written again, the line of the speed looked for again. Off the
-    /// images.
-    pub(crate) fn follow_speeds(&mut self, speeds: Speeds) {
+    /// the words of the list written again, the line of the speed looked for again. The speed the
+    /// camera is to start at when it moved (`editor.navigation.fly_speed`), for the camera to take
+    /// at once. Off the images.
+    #[must_use]
+    pub(crate) fn follow_speeds(&mut self, speeds: Speeds) -> Option<f64> {
         if speeds == self.words.speeds {
-            return;
+            return None;
         }
+        let moved = ((speeds.start - self.words.speeds.start).abs() > theme::NUMBER_EPSILON)
+            .then_some(speeds.start);
         // The value each list starts on, if it moved, is the one chosen now.
         for list in 0..NUMBER_LISTS {
             let (values, _, start) = numbers(list, &speeds);
@@ -1216,17 +1220,13 @@ impl ViewTools {
         self.words.language = None;
         self.speed_word = SpeedWord::default();
         self.laid_for = None;
+        moved
     }
 
     /// The look of the controls changed: the bars are laid again at their next drawing (their
     /// places hang on the sizes of the controls).
     pub(crate) fn relay(&mut self) {
         self.laid_for = None;
-    }
-
-    /// The speed of the camera its setting starts it at (`editor.navigation.fly_speed`).
-    pub(crate) fn speed_start(&self) -> f64 {
-        self.words.speeds.start
     }
 
     /// The value chosen in the list of numbers `list` (see [`numbers`]).
@@ -1728,6 +1728,10 @@ mod tests {
         draw(&mut tools, narrower, (CHOSEN, Language::French));
         draw(&mut tools, narrower, (CHOSEN, Language::English));
         assert_eq!(tools.layings, 4, "laid again at each change");
+        // The look of the controls changed (finding 14): laid again at the next drawing.
+        tools.relay();
+        draw(&mut tools, narrower, (CHOSEN, Language::English));
+        assert_eq!(tools.layings, 5, "laid again for another look");
     }
 
     /// In a bar narrowed so that its lists give way, the items that end it (Play, Stop) say their
@@ -1962,6 +1966,26 @@ mod tests {
     /// Every value its setting offers is a line of its list, up to the most the setting holds; a
     /// start in none of its lines is the value the list gives, shown written, no line ticked
     /// (findings 30, 31).
+    #[test]
+    fn a_speed_to_start_at_written_live_is_given_to_the_camera() {
+        let mut tools = ViewTools::new(speeds());
+        let mut faster = speeds();
+        faster.start *= 2.0;
+        assert_eq!(
+            tools.follow_speeds(faster.clone()),
+            Some(faster.start),
+            "finding 16"
+        );
+        assert_eq!(
+            tools.follow_speeds(faster.clone()),
+            None,
+            "the same: nothing"
+        );
+        let mut other_list = faster;
+        other_list.choices.push(500.0);
+        assert_eq!(tools.follow_speeds(other_list), None, "the start kept");
+    }
+
     #[test]
     fn a_list_offers_every_value_of_its_setting_and_keeps_a_start_none_of_its_lines_has() {
         let mut list = speeds();

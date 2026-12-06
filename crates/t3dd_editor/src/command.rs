@@ -121,10 +121,7 @@ const WAY_MOST: f32 = 1.0;
 pub(crate) const UTF8_MOST: usize = 4;
 
 /// A colour, its red, green and blue.
-pub(crate) type Rgb = [u8; RGB_CHANNELS];
-
-/// Fixed (format): the channels of a colour, red, green and blue.
-const RGB_CHANNELS: usize = 3;
+pub(crate) type Rgb = [u8; crate::numbers::COLOUR_CHANNELS];
 
 /// The least and the most speed of the camera, in metres a second: the bounds of
 /// `editor.navigation.fly_speed`, one source.

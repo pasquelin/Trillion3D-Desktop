@@ -672,7 +672,11 @@ const TEST_MODULES: [&str; 2] = ["#[cfg(test)]\nmod ", "#[cfg(all(test"];
 
 /// The texts that go to the terminal or to the journal of the events by a name a function gives
 /// them, never to the window, each with where it goes.
-const TEXTS_NOT_SHOWN: [(&str, &str); 13] = [
+const TEXTS_NOT_SHOWN: [(&str, &str); 14] = [
+    (
+        "trillion3d-editor-shortcuts 1",
+        "a file: the first line of the file of the shortcuts, what it is and its version",
+    ),
     (
         "Library/Application Support",
         "the folder of macOS the files of the editor are kept in",
@@ -722,33 +726,45 @@ const TEXTS_NOT_SHOWN: [(&str, &str); 13] = [
 ];
 
 /// The calls whose texts go to the terminal, to a journal, to a file or to an error, never to the
-/// window: a line that holds one of them is not read for texts shown.
-const NOT_SHOWN: [&str; 21] = [
+/// window: a text inside one of them, at any depth, is not read as shown; `#[` is an attribute.
+const NOT_SHOWN: [&str; 26] = [
     "eprintln!",
     "println!",
     "format!",
     "format_args!",
     "message!",
     "panic!",
-    "assert",
-    "Err(",
+    "assert!",
+    "assert_eq!",
+    "assert_ne!",
+    "debug_assert!",
+    "debug_assert_eq!",
+    "Err",
     "map_err",
     "ok_or",
-    "expect(",
-    "fact(",
+    "ok_or_else",
+    "expect",
+    "fact",
     "write!",
     "writeln!",
     "#[",
     "concat!",
-    "refused(",
-    "failed(",
+    "refused",
+    "failed",
     "unreachable!",
-    "set_title(",
-    "Some(\"",
+    "set_title",
+    "env!",
 ];
 
+/// Fixed (format): the attribute that keeps the item after it to the tests.
+const TEST_ATTRIBUTE: &str = "[cfg(test)]";
+
+/// Fixed (structure): a call whose texts are not shown only when they are its first argument: a
+/// name given to a choice (`Some("system")`), never what a call within it shows.
+const NOT_SHOWN_DIRECT: [&str; 1] = ["Some"];
+
 /// The texts of `source` that read as words of a language, outside its comments, its tests and
-/// its lines that write elsewhere than the window ([`NOT_SHOWN`]): a text with a letter outside its
+/// the calls that write elsewhere than the window ([`NOT_SHOWN`]): a text with a letter outside its
 /// places for values (`{…}`) and a space or a letter beyond ASCII. The signs of the keys of macOS
 /// before a letter (`⌘X`, `⇧⌘G`) are no words.
 fn texts_shown(source: &str) -> Vec<String> {
@@ -760,46 +776,183 @@ fn texts_shown(source: &str) -> Vec<String> {
         rest = &rest[module_end(rest)..];
     }
     code.push_str(rest);
-    let lines: String = code
-        .lines()
-        .map(str::trim_start)
-        .filter(|line| !line.starts_with("//"))
-        .flat_map(|line| line.chars().chain(['\n']))
-        .collect();
-    let mut found = Vec::new();
-    // A statement, to its semicolon, read whole: a call cut over several lines is one.
-    for statement in lines.split(';') {
-        if NOT_SHOWN.iter().any(|call| statement.contains(call)) {
-            continue;
+    literals(&code)
+        .into_iter()
+        .filter(|(_, aside)| !aside)
+        .map(|(text, _)| text)
+        .filter(|text| worded(text))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether the text `text`, as written, reads as words of a language ([`texts_shown`]).
+fn worded(text: &str) -> bool {
+    let mut plain = String::new();
+    let mut depth = 0_usize;
+    for one in text.chars() {
+        match one {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => plain.push(one),
+            _ => {}
         }
-        for (index, text) in statement.split('"').enumerate() {
-            // The texts are the parts between two quotes: every second one.
-            if index % 2 == 0 {
-                continue;
+    }
+    let keys = plain
+        .trim_start_matches(['⌘', '⇧', '⌃', '⌥'])
+        .chars()
+        .all(|one| one.is_ascii_uppercase());
+    let lettered = plain.chars().any(char::is_alphabetic);
+    let spaced = plain.contains(' ') || !plain.is_ascii();
+    let aside = TEXTS_NOT_SHOWN.iter().any(|(said, _)| *said == text);
+    lettered && spaced && !keys && !aside
+}
+
+/// The texts written in `code`, as written (escapes kept), each with whether a call of
+/// [`NOT_SHOWN`] holds it: read sign by sign, past the comments, the characters (`'"'`) and the
+/// lifetimes, a text to its closing quote (an escaped quote, a raw text's hashes).
+fn literals(code: &str) -> Vec<(&str, bool)> {
+    let bytes = code.as_bytes();
+    let mut found = Vec::new();
+    // The open brackets, each with whether it sets its texts aside, and whether only directly.
+    let mut open: Vec<(bool, bool)> = Vec::new();
+    // The depth of an item of the tests (`#[cfg(test)]` before it), read until it ends.
+    let mut test_item: Option<usize> = None;
+    let mut at = 0;
+    while let Some(&one) = bytes.get(at) {
+        let next = bytes.get(at + 1).copied();
+        match one {
+            b'/' if next == Some(b'/') => {
+                at = code[at..].find('\n').map_or(bytes.len(), |end| at + end);
             }
-            let mut plain = String::new();
-            let mut depth = 0_usize;
-            for one in text.chars() {
-                match one {
-                    '{' => depth += 1,
-                    '}' => depth = depth.saturating_sub(1),
-                    _ if depth == 0 => plain.push(one),
-                    _ => {}
+            b'/' if next == Some(b'*') => {
+                at = code[at..]
+                    .find("*/")
+                    .map_or(bytes.len(), |end| at + end + "*/".len());
+            }
+            b'\'' => at = past_quote(bytes, at),
+            b'"' | b'r' | b'b' => match string_start(bytes, at) {
+                Some((from, hashes)) => {
+                    let end = string_end(bytes, from, hashes);
+                    let aside = test_item.is_some()
+                        || open.iter().any(|(aside, direct)| *aside && !direct)
+                        || open.last().is_some_and(|(aside, direct)| *aside && *direct);
+                    found.push((code.get(from..end).unwrap_or_default(), aside));
+                    at = end + 1 + hashes.unwrap_or(0);
                 }
+                None => at += 1,
+            },
+            b'(' | b'[' | b'{' => {
+                let callee = callee_before(code, at);
+                if callee == "#[" && code[at..].starts_with(TEST_ATTRIBUTE) && test_item.is_none() {
+                    test_item = Some(open.len());
+                }
+                let whole = NOT_SHOWN.contains(&callee);
+                let direct = NOT_SHOWN_DIRECT.contains(&callee);
+                open.push((whole || direct, direct));
+                at += 1;
             }
-            let keys = plain
-                .trim_start_matches(['⌘', '⇧', '⌃', '⌥'])
-                .chars()
-                .all(|one| one.is_ascii_uppercase());
-            let lettered = plain.chars().any(char::is_alphabetic);
-            let worded = plain.contains(' ') || !plain.is_ascii();
-            let aside = TEXTS_NOT_SHOWN.iter().any(|(said, _)| *said == text);
-            if lettered && worded && !keys && !aside {
-                found.push(text.to_owned());
+            b')' | b']' | b'}' => {
+                open.pop();
+                if one == b'}' && test_item == Some(open.len()) {
+                    test_item = None;
+                }
+                at += 1;
             }
+            b';' => {
+                if test_item == Some(open.len()) {
+                    test_item = None;
+                }
+                at += 1;
+            }
+            _ => at += 1,
         }
     }
     found
+}
+
+/// Past the quote at `at`: a character (`'"'`, `'\''`, `'\u{2318}'`) is skipped whole, a lifetime
+/// (`'a`) by its quote alone.
+fn past_quote(bytes: &[u8], at: usize) -> usize {
+    if bytes.get(at + 1) == Some(&b'\\') {
+        let mut end = at + 3;
+        while bytes.get(end).is_some_and(|one| *one != b'\'') {
+            end += 1;
+        }
+        return end + 1;
+    }
+    // One character, of one to four bytes, then a quote.
+    let width = bytes
+        .get(at + 1)
+        .map_or(1, |lead| match lead.leading_ones() {
+            0 => 1,
+            ones => ones as usize,
+        });
+    if bytes.get(at + 1 + width) == Some(&b'\'') {
+        at + width + 2
+    } else {
+        at + 1
+    }
+}
+
+/// A text that starts at `at` (`"`, `b"`, `r"`, `r#"`, `br"`): where its content starts, and for
+/// a raw text its hashes; none when no text starts there (a name that holds an `r` or a `b`).
+fn string_start(bytes: &[u8], at: usize) -> Option<(usize, Option<usize>)> {
+    let named = at
+        .checked_sub(1)
+        .and_then(|before| bytes.get(before))
+        .is_some_and(|before| before.is_ascii_alphanumeric() || *before == b'_');
+    let mut from = at;
+    if bytes.get(from) != Some(&b'"') {
+        if named {
+            return None;
+        }
+        if bytes.get(from) == Some(&b'b') {
+            from += 1;
+        }
+    }
+    let raw = bytes.get(from) == Some(&b'r');
+    if raw {
+        from += 1;
+    }
+    let mut hashes = 0;
+    while raw && bytes.get(from) == Some(&b'#') {
+        hashes += 1;
+        from += 1;
+    }
+    (bytes.get(from) == Some(&b'"')).then_some((from + 1, raw.then_some(hashes)))
+}
+
+/// The end of the content of a text whose content starts at `from`: its closing quote, past the
+/// escaped ones; for a raw text of `hashes` hashes, the quote they follow.
+fn string_end(bytes: &[u8], from: usize, hashes: Option<usize>) -> usize {
+    let mut at = from;
+    while let Some(&one) = bytes.get(at) {
+        match hashes {
+            None if one == b'\\' => at += 2,
+            None if one == b'"' => return at,
+            Some(count)
+                if one == b'"' && (1..=count).all(|more| bytes.get(at + more) == Some(&b'#')) =>
+            {
+                return at;
+            }
+            _ => at += 1,
+        }
+    }
+    bytes.len()
+}
+
+/// The name of the call or the macro whose bracket opens at `at` (`format!`, `map_err`), or `#[`
+/// for an attribute; empty for a bracket of another sort.
+fn callee_before(code: &str, at: usize) -> &str {
+    let before = code[..at].trim_end();
+    if before.ends_with('#') || before.ends_with("#!") {
+        return "#[";
+    }
+    let name_end = before.len();
+    let start = before
+        .rfind(|one: char| !(one.is_alphanumeric() || one == '_' || one == '!'))
+        .map_or(0, |at| at + 1);
+    &before[start..name_end]
 }
 
 /// Every word the window shows is in the one table of the words (`labels.rs`), in its fifteen
@@ -842,4 +995,29 @@ fn the_guard_of_the_texts_sees_a_word_and_not_a_log_a_comment_a_key_nor_a_test()
                   #[cfg(test)]\nmod tests {\n    let f = \"in a test\";\n}\n\
                   let g = \" m/s\";\n";
     assert_eq!(texts_shown(source), ["Bonjour le monde", " m/s"]);
+}
+
+/// A text is read to its true end, past an escaped quote and beside a quote written as a
+/// character; a call that goes to the terminal sets aside its own texts, not those of the rest of
+/// the statement (finding 25).
+#[test]
+fn the_guard_of_the_texts_reads_strings_whole_and_sets_aside_a_call_alone() {
+    let source = "let a = \"a \\\"quoted\\\" word\";\n\
+                  let q = '\"'; let b = \"Salut le monde\";\n\
+                  let c = (log(format!(\"not shown {a}\")), \"Shown here\");\n\
+                  let d = Some(\"system default\");\n\
+                  let e = Err(\"to the error\");\n\
+                  let f: &'static str = \"the end of it\";\n\
+                  #[cfg(test)]\nconst T: &str = \"a text of the tests\";\n\
+                  let g = r#\"a raw \"text\" here\"#;\n";
+    assert_eq!(
+        texts_shown(source),
+        [
+            "a \\\"quoted\\\" word",
+            "Salut le monde",
+            "Shown here",
+            "the end of it",
+            "a raw \"text\" here"
+        ]
+    );
 }

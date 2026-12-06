@@ -43,9 +43,6 @@ const SESSION_SEED: u64 = 0x0a9e_2c00;
 /// project of the engine yet, this names it.
 const PROJECT_FINGERPRINT: u64 = 0x0a9e_2c01;
 
-/// Fixed (math): nanoseconds in a second.
-const NANOS_PER_SECOND: u64 = 1_000_000_000;
-
 /// Fixed (structure): the place of the low zone among the places of the zones (left, right, low).
 const LOW_PLACE: u8 = 2;
 
@@ -800,7 +797,9 @@ impl Host {
                 registry,
                 source,
                 track,
-                budget: BoundaryBudget::with_defaults(NANOS_PER_SECOND / u64::from(rate_hz)),
+                budget: BoundaryBudget::with_defaults(
+                    crate::numbers::NANOS_PER_SECOND / u64::from(rate_hz),
+                ),
                 limits,
                 steps: NoDocuments,
                 tick: 0,

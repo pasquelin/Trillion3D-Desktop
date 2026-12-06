@@ -2981,9 +2981,6 @@ fn empty_seen() -> Seen {
 /// Fixed (structure): the texts of the entity chosen the properties keep: its name and its colour.
 const ENTITY_TEXTS: usize = 2;
 
-/// Fixed (math): a size is two halves.
-const SIDES_OF_A_HALF: f32 = 2.0;
-
 /// Fixed (structure): the decimals of a velocity in its field.
 const VELOCITY_DECIMALS: usize = 3;
 
@@ -3266,7 +3263,7 @@ pub(crate) fn properties(
                 lines.transform(
                     paint,
                     scale,
-                    three(half, SIDES_OF_A_HALF),
+                    three(half, crate::numbers::TWICE_F32),
                     (decimals, false, None),
                 );
             }
@@ -3299,7 +3296,7 @@ const VECTOR_VELOCITY: usize = 3;
 /// Fixed (format): the transform that leaves an entity as it is: where its parent is, not
 /// turned, at its size.
 const STILL_PLACE: [f64; 3] = [0.0; 3];
-/// Fixed (structure): its place or its count, in the group above.
+/// Fixed (format): the scale that leaves an entity at its size.
 const STILL_SCALE: [f64; 3] = [1.0; 3];
 
 /// The vector of place `place` of [`crate::ui::Inputs::vectors`]: a line of the transform puts

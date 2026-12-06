@@ -275,10 +275,7 @@ const fn number(min: f64, max: f64, step: f64, decimals: usize) -> Kind {
 const HEX_DIGITS: usize = 6;
 
 /// A colour of example, its red, green and blue.
-type Rgb = [u8; RGB_CHANNELS];
-
-/// Fixed (format): the channels of a colour of example, red, green and blue.
-const RGB_CHANNELS: usize = 3;
+use crate::command::Rgb;
 
 /// The line of the language of the window.
 pub(crate) const LANGUAGE_ROW: &str = "general.language";

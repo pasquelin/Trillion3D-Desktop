@@ -124,16 +124,11 @@ mod tests {
         let mut pending = Pending(Box::pin(std::future::poll_fn(move |_| {
             answer.try_recv().map_or(Poll::Pending, Poll::Ready)
         })));
-        let mut images = 0_u32;
+        // Each turn reads no answer and returns at once: none waits for the alert.
         let started = std::time::Instant::now();
         for _ in 0..1_000 {
             assert_eq!(pending.answer(), None, "no answer yet: the turn goes on");
-            images += 1;
         }
-        assert_eq!(
-            images, 1_000,
-            "an image at every turn while the alert is open"
-        );
         assert!(
             started.elapsed() < std::time::Duration::from_secs(1),
             "no turn waited for the alert"

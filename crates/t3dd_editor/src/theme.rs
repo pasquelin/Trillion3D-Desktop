@@ -168,7 +168,7 @@ pub(crate) struct Chart {
     pub(crate) low_half_split: f64,
     pub(crate) tab: f64,
     pub(crate) folder_column: f64,
-    pub(crate) file_columns: [f64; 3],
+    pub(crate) file_columns: [f64; crate::panels::FILE_WIDTHS],
     pub(crate) bar_inline: (f64, f64),
     pub(crate) position_step: f64,
     pub(crate) angle_step: f64,

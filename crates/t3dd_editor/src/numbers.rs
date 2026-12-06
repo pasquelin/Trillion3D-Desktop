@@ -31,3 +31,21 @@ pub(crate) const HALVES_F64: f64 = 2.0;
 
 /// Fixed (math): a length taken twice, in double precision ([`TWICE`]).
 pub(crate) const TWICE_F64: f64 = 2.0;
+
+/// Fixed (math): a length taken twice, in fractions of a pixel ([`TWICE`]).
+pub(crate) const TWICE_F32: f32 = 2.0;
+
+/// Fixed (math): a half, in single precision: half a size, or a draw of a generator split even.
+pub(crate) const HALF_F32: f32 = 0.5;
+
+/// Fixed (math): the way back along an axis.
+pub(crate) const BACK: f32 = -1.0;
+
+/// Fixed (math): the two ends of a span, its start and its end.
+pub(crate) const ENDS: usize = 2;
+
+/// Fixed (format): the channels of a colour, red, green and blue (or blue, green and red).
+pub(crate) const COLOUR_CHANNELS: usize = 3;
+
+/// Fixed (math): nanoseconds in a second.
+pub(crate) const NANOS_PER_SECOND: u64 = 1_000_000_000;
