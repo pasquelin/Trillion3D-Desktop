@@ -1456,11 +1456,7 @@ impl FreezeForm {
                 continue;
             };
             let address = set.address();
-            if address == own_set
-                || sets
-                    .iter()
-                    .any(|(_, held)| held.address() == address)
-            {
+            if address == own_set || sets.iter().any(|(_, held)| held.address() == address) {
                 continue;
             }
             sets.push((module, set));
