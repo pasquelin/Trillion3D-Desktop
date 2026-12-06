@@ -4,6 +4,11 @@
 use core::any::TypeId;
 use core::sync::atomic::Ordering;
 
+#[path = "../../tests/common/read_value.rs"]
+mod read_value;
+
+use read_value::read;
+
 use crate::deferred::SystemId;
 use crate::deferred::lanes::{BlockSpan, Writer, WriterId};
 use crate::deferred::writer::{CACHED_TYPES, KeyCache, ValueCache};
@@ -217,18 +222,6 @@ fn a_task_stops_at_the_first_block_that_fails() -> Result<(), EcsError> {
     assert_eq!(called, [2]);
     assert_eq!(world.write_queued_now()?.created, 3);
     Ok(())
-}
-
-/// The value of `T` of `entity`.
-fn read<T: Component + t3dd_reflect::Reflect + Copy>(
-    world: &World,
-    entity: crate::EntityHandle,
-) -> Result<T, EcsError> {
-    let key = world.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
-    let value = world.read_reflected(entity, key)?;
-    t3dd_reflect::value_as::<T>(&*value)
-        .copied()
-        .ok_or(EcsError::WrongType)
 }
 
 /// Whether the queue of the values of `T` in the lane 0 of `writer` is borrowed elsewhere.
