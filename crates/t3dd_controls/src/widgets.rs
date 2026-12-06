@@ -165,7 +165,7 @@ pub use capture::{
     CaptureIntent, KeyCapture, KeyWords, capital_letter, shortcut_words, single_key, small_letter,
 };
 pub use category::{Catalog, ShelfIntent, Shelves};
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub use category::{ShelfPart, WALKS};
 pub use chip::Chip;
 pub use choice::{Answer, RadioList, Round};
@@ -1393,7 +1393,7 @@ mod chart_tests;
 mod composed_tests;
 #[cfg(test)]
 mod surface_tests;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub mod test_kit;
 #[cfg(test)]
 mod tests;

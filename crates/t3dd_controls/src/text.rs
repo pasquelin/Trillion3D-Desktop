@@ -556,10 +556,10 @@ struct Smooth {
     /// The coverage of a text lighter than what is under it, by its coverage as rasterized.
     light: [u8; COVERAGE_LEVELS],
     /// The bytes of the texts laid out so far.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     shaped: usize,
     /// The texts measured or drawn so far, found in the caches or not.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     laid: usize,
 }
 
@@ -687,7 +687,7 @@ impl Text {
     }
 
     /// The bytes of the texts laid out so far (none with the font of dots).
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn shaped(&self) -> usize {
         self.smooth
             .as_ref()
@@ -697,7 +697,7 @@ impl Text {
     /// The texts measured or drawn so far, found in the caches or not (none with the font of
     /// dots): the work of a layout that walks its lines again shows here, where the caches hide
     /// it from [`Self::shaped`].
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn laid(&self) -> usize {
         self.smooth
             .as_ref()
@@ -705,7 +705,7 @@ impl Text {
     }
 
     /// Whether the font was read (else the font of dots draws).
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn smooth(&self) -> bool {
         self.smooth.is_some()
     }
@@ -1200,7 +1200,7 @@ impl Text {
         let look = self.styles[place(style)];
         let sizes = self.sizes(&look);
         let mut smooth = smooth.borrow_mut();
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         {
             smooth.laid += 1;
         }
@@ -1262,9 +1262,9 @@ impl Smooth {
             chars: Chars::new(values.cache_direct as usize),
             capitals: String::new(),
             light: coverage_curve(values.light_gamma),
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
             shaped: 0,
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
             laid: 0,
         }
     }
@@ -1466,7 +1466,7 @@ impl Smooth {
         if let Some(place) = self.layouts.find(style, text) {
             return place;
         }
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         {
             self.shaped += text.len();
         }

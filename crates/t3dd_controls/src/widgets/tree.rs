@@ -174,7 +174,7 @@ impl TreeRow {
     }
 
     /// The room of the name of the row at `rect` (read by the tests).
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn name_rect(look: &Look, rect: Rect, spec: &TreeSpec<'_>) -> Rect {
         Self::parts(look, rect, (spec, None)).name
     }

@@ -234,7 +234,7 @@ impl Canvas {
     /// The part inside the clip of the rectangle of corner `x`, `y` and of size `width` by
     /// `height`, the same way; none when nothing of it is. For the tests, which draw a view into an
     /// image without the bands.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn clip_of(
         &self,
         (x, y, width, height): (i64, i64, i64, i64),
@@ -248,7 +248,7 @@ impl Canvas {
 
     /// Its pixels, rows packed top to bottom, and the pixels of a row: for a drawing that keeps
     /// within [`Self::clip_of`] itself, one pixel after another with no bound to check again.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn pixels_mut(&mut self) -> (&mut [Pixel], usize) {
         (&mut self.pixels, self.width as usize)
     }

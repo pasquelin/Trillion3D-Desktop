@@ -1,7 +1,8 @@
 //! What the tests of the controls share, written once: the text of the system, a canvas, the keys
 //! held, the gestures of the pointer, and the sheet kept where a variable of the environment says.
 //! Its public part (the text, the look, a click) is open to the tests of another crate by the
-//! option `test-support`, which only their dependencies of tests ask: never in a build shipped.
+//! option `test-support`, which only their dependencies of tests ask, and only in a build with the
+//! debug assertions: never in a build shipped.
 
 #[cfg(test)]
 use std::path::Path;
