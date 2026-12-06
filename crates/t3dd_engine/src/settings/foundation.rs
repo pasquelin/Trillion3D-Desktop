@@ -493,9 +493,9 @@ pub const FOUNDATION_SETS: &[&SettingSetDecl] = &[
     StopSettings::DECL,
 ];
 
-/// The channels the crates of the foundation write, each with the module that owns it: the
-/// facade, the frame, the scheduler, the ECS, the settings, the commands, the host of the
-/// modules, and the journal itself.
+/// Fixed (structure): the channels the crates of the foundation write, each with the module that
+/// owns it: the facade, the frame, the scheduler, the ECS, the settings, the commands, the host
+/// of the modules, and the journal itself.
 pub const FOUNDATION_CHANNELS: [(&str, &str); 8] = [
     ("engine", "engine"),
     ("frame", "frame"),
