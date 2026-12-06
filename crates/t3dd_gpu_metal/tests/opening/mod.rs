@@ -3,10 +3,11 @@
 //! (the layer, the realization and the boundary together), timed, each in a fresh process when the
 //! series asks it. The test relaunches its own binary, on its own name, with the series in the
 //! variable `T3DD_OPENING_SERIES`: the child opens and closes once and says on its output its
-//! time, and the time the boundary's table of the native objects took inside it to be made and
-//! closed (`t3dd_metal_bridge::take_table_time`, under the option `table-measure` of the
-//! dev-dependency): the allowance of `docs/design/gpu.md` amendment 33 line 6 (DEC-306), measured
-//! in the opening it is counted against.
+//! time, and the time the places of the boundary's table of the native objects took inside it to
+//! be written and closed (`t3dd_metal_bridge::take_table_time`, under the option `table-measure`
+//! of the dev-dependency): the allowance of `docs/design/gpu.md` amendment 33 line 6 (DEC-306),
+//! measured in the opening it is counted against, and bounded to the one part of the table that
+//! follows the capacity and is written; the rest of the table is not excused.
 
 use core::time::Duration;
 use std::process::Command;
@@ -31,12 +32,13 @@ const TABLE_SAID: &str = "boundary-table-ns ";
 pub struct Opening {
     /// The opening and the closing.
     pub whole: Duration,
-    /// The making and the closing of the boundary's table of the native objects inside them.
+    /// The writing and the closing of the places of the boundary's table of the native objects
+    /// inside them.
     pub table: Duration,
 }
 
 impl Opening {
-    /// The opening and the closing, less the boundary's table.
+    /// The opening and the closing, less the places of the boundary's table.
     pub fn less_table(self) -> Duration {
         self.whole.saturating_sub(self.table)
     }
@@ -118,8 +120,8 @@ pub fn timed_opening(
     began.elapsed()
 }
 
-/// When this run is a child: opens and closes once, says the time and the time of the boundary's
-/// table inside it, and gives true.
+/// When this run is a child: opens and closes once, says the time and the time of the places of
+/// the boundary's table inside it, and gives true.
 pub fn child_opening() -> bool {
     let Ok(name) = std::env::var(CHILD) else {
         return false;
