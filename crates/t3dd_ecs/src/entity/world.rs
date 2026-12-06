@@ -2018,7 +2018,7 @@ fn destroy_one(
 }
 
 /// The index of `entity`, as a rank of a set of bits.
-fn index_of(entity: EntityHandle) -> usize {
+pub(crate) fn index_of(entity: EntityHandle) -> usize {
     usize::try_from(entity.raw().index()).unwrap_or(usize::MAX)
 }
 
