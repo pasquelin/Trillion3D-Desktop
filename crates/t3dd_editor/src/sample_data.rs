@@ -34,7 +34,7 @@ pub(crate) enum PageId {
     Frame,
 }
 
-/// The groups of the rendering, each a section of the page « Rendu ».
+/// Fixed (structure): the groups of the rendering, each a section of the page « Rendu ».
 pub(crate) const RENDER_GROUPS: [Label; 9] = [
     Label::GroupViewDistance,
     Label::GroupEdgeSmoothing,
@@ -271,6 +271,15 @@ const fn number(min: f64, max: f64, step: f64, decimals: usize) -> Kind {
     }
 }
 
+/// Fixed (format): the hexadecimal digits of a colour written `#RRGGBB`.
+const HEX_DIGITS: usize = 6;
+
+/// A colour of example, its red, green and blue.
+type Rgb = [u8; RGB_CHANNELS];
+
+/// Fixed (format): the channels of a colour of example, red, green and blue.
+const RGB_CHANNELS: usize = 3;
+
 /// The line of the language of the window.
 pub(crate) const LANGUAGE_ROW: &str = "general.language";
 
@@ -303,7 +312,7 @@ pub(crate) const MIRRORED: &[(&str, &str, Mirror)] = &[
     ),
 ];
 
-/// The lines of example, page by page, in the order the window shows them.
+/// Fixed (structure): data of example: the lines of example, page by page, in the order the window shows them.
 #[rustfmt::skip]
 pub(crate) static ROWS: &[SampleRow] = &[
     row(PageId::General, LANGUAGE_ROW, (Label::RowLanguage, Some(Label::RowLanguageHelp)), Kind::Choice(LANGUAGES), Initial::Choice(0)),
@@ -407,10 +416,10 @@ pub(crate) struct SampleModule {
 /// The name of the project of example.
 pub(crate) const PROJECT_NAME: &str = "sample-project";
 
-/// The count of the modules of example.
+/// Fixed (structure): data of example: the count of the modules of example.
 pub(crate) const MODULE_COUNT: usize = 6;
 
-/// The modules of example (the engine does not list its modules to the preview yet).
+/// Fixed (structure): data of example: the modules of example (the engine does not list its modules to the preview yet).
 pub(crate) static MODULES: [SampleModule; MODULE_COUNT] = [
     SampleModule {
         name: Label::ModuleAnimation,
@@ -450,7 +459,7 @@ pub(crate) static MODULES: [SampleModule; MODULE_COUNT] = [
     },
 ];
 
-/// A program or a set of glyphs the preview ships, as the window of the licences lists it: its
+/// Fixed (structure): data of example: a program or a set of glyphs the preview ships, as the window of the licences lists it: its
 /// name, its version, its licence (the libraries at the version its lock file pins, the icons at
 /// the version their outlines were copied from).
 pub(crate) static LICENCES: &[[&str; 3]] = &[
@@ -468,10 +477,10 @@ pub(crate) static LICENCES: &[[&str; 3]] = &[
     ["winit", "0.30.13", "Apache-2.0"],
 ];
 
-/// The count of the documents of example of the project.
+/// Fixed (structure): data of example: the count of the documents of example of the project.
 pub(crate) const DOCUMENT_COUNT: usize = 7;
 
-/// The documents of example of the project, its recent ones: the place of their kind in
+/// Fixed (structure): data of example: the documents of example of the project, its recent ones: the place of their kind in
 /// [`NEW_KINDS`] (whose glyph and tint they wear) and their name. The first is the scene the view
 /// shows, the one open at the start.
 pub(crate) static DOCUMENTS: [(usize, &str); DOCUMENT_COUNT] = [
@@ -501,10 +510,10 @@ pub(crate) struct NewKind {
     pub(crate) more: bool,
 }
 
-/// The count of the kinds of a new document.
+/// Fixed (structure): data of example: the count of the kinds of a new document.
 pub(crate) const NEW_KIND_COUNT: usize = 14;
 
-/// The kind of a new document, by its place in [`NEW_KINDS`], whose page asks the scene it works
+/// Fixed (structure): data of example: the kind of a new document, by its place in [`NEW_KINDS`], whose page asks the scene it works
 /// with: the sequence.
 pub(crate) const NEW_SEQUENCE: usize = 4;
 
@@ -803,10 +812,10 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
     ]
 };
 
-/// The most tiles a page of a new document shows: its templates and « See more ».
+/// Fixed (structure): data of example: the most tiles a page of a new document shows: its templates and « See more ».
 pub(crate) const NEW_TILES_MOST: usize = 12;
 
-/// The count of the fields of a file of the panels: the sky of the scene, then the starting scene,
+/// Fixed (structure): data of example: the count of the fields of a file of the panels: the sky of the scene, then the starting scene,
 /// the avatar, the interface and the map of keys of the game setup, the scene the editor opens, the
 /// sequence the game starts with, the avatar, the map of keys and the interface of this scene.
 pub(crate) const ASSET_FIELDS: usize = 10;
@@ -833,7 +842,7 @@ pub(crate) struct SampleModel {
     pub(crate) runs_on: &'static str,
 }
 
-/// The models of example the panel of generation offers (the service of the accounts of
+/// Fixed (structure): data of example: the models of example the panel of generation offers (the service of the accounts of
 /// example); the first is the one in use.
 pub(crate) static MODELS: [SampleModel; 3] = [
     SampleModel {
@@ -859,13 +868,13 @@ pub(crate) type SampleField = (
     t3dd_controls::widgets::FormValue<'static>,
 );
 
-/// The bytes a prompt holds.
+/// Fixed (structure): data of example: the bytes a prompt holds.
 const PROMPT_BYTES: usize = 512;
 
-/// The lines the box of a prompt shows, as the web editor's (`LongText`, `rows={4}`).
+/// Fixed (structure): data of example: the lines the box of a prompt shows, as the web editor's (`LongText`, `rows={4}`).
 const PROMPT_ROWS: u8 = 4;
 
-/// The fields of the model of example in use, as its schema would declare them: the prompt, the
+/// Fixed (structure): data of example: the fields of the model of example in use, as its schema would declare them: the prompt, the
 /// size of the image, the steps, the seed.
 pub(crate) static GENERATION_FIELDS: [SampleField; 5] = {
     use t3dd_controls::widgets::{FormKind, FormValue, NumberSpec};
@@ -894,11 +903,11 @@ pub(crate) static GENERATION_FIELDS: [SampleField; 5] = {
     ]
 };
 
-/// The least share of the view per side the scale of the resolution asks, in percent: the third
+/// Fixed (structure): data of example: the least share of the view per side the scale of the resolution asks, in percent: the third
 /// the coarsest mode draws at; the largest, the whole view.
 const SCALE_PERCENT: (f64, f64) = (33.0, 100.0);
 
-/// The fields of the resolution of the quality of the rendering, after its mode: its scale in
+/// Fixed (structure): data of example: the fields of the resolution of the quality of the rendering, after its mode: its scale in
 /// percent of the view per side (the whole view while the engine draws at no share of its own),
 /// whether it adapts to the time of an image (off).
 pub(crate) static RESOLUTION_FIELDS: [SampleField; 2] = [
@@ -911,7 +920,7 @@ pub(crate) static RESOLUTION_FIELDS: [SampleField; 2] = [
     ),
 ];
 
-/// The fields of the diagnostics of the quality of the rendering: the statistics of the engine in
+/// Fixed (structure): data of example: the fields of the diagnostics of the quality of the rendering: the statistics of the engine in
 /// the view, the profiling of its steps; both off.
 pub(crate) static DIAGNOSTIC_FIELDS: [SampleField; 2] = [
     (
@@ -943,7 +952,7 @@ const fn from_least(step: f64, decimals: usize, min: f64) -> t3dd_controls::widg
     bounded(step, decimals, (min, f64::INFINITY))
 }
 
-/// The world of the scene, as the web editor's properties lay it: the gravity (m/s², the Earth's by
+/// Fixed (structure): data of example: the world of the scene, as the web editor's properties lay it: the gravity (m/s², the Earth's by
 /// default), the height under which a player falling starts again (m).
 pub(crate) static WORLD_FIELDS: [SampleField; 2] = [
     number_field(Label::FieldGravity, from_least(0.1, 2, 0.0), 9.81),
@@ -954,28 +963,28 @@ pub(crate) static WORLD_FIELDS: [SampleField; 2] = [
     ),
 ];
 
-/// The grading of the image of the scene: the exposure follows the light by default, its own
+/// Fixed (structure): data of example: the grading of the image of the scene: the exposure follows the light by default, its own
 /// figure kept for when it does not.
 pub(crate) static GRADING_FIELDS: [SampleField; 2] = [
     switch_field(Label::PostExposureAuto, true),
     number_field(Label::PostExposure, from_least(0.05, 2, 0.01), 1.0),
 ];
 
-/// The vignette of the image of the scene: how strongly its edges darken, the engine's own.
+/// Fixed (structure): data of example: the vignette of the image of the scene: how strongly its edges darken, the engine's own.
 pub(crate) static VIGNETTE_FIELDS: [SampleField; 1] = [number_field(
     Label::PostVignette,
     from_least(0.05, 2, 0.0),
     0.4,
 )];
 
-/// The sharpening of the image of the scene, from 0 to 10, none by default.
+/// Fixed (structure): data of example: the sharpening of the image of the scene, from 0 to 10, none by default.
 pub(crate) static SHARPEN_FIELDS: [SampleField; 1] = [number_field(
     Label::PostAmount,
     bounded(0.1, 1, (0.0, 10.0)),
     0.0,
 )];
 
-/// The bloom of the image of the scene: its intensity, its threshold (every point glows at -1),
+/// Fixed (structure): data of example: the bloom of the image of the scene: its intensity, its threshold (every point glows at -1),
 /// its radius, the engine's own.
 pub(crate) static BLOOM_FIELDS: [SampleField; 3] = [
     number_field(Label::PostIntensity, from_least(0.05, 3, 0.0), 0.675),
@@ -993,7 +1002,7 @@ const fn free(step: f64, decimals: usize) -> t3dd_controls::widgets::FormKind {
 }
 
 /// A colour of a field of example, its red, green and blue, not required.
-const fn colour_field(name: Label, [red, green, blue]: [u8; 3]) -> SampleField {
+const fn colour_field(name: Label, [red, green, blue]: Rgb) -> SampleField {
     (
         name,
         t3dd_controls::widgets::FormKind::Colour,
@@ -1002,17 +1011,20 @@ const fn colour_field(name: Label, [red, green, blue]: [u8; 3]) -> SampleField {
     )
 }
 
-/// White, black, and the greys of the albedo of the ground (0.402) and of the clouds (0.98) of
+/// Fixed (structure): data of example: white, black, and the greys of the albedo of the ground (0.402) and of the clouds (0.98) of
 /// the engine, as the web editor writes them (its colours in sRGB).
 const WHITE: [u8; 3] = [255, 255, 255];
+/// Fixed (structure): data of example, the values a panel of example shows.
 const BLACK: [u8; 3] = [0, 0, 0];
+/// Fixed (structure): data of example, the values a panel of example shows.
 const GROUND_GREY: [u8; 3] = [170, 170, 170];
+/// Fixed (structure): data of example, the values a panel of example shows.
 const CLOUD_GREY: [u8; 3] = [253, 253, 253];
 
-/// A share from none to the whole.
+/// Fixed (structure): data of example: a share from none to the whole.
 const SHARE: t3dd_controls::widgets::FormKind = bounded(0.01, 2, (0.0, 1.0));
 
-/// The atmosphere of the sky, its first lines as the web editor lays them, with the engine's
+/// Fixed (structure): data of example: the atmosphere of the sky, its first lines as the web editor lays them, with the engine's
 /// defaults: the haze over the distance, where it starts, the gains of the sky and of the air (a
 /// line per channel), the part of the sky in the fog, the lowest sun, the halo of the sun, the
 /// colour of the ground.
@@ -1031,7 +1043,7 @@ pub(crate) static ATMOSPHERE_FIELDS: [SampleField; 12] = [
     colour_field(Label::SkyGroundColour, GROUND_GREY),
 ];
 
-/// The sun of the sky, its first lines as the web editor lays them, with the engine's defaults:
+/// Fixed (structure): data of example: the sun of the sky, its first lines as the web editor lays them, with the engine's defaults:
 /// its place (its height, its heading), its intensity, its tint by temperature, its colour, the
 /// size of its disk, its shadows, the tint of its disk, its shadows in the air.
 pub(crate) static SUN_FIELDS: [SampleField; 10] = [
@@ -1047,7 +1059,7 @@ pub(crate) static SUN_FIELDS: [SampleField; 10] = [
     switch_field(Label::SkyShadowsInAir, true),
 ];
 
-/// The light of the sky, its first lines as the web editor lays them, with the engine's
+/// Fixed (structure): data of example: the light of the sky, its first lines as the web editor lays them, with the engine's
 /// defaults: its intensity, its colour, the colour that may stand under the horizon and its share,
 /// its capture in real time and its size.
 pub(crate) static SKY_LIGHT_FIELDS: [SampleField; 7] = [
@@ -1060,7 +1072,7 @@ pub(crate) static SKY_LIGHT_FIELDS: [SampleField; 7] = [
     number_field(Label::SkyCaptureSize, from_least(1.0, 0, 1.0), 128.0),
 ];
 
-/// The fog of height, its first lines as the web editor lays them, with the engine's defaults.
+/// Fixed (structure): data of example: the fog of height, its first lines as the web editor lays them, with the engine's defaults.
 pub(crate) static FOG_FIELDS: [SampleField; 6] = [
     number_field(Label::SkyDensity, from_least(0.001, 3, 0.0), 0.002),
     colour_field(Label::SkyColour, BLACK),
@@ -1070,7 +1082,7 @@ pub(crate) static FOG_FIELDS: [SampleField; 6] = [
     number_field(Label::SkyFogStart, from_least(1.0, 0, 0.0), 0.0),
 ];
 
-/// The clouds, their first lines as the web editor lays them, with the engine's defaults: the
+/// Fixed (structure): data of example: the clouds, their first lines as the web editor lays them, with the engine's defaults: the
 /// wind is a line per number of it.
 pub(crate) static CLOUD_FIELDS: [SampleField; 12] = [
     number_field(Label::SkyCoverage, free(0.01, 2), -0.2),
@@ -1087,13 +1099,13 @@ pub(crate) static CLOUD_FIELDS: [SampleField; 12] = [
     number_field(Label::SkyStorm, free(0.05, 2), 0.0),
 ];
 
-/// The distance in metres the objects of the scene are drawn themselves to, by default: the range
+/// Fixed (structure): data of example: the distance in metres the objects of the scene are drawn themselves to, by default: the range
 /// of the first grid of the web editor (`GRID_LOADING_RANGE`, `features/compile/hlodModel.ts`);
 /// the stages of the engine's chain after them reach 512 m, then twice as far each
 /// (`LOADING_RANGE · 2^level`, the same file), as the web editor reads them (`hlodStages.ts`).
 const HLOD_REACH: f64 = 256.0;
 
-/// The farthest an end of a stage reaches, in metres (`MAX_LOADING_RANGE`,
+/// Fixed (structure): data of example: the farthest an end of a stage reaches, in metres (`MAX_LOADING_RANGE`,
 /// `features/compile/loadingDistances.ts`); the nearest, the camera, where the objects start.
 const HLOD_FARTHEST: f64 = 20_000.0;
 
@@ -1111,7 +1123,7 @@ const fn hlod_stage(name: Label, (from, to): (f64, f64)) -> SampleField {
     )
 }
 
-/// The HLOD of the scene in its simple mode, as the web editor lays it: the switch of the expert
+/// Fixed (structure): data of example: the HLOD of the scene in its simple mode, as the web editor lays it: the switch of the expert
 /// mode, the stages from near to far, each a span in metres, whether the last is drawn at any
 /// distance.
 pub(crate) static HLOD_FIELDS: [SampleField; 7] = [
@@ -1155,11 +1167,11 @@ const fn positive(step: f64, decimals: usize) -> t3dd_controls::widgets::FormKin
     from_least(step, decimals, 0.0)
 }
 
-/// The room of the sensitivity of the look, which the engine leaves empty by default (a
+/// Fixed (structure): data of example: the room of the sensitivity of the look, which the engine leaves empty by default (a
 /// half-turn for the height of the view, whatever its size): an empty box, as the web editor's.
 const LOOK_SPEED_BYTES: usize = 16;
 
-/// The groups of the settings of the character the panel of the game setup folds, as the web editor
+/// Fixed (structure): data of example: the groups of the settings of the character the panel of the game setup folds, as the web editor
 /// lays the engine's fields of the character: the title of each, what it holds (the sentence under
 /// its open head), whether it is open at the opening (what a game is tuned by first), its fields
 /// with the engine's defaults (as its sentences give them). The walking ends on how fast the body
@@ -1271,7 +1283,7 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
     ),
 ];
 
-/// How the sequence the game starts with plays, as the web editor lays the settings of a sequence
+/// Fixed (structure): data of example: how the sequence the game starts with plays, as the web editor lays the settings of a sequence
 /// played: whether it loops, its rate (the game's clock at 1), whether it holds its last frame.
 pub(crate) static PLAYBACK_FIELDS: [SampleField; 3] = [
     switch_field(Label::SeqLoop, false),
@@ -1279,10 +1291,10 @@ pub(crate) static PLAYBACK_FIELDS: [SampleField; 3] = [
     switch_field(Label::SeqHoldLast, false),
 ];
 
-/// The room of the key that skips a sequence, as its code names it.
+/// Fixed (structure): data of example: the room of the key that skips a sequence, as its code names it.
 const SKIP_KEY_BYTES: usize = 32;
 
-/// What the sequence the game starts with does to the game while it plays, as the web editor lays
+/// Fixed (structure): data of example: what the sequence the game starts with does to the game while it plays, as the web editor lays
 /// it: the controls locked, the avatar and the interface hidden, whether it goes on through a change
 /// of scene, the key that skips it (none by default).
 pub(crate) static WHILE_PLAYING_FIELDS: [SampleField; 5] = [
@@ -1298,7 +1310,7 @@ pub(crate) static WHILE_PLAYING_FIELDS: [SampleField; 5] = [
     ),
 ];
 
-/// The generation of example under way, launched from the panel: how far it has got.
+/// Fixed (structure): data of example: the generation of example under way, launched from the panel: how far it has got.
 pub(crate) const GENERATION_DONE: f32 = 0.4;
 
 /// The values of example now, by the rank of their line in [`ROWS`].
@@ -1449,7 +1461,7 @@ impl Samples {
             Kind::Color => {
                 let rgb24 = words
                     .strip_prefix('#')
-                    .filter(|digits| digits.len() == 6)
+                    .filter(|digits| digits.len() == HEX_DIGITS)
                     .and_then(|digits| u32::from_str_radix(digits, 16).ok())
                     .ok_or_else(refused)?;
                 let [_, red, green, blue] = rgb24.to_be_bytes();
