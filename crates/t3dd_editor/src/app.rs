@@ -5612,7 +5612,7 @@ impl Running {
             .readout
             .follow(&mut texts.readout, now, counted, language);
         if screen_read {
-            self.period_ms = screen_period_ms(&self.window);
+            self.period_ms = screen_period_ms(&self.window, self.gpu.assumed_period_ms);
         }
         texts.counts.clear();
         // The count of the entities written in a room on the stack: nothing allocated per image.
@@ -6054,11 +6054,15 @@ impl App {
             .create_window(hidden_until_ready(attributes))
             .map_err(|error| format!("the window: {error}"))?;
         let adapter = presenter::choose_adapter()?;
-        let images = self.settings.as_ref().map_or(1, |settings| {
-            let images = settings.followed().present.now().images_in_flight;
-            usize::try_from(images).unwrap_or(1)
+        let present = self.settings.as_ref().map(|settings| settings.followed().present.now());
+        let images = present.map_or(1, |present| {
+            usize::try_from(present.images_in_flight).unwrap_or(1)
         });
-        let mut gpu = Gpu::open(&adapter, self.proxy.clone(), images)?;
+        let assumed = crate::presenter::period_at(present.map_or(
+            crate::settings::PresentSettings::ASSUMED_RATE_HZ_DEFAULT,
+            |present| present.assumed_rate_hz,
+        ));
+        let mut gpu = Gpu::open(&adapter, self.proxy.clone(), (images, assumed))?;
         let extent = extent_of(window.inner_size())
             .ok_or_else(|| "the window opened without a size".to_owned())?;
         let largest_pixels = event_loop
@@ -6077,8 +6081,8 @@ impl App {
             &MAIN_LAYER,
             main,
         )?;
-        let period_ms = screen_period_ms(&window);
-        let screen = ScreenOf::of(&window);
+        let period_ms = screen_period_ms(&window, gpu.assumed_period_ms);
+        let screen = ScreenOf::of(&window, gpu.assumed_period_ms);
         let rate_hz = window
             .current_monitor()
             .and_then(|monitor| monitor.refresh_rate_millihertz())

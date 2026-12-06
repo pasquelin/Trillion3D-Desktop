@@ -305,7 +305,7 @@ impl Pane {
         let layer = crate::presenter::layer(kind.opaque());
         let presenter = Presenter::new(gpu, &window, (extent, pixels), &layer, main)?;
         Ok(Self {
-            screen: ScreenOf::of(&window),
+            screen: ScreenOf::of(&window, gpu.assumed_period_ms),
             window,
             presenter,
             canvas: Canvas::with_capacity(pixels),
@@ -387,7 +387,7 @@ impl Pane {
     /// Follows the screen its window is on: its link asked the rate of that screen when it
     /// changed. On the main thread. Cost: the period of the screen read of the system.
     pub(crate) fn follow_screen(&mut self, main: MainThreadMarker) -> Result<(), String> {
-        let period_ms = screen_period_ms(&self.window);
+        let period_ms = screen_period_ms(&self.window, self.presenter.assumed_period_ms());
         self.presenter.follow_screen(period_ms, main)
     }
 

@@ -36,15 +36,23 @@ static DIRECTORY: &[KnownModule] = &[KnownModule {
     hosts: HostSet::of(&HostKind::ALL),
 }];
 
-/// Fixed (identity): the seed of the session and the fingerprint of the project the registry is
-/// told; the preview has neither, these name it.
+/// Fixed (structure): the seed of the session the registry is told; the editor has none yet, this
+/// names it.
 const SESSION_SEED: u64 = 0x0a9e_2c00;
+/// Fixed (structure): the fingerprint of the project the registry is told; the editor opens no
+/// project of the engine yet, this names it.
 const PROJECT_FINGERPRINT: u64 = 0x0a9e_2c01;
+
+/// Fixed (math): nanoseconds in a second.
+const NANOS_PER_SECOND: u64 = 1_000_000_000;
+
+/// Fixed (structure): the place of the low zone among the places of the zones (left, right, low).
+const LOW_PLACE: u8 = 2;
 
 /// The memory the settings of the registry may take, in bytes, at most.
 const SETTINGS_MEMORY_BYTES: u64 = 1 << 30;
 
-/// The number of the window, as a source of calls.
+/// Fixed (structure): the number of the window, as a source of calls.
 const WINDOW_SOURCE: u32 = 1;
 
 /// The panels of the window, by their places in [`Editor::panels`].
@@ -74,10 +82,10 @@ pub(crate) enum PanelId {
     History,
 }
 
-/// The count of the panels.
+/// Fixed (structure): the count of the panels.
 pub(crate) const PANEL_COUNT: usize = 11;
 
-/// The branches of the column of folders of the file browser that fold: the collections (0),
+/// Fixed (structure): the branches of the column of folders of the file browser that fold: the collections (0),
 /// the project (1).
 pub(crate) const FOLDER_BRANCHES: usize = 2;
 
@@ -158,7 +166,8 @@ pub(crate) enum WindowKind {
     About,
 }
 
-/// How many windows of the editor there are besides the main one and the settings.
+/// Fixed (structure): how many windows of the editor there are besides the main one and the
+/// settings.
 pub(crate) const WINDOW_KINDS: usize = 4;
 
 impl WindowKind {
@@ -202,7 +211,7 @@ pub(crate) enum PanelZone {
     LowEndSecond,
 }
 
-/// The count of the zones.
+/// Fixed (structure): the count of the zones.
 pub(crate) const ZONE_COUNT: usize = 8;
 
 impl PanelZone {
@@ -245,7 +254,7 @@ impl PanelZone {
         match self {
             Self::Left | Self::LeftBottom => 0,
             Self::RightTop | Self::RightBottom => 1,
-            Self::LowStart | Self::LowStartSecond | Self::LowEnd | Self::LowEndSecond => 2,
+            Self::LowStart | Self::LowStartSecond | Self::LowEnd | Self::LowEndSecond => LOW_PLACE,
         }
     }
 
@@ -376,10 +385,10 @@ pub(crate) const OPENING_PANELS: [bool; PANEL_COUNT] = [
     true, true, true, true, false, false, false, false, false, false, false,
 ];
 
-/// The room of the words of a search, in bytes.
+/// Fixed (structure): the first room of the words of a search, in bytes: it grows past it.
 const FILTER_BYTES: usize = 64;
 
-/// The count of the panels that have a search.
+/// Fixed (structure): the count of the panels that have a search.
 pub(crate) const SEARCH_COUNT: usize = 6;
 
 impl Editor {
@@ -784,7 +793,7 @@ impl Host {
                 registry,
                 source,
                 track,
-                budget: BoundaryBudget::with_defaults(1_000_000_000 / u64::from(rate_hz)),
+                budget: BoundaryBudget::with_defaults(NANOS_PER_SECOND / u64::from(rate_hz)),
                 limits,
                 steps: NoDocuments,
                 tick: 0,

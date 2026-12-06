@@ -46,8 +46,12 @@ pub(crate) enum Language {
     Arabic,
 }
 
+/// Fixed (structure): the languages of the style, fifteen (docs/references/trillion3d-interface.md
+/// §6.1): the columns of the table of the words.
+pub(crate) const LANGUAGE_COUNT: usize = 15;
+
 /// The languages, in the order of the columns of the table, and their codes.
-const LANGUAGES: [(Language, &str); 15] = [
+const LANGUAGES: [(Language, &str); LANGUAGE_COUNT] = [
     (Language::French, "fr"),
     (Language::English, "en"),
     (Language::German, "de"),
@@ -68,7 +72,8 @@ const LANGUAGES: [(Language, &str); 15] = [
 /// The language when the system says none the table has.
 const FALLBACK: Language = Language::English;
 
-/// The variables of the environment that name the language of the system, in the order read.
+/// Fixed (standard): the variables of the environment that name the language of the system
+/// (POSIX), in the order read.
 const LANGUAGE_VARIABLES: [&str; 3] = ["LC_ALL", "LC_MESSAGES", "LANG"];
 
 impl Language {
@@ -174,7 +179,7 @@ fn regional_decimal_sign() -> Option<char> {
 /// table knows: the variables of the environment that name the formats of numbers.
 #[cfg(not(target_os = "macos"))]
 fn regional_decimal_sign() -> Option<char> {
-    /// The variables that name the formats of numbers, in the order read.
+    /// Fixed (standard): the variables that name the formats of numbers (POSIX), in the order read.
     const NUMBER_VARIABLES: [&str; 3] = ["LC_ALL", "LC_NUMERIC", "LANG"];
     NUMBER_VARIABLES
         .iter()
@@ -1473,10 +1478,10 @@ impl Label {
 
     /// The words of this label in every language, in the order of [`LANGUAGES`].
     #[rustfmt::skip]
-    fn row(self) -> [&'static str; 15] {
+    fn row(self) -> [&'static str; LANGUAGE_COUNT] {
         use Label as L;
         match self {
-            L::Brand => [PROGRAM_NAME; 15],
+            L::Brand => [PROGRAM_NAME; LANGUAGE_COUNT],
             L::MenuFile => ["Fichier", "File", "Datei", "Archivo", "फ़ाइल", "Berkas", "File", "ファイル", "파일", "Arquivo", "Файл", "Dosya", "Tệp", "文件", "ملف"],
             L::MenuEdit => ["Édition", "Edit", "Bearbeiten", "Edición", "संपादन", "Sunting", "Modifica", "編集", "편집", "Editar", "Правка", "Düzen", "Sửa", "编辑", "تحرير"],
             L::MenuEntity => ["Acteur", "Actor", "Akteur", "Actor", "एक्टर", "Aktor", "Attore", "アクター", "액터", "Ator", "Актор", "Aktör", "Tác nhân", "角色", "ممثل"],
@@ -1598,7 +1603,7 @@ impl Label {
             L::TplPhotoStudio => ["Studio photo", "Photo studio", "Fotostudio", "Estudio fotográfico", "फ़ोटो स्टूडियो", "Studio foto", "Studio fotografico", "フォトスタジオ", "사진 스튜디오", "Estúdio fotográfico", "Фотостудия", "Fotoğraf stüdyosu", "Phòng chụp ảnh", "摄影棚", "استوديو تصوير"],
             L::TplCinema => ["Cinéma", "Cinematic", "Kino", "Cine", "सिनेमाई", "Sinematik", "Cinema", "シネマティック", "영화", "Cinematográfico", "Кинематографический", "Sinema", "Điện ảnh", "电影感", "سينمائي"],
             L::TplArchitecture => ["Architecture", "Architecture", "Architektur", "Arquitectura", "वास्तुकला", "Arsitektur", "Architettura", "建築", "건축", "Arquitetura", "Архитектура", "Mimari", "Kiến trúc", "建筑", "عمارة"],
-            L::TplHud => ["HUD"; 15],
+            L::TplHud => ["HUD"; LANGUAGE_COUNT],
             L::TplMainMenu => ["Menu principal", "Main menu", "Hauptmenü", "Menú principal", "मुख्य मेन्यू", "Menu utama", "Menu principale", "メインメニュー", "메인 메뉴", "Menu principal", "Главное меню", "Ana menü", "Trình đơn chính", "主菜单", "قائمة رئيسية"],
             L::TplPause => ["Menu de pause", "Pause menu", "Pausenmenü", "Menú de pausa", "ठहराव मेन्यू", "Menu jeda", "Menu di pausa", "一時停止メニュー", "일시 정지 메뉴", "Menu de pausa", "Меню паузы", "Duraklatma menüsü", "Trình đơn tạm dừng", "暂停菜单", "قائمة إيقاف مؤقت"],
             L::TplMainMenuControls => ["Menu + contrôles", "Menu + controls", "Menü + Steuerung", "Menú + controles", "मेन्यू + कंट्रोल", "Menu + kontrol", "Menu + comandi", "メニュー＋操作設定", "메뉴 + 조작", "Menu + controles", "Меню + управление", "Menü + kontroller", "Trình đơn + điều khiển", "菜单 + 操作", "قائمة + تحكّم"],
@@ -1697,10 +1702,10 @@ impl Label {
             L::ChooseEntity => ["Choisir un acteur", "Choose an actor", "Akteur wählen", "Elegir un actor", "एक्टर चुनें", "Pilih aktor", "Scegli un attore", "アクターを選ぶ", "액터 선택", "Escolher um ator", "Выбрать актор", "Aktör seç", "Chọn tác nhân", "选择角色", "اختيار ممثل"],
             L::ChooseFolder => ["Choisir un dossier", "Choose a folder", "Ordner wählen", "Elegir una carpeta", "फ़ोल्डर चुनें", "Pilih folder", "Scegli una cartella", "フォルダーを選ぶ", "폴더 선택", "Escolher uma pasta", "Выбрать папку", "Klasör seç", "Chọn thư mục", "选择文件夹", "اختيار مجلد"],
             L::SortFolders => ["Changer l'ordre", "Change the order", "Reihenfolge ändern", "Cambiar el orden", "क्रम बदलें", "Ubah urutan", "Cambia l'ordine", "並び順を変える", "순서 바꾸기", "Mudar a ordem", "Изменить порядок", "Sırayı değiştir", "Đổi thứ tự", "更改顺序", "تغيير الترتيب"],
-            L::PerSecond => ["FPS"; 15],
+            L::PerSecond => ["FPS"; LANGUAGE_COUNT],
             // The memory the program holds: the word the maintainer asked, the same in every
             // language, as the web writes « GPU » and « JS » in all of them.
-            L::ReadoutMemory => ["RAM"; 15],
+            L::ReadoutMemory => ["RAM"; LANGUAGE_COUNT],
             L::ReadoutRateImage => ["FPS : images montrées par seconde, calculées à chaque image (un clic pour la moyenne sur {}\u{a0}ms).", "FPS: images shown per second, counted at each image (click for the mean over {}\u{a0}ms).", "FPS: angezeigte Bilder pro Sekunde, bei jedem Bild berechnet (Klick für das Mittel über {}\u{a0}ms).", "FPS: imágenes mostradas por segundo, calculadas en cada imagen (un clic para la media de {}\u{a0}ms).", "FPS: प्रति सेकंड दिखाई गई छवियाँ, हर छवि पर गिनी गईं ({}\u{a0}ms के औसत के लिए क्लिक करें)।", "FPS: gambar yang ditampilkan per detik, dihitung di setiap gambar (klik untuk rata-rata selama {}\u{a0}ms).", "FPS: immagini mostrate al secondo, calcolate a ogni immagine (un clic per la media su {}\u{a0}ms).", "FPS：1秒あたりに表示された画像の数。画像ごとに計算（クリックで {}\u{a0}ms の平均）。", "FPS: 초당 표시된 이미지 수, 이미지마다 계산 (클릭하면 {}\u{a0}ms 평균).", "FPS: imagens mostradas por segundo, calculadas a cada imagem (um clique para a média de {}\u{a0}ms).", "FPS: кадров, показанных за секунду, считается на каждом кадре (щелчок — среднее за {}\u{a0}ms).", "FPS: saniyede gösterilen görüntü, her görüntüde hesaplanır ({}\u{a0}ms ortalaması için tıklayın).", "FPS: số ảnh hiển thị mỗi giây, tính ở mỗi ảnh (nhấp để lấy trung bình {}\u{a0}ms).", "FPS：每秒显示的帧数，每帧计算（点击切换为 {}\u{a0}ms 平均值）。", "FPS: الصور المعروضة في الثانية، تُحسب عند كل صورة (انقر للمتوسط خلال {}\u{a0}ms)."],
             L::ReadoutRatePeriod => ["FPS : images montrées par seconde, en moyenne sur {}\u{a0}ms (un clic pour les calculer à chaque image).", "FPS: images shown per second, the mean over {}\u{a0}ms (click to count them at each image).", "FPS: angezeigte Bilder pro Sekunde, gemittelt über {}\u{a0}ms (Klick für die Berechnung bei jedem Bild).", "FPS: imágenes mostradas por segundo, media de {}\u{a0}ms (un clic para calcularlas en cada imagen).", "FPS: प्रति सेकंड दिखाई गई छवियाँ, {}\u{a0}ms का औसत (हर छवि पर गिनने के लिए क्लिक करें)।", "FPS: gambar yang ditampilkan per detik, rata-rata selama {}\u{a0}ms (klik untuk menghitung di setiap gambar).", "FPS: immagini mostrate al secondo, media su {}\u{a0}ms (un clic per calcolarle a ogni immagine).", "FPS：1秒あたりに表示された画像の数。{}\u{a0}ms の平均（クリックで画像ごとの計算）。", "FPS: 초당 표시된 이미지 수, {}\u{a0}ms 평균 (클릭하면 이미지마다 계산).", "FPS: imagens mostradas por segundo, média de {}\u{a0}ms (um clique para calculá-las a cada imagem).", "FPS: кадров, показанных за секунду, среднее за {}\u{a0}ms (щелчок — считать на каждом кадре).", "FPS: saniyede gösterilen görüntü, {}\u{a0}ms ortalaması (her görüntüde hesaplamak için tıklayın).", "FPS: số ảnh hiển thị mỗi giây, trung bình trong {}\u{a0}ms (nhấp để tính ở mỗi ảnh).", "FPS：每秒显示的帧数，{}\u{a0}ms 平均值（点击切换为每帧计算）。", "FPS: الصور المعروضة في الثانية، المتوسط خلال {}\u{a0}ms (انقر للحساب عند كل صورة)."],
             L::ReadoutWorkSays => ["ms : temps pour fabriquer une image, en moyenne sur {}\u{a0}ms ; le budget d'une image montrée est de {} (à {} images par seconde) : au-delà, l'image arrive en retard.", "ms: time to make an image, the mean over {}\u{a0}ms; the budget of an image shown is {} (at {} images per second): past it, the image is late.", "ms: Zeit, um ein Bild zu erstellen, gemittelt über {}\u{a0}ms; das Budget eines gezeigten Bildes beträgt {} (bei {} Bildern pro Sekunde): darüber kommt das Bild zu spät.", "ms: tiempo para fabricar una imagen, media de {}\u{a0}ms; el presupuesto de una imagen mostrada es de {} (a {} imágenes por segundo): más allá, la imagen llega tarde.", "ms: एक छवि बनाने का समय, {}\u{a0}ms का औसत; दिखाई गई एक छवि का बजट {} है ({} छवियाँ प्रति सेकंड पर): इससे अधिक होने पर छवि देर से आती है।", "ms: waktu untuk membuat satu gambar, rata-rata selama {}\u{a0}ms; anggaran satu gambar yang ditampilkan adalah {} (pada {} gambar per detik): lebih dari itu, gambar terlambat.", "ms: tempo per creare un'immagine, media su {}\u{a0}ms; il budget di un'immagine mostrata è di {} (a {} immagini al secondo): oltre, l'immagine arriva in ritardo.", "ms：画像1枚を作る時間（{}\u{a0}ms の平均）。表示される画像1枚の予算は {}（毎秒 {} 枚）：それを超えると画像は遅れます。", "ms: 이미지 한 장을 만드는 시간, {}\u{a0}ms 평균; 표시되는 이미지 한 장의 예산은 {} (초당 {}장): 넘으면 이미지가 늦게 도착합니다.", "ms: tempo para fazer uma imagem, média de {}\u{a0}ms; o orçamento de uma imagem mostrada é de {} (a {} imagens por segundo): além disso, a imagem chega atrasada.", "ms: время на создание кадра, среднее за {}\u{a0}ms; бюджет показанного кадра — {} (при {} кадрах в секунду): дольше — и кадр опаздывает.", "ms: bir görüntüyü üretme süresi, {}\u{a0}ms ortalaması; gösterilen bir görüntünün bütçesi {} (saniyede {} görüntüde): bunu aşarsa görüntü gecikir.", "ms: thời gian tạo một ảnh, trung bình trong {}\u{a0}ms; ngân sách của một ảnh được hiển thị là {} (ở {} ảnh mỗi giây): vượt quá, ảnh đến trễ.", "ms：生成一帧的时间，{}\u{a0}ms 平均值；显示一帧的预算为 {}（每秒 {} 帧）：超过则该帧迟到。", "ms: الوقت اللازم لصنع صورة، المتوسط خلال {}\u{a0}ms؛ ميزانية الصورة المعروضة {} (عند {} صورة في الثانية): بعدها تتأخر الصورة."],
@@ -3353,8 +3358,8 @@ impl Label {
             L::ShortcutKeyAlone => ["Le vol ne prend qu’une touche seule : une lettre qui a une majuscule, ou une touche comme ↑", "A flight takes a key alone: a letter that has a capital, or a key such as ↑", "Der Flug nimmt nur eine einzelne Taste: einen Buchstaben mit Großbuchstaben oder eine Taste wie ↑", "El vuelo solo admite una tecla sola: una letra que tenga mayúscula o una tecla como ↑", "उड़ान केवल एक अकेली कुंजी लेती है: बड़े रूप वाला एक अक्षर, या ↑ जैसी कुंजी", "Penerbangan hanya menerima satu tombol saja: huruf yang punya huruf kapital, atau tombol seperti ↑", "Il volo accetta solo un tasto singolo: una lettera che ha la maiuscola o un tasto come ↑", "飛行には単独のキーのみ使えます：大文字のある文字、または ↑ などのキー", "비행에는 단독 키만 쓸 수 있습니다: 대문자가 있는 글자 또는 ↑ 같은 키", "O voo só aceita uma tecla sozinha: uma letra que tenha maiúscula ou uma tecla como ↑", "Для полёта — только одна клавиша: буква, у которой есть заглавная, или клавиша вроде ↑", "Uçuş yalnızca tek bir tuş alır: büyük harfi olan bir harf ya da ↑ gibi bir tuş", "Chuyến bay chỉ nhận một phím đơn: một chữ cái có dạng viết hoa, hoặc phím như ↑", "飞行只接受单个按键：有大写形式的字母，或 ↑ 这样的键", "لا يقبل الطيران إلا مفتاحًا منفردًا: حرفًا له شكل كبير، أو مفتاحًا مثل ↑"],
             L::ShortcutConflict => ["Deux actions se disputent cette touche : une seule répondra.", "Two actions are fighting over this key: only one will answer.", "Zwei Aktionen streiten sich um diese Taste: nur eine wird antworten.", "Dos acciones se disputan esta tecla: solo una responderá.", "दो क्रियाएं इस कुंजी के लिए आपस में भिड़ रही हैं: केवल एक ही जवाब देगी।", "Dua tindakan berjuang atas kunci ini: hanya satu yang akan menjawab.", "Due azioni si contendono questo tasto: ne risponderà una sola.", "2つのアクションがこのキーをめぐって戦っています。1つだけが答えます。", "두 동작이 이 키를 두고 다툽니다: 하나만 응답합니다.", "Duas ações estão disputando esta tecla: só uma vai responder.", "Два действия спорят за эту клавишу: ответит только одно.", "İki işlem bu tuş üzerinde kavga ediyor: sadece biri cevap verecek.", "Hai hành động đang tranh nhau phím này: chỉ một hành động sẽ đáp lại.", "两个动作在争夺这个按键：只有一个会响应。", "إجراءان يتنازعان هذا المفتاح: واحد فقط سيستجيب."],
             L::EngineViews => ["Vues du moteur", "Engine views", "Engine-Ansichten", "Vistas del motor", "इंजन व्यू", "Tampilan mesin", "Viste del motore", "エンジンビュー", "엔진 뷰", "Vistas do motor", "Виды движка", "Motor görünümleri", "Chế độ xem của engine", "引擎视图", "مناظر المحرّك"],
-            L::EngineViewFamily(index) => ENGINE_VIEW_FAMILIES.get(index).copied().unwrap_or([""; 15]),
-            L::EngineView(index) => ENGINE_VIEWS.get(index).copied().unwrap_or([""; 15]),
+            L::EngineViewFamily(index) => ENGINE_VIEW_FAMILIES.get(index).copied().unwrap_or([""; LANGUAGE_COUNT]),
+            L::EngineView(index) => ENGINE_VIEWS.get(index).copied().unwrap_or([""; LANGUAGE_COUNT]),
             L::CrumbHere => ["Le dossier affiché ; un clic le remontre en entier, sans la recherche en cours", "The folder shown; a click shows it whole again, without the current search", "Der angezeigte Ordner; ein Klick zeigt ihn wieder vollständig, ohne die laufende Suche", "La carpeta mostrada; un clic la muestra completa de nuevo, sin la búsqueda en curso", "दिखाया जा रहा फ़ोल्डर; एक क्लिक उसे पूरा दोबारा दिखाता है, चल रही खोज के बिना", "Folder yang ditampilkan; satu klik menampilkannya utuh kembali, tanpa pencarian yang sedang berjalan", "La cartella visualizzata; un clic la mostra di nuovo per intero, senza la ricerca in corso", "表示中のフォルダー。クリックすると、現在の検索を外して全体を表示し直します。", "표시 중인 폴더입니다. 클릭하면 현재 검색을 해제하고 폴더 전체를 다시 보여 줍니다.", "A pasta exibida; um clique a mostra inteira de novo, sem a busca em andamento", "Открытая папка; щелчок показывает её целиком, без текущего поиска", "Gösterilen klasör; tıklamak onu, devam eden arama olmadan, eksiksiz yeniden gösterir", "Thư mục đang hiển thị; nhấp để hiện lại toàn bộ, không còn kết quả tìm kiếm hiện tại", "当前显示的文件夹；单击可完整显示它，并取消当前搜索", "المجلد المعروض؛ نقرة تُظهره كاملًا من جديد، دون البحث الجاري"],
             L::FilesSearchHelp => ["Cherche dans tout le projet, pas seulement le dossier ouvert : ne garde que les fichiers dont le nom contient chacun des mots tapés. Les filtres de type s’y ajoutent.", "Searches the whole project, not just the open folder: keeps only the files whose name holds every word typed. The type filters apply on top.", "Durchsucht das ganze Projekt, nicht nur den geöffneten Ordner: Behält nur Dateien, deren Name jedes eingegebene Wort enthält. Die Typfilter gelten zusätzlich.", "Busca en todo el proyecto, no solo en la carpeta abierta: conserva solo los archivos cuyo nombre contiene cada palabra escrita. Los filtros de tipo se aplican encima.", "पूरे प्रोजेक्ट में खोजता है, केवल खुले फ़ोल्डर में नहीं: केवल वे फ़ाइलें रखता है जिनके नाम में लिखा हर शब्द हो। प्रकार के फ़िल्टर ऊपर से लागू होते हैं।", "Mencari di seluruh proyek, bukan hanya folder yang dibuka: hanya menyimpan file yang namanya memuat setiap kata yang diketik. Filter jenis berlaku di atasnya.", "Cerca in tutto il progetto, non solo nella cartella aperta: mantiene solo i file il cui nome contiene ogni parola digitata. I filtri per tipo si applicano sopra.", "開いているフォルダーだけでなくプロジェクト全体を検索し、入力したすべての語を名前に含むファイルだけを残します。種類のフィルターはその上に適用されます。", "열린 폴더뿐 아니라 프로젝트 전체를 검색하며, 입력한 모든 단어가 이름에 들어 있는 파일만 남깁니다. 유형 필터는 그 위에 적용됩니다.", "Pesquisa em todo o projeto, não só na pasta aberta: mantém apenas os arquivos cujo nome contém cada palavra digitada. Os filtros de tipo se aplicam por cima.", "Ищет по всему проекту, а не только в открытой папке: оставляет только файлы, в названии которых есть каждое введённое слово. Фильтры по типу применяются поверх.", "Yalnızca açık klasörde değil, tüm projede arar: adı yazılan her sözcüğü içeren dosyaları tutar. Tür filtreleri bunun üzerine uygulanır.", "Tìm trong toàn bộ dự án, không chỉ thư mục đang mở: chỉ giữ các tệp có tên chứa mọi từ đã gõ. Bộ lọc loại được áp dụng thêm lên trên.", "搜索整个项目，而不只是打开的文件夹：只保留名称包含所输入每个词的文件。类型筛选会在此基础上叠加。", "يبحث في المشروع كله، لا في المجلد المفتوح فقط: لا يُبقي إلا الملفات التي يحتوي اسمها على كل كلمة مكتوبة. تُطبَّق مرشّحات النوع فوقه."],
             L::SceneSearchHelp => ["Ne montre que les acteurs dont le nom contient ces lettres, avec les groupes et les acteurs qui les tiennent, ouverts. La scène elle-même ne change pas.", "Shows only the actors whose name holds these letters, with the groups and the actors that hold them, opened. The scene itself does not change.", "Zeigt nur die Akteure, deren Name diese Buchstaben enthält, zusammen mit den Gruppen und Akteuren, die sie enthalten, geöffnet. Die Szene selbst ändert sich nicht.", "Muestra solo los actores cuyo nombre contiene estas letras, con los grupos y los actores que los contienen, abiertos. La escena en sí no cambia.", "केवल वे ऐक्टर दिखाता है जिनके नाम में ये अक्षर हों, साथ में वे ग्रुप और ऐक्टर भी जो उन्हें रखते हैं, खुले हुए। सीन स्वयं नहीं बदलता।", "Hanya menampilkan aktor yang namanya memuat huruf-huruf ini, dengan grup dan aktor yang memuatnya, terbuka. Adegan itu sendiri tidak berubah.", "Mostra solo gli attori il cui nome contiene queste lettere, con i gruppi e gli attori che li contengono, aperti. La scena stessa non cambia.", "名前にこれらの文字を含むアクターだけを、それらを含むグループとアクターとともに開いた状態で表示します。シーン自体は変わりません。", "이름에 이 글자들이 들어 있는 액터만, 그 액터를 담은 그룹과 액터와 함께 펼쳐서 보여 줍니다. 씬 자체는 바뀌지 않습니다.", "Mostra apenas os atores cujo nome contém estas letras, com os grupos e os atores que os contêm, abertos. A própria cena não muda.", "Показывает только акторов, в названии которых есть эти буквы, вместе с группами и акторами, которые их содержат, — раскрытыми. Сама сцена не меняется.", "Adı bu harfleri içeren aktörleri, onları tutan grup ve aktörlerle birlikte açık olarak gösterir. Sahnenin kendisi değişmez.", "Chỉ hiển thị các actor có tên chứa những chữ cái này, cùng các nhóm và actor chứa chúng, đều đã mở. Bản thân cảnh không thay đổi.", "只显示名称包含这些字母的 Actor，以及包含它们的组和 Actor（均已展开）。场景本身不会改变。", "يُظهر الممثلين الذين يحتوي اسمهم على هذه الحروف فقط، مع المجموعات والممثلين الذين يحملونهم، مفتوحةً. المشهد نفسه لا يتغير."],
@@ -4745,17 +4750,17 @@ impl Label {
     }
 }
 
-/// The count of the families of the views of the engine.
+/// Fixed (structure): the count of the families of the views of the engine.
 pub(crate) const ENGINE_VIEW_FAMILY_COUNT: usize = 11;
 
-/// The count of the views of the engine its menu lists.
+/// Fixed (structure): the count of the views of the engine its menu lists.
 pub(crate) const ENGINE_VIEW_COUNT: usize = 83;
 
-/// The words of each family of the views of the engine, in the order of its table: the render,
+/// Fixed (structure): the words of each family of the views of the engine, in the order of its table: the render,
 /// geometry, materials, the temporal smoothing of edges, lighting, the atlas of surfaces,
 /// hair, volumes, the lights sampled, the paged shadows, the probes.
 #[rustfmt::skip]
-const ENGINE_VIEW_FAMILIES: [[&str; 15]; ENGINE_VIEW_FAMILY_COUNT] = [
+const ENGINE_VIEW_FAMILIES: [[&str; LANGUAGE_COUNT]; ENGINE_VIEW_FAMILY_COUNT] = [
     ["Rendu", "Render", "Rendern", "Renderizado", "रेंडर", "Perenderan", "Rendering", "レンダリング", "렌더링", "Renderização", "Рендер", "Render", "Kết xuất", "渲染", "تصيير"],
     ["Géométrie", "Geometry", "Geometrie", "Geometría", "ज्यामिति", "Geometri", "Geometria", "ジオメトリ", "지오메트리", "Geometria", "Геометрия", "Geometri", "Hình học", "几何体", "هندسة"],
     ["Matières", "Materials", "Materialien", "Materiales", "मैटीरियल", "Material", "Materiali", "マテリアル", "머티리얼", "Materiais", "Материалы", "Materyaller", "Vật liệu", "材质", "خامات"],
@@ -4769,9 +4774,10 @@ const ENGINE_VIEW_FAMILIES: [[&str; 15]; ENGINE_VIEW_FAMILY_COUNT] = [
     ["Sondes", "Probes", "Sonden", "Sondas", "प्रोब", "Probe", "Sonde", "プローブ", "프로브", "Sondas", "Пробы", "Sondalar", "Đầu dò", "探针", "مجسات"],
 ];
 
-/// The words of each view of the engine, family after family, in the order of its table.
+/// Fixed (structure): the words of each view of the engine, family after family, in the order of
+/// its table.
 #[rustfmt::skip]
-static ENGINE_VIEWS: [[&str; 15]; ENGINE_VIEW_COUNT] = [
+static ENGINE_VIEWS: [[&str; LANGUAGE_COUNT]; ENGINE_VIEW_COUNT] = [
     // The render: the final image.
     ["Éclairé", "Lit", "Beleuchtet", "Iluminado", "लाइटिंग सहित", "Diterangi", "Illuminato", "ライティングあり", "조명 적용", "Iluminado", "С освещением", "Aydınlatılmış", "Có chiếu sáng", "光照", "مضاء"],
     // Geometry.

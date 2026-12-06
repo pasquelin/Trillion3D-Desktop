@@ -52,14 +52,14 @@ const IMAGES_IN_FLIGHT_MOST: usize = *PresentSettings::IMAGES_IN_FLIGHT_RANGE.en
 /// The format of the images of a layer: 8-bit BGRA in sRGB.
 const LAYER_FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
 
-/// Fixed (count): the images in flight the display link keeps, the deeper of the two a link
+/// Fixed (structure): the images in flight the display link keeps, the deeper of the two a link
 /// admits, so that a late image is never shown late by more than one period. Fixed, not a
 /// setting: the preview reads no setting of the presentation (the setting of the images in flight
 /// is the engine's presentation's, chosen while it runs, presentation.md §3.12), and its images,
 /// composed on the processor, do not hold in one period at the size of a large screen.
 const LINK_LATENCY_FRAMES: u8 = 2;
 
-/// Fixed (time): how long before the deadline of rendering of an update the thread stops taking an
+/// Fixed (structure): how long before the deadline of rendering of an update the thread stops taking an
 /// image handed over into the image of that update: the two copies of an image of a large screen
 /// on the GPU and the hand of the presentation to the system, so that an image presented into it
 /// is done by its deadline. Past it, an image of an update kept from an earlier turn waits for
@@ -69,7 +69,7 @@ const LINK_LATENCY_FRAMES: u8 = 2;
 /// [`LINK_LATENCY_FRAMES`].
 const DISPLAY_MARGIN: Duration = Duration::from_millis(4);
 
-/// Fixed (count): the updates of the screen in a row with nothing to present after which the
+/// Fixed (structure): the updates of the screen in a row with nothing to present after which the
 /// display link of a window pauses (its delegate, on the main thread, wakes the loop at each
 /// update): two, so that an image asked within a period of the last never waits for the link to
 /// start again. At rest, nothing wakes. Fixed, not a setting: it is how the preview rests, not a
@@ -98,21 +98,23 @@ pub(crate) const fn layer(opaque: bool) -> LayerDesc {
     }
 }
 
-/// The period of the screen assumed until the screen gives its own (60 images a second), in
-/// milliseconds: what the line written at the end says of it.
-const ASSUMED_PERIOD_MS: f32 = 1000.0 / 60.0;
-
-/// The period of the screen of `window`, in milliseconds.
-pub(crate) fn screen_period_ms(window: &winit::window::Window) -> f32 {
-    period_of(window.current_monitor().as_ref())
+/// The period of the screen of `window`, in milliseconds; `assumed` when it says none.
+pub(crate) fn screen_period_ms(window: &winit::window::Window, assumed: f32) -> f32 {
+    period_of(window.current_monitor().as_ref(), assumed)
 }
 
-/// The period of `monitor`, in milliseconds; the one assumed when there is none or it says none.
-fn period_of(monitor: Option<&MonitorHandle>) -> f32 {
+/// The period of a screen at `rate_hz` images a second, in milliseconds: the one assumed from
+/// `editor.present.assumed_rate_hz` when the screen gives none.
+pub(crate) fn period_at(rate_hz: u32) -> f32 {
+    (MILLI / f64::from(rate_hz.max(1))) as f32
+}
+
+/// The period of `monitor`, in milliseconds; `assumed` when there is none or it says none.
+fn period_of(monitor: Option<&MonitorHandle>, assumed: f32) -> f32 {
     monitor
         .and_then(MonitorHandle::refresh_rate_millihertz)
         .filter(|millihertz| *millihertz > 0)
-        .map_or(ASSUMED_PERIOD_MS, |millihertz| {
+        .map_or(assumed, |millihertz| {
             (MILLI * MILLI / f64::from(millihertz)) as f32
         })
 }
@@ -120,12 +122,12 @@ fn period_of(monitor: Option<&MonitorHandle>) -> f32 {
 /// The screen a window was on last, kept so that a window moved reads the period of its screen
 /// only when it changed screen, not at each step of a drag.
 #[derive(Debug)]
-pub(crate) struct ScreenOf(Option<MonitorHandle>);
+pub(crate) struct ScreenOf(Option<MonitorHandle>, f32);
 
 impl ScreenOf {
-    /// The screen `window` is on now.
-    pub(crate) fn of(window: &winit::window::Window) -> Self {
-        Self(window.current_monitor())
+    /// The screen `window` is on now; `assumed`, the period when a screen gives none.
+    pub(crate) fn of(window: &winit::window::Window, assumed: f32) -> Self {
+        Self(window.current_monitor(), assumed)
     }
 
     /// The period of the screen `window` is on, in milliseconds, when it is another than the one
@@ -138,7 +140,7 @@ impl ScreenOf {
         if monitor == self.0 {
             return None;
         }
-        let period_ms = period_of(monitor.as_ref());
+        let period_ms = period_of(monitor.as_ref(), self.1);
         self.0 = monitor;
         Some(period_ms)
     }
@@ -155,10 +157,10 @@ fn link_rate(period_ms: f32) -> FrameRateRange {
     }
 }
 
-/// The bytes of a pixel of the layer's format.
+/// Fixed (format): the bytes of a pixel of the layer's format.
 pub(crate) const PIXEL_BYTES: usize = 4;
 
-/// The places of the history of the times of presentation of the surface.
+/// Fixed (structure): the places of the history of the times of presentation of the surface.
 const PRESENTED_HISTORY: NonZeroUsize = match NonZeroUsize::new(128) {
     Some(places) => places,
     None => NonZeroUsize::MIN,
@@ -167,30 +169,30 @@ const PRESENTED_HISTORY: NonZeroUsize = match NonZeroUsize::new(128) {
 /// The native queues of the device: one.
 const QUEUES: NonZeroUsize = NonZeroUsize::MIN;
 
-/// The ring of snapshots of the epochs of the device.
+/// Fixed (structure): the ring of snapshots of the epochs of the device.
 const EPOCH_SNAPSHOTS: NonZeroUsize = match NonZeroUsize::new(8) {
     Some(snapshots) => snapshots,
     None => NonZeroUsize::MIN,
 };
 
-/// Fixed (count): the windows that present at once, at most, all through the one device: the
+/// Fixed (structure): the windows that present at once, at most, all through the one device: the
 /// main one, its three floating windows (a list, its submenu, a bubble), the palette of colours,
 /// the settings, a window of each kind of the editor, and each panel apart in a window of its own.
 const WINDOWS_AT_MOST: usize =
     1 + 3 + 1 + 1 + crate::session::WINDOW_KINDS + crate::session::PANEL_COUNT;
 
-/// The most buffers alive at once: the upload ring of each window that presents, and as many let
+/// Fixed (structure): the most buffers alive at once: the upload ring of each window that presents, and as many let
 /// go while the GPU still reads them (a window grown past its ring, which grows by doubling).
 const MAX_BUFFERS: usize = 2 * WINDOWS_AT_MOST;
 
-/// The most textures alive at once: the output image, and those of sizes passed, given back
+/// Fixed (structure): the most textures alive at once: the output image, and those of sizes passed, given back
 /// once the GPU is done with them (a window resized by hand makes many).
 const MAX_TEXTURES: usize = 256;
 
-/// The heaps: none used, one reserved.
+/// Fixed (structure): the heaps: none used, one reserved.
 const MAX_HEAPS: usize = 1;
 
-/// Fixed (count): the slots of a chunk of the table of the native objects: the default of the
+/// Fixed (structure): the slots of a chunk of the table of the native objects: the default of the
 /// bridge's setting (1 024), more than the objects of the preview, so that the table makes one
 /// chunk only.
 const TABLE_CHUNK_SLOTS: NonZeroUsize = match NonZeroUsize::new(1024) {
@@ -198,22 +200,22 @@ const TABLE_CHUNK_SLOTS: NonZeroUsize = match NonZeroUsize::new(1024) {
     None => NonZeroUsize::MIN,
 };
 
-/// The cases of the table of resources: none used, a few reserved.
+/// Fixed (structure): the cases of the table of resources: none used, a few reserved.
 const TABLE_CASES: usize = 16;
 
 /// The bytes of the neutral buffer of the table of resources.
 const NEUTRAL_BUFFER_BYTES: u64 = 1 << 16;
 
-/// The readback slots of the device: none used, one reserved, of a few bytes.
+/// Fixed (structure): the readback slots of the device: none used, one reserved, of a few bytes.
 const READBACK_SLOTS: usize = 1;
 
-/// The bytes of a readback slot.
+/// Fixed (structure): the bytes of a readback slot.
 const READBACK_SLOT_BYTES: u64 = 256;
 
-/// The rings of readback slots: the one of the opening.
+/// Fixed (structure): the rings of readback slots: the one of the opening.
 const READBACK_RINGS: usize = 1;
 
-/// How long the end of the device waits for the GPU to finish.
+/// Fixed (structure): how long the end of the device waits for the GPU to finish.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 /// The sleep of the end of the device between two looks at the GPU.
@@ -320,6 +322,8 @@ pub(crate) struct Gpu {
     /// The images in flight of each window (`editor.present.images_in_flight`): as many command
     /// pools and regions of its upload ring.
     images: usize,
+    /// The period of a screen that gives none, in milliseconds (`editor.present.assumed_rate_hz`).
+    pub(crate) assumed_period_ms: f32,
 }
 
 impl Gpu {
@@ -329,7 +333,7 @@ impl Gpu {
     pub(crate) fn open(
         adapter: &AdapterInfo,
         wake: EventLoopProxy<Wake>,
-        images: usize,
+        (images, assumed_period_ms): (usize, f32),
     ) -> Result<Self, String> {
         let opened = open_device(adapter)?;
         let queue = opened
@@ -347,6 +351,7 @@ impl Gpu {
             retired_in,
             wake,
             images: images.clamp(1, IMAGES_IN_FLIGHT_MOST),
+            assumed_period_ms,
         })
     }
 
@@ -461,6 +466,8 @@ pub(crate) struct Presenter {
     paused: bool,
     /// Its images in flight: the regions of its ring.
     images: usize,
+    /// The period of a screen that gives none, in milliseconds, as its device was told.
+    assumed_period_ms: f32,
 }
 
 impl Presenter {
@@ -483,7 +490,7 @@ impl Presenter {
         // The regions of a window alive at once: those of its ring, and as many of the ring before
         // a growth, given back by the thread after it.
         let images = gpu.images;
-        let mut handoff = Handoff::spawn(PRESENT_THREAD, images.saturating_mul(2), wake)?;
+        let mut handoff = Handoff::spawn(PRESENT_THREAD, images.saturating_mul(crate::numbers::TWICE_USIZE), wake)?;
         let times = SurfaceTimes {
             history_images: PRESENTED_HISTORY,
             mode: PresentedTimesMode::Keep,
@@ -499,7 +506,7 @@ impl Presenter {
             .map_err(|error| format!("the handle of a window: {error}"))?;
         let mut surface = create_surface(device, &handle, layer, extent, times, reserves, main)
             .map_err(|error| refused("the surface of the window", error))?;
-        let rate = link_rate(screen_period_ms(window));
+        let rate = link_rate(screen_period_ms(window, gpu.assumed_period_ms));
         // The link lives with the surface; only paused at rest, and started again.
         let link = surface
             .display_link(
@@ -545,6 +552,7 @@ impl Presenter {
             taken,
             free: Vec::with_capacity(images),
             images,
+            assumed_period_ms: gpu.assumed_period_ms,
             ring,
             opened: None,
             retirer,
@@ -554,6 +562,11 @@ impl Presenter {
         };
         presenter.fill_regions();
         Ok(presenter)
+    }
+
+    /// The period of a screen that gives none, in milliseconds (`editor.present.assumed_rate_hz`).
+    pub(crate) fn assumed_period_ms(&self) -> f32 {
+        self.assumed_period_ms
     }
 
     /// The regions of its ring, all free on this side.
@@ -968,7 +981,7 @@ fn rate_change(kept: FrameRateRange, period_ms: f32) -> Option<FrameRateRange> {
 /// twice would be memory held for nothing), the image always; none when they hold it.
 fn ring_grown(held_bytes: usize, needed: usize, screen: Option<usize>) -> Option<usize> {
     let held = held_bytes / PIXEL_BYTES;
-    let doubled = held.saturating_mul(2);
+    let doubled = held.saturating_mul(crate::numbers::TWICE_USIZE);
     (held < needed).then(|| needed.max(screen.map_or(doubled, |most| doubled.min(most))))
 }
 
