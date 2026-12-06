@@ -6,10 +6,11 @@
 
 use std::sync::Arc;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use t3dd_command::grammar::domain_of;
 use t3dd_command::{
     CatalogCommand, CatalogSchema, Effect, Grants, envelope_schema, take_catalog_commands,
+    take_catalog_hints,
 };
 
 use crate::settings::{Exposure, META_TOOLS, McpSettings, PagesInSession};
@@ -122,11 +123,19 @@ impl Catalogue {
             // that gives it, the view keeping it.
             let input = CatalogSchema::Input.take(&mut command).unwrap_or_default();
             let result_schema = CatalogSchema::Result.take(&mut command).unwrap_or_default();
-            let entry = CatalogCommand::read(&command);
-            let name = entry.name.unwrap_or_default().to_owned();
+            let hints = take_catalog_hints(&mut command);
+            let name = CatalogCommand::name_of(&command)
+                .unwrap_or_default()
+                .to_owned();
             if exposed(&name, settings) {
                 let output = output.then(|| envelope_schema(result_schema.clone()));
-                tools.push(tool_of(&entry, input, output, grants));
+                tools.push(tool_of(
+                    &CatalogCommand::read(&command),
+                    input,
+                    output,
+                    hints,
+                    grants,
+                ));
             }
             views.push(CommandView {
                 name,
@@ -289,12 +298,13 @@ fn access(effect: Option<Effect>, admin: bool, grants: Grants) -> &'static str {
 
 /// The tool of `command`: its name, title and description, the schema of its arguments
 /// `input`, the schema of the whole envelope `output` when it gives it (so that
-/// `structuredContent` conforms to it, even on failure), and the hints of its class, every one
-/// set.
+/// `structuredContent` conforms to it, even on failure), and the hints of its class `hints`,
+/// moved into its annotations, every one set.
 pub(crate) fn tool_of(
     command: &CatalogCommand<'_>,
     input: Value,
     output: Option<Value>,
+    hints: Map<String, Value>,
     grants: Grants,
 ) -> Value {
     let effect_name = command.effect.unwrap_or_default();
@@ -306,7 +316,7 @@ pub(crate) fn tool_of(
         command.undo.unwrap_or_default(),
         access(effect, command.admin, grants),
     ));
-    let mut annotations = command.hints.cloned().unwrap_or_default();
+    let mut annotations = hints;
     let title = command.title.map_or(Value::Null, Value::from);
     annotations.insert("title".to_owned(), title.clone());
     let mut tool = json!({
@@ -397,7 +407,13 @@ mod tests {
         let tool = |effect: Effect, grants: Grants| {
             let command = json!({"name": "demo.thing.set", "title": "demo.thing.set",
                                  "effect": effect.as_str(), "undo": "none"});
-            tool_of(&CatalogCommand::read(&command), Value::Null, None, grants)["description"]
+            tool_of(
+                &CatalogCommand::read(&command),
+                Value::Null,
+                None,
+                Map::new(),
+                grants,
+            )["description"]
                 .as_str()
                 .unwrap_or_default()
                 .to_owned()
@@ -430,10 +446,29 @@ mod tests {
             .with_grants(&[Effect::Observe], false, &[])
             .grants();
         assert_eq!(
-            tool_of(&CatalogCommand::read(&command), Value::Null, None, grants)["description"],
+            tool_of(
+                &CatalogCommand::read(&command),
+                Value::Null,
+                None,
+                Map::new(),
+                grants,
+            )["description"],
             "Add two numbers.\n\nDeprecated: call demo.sum.get instead; this name goes at the end \
              of P3.\n\nClass of effect: observe. Undo: none. For this connection: granted."
         );
+        // OpenAPI opens its description with the same head, and marks the operation.
+        let full = json!({"commands": [command]}).to_string();
+        let openapi: Value = serde_json::from_slice(
+            &t3dd_command::catalog_to_openapi(full.as_bytes()).unwrap_or_default(),
+        )
+        .unwrap_or_default();
+        let operation = &openapi["paths"]["/v1/commands/demo.total.get"]["post"];
+        assert_eq!(
+            operation["description"],
+            "Add two numbers.\n\nDeprecated: call demo.sum.get instead; this name goes at the \
+             end of P3."
+        );
+        assert_eq!(operation["deprecated"], true);
     }
 
     #[test]

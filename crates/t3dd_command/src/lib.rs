@@ -116,7 +116,7 @@ pub use boundary::{
 pub use catalog::{
     API_LEVEL, CATALOG_FORMAT, COMMANDS_ROUTE, CORE_MODULE_LABEL, Catalog, CatalogCommand,
     CatalogDeprecation, CatalogSchema, DRY_RUN_PARAMETER, JSON_MEDIA_TYPE, catalog_to_openapi,
-    take_catalog_commands, texts_present,
+    take_catalog_commands, take_catalog_hints, texts_present,
 };
 pub use commands::{
     COMMAND_DESCRIBE, COMMAND_LIST, COMMAND_SEARCH, CONFIRMATION_LIST, CORE_SET, EVENT_LIST_TOPICS,

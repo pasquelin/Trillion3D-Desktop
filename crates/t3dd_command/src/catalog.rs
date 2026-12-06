@@ -23,8 +23,7 @@ pub const API_LEVEL: u32 = 1;
 pub const CORE_MODULE_LABEL: &str = "core";
 
 /// The route of the commands on the HTTP server of the tool, followed by the name of a command
-/// (`POST /v1/commands/<name>`): the same in the OpenAPI form, in the manual UTCP and on the
-/// server.
+/// (`POST /v1/commands/<name>`): the same in the OpenAPI form and in the manual UTCP.
 pub const COMMANDS_ROUTE: &str = "/v1/commands/";
 
 /// The query parameter of the route of a command that asks for a dry run.
@@ -57,8 +56,6 @@ pub struct CatalogCommand<'a> {
     pub admin: bool,
     /// Its replacement, when it is a former name.
     pub deprecated: Option<CatalogDeprecation<'a>>,
-    /// The hints of MCP.
-    pub hints: Option<&'a Map<String, Value>>,
 }
 
 /// The replacement of a former name, as the catalogue gives it.
@@ -71,12 +68,18 @@ pub struct CatalogDeprecation<'a> {
 }
 
 impl<'a> CatalogCommand<'a> {
+    /// The name of `command`, one entry of the list of the full catalogue, read alone: for the
+    /// reader that needs no other field of an entry it does not turn into a tool.
+    pub fn name_of(command: &'a Value) -> Option<&'a str> {
+        command["name"].as_str()
+    }
+
     /// Reads `command`, one entry of the list of the full catalogue.
     pub fn read(command: &'a Value) -> Self {
         let text = |key: &str| command[key].as_str();
         let deprecated = &command["deprecated"];
         Self {
-            name: text("name"),
+            name: Self::name_of(command),
             title: text("title"),
             summary: text("summary"),
             details: text("details"),
@@ -90,7 +93,6 @@ impl<'a> CatalogCommand<'a> {
                     replaced_by,
                     until: deprecated["until"].as_str(),
                 }),
-            hints: command["hints"].as_object(),
         }
     }
 
@@ -138,6 +140,18 @@ impl CatalogSchema {
     /// The schema of `command`, moved out of it: `None` when the entry has none.
     pub fn take(self, command: &mut Value) -> Option<Value> {
         command.get_mut(self.key()).map(Value::take)
+    }
+}
+
+/// The key of the hints of MCP in an entry of the catalogue.
+const HINTS_KEY: &str = "hints";
+
+/// The hints of MCP of `command`, moved out of it like its schemas: empty when the entry has
+/// none.
+pub fn take_catalog_hints(command: &mut Value) -> Map<String, Value> {
+    match command.get_mut(HINTS_KEY).map(Value::take) {
+        Some(Value::Object(hints)) => hints,
+        _ => Map::new(),
     }
 }
 
@@ -254,7 +268,7 @@ pub(crate) fn describe(entry: &CatalogEntry<'_>, texts: bool) -> Value {
         CatalogSchema::Result.key().to_owned(),
         schema_of(decl.result, SchemaStyle { texts }),
     );
-    map.insert("hints".to_owned(), mcp_hints(decl));
+    map.insert(HINTS_KEY.to_owned(), mcp_hints(decl));
     Value::Object(map)
 }
 
@@ -344,6 +358,16 @@ pub fn catalog_to_openapi(catalog_full: &[u8]) -> Result<Vec<u8>, serde_json::Er
         operation.insert("operationId".to_owned(), Value::from(name));
         if let Some(summary) = entry.summary {
             operation.insert("summary".to_owned(), Value::from(summary));
+        }
+        if entry.deprecated.is_some() {
+            // A former name says what replaces it, in the words of the other surfaces.
+            let mut description = String::new();
+            entry.write_description_head(&mut description);
+            operation.insert(
+                "description".to_owned(),
+                Value::from(description.trim_end()),
+            );
+            operation.insert("deprecated".to_owned(), Value::from(true));
         }
         operation.insert(
             "tags".to_owned(),

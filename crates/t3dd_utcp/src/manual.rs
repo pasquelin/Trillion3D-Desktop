@@ -224,7 +224,7 @@ pub fn utcp_manual(
     let mut used = TemplateSet::EMPTY;
     let (mut not_asked, mut http_off) = (None, None);
     for command in &commands {
-        let name = named(&CatalogCommand::read(command))?;
+        let name = named(CatalogCommand::name_of(command))?;
         if grammar::check_command_name(name).is_err() {
             return Err(refusal(
                 codes::INVALID_ARGUMENTS,
@@ -295,8 +295,8 @@ fn missing(field: &'static str) -> CommandError {
 }
 
 /// The name of a command of the catalogue.
-fn named<'c>(command: &CatalogCommand<'c>) -> Result<&'c str, CommandError> {
-    command.name.ok_or_else(|| missing("name"))
+fn named(name: Option<&str>) -> Result<&str, CommandError> {
+    name.ok_or_else(|| missing("name"))
 }
 
 /// How the command `name` is called: the first template the endpoints offer for it, in the
@@ -351,7 +351,7 @@ fn tool(
     // Nested by `envelope_schema`.
     let result = take_schema(&mut command, CatalogSchema::Result)?;
     let entry = CatalogCommand::read(&command);
-    let name = named(&entry)?;
+    let name = named(entry.name)?;
     let effect = entry.effect.ok_or_else(|| missing("effect"))?;
     let undo = entry.undo.ok_or_else(|| missing("undo"))?;
     let module = entry.module.unwrap_or(CORE_MODULE_LABEL);
