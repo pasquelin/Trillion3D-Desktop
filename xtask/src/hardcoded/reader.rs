@@ -444,9 +444,14 @@ fn opens_shared_test_aids(meta: &Meta) -> bool {
                 let barrier = |meta: &Meta| {
                     matches!(meta, Meta::Path(path) if path.is_ident("debug_assertions"))
                 };
-                inner.len() == 2
-                    && ((is_test_support_feature(&inner[0]) && barrier(&inner[1]))
-                        || (barrier(&inner[0]) && is_test_support_feature(&inner[1])))
+                let mut items = inner.iter();
+                match (items.next(), items.next(), items.next()) {
+                    (Some(first), Some(second), None) => {
+                        (is_test_support_feature(first) && barrier(second))
+                            || (barrier(first) && is_test_support_feature(second))
+                    }
+                    _ => false,
+                }
             }),
         _ => false,
     }

@@ -677,7 +677,7 @@ It checks the rules the crates of the workspace keep between them:
 Dependencies of every kind are looked at, normal, build and development: a test that
 reaches up one layer couples two crates as surely as the library does.
 
-The one exception is the dependency of tests of a crate on itself that turns on its option
+The one exception to the rule of cycles is the dependency of tests of a crate on itself that turns on its option
 `test-support` and nothing else, written with the crate's own name, never renamed:
 
 ```toml
