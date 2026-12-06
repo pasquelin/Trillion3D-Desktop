@@ -31,7 +31,9 @@ use core::ops::Range;
 use crate::change::WorldVersion;
 use crate::change::marks::WORD_ROWS;
 use crate::entity::EntityHandle;
-use crate::query::access::{ONE_TYPE, RowAccess, absent_as_none, declare_one, first, rank_bit};
+use crate::query::access::{
+    ONE_TYPE, RowAccess, absent_as_none, declare_one, first, rank_bit, row_as_walk_chunk,
+};
 use crate::query::fetch::{
     ChunkAt, DataKey, ExclusiveChunk, MetaView, SharedChunk, TypedColumn, TypedStore,
 };
@@ -406,28 +408,8 @@ impl<T: Component> RowAccess for Switch<T> {
         SwitchRow { meta, row }
     }
 
-    fn finish(_chunks: &Self::Chunks<'_>, _version: u64, _first: usize, _changed: &mut u64) {}
-
-    // The row of a handle is the chunk of a walk. Written out, for an associated type has no
-    // default in stable Rust.
-    fn row_chunks<'s>(
-        stores: &'s [TypedStore<'_>],
-        at: ChunkAt,
-        _entity: EntityHandle,
-    ) -> Result<Self::RowChunks<'s>, EcsError> {
-        Self::chunks_at(stores, at)
-    }
-
-    fn row_item<'r>(
-        chunks: &'r mut Self::RowChunks<'_>,
-        row: usize,
-        entity: EntityHandle,
-        version: u64,
-    ) -> Self::Item<'r> {
-        Self::item(chunks, row, entity, version)
-    }
-
-    fn row_finish(_: &Self::RowChunks<'_>, _version: u64, _first: usize, _changed: &mut u64) {}
+    // The row of a handle is the chunk of a walk.
+    row_as_walk_chunk!(read);
 
     fn read<'q>(
         stores: &'q [TypedStore<'_>],
@@ -515,28 +497,8 @@ impl<T: Component> RowAccess for SwitchMut<T> {
         }
     }
 
-    // The row of a handle is the chunk of a walk. Written out, for an associated type has no
-    // default in stable Rust.
-    fn row_chunks<'s>(
-        stores: &'s [TypedStore<'_>],
-        at: ChunkAt,
-        _entity: EntityHandle,
-    ) -> Result<Self::RowChunks<'s>, EcsError> {
-        Self::chunks_at(stores, at)
-    }
-
-    fn row_item<'r>(
-        chunks: &'r mut Self::RowChunks<'_>,
-        row: usize,
-        entity: EntityHandle,
-        version: u64,
-    ) -> Self::Item<'r> {
-        Self::item(chunks, row, entity, version)
-    }
-
-    fn row_finish(chunks: &Self::RowChunks<'_>, version: u64, first: usize, changed: &mut u64) {
-        Self::finish(chunks, version, first, changed);
-    }
+    // The row of a handle is the chunk of a walk.
+    row_as_walk_chunk!(write);
 
     fn read<'q>(
         stores: &'q [TypedStore<'_>],

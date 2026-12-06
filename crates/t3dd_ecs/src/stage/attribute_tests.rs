@@ -14,7 +14,7 @@ use crate::query::{AccessMode, Query};
 use crate::registry::decl::{Component, ComponentSet};
 use crate::registry::error::EcsError;
 use crate::registry::frozen::TypeRegistry;
-use crate::registry::rules::{EcsFacts, EcsRules};
+use crate::registry::rules::small_page_rules;
 use crate::resource::ResourceSet;
 use crate::stage::need::{NeedBuild, NeedPlan, RunCtx, SystemNeed, WakeAt};
 use crate::stage::node::{StageNode, StageTask};
@@ -102,22 +102,6 @@ fn doze(_door: Door, mut wake: WakeAt<'_>, _places: Query<'_, &Position>) -> Res
     Ok(())
 }
 
-/// The rules of the tests: chunks of one page.
-fn rules() -> EcsRules {
-    let mut rules = EcsRules::with_rules(EcsFacts {
-        l1d_bytes: Some(32 * 1024),
-        page_bytes: 4 * 1024,
-        allowed_bytes: 1 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 1 << 29,
-        max_backlog_ticks: 16,
-        step_nanos: 8_333_333,
-    });
-    rules.chunk_target_bytes = Some(rules.facts.page_bytes);
-    rules.chunk_min_rows = 1;
-    rules
-}
-
 /// A world of the places of the tests, of chunks of one page, `count` entities in it, the even
 /// ones predicted here; the lamp shut.
 fn world(count: u32) -> Result<World, EcsError> {
@@ -125,7 +109,7 @@ fn world(count: u32) -> Result<World, EcsError> {
     registry.declare(&GATE);
     registry.declare_resources(&GATE_RESOURCES);
     let types = registry.freeze()?;
-    let mut world = World::new(&types, &rules())?;
+    let mut world = World::new(&types, &small_page_rules())?;
     world.insert_resource(Lamp { open: false })?;
     let switch = types.key_of::<Predicted>().ok_or(EcsError::UnknownType)?;
     for at in 0..count {

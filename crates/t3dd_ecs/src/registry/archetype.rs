@@ -20,7 +20,7 @@ pub(crate) struct Archetype {
     bits: BitSet,
     /// The dense types, in the order of their stable names: the order of the fingerprints.
     by_name: Box<[ComponentKey]>,
-    /// The types that have a column (of a size, or with a switch).
+    /// The types that have a column (of a size, or with a switch), sorted by key.
     columns: Box<[ComponentKey]>,
     /// The rows of a chunk: a power of two, chosen at the creation of the archetype.
     rows_per_chunk: u32,
@@ -317,7 +317,7 @@ mod tests {
     use super::*;
     use crate::registry::decl::ComponentSet;
     use crate::registry::frozen::TypeRegistry;
-    use crate::registry::rules::EcsFacts;
+    use crate::registry::rules::test_facts;
 
     #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]
     #[reflect(name = "graph.mark0")]
@@ -338,15 +338,7 @@ mod tests {
         let mut registry = TypeRegistry::new();
         registry.declare(&MARKS);
         let types = registry.freeze()?;
-        let rules = EcsRules::with_rules(EcsFacts {
-            l1d_bytes: Some(128 * 1024),
-            page_bytes: 4 * 1024,
-            allowed_bytes: 16 << 30,
-            returns_to_system: true,
-            memory_budget_bytes: 8 << 30,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        });
+        let rules = EcsRules::with_rules(test_facts());
         let keys: Vec<ComponentKey> = types.keys().collect();
         let mut graph = ArchetypeGraph::new(&types, &rules)?;
         // Each set of the three types: eight archetypes, the empty one first.

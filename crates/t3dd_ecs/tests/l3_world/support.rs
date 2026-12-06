@@ -1,9 +1,12 @@
 //! The types and the worlds the tests share: components written by hand, as the derivation
 //! will write them, in two modules (`test` and `extra`).
 
+#[path = "../common/read_value.rs"]
+mod read_value;
 #[path = "../common/type_key.rs"]
 mod type_key;
 
+pub use read_value::read;
 use t3dd_ecs::{
     BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
     EntityHandle, FrozenTypes, GroupKey, OnTargetDestroyed, RelationDecl, RelationOrder,

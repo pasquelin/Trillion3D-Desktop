@@ -108,7 +108,9 @@ pub trait RowAccess {
         version: u64,
     ) -> Self::Item<'r>;
     /// The end of the walk of the chunks: the bit `first + rank` of `changed` set for each
-    /// type written that changed a row.
+    /// type written that changed a row. Nothing to do for a type only read, but written by
+    /// every access all the same (the form `unwritten` of `row_as_walk_chunk!` for those that
+    /// only read): a write that forgot it would lose its marks without a word.
     #[doc(hidden)]
     fn finish(chunks: &Self::Chunks<'_>, version: u64, first: usize, changed: &mut u64);
     /// What a row taken by its handle to write (`Query::get_mut`) borrows: the chunks of a
@@ -131,7 +133,7 @@ pub trait RowAccess {
         entity: EntityHandle,
         version: u64,
     ) -> Self::Item<'r>;
-    /// The end of the write of the row, as `finish`.
+    /// The end of the write of the row, as `finish`, and written by every access as it.
     #[doc(hidden)]
     fn row_finish(chunks: &Self::RowChunks<'_>, version: u64, first: usize, changed: &mut u64);
     /// The row `row` of the chunk `at`, of the entity `entity`, read by its handle.
@@ -210,6 +212,57 @@ fn keyed_row<T: Reflected>(keyed: &dyn KeyedColumn, entity: EntityHandle) -> Res
         .ok_or(EcsError::NoComponent)
 }
 
+/// The row of a handle taken from the chunk of a walk, for an access whose `RowChunks` are its
+/// `Chunks`: `row_chunks` and `row_item` are those of the walk; for the form `write`,
+/// `row_finish` too; for the form `read`, the ends `finish` and `row_finish` of an access that
+/// only reads, which mark nothing. The form `unwritten` writes those two ends alone, for an
+/// access that only reads but takes its row its own way. Written by a macro, for an associated
+/// type has no default in stable Rust, and the two ends have none, so that no write forgets
+/// its marks.
+macro_rules! row_as_walk_chunk {
+    (unwritten) => {
+        fn finish(_chunks: &Self::Chunks<'_>, _version: u64, _first: usize, _changed: &mut u64) {}
+
+        fn row_finish(
+            _chunks: &Self::RowChunks<'_>,
+            _version: u64,
+            _first: usize,
+            _changed: &mut u64,
+        ) {
+        }
+    };
+    (read) => {
+        row_as_walk_chunk!(rows);
+        row_as_walk_chunk!(unwritten);
+    };
+    (write) => {
+        row_as_walk_chunk!(rows);
+
+        fn row_finish(chunks: &Self::RowChunks<'_>, version: u64, first: usize, changed: &mut u64) {
+            Self::finish(chunks, version, first, changed);
+        }
+    };
+    (rows) => {
+        fn row_chunks<'s>(
+            stores: &'s [TypedStore<'_>],
+            at: ChunkAt,
+            _entity: EntityHandle,
+        ) -> Result<Self::RowChunks<'s>, EcsError> {
+            Self::chunks_at(stores, at)
+        }
+
+        fn row_item<'r>(
+            chunks: &'r mut Self::RowChunks<'_>,
+            row: usize,
+            entity: EntityHandle,
+            version: u64,
+        ) -> Self::Item<'r> {
+            Self::item(chunks, row, entity, version)
+        }
+    };
+}
+pub(crate) use row_as_walk_chunk;
+
 /// Fixed (structure): the types one component of a query names, its own, whatever the access
 /// (read, write, optional read, or its switch).
 pub(crate) const ONE_TYPE: usize = 1;
@@ -268,7 +321,7 @@ impl<T: Component> RowAccess for &T {
         &chunks.chunk.rows()[row]
     }
 
-    fn finish(_chunks: &Self::Chunks<'_>, _version: u64, _first: usize, _changed: &mut u64) {}
+    row_as_walk_chunk!(unwritten);
 
     fn row_chunks<'s>(
         stores: &'s [TypedStore<'_>],
@@ -296,8 +349,6 @@ impl<T: Component> RowAccess for &T {
             ReadChunk::Keyed(value) => value,
         }
     }
-
-    fn row_finish(_: &Self::RowChunks<'_>, _version: u64, _first: usize, _changed: &mut u64) {}
 
     fn read<'q>(
         stores: &'q [TypedStore<'_>],
@@ -384,28 +435,8 @@ impl<T: Component> RowAccess for &mut T {
         }
     }
 
-    // The row of a handle is the chunk of a walk: a type written is never keyed. Written out,
-    // for an associated type has no default in stable Rust.
-    fn row_chunks<'s>(
-        stores: &'s [TypedStore<'_>],
-        at: ChunkAt,
-        _entity: EntityHandle,
-    ) -> Result<Self::RowChunks<'s>, EcsError> {
-        Self::chunks_at(stores, at)
-    }
-
-    fn row_item<'r>(
-        chunks: &'r mut Self::RowChunks<'_>,
-        row: usize,
-        entity: EntityHandle,
-        version: u64,
-    ) -> Self::Item<'r> {
-        Self::item(chunks, row, entity, version)
-    }
-
-    fn row_finish(chunks: &Self::RowChunks<'_>, version: u64, first: usize, changed: &mut u64) {
-        Self::finish(chunks, version, first, changed);
-    }
+    // The row of a handle is the chunk of a walk: a type written is never keyed.
+    row_as_walk_chunk!(write);
 
     fn read<'q>(
         stores: &'q [TypedStore<'_>],
@@ -491,28 +522,9 @@ impl<T: Component> RowAccess for Option<&T> {
         }
     }
 
-    fn finish(_chunks: &Self::Chunks<'_>, _version: u64, _first: usize, _changed: &mut u64) {}
-
     // The row of a handle is the chunk of a walk: a keyed type is found by the entity there
-    // too. Written out, for an associated type has no default in stable Rust.
-    fn row_chunks<'s>(
-        stores: &'s [TypedStore<'_>],
-        at: ChunkAt,
-        _entity: EntityHandle,
-    ) -> Result<Self::RowChunks<'s>, EcsError> {
-        Self::chunks_at(stores, at)
-    }
-
-    fn row_item<'r>(
-        chunks: &'r mut Self::RowChunks<'_>,
-        row: usize,
-        entity: EntityHandle,
-        version: u64,
-    ) -> Self::Item<'r> {
-        Self::item(chunks, row, entity, version)
-    }
-
-    fn row_finish(_: &Self::RowChunks<'_>, _version: u64, _first: usize, _changed: &mut u64) {}
+    // too.
+    row_as_walk_chunk!(read);
 
     fn read<'q>(
         stores: &'q [TypedStore<'_>],

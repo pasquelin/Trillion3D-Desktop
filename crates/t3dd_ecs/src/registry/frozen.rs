@@ -666,9 +666,10 @@ mod tests {
         NameRule, ReflectError, ReflectReader, TextSpan, UnknownFields, ValueEvent, value_as,
     };
 
+    use crate::registry::rules::test_facts;
     use crate::{
-        Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, ReflectedValues,
-        TypeRegistry, World,
+        Component, ComponentDecl, ComponentSet, EcsError, EcsRules, ReflectedValues, TypeRegistry,
+        World,
     };
 
     /// A light: a reach without a range, a level within one.
@@ -693,15 +694,7 @@ mod tests {
     fn glow_world() -> Result<World, EcsError> {
         let mut registry = TypeRegistry::new();
         registry.declare(&GLOW_TYPES);
-        let facts = EcsFacts {
-            l1d_bytes: Some(128 * 1024),
-            page_bytes: 4 * 1024,
-            allowed_bytes: 16 << 30,
-            returns_to_system: true,
-            memory_budget_bytes: 8 << 30,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        };
+        let facts = test_facts();
         World::new(&registry.freeze()?, &EcsRules::with_rules(facts))
     }
 

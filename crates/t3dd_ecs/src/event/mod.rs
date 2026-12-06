@@ -18,9 +18,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 
-use crate::change::marks::{WORD_ROWS, bit_rank};
-use crate::deferred::DeferredWriter;
+use crate::change::marks::{WORD_BITS, WordBits};
 use crate::deferred::lanes::{Op, Record};
+use crate::deferred::{DeferredWriter, HeldEvents};
 use crate::entity::world::{StorageShare, World};
 use crate::registry::error::{EcsError, RekeyRefusal};
 use crate::registry::{KeyMap, KeyTable};
@@ -654,17 +654,17 @@ pub(crate) struct EventCells {
     turned: AtomicU64,
 }
 
-/// The marks of `rings` rings, none set: a bit each, `WORD_ROWS` to a word.
+/// The marks of `rings` rings, none set: a bit each, `WORD_BITS` to a word.
 fn turning_marks(rings: usize) -> Box<[AtomicU64]> {
-    (0..rings.div_ceil(WORD_ROWS))
+    (0..rings.div_ceil(WORD_BITS))
         .map(|_| AtomicU64::new(0))
         .collect()
 }
 
 /// The word of `marks` that holds the mark of the ring `at`, and its bit in the word.
 fn turning_bit(marks: &[AtomicU64], at: usize) -> Option<(&AtomicU64, u64)> {
-    let word = marks.get(at / WORD_ROWS)?;
-    Some((word, 1_u64 << (at % WORD_ROWS)))
+    let word = marks.get(at / WORD_BITS)?;
+    Some((word, 1_u64 << (at % WORD_BITS)))
 }
 
 /// Sets the mark of the ring `at` in `marks`, written only if it is not set yet.
@@ -774,12 +774,9 @@ impl EventCells {
     /// none.
     pub(crate) fn next_step(&self) {
         for (at, word) in self.turning.iter().enumerate() {
-            let mut bits = word.load(Ordering::Relaxed);
             let mut done = 0_u64;
-            while bits != 0 {
-                let low = bit_rank(bits);
-                bits &= bits - 1;
-                let index = at * WORD_ROWS + low;
+            for low in WordBits::new(word.load(Ordering::Relaxed), 0) {
+                let index = at * WORD_BITS + low;
                 let Some(ring) = self.rings.get(index) else {
                     continue;
                 };
@@ -987,24 +984,34 @@ impl<E: Event> EventInbox<'_, E> {
 }
 
 /// What a system emits events through: its deferred writer, so that its events keep the key
-/// of order of its changes.
+/// of order of its changes. It keeps the key of `E`, found once, and the queue of `E` in the
+/// lane, borrowed at the first event and given back with the outbox.
 pub struct EventOutbox<'a, 'w, E> {
     writer: &'a mut DeferredWriter<'w>,
-    _event: PhantomData<fn() -> E>,
+    key: Option<EventKey>,
+    queue: Option<HeldEvents<'w, E>>,
 }
 
 impl<'a, 'w, E: Event> EventOutbox<'a, 'w, E> {
     /// The outbox of `writer`.
     pub fn new(writer: &'a mut DeferredWriter<'w>) -> Self {
+        let key = writer.event_key::<E>();
+        Self::with_key(writer, key)
+    }
+
+    /// The outbox of `writer`, for the key `key` of `E` already found (`None`: every event
+    /// refused).
+    pub(crate) fn with_key(writer: &'a mut DeferredWriter<'w>, key: Option<EventKey>) -> Self {
         Self {
             writer,
-            _event: PhantomData,
+            key,
+            queue: None,
         }
     }
 
     /// Emits `value`.
     pub fn send(&mut self, value: E) {
-        self.writer.emit(value);
+        self.writer.emit_held(self.key, &mut self.queue, value);
     }
 }
 
@@ -1149,7 +1156,7 @@ mod tests {
     use crate::change::{NodeSet, VersionRange, WorldVersion};
     use crate::deferred::SystemId;
     use crate::registry::frozen::TypeRegistry;
-    use crate::registry::rules::{EcsFacts, EcsRules};
+    use crate::registry::rules::{EcsRules, small_test_facts};
     use crate::resource::ResourceSet;
 
     /// An event of the tests.
@@ -1276,15 +1283,7 @@ mod tests {
     /// A world of the events of the tests.
     fn world() -> Result<World, EcsError> {
         let types = types_of(&UNIT_EVENTS)?;
-        let rules = EcsRules::with_rules(EcsFacts {
-            l1d_bytes: Some(32 * 1024),
-            page_bytes: 4 * 1024,
-            allowed_bytes: 1 << 30,
-            returns_to_system: true,
-            memory_budget_bytes: 1 << 29,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        });
+        let rules = EcsRules::with_rules(small_test_facts());
         World::new(&types, &rules)
     }
 
@@ -1318,6 +1317,60 @@ mod tests {
             .event_inbox::<Tock>(tocks)?
             .for_each(|tock| heard.push(tock.0));
         assert_eq!(heard, [7]);
+        Ok(())
+    }
+
+    /// Whether the queue of the events of `E` in the first lane of `writer` is borrowed.
+    fn events_held<E: Event>(world: &World, writer: crate::WriterId) -> Result<bool, EcsError> {
+        let key = world
+            .types()
+            .events()
+            .key_of::<E>()
+            .ok_or(EcsError::UnknownType)?;
+        let table = world
+            .cells
+            .deferred
+            .writers
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)?;
+        let lane = table.live(writer)?.lanes.first().ok_or(EcsError::Full)?;
+        let cell = lane.events.get(key.index()).ok_or(EcsError::UnknownType)?;
+        Ok(cell.try_borrow().is_err())
+    }
+
+    /// An outbox searches the key of its type once, at its construction, and borrows its queue
+    /// in the lane once, at its first event, until it is dropped: an outbox given a key that
+    /// names no type refuses its events, where a search at each event would find the key of
+    /// `Tick`; and the events of an outbox all arrive, in their order.
+    #[test]
+    fn an_outbox_keeps_its_key_and_its_queue() -> Result<(), EcsError> {
+        let mut world = world()?;
+        let ticks = world.add_event_reader::<Tick>("unit.ticks")?;
+        let writer = world.add_writer(SystemId(NodeRank(1)))?;
+        world.begin_writes(writer, 1)?;
+        let mut held = Vec::new();
+        world.cells.write_deferred(writer, 0, 0, &mut |deferred| {
+            let mut lost = EventOutbox::<Tick>::with_key(deferred, Some(EventKey(u16::MAX)));
+            lost.send(Tick(9));
+            drop(lost);
+            let mut outbox = EventOutbox::<Tick>::new(deferred);
+            held.push(events_held::<Tick>(&world, writer));
+            outbox.send(Tick(1));
+            held.push(events_held::<Tick>(&world, writer));
+            outbox.send(Tick(2));
+            drop(outbox);
+            held.push(events_held::<Tick>(&world, writer));
+        })?;
+        assert_eq!(
+            held.into_iter().collect::<Result<Vec<_>, _>>()?,
+            [false, true, false]
+        );
+        assert_eq!(world.write_queued_now()?.refused, 1);
+        let mut seen = Vec::new();
+        world
+            .event_inbox::<Tick>(ticks)?
+            .for_each(|tick| seen.push(tick.0));
+        assert_eq!(seen, [1, 2]);
         Ok(())
     }
 

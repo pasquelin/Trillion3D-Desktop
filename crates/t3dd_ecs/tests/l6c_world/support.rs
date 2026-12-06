@@ -659,8 +659,7 @@ pub fn world() -> Result<World, EcsError> {
 
 /// A world of the types of `modules`, its chunks of a page of the machine.
 pub fn world_of(modules: &Modules<'_>) -> Result<World, EcsError> {
-    let page = crate::machine::rules().facts.page_bytes;
-    World::new(&types(modules)?, &crate::machine::rules_with_chunk(page, 1))
+    World::new(&types(modules)?, &crate::page_rules::page_rules())
 }
 
 /// The rows of `T` a query of the world walks.
