@@ -18,7 +18,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 
-use crate::change::marks::{WORD_BITS, bit_rank};
+use crate::change::marks::{WORD_BITS, WordBits};
 use crate::deferred::lanes::{Op, Record};
 use crate::deferred::{DeferredWriter, HeldEvents};
 use crate::entity::world::{StorageShare, World};
@@ -774,11 +774,8 @@ impl EventCells {
     /// none.
     pub(crate) fn next_step(&self) {
         for (at, word) in self.turning.iter().enumerate() {
-            let mut bits = word.load(Ordering::Relaxed);
             let mut done = 0_u64;
-            while bits != 0 {
-                let low = bit_rank(bits);
-                bits &= bits - 1;
+            for low in WordBits::new(word.load(Ordering::Relaxed), 0) {
                 let index = at * WORD_BITS + low;
                 let Some(ring) = self.rings.get(index) else {
                     continue;
