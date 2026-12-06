@@ -6,12 +6,19 @@
 //! said to the host once its graph of steps is installed; the values of `task.*` the sink of the
 //! foundation deposits applied by a job of the background, at most one in flight, never during
 //! the stop. The conductor reads one atomic word per cycle where the main track is at home.
+//!
+//! The board knows when the host is lent (amendment 35 point 2): a bit raised meanwhile wakes
+//! nobody, the lot out waking the conductor at its return. A compilation always ends with an
+//! end the facade reads; an application of `task.*` holds one state shared with the facade and
+//! the stop; a post the scheduler refuses for a full shelf is posted again after
+//! `engine.post_retry_us` by a timer of the scheduler, without a lot (point 3).
 
 use std::num::{NonZeroU32, NonZeroUsize};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread::Thread;
 
-use t3dd_base::{ErrorCode, MonotonicClock, TrackId};
+use t3dd_base::{ErrorCode, MonotonicClock, Nanos, TrackId};
 use t3dd_collections::BoundedQueue;
 use t3dd_command::Registry;
 use t3dd_ecs::AuthorityCheck;
@@ -21,21 +28,38 @@ use t3dd_frame::step::StepTemplate;
 use t3dd_frame::track::FrameError;
 use t3dd_module::{GraphRecipe, ModuleBoard, ModuleDemand, ModuleHost};
 use t3dd_settings::{FactSet, SettingsEntry};
-use t3dd_tasks::{Band, GraphCompiler, Scheduler, TaskHandle, TaskTraits};
+use t3dd_tasks::{
+    Band, GraphCompiler, Scheduler, SchedulerControl, TaskContext, TaskError, TaskHandle, TaskKind,
+    TaskPayload, TaskTraits, TimerHandle, TimerSpec,
+};
 use t3dd_topology::CpuTopology;
 
 use super::pressure::PressureTimer;
 use super::sink::TaskValues;
 use super::world::MAIN_BOUNDARY;
+use crate::settings::FACADE_MODULE;
 
 /// Fixed (structure): one place in each passage between the threads (point 123): one set of
 /// graphs in flight, the last values of `task.*` win.
 const ONE_PLACE: NonZeroUsize = NonZeroUsize::MIN;
 
-/// A set of graphs compiled in the background: its generation, and the graphs or the refusal.
+/// How a compilation in the background ended: always one of these, which the facade reads at
+/// the next lot (`core.md` amendment 35 point 3 (d)).
+pub(crate) enum CompileEnd {
+    /// The graphs of the recipe.
+    Graphs(CompiledTrackGraphs),
+    /// The compilation was refused, or panicked (`task.job_panicked`): the generation is said
+    /// failed to the host.
+    Refused(ErrorCode),
+    /// Nothing to compile: the place of the recipe was empty, or its recipe not above the
+    /// generation in force, given back.
+    Nothing,
+}
+
+/// A set of graphs compiled in the background: its generation, and how it ended.
 pub(crate) struct Compiled {
     generation: u64,
-    graphs: Result<CompiledTrackGraphs, FrameError>,
+    end: CompileEnd,
 }
 
 /// What a lot of the main track carried of the graphs: their generation, and whether they are
@@ -70,11 +94,287 @@ impl RecipeCompiler {
     }
 }
 
-/// The end of an application of `task.*`: set by its job, which then wakes the thread of the
-/// facade, the one that may wait for it at the stop.
-struct AppliedFlag {
-    ended: AtomicBool,
-    facade: std::thread::Thread,
+/// The compilation of a recipe of the modules, posted as a job of the background: it takes the
+/// recipe itself, so that a post refused leaves the recipe on the board.
+struct CompileJob {
+    recipes: Arc<RecipeCompiler>,
+    board: Arc<ModuleBoard>,
+    out: Arc<BoundedQueue<Compiled>>,
+    /// For the tests: the work panics once the recipe is taken.
+    #[cfg(test)]
+    panics: bool,
+}
+
+/// What a compilation holds while it runs: at whatever end — its end, or a panic that unwinds —
+/// the recipe still held goes back to the board, the end is posted (a recipe taken and no end
+/// written: `task.job_panicked`), and `COMPILED` is raised.
+struct CompileHold<'a> {
+    job: &'a CompileJob,
+    recipe: Option<GraphRecipe>,
+    generation: Option<u64>,
+    end: Option<CompileEnd>,
+}
+
+impl Drop for CompileHold<'_> {
+    fn drop(&mut self) {
+        let board = &self.job.board;
+        if let Some(recipe) = self.recipe.take() {
+            board.give_recipe_back(recipe);
+        }
+        let end = self.end.take().unwrap_or(match self.generation {
+            Some(_) => CompileEnd::Refused(t3dd_tasks::codes::JOB_PANICKED),
+            None => CompileEnd::Nothing,
+        });
+        let compiled = Compiled {
+            generation: self.generation.unwrap_or(0),
+            end,
+        };
+        // One compilation in flight: its place is free. Were it not, the last end wins.
+        if let Err(refused) = self.job.out.push(compiled) {
+            let _older = self.job.out.pop();
+            let _ = self.job.out.push(refused);
+        }
+        board.raise(ModuleDemand::COMPILED);
+    }
+}
+
+/// The body of a compilation: the recipe taken; none, nothing; one not above the generation in
+/// force, given back, nothing; otherwise compiled, then given back with its end.
+fn compile_body(job: CompileJob) {
+    let mut hold = CompileHold {
+        job: &job,
+        recipe: None,
+        generation: None,
+        end: None,
+    };
+    let Some(recipe) = job.board.take_recipe() else {
+        hold.end = Some(CompileEnd::Nothing);
+        return;
+    };
+    let generation = recipe.generation();
+    hold.generation = Some(generation);
+    let recipe = hold.recipe.insert(recipe);
+    #[cfg(test)]
+    assert!(!job.panics, "the trial compilation panics");
+    if generation <= job.board.generation_in_force() {
+        // Out of date: given back by the hold, with nothing.
+        hold.end = Some(CompileEnd::Nothing);
+        return;
+    }
+    let end = match job.recipes.compile(recipe) {
+        Ok(graphs) => CompileEnd::Graphs(graphs),
+        Err(refused) => CompileEnd::Refused(refused.code),
+    };
+    hold.end = Some(end);
+}
+
+/// Fixed (format): no application of `task.*` holds the state.
+const IDLE: u8 = 0;
+/// Fixed (format): an application of `task.*` holds the state.
+const RUNNING: u8 = 1;
+/// Fixed (format): the stop took the state; nothing takes it again.
+const STOPPED: u8 = 2;
+
+/// What the facade, the jobs that apply `task.*` and the stop share, made once with the facade
+/// (`core.md` amendment 35 point 3 (c)): one state, at most one application in flight, the stop
+/// that waits for it.
+pub(crate) struct TaskApplying {
+    state: AtomicU8,
+    /// The stop waits: a job that gives the state back wakes `stopper`.
+    stop_waits: AtomicBool,
+    /// The thread of the stop.
+    stopper: OnceLock<Thread>,
+}
+
+impl TaskApplying {
+    fn new() -> Self {
+        Self {
+            state: AtomicU8::new(IDLE),
+            stop_waits: AtomicBool::new(false),
+            stopper: OnceLock::new(),
+        }
+    }
+
+    /// The facade's side, at the return of a lot: the state first, then the bit. Whether an
+    /// application is to be posted, the state held.
+    fn begin(&self, board: &ModuleBoard) -> bool {
+        if !self.take_state() {
+            // Another holds it, and reads the bit again once it gives it back; or the stop.
+            return false;
+        }
+        if !board.take(ModuleDemand::TASK_VALUES) {
+            self.state.store(IDLE, Ordering::SeqCst);
+            return false;
+        }
+        true
+    }
+
+    /// Takes the state from rest: whether it was at rest.
+    fn take_state(&self) -> bool {
+        self.state
+            .compare_exchange(IDLE, RUNNING, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    /// Gives the state back: at rest, then the thread of the stop woken when it waits.
+    fn give_back(&self) {
+        self.state.store(IDLE, Ordering::SeqCst);
+        if self.stop_waits.load(Ordering::SeqCst)
+            && let Some(stopper) = self.stopper.get()
+        {
+            stopper.unpark();
+        }
+    }
+
+    /// The stop: the state taken from rest once and for all, the calling thread parked between
+    /// two tries, woken by the job that gives the state back. Nothing applies after it.
+    fn stop(&self) {
+        let _ = self.stopper.set(std::thread::current());
+        self.stop_waits.store(true, Ordering::SeqCst);
+        loop {
+            match self
+                .state
+                .compare_exchange(IDLE, STOPPED, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) | Err(STOPPED) => return,
+                Err(_) => std::thread::park(),
+            }
+        }
+    }
+}
+
+/// The application of the values of `task.*`, posted as a job of the background.
+struct ApplyJob {
+    values: Arc<TaskValues>,
+    control: SchedulerControl,
+    topology: CpuTopology,
+    applying: Arc<TaskApplying>,
+    board: Arc<ModuleBoard>,
+    /// For the tests: what replaces the application, and what runs between the state given back
+    /// and the bit read again.
+    #[cfg(test)]
+    trial: Option<Arc<tests::ApplyTrial>>,
+}
+
+impl ApplyJob {
+    /// Applies `config` to the scheduler; a refusal is said, the configuration kept.
+    fn apply(&self, config: &t3dd_tasks::SchedulerConfig) {
+        #[cfg(test)]
+        if let Some(trial) = &self.trial {
+            trial.apply(config);
+            return;
+        }
+        if let Err(refused) = self.control.apply(config, &self.topology) {
+            t3dd_journal::journal!(
+                warn,
+                "engine",
+                "the scheduler kept its configuration: {}",
+                refused.to_string()
+            );
+        }
+    }
+}
+
+/// The state held by a job that applies `task.*`: at whatever end — its end, or a panic that
+/// unwinds —, given back while held.
+struct StateHeld<'a> {
+    applying: &'a TaskApplying,
+    held: bool,
+}
+
+impl StateHeld<'_> {
+    fn give_back(&mut self) {
+        self.held = false;
+        self.applying.give_back();
+    }
+}
+
+impl Drop for StateHeld<'_> {
+    fn drop(&mut self) {
+        if self.held {
+            self.applying.give_back();
+        }
+    }
+}
+
+/// The body of an application of `task.*`, the state held: the newest values applied; the
+/// state given back first, then the bit read again; up, the state taken again and the bit
+/// taken, and again.
+fn apply_body(job: ApplyJob) {
+    let mut state = StateHeld {
+        applying: &job.applying,
+        held: true,
+    };
+    'apply: loop {
+        if let Some(config) = job.values.take() {
+            job.apply(&config);
+        }
+        loop {
+            state.give_back();
+            #[cfg(test)]
+            if let Some(trial) = &job.trial {
+                trial.between();
+            }
+            if !job.board.demand().contains(ModuleDemand::TASK_VALUES) {
+                return;
+            }
+            if !job.applying.take_state() {
+                return;
+            }
+            state.held = true;
+            if job.board.take(ModuleDemand::TASK_VALUES) {
+                continue 'apply;
+            }
+        }
+    }
+}
+
+/// The task of the timer of the post again.
+static POST_RETRY: TaskKind = TaskKind {
+    name: "engine.post_retry",
+    run: post_retry_due,
+};
+
+/// The mark of the post again of the facade of the host that runs a conductor: taken by the task
+/// of its timer, the start and the stop of the facade, never a thread of the frame. One facade
+/// per process (`core.md` amendment 25 point 205).
+static RETRY: Mutex<Option<Arc<RetryMark>>> = Mutex::new(None);
+
+/// Whether a timer of the post again is armed, and the board its task raises.
+pub(crate) struct RetryMark {
+    armed: AtomicBool,
+    board: Arc<ModuleBoard>,
+}
+
+/// The body of `POST_RETRY`: the mark lowered, then the work raised, which wakes the conductor;
+/// the return of its lot posts again what waits.
+fn post_retry_due(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    let cell = RETRY.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(mark) = cell.as_ref() {
+        mark.armed.store(false, Ordering::SeqCst);
+        mark.board.raise(ModuleDemand::WORK);
+    }
+}
+
+/// What a refusal of the scheduler to take a job of the facade means.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    /// A shelf or a reserve full, which the workers empty: posted again later.
+    Passing,
+    /// No worker can take it here: not posted again; what waits goes with the next change.
+    Final,
+    /// The scheduler stops: the stop follows.
+    Stopping,
+}
+
+impl Refusal {
+    fn of(error: &TaskError) -> Self {
+        match error {
+            TaskError::QueueFull | TaskError::PoolFull => Self::Passing,
+            TaskError::Stopping => Self::Stopping,
+            _ => Self::Final,
+        }
+    }
 }
 
 /// The facade's service source.
@@ -87,9 +387,9 @@ pub(crate) struct FacadeServices {
     pub(crate) main: Option<TrackId>,
     scheduler: Arc<Scheduler>,
     recipes: Arc<RecipeCompiler>,
-    /// The result of the compilation in flight, posted by its job.
+    /// The end of the compilation in flight, posted by its job.
     compiled: Arc<BoundedQueue<Compiled>>,
-    /// The compilation in flight.
+    /// The compilation in flight, until its end is taken.
     compiling: Option<TaskHandle>,
     /// The graphs the lot out carries.
     carried: Option<Carried>,
@@ -100,16 +400,29 @@ pub(crate) struct FacadeServices {
     /// The values of `task.*` the sink deposits, and the topology they are applied on.
     task_values: Arc<TaskValues>,
     topology: CpuTopology,
-    /// The application of `task.*` in flight: set once it ended.
-    applying: Option<Arc<AppliedFlag>>,
+    /// The state of the application of `task.*`, shared with its jobs.
+    applying: Arc<TaskApplying>,
     /// The stop began: no application of `task.*` is posted any more.
     stopping: bool,
     /// The timer of the reading of the pressure, and what the reading carries to node S3.
     pressure: PressureTimer,
+    /// The mark of the post again, shared with the cell of the process.
+    retry: Arc<RetryMark>,
+    /// The last timer of the post again armed: only for its disarm at the stop.
+    retry_timer: Option<TimerHandle>,
+    /// `engine.post_retry_us`, in nanoseconds, as the sink of the foundation deposits it.
+    retry_delay: Arc<AtomicU64>,
+    /// The timers of the post again refused since the last post accepted.
+    timers_refused: u32,
+    /// For the tests: the next posts and timers refused.
+    #[cfg(test)]
+    trial: tests::FacadeTrial,
 }
 
 impl FacadeServices {
-    /// The source of a host whose host of the modules is `host`, at home.
+    /// The source of a host whose host of the modules is `host`, at home; `retry_delay` the
+    /// delay of the post again, in nanoseconds, which the sink of the foundation follows. The
+    /// mark of the post again goes into the cell of the process.
     pub(crate) fn new(
         host: ModuleHost,
         scheduler: Arc<Scheduler>,
@@ -117,9 +430,23 @@ impl FacadeServices {
         task_values: Arc<TaskValues>,
         topology: CpuTopology,
         pressure: PressureTimer,
+        retry_delay: Arc<AtomicU64>,
     ) -> Self {
+        let board = host.board();
+        let retry = Arc::new(RetryMark {
+            armed: AtomicBool::new(false),
+            board: Arc::clone(&board),
+        });
+        {
+            let mut cell = RETRY.lock().unwrap_or_else(PoisonError::into_inner);
+            debug_assert!(
+                cell.is_none(),
+                "two facades live in one process: the mark of the post again is taken"
+            );
+            *cell = Some(Arc::clone(&retry));
+        }
         Self {
-            board: host.board(),
+            board,
             host: Some(Box::new(host)),
             main: None,
             scheduler,
@@ -131,9 +458,15 @@ impl FacadeServices {
             in_force: None,
             task_values,
             topology,
-            applying: None,
+            applying: Arc::new(TaskApplying::new()),
             stopping: false,
             pressure,
+            retry,
+            retry_timer: None,
+            retry_delay,
+            timers_refused: 0,
+            #[cfg(test)]
+            trial: tests::FacadeTrial::default(),
         }
     }
 
@@ -143,31 +476,48 @@ impl FacadeServices {
     }
 
     /// The stop began: no application of `task.*` is posted any more, and the one in flight is
-    /// awaited (point 162), off the frame, asleep until its job wakes this thread.
+    /// awaited (point 162), off the frame, asleep until its job gives the state back; the
+    /// reading of the pressure and the post again stopped.
     pub(crate) fn stop_applying(&mut self) {
         self.stopping = true;
         self.pressure.stop();
-        if let Some(applied) = self.applying.take() {
-            while !applied.ended.load(Ordering::Acquire) {
-                std::thread::park();
-            }
+        self.stop_retry();
+        self.applying.stop();
+    }
+
+    /// The timer of the post again disarmed — a timer fallen disarms to nothing — and the mark
+    /// taken from the cell of the process. Once is enough; again, nothing.
+    fn stop_retry(&mut self) {
+        if let Some(timer) = self.retry_timer.take() {
+            let _ = self.scheduler.disarm_timer(timer);
+        }
+        let mut cell = RETRY.lock().unwrap_or_else(PoisonError::into_inner);
+        if cell
+            .as_ref()
+            .is_some_and(|mark| Arc::ptr_eq(mark, &self.retry))
+        {
+            *cell = None;
         }
     }
 
-    /// Takes the result of a compilation, when one came: a refusal is said to the host, at home
-    /// before the lot; graphs not above the generation in force are dropped (point 227).
+    /// Takes the end of a compilation, when one came: the compilation is no longer in flight; a
+    /// refusal is said to the host, at home before the lot; graphs not above the generation in
+    /// force are dropped (point 227); nothing to compile, nothing.
     fn take_compiled(&mut self) -> Option<(Carried, Box<CompiledTrackGraphs>)> {
         let compiled = self.compiled.pop()?;
         self.compiling = None;
-        match compiled.graphs {
-            Err(refused) => {
+        match compiled.end {
+            CompileEnd::Refused(code) => {
                 if let Some(host) = self.host.as_mut() {
-                    host.graphs_refused(compiled.generation, refused.code);
+                    host.graphs_refused(compiled.generation, code);
                 }
                 None
             }
-            Ok(_) if compiled.generation <= self.board.generation_in_force() => None,
-            Ok(graphs) => Some((
+            CompileEnd::Nothing => None,
+            CompileEnd::Graphs(_) if compiled.generation <= self.board.generation_in_force() => {
+                None
+            }
+            CompileEnd::Graphs(graphs) => Some((
                 Carried {
                     generation: compiled.generation,
                     again: false,
@@ -177,114 +527,162 @@ impl FacadeServices {
         }
     }
 
-    /// Posts the compilation of the recipe node S3 built, when one waits and none is in flight;
-    /// a recipe not above the generation in force is given back at once.
+    /// Posts the compilation of the recipe node S3 built, when one waits and none is in flight:
+    /// its job takes the recipe, so that a post refused leaves it on the board.
     fn post_recipe(&mut self) {
         if self.compiling.is_some() || !self.board.take(ModuleDemand::RECIPE_READY) {
             return;
         }
-        let Some(recipe) = self.board.take_recipe() else {
-            return;
+        let job = CompileJob {
+            recipes: Arc::clone(&self.recipes),
+            board: Arc::clone(&self.board),
+            out: Arc::clone(&self.compiled),
+            #[cfg(test)]
+            panics: false,
         };
-        if recipe.generation() <= self.board.generation_in_force() {
-            self.board.give_recipe_back(recipe);
-            return;
-        }
-        let (recipes, board, out) = (
-            Arc::clone(&self.recipes),
-            Arc::clone(&self.board),
-            Arc::clone(&self.compiled),
-        );
-        let posted = self.scheduler.spawn_boxed(
-            Band::Service,
+        let posted = self.post(
             TaskTraits::default(),
-            Box::new(move |_context| {
-                let compiled = Compiled {
-                    generation: recipe.generation(),
-                    graphs: recipes.compile(&recipe),
-                };
-                board.give_recipe_back(recipe);
-                // The last result wins: one set is in flight.
-                if let Err(refused) = out.push(compiled) {
-                    let _older = out.pop();
-                    let _ = out.push(refused);
-                }
-                board.raise(ModuleDemand::COMPILED);
-            }),
+            Box::new(move |_context| compile_body(job)),
         );
         match posted {
-            Ok(handle) => self.compiling = Some(handle),
+            Ok(handle) => {
+                self.compiling = Some(handle);
+                self.timers_refused = 0;
+            }
             Err(refused) => {
-                // Asked again at the next return of a lot of the main track.
-                self.board.raise(ModuleDemand::RECIPE_READY);
-                t3dd_journal::journal!(
-                    warn,
-                    "engine",
-                    "the compilation of the graphs of the modules was not posted: {}",
-                    refused.to_string()
+                let refusal = Refusal::of(&refused);
+                if refusal == Refusal::Passing {
+                    self.board.raise(ModuleDemand::RECIPE_READY);
+                }
+                self.after_refusal(
+                    refusal,
+                    &refused,
+                    "the compilation of the graphs of the modules",
                 );
             }
         }
     }
 
     /// Posts the application of the values of `task.*` the sink deposited, at most one in flight,
-    /// never once the stop began.
+    /// never once the stop began: the state taken first, then the bit.
     fn post_task_values(&mut self) {
-        if self.stopping {
+        if self.stopping || !self.applying.begin(&self.board) {
             return;
         }
-        if self
-            .applying
-            .as_ref()
-            .is_some_and(|applied| !applied.ended.load(Ordering::Acquire))
-        {
-            return;
-        }
-        self.applying = None;
-        if !self.board.take(ModuleDemand::TASK_VALUES) {
-            return;
-        }
-        let applied = Arc::new(AppliedFlag {
-            ended: AtomicBool::new(false),
-            facade: std::thread::current(),
-        });
-        let (values, control, topology, ended) = (
-            Arc::clone(&self.task_values),
-            self.scheduler.control(),
-            self.topology.clone(),
-            Arc::clone(&applied),
-        );
-        let posted = self.scheduler.spawn_boxed(
-            Band::Service,
+        let job = ApplyJob {
+            values: Arc::clone(&self.task_values),
+            control: self.scheduler.control(),
+            topology: self.topology.clone(),
+            applying: Arc::clone(&self.applying),
+            board: Arc::clone(&self.board),
+            #[cfg(test)]
+            trial: self.trial.apply.clone(),
+        };
+        let posted = self.post(
             TaskTraits {
                 blocking: true,
                 ..TaskTraits::default()
             },
-            Box::new(move |_context| {
-                if let Some(config) = values.take()
-                    && let Err(refused) = control.apply(&config, &topology)
-                {
-                    t3dd_journal::journal!(
-                        warn,
-                        "engine",
-                        "the scheduler kept its configuration: {}",
-                        refused.to_string()
-                    );
-                }
-                ended.ended.store(true, Ordering::Release);
-                ended.facade.unpark();
-            }),
+            Box::new(move |_context| apply_body(job)),
         );
         match posted {
-            Ok(_) => self.applying = Some(applied),
+            Ok(_) => self.timers_refused = 0,
             Err(refused) => {
-                self.board.raise(ModuleDemand::TASK_VALUES);
+                let refusal = Refusal::of(&refused);
+                if refusal == Refusal::Passing {
+                    self.board.raise(ModuleDemand::TASK_VALUES);
+                }
+                self.applying.state.store(IDLE, Ordering::SeqCst);
+                self.after_refusal(refusal, &refused, "the values of task.*");
+            }
+        }
+    }
+
+    /// Posts `work` in the band of service.
+    fn post(
+        &mut self,
+        traits: TaskTraits,
+        work: Box<dyn FnOnce(&TaskContext<'_>) + Send>,
+    ) -> Result<TaskHandle, TaskError> {
+        #[cfg(test)]
+        if self.trial.refuse_post() {
+            drop(work);
+            return Err(TaskError::QueueFull);
+        }
+        self.scheduler.spawn_boxed(Band::Service, traits, work)
+    }
+
+    /// What follows a post refused: a passing refusal posted again after
+    /// `engine.post_retry_us`, without a lot; a final one said; the stop, nothing.
+    fn after_refusal(&mut self, refusal: Refusal, refused: &TaskError, what: &str) {
+        match refusal {
+            Refusal::Passing => {
                 t3dd_journal::journal!(
                     warn,
                     "engine",
-                    "the values of task.* were not posted: {}",
+                    "{} was not posted, posted again later: {}",
+                    what,
                     refused.to_string()
                 );
+                self.arm_retry();
+            }
+            Refusal::Final => t3dd_journal::journal!(
+                error,
+                "engine",
+                "{} was not posted, and is not posted again until the next change: {}",
+                what,
+                refused.to_string()
+            ),
+            Refusal::Stopping => {}
+        }
+    }
+
+    /// Arms the timer of the post again, unless one is armed: the mark says it, never its
+    /// handle. A timer refused: the first of a run of refusals raises the work at once, the
+    /// second waits for the next lot that comes for another reason; both said.
+    fn arm_retry(&mut self) {
+        if self.retry.armed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let delay = self.retry_delay.load(Ordering::Relaxed);
+        let spec = TimerSpec {
+            name: "engine.post_retry",
+            module: FACADE_MODULE,
+            kind: &POST_RETRY,
+            payload: TaskPayload::default(),
+            first_due: Nanos(self.scheduler.clock().now().0.saturating_add(delay)),
+            period: None,
+            tolerance_ns: None,
+        };
+        #[cfg(test)]
+        let armed = if self.trial.refuse_timer() {
+            Err(TaskError::TimerTableFull)
+        } else {
+            self.scheduler.arm_timer(spec)
+        };
+        #[cfg(not(test))]
+        let armed = self.scheduler.arm_timer(spec);
+        match armed {
+            Ok(timer) => self.retry_timer = Some(timer),
+            Err(refused) => {
+                self.retry.armed.store(false, Ordering::SeqCst);
+                self.timers_refused = self.timers_refused.saturating_add(1);
+                if self.timers_refused == 1 {
+                    t3dd_journal::journal!(
+                        warn,
+                        "engine",
+                        "the timer of the post again was refused ({}): posted again at the next lot",
+                        refused.to_string()
+                    );
+                    self.board.raise(ModuleDemand::WORK);
+                } else if self.timers_refused == 2 {
+                    t3dd_journal::journal!(
+                        error,
+                        "engine",
+                        "the timer of the post again was refused twice ({}): what waits is posted at the next command, fact or outcome of a preparation; the table of the timers is full, task.max_timers",
+                        refused.to_string()
+                    );
+                }
             }
         }
     }
@@ -358,21 +756,27 @@ impl ServiceSource for FacadeServices {
             self.carried = Some(carried);
             bundle.graphs = Some(graphs);
         }
-        bundle.load = self
-            .host
-            .take()
-            .map(|host| host as Box<dyn core::any::Any + Send>);
+        // The host leaves: lent until the return that takes it back. Only the main track takes
+        // it.
+        bundle.load = self.host.take().map(|host| {
+            self.board.lend(true);
+            host as Box<dyn core::any::Any + Send>
+        });
         bundle
     }
 
     fn give_back(&mut self, mut bundle: ServiceBundle) {
-        if let Some(host) = bundle
+        let host_back = match bundle
             .load
             .take()
             .and_then(|load| load.downcast::<ModuleHost>().ok())
         {
-            self.host = Some(host);
-        }
+            Some(host) => {
+                self.host = Some(host);
+                true
+            }
+            None => false,
+        };
         if let Some(carried) = self.carried.take() {
             self.graphs_back(carried, &mut bundle);
         }
@@ -384,6 +788,12 @@ impl ServiceSource for FacadeServices {
         self.post_task_values();
         if !self.stopping {
             self.pressure.follow(false);
+        }
+        // At the very end of the return that takes the host back: a bit raised from now on
+        // wakes the conductor, one raised before is read by the cycle that follows this return.
+        // The return of a lot of another track keeps the loan.
+        if host_back {
+            self.board.lend(false);
         }
     }
 
@@ -418,5 +828,767 @@ impl ServiceSource for FacadeServices {
             Some(host) => host.graphs_in_force(carried.generation),
             None => self.in_force = Some(carried.generation),
         }
+    }
+}
+
+impl Drop for FacadeServices {
+    fn drop(&mut self) {
+        self.stop_retry();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The tests run one at a time: the mark of the post again is one per process, as the
+    //! reader of the pressure; each takes the lock of the tests of the hosts first.
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+    use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+    use std::time::{Duration, Instant};
+
+    use t3dd_base::{HostKind, HostProfile, NS_PER_US, TrackId};
+    use t3dd_ecs::{AuthorityCheck, World};
+    use t3dd_frame::conductor::{ServiceBundle, ServiceDemand, ServiceSource, WakeHandle};
+    use t3dd_frame::step::OwnedStepTarget;
+    use t3dd_journal::IdleWakerHold;
+    use t3dd_module::{ModuleDemand, ServeLent, ServiceContext};
+    use t3dd_settings::commands::SettingsService;
+    use t3dd_settings::{
+        EntryValue, SettingTarget, SettingValue, SettingsEntry, Source, VersionOut, WriteRequest,
+    };
+    use t3dd_tasks::SchedulerConfig;
+
+    use super::super::pressure::PressureTimer;
+    use super::super::sink::{CoreSink, TaskValues, post_retry_ns};
+    use super::super::start::pass_counts;
+    use super::super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
+    use super::{
+        ApplyJob, CompileEnd, CompileJob, FacadeServices, IDLE, RecipeCompiler, apply_body,
+        compile_body,
+    };
+    use crate::boot::files::host_storage;
+    use crate::boot::{ConductorLaunch, HostLaunch, start_parts};
+    use crate::service_only::test_host::ONE_AT_A_TIME;
+
+    /// Fixed (test): how long a wake or a bit that should not come is waited for.
+    const NO_WAKE_WAIT: Duration = Duration::from_millis(50);
+    /// Fixed (test): the margin past the delay of the post again within which the work is
+    /// raised.
+    const MARGIN: Duration = Duration::from_secs(1);
+    /// Fixed (test): the step of a look at what the test waits for.
+    const LOOK: Duration = Duration::from_millis(1);
+    /// Fixed (test): the delay of the post again a test writes first, in microseconds.
+    const SHORT_RETRY_US: u64 = 1_000;
+    /// Fixed (test): the delay a test writes then, the highest of the setting, in microseconds.
+    const LONG_RETRY_US: u64 = 1_000_000;
+    /// Fixed (test): how long a delay of a second is seen not to end.
+    const HALF_SECOND: Duration = Duration::from_millis(500);
+    /// Fixed (test): the track of the main lot of the tests, the first.
+    const MAIN: TrackId = TrackId::from_raw(0);
+    /// Fixed (test): another track.
+    const OTHER: TrackId = TrackId::from_raw(1);
+
+    /// What the tests make the facade refuse: the next posts, the next timers.
+    #[derive(Default)]
+    pub(super) struct FacadeTrial {
+        pub(super) posts_refused: u32,
+        pub(super) timers_refused: u32,
+        pub(super) apply: Option<Arc<ApplyTrial>>,
+    }
+
+    impl FacadeTrial {
+        pub(super) fn refuse_post(&mut self) -> bool {
+            let refuse = self.posts_refused > 0;
+            self.posts_refused = self.posts_refused.saturating_sub(1);
+            refuse
+        }
+
+        pub(super) fn refuse_timer(&mut self) -> bool {
+            let refuse = self.timers_refused > 0;
+            self.timers_refused = self.timers_refused.saturating_sub(1);
+            refuse
+        }
+    }
+
+    /// What replaces the application of `task.*` in a test: it counts, may hold the first
+    /// application until the test lets it go, may deposit values once the second is applied,
+    /// and may panic.
+    #[derive(Default)]
+    pub(super) struct ApplyTrial {
+        applied: AtomicU32,
+        held: Mutex<bool>,
+        let_go: Condvar,
+        /// Deposited at the stop between the state given back and the bit read again, once the
+        /// second values are applied.
+        third: Option<(Arc<TaskValues>, Arc<t3dd_module::ModuleBoard>)>,
+        third_done: AtomicBool,
+        panics: bool,
+    }
+
+    impl ApplyTrial {
+        pub(super) fn apply(&self, _config: &SchedulerConfig) {
+            assert!(!self.panics, "the trial application panics");
+            let applied = self.applied.fetch_add(1, Ordering::SeqCst) + 1;
+            if applied == 1 {
+                let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+                while *held {
+                    held = self
+                        .let_go
+                        .wait(held)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+        }
+
+        pub(super) fn between(&self) {
+            if self.applied.load(Ordering::SeqCst) == 2
+                && let Some((values, board)) = &self.third
+                && !self.third_done.swap(true, Ordering::SeqCst)
+            {
+                values.put(SchedulerConfig::default());
+                board.raise(ModuleDemand::TASK_VALUES);
+            }
+        }
+
+        fn applied(&self) -> u32 {
+            self.applied.load(Ordering::SeqCst)
+        }
+
+        fn let_go(&self) {
+            *self.held.lock().unwrap_or_else(PoisonError::into_inner) = false;
+            self.let_go.notify_all();
+        }
+    }
+
+    /// A thread that counts its wakes: the conductor of a test.
+    struct WakeCounter {
+        handle: WakeHandle,
+        wakes: Arc<AtomicU64>,
+        done: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl WakeCounter {
+        fn start() -> Self {
+            let wakes = Arc::new(AtomicU64::new(0));
+            let done = Arc::new(AtomicBool::new(false));
+            let (sender, handle) = std::sync::mpsc::channel();
+            let thread = {
+                let wakes = Arc::clone(&wakes);
+                let done = Arc::clone(&done);
+                std::thread::spawn(move || {
+                    drop(sender.send(WakeHandle::of_current_thread()));
+                    loop {
+                        std::thread::park();
+                        if done.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        wakes.fetch_add(1, Ordering::SeqCst);
+                    }
+                })
+            };
+            let Ok(handle) = handle.recv() else {
+                panic!("the counting thread gave its handle");
+            };
+            Self {
+                handle,
+                wakes,
+                done,
+                thread: Some(thread),
+            }
+        }
+
+        /// The wakes counted once `at_least` came, or once the wait for them passed.
+        fn wakes(&self, at_least: u64) -> u64 {
+            let wait = if at_least == 0 { NO_WAKE_WAIT } else { MARGIN };
+            let began = Instant::now();
+            loop {
+                let wakes = self.wakes.load(Ordering::SeqCst);
+                if (at_least > 0 && wakes >= at_least) || began.elapsed() >= wait {
+                    return wakes;
+                }
+                std::thread::sleep(LOOK);
+            }
+        }
+    }
+
+    impl Drop for WakeCounter {
+        fn drop(&mut self) {
+            self.done.store(true, Ordering::SeqCst);
+            self.handle.wake();
+            if let Some(thread) = self.thread.take() {
+                drop(thread.join());
+            }
+        }
+    }
+
+    /// The facade of a host with a conductor, without its conductor: the parts of the common
+    /// start, the main world and the recipe of the launch, the board waking a thread that counts.
+    /// Its fields drop in their order, the lock of the tests last.
+    struct Harness {
+        services: FacadeServices,
+        sink: CoreSink,
+        settings: SettingsService,
+        world: World,
+        /// The thread of the test, attached as the conductor is: the scheduler serves its
+        /// band of service once a conductor is attached.
+        _conductor: t3dd_tasks::AttachedThread,
+        counter: WakeCounter,
+        folder: std::path::PathBuf,
+        _journal_wake: IdleWakerHold,
+        _alone: MutexGuard<'static, ()>,
+    }
+
+    impl Drop for Harness {
+        fn drop(&mut self) {
+            let _removed = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    /// Fixed (test): how long the band of service of a scheduler just started may take to
+    /// serve a first task, on a machine other checks load.
+    const FIRST_SERVICE: Duration = Duration::from_secs(30);
+
+    /// Waits until the band of service of `scheduler` serves a task: its workers may be busy
+    /// at their birth; the timings of a test start once they serve.
+    fn serves_its_band(scheduler: &t3dd_tasks::Scheduler) {
+        let served = Arc::new(AtomicBool::new(false));
+        let mark = Arc::clone(&served);
+        let posted = scheduler.spawn_boxed(
+            t3dd_tasks::Band::Service,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(move |_context| mark.store(true, Ordering::SeqCst)),
+        );
+        assert!(posted.is_ok(), "a task of service is posted");
+        let began = Instant::now();
+        while !served.load(Ordering::SeqCst) {
+            assert!(
+                began.elapsed() < FIRST_SERVICE,
+                "the band of service serves within {FIRST_SERVICE:?}"
+            );
+            std::thread::sleep(LOOK);
+        }
+    }
+
+    /// The folders of a harness, one per harness of the process.
+    static HARNESSES: AtomicU32 = AtomicU32::new(0);
+
+    fn harness() -> Harness {
+        let alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let folder = std::env::temp_dir().join(format!(
+            "t3dd-facade-{}-{}",
+            std::process::id(),
+            HARNESSES.fetch_add(1, Ordering::Relaxed)
+        ));
+        let made = |name: &str| {
+            let path = folder.join(name);
+            std::fs::create_dir_all(&path)
+                .unwrap_or_else(|error| panic!("{} is made: {error}", path.display()));
+            path.display().to_string()
+        };
+        let mut arguments = vec![format!("--project={}", made("project"))];
+        for name in ["config", "data", "cache"] {
+            arguments.push(format!("--fact=os.user_{name}_dir=\"{}\"", made(name)));
+        }
+        let launch = HostLaunch {
+            kind: HostKind::Game,
+            profile: HostProfile::Headless,
+            arguments,
+            sets: &[],
+        };
+        let conductor = ConductorLaunch {
+            present: &[],
+            directory: &[],
+            mark: super::super::NO_MARK,
+            seed: None,
+        };
+        let parts = start_parts(&launch, Some(&conductor), host_storage)
+            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+        let crate::boot::StartParts {
+            clock,
+            commands,
+            service,
+            scheduler,
+            socle,
+            pressure,
+            memory_values,
+            topology,
+            resolution_ns,
+            journal_wake,
+            modules,
+            ..
+        } = parts;
+        let Some(mut host) = modules else {
+            panic!("the host of the modules is born");
+        };
+        let board = host.board();
+        let counter = WakeCounter::start();
+        board.set_wake(counter.handle.clone());
+        let pressure = PressureTimer::start(
+            pressure,
+            memory_values,
+            socle.memory_facts.allowed_bytes,
+            counter.handle.clone(),
+            Arc::clone(&scheduler),
+        );
+        let registry = service.registry();
+        let rate = main_rate(registry);
+        let types = main_types(&host).unwrap_or_else(|error| panic!("{error:?}"));
+        let rules = main_rules(
+            registry,
+            &WorldFacts {
+                topology: &topology,
+                memory_budget_bytes: memory_values.budget_bytes,
+                rate,
+            },
+        );
+        let world = main_world(&types, &rules).unwrap_or_else(|error| panic!("{error:?}"));
+        scheduler.set_target_frame_period(super::super::step_period(rate));
+        let target = OwnedStepTarget {
+            world: world.id(),
+            types: Arc::new(types),
+            authority: AuthorityCheck::Off,
+            settings: pass_counts(&host, registry),
+        };
+        let recipe = host
+            .launch_recipe(target, registry.set_count())
+            .unwrap_or_else(|error| panic!("{error:?}"));
+        let generation = recipe.generation();
+        board.give_recipe_back(recipe);
+        host.graphs_in_force(generation);
+        let recipes = Arc::new(RecipeCompiler {
+            compiler: scheduler.graph_compiler(),
+            commands: Arc::clone(&commands),
+            clock,
+            cases: core::num::NonZeroU32::MIN,
+        });
+        let task_values = Arc::new(TaskValues::new());
+        let post_retry = Arc::new(AtomicU64::new(post_retry_ns(registry)));
+        let sink = CoreSink {
+            socle,
+            commands,
+            board,
+            task_values: Arc::clone(&task_values),
+            resolution_ns,
+            journal_file: Arc::new(AtomicBool::new(false)),
+            pressure: Arc::clone(pressure.out()),
+            post_retry: Arc::clone(&post_retry),
+        };
+        let mut services = FacadeServices::new(
+            host,
+            scheduler,
+            recipes,
+            task_values,
+            topology,
+            pressure,
+            post_retry,
+        );
+        services.main = Some(MAIN);
+        serves_its_band(&services.scheduler);
+        let conductor_thread = services
+            .scheduler
+            .attach_current_thread(
+                t3dd_tasks::AttachedRole::Conductor,
+                t3dd_tasks::CoreOccupancy::Sleeping,
+            )
+            .unwrap_or_else(|error| panic!("the thread of the test is attached: {error}"));
+        Harness {
+            services,
+            sink,
+            settings: service,
+            world,
+            _conductor: conductor_thread,
+            counter,
+            folder,
+            _journal_wake: journal_wake,
+            _alone: alone,
+        }
+    }
+
+    impl Harness {
+        fn board(&self) -> Arc<t3dd_module::ModuleBoard> {
+            Arc::clone(&self.services.board)
+        }
+
+        /// The return of a lot of the main track that did not take the host.
+        fn lot_back(&mut self) {
+            self.services
+                .give_back(ServiceBundle::new(MAIN, ServiceDemand::NONE));
+        }
+
+        /// Node S3 builds a recipe for the mode of authority `mode`, posted on the board.
+        fn recipe_for(&mut self, mode: AuthorityCheck) {
+            let board = self.board();
+            board.authority_waits(mode);
+            let Some(host) = self.services.host_mut() else {
+                panic!("the host is at home");
+            };
+            let mut ctx = ServiceContext {
+                track: MAIN,
+                world: &mut self.world,
+            };
+            let _report = host.serve(
+                &mut ctx,
+                ServeLent {
+                    settings: None,
+                    budget: None,
+                },
+            );
+            assert!(
+                board.demand().contains(ModuleDemand::RECIPE_READY),
+                "node S3 posted a recipe"
+            );
+        }
+
+        /// Waits until `bits` are up on the board, within the delay of the post again and the
+        /// margin; whether they came.
+        fn raised(&self, bits: ModuleDemand, within: Duration) -> bool {
+            let began = Instant::now();
+            loop {
+                if self.services.board.demand().contains(bits) {
+                    return true;
+                }
+                if began.elapsed() >= within {
+                    return false;
+                }
+                std::thread::sleep(LOOK);
+            }
+        }
+
+        /// The delay of the post again and the margin.
+        fn retry_margin(&self) -> Duration {
+            Duration::from_nanos(self.services.retry_delay.load(Ordering::Relaxed)) + MARGIN
+        }
+
+        /// The compilation in flight ended, its recipe taken: its end taken by the lot of the
+        /// main track that takes the host, which comes back at once; the compilation no longer
+        /// in flight. The recipes of a host without a module are of the generation in force:
+        /// each ends with nothing to compile.
+        fn compilation_ended(&mut self) {
+            assert!(
+                self.raised(ModuleDemand::COMPILED, MARGIN),
+                "the compilation ended"
+            );
+            assert!(
+                !self
+                    .services
+                    .board
+                    .demand()
+                    .contains(ModuleDemand::RECIPE_READY),
+                "its recipe was taken"
+            );
+            let mut bundle = self.services.take(MAIN, ServiceDemand::GRAPHS);
+            assert!(bundle.graphs.take().is_none(), "nothing compiled");
+            self.services.give_back(bundle);
+            assert!(
+                self.services.compiling.is_none(),
+                "no compilation in flight"
+            );
+        }
+
+        /// Writes `engine.post_retry_us` at `us` by the session, and tells the sink of the
+        /// foundation of the sets the pass changed, as node S3 does.
+        fn write_post_retry(&mut self, us: u64) {
+            let registry = self.settings.registry_mut();
+            let mut out = VersionOut::new();
+            let _written = registry.apply_entry(
+                1,
+                SettingsEntry::Write(WriteRequest {
+                    target: SettingTarget::Name(Box::from("engine.post_retry_us")),
+                    value: EntryValue::Value(SettingValue::Unsigned(us)),
+                    source: Source::Session,
+                    dry_run: false,
+                }),
+                &mut out,
+            );
+            let _version = registry.close_pass(&mut out);
+            let ranks: Vec<usize> = (0..registry.set_count())
+                .filter(|rank| registry.changed_set(*rank).is_some())
+                .collect();
+            assert!(!ranks.is_empty(), "the write changed a set");
+            t3dd_module::CoreSettingsSink::sets_changed(&mut self.sink, &ranks, registry);
+        }
+    }
+
+    /// The return of a lot of another track, which does not carry the host, keeps the loan: a
+    /// bit raised then wakes nobody; the return of the lot of the main track ends it (`core.md`
+    /// amendment 35 point 2 (g)).
+    #[test]
+    fn a_lot_of_another_track_keeps_the_host_lent() {
+        let mut harness = harness();
+        let board = harness.board();
+        let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
+        assert!(bundle.load.is_some(), "the host leaves with the lot");
+        harness
+            .services
+            .give_back(ServiceBundle::new(OTHER, ServiceDemand::NONE));
+        let before = harness.counter.wakes(0);
+        board.raise(ModuleDemand::WORK);
+        assert_eq!(
+            harness.counter.wakes(0),
+            before,
+            "a bit raised while the host is lent woke"
+        );
+        harness.services.give_back(bundle);
+        assert!(board.take(ModuleDemand::WORK));
+        board.raise(ModuleDemand::WORK);
+        assert_eq!(
+            harness.counter.wakes(before + 1),
+            before + 1,
+            "a bit raised once the host is back wakes"
+        );
+    }
+
+    /// Values of `task.*` deposited while an application runs are applied by the same job: the
+    /// second while the first is held, the facade's return finding the state taken; the third at
+    /// the stop between the state given back and the bit read again. The state ends at rest, the
+    /// bit down (`core.md` amendment 35 point 3 (e)).
+    #[test]
+    fn a_task_value_set_during_an_application_is_applied() {
+        let mut harness = harness();
+        let board = harness.board();
+        let values = Arc::clone(&harness.services.task_values);
+        let trial = Arc::new(ApplyTrial {
+            held: Mutex::new(true),
+            third: Some((Arc::clone(&values), Arc::clone(&board))),
+            ..ApplyTrial::default()
+        });
+        harness.services.trial.apply = Some(Arc::clone(&trial));
+        values.put(SchedulerConfig::default());
+        board.raise(ModuleDemand::TASK_VALUES);
+        harness.lot_back();
+        let began = Instant::now();
+        while trial.applied() < 1 && began.elapsed() < MARGIN {
+            std::thread::sleep(LOOK);
+        }
+        assert_eq!(trial.applied(), 1, "the first values are applied, held");
+        // The second, during the application: the return of a lot finds the state taken.
+        values.put(SchedulerConfig::default());
+        board.raise(ModuleDemand::TASK_VALUES);
+        harness.lot_back();
+        trial.let_go();
+        let began = Instant::now();
+        while (trial.applied() < 3
+            || harness.services.applying.state.load(Ordering::SeqCst) != IDLE)
+            && began.elapsed() < MARGIN
+        {
+            std::thread::sleep(LOOK);
+        }
+        assert_eq!(trial.applied(), 3, "the second and the third applied");
+        assert_eq!(
+            harness.services.applying.state.load(Ordering::SeqCst),
+            IDLE,
+            "the state at rest"
+        );
+        assert!(
+            !board.demand().contains(ModuleDemand::TASK_VALUES),
+            "the bit down"
+        );
+    }
+
+    /// A post refused is posted again at rest, without a lot: the work raised within the delay
+    /// and the margin, the recipe still on the board, and the next return posts it. Twice in a
+    /// row, each refusal taken up. Then the same for the values of `task.*` (`core.md`
+    /// amendment 35 point 3 (e)).
+    #[test]
+    fn a_refused_post_is_posted_again_at_rest() {
+        let mut harness = harness();
+        let board = harness.board();
+        harness.recipe_for(AuthorityCheck::Remote);
+        harness.services.trial.posts_refused = 1;
+        harness.lot_back();
+        assert!(
+            board.demand().contains(ModuleDemand::RECIPE_READY),
+            "the recipe still waits"
+        );
+        assert!(
+            harness.raised(ModuleDemand::WORK, harness.retry_margin()),
+            "the post again raised the work"
+        );
+        assert!(board.take(ModuleDemand::WORK));
+        harness.lot_back();
+        harness.compilation_ended();
+        // Two refusals in a row: the return of the lot of the post again refused in turn.
+        harness.recipe_for(AuthorityCheck::Off);
+        harness.services.trial.posts_refused = 2;
+        harness.lot_back();
+        assert!(
+            harness.raised(ModuleDemand::WORK, harness.retry_margin()),
+            "the first refusal taken up"
+        );
+        assert!(board.take(ModuleDemand::WORK));
+        harness.lot_back();
+        assert!(
+            harness.raised(ModuleDemand::WORK, harness.retry_margin()),
+            "the second refusal taken up"
+        );
+        assert!(board.take(ModuleDemand::WORK));
+        harness.lot_back();
+        harness.compilation_ended();
+        // The values of `task.*`.
+        let trial = Arc::new(ApplyTrial::default());
+        harness.services.trial.apply = Some(Arc::clone(&trial));
+        harness.services.task_values.put(SchedulerConfig::default());
+        board.raise(ModuleDemand::TASK_VALUES);
+        harness.services.trial.posts_refused = 1;
+        harness.lot_back();
+        assert!(
+            harness.raised(ModuleDemand::WORK, harness.retry_margin()),
+            "the values taken up"
+        );
+        assert!(board.take(ModuleDemand::WORK));
+        harness.lot_back();
+        let began = Instant::now();
+        while trial.applied() < 1 && began.elapsed() < MARGIN {
+            std::thread::sleep(LOOK);
+        }
+        assert_eq!(trial.applied(), 1, "the values applied");
+    }
+
+    /// The timer of the post again refused twice in a row: the work raised once at once, then
+    /// nothing for a second; the return of a lot that came for another reason posts and ends
+    /// (`core.md` amendment 35 point 3 (e)).
+    #[test]
+    fn a_refused_timer_retries_once() {
+        let mut harness = harness();
+        let board = harness.board();
+        harness.recipe_for(AuthorityCheck::Remote);
+        harness.services.trial.posts_refused = 2;
+        harness.services.trial.timers_refused = 2;
+        harness.lot_back();
+        assert!(
+            board.take(ModuleDemand::WORK),
+            "the first timer refused raises the work at once"
+        );
+        harness.lot_back();
+        assert!(
+            !harness.raised(ModuleDemand::WORK, MARGIN),
+            "the second timer refused raises nothing"
+        );
+        harness.lot_back();
+        harness.compilation_ended();
+    }
+
+    /// `engine.post_retry_us` written while the host runs, by the path of a pass of the settings:
+    /// a short delay, the work raised within the margin; the highest, not raised within half a
+    /// second; the stop disarms the timer (`core.md` amendment 35 point 3 (e)).
+    #[test]
+    fn the_post_retry_follows_its_setting() {
+        let mut harness = harness();
+        let board = harness.board();
+        harness.write_post_retry(SHORT_RETRY_US);
+        assert_eq!(
+            harness.services.retry_delay.load(Ordering::Relaxed),
+            SHORT_RETRY_US * NS_PER_US
+        );
+        harness.recipe_for(AuthorityCheck::Remote);
+        harness.services.trial.posts_refused = 1;
+        harness.lot_back();
+        assert!(
+            harness.raised(ModuleDemand::WORK, MARGIN),
+            "the short delay ended"
+        );
+        assert!(board.take(ModuleDemand::WORK));
+        harness.write_post_retry(LONG_RETRY_US);
+        harness.services.trial.posts_refused = 1;
+        harness.lot_back();
+        assert!(
+            !harness.raised(ModuleDemand::WORK, HALF_SECOND),
+            "the long delay did not end"
+        );
+        harness.services.stop_applying();
+        assert!(
+            harness.services.retry_timer.is_none(),
+            "the stop disarmed the timer"
+        );
+        assert!(
+            !harness.raised(ModuleDemand::WORK, Duration::from_micros(LONG_RETRY_US)),
+            "a timer disarmed raises nothing"
+        );
+    }
+
+    /// A compilation with nothing to compile — a recipe not above the generation in force,
+    /// then an empty place — ends with nothing: the recipe given back, the compilation no
+    /// longer in flight, and the next recipe compiled (`core.md` amendment 35 point 3 (e)).
+    #[test]
+    fn a_compilation_with_nothing_to_compile_frees_the_next() {
+        let mut harness = harness();
+        let board = harness.board();
+        // A recipe of the generation in force: out of date.
+        harness.recipe_for(AuthorityCheck::Remote);
+        assert!(
+            board.generation_in_force() >= board.wanted_generation(),
+            "the recipe is of the generation in force"
+        );
+        harness.lot_back();
+        harness.compilation_ended();
+        // An empty place.
+        board.raise(ModuleDemand::RECIPE_READY);
+        harness.lot_back();
+        harness.compilation_ended();
+        // The next recipe, taken by its compilation: the recipe out of date came back to node
+        // S3, which builds it.
+        harness.recipe_for(AuthorityCheck::Off);
+        harness.lot_back();
+        harness.compilation_ended();
+    }
+
+    /// The body of a compilation and of an application that panic still end: the compilation
+    /// posts its end (`task.job_panicked`), gives its recipe back and raises `COMPILED`; the
+    /// application gives the state back, and the stop returns (`core.md` amendment 35 point 3
+    /// (e)).
+    #[test]
+    fn a_job_that_ends_badly_still_ends() {
+        let mut harness = harness();
+        let board = harness.board();
+        harness.recipe_for(AuthorityCheck::Remote);
+        assert!(board.take(ModuleDemand::RECIPE_READY));
+        let job = CompileJob {
+            recipes: Arc::clone(&harness.services.recipes),
+            board: Arc::clone(&board),
+            out: Arc::clone(&harness.services.compiled),
+            panics: true,
+        };
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| compile_body(job))).is_err(),
+            "the trial compilation panicked"
+        );
+        assert!(board.demand().contains(ModuleDemand::COMPILED));
+        let Some(compiled) = harness.services.compiled.pop() else {
+            panic!("the compilation posted its end");
+        };
+        assert!(
+            matches!(compiled.end, CompileEnd::Refused(code) if code == t3dd_tasks::codes::JOB_PANICKED),
+            "the end says the panic"
+        );
+        // The recipe came back: node S3 builds the next.
+        harness.recipe_for(AuthorityCheck::Off);
+        // The application.
+        let applying = Arc::clone(&harness.services.applying);
+        harness.services.task_values.put(SchedulerConfig::default());
+        board.raise(ModuleDemand::TASK_VALUES);
+        assert!(applying.begin(&board), "the state is taken");
+        let job = ApplyJob {
+            values: Arc::clone(&harness.services.task_values),
+            control: harness.services.scheduler.control(),
+            topology: harness.services.topology.clone(),
+            applying: Arc::clone(&applying),
+            board: Arc::clone(&board),
+            trial: Some(Arc::new(ApplyTrial {
+                panics: true,
+                ..ApplyTrial::default()
+            })),
+        };
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| apply_body(job))).is_err(),
+            "the trial application panicked"
+        );
+        let stopper = std::thread::spawn(move || applying.stop());
+        let began = Instant::now();
+        while !stopper.is_finished() && began.elapsed() < MARGIN {
+            std::thread::sleep(LOOK);
+        }
+        assert!(stopper.is_finished(), "the stop returned");
+        drop(stopper.join());
     }
 }

@@ -7,8 +7,9 @@
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use t3dd_base::NS_PER_US;
 use t3dd_collections::BoundedQueue;
 use t3dd_command::Registry;
 use t3dd_module::{CoreSettingsSink, ModuleBoard, ModuleDemand};
@@ -17,7 +18,8 @@ use t3dd_tasks::SchedulerConfig;
 
 use super::pressure::PressureOut;
 use crate::settings::apply::{ChangedParts, SocleInForce};
-use crate::settings::memory_sets;
+use crate::settings::foundation::EngineSettings;
+use crate::settings::{memory_sets, resolved};
 use crate::tasks::scheduler_config;
 
 /// The passage of the values of `task.*` from the sink to the facade: one place, the last values
@@ -31,7 +33,7 @@ impl TaskValues {
     }
 
     /// Deposits `config`, in place of the values not yet taken.
-    fn put(&self, config: SchedulerConfig) {
+    pub(super) fn put(&self, config: SchedulerConfig) {
         if let Err(refused) = self.0.push(config) {
             let _older = self.0.pop();
             let _ = self.0.push(refused);
@@ -56,6 +58,15 @@ pub(crate) struct CoreSink {
     /// The reading of the pressure: the allowed memory it read last, which the rules of the
     /// memory are evaluated on, and the passage of the values of `memory.*` to its watcher.
     pub(crate) pressure: Arc<PressureOut>,
+    /// `engine.post_retry_us`, in nanoseconds, for the facade, which reads it at each refusal.
+    pub(crate) post_retry: Arc<AtomicU64>,
+}
+
+/// `engine.post_retry_us` as `registry` resolves it, in nanoseconds.
+pub(crate) fn post_retry_ns(registry: &SettingsRegistry) -> u64 {
+    resolved::<EngineSettings>(registry, EngineSettings::DECL)
+        .post_retry_us
+        .saturating_mul(NS_PER_US)
 }
 
 impl CoreSettingsSink for CoreSink {
@@ -65,6 +76,10 @@ impl CoreSettingsSink for CoreSink {
             if let Some((set, _, _)) = registry.changed_set(rank) {
                 parts.mark(set);
             }
+        }
+        if parts.post_retry {
+            self.post_retry
+                .store(post_retry_ns(registry), Ordering::Relaxed);
         }
         if !parts.foundation_changed() {
             return;

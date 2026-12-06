@@ -11,7 +11,7 @@
 use std::cell::RefCell;
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 
 use t3dd_base::{EngineError, ModuleName, NameKey};
 use t3dd_command::ServiceWaker;
@@ -35,7 +35,7 @@ use t3dd_tasks::{AttachedRole, CoreOccupancy};
 
 use super::pressure::PressureTimer;
 use super::role::{self, RoleMeans};
-use super::sink::{CoreSink, TaskValues};
+use super::sink::{CoreSink, TaskValues, post_retry_ns};
 use super::source::{FacadeServices, RecipeCompiler};
 use super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
 use super::{Engine, ExitCause, Running};
@@ -142,7 +142,7 @@ fn prepare_modules(
 /// The settings the counts of passes of generation 1 are read in: the index of the build, and the
 /// count the registry resolved for each setting of passes a system of a module names. Node S3
 /// reads them again for every later recipe.
-fn pass_counts(host: &ModuleHost, registry: &SettingsRegistry) -> OwnedStepSettings {
+pub(super) fn pass_counts(host: &ModuleHost, registry: &SettingsRegistry) -> OwnedStepSettings {
     let index = Arc::new(registry.decl_index().clone());
     let mut counts: Vec<(SettingKey, u32)> = Vec::new();
     for (_, declared) in host.declarations() {
@@ -254,6 +254,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
     // The sink of the foundation: node S3 is the one taker of the sets a pass changed.
     let task_values = Arc::new(TaskValues::new());
     let journal_file = Arc::new(AtomicBool::new(socle.holds_journal_file()));
+    let post_retry = Arc::new(AtomicU64::new(post_retry_ns(service.registry())));
     host.set_core_settings(Box::new(CoreSink {
         socle,
         commands: Arc::clone(&commands),
@@ -262,6 +263,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         resolution_ns,
         journal_file: Arc::clone(&journal_file),
         pressure: Arc::clone(pressure.out()),
+        post_retry: Arc::clone(&post_retry),
     }));
     // The main world, and the recipe of generation 1 for it, compiled and bound off the frame.
     let registry = service.registry();
@@ -361,6 +363,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         task_values,
         topology,
         pressure,
+        post_retry,
     );
     services.main = Some(main);
     Ok(Engine {

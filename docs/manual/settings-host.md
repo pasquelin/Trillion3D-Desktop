@@ -188,7 +188,13 @@ The host also serves the commands of the engine core, as every host does: the jo
   tasks, full) is posted again `engine.post_retry_us` later (the former name,
   `engine.service_only.drain_retry_us`, is still read): the loop wakes at that delay, posts the
   drain and sleeps again, still without running a lot. It wakes so only while the refusal lasts;
-  the records of the journal wait in their rings until then.
+  the records of the journal wait in their rings until then. A host with a simulation takes up
+  the same way, after the same delay, a compilation of the graphs of the modules or an
+  application of `task.*` the scheduler refused, by a timer of the scheduler; when that timer is
+  refused twice in a row (the table of the timers full), the take-up waits, and with it the
+  answer of a `module.enable` or `module.disable` that waits for it, until the next command, the
+  next fact or the next outcome of a preparation: any command unblocks it, and the error the
+  journal writes names the table to enlarge, `task.max_timers`.
 - **A call that goes through the queue of the commands** (most `setting.*` commands) is answered
   at the lot the call wakes, within a lot of the loop.
 - **The workers of the service** of this host take the class `economy` where the machine has
