@@ -1136,6 +1136,8 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         })
         .collect();
     forget_posted_drain();
+    let post_retry_us =
+        resolved::<EngineSettings>(service.registry(), EngineSettings::DECL).post_retry_us;
     let waker = Arc::new(LoopWaker::new(&state));
     commands.set_service_waker(Box::new(RegistryWaker(Arc::clone(&waker))));
     // The journal wakes the loop of this host asleep, until its hold is let go.
@@ -1158,7 +1160,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         budget,
         play,
         lot_budget: ServiceOnlyLoop::duration_of_us(base.service_only.lot_budget_us),
-        drain_retry: ServiceOnlyLoop::duration_of_us(base.service_only.drain_retry_us),
+        drain_retry: ServiceOnlyLoop::duration_of_us(post_retry_us),
         drain_retry_due: None,
         clock,
         waker,

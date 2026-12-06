@@ -15,7 +15,7 @@
 //! drain of the journal and the rereading of the topology and of the energy are tasks of the
 //! band `Service`, which a lot posts at its end, and the loop where it decides to sleep; the
 //! journal wakes the loop asleep when a record comes (its armed wake), and a drain the scheduler
-//! refused there is posted again after `engine.service_only.drain_retry_us`, still without a lot.
+//! refused there is posted again after `engine.post_retry_us`, still without a lot.
 //! No file is written on the path of a lot. The main track has a state of
 //! commands without entities (`ServiceOnlyWorld`), not a world of the ECS: a host without a
 //! simulation pays for no storage. A lot where nothing changes allocates nothing.
@@ -60,7 +60,7 @@ use crate::host::{HostState, rank_of};
 use crate::settings::apply::{ChangedParts, SocleInForce, Targets};
 use crate::settings::boundary::BOUNDARY_READER;
 use crate::settings::command::{CommandPlaySettings, CommandSettings};
-use crate::settings::foundation::{LOT_BUDGET_US_HIGHEST, ServiceOnlySettings};
+use crate::settings::foundation::{EngineSettings, LOT_BUDGET_US_HIGHEST, ServiceOnlySettings};
 use crate::settings::memory::PRESSURE_READING_OFF;
 use crate::settings::{memory_sets, resolved, task_sets};
 use crate::tasks::{EnergyFollower, SchedulerFacts, scheduler_config};
@@ -325,7 +325,7 @@ pub struct ServiceOnlyLoop {
     pub(crate) play: PlayLimits,
     pub(crate) lot_budget: NanoDuration,
     /// The delay after which a drain of the journal the scheduler refused is posted again,
-    /// `engine.service_only.drain_retry_us`.
+    /// `engine.post_retry_us`.
     pub(crate) drain_retry: NanoDuration,
     /// When the loop posts again the drain of the journal the scheduler refused where it
     /// decided to sleep: a due of its sleep alone, never of `next_due` nor of `has_work`, so
@@ -517,7 +517,9 @@ impl ServiceOnlyLoop {
         let registry = self.lent.service.registry();
         let own = resolved::<ServiceOnlySettings>(registry, ServiceOnlySettings::DECL);
         self.lot_budget = Self::duration_of_us(own.lot_budget_us);
-        self.drain_retry = Self::duration_of_us(own.drain_retry_us);
+        self.drain_retry = Self::duration_of_us(
+            resolved::<EngineSettings>(registry, EngineSettings::DECL).post_retry_us,
+        );
         if let (Some(budget), Some(play)) = (
             registry.current(CommandSettings::DECL, None),
             registry.current(CommandPlaySettings::DECL, None),
@@ -796,7 +798,7 @@ impl ServiceOnlyLoop {
     /// flag of the drain reads the flag lowered by the drain on its way, or a later write, or
     /// that drain's last look sees the record. Once per decision, and so once per return of the
     /// park too, which decides again. A drain the scheduler refuses while it runs is posted
-    /// again at a due `engine.service_only.drain_retry_us` later, where the loop wakes of itself
+    /// again at a due `engine.post_retry_us` later, where the loop wakes of itself
     /// and decides again, still without a lot; any other outcome clears that due.
     fn post_drain_at_rest(&mut self) {
         self.drain_retry_due = match self.post_journal_drain() {

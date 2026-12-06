@@ -461,6 +461,7 @@ impl ModuleHost {
         let outcomes = Arc::new(Outcomes {
             results: BoundedQueue::new(capacity),
             waiter: OnceLock::new(),
+            launching: core::sync::atomic::AtomicBool::new(false),
             board: Arc::clone(&board),
             shelves: modules.iter().map(shelf_of).collect(),
         });

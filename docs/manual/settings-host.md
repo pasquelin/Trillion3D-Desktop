@@ -151,7 +151,7 @@ a person, never from the engine itself.
 |----------|--------------|
 | the settings of `memory.*`, `journal.*`, `name.*`, of the commands and `setting.*` that take effect at once (`setting.describe` says it of each) | at the lot of the loop that applies the write: the call wakes the loop, which runs that lot at once; `name.max_bytes` holds for the names interned after it |
 | `engine.service_only.lot_budget_us`, `command.boundary_budget_permille`, `command.busy_retry_permille`, `command.play.*` | at the same lot: the budget of a lot, of the boundary and the bounds of the main track of this host |
-| `engine.service_only.drain_retry_us` | the next time the loop goes to sleep: the delay after which a drain of the journal the scheduler refused is posted again. By default it follows the budget of a lot, never under 100 µs |
+| `engine.post_retry_us` (formerly `engine.service_only.drain_retry_us`, a name still read: a value written under it, in a file, a session or a `setting.set`, goes to the new one) | at the next refusal: the delay after which work the scheduler refused is posted again — in this host, a drain of the journal, read the next time the loop goes to sleep; in a host with a simulation, a compilation of the graphs of the modules or an application of `task.*`. By default it follows the budget of a lot, never under 100 µs |
 | `memory.pressure.*` | at the same lot; turning the reading on (`memory.pressure.poll_interval_ms` from 0) reads the pressure at once. A critical threshold above the threshold of the warning, however it comes (written, or by a rule that follows a share, a ceiling or the memory allowed), is refused at the write |
 | `task.*` that take effect at once | at the same lot, by the scheduler |
 | a setting that takes effect at the next launch (`reload(host)`, such as `id.session_seed`, `journal.history_records`, `name.intern_shards`) | kept and listed by `setting.pending.list`; in force at the next start when it was written into a file (`setting.project.set`, `setting.user.set`); a value of the session ends with the program |
@@ -185,9 +185,10 @@ The host also serves the commands of the engine core, as every host does: the jo
   record of the journal written at rest wakes the loop too, which posts the drain of the journal
   and sleeps again, without running a lot.
 - **A drain of the journal the scheduler refuses** (its queue of the service, or its reserve of
-  tasks, full) is posted again `engine.service_only.drain_retry_us` later: the loop wakes at
-  that delay, posts the drain and sleeps again, still without running a lot. It wakes so only
-  while the refusal lasts; the records of the journal wait in their rings until then.
+  tasks, full) is posted again `engine.post_retry_us` later (the former name,
+  `engine.service_only.drain_retry_us`, is still read): the loop wakes at that delay, posts the
+  drain and sleeps again, still without running a lot. It wakes so only while the refusal lasts;
+  the records of the journal wait in their rings until then.
 - **A call that goes through the queue of the commands** (most `setting.*` commands) is answered
   at the lot the call wakes, within a lot of the loop.
 - **The workers of the service** of this host take the class `economy` where the machine has

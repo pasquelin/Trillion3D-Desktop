@@ -22,7 +22,7 @@ use t3dd_tasks::{JobSpawner, JobTraits, OwnedReport, TaskOpener, TaskOwner};
 
 use super::board::{HostCounts, ModuleBoard};
 use super::history::{ChangeCause, ModuleChange, RecordedState};
-use super::prepare_job::{Outcome, PrepareJob};
+use super::prepare_job::{Launching, Outcome, PrepareJob};
 use super::recipe::GraphRecipe;
 use super::switch_outcomes::{Direction, OutcomeHead, SwitchDecision, SwitchRequest};
 use super::switch_queue::{PlaceUse, Taken};
@@ -230,7 +230,10 @@ impl ModuleHost {
     ) -> Result<(), EngineError> {
         self.spawner = Some(spawner.clone());
         self.opener = Some(opener.clone());
-        // Whoever waits is woken by each outcome; a host prepares once at its start.
+        // This thread is woken by each outcome while the launch lasts; a host prepares once at
+        // its start. The flag goes up before the thread is set and before any preparation is
+        // posted, and down at each end of the launch, an early end on an error included.
+        let _launching = Launching::begin(Arc::clone(&self.outcomes));
         let _ = self.outcomes.waiter.set(std::thread::current());
         let wanted = self.with_requirements(initially_on);
         let generation = if wanted.contains(&true) {

@@ -16,7 +16,8 @@ use crate::settings::command::{
     COMMAND_SETS, CommandEnvelopeSettings, CommandPlaySettings, CommandSettings, JobSettings,
 };
 use crate::settings::foundation::{
-    JournalSettings, LevelChoice, NameSettings, ServiceOnlySettings, apply_channel_levels,
+    EngineSettings, JournalSettings, LevelChoice, NameSettings, ServiceOnlySettings,
+    apply_channel_levels,
 };
 use crate::settings::memory::{
     MEMORY_SETS, MemoryArenaSettings, MemoryPressureSettings, MemorySets,
@@ -44,6 +45,9 @@ pub struct ChangedParts {
     pub service_loop: bool,
     /// `memory.pressure.*`: when the loop reads the pressure.
     pub pressure: bool,
+    /// `engine.*`: the delay after which work the scheduler refused is posted again
+    /// (`engine.post_retry_us`), which both hosts read.
+    pub post_retry: bool,
 }
 
 impl ChangedParts {
@@ -56,6 +60,7 @@ impl ChangedParts {
         scheduler: true,
         service_loop: true,
         pressure: true,
+        post_retry: true,
     };
 
     /// Marks the parts `set` feeds.
@@ -70,6 +75,10 @@ impl ChangedParts {
         } else if is(NameSettings::DECL) {
             self.name = true;
         } else if is(ServiceOnlySettings::DECL) {
+            self.service_loop = true;
+        } else if is(EngineSettings::DECL) {
+            // The loop without a track reads the delay again with its own settings.
+            self.post_retry = true;
             self.service_loop = true;
         } else if is_one_of(set, COMMAND_SETS) {
             // `command.play.*` feeds the boundary alone, `command.envelope.*` is fixed by the
