@@ -13,7 +13,7 @@ use t3dd_topology::ThreadClass;
 
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
-use crate::settings::memory::{GpuFlightSettings, setting_key, within};
+use crate::settings::memory::{GpuFlightSettings, within};
 use crate::settings::tape::{count_within, setting_or};
 
 /// Setting bound (gpu.watch.hang_ms): `reasoning:` a tenth of a second, under which a sound
@@ -515,7 +515,7 @@ impl WatchOptions {
             self.wait.max_waiters,
         )?;
         NonZeroU32::new(waiters).ok_or(GpuError::SettingOutOfRange {
-            key: setting_key(GpuWaitSettings::MAX_WAITERS),
+            key: GpuWaitSettings::MAX_WAITERS.name(),
             value: 0,
             lowest: u64::from(MAX_WAITERS_LOWEST),
             highest: u64::from(MAX_WAITERS_HIGHEST),
@@ -541,7 +541,7 @@ impl WatchOptions {
             self.readback.max_rings,
         )?;
         NonZeroU32::new(rings).ok_or(GpuError::SettingOutOfRange {
-            key: setting_key(GpuReadbackSettings::MAX_RINGS),
+            key: GpuReadbackSettings::MAX_RINGS.name(),
             value: 0,
             lowest: u64::from(MAX_RINGS_LOWEST),
             highest: u64::from(MAX_RINGS_HIGHEST),

@@ -414,11 +414,6 @@ pub struct GpuHandleSettings {
     pub table_chunk_slots: u32,
 }
 
-/// The key of `setting`, as its declaration names it.
-pub(crate) fn setting_key(setting: SettingRef) -> &'static str {
-    setting.decl().map_or(setting.set.domain, |decl| decl.name)
-}
-
 /// `value`, the value of `setting`, when it is inside `range`, the bounds of its declaration:
 /// a value the registry gives is inside already; one a code fills by hand without it is
 /// refused, never brought back in silence.
@@ -431,7 +426,7 @@ pub(crate) fn within<T: Copy + PartialOrd + Into<u64>>(
         return Ok(value);
     }
     Err(GpuError::SettingOutOfRange {
-        key: setting_key(setting),
+        key: setting.name(),
         value: value.into(),
         lowest: (*range.start()).into(),
         highest: (*range.end()).into(),
@@ -566,7 +561,7 @@ impl ObjectOptions {
             .ok()
             .and_then(NonZeroUsize::new)
             .ok_or(GpuError::SettingOutOfRange {
-                key: setting_key(GpuHandleSettings::TABLE_CHUNK_SLOTS),
+                key: GpuHandleSettings::TABLE_CHUNK_SLOTS.name(),
                 value: u64::from(slots),
                 lowest: u64::from(TABLE_CHUNK_SLOTS_LOWEST),
                 highest: u64::from(TABLE_CHUNK_SLOTS_HIGHEST),
