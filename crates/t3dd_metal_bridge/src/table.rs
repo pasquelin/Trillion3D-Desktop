@@ -925,16 +925,15 @@ impl<T> NativeTable<T> {
             self.let_go(held);
         }
         self.retired_at[target].store(NOT_NOTED, Ordering::Relaxed);
+        let state = &self.places[target].state;
         match slot.generation.checked_add(1) {
             Some(next) => {
-                self.places[target]
-                    .state
-                    .store(word(next, Status::Vacant, false), Ordering::SeqCst);
+                state.store(word(next, Status::Vacant, false), Ordering::SeqCst);
                 // `Release` in the stock: the next taker, `Acquire`, sees the words above.
                 self.ranks.give_back(slot.rank);
             }
             None => {
-                self.places[target].state.store(
+                state.store(
                     word(slot.generation, Status::Exhausted, false),
                     Ordering::SeqCst,
                 );
@@ -1010,11 +1009,12 @@ impl<T> Reservation<'_, T> {
     pub(crate) fn publish(mut self, object: Arc<T>, two_steps: bool, resident: bool) -> NativeSlot {
         let table = self.table;
         let target = table.at(self.rank);
-        table.places[target].object.store(Some(object));
+        let place = &table.places[target];
+        place.object.store(Some(object));
         table.holds[target].store(self.held.unwrap_or(NO_RANK), Ordering::Relaxed);
         // Ready at once unless it waits for the residency set (P180).
         let ready = if resident { 0 } else { READY_BIT };
-        table.places[target].state.store(
+        place.state.store(
             word(self.generation, Status::Live, two_steps) | ready,
             Ordering::Release,
         );

@@ -24,25 +24,14 @@
 
 mod opening;
 
-use core::time::Duration;
-
 use opening::{
-    OPENINGS, Opening, Series, child_opening, fresh_series, metal_system, spread, timed_opening,
+    OPENINGS, Series, child_opening, fresh_series, metal_system, spread, spread_of, timed_opening,
 };
 
 t3dd_alloc::install_engine_allocator!(mimalloc);
 
 /// The name of the test, which its children run.
 const TEST: &str = "opening_cost_follows_the_objects_made";
-
-/// The wholes and the openings less their table of a series.
-fn parts(series: &[Opening]) -> (Vec<Duration>, Vec<Duration>, Vec<Duration>) {
-    (
-        series.iter().map(|opening| opening.whole).collect(),
-        series.iter().map(|opening| opening.table).collect(),
-        series.iter().map(|opening| opening.less_table()).collect(),
-    )
-}
 
 #[test]
 #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
@@ -71,16 +60,14 @@ fn opening_cost_follows_the_objects_made() {
     let mut fourth: Vec<_> = (0..OPENINGS)
         .map(|_| timed_opening(&mut system, adapter, &defaults))
         .collect();
-    let (mut first_whole, mut first_table, mut first_less) = parts(&first);
-    let (mut second_whole, mut second_table, mut second_less) = parts(&second);
-    let (mut third_whole, _, _) = parts(&third);
-    let (first_median, first_range) = spread(&mut first_whole);
-    let (first_table_median, _) = spread(&mut first_table);
-    let (first_less_median, first_less_range) = spread(&mut first_less);
-    let (second_median, second_range) = spread(&mut second_whole);
-    let (second_table_median, _) = spread(&mut second_table);
-    let (second_less_median, second_less_range) = spread(&mut second_less);
-    let (third_median, third_range) = spread(&mut third_whole);
+    let (first_median, first_range) = spread_of(&first, |opening| opening.whole);
+    let (first_table_median, _) = spread_of(&first, |opening| opening.table);
+    let (first_less_median, first_less_range) = spread_of(&first, |opening| opening.less_table());
+    let (second_median, second_range) = spread_of(&second, |opening| opening.whole);
+    let (second_table_median, _) = spread_of(&second, |opening| opening.table);
+    let (second_less_median, second_less_range) =
+        spread_of(&second, |opening| opening.less_table());
+    let (third_median, third_range) = spread_of(&third, |opening| opening.whole);
     let (fourth_median, fourth_range) = spread(&mut fourth);
     let noise = 2 * first_less_range.max(second_less_range);
     eprintln!(

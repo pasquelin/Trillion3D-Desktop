@@ -139,7 +139,7 @@ pub fn child_opening() -> bool {
 }
 
 /// The times of `series`, each opening in a fresh process: the binary of this test relaunched on
-/// the test `test`, twenty times. `None` on a machine without an adapter at the floor.
+/// the test `test`, [`OPENINGS`] times. `None` on a machine without an adapter at the floor.
 pub fn fresh_series(test: &str, series: Series) -> Option<Vec<Opening>> {
     let binary =
         std::env::current_exe().unwrap_or_else(|error| panic!("the binary of the test: {error}"));
@@ -186,4 +186,10 @@ pub fn spread(times: &mut [Duration]) -> (Duration, Duration) {
     let last = times.len().saturating_sub(1);
     let quartile = |part: usize| times[last * part / 4];
     (quartile(2), quartile(3).saturating_sub(quartile(1)))
+}
+
+/// The median and the interquartile range of one part of each opening of `series`.
+pub fn spread_of(series: &[Opening], part: fn(Opening) -> Duration) -> (Duration, Duration) {
+    let mut times: Vec<Duration> = series.iter().copied().map(part).collect();
+    spread(&mut times)
 }
