@@ -9,7 +9,8 @@
 //! the folders of the browser has it), undone, redone, removed (likewise); an entity chosen by the tree and
 //! by the view; the camera put back and the view noted, S moving nothing out of a flight, walked,
 //! orbited, slid, brought closer and turned by the gestures of each button, flown on W while the
-//! right button is held, brought closer by the wheel, put back (the view as noted); the
+//! right button is held (Option the key of the boost, a press of the left during the flight
+//! starting nothing), brought closer by the wheel, put back (the view as noted); the
 //! box chosen moved along an axis and coloured, each undone (the view as noted); the tools taken in
 //! turn; the window of settings opened by Cmd+, and by the gear, closed by Escape; at last Cmd+Q. Every action goes through the engine's registry of commands: the log says
 //! each command and its answer, and the step checks it.
@@ -44,7 +45,7 @@ use crate::panels::{
     LIST_GEN_OPERATION as GEN_OPERATION, LIST_SCENE_ORDER as SCENE_ORDER,
 };
 use crate::picker::PickerSeen;
-use crate::sample_data::PageId;
+use crate::sample_data::{LANGUAGE_SETTING, PageId};
 use crate::session::{PanelId, WindowKind};
 use crate::shell::Row;
 use crate::surfaces::Owner;
@@ -127,6 +128,13 @@ const BACKSPACE_KEYS: (Key, Mods) = (Key::Backspace, Mods::NONE);
 /// The boxes of the swarm the key + makes.
 const SWARM: u64 = crate::swarm::BASE_ENTITIES;
 
+/// The setting of the key of the boost of a flight.
+const BOOST_KEY_SETTING: &str = "editor.navigation.boost_key";
+
+/// Fixed (format): its choice Option, by its rank among the choices, as the window writes it
+/// (Shift first, then Option).
+const BOOST_KEY_OPTION: &str = "1";
+
 /// What the loop of events does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Order {
@@ -165,6 +173,10 @@ pub(crate) enum Gesture {
     /// Presses the right button in the middle of the view, away from any button, then this key
     /// of the flight (on), which it holds; or lets the key and the button go (off).
     Fly(KeyCode, bool),
+    /// During a flight, holds Option, then presses and releases the left button where the
+    /// pointer is: a press during a flight starts no gesture, and Option, the key of the boost,
+    /// held on until the flight ends, makes it faster.
+    PressInFlight,
     /// Moves the mouse to the middle of the view, turns the wheel by this many lines.
     Wheel(f32),
     /// Clicks the row of this rank among those the tree shows: its entity is to be chosen.
@@ -727,6 +739,19 @@ impl SelfTest {
             ),
             step(Gesture::Fly(KeyCode::KeyW, true), Expect::ViewChanged),
             step(Gesture::Fly(KeyCode::KeyW, false), Expect::Calm),
+            // Option the key of the boost: a press of the left button during a flight starts no
+            // orbit (which would take the flight and end it at its release): the flight goes on.
+            step(
+                Gesture::Setting(BOOST_KEY_SETTING, Some(BOOST_KEY_OPTION)),
+                Expect::Played("preview.setting.set"),
+            ),
+            step(Gesture::Fly(KeyCode::KeyW, true), Expect::ViewChanged),
+            step(Gesture::PressInFlight, Expect::ViewChanged),
+            step(Gesture::Fly(KeyCode::KeyW, false), Expect::Calm),
+            step(
+                Gesture::Setting(BOOST_KEY_SETTING, None),
+                Expect::Played("preview.setting.clear"),
+            ),
             step(Gesture::Wheel(WHEEL_LINES), Expect::ViewChanged),
             // The pointer off the view, as when the view was noted: a handle of the box chosen
             // under it would be lit (charte: a handle lights under the pointer), not a change of
@@ -1151,17 +1176,18 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::History, false)),
                 Expect::Panel(PanelId::History, false),
             ),
-            // The language applied changes the window, and « System » gives the first back.
+            // The language applied changes the window, and « System » gives the first back: the
+            // setting written by its own name and its code, as OK in the window sends it.
             step(
-                Gesture::Setting("general.language", Some("2")),
+                Gesture::Setting(LANGUAGE_SETTING, Some(Language::English.code())),
                 Expect::Language(Language::English),
             ),
             step(
-                Gesture::Setting("general.language", Some("3")),
+                Gesture::Setting(LANGUAGE_SETTING, Some(Language::German.code())),
                 Expect::Language(Language::German),
             ),
             step(
-                Gesture::Setting("general.language", None),
+                Gesture::Setting(LANGUAGE_SETTING, None),
                 Expect::OpeningLanguage,
             ),
             // Where the values of the window go, written by its command.
@@ -1924,6 +1950,32 @@ mod tests {
             undo_steps: 0,
             pointer: Cursor::Default,
         }
+    }
+
+    /// Each setting the self-test applies is one the session takes, by the name and the words
+    /// it gives: a line of the window that shows a setting is refused by its name (the setting
+    /// is written by its own), so a step that names one would fail the window's test.
+    #[test]
+    fn each_setting_the_steps_apply_is_taken_by_the_session() {
+        let test = SelfTest::new(START, 2.0, 5, Instant::now());
+        let (_host, mut session) = crate::test_kit::opened(0);
+        let mut applied = 0_usize;
+        for step in &test.steps {
+            let Order::Gesture(Gesture::Setting(name, value)) = step.order else {
+                continue;
+            };
+            let taken = match value {
+                Some(words) => session.set_setting(name, words),
+                None => session.reset_setting(name),
+            };
+            assert_eq!(taken, Ok(()), "{name} {value:?}");
+            if name == BOOST_KEY_SETTING && value.is_some() {
+                let followed = session.settings.followed().navigation.now().boost_key;
+                assert_eq!(followed, crate::settings::BoostKey::Alt, "Option chosen");
+            }
+            applied += 1;
+        }
+        assert!(applied > 0, "the steps apply settings");
     }
 
     #[test]

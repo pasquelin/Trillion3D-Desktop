@@ -1527,7 +1527,7 @@ fond** (mieux que le web, qui choisit par la luminance et laisse un gris moyen s
 lisible à 4,5:1 ; une encre que la personne a réglée (`editor.chart.accent_ink`, `editor.chart_light.accent_ink`)
 est gardée. **La réduction des animations** : le `Look` porte `reduce_motion`, le seul point de passage des
 transitions ; **l'éditeur n'en a aucune aujourd'hui** : la ligne est grisée avec sa raison (« aucune animation à
-réduire pour l'instant ») et listée par `editor.unbuilt.list`, jusqu'à la première transition (essai
+réduire pour l'instant ») et listée par `editor.unbuilt.list` (aujourd'hui `preview.unbuilt.list`), jusqu'à la première transition (essai
 `the_appearance_lines_write_their_settings_and_show_what_they_hold`).
 
 **Point 3 — tous les réglages neufs ou changés, par jeu.**
@@ -1537,12 +1537,12 @@ réduire pour l'instant ») et listée par `editor.unbuilt.list`, jusqu'à la pr
 | `editor.*` | `most_boxes`, `growth`, `wheel_rows`, `key_turn`, `key_steps`, `log_lines` (les six `preview.*` devenus `editor.*`), `language` ; `zoom` et `swarm` | immédiat ; `zoom` et `swarm` au rechargement (le monde est fait à l'ouverture) |
 | `editor.history` | `depth` | **immédiat**, comme le §9 le promet : une profondeur plus petite oublie les plus anciens pas, l'historique se dit alors rogné |
 | `editor.readout` | `period_ms`, `per_image` | immédiat (la période suivie en direct, le compte de fin aussi) |
-| `editor.tooltip` | `host` (`own` par défaut ; `system` dit sur sa ligne « pas encore dans le moteur » et listé par `editor.unbuilt.list`, §14.1) | immédiat |
+| `editor.tooltip` | `host` (`own` par défaut ; `system` dit sur sa ligne « pas encore dans le moteur » et listé par `editor.unbuilt.list`, aujourd'hui `preview.unbuilt.list`, §14.1) | immédiat |
 | `editor.click`, `editor.wheel` | `slop_px`, `points_per_step` | immédiat |
 | `editor.window` | `open_maximized` | au rechargement (la fenêtre s'ouvre une fois) |
 | `editor.window.default_size_pt` | `width`, `height` (un couple n'est pas un type de réglage : un domaine de deux réglages) | au rechargement |
 | `editor.project`, `editor.font` | `path` | au rechargement (lus à l'ouverture) |
-| `editor.present` | `images_in_flight` ; `assumed_rate_hz` ; `display_margin_ms` (4) et `close_wait_ms` (2000), neufs : la marge avant l'échéance d'une image et l'attente de la fin de l'appareil | `assumed_rate_hz` **immédiat**, comme le §9 le promet (chaque lien redemande la cadence de son écran) ; les trois autres au rechargement (l'anneau d'images, les fils de présentation et l'appareil naissent à l'ouverture ; les suivre en direct coûterait pendant une image) |
+| `editor.present` | `images_in_flight` ; `assumed_rate_hz` ; `display_margin_ms` (4) et `close_wait_ms` (2000), neufs : la marge avant l'échéance d'une image et l'attente de la fin de l'appareil | `assumed_rate_hz` **immédiat**, comme le §9 le promet (chaque lien redemande la cadence de son écran, chaque fenêtre même après une qui échoue), **sauf pour le pas du monde et le budget de la frontière, au rechargement** : la piste principale des commandes dimensionne ses tables à cette cadence à son ouverture et le monde numérote ses pas à cette cadence ; les changer à chaud demanderait de rouvrir la piste (les appels en attente refusés, les joueurs oubliés, la numérotation des pas reprise à zéro), donc ils gardent la cadence de l'ouverture ; les trois autres au rechargement (l'anneau d'images, les fils de présentation et l'appareil naissent à l'ouverture ; les suivre en direct coûterait pendant une image) |
 | `editor.view` | `bands` (le compte exact de bandes), `threads_most` et `bands_per_thread` (la règle quand `bands` vaut 0) | au rechargement (les fils de la vue naissent avec elle) |
 | `editor.measure` | `least_presented`, `most_idle_wakes` | immédiat (lus à chaque vérification d'une course mesurée) |
 | `editor.navigation` | `fly_speed`, `speed_choices`, `boost_factor`, `boost_key` (`shift` ou `alt`), `orbit_turn_per_height`, `look_turn_per_point`, `walk_seconds_per_point`, `dolly_points_per_step`, `fly_step_most_ms` | immédiat (la vitesse de départ va aussitôt à la caméra) |
@@ -1559,8 +1559,10 @@ réduire pour l'instant ») et listée par `editor.unbuilt.list`, jusqu'à la pr
 
 `editor.navigation.boost_key` garde ses deux choix du §9 (`shift`, `alt`). Option sert aussi aux gestes de la
 caméra avec un bouton (orbite, glissement, travelling) : **pendant un vol, si Option est la touche
-d'accélération, elle accélère et ne lance aucun geste** ; hors d'un vol, elle fait les gestes comme toujours
-(essai `option_held_during_a_flight_makes_it_faster_and_starts_no_gesture`).
+d'accélération, elle accélère et ne lance aucun geste**, car aucune pression ne lance de geste pendant un vol, Option
+tenue ou non : le geste qui tient le vol garde la souris ; hors d'un vol, elle fait les gestes comme toujours (essai
+`the_key_of_the_boost_chosen_makes_the_flight_faster` pour l'accélération ; la pression pendant un vol, l'auto-essai
+la joue par les événements de la fenêtre, au pas `PressInFlight` : le vol continue).
 
 **Point 4 — le grisé.** La fenêtre des réglages grise, avec sa raison, toute ligne d'un ensemble du moteur que
 l'éditeur ne lit pas (tous sauf ceux du registre, de l'éditeur et des composants), et la ligne « Réduire les
@@ -1576,12 +1578,14 @@ page que sa catégorie nomme.
 | `objc2-app-kit` | 0.3.2, option `NSPasteboard` | Zlib OR Apache-2.0 OR MIT | le presse-papiers du système (amendement 3, point 3) |
 | `objc2-quartz-core` | 0.3.2 | Zlib OR Apache-2.0 OR MIT | l'horloge de Core Animation pour l'échéance d'une image |
 | `t3dd_math` pour `t3dd_controls` | — | — | la courbe sRGB du contraste d'un accent (les maths viennent du socle) |
+| `t3dd_base` pour `t3dd_controls` (jusqu'ici pour ses essais seuls) | — | — | le millième (`t3dd_base::PERMILLE`) des parts que les composants gardent en millièmes : un seul endroit pour ce nombre |
 
 L'éditeur prend `muda`, `rfd`, `objc2-foundation`, `objc2-app-kit` et `objc2-quartz-core` de l'espace de travail
 (`workspace = true`) ; les clés communes `objc2-foundation` et `objc2-app-kit` gardent leur version large : le
 fichier `Cargo.lock` fixe la version, et d'autres designs tiennent ces clés. Les nombres partagés viennent du
 socle et des composants : `t3dd_math::AXES`, `t3dd_base::{NS_PER_SECOND, MS_PER_SECOND}`, et
-`t3dd_controls::numbers`, devenu public (les moitiés, les doubles, le retour en arrière) ; `numbers.rs` de
+`t3dd_controls::numbers`, devenu public (les moitiés, les doubles, le retour en arrière ; son millième et ses
+axes, lus du socle, restent à la crate) ; `numbers.rs` de
 l'éditeur ne garde que ce que ni l'un ni l'autre ne nomme.
 
 **Point 6 — demandes aux autres designs (§13.5).** À `presentation.md` : rien à déclarer pour l'éditeur ; les

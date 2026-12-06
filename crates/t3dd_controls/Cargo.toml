@@ -53,14 +53,13 @@ t3dd_settings = { path = "../t3dd_settings" }
 # The transfer curve of sRGB, for the contrast of the colours of an accent (WCAG 2.2): the maths
 # come from the foundation.
 t3dd_math = { path = "../t3dd_math" }
+# The thousandths of a whole: the numbers shared come from the foundation.
+t3dd_base = { path = "../t3dd_base" }
 
 # For the tests only: counts the allocations of a thread, to prove that a text and an icon already
 # drawn are drawn again with no allocation.
 [dev-dependencies]
 allocation-counter = { workspace = true }
-# For the tests of the settings and of the module only: the kinds and profiles of the hosts a
-# registry is built for.
-t3dd_base = { path = "../t3dd_base" }
 
 [lints]
 workspace = true

@@ -1088,10 +1088,7 @@ impl Running {
         let speed = self.session.editor.camera.speed();
         let rules = self.session.settings.followed().navigation.now();
         // The key of the boost, as the keyboard says it at this image.
-        let faster = match rules.boost_key {
-            crate::settings::BoostKey::Shift => self.modifiers.shift_key(),
-            crate::settings::BoostKey::Alt => self.modifiers.alt_key(),
-        };
+        let faster = crate::navigation::boost_held(rules.boost_key, self.modifiers);
         let most = self.travel_most();
         if let Some(step) = self.flight.step(Instant::now(), (speed, faster), rules) {
             let step = step.within_travel(most);
@@ -1103,9 +1100,7 @@ impl Running {
     /// A button of the mouse went down in the view at `at`: the gesture of the camera it starts
     /// with the keys held (`navigation.rs`), and the flight on the keys it holds.
     fn start_camera(&mut self, button: ViewButton, at: (f64, f64)) {
-        let boost = self.session.settings.followed().navigation.now().boost_key;
-        let held = crate::navigation::gesture_keys(self.modifiers, boost, self.flight.flies());
-        let Some(gesture) = CameraGesture::of(button, held) else {
+        let Some(gesture) = CameraGesture::of(button, self.modifiers) else {
             return;
         };
         if gesture.flies(button) {
@@ -1962,8 +1957,11 @@ impl Running {
 
     /// The depth of the history (`editor.history.depth`) and the rate assumed of a screen that
     /// gives none (`editor.present.assumed_rate_hz`) follow their settings when one changed, at
-    /// once: the oldest steps forgotten past a smaller depth; every window's link asking the rate
-    /// of its screen again. Off the images.
+    /// once: the oldest steps forgotten past a smaller depth, the panel of the history and the mark
+    /// of a scene not saved painted again; every window's link asking the rate of its screen again,
+    /// each window even past one that failed. The steps of the world and the budget of the
+    /// boundary keep the rate of the opening: the tables of the main track are sized by it (see
+    /// the setting). Off the images; nothing when no version moved.
     fn follow_history_and_rate(&mut self) {
         let followed = self.session.settings.followed();
         let versions = kept_versions(followed);
@@ -1973,7 +1971,10 @@ impl Running {
         self.kept_versions = versions;
         let depth = usize::try_from(followed.history.now().depth).unwrap_or(usize::MAX);
         let assumed = crate::presenter::period_at(followed.present.now().assumed_rate_hz);
-        self.session.editor.history.set_depth(depth);
+        if self.session.editor.history.set_depth(depth) {
+            self.layer_stale = true;
+            self.woken = true;
+        }
         if assumed.to_bits() == self.gpu.assumed_period_ms.to_bits() {
             return;
         }
@@ -1982,8 +1983,9 @@ impl Running {
         self.screen.set_assumed(assumed);
         self.period_ms = screen_period_ms(&self.window, assumed);
         let asked = main_marker().and_then(|main| {
-            self.presenter.follow_screen(self.period_ms, main)?;
-            self.for_each_pane(|pane, _| pane.follow_assumed(assumed, main))
+            let followed = self.presenter.follow_screen(self.period_ms, main);
+            let panes = self.for_each_pane(|pane, _| pane.follow_assumed(assumed, main));
+            followed.and(panes)
         });
         if let Err(message) = asked {
             self.events
@@ -2156,7 +2158,8 @@ impl Running {
         self.presenter.follow(&mut self.gpu, main)
     }
 
-    /// Runs `act` on every window but the main one, with the device, stopping at its first failure.
+    /// Runs `act` on every window but the main one, with the device: on each, even past one that
+    /// failed (a window that fails holds no other back); the first failure given back.
     fn for_each_pane(
         &mut self,
         mut act: impl FnMut(&mut Pane, &mut Gpu) -> Result<(), String>,
@@ -2171,10 +2174,14 @@ impl Running {
             .chain(self.surface.pane_mut())
             .chain(self.sub_surface.pane_mut())
             .chain(self.tip_surface.pane_mut());
+        let mut first = Ok(());
         for pane in panes {
-            act(pane, gpu)?;
+            let acted = act(pane, gpu);
+            if first.is_ok() {
+                first = acted;
+            }
         }
-        Ok(())
+        first
     }
 
     /// Draws the window of settings into its own window, if it is open and what it shows
@@ -8262,6 +8269,19 @@ impl App {
             Gesture::Fly(code, false) => {
                 self.key_up(PhysicalKey::Code(code));
                 self.view_button(ViewButton::Right, ElementState::Released);
+                if let Some(running) = self.running.as_mut() {
+                    running.modifiers = ModifiersState::empty();
+                }
+                Ok(())
+            }
+            Gesture::PressInFlight => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                if !running.flight.flies() {
+                    return Err("no flight under way".to_owned());
+                }
+                running.modifiers = ModifiersState::ALT;
+                self.view_button(ViewButton::Left, ElementState::Pressed);
+                self.view_button(ViewButton::Left, ElementState::Released);
                 Ok(())
             }
             Gesture::Wheel(lines) => {

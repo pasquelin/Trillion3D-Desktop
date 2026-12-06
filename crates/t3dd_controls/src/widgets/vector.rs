@@ -18,13 +18,11 @@ use super::{
 };
 use crate::canvas::Canvas;
 use crate::icons::Icon;
+use crate::numbers::AXES;
 use crate::text::Text;
 
 /// Fixed (format): the letters of the axes.
-const LETTERS: [&str; 3] = ["X", "Y", "Z"];
-
-/// Fixed (format): the axes of a vector.
-const AXES: usize = 3;
+const LETTERS: [&str; AXES] = ["X", "Y", "Z"];
 
 /// What a field of a vector means.
 #[derive(Clone, Copy, Debug, PartialEq)]

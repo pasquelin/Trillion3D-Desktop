@@ -128,11 +128,13 @@ settings (`editor.*`, `system_ui.*`) sit on the page their category names, a sec
 its title. Most are taken at once: the theme (`system` follows the appearance of the system as it
 changes), the density and the accent change the window as soon as they are chosen, and the chart
 of the editor, the navigation, the readout, the depth of the history, the rate assumed of a
-screen and the full screen follow their values. A few take effect at the next opening, and say so
+screen (for the pace of the windows) and the full screen follow their values. A few take effect at the next opening, and say so
 in their bubble: `editor.zoom` and `editor.swarm` (the world is made at the opening),
 `editor.window.open_maximized` and `editor.window.default_size_pt.*`, `editor.project.path`,
 `editor.font.path`, `editor.present.images_in_flight`, `display_margin_ms` and `close_wait_ms`
-(the ring of images, the margin of the threads of presentation and the end of the device) and
+(the ring of images, the margin of the threads of presentation and the end of the device), the
+rate assumed of a screen for the steps of the world and the budget of the boundary (the main
+track of the commands is sized by it when it opens) and
 `editor.view.bands`, `threads_most` and `bands_per_thread` (the threads of the view). Some lines
 are greyed, and say why: the lines of a set the engine declares but the editor does not apply
 yet; « Reduce motion », since the editor has no animation to reduce yet. The choice `system` of
@@ -171,7 +173,7 @@ registry yet (both come in a later step of the editor).
 | `preview.camera.move`, `.restore` | Option and a drag of the left button (it turns around what it looks at), Option and a drag of the right button, the wheel (closer); C |
 | `preview.camera.move_head` | a drag of the left button alone (it walks: up and down forward and back along the floor, left and right it turns its head), a drag of the right button alone (it looks around where it stands) |
 | `preview.camera.move_across` | a drag of the middle button, or of Shift, Option and the left button: the view slides |
-| `preview.camera.step` | while a button holds the drag (the left, or the right alone), the shortcuts of the flight (by default W or ↑ forward, S or ↓ back, A or ← left, D or → right, E up, Q down; others on the page of the shortcuts, each a key alone: a letter, or a key such as ↑), the key of `editor.navigation.boost_key` held faster (Shift by default, or Option: during a flight Option then starts no gesture of the camera), never with Cmd or Control, at the speed of the camera; out of it these letters are not the camera's |
+| `preview.camera.step` | while a button holds the drag (the left, or the right alone), the shortcuts of the flight (by default W or ↑ forward, S or ↓ back, A or ← left, D or → right, E up, Q down; others on the page of the shortcuts, each a key alone: a letter, or a key such as ↑), the key of `editor.navigation.boost_key` held faster (Shift by default, or Option; a press during a flight starts no other gesture, Option held or not), never with Cmd or Control, at the speed of the camera; out of it these letters are not the camera's |
 | `preview.camera_speed.set` | the list « vitesse » of the bar of the view: the speed of a flight and of a walk |
 | `preview.camera_target.set` | Enter on a row of the tree, or « Cadrer la sélection » of its menu: the camera frames its entity |
 | `preview.camera_target.set_chosen` | F, in the tree or in the view, Fenêtre › « Cadrer la sélection »: the camera frames the entity chosen (with none chosen, or another document in front, F does nothing, as Delete) |

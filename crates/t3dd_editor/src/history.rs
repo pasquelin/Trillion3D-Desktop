@@ -90,11 +90,13 @@ impl History {
     }
 
     /// Keeps `depth` edits at most (one at least) from now on (`editor.history.depth` written): the
-    /// oldest past it forgotten, to undo and to redo; the room reserved for it. Off the images.
-    pub(crate) fn set_depth(&mut self, depth: usize) {
+    /// oldest past it forgotten, to undo and to redo; the room reserved for it. Whether a step was
+    /// forgotten: what shows the history (its panel, the mark of a scene not saved) is then to be
+    /// shown again. Off the images.
+    pub(crate) fn set_depth(&mut self, depth: usize) -> bool {
         let depth = depth.max(1);
         if depth == self.depth {
-            return;
+            return false;
         }
         let over = self.done.len().saturating_sub(depth);
         self.trimmed |= over > 0;
@@ -106,6 +108,7 @@ impl History {
             pile.reserve_exact(depth.saturating_sub(pile.len()));
         }
         self.depth = depth;
+        over > 0 || over_undone > 0
     }
 
     /// Whether an edit done was forgotten since the opening: the oldest step kept is then not the
@@ -342,6 +345,23 @@ mod tests {
         );
     }
 
+    /// Ten edits, the depth written down to two: the panel of the history shows two steps past
+    /// its first line, and the depth says that what shows them is to be shown again.
+    #[test]
+    fn the_panel_shows_the_steps_a_smaller_depth_keeps() {
+        let mut history = History::new(DEPTH);
+        for rank in 0..10 {
+            history.record(edit(rank));
+        }
+        assert_eq!(history.steps().count(), 10);
+        assert!(
+            history.set_depth(2),
+            "steps forgotten: the panel painted again"
+        );
+        assert_eq!(history.steps().count(), 2, "the panel shows two steps");
+        assert!(history.unsaved(), "the scene still marked not saved");
+    }
+
     /// A depth written while the editor runs is taken at once: smaller, the oldest steps are
     /// forgotten and the history is marked trimmed; larger, more are kept (M1).
     #[test]
@@ -350,13 +370,16 @@ mod tests {
         for rank in 0..6 {
             history.record(edit(rank));
         }
-        history.set_depth(2);
+        assert!(history.set_depth(2), "steps forgotten: shown again");
         assert_eq!(history.depths().0, 2);
         assert!(history.trimmed(), "the oldest forgotten");
         assert_eq!(history.undo(), Some(edit(5)));
         assert_eq!(history.undo(), Some(edit(4)));
         assert_eq!(history.undo(), None);
-        history.set_depth(8);
+        assert!(
+            !history.set_depth(8),
+            "nothing forgotten: nothing to show again"
+        );
         for rank in 0..8 {
             history.record(edit(rank));
         }

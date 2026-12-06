@@ -29,11 +29,16 @@ pub const HALVES_U16: u16 = 2;
 /// ([`HALVES`]).
 pub const HALVES_USIZE: usize = 2;
 
-/// Fixed (math): the thousandths of a whole: a share kept in thousandths is a whole number.
-pub const PERMILLE: i64 = 1_000;
+/// The thousandths of a whole: a share kept in thousandths is a whole number. The foundation's
+/// (`t3dd_base::PERMILLE`), as a signed length of pixels: the conversion is checked when the crate
+/// is built.
+pub(crate) const PERMILLE: i64 = {
+    assert!(t3dd_base::PERMILLE <= i64::MAX.cast_unsigned());
+    t3dd_base::PERMILLE.cast_signed()
+};
 
-/// Fixed (math): the thousandths of a whole, in double precision ([`PERMILLE`]).
-pub const PERMILLE_F64: f64 = 1_000.0;
+/// The thousandths of a whole, in double precision ([`PERMILLE`]).
+pub(crate) const PERMILLE_F64: f64 = PERMILLE as f64;
 
 /// Fixed (math): the hundredths of a whole, a share written as a percentage.
 pub const PERCENT_F32: f32 = 100.0;
@@ -42,7 +47,7 @@ pub const PERCENT_F32: f32 = 100.0;
 pub const DECIMAL_BASE_F64: f64 = 10.0;
 
 /// The axes of space, x, y and z: the foundation's.
-pub use t3dd_math::AXES;
+pub(crate) use t3dd_math::AXES;
 
 /// Fixed (math): the ends of an axis, its positive one and its negative one.
 pub const AXIS_ENDS: usize = 2;

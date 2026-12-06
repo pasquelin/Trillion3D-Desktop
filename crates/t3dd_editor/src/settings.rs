@@ -350,7 +350,10 @@ pub(crate) struct PresentSettings {
               takes_effect = reload(host, reason = "the ring of images is made at the opening"))]
     pub(crate) images_in_flight: u32,
 
-    /// The rate of the screen assumed when the screen tells none, in images a second.
+    /// The rate of the screen assumed when the screen tells none, in images a second. The pace of
+    /// the windows follows it at once; the steps of the world and the budget of the boundary keep
+    /// the rate of the opening, and take it at the next opening: the main track of the commands
+    /// sizes its tables by that rate, and the world numbers its steps by it.
     #[reflect(range(24..=1000), unit = "Hz", editor(title = "Rate assumed", category = "rendering"))]
     #[setting(default = 60, machine = none,
               origin = "standard: the rate of most screens",
