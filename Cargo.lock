@@ -3221,6 +3221,8 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "objc2-ui-kit 0.3.2",
  "raw-window-handle",
+ "t3dd_alloc",
+ "t3dd_collections",
  "t3dd_platform",
  "winit",
 ]

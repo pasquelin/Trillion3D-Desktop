@@ -382,10 +382,6 @@ pub struct OpenOptions {
     pub max_accels: usize,
     /// See `max_buffers`.
     pub max_heaps: usize,
-    /// The slots of a chunk of the table of the native objects (`gpu.objects.table_chunk_slots`):
-    /// the table makes its first chunk at the opening, the next ones as the creations need them,
-    /// so that an opening costs what is made, not the capacity.
-    pub table_chunk_slots: NonZeroUsize,
     /// How long the destruction of the device waits, once, for the GPU to reach every value
     /// submitted, then for the notifications in flight and, under Metal 4, the feedback of every
     /// commit (`gpu.device.close_wait_ms`, F3).
@@ -474,7 +470,7 @@ fn open_on_system(
     let epochs = Epochs::new(id, options.queues.get(), options.snapshots)?;
     let counts = ObjectCounts::new(options);
     let capacity = counts.capacity()?;
-    let table = NativeTable::new(Arc::clone(&epochs), capacity, options.table_chunk_slots)?;
+    let table = NativeTable::new(Arc::clone(&epochs), capacity)?;
     let bind = BindTable::new(
         &device,
         options.table_cases,
@@ -4831,8 +4827,9 @@ pub(crate) mod tests {
     /// whose `gpu.objects.*` are at their low bound, past the noise of DEC-103 (twice the larger
     /// interquartile range of the two series): the capacity is a reserve of names, never made.
     /// The medians and the ranges are said, for the report. Run in the step `bridge-alloc` of
-    /// `tools/check.sh`, without debug assertions, as a game shipped. Fault seen failing: every
-    /// chunk of the table made at the opening.
+    /// `tools/check.sh`, without debug assertions, as a game shipped. Faults seen failing, at the
+    /// chunks of the table before it was flat: every chunk of the table made at the opening;
+    /// flat, each place of an object let go at the closing.
     #[test]
     #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
     fn opening_cost_follows_the_objects_made() {
@@ -4845,12 +4842,6 @@ pub(crate) mod tests {
         /// The default of `gpu.objects.max_heaps`, the budget over the size of a block: the
         /// blocks of a budget, `gpu.heap.blocks_per_budget` at its default (§9).
         const DEFAULT_HEAPS: usize = 64;
-        /// The default of `gpu.objects.table_chunk_slots` (`docs/design/gpu.md` amendment 20
-        /// line 11), for both series.
-        const DEFAULT_CHUNK: NonZeroUsize = match NonZeroUsize::new(1024) {
-            Some(slots) => slots,
-            None => NonZeroUsize::MIN,
-        };
         if cfg!(debug_assertions) {
             eprintln!(
                 "skipped: objc2 checks every message under debug assertions, which allocates"
@@ -4869,7 +4860,6 @@ pub(crate) mod tests {
             max_pipelines: DEFAULT_PIPELINES,
             max_accels: DEFAULT_PIPELINES,
             max_heaps: DEFAULT_HEAPS,
-            table_chunk_slots: DEFAULT_CHUNK,
             ..options(ApiPath::Metal3)
         };
         let low = OpenOptions {
@@ -4878,7 +4868,6 @@ pub(crate) mod tests {
             max_pipelines: LOW_BOUND,
             max_accels: LOW_BOUND,
             max_heaps: LOW_BOUND,
-            table_chunk_slots: DEFAULT_CHUNK,
             ..options(ApiPath::Metal3)
         };
         // One opening and closing of each, in turn, so that a load of the machine falls on both.
