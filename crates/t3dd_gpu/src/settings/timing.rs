@@ -5,6 +5,7 @@
 
 use core::num::NonZeroU32;
 
+use t3dd_base::MS_PER_SECOND;
 use t3dd_reflect::Reflect;
 use t3dd_settings::{FactView, SettingValue, Settings};
 
@@ -33,8 +34,6 @@ const DISPLAY_MAX_REFRESH: &str = "display.max_refresh_hz";
 const IMAGE_RATE_CEILING: &str = "frame.history.image_rate_ceiling_hz";
 /// Fixed (format): the history in milliseconds, which the rule of the images reads.
 const HISTORY_MS: &str = "gpu.timing.history_ms";
-/// Fixed (math): milliseconds a second.
-const MS_PER_SECOND: u32 = 1_000;
 
 /// The settings `gpu.timing.*`.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
@@ -83,7 +82,8 @@ impl GpuTimingSettings {
 /// `gpu.timing.history_images` on `history_ms` milliseconds at `rate_hz` images a second,
 /// within the bounds.
 pub(crate) fn history_images_of(history_ms: u32, rate_hz: f64) -> u32 {
-    let images = f64::from(history_ms) * rate_hz.max(0.0) / f64::from(MS_PER_SECOND);
+    // A thousand: exact as a float.
+    let images = f64::from(history_ms) * rate_hz.max(0.0) / MS_PER_SECOND as f64;
     let images = if images.is_finite() && images < f64::from(HISTORY_IMAGES_HIGHEST) {
         // Within the range of a u32 here: the cast keeps its whole part.
         images.ceil() as u32

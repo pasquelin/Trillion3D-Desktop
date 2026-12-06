@@ -39,8 +39,8 @@ pub(crate) fn carry_memory_setting(device: &GpuDevice, values: &dyn SettingSetVa
     }
 }
 
-/// Fixed (math): the thousandths of a whole, the unit of every share `…_permille`.
-pub(crate) const PERMILLE: u64 = 1_000;
+/// The thousandths of a whole, the unit of every share `…_permille`: the foundation's.
+pub(crate) use t3dd_base::PERMILLE;
 
 /// Setting bound (gpu.images_in_flight_capacity): two images in flight at least, the one the
 /// GPU runs and the one recorded.
