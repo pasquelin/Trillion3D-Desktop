@@ -3837,7 +3837,7 @@ mod measure {
     /// camera of the start: drawn band after band (32 bands, as the threads of the view draw it),
     /// the best of many images. A measure: run it built for release, by its name.
     #[test]
-    #[ignore = "a measure, built for release: cargo test --release -p p2-apercu floor_of_a_full_screen -- --ignored --nocapture"]
+    #[ignore = "a measure, built for release: cargo test --release -p t3dd_editor floor_of_a_full_screen -- --ignored --nocapture"]
     fn the_floor_of_a_full_screen_costs_a_few_milliseconds_on_one_thread() {
         let view = Viewport {
             left: 0,

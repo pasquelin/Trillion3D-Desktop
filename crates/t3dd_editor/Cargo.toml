@@ -1,17 +1,37 @@
 [package]
-name = "p2-apercu"
-description = "Preview, provisional: a real window whose test card is composed on the processor and presented through the engine's bridge to Metal."
+name = "t3dd_editor"
+description = "The editor of the engine: its panels, windows, settings, commands, session and its 3D view, built on t3dd_controls; the program t3dd-editor."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
 [package.metadata.t3dd]
-chantier = "P2"
+chantier = "P3b"
+couche = 5
+design = "docs/design/editeur.md"
+# A module of the editor alone (docs/design/editeur.md §3.2, §3.14, T-EDI-2): never in a game
+# shipped; the check of the graph of a game refuses it.
+kind = "module"
 # The build script declares to macOS the languages the editor speaks: presentation.md, amendment 17,
 # point 17.4 (in its section 15).
 build-script = "docs/design/presentation.md#15."
-design = "docs/design/gpu.md"
+
+# The module "editor" (docs/design/editeur.md §3.2, « Ce que déclarent les crates »): on the host
+# « editor » alone.
+[package.metadata.t3dd.module]
+name = "editor"
+hosts = ["editor"]
+requires = []
+active-by-default = true
+initial-state = { development = "on", shipped = "on" }
+
+# The program the editor is launched by: `cargo run -p t3dd_editor`.
+[[bin]]
+name = "t3dd-editor"
+path = "src/main.rs"
 
 # The window library the design chose, and the handle of the window the bridge borrows.
 [dependencies]

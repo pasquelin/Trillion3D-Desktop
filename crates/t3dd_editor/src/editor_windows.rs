@@ -129,7 +129,7 @@ impl Drop for ReaderThread {
             && thread.is_finished()
             && thread.join().is_err()
         {
-            eprintln!("p2-apercu: the reader of the folders stopped on an error");
+            eprintln!("t3dd-editor: the reader of the folders stopped on an error");
         }
     }
 }
@@ -198,7 +198,7 @@ impl Places {
             match ReaderThread::start(&self.reader) {
                 Ok(thread) => self.thread = Some(thread),
                 Err(error) => {
-                    eprintln!("p2-apercu: the folders of a folder: {error}");
+                    eprintln!("t3dd-editor: the folders of a folder: {error}");
                     return;
                 }
             }

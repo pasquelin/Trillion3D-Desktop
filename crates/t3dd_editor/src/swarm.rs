@@ -79,7 +79,7 @@ const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
 /// Where the centre of an entity is, in metres: x across, y up, z towards the viewer at the start.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Component)]
-#[reflect(name = "apercu.position")]
+#[reflect(name = "editor.position")]
 pub(crate) struct Position {
     /// The point.
     pub(crate) at: Vec3,
@@ -87,7 +87,7 @@ pub(crate) struct Position {
 
 /// How far an entity moves at each step, in metres.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Component)]
-#[reflect(name = "apercu.velocity")]
+#[reflect(name = "editor.velocity")]
 pub(crate) struct Velocity {
     /// The move of a step.
     pub(crate) per_step: Vec3,
@@ -95,7 +95,7 @@ pub(crate) struct Velocity {
 
 /// The colour of an entity.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "apercu.tint")]
+#[reflect(name = "editor.tint")]
 pub(crate) struct Tint {
     /// Its red, green and blue, 0 to 255.
     pub(crate) red: u8,
@@ -113,7 +113,7 @@ impl Tint {
 /// What an entity is: its shape, or the light or the point of view it stands for. Its icon in
 /// the tree of the scene says it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "apercu.kind")]
+#[reflect(name = "editor.kind")]
 pub(crate) struct Kind {
     /// One of [`EntityKind`], by its number.
     pub(crate) kind: u8,
@@ -176,7 +176,7 @@ impl EntityKind {
 
 /// Half the size of the shape of an entity on each axis, in metres.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Component)]
-#[reflect(name = "apercu.extent")]
+#[reflect(name = "editor.extent")]
 pub(crate) struct Extent {
     pub(crate) half: Vec3,
 }
@@ -185,7 +185,7 @@ pub(crate) struct Extent {
 /// them, among the names given), and a number after it when it is not zero ("Box 3"). The words
 /// of a name are kept once, however many entities wear it: an entity keeps a number.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "apercu.naming")]
+#[reflect(name = "editor.naming")]
 pub(crate) struct Naming {
     pub(crate) name: u32,
     pub(crate) number: u32,
@@ -247,7 +247,7 @@ impl GivenNames {
 
 /// Whether the view draws an entity (the eye of its row in the tree).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "apercu.visibility")]
+#[reflect(name = "editor.visibility")]
 pub(crate) struct Visibility {
     pub(crate) shown: bool,
 }
@@ -379,7 +379,7 @@ pub(crate) struct Seen {
 
 /// The types of the world.
 static SWARM: ComponentSet = component_set!(
-    apercu: Position,
+    editor: Position,
     Velocity,
     Tint,
     Kind,

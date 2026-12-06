@@ -55,7 +55,7 @@ mod tests {
 
     #[test]
     fn the_bundle_names_the_program_by_its_one_name_and_holds_it() {
-        let folder = std::env::temp_dir().join(format!("p2-apercu-bundle-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("t3dd-editor-bundle-{}", std::process::id()));
         let program = folder.join("program");
         if let Err(error) =
             std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&program, b"the program"))

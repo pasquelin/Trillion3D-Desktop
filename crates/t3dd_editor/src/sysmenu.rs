@@ -526,7 +526,7 @@ impl SystemMenu {
         self.holding = holding;
         for (item, keys) in &self.fixed {
             if let Err(error) = item.hold_fixed(holding.then_some(*keys)) {
-                eprintln!("p2-apercu: a shortcut of the bar of menus: {error}");
+                eprintln!("t3dd-editor: a shortcut of the bar of menus: {error}");
             }
         }
         self.write_played(shortcuts);
@@ -545,7 +545,7 @@ impl SystemMenu {
             if let Some(write) = to_write(shown, keys)
                 && let Err(error) = item.hold(write)
             {
-                eprintln!("p2-apercu: a shortcut of the bar of menus: {error}");
+                eprintln!("t3dd-editor: a shortcut of the bar of menus: {error}");
             }
         }
     }
@@ -571,7 +571,7 @@ impl SystemMenu {
             while menu.submenu.remove_at(0).is_some() {}
             let rows = recent_rows(menu.at, recent, self.language);
             if let Err(error) = fill_recent(&menu.submenu, &rows, self.scale) {
-                eprintln!("p2-apercu: the recent documents of the bar of menus: {error}");
+                eprintln!("t3dd-editor: the recent documents of the bar of menus: {error}");
             }
             menu.shown = now;
         }

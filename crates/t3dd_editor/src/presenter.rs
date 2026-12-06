@@ -82,7 +82,7 @@ const DISPLAY_MARGIN: Duration = Duration::from_millis(4);
 const REST_UPDATES: u64 = 2;
 
 /// The name of the thread of presentation of a window.
-const PRESENT_THREAD: &str = "p2-apercu-present";
+const PRESENT_THREAD: &str = "t3dd-editor-present";
 
 /// The layer of a window, `opaque` or not (a window that floats lets what lies under its clear
 /// pixels show, its images premultiplied): the output image copied into its images (the bridge

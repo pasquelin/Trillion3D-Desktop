@@ -55,10 +55,10 @@ pub(crate) struct CadenceRules {
 
 /// The help the preview prints for `--help`.
 const USAGE: &str = "\
-p2-apercu: a window that shows the world of the engine in 3D, drawn on the processor (the engine
+t3dd-editor: a window that shows the world of the engine in 3D, drawn on the processor (the engine
 has no renderer yet) and presented through Metal.
 
-Usage: p2-apercu [options]
+Usage: t3dd-editor [options]
 
 Options:
   --seconds <n>      close by itself after n seconds (exit code 0)

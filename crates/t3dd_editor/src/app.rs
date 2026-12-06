@@ -143,9 +143,10 @@ pub(crate) enum Wake {
     Presentation,
 }
 
-/// Runs the preview: reads the command line, opens the window, runs its loop until it closes.
-pub(crate) fn run() -> ExitCode {
-    let options = match args::parse(std::env::args_os().skip(1)) {
+/// Runs the editor: reads the arguments of its command line, opens the window, runs its loop until it
+/// closes.
+pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
+    let options = match args::parse(arguments) {
         Ok(Parsed::Run(options)) => *options,
         Ok(Parsed::Help) => {
             println!("{}", args::usage());
@@ -157,17 +158,17 @@ pub(crate) fn run() -> ExitCode {
                 .and_then(|program| crate::bundle::make(&folder, &program));
             return match made {
                 Ok(bundle) => {
-                    println!("p2-apercu: the application is {}", bundle.display());
+                    println!("t3dd-editor: the application is {}", bundle.display());
                     ExitCode::SUCCESS
                 }
                 Err(message) => {
-                    eprintln!("p2-apercu: {message}");
+                    eprintln!("t3dd-editor: {message}");
                     ExitCode::FAILURE
                 }
             };
         }
         Err(message) => {
-            eprintln!("p2-apercu: {message}");
+            eprintln!("t3dd-editor: {message}");
             return ExitCode::FAILURE;
         }
     };
@@ -181,7 +182,7 @@ pub(crate) fn run() -> ExitCode {
     let event_loop = match builder.build() {
         Ok(event_loop) => event_loop,
         Err(error) => {
-            eprintln!("p2-apercu: the loop of events: {error}");
+            eprintln!("t3dd-editor: the loop of events: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -191,7 +192,7 @@ pub(crate) fn run() -> ExitCode {
     let events = match EventsLog::open(options.events_log.as_deref(), Instant::now()) {
         Ok(events) => events,
         Err(message) => {
-            eprintln!("p2-apercu: {message}");
+            eprintln!("t3dd-editor: {message}");
             return ExitCode::FAILURE;
         }
     };
@@ -204,7 +205,7 @@ pub(crate) fn run() -> ExitCode {
     }));
     let mut app = App::new(options, proxy, events);
     if let Err(error) = event_loop.run_app(&mut app) {
-        eprintln!("p2-apercu: the loop of events: {error}");
+        eprintln!("t3dd-editor: the loop of events: {error}");
         return ExitCode::FAILURE;
     }
     app.exit_code()
@@ -1455,7 +1456,7 @@ impl Running {
         });
         self.follow_picked(window.owner, intent);
         if let Err(message) = window.pane.close(&mut self.gpu) {
-            eprintln!("p2-apercu: {message}");
+            eprintln!("t3dd-editor: {message}");
         }
     }
 
@@ -1832,12 +1833,12 @@ impl Running {
                     if let Some(name) = self.config_press.take()
                         && !config.press(&name, (&self.text, &self.inputs.look), &self.session)
                     {
-                        eprintln!("p2-apercu: --open: no line {name} shown whole on the page");
+                        eprintln!("t3dd-editor: --open: no line {name} shown whole on the page");
                     }
                     self.config = Some(config);
                 }
                 Err(message) => {
-                    eprintln!("p2-apercu: {message}");
+                    eprintln!("t3dd-editor: {message}");
                     self.session.editor.settings_open = false;
                 }
             },
@@ -1848,7 +1849,7 @@ impl Running {
                 if let Some(pane) = self.settings_pane.take()
                     && let Err(message) = pane.close(&mut self.gpu)
                 {
-                    eprintln!("p2-apercu: {message}");
+                    eprintln!("t3dd-editor: {message}");
                 }
             }
             // Read again and drawn only when a value was written: other commands (a camera
@@ -3604,7 +3605,7 @@ impl Running {
                     match opened {
                         Ok(window) => self.windows.push(window),
                         Err(message) => {
-                            eprintln!("p2-apercu: {message}");
+                            eprintln!("t3dd-editor: {message}");
                             self.session.editor.windows[place] = false;
                         }
                     }
@@ -3612,7 +3613,7 @@ impl Running {
                 (Some(index), false) => {
                     let window = self.windows.swap_remove(index);
                     if let Err(message) = window.pane.close(&mut self.gpu) {
-                        eprintln!("p2-apercu: {message}");
+                        eprintln!("t3dd-editor: {message}");
                     }
                 }
                 (Some(index), true) => self.windows[index].follow(&self.session.editor.modules),
@@ -3708,7 +3709,7 @@ impl Running {
                             });
                         }
                         Err(message) => {
-                            eprintln!("p2-apercu: {message}");
+                            eprintln!("t3dd-editor: {message}");
                             self.session.editor.set_open(panel, false);
                         }
                     }
@@ -3716,7 +3717,7 @@ impl Running {
                 (Some(index), None) => {
                     let detached = self.detached.swap_remove(index);
                     if let Err(message) = detached.pane.close(&mut self.gpu) {
-                        eprintln!("p2-apercu: {message}");
+                        eprintln!("t3dd-editor: {message}");
                     }
                     self.forget_densities();
                 }
@@ -3931,7 +3932,7 @@ impl Running {
             scale: self.window.scale_factor(),
         }) {
             Ok(menu) => self.system_menu = menu,
-            Err(message) => eprintln!("p2-apercu: {message}"),
+            Err(message) => eprintln!("t3dd-editor: {message}"),
         }
     }
 
@@ -4212,7 +4213,7 @@ impl Running {
         let mut still = match self.session.swarm.still() {
             Ok(still) => still,
             Err(message) => {
-                eprintln!("p2-apercu: {message}");
+                eprintln!("t3dd-editor: {message}");
                 return;
             }
         };
@@ -4231,7 +4232,7 @@ impl Running {
                 let _ = proxy.send_event(Wake::WorldMade);
             });
         if let Err(error) = started {
-            eprintln!("p2-apercu: a world of {boxes} boxes: {error}");
+            eprintln!("t3dd-editor: a world of {boxes} boxes: {error}");
             return;
         }
         let put_back = self.give_up_edits();
@@ -4283,7 +4284,7 @@ impl Running {
         let forgotten = editor.history.carry_over(renamed);
         editor.chosen = editor.chosen.and_then(renamed);
         if forgotten > 0 {
-            eprintln!("p2-apercu: {forgotten} edits of boxes no longer there forgotten");
+            eprintln!("t3dd-editor: {forgotten} edits of boxes no longer there forgotten");
         }
         let before = std::mem::replace(&mut self.session.swarm, made);
         self.view_kept.forget();
@@ -4291,7 +4292,7 @@ impl Running {
             .name("world-ender".to_owned())
             .spawn(move || drop(before));
         if let Err(error) = ended {
-            eprintln!("p2-apercu: the end of a world: {error}");
+            eprintln!("t3dd-editor: the end of a world: {error}");
         }
         Ok(())
     }
@@ -4311,7 +4312,7 @@ impl Running {
             }
         });
         if let Err(message) = walked {
-            eprintln!("p2-apercu: {message}");
+            eprintln!("t3dd-editor: {message}");
         }
         nearest.map(|(_, entity)| entity)
     }
@@ -5917,7 +5918,7 @@ impl App {
     }
 
     fn fail(&mut self, event_loop: &ActiveEventLoop, message: String) {
-        eprintln!("p2-apercu: {message}");
+        eprintln!("t3dd-editor: {message}");
         self.failure.get_or_insert(message);
         event_loop.exit();
     }
@@ -7908,7 +7909,7 @@ impl App {
         // pressed once the properties show it.
         if name == "colour" {
             if let Err(message) = self.play_as_a_person(Gesture::ChooseNearest) {
-                eprintln!("p2-apercu: {message}");
+                eprintln!("t3dd-editor: {message}");
             }
             self.options.open = Some("swatch".to_owned());
             return;
@@ -7922,7 +7923,7 @@ impl App {
         };
         if then.is_some() {
             if let Err(message) = self.close_tab() {
-                eprintln!("p2-apercu: {message}");
+                eprintln!("t3dd-editor: {message}");
             }
             self.options.open = then;
             return;
@@ -7964,7 +7965,7 @@ impl App {
                 .and_then(|gesture| self.play_as_a_person(gesture)),
         };
         if let Err(message) = played {
-            eprintln!("p2-apercu: {message}");
+            eprintln!("t3dd-editor: {message}");
         }
     }
 
@@ -8773,7 +8774,7 @@ impl App {
             Ok(()) => {
                 let (_, steps) = test.progress();
                 println!(
-                    "p2-apercu: self-test passed: {steps} steps, {} sizes shown and checked \
+                    "t3dd-editor: self-test passed: {steps} steps, {} sizes shown and checked \
                      image by image, minimized and restored, hidden and shown, the swarm made and \
                      undone, the panels opened and closed by their rails, a button held and \
                      released off it doing nothing, a box made, undone (a second undo refused), made and removed, an \
@@ -8819,7 +8820,7 @@ impl App {
         running.events.close();
         if self.self_test.is_some() && !self.self_test_passed && self.failure.is_none() {
             let message = "self-test: ended before its last step".to_owned();
-            eprintln!("p2-apercu: {message}");
+            eprintln!("t3dd-editor: {message}");
             self.failure = Some(message);
         }
         // A measured run fails when the images it asked were not presented, or the loop turned
@@ -8832,7 +8833,7 @@ impl App {
                 &self.options.cadence,
             )
         {
-            eprintln!("p2-apercu: {message}");
+            eprintln!("t3dd-editor: {message}");
             self.failure.get_or_insert(message);
         }
         if let Some(path) = &self.options.snapshot {
@@ -8869,9 +8870,9 @@ impl App {
                 .chain(picker);
             for (canvas, path) in shots {
                 match snapshot::write(canvas, &path) {
-                    Ok(()) => println!("p2-apercu: snapshot written to {}", path.display()),
+                    Ok(()) => println!("t3dd-editor: snapshot written to {}", path.display()),
                     Err(message) => {
-                        eprintln!("p2-apercu: {message}");
+                        eprintln!("t3dd-editor: {message}");
                         self.failure.get_or_insert(message);
                     }
                 }
@@ -8882,7 +8883,7 @@ impl App {
         let span = self.stats.span().as_secs_f64();
         let times = running.presenter.times();
         println!(
-            "p2-apercu: {} images composed, {} handed over in {span:.2} s ({:.1} per second while \
+            "t3dd-editor: {} images composed, {} handed over in {span:.2} s ({:.1} per second while \
              they followed one another); frame time mean {:.2} ms, worst {:.2} ms (every image \
              counted, on the main thread); screen period {:.2} ms; image {}x{} pixels; adapter \
              {}; {}; {} entities, world step {world_ms:.2} ms, drawing {drawing_ms:.2} ms",
@@ -8899,7 +8900,7 @@ impl App {
             running.session.swarm.entities(),
         );
         println!(
-            "p2-apercu: the thread of presentation of the main window: {} presented, {} replaced \
+            "t3dd-editor: the thread of presentation of the main window: {} presented, {} replaced \
              by a newer one, {} of a size passed, {} updates without an image; the wait of an \
              image for the screen mean {:.2} ms, longest {:.2} ms; longest acquisition {:.3} ms; \
              longest gap between two presentations {:.2} ms (a rest of the window included)",
@@ -8915,7 +8916,7 @@ impl App {
         let count = running.parts_count.max(1);
         let [layer, copy, view, rest] = running.parts.map(|part| millis(part / count));
         println!(
-            "p2-apercu: an image, mean: boundary and panels {layer:.2} ms, copy of the layer \
+            "t3dd-editor: an image, mean: boundary and panels {layer:.2} ms, copy of the layer \
              {copy:.2} ms, 3D view {view:.2} ms, bars and presentation {rest:.2} ms"
         );
         let mut running = running;
@@ -8929,29 +8930,29 @@ impl App {
             .chain(running.detached.drain(..).map(|one| one.pane));
         for pane in panes {
             if let Err(message) = pane.close(&mut running.gpu) {
-                eprintln!("p2-apercu: {message}");
+                eprintln!("t3dd-editor: {message}");
             }
         }
         if let Err(message) = running.tip_surface.close(&mut running.gpu) {
-            eprintln!("p2-apercu: {message}");
+            eprintln!("t3dd-editor: {message}");
         }
         if let Err(message) = running.sub_surface.close(&mut running.gpu) {
-            eprintln!("p2-apercu: {message}");
+            eprintln!("t3dd-editor: {message}");
         }
         if let Err(message) = running.surface.close(&mut running.gpu) {
-            eprintln!("p2-apercu: {message}");
+            eprintln!("t3dd-editor: {message}");
         }
         if let Some(picker) = running.picker.take()
             && let Err(message) = picker.pane.close(&mut running.gpu)
         {
-            eprintln!("p2-apercu: {message}");
+            eprintln!("t3dd-editor: {message}");
         }
         // The main window's last, then the device; the window itself after its surface.
         let Running {
             presenter, mut gpu, ..
         } = running;
         if let Err(message) = presenter.close(&mut gpu) {
-            eprintln!("p2-apercu: {message}");
+            eprintln!("t3dd-editor: {message}");
         }
         drop(gpu);
     }
@@ -9800,7 +9801,7 @@ impl ApplicationHandler<Wake> for App {
                 .follow_picker(event_loop)
                 .and_then(|()| running.follow_surfaces(event_loop))
         {
-            eprintln!("p2-apercu: {message}");
+            eprintln!("t3dd-editor: {message}");
         }
         // The threads of presentation of every window: a failure ends the preview; a surface
         // lent is set to its size and sent back. Never a wait.
@@ -10465,7 +10466,7 @@ fn keep_file(path: &std::path::Path, words: &str, what: &str, events: &mut Event
         .and_then(|()| std::fs::write(path, words));
     match kept {
         Ok(()) => events.fact(format_args!("{what} kept in {}", path.display())),
-        Err(error) => eprintln!("p2-apercu: {what} not kept: {error}"),
+        Err(error) => eprintln!("t3dd-editor: {what} not kept: {error}"),
     }
 }
 
@@ -10511,7 +10512,7 @@ fn read_kept<T>(
                     aside.as_path()
                 }
                 Err(error) => {
-                    eprintln!("p2-apercu: {what} not put aside: {error}");
+                    eprintln!("t3dd-editor: {what} not put aside: {error}");
                     path
                 }
             };
@@ -10849,7 +10850,7 @@ mod tests {
 
     #[test]
     fn the_layout_kept_is_taken_back_and_one_unreadable_leaves_the_opening_s_and_says_so() {
-        let folder = std::env::temp_dir().join(format!("p2-apercu-layout-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("t3dd-editor-layout-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&folder);
         let path = folder.join(crate::layout::FILE_NAME);
         let mut events = EventsLog::default();
@@ -10919,7 +10920,7 @@ mod tests {
     #[test]
     fn the_shortcuts_kept_are_taken_back_and_unreadable_ones_leave_the_defaults_and_say_so() {
         let folder =
-            std::env::temp_dir().join(format!("p2-apercu-shortcuts-{}", std::process::id()));
+            std::env::temp_dir().join(format!("t3dd-editor-shortcuts-{}", std::process::id()));
         let path = folder.join(command::SHORTCUTS_FILE);
         let mut events = EventsLog::default();
         let mut given = command::Shortcuts::new();
