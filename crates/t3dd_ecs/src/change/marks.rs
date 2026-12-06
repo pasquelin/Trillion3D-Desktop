@@ -20,8 +20,11 @@ const REBASE_SPAN: u64 = 1 << 32;
 /// the span of the offsets of the marks (§9).
 const REBASE_KEEP: u64 = 1 << 31;
 
-/// The rows of a word of selection: the bits of a word of any set of bits of the crate.
-pub(crate) const WORD_ROWS: usize = u64::BITS as usize;
+/// Fixed (structure): the bits of a word of bits.
+pub(crate) const WORD_BITS: usize = u64::BITS as usize;
+
+/// The rows of a word of marks: a row to a bit.
+pub(crate) const WORD_ROWS: usize = WORD_BITS;
 
 /// The marks of one chunk.
 #[derive(Debug, Default)]

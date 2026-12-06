@@ -54,7 +54,7 @@ use atomic_refcell::{AtomicRef, AtomicRefCell};
 use t3dd_tasks::WorkPlan;
 
 use crate::change::WorldVersion;
-use crate::change::marks::{ChunkMarks, WORD_ROWS, WordBits};
+use crate::change::marks::{ChunkMarks, WORD_BITS, WordBits};
 use crate::entity::EntityHandle;
 use crate::entity::table::EntityTable;
 use crate::entity::world::{StorageShare, WorldCells};
@@ -325,10 +325,10 @@ pub(crate) struct DirtyNodes {
 impl DirtyNodes {
     /// An empty set with the room of `bits` bits.
     pub(crate) fn with_capacity(bits: usize) -> Self {
-        let words = bits.div_ceil(WORD_ROWS);
+        let words = bits.div_ceil(WORD_BITS);
         Self {
             words: vec![0; words],
-            summary: vec![0; words.div_ceil(WORD_ROWS)],
+            summary: vec![0; words.div_ceil(WORD_BITS)],
             low: 0,
             high: 0,
             #[cfg(test)]
@@ -338,7 +338,7 @@ impl DirtyNodes {
 
     /// The bits it holds without growing.
     pub(crate) fn capacity(&self) -> usize {
-        self.words.len().saturating_mul(WORD_ROWS)
+        self.words.len().saturating_mul(WORD_BITS)
     }
 
     /// The bytes of its room.
@@ -352,12 +352,12 @@ impl DirtyNodes {
     /// Sets `bit`; whether it was not set. Past the room the keeper made, the set grows: a
     /// defect of the reservation, which the test of allocation would see.
     pub(crate) fn insert(&mut self, bit: usize) -> bool {
-        let word = bit / WORD_ROWS;
+        let word = bit / WORD_BITS;
         if word >= self.words.len() {
             self.words.resize(word.saturating_add(1), 0);
-            self.summary.resize(self.words.len().div_ceil(WORD_ROWS), 0);
+            self.summary.resize(self.words.len().div_ceil(WORD_BITS), 0);
         }
-        let mask = 1_u64 << (bit % WORD_ROWS);
+        let mask = 1_u64 << (bit % WORD_BITS);
         let Some(slot) = self.words.get_mut(word) else {
             return false;
         };
@@ -365,9 +365,9 @@ impl DirtyNodes {
         let first_in_word = *slot == 0;
         *slot |= mask;
         if first_in_word {
-            let above = word / WORD_ROWS;
+            let above = word / WORD_BITS;
             if let Some(summary) = self.summary.get_mut(above) {
-                *summary |= 1_u64 << (word % WORD_ROWS);
+                *summary |= 1_u64 << (word % WORD_BITS);
             }
             if self.low == self.high {
                 self.low = above;
@@ -391,7 +391,7 @@ impl DirtyNodes {
         } = self;
         if let Some(used) = summary.get_mut(*low..*high) {
             for (at, held) in used.iter_mut().enumerate() {
-                let base = low.saturating_add(at).saturating_mul(WORD_ROWS);
+                let base = low.saturating_add(at).saturating_mul(WORD_BITS);
                 for word in WordBits::new(*held, base) {
                     if let Some(word) = words.get_mut(word) {
                         *word = 0;
@@ -413,7 +413,7 @@ impl DirtyNodes {
             .iter()
             .enumerate()
             .flat_map(move |(at, &held)| {
-                WordBits::new(held, low.saturating_add(at).saturating_mul(WORD_ROWS))
+                WordBits::new(held, low.saturating_add(at).saturating_mul(WORD_BITS))
             })
             .flat_map(move |word| {
                 #[cfg(test)]
@@ -421,7 +421,7 @@ impl DirtyNodes {
                     .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                 WordBits::new(
                     self.words.get(word).copied().unwrap_or(0),
-                    word.saturating_mul(WORD_ROWS),
+                    word.saturating_mul(WORD_BITS),
                 )
             })
     }
