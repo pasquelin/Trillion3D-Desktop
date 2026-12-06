@@ -10,37 +10,13 @@ pub(crate) fn cursor_in_image(position: PhysicalPosition<f64>) -> (f64, f64) {
     (position.x, position.y)
 }
 
-/// The key `event` is read with no key held (the letter under Option or Alt, not the sign they may
-/// type with it), where the system tells it: the computers; none where it does not (a phone, a
-/// tablet, the web), whose keys are then read as they are typed.
-#[cfg(any(
-    target_os = "windows",
-    target_os = "macos",
-    all(
-        unix,
-        not(any(target_os = "ios", target_os = "macos")),
-        not(target_os = "android"),
-        not(target_os = "emscripten")
-    )
-))]
+/// The key `event` is read with no key held (the letter under Option, not the sign it may type
+/// with it), as the system tells it. The editor runs on macOS alone (docs/design/editeur.md §3.16),
+/// whose keys say it; a system that does not (a phone, a tablet, the web) reads them as they are
+/// typed, once the editor runs there.
 pub(crate) fn plain_key(event: &winit::event::KeyEvent) -> Option<winit::keyboard::Key> {
     use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
     Some(event.key_without_modifiers())
-}
-
-/// The key `event` is read with no key held: none, the system does not tell it.
-#[cfg(not(any(
-    target_os = "windows",
-    target_os = "macos",
-    all(
-        unix,
-        not(any(target_os = "ios", target_os = "macos")),
-        not(target_os = "android"),
-        not(target_os = "emscripten")
-    )
-)))]
-pub(crate) fn plain_key(_: &winit::event::KeyEvent) -> Option<winit::keyboard::Key> {
-    None
 }
 
 /// When the bars of scrolling show, as the computer is set, read once at the opening: always, or
