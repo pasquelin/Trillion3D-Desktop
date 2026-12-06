@@ -559,10 +559,12 @@ fn freeze(
     storage_of: StorageOf,
     steps: &mut Vec<BootStep>,
 ) -> Result<Frozen, EngineError> {
-    let clock = MonotonicClock::start();
     ThreadStopwatch::calibrate();
-    // The journal keeps the first clock given: a second host of the process shares it.
-    let _first = t3dd_journal::set_clock(clock);
+    // The journal keeps the first clock given, or the one its first record started: the first
+    // host of a process without a record gives the origin, and every host takes the clock the
+    // journal keeps, for its scheduler, its registry, its host of the modules and its wait.
+    let _first = t3dd_journal::set_clock(MonotonicClock::start());
+    let clock = t3dd_journal::shared_clock();
     steps.push(BootStep::Clocks);
     install_hash_seed(drawn_bits());
     steps.push(BootStep::HashSeed);
@@ -900,7 +902,7 @@ pub(crate) fn start_parts(
     if let Some(rate) = main_rate {
         config.initial_frame_period = Some(run::step_period(rate));
     }
-    let scheduler = start_scheduler(&config, &machine.topology)?;
+    let scheduler = start_scheduler(&config, &machine.topology, clock)?;
     steps.push(BootStep::SchedulerStarted);
     let base = foundation(&registry);
     // The seed the program gives, else `id.session_seed`, else the entropy.

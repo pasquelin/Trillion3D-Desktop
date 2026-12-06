@@ -902,6 +902,22 @@ impl Scheduler {
         topology: &CpuTopology,
         provider: Box<dyn ThreadProvider>,
     ) -> Result<Scheduler, TaskError> {
+        Self::start_on(config, topology, provider, MonotonicClock::start())
+    }
+
+    /// Starts the scheduler as `start_with` does, on `clock`, the clock of its host, which
+    /// `Scheduler::clock` gives back: the scheduler, the journal, the conductor and the
+    /// registry of a host read one origin.
+    ///
+    /// # Errors
+    ///
+    /// As `start_with`.
+    pub fn start_on(
+        config: &SchedulerConfig,
+        topology: &CpuTopology,
+        provider: Box<dyn ThreadProvider>,
+        clock: MonotonicClock,
+    ) -> Result<Scheduler, TaskError> {
         super::check::check_config(config)?;
         // The hook of panics, always, whatever `task.panic.capture_backtrace` says: it counts
         // the panics the frontier of a worker reads (§3.24 « 1 bis »). Once for the process.
@@ -937,7 +953,7 @@ impl Scheduler {
         let lane_cases = lanes.cases();
         let perf_hint_slots = perf_hint_queue_slots(config);
         let shared = Arc::new(Shared {
-            clock: MonotonicClock::start(),
+            clock,
             provider,
             slots: (0..places)
                 .map(|_| ParticipantSlot::new(config.local_queue_slots))

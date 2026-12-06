@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use t3dd_base::NanoDuration;
+use t3dd_base::{MonotonicClock, NanoDuration};
 use t3dd_settings::fact_names::{CPU_LEVEL_RATIO, CPU_THROTTLED};
 use t3dd_settings::{FactSet, FactValue, SettingsRegistry};
 use t3dd_tasks::{
@@ -39,12 +39,13 @@ pub fn scheduler_config(
     config
 }
 
-/// Starts the scheduler with the threads of the system.
+/// Starts the scheduler with the threads of the system, on `clock`, the clock of its host.
 pub fn start_scheduler(
     config: &SchedulerConfig,
     topology: &CpuTopology,
+    clock: MonotonicClock,
 ) -> Result<Arc<Scheduler>, EngineError> {
-    Scheduler::start_with(config, topology, Box::new(NativeThreads))
+    Scheduler::start_on(config, topology, Box::new(NativeThreads), clock)
         .map(Arc::new)
         .map_err(|refused| error::scheduler(&refused))
 }
