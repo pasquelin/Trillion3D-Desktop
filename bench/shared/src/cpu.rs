@@ -238,7 +238,7 @@ impl CpuLevel {
     }
 
     /// Of the features a measured program describes (`target_features`), those `native` sets
-    /// otherwise than the default ([`differing_from_default`](Self::differing_from_default)):
+    /// otherwise than the default (`differing_from_default`):
     /// the check of its build tells the level from the default through these only.
     pub fn described_differing_from_default(&self, described: &Value) -> Vec<String> {
         let names = described[DESCRIBED_FEATURES]
@@ -264,10 +264,7 @@ impl CpuLevel {
     /// build checked feature by feature against native shows the level acted only through
     /// these. Empty, the check cannot tell native (the level read plus its gap) from the
     /// default.
-    pub fn differing_from_default<'a>(
-        &self,
-        names: impl IntoIterator<Item = &'a str>,
-    ) -> Vec<String> {
+    fn differing_from_default<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
         let mut differing: Vec<String> = names
             .into_iter()
             .filter(|name| {

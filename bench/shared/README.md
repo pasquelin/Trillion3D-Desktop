@@ -350,7 +350,8 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   un banc. Un test
   (`cargo_takes_the_config_as_written`) vérifie seulement que Cargo accepte cette forme de
   `--config` ; que le niveau agisse, c'est le contrôle du build du banc qui le vérifie, à chaque
-  lancement. `differing_from_default(noms)` rend, parmi les extensions nommées, celles que
+  lancement. `described_differing_from_default(décrit)` rend, parmi les extensions que décrit le
+  programme mesuré, celles que
   `native` pose autrement que le défaut : un build contrôlé extension par extension ne prouve
   que le niveau a agi que par elles. `written(lu_dans)` rend ce que le résultat en écrit : les
   parties (dont `level_target_features` et `feature_gap`), la commande qui a lu chacune
