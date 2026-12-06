@@ -1,8 +1,7 @@
 # The editor
 
 The editor of the engine, the program `t3dd-editor` (crate `t3dd_editor`): a real window laid out
-as the editor of the style (`docs/references/trillion3d-interface.md`, DEC-081: the panels, the
-layout, the components and the words of the web editor), that shows a scene of the engine's ECS
+as the web editor of Trillion3D (its panels, its layout, its components and its words), that shows a scene of the engine's ECS
 in 3D, composed on the processor until the engine renders it, and presented through the engine's
 bridge to Metal (`t3dd_metal_bridge`). It runs on macOS; elsewhere the program says that it has
 no display yet, and stops.
@@ -116,7 +115,7 @@ Without the option nothing is written and nothing allocated.
   has it not yet.
 
 The scene at the opening is five entities of the ECS: Floor, Box, DirectionalLight, AmbientLight
-and Camera, each with a kind (`apercu.kind`) that gives its icon. The view draws a sky in a
+and Camera, each with a kind (`editor.kind`) that gives its icon. The view draws a sky in a
 gradient, the floor and the box, shaded by the direction of the directional light (from its
 position towards the origin: moving it changes the shading). A swarm of boxes that move is a
 command (`+` and `-`, or the menu Acteur).
@@ -126,15 +125,19 @@ of a renderer, the background and the sky, the rotation and the scale, the steps
 view, play and stop, the AI bridge) is drawn as the style draws it, dim, and does nothing; in the
 menus it says « pas encore dans le moteur ». In the window of settings, the editor's own
 settings (`editor.*`, `system_ui.*`) sit on the page their category names, a section a set under
-its title. Most are taken at once: the theme, the density, the accent and the reduced motion
-change the window as soon as they are chosen, and the chart of the editor, the navigation, the
-readout and the full screen follow their values. A few take effect at the next opening, and say
-so in their bubble: `editor.zoom` and `editor.swarm` (the world is made at the opening),
-`editor.history.depth`, `editor.window.open_maximized` and `editor.window.default_size_pt.*`,
-`editor.project.path`, `editor.font.path`, `editor.present.*` (the ring of images, its rate, its
-margin and the end of the device) and `editor.view.bands`, `threads_most` and
-`bands_per_thread` (the threads of the view). The lines of a set the engine declares but the editor
-does not apply yet are greyed, and their bubble says so. The history goes back to a step at a
+its title. Most are taken at once: the theme (`system` follows the appearance of the system as it
+changes), the density and the accent change the window as soon as they are chosen, and the chart
+of the editor, the navigation, the readout, the depth of the history, the rate assumed of a
+screen and the full screen follow their values. A few take effect at the next opening, and say so
+in their bubble: `editor.zoom` and `editor.swarm` (the world is made at the opening),
+`editor.window.open_maximized` and `editor.window.default_size_pt.*`, `editor.project.path`,
+`editor.font.path`, `editor.present.images_in_flight`, `display_margin_ms` and `close_wait_ms`
+(the ring of images, the margin of the threads of presentation and the end of the device) and
+`editor.view.bands`, `threads_most` and `bands_per_thread` (the threads of the view). Some lines
+are greyed, and say why: the lines of a set the engine declares but the editor does not apply
+yet; « Reduce motion », since the editor has no animation to reduce yet. The choice `system` of
+`editor.tooltip.host` says that the engine has not the system's bubbles yet: with it, no bubble
+shows but the readout's. `preview.unbuilt.list` lists all of them. The history goes back to a step at a
 click, and is forgotten once the person agreed.
 
 ## The actions are commands of the engine
@@ -149,9 +152,9 @@ key, a button, a row of a menu or a gesture of the mouse calls it by its name
 the log. Not every gesture is a command yet: what only changes the editor's own layout (fold a
 section, drag an edge, detach a panel, open or close a document, type a search before it is kept…)
 changes it directly; and a gesture left half done when a world starts to be made (a value dragged, a
-handle pulled, a colour picked) is put back on the world without a command (design §9, until step 6
+handle pulled, a colour picked) is put back on the world without a command (until a later step
 makes a gesture a transaction the engine cancels). Only the window plays the commands: no terminal, MCP nor UTCP opens the
-registry yet (both are steps of `docs/design/editeur.md` §13.1).
+registry yet (both come in a later step of the editor).
 
 | Command | Plays |
 |---|---|
@@ -168,7 +171,7 @@ registry yet (both are steps of `docs/design/editeur.md` §13.1).
 | `preview.camera.move`, `.restore` | Option and a drag of the left button (it turns around what it looks at), Option and a drag of the right button, the wheel (closer); C |
 | `preview.camera.move_head` | a drag of the left button alone (it walks: up and down forward and back along the floor, left and right it turns its head), a drag of the right button alone (it looks around where it stands) |
 | `preview.camera.move_across` | a drag of the middle button, or of Shift, Option and the left button: the view slides |
-| `preview.camera.step` | while a button holds the drag (the left, or the right alone), the shortcuts of the flight (by default W or ↑ forward, S or ↓ back, A or ← left, D or → right, E up, Q down; others on the page of the shortcuts, each a key alone: a letter, or a key such as ↑), Shift held faster, never with Cmd or Control, at the speed of the camera; out of it these letters are not the camera's |
+| `preview.camera.step` | while a button holds the drag (the left, or the right alone), the shortcuts of the flight (by default W or ↑ forward, S or ↓ back, A or ← left, D or → right, E up, Q down; others on the page of the shortcuts, each a key alone: a letter, or a key such as ↑), the key of `editor.navigation.boost_key` held faster (Shift by default, or Option: during a flight Option then starts no gesture of the camera), never with Cmd or Control, at the speed of the camera; out of it these letters are not the camera's |
 | `preview.camera_speed.set` | the list « vitesse » of the bar of the view: the speed of a flight and of a walk |
 | `preview.camera_target.set` | Enter on a row of the tree, or « Cadrer la sélection » of its menu: the camera frames its entity |
 | `preview.camera_target.set_chosen` | F, in the tree or in the view, Fenêtre › « Cadrer la sélection »: the camera frames the entity chosen (with none chosen, or another document in front, F does nothing, as Delete) |
@@ -194,7 +197,7 @@ of the header or of the status bar gives it to the editor of the scene (Delete s
 letters of the tools and the flight wait for the next press in the view). Backspace removes what is
 chosen as Delete does, from the same places, and Cmd+Z gives it back.
 
-Undo keeps `--history` edits (64 by default). A world made again (the swarm) carries over the
+Undo keeps `editor.history.depth` edits (64 by default; `--history` writes it for the session). A world made again (the swarm) carries over the
 entities that do not move, under new handles: their edits are kept; those of the boxes of the swarm
 are forgotten, and the preview says how many.
 
@@ -208,9 +211,9 @@ its proof is the bench of the editor at rest, still to write.
 
 ## Words and languages
 
-Every word the window shows is in one table (`src/labels.rs`), in the fifteen languages of the style;
-`--language` chooses one, by default the language of the system. The words are those of the web
-editor, as DEC-081 asks; the names of the code are ours.
+Every word the window shows is in one table (`src/labels.rs`), in the fifteen languages of the web
+editor; `--language` chooses one, by default the language of the system. The words are those of
+the web editor; the names of the code are ours.
 
 ## What is of the engine, what is not
 
@@ -229,11 +232,13 @@ the editor itself are settings of the engine's registry, shown in the window of 
 behaviour (`editor.*`: the history, the readout, the bubbles of help, a click, the wheel, the
 window, the project, the font, the presentation, the view, the measures, the navigation and the
 camera), its appearance (`editor.look.theme`, `.density`, `.reduce_motion`, with the accent of the
-controls, `controls.look.accent`), its chart (`editor.chart.*`, `editor.chart_light.*`) and the
-head of its window in full screen (`system_ui.full_screen.*`). The command line is one of their
-sources: `--history`, `--readout-period`, `--width`, `--height`, `--language`, `--project`,
-`--font`, `--zoom`, `--swarm`, `--least-presented`, `--most-idle-wakes` and the options of the full
-screen write their setting for the session. The settings of the engine the editor does not apply
+controls, `controls.look.accent`), its chart (`editor.chart.*`, `editor.chart_light.*`,
+`editor.chart_compact.*`), the head of its window in full screen (`system_ui.full_screen.*`) and
+how it follows its buttons of the system (`editor.system_buttons.*`). A setting has one name: a
+line of the window that shows it is written by the setting's name, never by its own. The command
+line is one of their sources: `--history`, `--readout-period`, `--width`, `--height`, `--language`,
+`--project`, `--font`, `--zoom`, `--swarm`, `--icons`, `--icon-bytes`, `--least-presented`,
+`--most-idle-wakes` and the options of the full screen write their setting for the session. The settings of the engine the editor does not apply
 are shown greyed, their bubble saying so.
 
 `--self-test` plays by itself what a person would do: sizes, minimized, hidden; the swarm, the pause;

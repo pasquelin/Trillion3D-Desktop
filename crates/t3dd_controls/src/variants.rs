@@ -27,8 +27,8 @@ const CONTRAST_FLARE: f64 = 0.05;
 /// Fixed (format): the highest value of a channel of eight bits.
 const CHANNEL_MOST: f64 = 255.0;
 
-/// Fixed (format): the steps an ink walks from the accent towards white or black, the last one
-/// reaching it.
+/// Fixed (structure): the steps of the search of an ink, which walks from the accent towards
+/// white or black, the last one reaching it.
 const INK_STEPS: u32 = 100;
 
 /// Fixed (format): white, written `0xRRGGBB`.

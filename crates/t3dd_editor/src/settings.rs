@@ -560,7 +560,8 @@ pub(crate) enum Theme {
     Dark,
     /// Light: the chart with the light theme's colours (`controls.look_light.*`).
     Light,
-    /// The appearance of the system, read at the opening.
+    /// The appearance of the system, followed while the editor runs (the main window hears it
+    /// change).
     System,
 }
 
@@ -614,7 +615,8 @@ pub(crate) struct LookSettings {
     pub(crate) density: Density,
 
     /// Whether the motions of the interface are cut: `system`, as the accessibility of the
-    /// system says, or `on` or `off`, set by hand, which wins.
+    /// system says, or `on` or `off`, set by hand, which wins. The editor has no motion to cut
+    /// yet: its line is greyed, and says so.
     #[reflect(editor(title = "Reduce motion", category = "appearance"))]
     #[setting(default = ReduceMotion::System, machine = none,
               origin = "reasoning: the option of the accessibility of the system, as its applications follow it",
@@ -745,27 +747,27 @@ pub(crate) struct SystemButtonsSettings {
 pub(crate) struct ChartValues {
     /// Ground of the view.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Ground of the view", category = "view"))]
-    #[setting(default = 0x33_36_3b, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0x33_36_3b, machine = none, origin = "trillion3d: --color-viewport of the style (docs/references/trillion3d-interface.md §2.1)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) viewport: u32,
     /// Lines of the floor.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Lines of the floor", category = "view"))]
-    #[setting(default = 0x45_48_4e, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0x45_48_4e, machine = none, origin = "trillion3d: the line of the floor of the web editor's view, #45484e (taken by the preview, commit 71f922f65), not --color-viewport-line",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) viewport_line: u32,
     /// Major lines of the floor.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Major lines of the floor", category = "view"))]
-    #[setting(default = 0x5c_60_68, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0x5c_60_68, machine = none, origin = "trillion3d: every tenth line of the floor of the web editor's view, #5c6068 (taken by the preview, commit 71f922f65)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) viewport_line_major: u32,
     /// Accent written as text.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Accent written as text", category = "appearance"))]
-    #[setting(default = 0x61_93_f3, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0x61_93_f3, machine = none, origin = "trillion3d: --color-accent-ink of the style (docs/references/trillion3d-interface.md §2.2)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) accent_ink: u32,
     /// Success.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Success", category = "appearance"))]
-    #[setting(default = 0x57_a7_73, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0x57_a7_73, machine = none, origin = "trillion3d: --color-success of the style (docs/references/trillion3d-interface.md §2.3)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) success: u32,
     /// Handle of the axis x.
@@ -800,87 +802,87 @@ pub(crate) struct ChartValues {
     pub(crate) sky_horizon: u32,
     /// Band of the menu bar in full screen.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Band of the menu bar in full screen", category = "general"))]
-    #[setting(default = 0x00_00_00, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0x00_00_00, machine = none, origin = "reasoning: the band of the menus of the system in full screen, black as macOS paints it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) menu_band: u32,
     /// Tint of a scene.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of a scene", category = "appearance"))]
-    #[setting(default = 0xca_9f_47, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0xca_9f_47, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_scene: u32,
     /// Tint of data.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of data", category = "appearance"))]
-    #[setting(default = 0xa2_bc_d5, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0xa2_bc_d5, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_data: u32,
     /// Tint of audio.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of audio", category = "appearance"))]
-    #[setting(default = 0x37_be_37, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0x37_be_37, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_audio: u32,
     /// Tint of effects.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of effects", category = "appearance"))]
-    #[setting(default = 0xff_be_d5, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0xff_be_d5, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_effects: u32,
     /// Tint of controls.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of controls", category = "appearance"))]
-    #[setting(default = 0x65_a7_fd, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0x65_a7_fd, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_controls: u32,
     /// Tint of an animation.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of an animation", category = "appearance"))]
-    #[setting(default = 0x91_f6_a1, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0x91_f6_a1, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_animation: u32,
     /// Tint of a camera.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of a camera", category = "appearance"))]
-    #[setting(default = 0xde_92_8a, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0xde_92_8a, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_camera: u32,
     /// Tint of a trigger.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of a trigger", category = "appearance"))]
-    #[setting(default = 0x36_b9_98, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0x36_b9_98, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_trigger: u32,
     /// Tint of an interface.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of an interface", category = "appearance"))]
-    #[setting(default = 0x6f_ec_fa, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0x6f_ec_fa, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_interface: u32,
     /// Tint of a sequence.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of a sequence", category = "appearance"))]
-    #[setting(default = 0xd4_b4_fd, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0xd4_b4_fd, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_sequence: u32,
     /// Tint of foliage.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of foliage", category = "appearance"))]
-    #[setting(default = 0x42_db_b1, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0x42_db_b1, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_foliage: u32,
     /// Tint of a sky.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of a sky", category = "appearance"))]
-    #[setting(default = 0x36_b9_98, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0x36_b9_98, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_sky: u32,
     /// Tint of an image.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of an image", category = "appearance"))]
-    #[setting(default = 0xde_8c_bb, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0xde_8c_bb, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_image: u32,
     /// Tint of a material.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of a material", category = "appearance"))]
-    #[setting(default = 0xcb_8f_de, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0xcb_8f_de, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_material: u32,
     /// Tint of distant scenery.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of distant scenery", category = "appearance"))]
-    #[setting(default = 0xff_b7_76, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0xff_b7_76, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_distant: u32,
     /// Tint of code.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of code", category = "appearance"))]
-    #[setting(default = 0x88_b3_34, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0x88_b3_34, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_code: u32,
     /// Lines of a size of the floor per line of the next.
@@ -951,37 +953,37 @@ pub(crate) struct ChartValues {
     pub(crate) handle_size: f64,
     /// Height of the status bar.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Height of the status bar", category = "appearance"))]
-    #[setting(default = 22.5, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 22.5, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) status_bar: f64,
     /// Sides of the status bar.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Sides of the status bar", category = "appearance"))]
-    #[setting(default = 14.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 14.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) status_sides: f64,
     /// Space under the status bar.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space under the status bar", category = "appearance"))]
-    #[setting(default = 6.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 6.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) status_under: f64,
     /// Space between the parts of the status bar.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space between the parts of the status bar", category = "appearance"))]
-    #[setting(default = 12.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 12.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) status_between: f64,
     /// Space after a glyph of the status bar.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space after a glyph of the status bar", category = "appearance"))]
-    #[setting(default = 6.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 6.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) status_glyph_gap: f64,
     /// Space between the parts of the header.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space between the parts of the header", category = "appearance"))]
-    #[setting(default = 12.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 12.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) header_between: f64,
     /// Space after a glyph of the header.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space after a glyph of the header", category = "appearance"))]
-    #[setting(default = 4.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 4.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) header_glyph_gap: f64,
     /// Share of the budget of an image that warns.
@@ -1001,12 +1003,12 @@ pub(crate) struct ChartValues {
     pub(crate) readout_late_periods: f64,
     /// Space inside a panel.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space inside a panel", category = "appearance"))]
-    #[setting(default = 8.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 8.0, machine = none, origin = "trillion3d: PANEL_INSET, p-2 (docs/references/trillion3d-interface.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) inset: f64,
     /// Space above the first line of the properties.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space above the first line of the properties", category = "appearance"))]
-    #[setting(default = 4.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 4.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) lines_top: f64,
     /// Light of everywhere on a box.
@@ -1021,7 +1023,7 @@ pub(crate) struct ChartValues {
     pub(crate) diffuse: f32,
     /// Width of a rail.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Width of a rail", category = "appearance"))]
-    #[setting(default = 48.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 48.0, machine = none, origin = "trillion3d: --sc-rail of the comfortable density (docs/references/trillion3d-interface.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) rail: f64,
     /// Inset of the buttons of the full screen.
@@ -1031,57 +1033,57 @@ pub(crate) struct ChartValues {
     pub(crate) system_buttons_inset: f64,
     /// Room at the bottom of a rail.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Room at the bottom of a rail", category = "appearance"))]
-    #[setting(default = 6.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 6.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) rail_bottom: f64,
     /// Space between two buttons of a rail.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space between two buttons of a rail", category = "appearance"))]
-    #[setting(default = 8.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 8.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) rail_between: f64,
     /// Room at each side of the rule of a rail.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Room at each side of the rule of a rail", category = "appearance"))]
-    #[setting(default = 4.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 4.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) rail_rule_room: f64,
     /// Share of a button the rule of a rail spans.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Share of a button the rule of a rail spans", category = "appearance"))]
-    #[setting(default = 0.8, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0.8, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) rail_rule_share: f64,
     /// Width of the left column.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Width of the left column", category = "appearance"))]
-    #[setting(default = 320.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 320.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) left_column: f64,
     /// Width of the right column.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Width of the right column", category = "appearance"))]
-    #[setting(default = 460.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 460.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) right_column: f64,
     /// Height of the low zone.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Height of the low zone", category = "appearance"))]
-    #[setting(default = 240.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 240.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) low_zone: f64,
     /// Room under the panels.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Room under the panels", category = "appearance"))]
-    #[setting(default = 6.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 6.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) columns_padding: f64,
     /// Least width of a column.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Least width of a column", category = "appearance"))]
-    #[setting(default = 140.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 140.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) column_least: f64,
     /// Share of the right column its top takes.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Share of the right column its top takes", category = "appearance"))]
-    #[setting(default = 0.5, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0.5, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) right_split: f64,
     /// Share of the left column its top takes.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Share of the left column its top takes", category = "appearance"))]
-    #[setting(default = 0.5, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0.5, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) left_split: f64,
     /// Drag before the icon of a rail follows.
@@ -1091,47 +1093,47 @@ pub(crate) struct ChartValues {
     pub(crate) rail_drag_start: f64,
     /// Share of the low band its start takes.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Share of the low band its start takes", category = "appearance"))]
-    #[setting(default = 0.5, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0.5, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) low_split: f64,
     /// Share of an end of the low band its first half takes.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Share of an end of the low band its first half takes", category = "appearance"))]
-    #[setting(default = 0.5, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0.5, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) low_half_split: f64,
     /// Band of the tabs of documents.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Band of the tabs of documents", category = "appearance"))]
-    #[setting(default = 40.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 40.0, machine = none, origin = "trillion3d: --sc-tab of the comfortable density (docs/references/trillion3d-interface.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tab: f64,
     /// Column of the folders of the files.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Column of the folders of the files", category = "appearance"))]
-    #[setting(default = 200.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 200.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) folder_column: f64,
     /// Column of the modified of a file.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Column of the modified of a file", category = "appearance"))]
-    #[setting(default = 100.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 100.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) file_column_modified: f64,
     /// Column of the size of a file.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Column of the size of a file", category = "appearance"))]
-    #[setting(default = 60.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 60.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) file_column_size: f64,
     /// Column of the type of a file.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Column of the type of a file", category = "appearance"))]
-    #[setting(default = 300.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 300.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) file_column_type: f64,
     /// Sides of the bar of a collection.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Sides of the bar of a collection", category = "appearance"))]
-    #[setting(default = 8.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 8.0, machine = none, origin = "trillion3d: the side margins of a bar, 8 px (docs/references/trillion3d-interface.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) bar_inline_sides: f64,
     /// Room above and under the bar of a collection.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Room above and under the bar of a collection", category = "appearance"))]
-    #[setting(default = 6.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 6.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) bar_inline_round: f64,
     /// Step of a position dragged, per point.
@@ -1271,32 +1273,32 @@ pub(crate) struct ChartValues {
     pub(crate) window_least_height: f64,
     /// Width of the window of settings.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Width of the window of settings", category = "general"))]
-    #[setting(default = 760.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 760.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) settings_window_width: f64,
     /// Height of the window of settings.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Height of the window of settings", category = "general"))]
-    #[setting(default = 540.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 540.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) settings_window_height: f64,
     /// Least width of the window of settings.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least width of the window of settings", category = "general"))]
-    #[setting(default = 560.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 560.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) settings_window_least_width: f64,
     /// Least height of the window of settings.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least height of the window of settings", category = "general"))]
-    #[setting(default = 420.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 420.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) settings_window_least_height: f64,
     /// Least width of a panel in a window.
     #[reflect(range(50.0..=16384.0), unit = "count(points)", editor(title = "Least width of a panel in a window", category = "general"))]
-    #[setting(default = 240.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 240.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) panel_window_least_width: f64,
     /// Least height of a panel in a window.
     #[reflect(range(50.0..=16384.0), unit = "count(points)", editor(title = "Least height of a panel in a window", category = "general"))]
-    #[setting(default = 160.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 160.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) panel_window_least_height: f64,
     /// Least of a window of a panel shown on a screen.
@@ -1316,172 +1318,172 @@ pub(crate) struct ChartValues {
     pub(crate) panel_window_offset_down: f64,
     /// Width of a window of a panel.
     #[reflect(range(50.0..=16384.0), unit = "count(points)", editor(title = "Width of a window of a panel", category = "general"))]
-    #[setting(default = 360.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 360.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) panel_window_width: f64,
     /// Height of a window of a panel.
     #[reflect(range(50.0..=16384.0), unit = "count(points)", editor(title = "Height of a window of a panel", category = "general"))]
-    #[setting(default = 520.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 520.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) panel_window_height: f64,
     /// Column of the version of a licence.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Column of the version of a licence", category = "appearance"))]
-    #[setting(default = 90.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 90.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) licence_column_version: f64,
     /// Column of a licence.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Column of a licence", category = "appearance"))]
-    #[setting(default = 200.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 200.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) licence_column_licence: f64,
     /// Tile of a template.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Tile of a template", category = "appearance"))]
-    #[setting(default = 96.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 96.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) template_tile: f64,
     /// Space above the button of a project.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space above the button of a project", category = "appearance"))]
-    #[setting(default = 16.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 16.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_above: f64,
     /// Margin under the button of a project.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Margin under the button of a project", category = "appearance"))]
-    #[setting(default = 20.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 20.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_under: f64,
     /// Space under the title of a page.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space under the title of a page", category = "appearance"))]
-    #[setting(default = 16.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 16.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_title: f64,
     /// Space between a caption and its field.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space between a caption and its field", category = "appearance"))]
-    #[setting(default = 6.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 6.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_caption: f64,
     /// Space between two fields.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space between two fields", category = "appearance"))]
-    #[setting(default = 12.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 12.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_fields: f64,
     /// Share of the column of the kinds of the library.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Share of the column of the kinds of the library", category = "appearance"))]
-    #[setting(default = 0.22, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0.22, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) library_kinds_share: f64,
     /// Least of the column of the kinds of the library.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Least of the column of the kinds of the library", category = "appearance"))]
-    #[setting(default = 144.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 144.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) library_kinds_least: f64,
     /// Most of the column of the kinds of the library.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Most of the column of the kinds of the library", category = "appearance"))]
-    #[setting(default = 224.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 224.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) library_kinds_most: f64,
     /// Tile of the library.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Tile of the library", category = "appearance"))]
-    #[setting(default = 80.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 80.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) library_tile: f64,
     /// Column of what is chosen in the library.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Column of what is chosen in the library", category = "appearance"))]
-    #[setting(default = 240.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 240.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) library_preview: f64,
     /// Least width of the document.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Least width of the document", category = "appearance"))]
-    #[setting(default = 320.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 320.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) document_least: f64,
     /// Least share of a half of a column.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Least share of a half of a column", category = "appearance"))]
-    #[setting(default = 0.1, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0.1, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) split_least: f64,
     /// Most share of a half of a column.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Most share of a half of a column", category = "appearance"))]
-    #[setting(default = 0.9, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 0.9, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) split_most: f64,
     /// Width of the window of the modules.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Width of the window of the modules", category = "general"))]
-    #[setting(default = 640.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 640.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) modules_window_width: f64,
     /// Height of the window of the modules.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Height of the window of the modules", category = "general"))]
-    #[setting(default = 560.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 560.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) modules_window_height: f64,
     /// Least width of the window of the modules.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least width of the window of the modules", category = "general"))]
-    #[setting(default = 420.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 420.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) modules_window_least_width: f64,
     /// Least height of the window of the modules.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least height of the window of the modules", category = "general"))]
-    #[setting(default = 320.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 320.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) modules_window_least_height: f64,
     /// Width of the window of a new document.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Width of the window of a new document", category = "general"))]
-    #[setting(default = 860.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 860.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_window_width: f64,
     /// Height of the window of a new document.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Height of the window of a new document", category = "general"))]
-    #[setting(default = 680.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 680.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_window_height: f64,
     /// Least width of the window of a new document.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least width of the window of a new document", category = "general"))]
-    #[setting(default = 720.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 720.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_window_least_width: f64,
     /// Least height of the window of a new document.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least height of the window of a new document", category = "general"))]
-    #[setting(default = 520.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 520.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_window_least_height: f64,
     /// Width of the window of the licences.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Width of the window of the licences", category = "general"))]
-    #[setting(default = 720.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 720.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) licences_window_width: f64,
     /// Height of the window of the licences.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Height of the window of the licences", category = "general"))]
-    #[setting(default = 600.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 600.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) licences_window_height: f64,
     /// Least width of the window of the licences.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least width of the window of the licences", category = "general"))]
-    #[setting(default = 480.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 480.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) licences_window_least_width: f64,
     /// Least height of the window of the licences.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least height of the window of the licences", category = "general"))]
-    #[setting(default = 360.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 360.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) licences_window_least_height: f64,
     /// Width of the window « About ».
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Width of the window « About »", category = "general"))]
-    #[setting(default = 420.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 420.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) about_window_width: f64,
     /// Height of the window « About ».
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Height of the window « About »", category = "general"))]
-    #[setting(default = 360.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 360.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) about_window_height: f64,
     /// Least width of the window « About ».
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least width of the window « About »", category = "general"))]
-    #[setting(default = 360.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 360.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) about_window_least_width: f64,
     /// Least height of the window « About ».
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least height of the window « About »", category = "general"))]
-    #[setting(default = 320.0, machine = none, origin = "trillion3d: the style of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+    #[setting(default = 320.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) about_window_least_height: f64,
     /// Fields of view offered.
