@@ -28,6 +28,7 @@ Each work package adds the pages for what it ships.
 | [Reading the graphics card back](gpu-readback.md) | wait for a point of the card's work, read the bytes of a buffer or a texture, write a texture into a PNG file, the refusals and the settings that bound them |
 | [The tapes of an image and their waits](gpu-tapes.md) | the two ways a queue waits for another, the order of folded queues, the cycles refused and their counts |
 | [Surfaces of presentation](gpu-surfaces.md) | what a surface does from its making to its drop, list the surfaces, write the last image a surface presented into a PNG file, the settings of the surfaces |
+| [The editor](editor.md) | launch the editor, what it shows, every action and its command, its arguments, the self-test |
 | [The engine's allocator](allocator.md) | choose the global allocator per target, the one line that installs it, read back which one runs, its version and statistics, and where these are unavailable |
 
 ## What belongs here

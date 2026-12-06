@@ -1,24 +1,24 @@
-# p2-apercu
+# The editor
 
-A preview, provisional: a real window on macOS laid out as the editor of the style
-(`docs/references/trillion3d-interface.md`, DEC-081: the panels, the layout, the components and
-the words of the web editor), that shows a scene of the engine's ECS in 3D, composed on the
-processor and presented through the engine's bridge to Metal (`t3dd_metal_bridge`). It lives on a
-branch of its own, is never merged, and gives way to the example of the window of P2 once that one
-exists.
+The editor of the engine, the program `t3dd-editor` (crate `t3dd_editor`): a real window laid out
+as the editor of the style (`docs/references/trillion3d-interface.md`, DEC-081: the panels, the
+layout, the components and the words of the web editor), that shows a scene of the engine's ECS
+in 3D, composed on the processor until the engine renders it, and presented through the engine's
+bridge to Metal (`t3dd_metal_bridge`). It runs on macOS; elsewhere the program says that it has
+no display yet, and stops.
 
 ```sh
-cargo run --release -p p2-apercu
-cargo run --release -p p2-apercu -- --language fr --seconds 5 --snapshot /path/to/image.bmp
-cargo run --release -p p2-apercu -- --self-test
+cargo run --release -p t3dd_editor
+cargo run --release -p t3dd_editor -- --language fr --seconds 5 --snapshot /path/to/image.bmp
+cargo run --release -p t3dd_editor -- --self-test
 ```
 
-Run from the terminal, the bar of menus of macOS names the program by the name of its file. To
+Run from the terminal, the bar of menus of macOS names the program by the name of its file (`t3dd-editor`). To
 see it named « Trillion3D » there (and in the dock), make its bundle in a folder of your
 choice, kept out of git, then open the bundle:
 
 ```sh
-cargo run --release -p p2-apercu -- --app-bundle /path/to/folder
+cargo run --release -p t3dd_editor -- --app-bundle /path/to/folder
 open "/path/to/folder/Trillion3D.app" --args --language fr
 ```
 
@@ -100,13 +100,13 @@ Without the option nothing is written and nothing allocated.
   row), the tree « Organiseur » (the scene, an icon per kind, an eye per row), the properties
   « Détails » (of the scene, or of the entity chosen: sections that fold, lines of property, fields
   of the axes), the files « Navigateur de contenu » (the folders of a project read from the disk:
-  `--project`, by default `sample-project/` beside the preview) and the log « Journal de sortie »
+  `--project`, by default `sample-project/` of the crate) and the log « Journal de sortie »
   (every command played and its answer).
 - **The document** (`src/documents.rs`, `src/view_tools.rs`): its tab, and over the 3D view the column of tools and the bar
   beside it; the tripod of the axes and the readout of the camera at the bottom right.
 - **The status bar**: the buttons of the low zone, the counts of entities.
 - **The bubbles of help** (`crates/t3dd_controls/src/widgets/tooltip.rs`): once the pointer has rested a second on
-  a control, a small window of the system without a frame, drawn by the preview and that the
+  a control, a small window of the system without a frame, drawn by the editor and that the
   pointer goes through, says what the control does (else its name) and its shortcut in brackets;
   it goes when the pointer leaves, at a press, at a key.
 - **The menu of a right click on a row of the tree** (`src/scene_menu.rs`): the row is chosen,
@@ -131,8 +131,8 @@ person agreed.
 
 ## The actions are commands of the engine
 
-The actions below are commands of the engine's registry (`t3dd_command`, module `preview`,
-`src/command.rs`), declared once with the registry's macros: choose an entity, make, remove, move,
+The actions below are commands of the engine's registry (`t3dd_command`, module `preview` until they take the name `editor.*`,
+`crates/t3dd_editor/src/command.rs`), declared once with the registry's macros: choose an entity, make, remove, move,
 name, colour, show or hide one, undo, redo, move the camera, take a tool, open or close a panel,
 scroll the tree, choose a folder, sort the files, the full screen, the swarm, the pause, close. A
 key, a button, a row of a menu or a gesture of the mouse calls it by its name
