@@ -34,6 +34,7 @@ pub(crate) enum Bar {
 }
 
 impl Bar {
+    /// Fixed (structure): its place or its count, in the group above.
     pub(crate) const ALL: [Self; 2] = [Self::Column, Self::Row];
 
     pub(crate) fn index(self) -> usize {
@@ -95,7 +96,7 @@ enum Slot {
     Views,
 }
 
-/// The column with nothing chosen, in the web editor's order: what is added (shapes, lights,
+/// Fixed (structure): the column with nothing chosen, in the web editor's order: what is added (shapes, lights,
 /// objects; the figures, which nothing adds yet, are not shown, as a tool that does nothing is
 /// not); choose, navigate, move, turn, size; snap and the space of the handles; the way the view
 /// draws and the four views; the menu of the views of the engine at its foot.
@@ -118,7 +119,7 @@ const COLUMN_BARE: [Slot; 17] = [
     Slot::Rule,
     Slot::Views,
 ];
-/// The column with an entity chosen: the same, and the tools that act on what is chosen, which
+/// Fixed (structure): the column with an entity chosen: the same, and the tools that act on what is chosen, which
 /// leave it while nothing is: duplicate, group and delete after the space of the handles; frame,
 /// isolate and hide after the four views.
 const COLUMN_CHOSEN: [Slot; 25] = [
@@ -178,16 +179,19 @@ fn column(chosen: bool) -> &'static [Slot] {
 
 /// The items of the column at most, of the bar, and the room for either.
 const COLUMN_ITEMS: usize = COLUMN_CHOSEN.len();
+/// Fixed (structure): its place or its count, in the group above.
 const ROW_ITEMS: usize = 13;
 const ITEMS_MOST: usize = if COLUMN_ITEMS > ROW_ITEMS {
     COLUMN_ITEMS
 } else {
     ROW_ITEMS
 };
-/// In the column, an entity chosen or not: the tool that adds a shape, the tool that chooses, the
+/// Fixed (structure): in the column, an entity chosen or not: the tool that adds a shape, the tool that chooses, the
 /// tool that moves.
 pub(crate) const ADD_SHAPE: usize = 0;
+/// Fixed (structure): its place or its count, in the group above.
 pub(crate) const CHOOSE: usize = 4;
+/// Fixed (structure): its place or its count, in the group above.
 pub(crate) const MOVE: usize = 6;
 
 /// In the column, an entity `chosen` or not: the menu of the views of the engine, at its foot.
@@ -203,29 +207,35 @@ pub(crate) struct ToolTip {
     pub(crate) explains: Option<Label>,
     pub(crate) action: Option<Action>,
 }
-/// In the bar: the list of the mode, each list of numbers, the list of the surface, and the items
+/// Fixed (structure): in the bar: the list of the mode, each list of numbers, the list of the surface, and the items
 /// that always end the bar (the rule, play, stop).
 const MODE: usize = 0;
+/// Fixed (structure): its place or its count, in the group above.
 const NUMBERS: [usize; NUMBER_LISTS] = [2, 3, 7, 8, 9];
+/// Fixed (structure): its place or its count, in the group above.
 const SURFACE: usize = 5;
+/// Fixed (structure): its place or its count, in the group above.
 const ENDING: usize = 3;
 /// The list of the speed of the camera in the bar.
 pub(crate) const SPEED: usize = NUMBERS[SPEED_LIST];
-/// Among the lists of numbers, the one of the speed of the camera, the one of the field of view,
+/// Fixed (structure): among the lists of numbers, the one of the speed of the camera, the one of the field of view,
 /// the one of the step of the grid, and those the engine does not use yet, greyed: the steps of an
 /// angle and of a scale, whose tools are not in the engine (see [`numbers`]).
 const SPEED_LIST: usize = 0;
+/// Fixed (structure): its place or its count, in the group above.
 const FIELD_LIST: usize = 1;
+/// Fixed (structure): its place or its count, in the group above.
 const GRID_LIST: usize = 2;
+/// Fixed (structure): its place or its count, in the group above.
 const UNUSED_LISTS: [usize; 2] = [3, 4];
 
-/// The lists of numbers of the bar: the speed of the camera, the field of view, the steps of the
+/// Fixed (structure): the lists of numbers of the bar: the speed of the camera, the field of view, the steps of the
 /// grid, of an angle, of a scale.
 const NUMBER_LISTS: usize = 5;
-/// The most lines a list of numbers has.
+/// Fixed (structure): the most lines a list of numbers has.
 const LINES_MOST: usize = 7;
 
-/// The shapes the tool that adds offers; the engine adds the box alone.
+/// Fixed (structure): the shapes the tool that adds offers; the engine adds the box alone.
 const SHAPES: [Label; 7] = [
     Label::PlaceCube,
     Label::PlaceSphere,
@@ -235,9 +245,9 @@ const SHAPES: [Label; 7] = [
     Label::PlacePlane,
     Label::PlaceShapeCapsule,
 ];
-/// The lights the tool that adds a light offers; the engine adds none yet.
+/// Fixed (structure): the lights the tool that adds a light offers; the engine adds none yet.
 const LIGHTS: [Label; 3] = [Label::PlacePoint, Label::PlaceSun, Label::PlaceSpot];
-/// The objects the tool that places an object offers, every thing to place that is neither a
+/// Fixed (structure): the objects the tool that places an object offers, every thing to place that is neither a
 /// shape nor a light, in the order of the web editor's; the engine places none yet.
 const OBJECTS: [Label; 13] = [
     Label::PlaceGroup,
@@ -254,17 +264,17 @@ const OBJECTS: [Label; 13] = [
     Label::PlaceCameraRail,
     Label::PlaceCameraCrane,
 ];
-/// The modes of the editor; the engine has the mode that chooses alone.
+/// Fixed (structure): the modes of the editor; the engine has the mode that chooses alone.
 const MODES: [Label; 3] = [Label::ModeSelect, Label::ModeTerrain, Label::ModePlants];
-/// How what is moved lies on a surface.
+/// Fixed (structure): how what is moved lies on a surface.
 const SURFACES: [Label; 2] = [Label::Oriented, Label::SurfaceFlat];
-/// The line the list of [`SURFACES`] shows: the first, the list greyed while nothing moved lies on
+/// Fixed (structure): the line the list of [`SURFACES`] shows: the first, the list greyed while nothing moved lies on
 /// a surface.
 const SURFACE_SHOWN: usize = 0;
-/// The count of the views of the engine in each of its families, family after family in the order
+/// Fixed (structure): the count of the views of the engine in each of its families, family after family in the order
 /// of its table (their words: [`Label::EngineViewFamily`], [`Label::EngineView`]).
 const VIEW_FAMILIES: [usize; ENGINE_VIEW_FAMILY_COUNT] = [1, 9, 4, 11, 6, 12, 4, 9, 8, 12, 7];
-/// The one view the engine draws: the final image, the first of its table. Every other view is
+/// Fixed (structure): the one view the engine draws: the final image, the first of its table. Every other view is
 /// greyed until the engine draws it.
 const VIEW_DRAWN: usize = 0;
 
@@ -295,15 +305,21 @@ fn numbers(list: usize, speeds: &Speeds) -> (&[f64], Unit, f64) {
     }
 }
 
+/// Fixed (math): tenths in one.
+const TENTHS: f64 = 10.0;
+
+/// Fixed (structure): the most decimals a number of a list of the bar is written with.
+const MOST_PLACES: usize = 2;
+
 /// The decimals `value` needs to be written whole, two at most.
 fn places(value: f64) -> usize {
     let whole = |scaled: f64| (scaled - scaled.round()).abs() < theme::NUMBER_EPSILON;
     if whole(value) {
         0
-    } else if whole(value * 10.0) {
+    } else if whole(value * TENTHS) {
         1
     } else {
-        2
+        MOST_PLACES
     }
 }
 
@@ -668,15 +684,15 @@ pub(crate) enum ToolAsk {
 /// The bars of tools over the view, where they lie, and what their lists chose.
 #[derive(Debug)]
 pub(crate) struct ViewTools {
-    bars: [Toolbar; 2],
+    bars: [Toolbar; Bar::ALL.len()],
     /// The shadow of each bar, kept while the bar keeps its size.
-    shadows: [t3dd_controls::widgets::Shadow; 2],
+    shadows: [t3dd_controls::widgets::Shadow; Bar::ALL.len()],
     words: Words,
     /// What the lists chose; the speed of the camera is the camera's, never kept here.
     chosen: Chosen,
     speed_word: SpeedWord,
     /// The top left of each bar's frame, and its size, where it was last drawn (none: not drawn).
-    frames: [Option<Rect>; 2],
+    frames: [Option<Rect>; Bar::ALL.len()],
     /// The items of the bar kept before those that end it, where it was last drawn; and as many
     /// as are drawn (the rules a list that gave way leaves at their end dropped).
     keep: usize,
@@ -722,7 +738,7 @@ impl ViewTools {
             words: Words::new(speeds),
             chosen: Chosen { mode: 0, numbers },
             speed_word: SpeedWord::default(),
-            frames: [None; 2],
+            frames: [None; Bar::ALL.len()],
             keep: ROW_ITEMS - ENDING,
             kept: ROW_ITEMS - ENDING,
             laid_chosen: false,
@@ -1034,11 +1050,12 @@ impl ViewTools {
         }
         let column_at = (view.x + inset, view.y + inset);
         // A view too low for the column wraps it into a second column, within its inset.
-        self.bars[Bar::Column.index()].wrap_at(Some(view.h - 2 * inset));
+        self.bars[Bar::Column.index()].wrap_at(Some(view.h - crate::numbers::TWICE * inset));
         let (column_w, column_h) = self.with(Bar::Column, state, |toolbar, items, _| {
             toolbar.size((text, look), items)
         });
-        let fits = column_h <= view.h - 2 * inset && column_w <= view.w - 2 * inset;
+        let fits = column_h <= view.h - crate::numbers::TWICE * inset
+            && column_w <= view.w - crate::numbers::TWICE * inset;
         self.frames[Bar::Column.index()] =
             fits.then(|| Rect::new(column_at.0, column_at.1, column_w, column_h));
         let row_at = (column_at.0 + column_w + inset, column_at.1);
@@ -1060,7 +1077,7 @@ impl ViewTools {
         if self.keep != before {
             let _ = self.event(Bar::Row, Event::FocusLost, (text, look), state);
         }
-        let row_fits = fits && row_w <= room && row_h <= view.h - 2 * inset;
+        let row_fits = fits && row_w <= room && row_h <= view.h - crate::numbers::TWICE * inset;
         self.frames[Bar::Row.index()] =
             row_fits.then(|| Rect::new(row_at.0, row_at.1, row_w, row_h));
     }

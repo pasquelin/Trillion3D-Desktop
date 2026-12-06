@@ -143,7 +143,7 @@ const SHOW: &[Line] = &[
     switch(Label::MenuFlagAxes, true, ""),
 ];
 
-/// Window › Set bookmark: Control and a digit.
+/// Fixed (structure): window › Set bookmark: Control and a digit.
 const MARK_SET: &[Line] = &[
     mark(Label::MenuBookmarkSetDigit, 1, "Ctrl+Digit1"),
     mark(Label::MenuBookmarkSetDigit, 2, "Ctrl+Digit2"),
@@ -157,7 +157,7 @@ const MARK_SET: &[Line] = &[
     mark(Label::MenuBookmarkSetDigit, 0, "Ctrl+Digit0"),
 ];
 
-/// Window › Jump to bookmark: the digit alone, then the row that clears them all.
+/// Fixed (structure): window › Jump to bookmark: the digit alone, then the row that clears them all.
 const MARK_JUMP: &[Line] = &[
     mark(Label::MenuBookmarkJumpDigit, 1, "Digit1"),
     mark(Label::MenuBookmarkJumpDigit, 2, "Digit2"),
@@ -172,7 +172,7 @@ const MARK_JUMP: &[Line] = &[
     inert(Label::MenuBookmarkClear, ""),
 ];
 
-/// The count of the menus of the bar, the menu of the application first.
+/// Fixed (structure): the count of the menus of the bar, the menu of the application first.
 pub(crate) const MENU_COUNT: usize = 8;
 
 /// The menus, in the order of the bar, as the editor of the style has them with the scene in
@@ -418,10 +418,10 @@ pub(crate) struct FrameState<'a> {
     pub(crate) counts: &'a str,
 }
 
-/// The lines of the menu of the chooser of the project.
+/// Fixed (structure): the lines of the menu of the chooser of the project.
 const PROJECT_LINES: usize = 7;
 
-/// The line of the menu of the chooser of the project that makes one.
+/// Fixed (structure): the line of the menu of the chooser of the project that makes one.
 const PROJECT_CREATE_LINE: usize = 4;
 
 /// The lines of the menu of the chooser of the project, as the web editor's: the project open
@@ -500,7 +500,10 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     if state.editor.history.unsaved() {
         let look = paint.inputs.look;
         let mark = look.modified_mark;
-        let center = ((right - mark / 2) as f32, (row.y + row.height / 2) as f32);
+        let center = (
+            (right - mark / crate::numbers::HALVES) as f32,
+            (row.y + row.height / crate::numbers::HALVES) as f32,
+        );
         t3dd_controls::widgets::draw_unsaved_mark(paint.canvas, &look, center);
         right -= mark + glyph_gap;
     }
@@ -555,7 +558,7 @@ pub(crate) struct ReadoutPlace {
 /// the rule is kept before every figure but the first).
 #[derive(Debug, Clone, Copy, Default)]
 struct ReadoutFigure<'w> {
-    parts: [(&'w str, i64); 3],
+    parts: [(&'w str, i64); crate::readout::FIGURES],
     at: i64,
     room: i64,
     ruled: bool,
@@ -575,8 +578,8 @@ fn written_width(parts: &[(&str, i64)]) -> i64 {
 fn readout_figures<'w>(
     (text, look): (&t3dd_controls::text::Text, &t3dd_controls::widgets::Look),
     words: &'w crate::readout::Words,
-) -> ([ReadoutFigure<'w>; 3], i64) {
-    let mut laid = [ReadoutFigure::default(); 3];
+) -> ([ReadoutFigure<'w>; crate::readout::FIGURES], i64) {
+    let mut laid = [ReadoutFigure::default(); crate::readout::FIGURES];
     let mut width = 0;
     let rate_shown = !words.rate.is_empty();
     for (index, (line, usual)) in words.figures().into_iter().enumerate() {
@@ -606,7 +609,7 @@ fn readout_figures<'w>(
 fn readout_parts<'w>(
     text: &t3dd_controls::text::Text,
     (line, (start, end)): crate::readout::Numbered<'w>,
-) -> [(&'w str, i64); 3] {
+) -> [(&'w str, i64); crate::readout::FIGURES] {
     [
         line.get(..start).unwrap_or_default(),
         line.get(start..end).unwrap_or_default(),
@@ -742,7 +745,7 @@ pub(crate) enum RailItem {
     Rule,
 }
 
-/// The most a group of a rail holds: every panel, the slot, an empty place, the « + » and two
+/// Fixed (structure): the most a group of a rail holds: every panel, the slot, an empty place, the « + » and two
 /// rules.
 const RAIL_ITEMS: usize = crate::session::PANEL_COUNT + 5;
 
@@ -914,7 +917,7 @@ pub(crate) fn rail_aim(
             let slot = rail_places(lay, (rail, right), layout, Some(carried))
                 .find(|(item, _)| *item == wanted);
             if let Some((_, slot)) = slot {
-                let middle = slot.y as f64 + slot.height as f64 / 2.0;
+                let middle = slot.y as f64 + slot.height as f64 / crate::numbers::HALVES_F64;
                 let distance = (middle - at.1).abs();
                 // Two places at one spot (an empty first half above the icons of the second, and
                 // the first rank of the second): the first above the middle, the second below.
@@ -1051,7 +1054,7 @@ impl RailLay {
     /// How far an item moves the next one down.
     fn step(self, item: RailItem) -> i64 {
         match item {
-            RailItem::Rule => 2 * self.rule_room + self.edge + self.gap,
+            RailItem::Rule => crate::numbers::TWICE * self.rule_room + self.edge + self.gap,
             _ => self.button + self.gap,
         }
     }
@@ -1071,8 +1074,8 @@ impl RailLay {
         } else {
             rail.y
         };
-        let x = rail.x + (rail.width - self.button) / 2;
-        let rule_x = rail.x + (rail.width - self.rule) / 2;
+        let x = rail.x + (rail.width - self.button) / crate::numbers::HALVES;
+        let rule_x = rail.x + (rail.width - self.rule) / crate::numbers::HALVES;
         let mut y = start;
         (0..group.count).map(move |index| {
             let item = group.items[index];
@@ -1101,7 +1104,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     let line = status_line(rect, paint.p(under));
     let control = paint.p(theme::CONTROL);
     let small = paint.p(theme::ICON_TINY);
-    let icon_y = line.y + (line.height - small) / 2;
+    let icon_y = line.y + (line.height - small) / crate::numbers::HALVES;
     let mut x = rect.x + sides;
     for panel in [PanelId::Files, PanelId::Log] {
         let open = state.editor.open(panel);
@@ -1134,7 +1137,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
             Style::Label,
             theme::MUTED,
             words,
-            rect.width / 4,
+            rect.width / crate::numbers::QUARTERS,
         );
         x += paint.width(Style::Label, words);
     }
@@ -1147,7 +1150,10 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     paint.note(history, Hit::Status(crate::ui::STATUS_ACTIVITY));
     paint.icon(
         Icon::History,
-        (history.x + (control - small) / 2, icon_y),
+        (
+            history.x + (control - small) / crate::numbers::HALVES,
+            icon_y,
+        ),
         theme::ICON_TINY,
         theme::MUTED,
     );
@@ -1219,9 +1225,13 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     }
 }
 
+/// Fixed (structure): the words of the place the status bar says: the browser, the project, the
+/// scene.
+const STATUS_PLACE_WORDS: usize = 3;
+
 /// What the status bar says after its buttons, in `language`, as the web editor's: where the
 /// project lies, then the file of the scene in front.
-fn status_place(language: Language) -> [&'static str; 3] {
+fn status_place(language: Language) -> [&'static str; STATUS_PLACE_WORDS] {
     [
         Label::Browser.text(language),
         " · ",
@@ -1238,7 +1248,12 @@ fn status_line(rect: Rect, under: i64) -> Rect {
 /// A button of the status bar on `line`, from `x`, `width` wide: a control high, centred on the
 /// line, over the gutters above and under it, so that the bar does not grow for it.
 fn status_button(line: Rect, (x, width): (i64, i64), control: i64) -> Rect {
-    Rect::new(x, line.y + (line.height - control) / 2, width, control)
+    Rect::new(
+        x,
+        line.y + (line.height - control) / crate::numbers::HALVES,
+        width,
+        control,
+    )
 }
 
 #[cfg(test)]

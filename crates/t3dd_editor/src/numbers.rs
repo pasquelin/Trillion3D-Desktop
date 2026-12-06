@@ -25,3 +25,6 @@ pub(crate) const QUARTERS: i64 = 4;
 
 /// Fixed (math): a length taken four times: twice at each side of a thing.
 pub(crate) const QUADRUPLE: i64 = 4;
+
+/// Fixed (math): the two halves of a length, in double precision ([`HALVES`]).
+pub(crate) const HALVES_F64: f64 = 2.0;

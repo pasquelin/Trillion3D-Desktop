@@ -125,9 +125,6 @@ const TWO_THIRDS: f64 = 2.0 / 3.0;
 /// Fixed (math): a pointer that is nowhere, outside every window.
 const NOWHERE: (f32, f32) = (-1.0, -1.0);
 
-/// Fixed (math): the two halves of a length, in double precision.
-const HALVES_F64: f64 = 2.0;
-
 /// Writes `count` in decimal digits into `room`, on the stack; the digits written.
 fn write_count(room: &mut [u8; COUNT_DIGITS], mut count: u64) -> &str {
     let mut at = COUNT_DIGITS;
@@ -8801,7 +8798,7 @@ impl App {
                 .rect_of(Hit::LibraryKinds(crate::ui::LibraryPlace::Band))?;
             let look = &running.inputs.look;
             Some((
-                rect.x as f64 + rect.width as f64 / HALVES_F64,
+                rect.x as f64 + rect.width as f64 / crate::numbers::HALVES_F64,
                 (rect.y + look.nav.1 + look.control / crate::numbers::HALVES) as f64,
             ))
         });
@@ -8907,8 +8904,8 @@ impl App {
             return Err("the axis x was not taken".to_owned());
         }
         self.cursor_moved(Some((
-            start.0 + along.0 / HALVES_F64,
-            start.1 + along.1 / HALVES_F64,
+            start.0 + along.0 / crate::numbers::HALVES_F64,
+            start.1 + along.1 / crate::numbers::HALVES_F64,
         )));
         self.left_button(ElementState::Released);
         Ok(())
