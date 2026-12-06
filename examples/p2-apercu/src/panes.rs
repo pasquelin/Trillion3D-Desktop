@@ -66,28 +66,55 @@ fn head_of_the_system(attributes: WindowAttributes, under: bool) -> WindowAttrib
         .with_fullsize_content_view(under)
 }
 
+/// What macOS is to the head of a window other than the main one, before anything is read: it
+/// puts the buttons of the window in the head, at its start, under its own bar of title, 28 points
+/// high (the bar of a window with a title and no toolbar) when it cannot be read.
+pub(crate) const MACOS_HEAD: SystemLook = SystemLook {
+    buttons: true,
+    title_bar: 28.0,
+};
+
+/// What a system that puts no button in the head of a window is to it: the head draws its own, at
+/// its end; the height of its bar, if it draws one, is read.
+pub(crate) const OWN_BUTTONS_HEAD: SystemLook = SystemLook {
+    buttons: false,
+    title_bar: 0.0,
+};
+
+/// What the system the editor runs on is to the head of a window, before anything is read: a fact
+/// of the platform, which no probe changes.
+const PLATFORM_HEAD: SystemLook = if cfg!(target_os = "macos") {
+    MACOS_HEAD
+} else {
+    OWN_BUTTONS_HEAD
+};
+
 /// What the editor reads of the system for the look of its controls, once at the opening and
-/// kept: the height, in points, of the bar of title the system draws over a window other than the
-/// main one, read from a window made hidden with that bar and its content not under it (the
-/// difference of its outer and inner heights), then let go; and whether the system puts the
-/// buttons of a window in its head ([`system_look_of`]). Off the images: it makes a window.
+/// kept: whether the system puts the buttons of a window in its head, a fact of the platform; and
+/// the height, in points, of the bar of title the system draws over a window other than the main
+/// one, read from a window made hidden with that bar and its content not under it (the difference
+/// of its outer and inner heights), then let go ([`system_look_of`]). Off the images: it makes a
+/// window.
 pub(crate) fn system_look(event_loop: &ActiveEventLoop) -> SystemLook {
     let attributes = Window::default_attributes().with_visible(false);
-    let title_bar = event_loop.create_window(attributes).map_or(0.0, |probe| {
+    let read = event_loop.create_window(attributes).ok().map(|probe| {
         let (outer, inner) = (probe.outer_size(), probe.inner_size());
         f64::from(outer.height.saturating_sub(inner.height)) / probe.scale_factor()
     });
-    system_look_of(title_bar)
+    system_look_of(PLATFORM_HEAD, read)
 }
 
-/// What the system is, from the height of the bar of title it draws over a window, in points: a
-/// system that draws a bar puts the buttons of the window in it, and the editor lays the content
-/// of the window under that bar (the system of the editor, macOS, does both); one that draws none,
-/// or refused the window read, leaves the head of a window to draw its own buttons.
-pub(crate) fn system_look_of(title_bar: f64) -> SystemLook {
+/// What a system is to the look of the controls, from what its platform is to the head of a window
+/// (`platform`) and the height of its bar of title the probe read, in points (`read`): the buttons
+/// are where the platform puts them, whatever the probe read; a probe refused, or one that read no
+/// height, leaves the height the platform draws by default, so that a system that puts its buttons
+/// in the head never has them drawn twice.
+pub(crate) fn system_look_of(platform: SystemLook, read: Option<f64>) -> SystemLook {
     SystemLook {
-        buttons: title_bar > 0.0,
-        title_bar,
+        buttons: platform.buttons,
+        title_bar: read
+            .filter(|height| height.is_finite() && *height > 0.0)
+            .unwrap_or(platform.title_bar),
     }
 }
 

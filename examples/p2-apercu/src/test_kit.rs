@@ -6,18 +6,14 @@ use std::path::Path;
 
 use t3dd_controls::settings::{LookValues, TextValues};
 use t3dd_controls::text::Text;
-use t3dd_controls::widgets::{Event, Look, Mods, SystemLook};
+use t3dd_controls::widgets::{Event, Look, Mods};
 
-/// What the editor reads of macOS for the tests, which make no window: the system puts the buttons
-/// of a window in its head, the height of its bar not read (none).
-const SYSTEM: SystemLook = SystemLook {
-    buttons: true,
-    title_bar: 0.0,
-};
-
-/// The look of the chart at `scale`: the default values, with what the editor reads of the system.
+/// The look of the chart at `scale`: the default values, with what the editor makes of macOS when
+/// the tests, which make no window, read nothing of it: the buttons of a window in its head, its
+/// bar of title at the height of the default of the system.
 pub(crate) fn look(scale: f64) -> Look {
-    Look::chart(&LookValues::default(), &SYSTEM, scale)
+    let system = crate::panes::system_look_of(crate::panes::MACOS_HEAD, None);
+    Look::chart(&LookValues::default(), &system, scale)
 }
 
 /// The text of the font the editor reads by default, made with the default values, not yet made

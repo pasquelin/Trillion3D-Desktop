@@ -10687,21 +10687,37 @@ fn api_name(api: ApiPath) -> &'static str {
 mod tests {
     use super::*;
 
-    /// The height of the bar of title macOS draws over a window, in points.
-    const SYSTEM_BAR: f64 = 28.0;
+    /// The height of a bar of title the probe reads, in points: another than the default of macOS,
+    /// so that what was read shows.
+    const READ_BAR: f64 = 32.0;
 
     /// Under macOS, with what the editor reads of the system, the head of a window other than the
-    /// main one draws no button of its own, at every density and with a value of the look changed:
-    /// the system's buttons are not drawn twice. A system that draws no bar leaves the head its
-    /// own buttons (lot E1b, editeur.md amendment 2, point 3.1).
+    /// main one draws no button of its own, at every density and with a value of the look changed,
+    /// the height of the bar read or the probe refused: the system's buttons are not drawn twice.
+    /// A system that puts no button in the head leaves the head its own (lot E1b, editeur.md
+    /// amendment 2, point 3.1).
     #[test]
     fn a_head_draws_no_button_where_the_system_puts_its_own_at_every_density_and_value() {
-        use widgets::{WindowHead, WindowPart};
-        let system = crate::panes::system_look_of(SYSTEM_BAR);
-        assert!(
-            system.buttons,
-            "a system that draws a bar puts the buttons in it"
+        use crate::panes::{MACOS_HEAD, OWN_BUTTONS_HEAD, system_look_of};
+        use widgets::{SystemLook, WindowHead, WindowPart};
+        let read = system_look_of(MACOS_HEAD, Some(READ_BAR));
+        assert_eq!(
+            read,
+            SystemLook {
+                buttons: true,
+                title_bar: READ_BAR
+            },
+            "the bar as read"
         );
+        // A probe refused, or one that read no height: the buttons still the system's, its bar the
+        // height of its default.
+        for refused in [None, Some(0.0), Some(f64::NAN)] {
+            assert_eq!(
+                system_look_of(MACOS_HEAD, refused),
+                MACOS_HEAD,
+                "{refused:?}"
+            );
+        }
         let changed = LookValues {
             accent: 0x12_34_56,
             control: 32.0,
@@ -10715,11 +10731,16 @@ mod tests {
                 .map(|point| head.part_at(look, (size, true), point))
                 .collect::<Vec<_>>()
         };
-        for values in [&LookValues::default(), &changed] {
+        let systems = [read, MACOS_HEAD];
+        let looks = [LookValues::default(), changed];
+        for (system, values) in systems
+            .iter()
+            .flat_map(|system| looks.iter().map(move |values| (system, values)))
+        {
             for (screen, zoom) in [(1.0, 1.0), (2.0, 1.0), (2.0, 1.5), (3.0, 0.75)] {
-                let look = look_of(values, &system, (screen, zoom));
+                let look = look_of(values, system, (screen, zoom));
                 assert!(look.system_buttons, "kept at {screen} × {zoom}");
-                let bar = (SYSTEM_BAR * screen).round() as i64;
+                let bar = (system.title_bar * screen).round() as i64;
                 assert_eq!(look.window_bar, bar, "the system's bar, at any zoom");
                 assert_eq!(WindowHead::WINDOW.height(&look), bar);
                 assert!(
@@ -10730,7 +10751,7 @@ mod tests {
                 );
             }
         }
-        let none = crate::panes::system_look_of(0.0);
+        let none = system_look_of(OWN_BUTTONS_HEAD, None);
         assert!(!none.buttons);
         let look = look_of(&LookValues::default(), &none, (2.0, 1.0));
         assert!(
