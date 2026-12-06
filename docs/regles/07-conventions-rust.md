@@ -166,6 +166,27 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   terminal.
 - Les bancs vivent dans `bench/`, chacun avec sa fiche (`docs/gabarits/banc.md`).
 - Un correctif de bug arrive avec le test qui l'aurait attrapé.
+- **Les aides d'essai partagées entre crates** (décision du conducteur du 2026-12-06, versée par
+  `commandes.md` amendement 50, `ordonnanceur.md` amendement 40, `reglages.md` amendement 29 et
+  `workspace.md` amendement 33). Une aide d'essai qu'emploient les essais d'autres crates (un
+  constructeur, une doublure, une machine d'essai) vit une seule fois, dans la crate qui possède
+  les types qu'elle fabrique, dans un seul module `src/test_support.rs`. Ce module est ouvert par
+  une option de crate `test-support`, déclarée `test-support = []` (elle n'allume aucune
+  dépendance ni aucune option), et il porte deux barrières :
+  `#[cfg(any(test, all(feature = "test-support", debug_assertions)))]`. L'option n'est demandée
+  que par une déclaration de `[dev-dependencies]`, jamais par `[dependencies]`, ni par une
+  option, ni par `default` ; la dépendance d'essai d'une crate sur elle-même, pour ses propres
+  essais d'intégration, n'est jamais renommée. Ainsi un build livré ne contient aucune aide, même
+  si l'option est allumée par erreur, puisqu'il n'a pas les assertions de débogage. Le contrôle du
+  graphe des crates refuse toute autre forme, et le contrôle des valeurs en dur lit ce code comme
+  du code d'essai. **Exceptions, les seules admises**, chacune nommée avec sa raison dans son
+  design et dans un commentaire au-dessus de l'aide : (1) `SchedulerConfig::for_tests`,
+  `CpuTopology::given_levels` et `CpuTopology::given_one_level`, sous
+  `cfg(any(test, feature = "test-support"))`, parce que les essais de `t3dd_gpu_metal` les
+  appellent sous le profil `bridge-alloc`, qui éteint les assertions de débogage pour compter les
+  allocations ; (2) l'option `table-measure` de `t3dd_metal_bridge`, qui doit tourner dans une
+  mesure sans assertions (`gpu.md` amendement 33 ligne 6 (b)). Toute autre exception se demande
+  par un amendement qui dit pourquoi les deux barrières ne peuvent pas tenir.
 
 ## Lints et format
 
