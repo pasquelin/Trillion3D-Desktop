@@ -253,7 +253,7 @@ fn arrange_open(
     let (width, height) = (i64::from(width), i64::from(height));
     let p = |points: f64| px(points, scale);
     let chart = theme::chart();
-    let gutter = p(theme::GUTTER);
+    let gutter = p(theme::chart().gutter);
     let header = Rect::new(0, 0, width, theme::header_band(scale).min(height));
     let status_height = p(chart.status_bar).min((height - header.height).max(0));
     let status = Rect::new(0, height - status_height, width, status_height);

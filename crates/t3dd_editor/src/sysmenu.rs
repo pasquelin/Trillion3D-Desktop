@@ -185,7 +185,7 @@ fn recent_rows(at: (usize, usize), recent: &[usize], language: Language) -> Vec<
 /// [`theme::SYSTEM_MENU_PICTURE`] points, at `scale` pixels a point.
 fn picture_pixels((icon, tint): (Icon, Pixel), scale: f64) -> (Vec<u8>, u32) {
     let side = theme::px(theme::SYSTEM_MENU_PICTURE, scale);
-    let glyph = theme::px(theme::ICON_SMALL, scale);
+    let glyph = theme::px(theme::chart().icon_small, scale);
     t3dd_controls::widgets::Glyph::picture(icon, tint, (side, glyph))
 }
 

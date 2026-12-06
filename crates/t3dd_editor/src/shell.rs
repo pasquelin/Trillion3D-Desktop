@@ -478,7 +478,7 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     let (air, button) = theme::header_line(paint.scale);
     let line_y = rect.y + air;
     let settings = Rect::new(
-        rect.right() - paint.p(theme::GUTTER) - button,
+        rect.right() - paint.p(theme::chart().gutter) - button,
         line_y,
         button,
         button,
@@ -490,7 +490,7 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         ToolHost::Bar,
         Tool::default(),
     );
-    let mut right = settings.x - paint.p(theme::GAP);
+    let mut right = settings.x - paint.p(theme::chart().gap);
     let scene_end = right;
     let (between, glyph_gap) = (
         paint.p(theme::chart().header_spaces.0),
@@ -711,7 +711,7 @@ fn labelled(
         glyph: (icon, tint),
         words: (words, Style::Label, theme::chart().muted),
         sizes: (
-            paint.p(theme::ICON_TINY),
+            paint.p(theme::chart().icon_tiny),
             paint.p(theme::chart().header_spaces.1),
         ),
     };
@@ -1049,12 +1049,12 @@ impl RailLay {
     fn new(scale: f64) -> Self {
         let (end, gap, rule_room, share) = theme::chart().rail_spaces;
         Self {
-            button: theme::px(theme::RAIL_BUTTON, scale),
+            button: theme::px(theme::chart().rail_button, scale),
             end: theme::px(end, scale),
             gap: theme::px(gap, scale),
             rule_room: theme::px(rule_room, scale),
-            rule: theme::px(theme::RAIL_BUTTON * share, scale),
-            edge: theme::px(theme::EDGE, scale),
+            rule: theme::px(theme::chart().rail_button * share, scale),
+            edge: theme::px(theme::chart().edge, scale),
         }
     }
 
@@ -1109,8 +1109,8 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     let (sides, under, between, glyph_gap) = theme::chart().status_spaces;
     let (sides, between, glyph_gap) = (paint.p(sides), paint.p(between), paint.p(glyph_gap));
     let line = status_line(rect, paint.p(under));
-    let control = paint.p(theme::CONTROL);
-    let small = paint.p(theme::ICON_TINY);
+    let control = paint.p(theme::chart().control);
+    let small = paint.p(theme::chart().icon_tiny);
     let icon_y = line.y + (line.height - small) / crate::numbers::HALVES;
     let mut x = rect.x + sides;
     for panel in [PanelId::Files, PanelId::Log] {
@@ -1161,7 +1161,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
             history.x + (control - small) / crate::numbers::HALVES,
             icon_y,
         ),
-        theme::ICON_TINY,
+        theme::chart().icon_tiny,
         theme::chart().muted,
     );
     right = history.x - between;
@@ -1192,7 +1192,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         paint.icon(
             Icon::ChevronUp,
             (chevron_x, icon_y),
-            theme::ICON_TINY,
+            theme::chart().icon_tiny,
             theme::chart().muted,
         );
         // Its face at the measure of the status bar (§4.13): its words in its small text, muted,
@@ -1297,7 +1297,7 @@ mod tests {
             );
         }
         assert!(
-            body.contains("rect.right() - paint.p(theme::GUTTER) - button"),
+            body.contains("rect.right() - paint.p(theme::chart().gutter) - button"),
             "the settings end the header, a gutter in"
         );
         let icons = include_str!("../../t3dd_controls/src/icons.rs");
@@ -1406,7 +1406,7 @@ mod tests {
         let line = status_line(rect, under);
         assert_eq!((line.y, line.height), (855, 33), "the bar less its gutter");
         // A button: a control high, centred on the line, over the gutters above and under it.
-        let control = theme::px(theme::CONTROL, scale);
+        let control = theme::px(theme::chart().control, scale);
         let button = status_button(line, (28, 100), control);
         assert_eq!((button.x, button.width, button.height), (28, 100, control));
         let middle = |top: i64, height: i64| 2 * top + height;

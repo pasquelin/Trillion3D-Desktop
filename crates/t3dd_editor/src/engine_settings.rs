@@ -577,9 +577,36 @@ impl FollowedSets {
             self.look.version(),
             self.light.version(),
             self.compact.version(),
+            self.chart.version(),
+            self.chart_light.version(),
         ]
         .iter()
         .sum()
+    }
+
+    /// The look of the controls in the light theme or not (`light`), in the density chosen.
+    fn look_in(&self, light: bool) -> LookValues {
+        let compact = self.appearance.now().density == crate::settings::Density::Compact;
+        self.look.now().themed(
+            light.then(|| self.light.now()),
+            compact.then(|| self.compact.now()),
+        )
+    }
+
+    /// The charts of the editor, dark and light, as their settings and the look of the controls in
+    /// each theme make them. Off the images: it allocates their lists.
+    pub(crate) fn charts(&self) -> (crate::theme::Chart, crate::theme::Chart) {
+        let compact = self.appearance.now().density == crate::settings::Density::Compact;
+        let chart = self.chart.now();
+        (
+            crate::theme::Chart::of(chart, None, &self.look_in(false), compact),
+            crate::theme::Chart::of(
+                chart,
+                Some(self.chart_light.now()),
+                &self.look_in(true),
+                compact,
+            ),
+        )
     }
 
     /// The values of the look of the controls the window draws with: the chart as its settings
@@ -587,14 +614,7 @@ impl FollowedSets {
     /// theme when it is light, or the system's appearance is light under `system`; the compact
     /// density), an accent picked derived into its family. Off the images.
     pub(crate) fn look_values(&self, system_dark: bool) -> LookValues {
-        use crate::settings::Density;
-        let appearance = self.appearance.now();
-        let light = self.light(system_dark);
-        let compact = appearance.density == Density::Compact;
-        self.look.now().themed(
-            light.then(|| self.light.now()),
-            compact.then(|| self.compact.now()),
-        )
+        self.look_in(self.light(system_dark))
     }
 
     /// Whether the window is in the light theme: set so, or `system` on a system that is not dark

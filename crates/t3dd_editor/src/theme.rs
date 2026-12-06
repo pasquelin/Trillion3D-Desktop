@@ -7,15 +7,13 @@
 //!
 //! Measures are in points; [`px`] gives them in pixels at a density.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, OnceLock};
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use t3dd_controls::canvas::{Pixel, rgb_word};
 use t3dd_controls::settings::LookValues;
-pub(crate) use t3dd_controls::theme::{
-    CONTROL, EDGE, GAP, GUTTER, ICON_SMALL, ICON_TINY, RADIUS_LARGE, RAIL_BUTTON, TITLE_BAR, px,
-};
-use t3dd_controls::variants::LightValues as LookLightValues;
+pub(crate) use t3dd_controls::theme::px;
 
 use crate::settings::{ChartLightValues, ChartValues};
 
@@ -40,10 +38,6 @@ pub(crate) const SYSTEM_BUTTONS_TOLERANCE: f64 = 0.5;
 /// [`ICON_SMALL`], at its middle.
 pub(crate) const SYSTEM_MENU_PICTURE: f64 = 18.0;
 
-/// The foot of the file browser under its rule: its trail of folders and its count, as high as a
-/// control.
-pub(crate) const BROWSER_FOOT: f64 = CONTROL;
-
 /// Fixed (format): the decimals of a field of a position.
 pub(crate) const POSITION_DECIMALS: usize = 2;
 
@@ -58,7 +52,8 @@ pub(crate) const NUMBER_EPSILON: f64 = 1e-9;
 /// it from the top of the window, and its height. The line is a control high, centred in the bar
 /// of the title of the window, where the buttons of the window are.
 pub(crate) fn header_line(scale: f64) -> (i64, i64) {
-    let (bar, line) = (px(TITLE_BAR, scale), px(CONTROL, scale));
+    let chart = chart();
+    let (bar, line) = (px(chart.title_bar, scale), px(chart.control, scale));
     ((bar - line) / crate::numbers::HALVES, line)
 }
 
@@ -68,9 +63,45 @@ pub(crate) fn header_band(scale: f64) -> i64 {
     air + line + air
 }
 
+/// Fixed (math): the least gap kept between the two ends of a fade of the floor, in their unit:
+/// a division by their difference is never one by zero.
+const LEAST_GAP: f64 = 1e-3;
+
+/// The pair (`a`, `b`), the least first: a bound set past the other one is taken as its own.
+fn ordered(a: f64, b: f64) -> (f64, f64) {
+    (a.min(b), a.max(b))
+}
+
+/// Where the fixed light comes from (`editor.chart.light_towards_*`), the default direction when
+/// the values give none (all naught, or not numbers).
+fn towards(v: &ChartValues) -> (f64, f64, f64) {
+    let (x, y, z) = (v.light_towards_x, v.light_towards_y, v.light_towards_z);
+    if (x * x + y * y + z * z).is_normal() {
+        (x, y, z)
+    } else {
+        (
+            ChartValues::LIGHT_TOWARDS_X_DEFAULT,
+            ChartValues::LIGHT_TOWARDS_Y_DEFAULT,
+            ChartValues::LIGHT_TOWARDS_Z_DEFAULT,
+        )
+    }
+}
+
+/// Where the camera starts (`editor.chart.camera_start_*`), within the bounds of its pitch and of
+/// its distance.
+fn start(v: &ChartValues) -> (f64, f64, f64) {
+    let pitch = v.camera_pitch_most;
+    let (least, most) = ordered(v.camera_distance_least, v.camera_distance_most);
+    (
+        v.camera_start_yaw,
+        v.camera_start_pitch.clamp(-pitch, pitch),
+        v.camera_start_distance.clamp(least, most),
+    )
+}
+
 /// The chart of the editor in one theme: its colours, as pixels, and its measures and shares, as
-/// its settings hold them (`editor.chart.*`); the colours the controls share with it as the look
-/// of the controls holds them in that theme.
+/// its settings hold them (`editor.chart.*`); the colours and the measures the controls share with
+/// it as the look of the controls holds them in that theme and density.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Chart {
     pub(crate) viewport: Pixel,
@@ -137,7 +168,7 @@ pub(crate) struct Chart {
     pub(crate) low_half_split: f64,
     pub(crate) tab: f64,
     pub(crate) folder_column: f64,
-    pub(crate) file_columns: [f64; crate::panels::FILE_WIDTHS],
+    pub(crate) file_columns: [f64; 3],
     pub(crate) bar_inline: (f64, f64),
     pub(crate) position_step: f64,
     pub(crate) angle_step: f64,
@@ -183,6 +214,17 @@ pub(crate) struct Chart {
     /// How near, in points, the pointer carrying an icon must be to a place of a rail for the icon
     /// to aim at it: two steps of an icon (a button and the space after it).
     pub(crate) rail_aim_reach: f64,
+    /// The measures of the controls the frame of the editor takes, in points, as the look of the
+    /// controls holds them (`controls.look.*`, the compact density's when it is chosen).
+    pub(crate) control: f64,
+    pub(crate) gap: f64,
+    pub(crate) gutter: f64,
+    pub(crate) edge: f64,
+    pub(crate) icon_small: f64,
+    pub(crate) icon_tiny: f64,
+    pub(crate) radius_large: f64,
+    pub(crate) rail_button: f64,
+    pub(crate) title_bar: f64,
     pub(crate) text: Pixel,
     pub(crate) muted: Pixel,
     pub(crate) elevated: Pixel,
@@ -204,15 +246,29 @@ pub(crate) struct Chart {
 
 impl Chart {
     /// The chart of the values `v`, the light theme's colours `light` laid over them if it is
-    /// light, and the colours of the controls of `look`. Off the images: it allocates its lists.
-    pub(crate) fn of(v: &ChartValues, light: Option<&ChartLightValues>, look: &LookValues) -> Self {
+    /// light, the colours and measures of the controls of `look` (in that theme and density), the
+    /// compact measures of the frame if `compact`. Each pair of bounds is ordered, the fades keep a
+    /// gap, the light a direction and the camera starts within its bounds, here and nowhere else.
+    /// Off the images: it allocates its lists.
+    pub(crate) fn of(
+        v: &ChartValues,
+        light: Option<&ChartLightValues>,
+        look: &LookValues,
+        compact: bool,
+    ) -> Self {
         let (warning, muted, danger, accent) = (
             rgb_word(look.warning),
             rgb_word(look.muted),
             rgb_word(look.danger),
             rgb_word(look.accent),
         );
-        let accent_ink = rgb_word(light.map_or(v.accent_ink, |light| light.accent_ink));
+        // The ink of the accent: the theme's, or, an accent picked, that accent written readably on
+        // the frame of the theme (§2.3).
+        let accent_ink = rgb_word(if look.accent == LookValues::ACCENT_DEFAULT {
+            light.map_or(v.accent_ink, |light| light.accent_ink)
+        } else {
+            t3dd_controls::variants::ink_for(look.accent, look.chassis)
+        });
         Self {
             viewport: rgb_word(light.map_or(v.viewport, |light| light.viewport)),
             viewport_line: rgb_word(light.map_or(v.viewport_line, |light| light.viewport_line)),
@@ -227,16 +283,16 @@ impl Chart {
             sky_horizon: rgb_word(v.sky_horizon),
             menu_band: rgb_word(v.menu_band),
             tint_scene: rgb_word(light.map_or(v.tint_scene, |light| light.tint_scene)),
-            tint_data: rgb_word(v.tint_data),
+            tint_data: rgb_word(light.map_or(v.tint_data, |light| light.tint_data)),
             tint_audio: rgb_word(light.map_or(v.tint_audio, |light| light.tint_audio)),
-            tint_effects: rgb_word(v.tint_effects),
-            tint_controls: rgb_word(v.tint_controls),
-            tint_animation: rgb_word(v.tint_animation),
+            tint_effects: rgb_word(light.map_or(v.tint_effects, |light| light.tint_effects)),
+            tint_controls: rgb_word(light.map_or(v.tint_controls, |light| light.tint_controls)),
+            tint_animation: rgb_word(light.map_or(v.tint_animation, |light| light.tint_animation)),
             tint_camera: rgb_word(light.map_or(v.tint_camera, |light| light.tint_camera)),
             tint_trigger: rgb_word(light.map_or(v.tint_trigger, |light| light.tint_trigger)),
             tint_interface: rgb_word(light.map_or(v.tint_interface, |light| light.tint_interface)),
-            tint_sequence: rgb_word(v.tint_sequence),
-            tint_foliage: rgb_word(v.tint_foliage),
+            tint_sequence: rgb_word(light.map_or(v.tint_sequence, |light| light.tint_sequence)),
+            tint_foliage: rgb_word(light.map_or(v.tint_foliage, |light| light.tint_foliage)),
             tint_sky: rgb_word(light.map_or(v.tint_sky, |light| light.tint_sky)),
             tint_image: rgb_word(light.map_or(v.tint_image, |light| light.tint_image)),
             tint_material: rgb_word(light.map_or(v.tint_material, |light| light.tint_material)),
@@ -246,9 +302,15 @@ impl Chart {
             floor_sizes: v.floor_sizes,
             floor_line_points: v.floor_line_points,
             floor_axis_points: v.floor_axis_points,
-            floor_fade: (v.floor_fade_whole, v.floor_fade_gone),
+            floor_fade: (
+                v.floor_fade_whole.max(v.floor_fade_gone + LEAST_GAP),
+                v.floor_fade_gone,
+            ),
             floor_faintest: v.floor_faintest,
-            floor_far: (v.floor_far_whole, v.floor_far_gone),
+            floor_far: (
+                v.floor_far_whole,
+                v.floor_far_gone.max(v.floor_far_whole + LEAST_GAP),
+            ),
             floor_far_least: v.floor_far_least,
             floor_ink_share: v.floor_ink_share,
             view_band_wait_ms: v.view_band_wait_ms,
@@ -268,7 +330,7 @@ impl Chart {
             lines_top: v.lines_top,
             ambient: v.ambient,
             diffuse: v.diffuse,
-            rail: v.rail,
+            rail: if compact { v.rail_compact } else { v.rail },
             system_buttons_inset: v.system_buttons_inset,
             rail_spaces: (
                 v.rail_bottom,
@@ -286,7 +348,7 @@ impl Chart {
             rail_drag_start: v.rail_drag_start,
             low_split: v.low_split,
             low_half_split: v.low_half_split,
-            tab: v.tab,
+            tab: if compact { v.tab_compact } else { v.tab },
             folder_column: v.folder_column,
             file_columns: [
                 v.file_column_modified,
@@ -301,17 +363,13 @@ impl Chart {
             field_of_view_degrees: v.field_of_view_degrees,
             view_near: v.view_near,
             camera_target: (v.camera_target_x, v.camera_target_y, v.camera_target_z),
-            camera_start: (
-                v.camera_start_yaw,
-                v.camera_start_pitch,
-                v.camera_start_distance,
-            ),
+            camera_start: start(v),
             camera_pitch_most: v.camera_pitch_most,
-            camera_distances: (v.camera_distance_least, v.camera_distance_most),
+            camera_distances: ordered(v.camera_distance_least, v.camera_distance_most),
             camera_zoom_factor: v.camera_zoom_factor,
             frame_shapeless_half: v.frame_shapeless_half,
             floor_lift: v.floor_lift,
-            light_towards: (v.light_towards_x, v.light_towards_y, v.light_towards_z),
+            light_towards: towards(v),
             view_boxes_at_most: v.view_boxes_at_most,
             view_dot_points: v.view_dot_points,
             view_chosen_points: v.view_chosen_points,
@@ -335,15 +393,14 @@ impl Chart {
                 v.new_document_caption,
                 v.new_document_fields,
             ),
-            library_kinds: (
-                v.library_kinds_share,
-                v.library_kinds_least,
-                v.library_kinds_most,
-            ),
+            library_kinds: {
+                let (least, most) = ordered(v.library_kinds_least, v.library_kinds_most);
+                (v.library_kinds_share, least, most)
+            },
             library_tile: v.library_tile,
             library_preview: v.library_preview,
             min_document_points: v.document_least,
-            split_range: (v.split_least, v.split_most),
+            split_range: ordered(v.split_least, v.split_most),
             modules_window: (
                 (v.modules_window_width, v.modules_window_height),
                 (v.modules_window_least_width, v.modules_window_least_height),
@@ -370,7 +427,16 @@ impl Chart {
             grid_steps: v.grid_steps.iter().collect(),
             angle_steps: v.angle_steps.iter().collect(),
             scale_steps: v.scale_steps.iter().collect(),
-            rail_aim_reach: crate::numbers::TWICE_F64 * (RAIL_BUTTON + v.rail_between),
+            rail_aim_reach: crate::numbers::TWICE_F64 * (look.rail_button + v.rail_between),
+            control: look.control,
+            gap: look.gap,
+            gutter: look.gutter,
+            edge: look.edge,
+            icon_small: look.icon_small,
+            icon_tiny: look.icon_tiny,
+            radius_large: look.radius_large,
+            rail_button: look.rail_button,
+            title_bar: look.title_bar,
             text: rgb_word(look.text),
             muted,
             elevated: rgb_word(look.elevated),
@@ -447,19 +513,6 @@ impl Ink {
     }
 }
 
-/// The two charts, dark then light, read once at the opening.
-static CHARTS: OnceLock<[Chart; THEMES]> = OnceLock::new();
-
-/// The charts of the defaults, until the opening reads the settings (and in the tests).
-static DEFAULTS: LazyLock<[Chart; THEMES]> = LazyLock::new(|| {
-    charts(
-        &ChartValues::default(),
-        &ChartLightValues::default(),
-        &LookValues::default(),
-        &LookLightValues::default(),
-    )
-});
-
 /// Fixed (structure): the widths of the columns of the licences after the name: the version, the
 /// licence.
 pub(crate) const LICENCE_WIDTHS: usize = 2;
@@ -467,42 +520,81 @@ pub(crate) const LICENCE_WIDTHS: usize = 2;
 /// Fixed (structure): the themes of the chart, dark and light.
 const THEMES: usize = 2;
 
-/// Whether the window is in the light theme: the chart [`chart`] gives.
-static LIGHT: AtomicBool = AtomicBool::new(false);
-
-/// The dark and the light chart of `values`, `light` and the look of the controls `look`.
-fn charts(
-    values: &ChartValues,
-    light: &ChartLightValues,
-    look: &LookValues,
-    look_light: &LookLightValues,
-) -> [Chart; THEMES] {
-    [
-        Chart::of(values, None, look),
-        Chart::of(values, Some(light), &look.themed(Some(look_light), None)),
-    ]
+/// The two charts, dark then light, and the theme the window is in.
+#[derive(Debug)]
+pub(crate) struct Charts {
+    both: [Chart; THEMES],
+    light: bool,
 }
 
-/// Reads the chart of the editor from its settings, once, at the opening: a second call keeps the
-/// first.
-pub(crate) fn open(
-    values: &ChartValues,
-    light: &ChartLightValues,
-    look: &LookValues,
-    look_light: &LookLightValues,
-) {
-    let _ = CHARTS.set(charts(values, light, look, look_light));
+/// The charts of the editor, replaced outside the images when one of their settings changes
+/// ([`replace`]); each thread takes them again once they were replaced ([`chart`]).
+static CELL: Mutex<Option<Arc<Charts>>> = Mutex::new(None);
+
+/// How many times the charts were replaced: a thread that took them at another count takes them
+/// again.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// The charts of the defaults, until the opening reads the settings (and in the tests).
+static DEFAULTS: LazyLock<Arc<Charts>> = LazyLock::new(|| {
+    Arc::new(Charts {
+        both: [
+            Chart::of(&ChartValues::default(), None, &LookValues::default(), false),
+            Chart::of(
+                &ChartValues::default(),
+                Some(&ChartLightValues::default()),
+                &LookValues::default()
+                    .themed(Some(&t3dd_controls::variants::LightValues::default()), None),
+                false,
+            ),
+        ],
+        light: false,
+    })
+});
+
+thread_local! {
+    /// The charts this thread took, and at which count of replacements.
+    static TAKEN: RefCell<(u64, Arc<Charts>)> = RefCell::new((0, Arc::clone(&DEFAULTS)));
 }
 
-/// The window is now in the light theme, or not: the chart follows.
-pub(crate) fn set_light(light: bool) {
-    LIGHT.store(light, Ordering::Relaxed);
+/// Replaces the charts of the editor: `dark` and `light`, the window in the light theme or not.
+/// Outside the images; the threads take them at their next read.
+pub(crate) fn replace(dark: Chart, light: Chart, in_light: bool) {
+    let charts = Arc::new(Charts {
+        both: [dark, light],
+        light: in_light,
+    });
+    if let Ok(mut cell) = CELL.lock() {
+        *cell = Some(charts);
+        GENERATION.fetch_add(1, Ordering::Release);
+    }
 }
 
-/// The chart of the editor in the theme of the window. Cost: an atomic load.
-pub(crate) fn chart() -> &'static Chart {
-    let both = CHARTS.get().unwrap_or(&DEFAULTS);
-    &both[usize::from(LIGHT.load(Ordering::Relaxed))]
+/// The chart of the editor in the theme of the window, as a thread holds it: an atomic load, and
+/// once after each replacement the charts taken again.
+pub(crate) fn chart() -> ChartRef {
+    let generation = GENERATION.load(Ordering::Acquire);
+    TAKEN.with(|taken| {
+        if taken.borrow().0 != generation {
+            let current = CELL.lock().ok().and_then(|cell| cell.clone());
+            if let Some(current) = current {
+                taken.replace((generation, current));
+            }
+        }
+        ChartRef(Arc::clone(&taken.borrow().1))
+    })
+}
+
+/// The chart of the theme of the window, held while it is read.
+#[derive(Debug)]
+pub(crate) struct ChartRef(Arc<Charts>);
+
+impl std::ops::Deref for ChartRef {
+    type Target = Chart;
+
+    fn deref(&self) -> &Chart {
+        &self.0.both[usize::from(self.0.light)]
+    }
 }
 
 #[cfg(test)]
@@ -533,21 +625,29 @@ mod tests {
     }
 
     /// The chart of the light theme lays the light colours the style restates over the dark ones
-    /// (the ground of the view, the ink of the accent, the tints of the kinds), keeps the others
-    /// and the measures, and takes the colours of the controls of the light theme.
+    /// (the ground of the view, the ink of the accent, the tints of all the kinds, §2.4), keeps the
+    /// others and the measures, and takes the colours of the controls of the light theme.
     #[test]
     fn the_light_chart_lays_the_light_colours_and_keeps_the_measures() {
         let values = ChartValues::default();
         let light = ChartLightValues::default();
-        let [dark, lit] = charts(
-            &values,
-            &light,
-            &LookValues::default(),
-            &LookLightValues::default(),
-        );
+        let look = LookValues::default();
+        let look_light = look.themed(Some(&t3dd_controls::variants::LightValues::default()), None);
+        let dark = Chart::of(&values, None, &look, false);
+        let lit = Chart::of(&values, Some(&light), &look_light, false);
         assert_eq!(dark.viewport, rgb_word(values.viewport));
         assert_eq!(lit.viewport, rgb_word(light.viewport));
         assert_eq!(lit.tint_player, rgb_word(light.accent_ink));
+        for (shown, set) in [
+            (lit.tint_data, light.tint_data),
+            (lit.tint_effects, light.tint_effects),
+            (lit.tint_controls, light.tint_controls),
+            (lit.tint_animation, light.tint_animation),
+            (lit.tint_foliage, light.tint_foliage),
+            (lit.tint_sequence, light.tint_sequence),
+        ] {
+            assert_eq!(shown, rgb_word(set), "every kind has its light tint");
+        }
         assert_eq!(lit.handle_x, dark.handle_x, "not restated: the dark one");
         assert_eq!((lit.inset, lit.rail_spaces), (dark.inset, dark.rail_spaces));
         assert_ne!(
@@ -555,5 +655,73 @@ mod tests {
             "the text of the controls of the light theme"
         );
         assert_eq!(*chart(), dark, "dark until the window is light");
+    }
+
+    /// Bounds set across are ordered, a fade keeps a gap, the light keeps a direction and the
+    /// camera starts within its bounds, in the chart and nowhere else (findings 1, 2, 13, 34).
+    #[test]
+    fn the_chart_orders_its_bounds_and_keeps_every_division_a_number() {
+        let values = ChartValues {
+            split_least: 0.9,
+            split_most: 0.1,
+            library_kinds_least: 300.0,
+            library_kinds_most: 100.0,
+            camera_distance_least: 50.0,
+            camera_distance_most: 5.0,
+            floor_fade_whole: 8.0,
+            floor_fade_gone: 8.0,
+            floor_far_whole: 30.0,
+            floor_far_gone: 30.0,
+            light_towards_x: 0.0,
+            light_towards_y: 0.0,
+            light_towards_z: 0.0,
+            camera_start_pitch: 3.0,
+            camera_start_distance: 1000.0,
+            ..ChartValues::default()
+        };
+        let chart = Chart::of(&values, None, &LookValues::default(), false);
+        assert_eq!(chart.split_range, (0.1, 0.9));
+        assert_eq!(
+            (chart.library_kinds.1, chart.library_kinds.2),
+            (100.0, 300.0)
+        );
+        assert_eq!(chart.camera_distances, (5.0, 50.0));
+        assert!(
+            chart.floor_fade.0 > chart.floor_fade.1,
+            "a gap to divide by"
+        );
+        assert!(chart.floor_far.1 > chart.floor_far.0, "a gap to divide by");
+        let (x, y, z) = chart.light_towards;
+        assert!((x * x + y * y + z * z).is_normal(), "a direction");
+        assert!(chart.camera_start.1 <= values.camera_pitch_most);
+        assert!(chart.camera_start.2 <= 50.0, "{:?}", chart.camera_start);
+    }
+
+    /// A picked accent is written readably as text (its ink, §2.3), in both themes; the compact
+    /// density narrows the tabs and the rails of the frame, and its controls (findings 6, 7).
+    #[test]
+    fn a_picked_accent_has_its_ink_and_the_compact_density_reaches_the_frame() {
+        let values = ChartValues::default();
+        let look = LookValues {
+            accent: 0x00_00_ff,
+            ..LookValues::default()
+        };
+        let chart = Chart::of(&values, None, &look, false);
+        assert_ne!(
+            chart.accent_ink,
+            rgb_word(values.accent_ink),
+            "the picked accent's ink"
+        );
+        assert_eq!(chart.tint_player, chart.accent_ink);
+        let compact = LookValues::default().themed(
+            None,
+            Some(&t3dd_controls::variants::CompactValues::default()),
+        );
+        let narrow = Chart::of(&values, None, &compact, true);
+        assert_eq!(
+            (narrow.tab, narrow.rail),
+            (values.tab_compact, values.rail_compact)
+        );
+        assert!(narrow.control < Chart::of(&values, None, &LookValues::default(), false).control);
     }
 }

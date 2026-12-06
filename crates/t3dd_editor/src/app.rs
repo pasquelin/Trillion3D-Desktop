@@ -1120,7 +1120,7 @@ impl Running {
         use widgets::{SashAxis, SashSpec};
         let zones = &self.zones;
         let scale = self.scale();
-        let gutter = theme::px(theme::GUTTER, scale);
+        let gutter = theme::px(theme::chart().gutter, scale);
         let chart = theme::chart();
         let column = theme::px(chart.column_least, scale);
         let document = theme::px(chart.min_document_points, scale);
@@ -1320,7 +1320,7 @@ impl Running {
         };
         let scale = self.scale();
         let points = |pixels: f64| pixels / scale;
-        let gutter = theme::px(theme::GUTTER, scale) as f64;
+        let gutter = theme::px(theme::chart().gutter, scale) as f64;
         let zones = self.zones;
         let range = theme::chart().split_range;
         // The share of two halves `first` and `second` the boundary at `now` gives the first.
@@ -1938,6 +1938,16 @@ impl Running {
         }
         (self.look_version, self.look_values, self.reduce_motion) = read_look(followed);
         self.inputs.look = self.chart();
+        // What was kept of the look before: the image of the view, the places of its bars, their
+        // lists (the chart's), the window of the picker of a colour.
+        self.view_kept.forget();
+        let speeds =
+            crate::view_tools::Speeds::of(self.session.settings.followed().navigation.now());
+        self.tools.follow_speeds(speeds);
+        self.tools.relay();
+        if let Some(picker) = self.picker.as_mut() {
+            picker.pane.stale = true;
+        }
         self.text_laid_again();
     }
 
@@ -1949,6 +1959,11 @@ impl Running {
             return;
         }
         self.navigation_version = followed.version();
+        // A speed of the camera set to start at goes to the camera at once.
+        let start = followed.now().fly_speed;
+        if (start - self.tools.speed_start()).abs() > theme::NUMBER_EPSILON {
+            self.session.editor.camera.set_speed(start as f32);
+        }
         self.tools
             .follow_speeds(crate::view_tools::Speeds::of(followed.now()));
         self.layer_stale = true;
@@ -6057,13 +6072,13 @@ impl App {
             .take()
             .ok_or("the engine's settings are taken once")?;
         let followed = settings.followed();
-        // The chart of the editor, read once, before the window it bounds; its colours follow the
-        // theme of the window ([`read_look`]).
-        theme::open(
-            followed.chart.now(),
-            followed.chart_light.now(),
-            followed.look.now(),
-            followed.light.now(),
+        // The chart of the editor, before the window it bounds; it follows its settings and the
+        // theme of the window afterwards ([`read_look`]).
+        let (dark_chart, light_chart) = followed.charts();
+        theme::replace(
+            dark_chart,
+            light_chart,
+            followed.light(input::system_is_dark()),
         );
         let present = followed.present.now();
         let images = usize::try_from(present.images_in_flight).unwrap_or(1);
@@ -9144,7 +9159,8 @@ struct TipSources<'a> {
 /// chart of the editor set to the theme of the window. At the opening and at a change of one.
 fn read_look(followed: &crate::engine_settings::FollowedSets) -> (u64, LookValues, bool) {
     let dark = input::system_is_dark();
-    theme::set_light(followed.light(dark));
+    let (dark_chart, light_chart) = followed.charts();
+    theme::replace(dark_chart, light_chart, followed.light(dark));
     (
         followed.look_version(),
         followed.look_values(dark),

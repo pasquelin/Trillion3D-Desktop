@@ -234,8 +234,9 @@ const ANGLE_LIST: usize = UNUSED_LISTS[0];
 /// Fixed (structure): the lists of numbers of the bar: the speed of the camera, the field of view, the steps of the
 /// grid, of an angle, of a scale.
 const NUMBER_LISTS: usize = 5;
-/// Fixed (structure): the most lines a list of numbers has.
-const LINES_MOST: usize = 7;
+/// The most lines a list of numbers has: the most values its setting holds
+/// (`editor.navigation.speed_choices`, `editor.chart.*_steps`, `editor.chart.fields_of_view`).
+const LINES_MOST: usize = *crate::settings::NavigationSettings::SPEED_CHOICES_LENGTH.end() as usize;
 
 /// Fixed (structure): the shapes the tool that adds offers; the engine adds the box alone.
 const SHAPES: [Label; 7] = [
@@ -294,29 +295,20 @@ enum Unit {
 /// (`editor.navigation.speed_choices`, `editor.navigation.fly_speed`); the others the style's
 /// (`theme.rs`).
 fn numbers(list: usize, speeds: &Speeds) -> (&[f64], Unit, f64) {
-    match list {
-        SPEED_LIST => (&speeds.choices, Unit::Speed, speeds.start),
-        FIELD_LIST => (
-            &theme::chart().fields_of_view,
-            Unit::Degrees,
-            theme::chart().field_of_view_degrees,
-        ),
-        GRID_LIST => (
-            &theme::chart().grid_steps,
-            Unit::Metres,
-            theme::chart().grid_step,
-        ),
-        ANGLE_LIST => (
-            &theme::chart().angle_steps,
-            Unit::Degrees,
-            theme::chart().angle_step,
-        ),
-        _ => (
-            &theme::chart().scale_steps,
-            Unit::Times,
-            theme::chart().scale_step,
-        ),
+    let unit = match list {
+        SPEED_LIST => Unit::Speed,
+        FIELD_LIST | ANGLE_LIST => Unit::Degrees,
+        GRID_LIST => Unit::Metres,
+        _ => Unit::Times,
+    };
+    if list == SPEED_LIST {
+        return (&speeds.choices, unit, speeds.start);
     }
+    let (values, start) = speeds
+        .others
+        .get(list - 1)
+        .map_or((&[][..], 0.0), |(values, start)| (&values[..], *start));
+    (values, unit, start)
 }
 
 /// Fixed (structure): the most decimals a number of a list of the bar is written with.
@@ -350,6 +342,8 @@ struct Words {
     language: Option<Language>,
     speeds: Speeds,
     numbers: [Vec<String>; NUMBER_LISTS],
+    /// The words of the value each list starts on, shown when no line of its list has it.
+    starts: [String; NUMBER_LISTS],
     views: [MenuEntry<'static>; ENGINE_VIEW_COUNT],
 }
 
@@ -360,6 +354,7 @@ impl Words {
             language: None,
             speeds,
             numbers: std::array::from_fn(|_| Vec::new()),
+            starts: std::array::from_fn(|_| String::new()),
             views: [MenuEntry::Separator; ENGINE_VIEW_COUNT],
         }
     }
@@ -374,8 +369,11 @@ impl Words {
             let drawn = index == VIEW_DRAWN;
             *slot = line(Label::EngineView(index).text(language), Some(drawn), !drawn);
         }
-        for (list, words) in self.numbers.iter_mut().enumerate() {
-            let (values, unit, _) = numbers(list, &self.speeds);
+        for (list, (words, start_word)) in self.numbers.iter_mut().zip(&mut self.starts).enumerate()
+        {
+            let (values, unit, start) = numbers(list, &self.speeds);
+            start_word.clear();
+            write_value(start_word, start, unit, language);
             words.clear();
             for value in values {
                 let mut word = String::new();
@@ -414,14 +412,26 @@ fn write_value(word: &mut String, value: f64, unit: Unit, language: Language) {
 pub(crate) struct Speeds {
     pub(crate) choices: Vec<f64>,
     pub(crate) start: f64,
+    /// The other lists of numbers of the bar and the value each starts on, in their order (the
+    /// fields of view, the steps of the grid, of an angle, of a scale): the chart's
+    /// (`editor.chart.*`).
+    others: [(Vec<f64>, f64); NUMBER_LISTS - 1],
 }
 
 impl Speeds {
-    /// The speeds the settings `navigation` give.
+    /// The speeds the settings `navigation` give, and the other lists the chart of the editor
+    /// gives. Off the images: it allocates the lists.
     pub(crate) fn of(navigation: &crate::settings::NavigationSettings) -> Self {
+        let chart = theme::chart();
         Self {
             choices: navigation.speed_choices.iter().collect(),
             start: navigation.fly_speed,
+            others: [
+                (chart.fields_of_view.clone(), chart.field_of_view_degrees),
+                (chart.grid_steps.clone(), chart.grid_step),
+                (chart.angle_steps.clone(), chart.angle_step),
+                (chart.scale_steps.clone(), chart.scale_step),
+            ],
         }
     }
 }
@@ -480,10 +490,14 @@ impl Chosen {
     /// when no line has it).
     fn with_speed(self, line: Option<usize>) -> Self {
         let mut numbers = self.numbers;
-        numbers[SPEED_LIST] = line.unwrap_or(usize::MAX);
+        numbers[SPEED_LIST] = line.unwrap_or(NO_LINE);
         Self { numbers, ..self }
     }
 }
+
+/// Fixed (structure): the place of no line of a list: the value it shows is in none of its lines,
+/// written apart.
+const NO_LINE: usize = usize::MAX;
 
 /// The lines of every list of the bars, and the value each list shows.
 struct Lines<'a> {
@@ -537,7 +551,11 @@ impl<'a> Lines<'a> {
             (lines, words.len().min(LINES_MOST))
         });
         let shown_number = |list: usize| {
-            let odd = if list == SPEED_LIST { speed } else { "" };
+            let odd = if list == SPEED_LIST {
+                speed
+            } else {
+                words.starts[list].as_str()
+            };
             words.numbers[list]
                 .get(chosen.numbers[list])
                 .map_or(odd, String::as_str)
@@ -738,7 +756,7 @@ impl ViewTools {
             values
                 .iter()
                 .position(|value| (value - default).abs() < theme::NUMBER_EPSILON)
-                .unwrap_or(0)
+                .unwrap_or(NO_LINE)
         });
         Self {
             bars: [
@@ -1183,10 +1201,32 @@ impl ViewTools {
         if speeds == self.words.speeds {
             return;
         }
+        // The value each list starts on, if it moved, is the one chosen now.
+        for list in 0..NUMBER_LISTS {
+            let (values, _, start) = numbers(list, &speeds);
+            let (_, _, before) = numbers(list, &self.words.speeds);
+            if (start - before).abs() > theme::NUMBER_EPSILON {
+                self.chosen.numbers[list] = values
+                    .iter()
+                    .position(|value| (value - start).abs() < theme::NUMBER_EPSILON)
+                    .unwrap_or(NO_LINE);
+            }
+        }
         self.words.speeds = speeds;
         self.words.language = None;
         self.speed_word = SpeedWord::default();
         self.laid_for = None;
+    }
+
+    /// The look of the controls changed: the bars are laid again at their next drawing (their
+    /// places hang on the sizes of the controls).
+    pub(crate) fn relay(&mut self) {
+        self.laid_for = None;
+    }
+
+    /// The speed of the camera its setting starts it at (`editor.navigation.fly_speed`).
+    pub(crate) fn speed_start(&self) -> f64 {
+        self.words.speeds.start
     }
 
     /// The value chosen in the list of numbers `list` (see [`numbers`]).
@@ -1917,5 +1957,27 @@ mod tests {
             assert!(matches!(items[count - 1], ToolItem::Tool(_)));
             assert!(matches!(items[count - 2], ToolItem::Tool(_)));
         }
+    }
+
+    /// Every value its setting offers is a line of its list, up to the most the setting holds; a
+    /// start in none of its lines is the value the list gives, shown written, no line ticked
+    /// (findings 30, 31).
+    #[test]
+    fn a_list_offers_every_value_of_its_setting_and_keeps_a_start_none_of_its_lines_has() {
+        let mut list = speeds();
+        list.choices = (1..=12).map(f64::from).collect();
+        list.others[FIELD_LIST - 1].1 = 55.0;
+        let tools = ViewTools::new(list);
+        let mut words = Words::new(tools.words.speeds.clone());
+        words.write(Language::English);
+        let lines = Lines::new(&words, tools.chosen, (Language::English, ""));
+        assert_eq!(lines.numbers[SPEED_LIST].1, 12, "every speed offered");
+        assert_eq!(tools.chosen.numbers[FIELD_LIST], NO_LINE, "no line ticked");
+        assert_eq!(
+            tools.value(FIELD_LIST),
+            55.0,
+            "the start, not the first line"
+        );
+        assert_eq!(lines.shown.2[FIELD_LIST], "55°");
     }
 }

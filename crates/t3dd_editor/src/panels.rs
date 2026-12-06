@@ -441,10 +441,11 @@ const PALETTE: [(Label, &[Placeable]); 7] = [
 /// The search of the properties (§3.1): a line under the title, the search across it; a rule under
 /// it. The body under it.
 fn properties_search(paint: &mut Paint<'_>, body: Rect) -> Rect {
-    let line = paint.p(theme::CONTROL) + crate::numbers::TWICE * paint.p(theme::chart().inset);
+    let line =
+        paint.p(theme::chart().control) + crate::numbers::TWICE * paint.p(theme::chart().inset);
     let (bar, rest) = body.split_top(line);
     let inset = paint.p(theme::chart().inset);
-    let control = paint.p(theme::CONTROL);
+    let control = paint.p(theme::chart().control);
     if let Some(index) = crate::ui::search_of(PanelId::Properties) {
         let search = Rect::new(
             bar.x + inset,
@@ -660,7 +661,7 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
         empty(paint, body, Icon::History, Label::HistoryEmpty);
         return;
     }
-    let row = paint.p(theme::CONTROL);
+    let row = paint.p(theme::chart().control);
     let area = lines_area(paint, body);
     let shown = usize::try_from((area.height / row).max(0)).unwrap_or(0);
     // The first row, before every edit: the scene as it opened, or, once older steps were
@@ -1824,7 +1825,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
     }
     let shown = folds.shown(panel, sections_of(panel, false));
     let body = paint.panel(rect, (panel, Label::PanelGeneration), Some(shown), None);
-    let control = paint.p(theme::CONTROL);
+    let control = paint.p(theme::chart().control);
     let inset = paint.p(theme::chart().inset);
     let look = paint.inputs.look;
     // The foot keeps the button in view under the sections (§3.1, rule 7).
@@ -2960,7 +2961,7 @@ fn tree_list(paint: &Paint<'_>, body: Rect) -> Rect {
         body.x + inset,
         body.y + inset,
         body.width - crate::numbers::TWICE * inset,
-        body.height - paint.p(theme::RADIUS_LARGE) - inset,
+        body.height - paint.p(theme::chart().radius_large) - inset,
     )
 }
 
@@ -3400,7 +3401,7 @@ fn lines_area(paint: &Paint<'_>, body: Rect) -> Rect {
         body.x,
         body.y,
         body.width,
-        body.height - paint.p(theme::RADIUS_LARGE),
+        body.height - paint.p(theme::chart().radius_large),
     )
 }
 
@@ -3418,9 +3419,9 @@ impl<'f> Lines<'f> {
             panel,
             area,
             y: area.y + paint.p(theme::chart().lines_top) - offset,
-            control: paint.p(theme::CONTROL),
+            control: paint.p(theme::chart().control),
             inset: paint.p(theme::chart().inset),
-            gap: paint.p(theme::GAP),
+            gap: paint.p(theme::chart().gap),
             filter,
             title_holds: true,
             headed: false,
@@ -4382,9 +4383,9 @@ impl BarSetup {
 fn inline_bar(paint: &mut Paint<'_>, body: Rect, place: u8, leading: Icon) -> Rect {
     let (sides, ends) = theme::chart().bar_inline;
     let sizes = (
-        paint.p(theme::CONTROL),
+        paint.p(theme::chart().control),
         (paint.p(sides), paint.p(ends)),
-        paint.p(theme::GAP),
+        paint.p(theme::chart().gap),
         paint.edge(),
     );
     let line = InlineLine::at(body, sizes);
@@ -4499,7 +4500,7 @@ pub(crate) fn files(
 ) {
     let (head, body, (x, right)) =
         band_card(paint, rect, (PanelId::Files, Label::PanelFiles), None);
-    let control = paint.p(theme::CONTROL);
+    let control = paint.p(theme::chart().control);
     let inset = paint.p(theme::chart().inset);
     let inert = Tool {
         inert: true,
@@ -4532,7 +4533,7 @@ pub(crate) fn files(
         );
     }
     // The tree of the folders, over the foot and its rule.
-    let foot = paint.p(theme::BROWSER_FOOT);
+    let foot = paint.p(theme::chart().control);
     let edge = paint.edge();
     let (rule, foot_rect) = browser_foot(body, (foot, edge));
     let area = Rect::new(body.x, body.y, body.width, rule.y - body.y);
@@ -4751,7 +4752,7 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
     let (head, body, (start, end)) =
         band_card(paint, rect, (PanelId::Log, Label::PanelLog), Some(clear));
     let look = paint.inputs.look;
-    let gap = paint.p(theme::GAP);
+    let gap = paint.p(theme::chart().gap);
     let bar = Rect::new(start, head.y, (end - start).max(0), head.height);
     paint.note(bar, Hit::LogBar);
     let values = log_values(paint.language);
@@ -4763,7 +4764,7 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
         bar.control(),
         (&facets, &words),
     );
-    let row = paint.p(theme::CONTROL);
+    let row = paint.p(theme::chart().control);
     let inset = paint.p(theme::chart().inset);
     let area = lines_area(paint, body);
     let search = searched(editor, PanelId::Log);
@@ -7149,7 +7150,7 @@ mod tests {
         let inset = theme::px(theme::chart().inset, look.scale);
         let height =
             t3dd_controls::widgets::about_height(&bench.text, bench.width - 2 * inset, words);
-        let top = line.y - theme::px(theme::GAP, look.scale) - height;
+        let top = line.y - theme::px(theme::chart().gap, look.scale) - height;
         let area = t3dd_controls::widgets::PanelHead::height(&look);
         // The head within its round corners, which blend over what the canvas held.
         let across = bench.width - inset;
