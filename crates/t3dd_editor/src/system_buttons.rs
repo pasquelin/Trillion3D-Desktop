@@ -258,9 +258,9 @@ pub(crate) struct FullScreenSettings {
     pub(crate) exit_resend_span: Duration,
     /// The calls the pointer may make at the top of the header (`pointer_recalls`, 16.6).
     pub(crate) pointer_recalls: u8,
-    /// The looks at the system while the full screen settles, and how often (`settle_looks`,
-    /// `settle_every_ms`).
+    /// The looks at the system while the full screen settles, at most (`settle_looks`).
     pub(crate) settle_looks: u8,
+    /// How often the system is looked at while the full screen settles (`settle_every_ms`).
     pub(crate) settle_every: Duration,
 }
 
@@ -521,10 +521,10 @@ impl Follow {
     /// At a wait of the loop at `now`, the window's own flag of the full screen `window_full`: a
     /// change since the last wait (the entry started, the exit ended, which no event of the window
     /// tells) asks the moment of the system at once; while the system's style does not say the
-    /// same yet, or the head is not held in full screen, it is asked again every
-    /// `settle_every`, `settle_looks` times at most (`system_ui.full_screen.*`) (a refusal then is no refusal of the row:
-    /// the animation may be going on). In transition, the style is read again at each wait, the
-    /// looks left untouched. The flag turned off is the « out » of winit (16.17 (d)): the exit
+    /// same yet, or the head is not held in full screen, it is asked again every `settle_every`,
+    /// `settle_looks` times at most (`system_ui.full_screen.*`; a refusal then is no refusal of the
+    /// row: the animation may be going on). In transition, the style is read again at each wait,
+    /// the looks left untouched. The flag turned off is the « out » of winit (16.17 (d)): the exit
     /// sent or kept ends there. Whether the flag, the full screen the system says or the band
     /// changed: only then the editor follows and paints again. Nothing else: a comparison.
     pub(crate) fn settle(

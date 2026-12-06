@@ -50,5 +50,21 @@ pub(crate) fn opened(boxes: u64) -> (crate::session::Host, crate::session::Sessi
     }
 }
 
+/// The options of the command line `arguments` as a run takes them: read, its settings written for
+/// the session, then taken back from the registry, the one writer of the values of the settings.
+pub(crate) fn run_options(
+    arguments: impl IntoIterator<Item = std::ffi::OsString>,
+) -> crate::args::Options {
+    let Ok(crate::args::Parsed::Run(options)) = crate::args::parse(arguments) else {
+        panic!("the arguments are read");
+    };
+    let mut options = *options;
+    match crate::app::open_settings(&options.given) {
+        Ok(settings) => options.adopt(&settings),
+        Err(error) => panic!("the settings the command line gives: {error}"),
+    }
+    options
+}
+
 /// The rate of the steps of the world of the tests, a screen at 120 images a second.
 const TEST_RATE_HZ: u32 = 120;

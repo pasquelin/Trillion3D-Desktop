@@ -616,16 +616,7 @@ mod tests {
     /// The options of `line` as a run takes them: read, its settings written for the session, then
     /// taken back from the registry, the one writer of the values of the settings.
     fn opened(line: &str) -> Options {
-        let Ok(Parsed::Run(options)) = parse(words(line)) else {
-            panic!("{line} is read");
-        };
-        let mut options = *options;
-        let settings = match crate::app::open_settings(&options.given) {
-            Ok(settings) => settings,
-            Err(error) => panic!("{line}: {error}"),
-        };
-        options.adopt(&settings);
-        options
+        crate::test_kit::run_options(words(line))
     }
 
     /// The written value of `setting` the command line `line` gives, if it gives one.
@@ -706,15 +697,7 @@ mod tests {
     fn a_path_of_the_command_line_is_kept_whole() {
         use std::os::unix::ffi::OsStringExt;
         let odd = OsString::from_vec(b"/tmp/a\xffb".to_vec());
-        let Ok(Parsed::Run(options)) = parse([OsString::from("--project"), odd.clone()]) else {
-            panic!("a path is read");
-        };
-        let mut options = *options;
-        let settings = match crate::app::open_settings(&options.given) {
-            Ok(settings) => settings,
-            Err(error) => panic!("{error}"),
-        };
-        options.adopt(&settings);
+        let options = crate::test_kit::run_options([OsString::from("--project"), odd.clone()]);
         assert_eq!(options.project, PathBuf::from(odd));
     }
 

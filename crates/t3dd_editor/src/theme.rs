@@ -8,6 +8,7 @@
 //! Measures are in points; [`px`] gives them in pixels at a density.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -553,8 +554,10 @@ static DEFAULTS: LazyLock<Arc<Charts>> = LazyLock::new(|| {
 });
 
 thread_local! {
-    /// The charts this thread took, and at which count of replacements.
-    static TAKEN: RefCell<(u64, Arc<Charts>)> = RefCell::new((0, Arc::clone(&DEFAULTS)));
+    /// The charts this thread took, and at which count of replacements: held by a count of this
+    /// thread alone, so that a read never touches a count the other threads share.
+    static TAKEN: RefCell<(u64, Rc<Arc<Charts>>)> =
+        RefCell::new((0, Rc::new(Arc::clone(&DEFAULTS))));
 }
 
 /// Replaces the charts of the editor: `dark` and `light`, the window in the light theme or not.
@@ -570,24 +573,24 @@ pub(crate) fn replace(dark: Chart, light: Chart, in_light: bool) {
     }
 }
 
-/// The chart of the editor in the theme of the window, as a thread holds it: an atomic load, and
-/// once after each replacement the charts taken again.
+/// The chart of the editor in the theme of the window, as a thread holds it: an atomic load and a
+/// count of the thread raised, and once after each replacement the charts taken again.
 pub(crate) fn chart() -> ChartRef {
     let generation = GENERATION.load(Ordering::Acquire);
     TAKEN.with(|taken| {
         if taken.borrow().0 != generation {
             let current = CELL.lock().ok().and_then(|cell| cell.clone());
             if let Some(current) = current {
-                taken.replace((generation, current));
+                taken.replace((generation, Rc::new(current)));
             }
         }
-        ChartRef(Arc::clone(&taken.borrow().1))
+        ChartRef(Rc::clone(&taken.borrow().1))
     })
 }
 
 /// The chart of the theme of the window, held while it is read.
 #[derive(Debug)]
-pub(crate) struct ChartRef(Arc<Charts>);
+pub(crate) struct ChartRef(Rc<Arc<Charts>>);
 
 impl std::ops::Deref for ChartRef {
     type Target = Chart;

@@ -441,11 +441,9 @@ const PALETTE: [(Label, &[Placeable]); 7] = [
 /// The search of the properties (§3.1): a line under the title, the search across it; a rule under
 /// it. The body under it.
 fn properties_search(paint: &mut Paint<'_>, body: Rect) -> Rect {
-    let line =
-        paint.p(theme::chart().control) + crate::numbers::TWICE * paint.p(theme::chart().inset);
-    let (bar, rest) = body.split_top(line);
-    let inset = paint.p(theme::chart().inset);
-    let control = paint.p(theme::chart().control);
+    let chart = theme::chart();
+    let (inset, control) = (paint.p(chart.inset), paint.p(chart.control));
+    let (bar, rest) = body.split_top(control + crate::numbers::TWICE * inset);
     if let Some(index) = crate::ui::search_of(PanelId::Properties) {
         let search = Rect::new(
             bar.x + inset,

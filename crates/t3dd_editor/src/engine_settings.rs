@@ -584,19 +584,23 @@ impl FollowedSets {
         .sum()
     }
 
+    /// Whether the compact density is chosen (`editor.look.density`).
+    fn is_compact(&self) -> bool {
+        self.appearance.now().density == crate::settings::Density::Compact
+    }
+
     /// The look of the controls in the light theme or not (`light`), in the density chosen.
     fn look_in(&self, light: bool) -> LookValues {
-        let compact = self.appearance.now().density == crate::settings::Density::Compact;
         self.look.now().themed(
             light.then(|| self.light.now()),
-            compact.then(|| self.compact.now()),
+            self.is_compact().then(|| self.compact.now()),
         )
     }
 
     /// The charts of the editor, dark and light, as their settings and the look of the controls in
     /// each theme make them. Off the images: it allocates their lists.
     pub(crate) fn charts(&self) -> (crate::theme::Chart, crate::theme::Chart) {
-        let compact = self.appearance.now().density == crate::settings::Density::Compact;
+        let compact = self.is_compact();
         let chart = self.chart.now();
         (
             crate::theme::Chart::of(chart, None, &self.look_in(false), compact),

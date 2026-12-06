@@ -965,9 +965,10 @@ fn encode(
 
 /// Until when the image of `update` takes an image handed over, on the clock of `now`, the clock of
 /// Core Animation reading `media_now` at the same moment: its deadline of rendering (the time
-/// the system gives to have the image rendered, presentation.md §3.12, E), less
-/// `margin` (`editor.present.display_margin_ms`); not the time it expects the image to show, a period later, by which an
-/// image presented would show a period late. `now` itself when the deadline is past.
+/// the system gives to have the image rendered, presentation.md §3.12, E), less `margin`
+/// (`editor.present.display_margin_ms`); not the time it expects the image to show, a period
+/// later, by which an image presented would show a period late. `now` itself when the deadline is
+/// past.
 fn taken_until(update: &LinkUpdate, media_now: f64, now: Instant, margin: Duration) -> Instant {
     let left = Duration::try_from_secs_f64(update.render_deadline - media_now)
         .unwrap_or(Duration::ZERO)

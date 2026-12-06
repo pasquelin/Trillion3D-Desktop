@@ -3693,13 +3693,7 @@ mod tests {
 
     /// The registry and the session of the preview over the world of the opening.
     fn opened() -> (crate::session::Host, crate::session::Session) {
-        opened_with(0)
-    }
-
-    /// The registry and the session of the preview over the world of the opening and a swarm of
-    /// `boxes` boxes.
-    fn opened_with(boxes: u64) -> (crate::session::Host, crate::session::Session) {
-        crate::test_kit::opened(boxes)
+        crate::test_kit::opened(0)
     }
 
     #[test]
@@ -4233,7 +4227,7 @@ mod tests {
         let mut refused = 0;
         for (boxes, making) in [(crate::swarm::BASE_ENTITIES, false), (0, false), (0, true)] {
             for action in one_of_each_action() {
-                let (mut host, mut session) = opened_with(boxes);
+                let (mut host, mut session) = crate::test_kit::opened(boxes);
                 session.editor.making = making.then_some(boxes);
                 let asks = action.asks_world(&session);
                 let (name, args) = action.request(false);
@@ -4308,7 +4302,7 @@ mod tests {
     /// refuses; under it, the swarm grows by `editor.growth`, up to that bound.
     #[test]
     fn more_boxes_grows_by_its_setting_up_to_its_bound_and_refuses_past_it() {
-        let (mut host, mut session) = opened_with(crate::swarm::BASE_ENTITIES);
+        let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
         let boxes = session.swarm.swarm();
         let mut play = |session: &mut crate::session::Session, setting: (&str, u64)| {
             let (name, value) = setting;
@@ -4342,7 +4336,7 @@ mod tests {
     /// them.
     #[test]
     fn what_is_called_before_a_world_in_the_same_image_is_applied_before_it() {
-        let (mut host, mut session) = opened_with(crate::swarm::BASE_ENTITIES);
+        let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
         let (name, args) = Action::CreateBox.request(false);
         assert!(host.call(name, args).is_none());
         host.boundary(&mut session);
@@ -4396,7 +4390,7 @@ mod tests {
     /// boundary of that image. The first is the one made.
     #[test]
     fn a_world_asked_refuses_what_follows_it_in_the_same_image() {
-        let (mut host, mut session) = opened_with(crate::swarm::BASE_ENTITIES);
+        let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
         let boxes = session.swarm.swarm();
         let calls = [
             "preview.swarm.add",
@@ -4427,7 +4421,7 @@ mod tests {
     /// A line of the wheel is `editor.wheel_rows` rows of the tree.
     #[test]
     fn a_line_of_the_wheel_scrolls_the_rows_its_setting_gives() {
-        let (mut host, mut session) = opened_with(crate::swarm::BASE_ENTITIES);
+        let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
         let json = r#"{"name": "editor.wheel_rows", "value": "1"}"#;
         assert_eq!(
             code_of((&mut host, &mut session), "preview.setting.set", json),

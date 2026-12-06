@@ -9,6 +9,7 @@ use t3dd_controls::canvas::{Pixel, rgb};
 use t3dd_controls::settings::TextValues;
 use t3dd_settings::SettingValue;
 
+use crate::command::Rgb;
 use crate::settings::ReduceMotion;
 
 /// The pages of the window of settings, in the order of its list (the editor of the style's).
@@ -273,9 +274,6 @@ const fn number(min: f64, max: f64, step: f64, decimals: usize) -> Kind {
 
 /// Fixed (format): the hexadecimal digits of a colour written `#RRGGBB`.
 const HEX_DIGITS: usize = 6;
-
-/// A colour of example, its red, green and blue.
-use crate::command::Rgb;
 
 /// The line of the language of the window.
 pub(crate) const LANGUAGE_ROW: &str = "general.language";
@@ -1444,11 +1442,7 @@ impl Samples {
         rank: usize,
         settings: &crate::engine_settings::EngineSettings,
     ) -> bool {
-        let mirrored = ROWS
-            .get(rank)
-            .and_then(|row| MIRRORED.iter().find(|(name, ..)| *name == row.name))
-            .and_then(|(_, setting, _)| settings.key(setting));
-        match mirrored {
+        match Self::mirror_of(rank).and_then(|setting| settings.key(setting)) {
             Some(key) => settings.changed(key),
             None => self.changed(rank),
         }

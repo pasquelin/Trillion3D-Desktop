@@ -948,11 +948,10 @@ fn callee_before(code: &str, at: usize) -> &str {
     if before.ends_with('#') || before.ends_with("#!") {
         return "#[";
     }
-    let name_end = before.len();
     let start = before
         .rfind(|one: char| !(one.is_alphanumeric() || one == '_' || one == '!'))
         .map_or(0, |at| at + 1);
-    &before[start..name_end]
+    &before[start..]
 }
 
 /// Every word the window shows is in the one table of the words (`labels.rs`), in its fifteen

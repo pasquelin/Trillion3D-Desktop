@@ -1093,7 +1093,7 @@ impl Running {
         let faster = match rules.boost_key {
             crate::settings::BoostKey::Shift => self.modifiers.shift_key(),
         };
-        let most = self.session.settings.followed().camera.now().travel_most_m;
+        let most = self.travel_most();
         if let Some(step) = self.flight.step(Instant::now(), (speed, faster), rules) {
             let step = step.within_travel(most);
             self.camera_moved = true;
@@ -1127,8 +1127,8 @@ impl Running {
         use widgets::{SashAxis, SashSpec};
         let zones = &self.zones;
         let scale = self.scale();
-        let gutter = theme::px(theme::chart().gutter, scale);
         let chart = theme::chart();
+        let gutter = theme::px(chart.gutter, scale);
         let column = theme::px(chart.column_least, scale);
         let document = theme::px(chart.min_document_points, scale);
         let place = |rect: Rect, axis, span, least, boundary: i64| {
@@ -1327,9 +1327,10 @@ impl Running {
         };
         let scale = self.scale();
         let points = |pixels: f64| pixels / scale;
-        let gutter = theme::px(theme::chart().gutter, scale) as f64;
+        let chart = theme::chart();
+        let gutter = theme::px(chart.gutter, scale) as f64;
         let zones = self.zones;
-        let range = theme::chart().split_range;
+        let range = chart.split_range;
         // The share of two halves `first` and `second` the boundary at `now` gives the first.
         let share = |first: Rect, second: Rect, across: bool| {
             let (start, end) = if across {
@@ -1967,11 +1968,7 @@ impl Running {
         // What was kept of the look before: the image of the view, the places of its bars, their
         // lists (the chart's), the window of the picker of a colour.
         self.view_kept.forget();
-        let speeds =
-            crate::view_tools::Speeds::of(self.session.settings.followed().navigation.now());
-        if let Some(start) = self.tools.follow_speeds(speeds) {
-            self.session.editor.camera.set_speed(start as f32);
-        }
+        self.take_speeds();
         self.tools.relay();
         if let Some(picker) = self.picker.as_mut() {
             picker.pane.stale = true;
@@ -1987,15 +1984,25 @@ impl Running {
             return;
         }
         self.navigation_version = followed.version();
-        // A speed of the camera set to start at goes to the camera at once.
-        if let Some(start) = self
-            .tools
-            .follow_speeds(crate::view_tools::Speeds::of(followed.now()))
-        {
-            self.session.editor.camera.set_speed(start as f32);
-        }
+        self.take_speeds();
         self.layer_stale = true;
         self.woken = true;
+    }
+
+    /// The lists of numbers of the bar of the view taken again from the settings of the navigation
+    /// and from the chart: a speed of the camera set to start at goes to the camera at once.
+    fn take_speeds(&mut self) {
+        let speeds =
+            crate::view_tools::Speeds::of(self.session.settings.followed().navigation.now());
+        if let Some(start) = self.tools.follow_speeds(speeds) {
+            self.session.editor.camera.set_speed(start as f32);
+        }
+    }
+
+    /// The farthest the camera goes at once, in metres (`editor.camera.travel_most_m`): a step of
+    /// a gesture of the window is cut there ([`Action::within_travel`]).
+    fn travel_most(&self) -> f64 {
+        self.session.settings.followed().camera.now().travel_most_m
     }
 
     /// The text of the whole interface follows the settings of the text of the controls
@@ -6833,13 +6840,7 @@ impl App {
                 let moved = (at.0 - from.0, at.1 - from.1);
                 let rules = running.session.settings.followed().navigation.now();
                 let camera = &running.session.editor.camera;
-                let most = running
-                    .session
-                    .settings
-                    .followed()
-                    .camera
-                    .now()
-                    .travel_most_m;
+                let most = running.travel_most();
                 let action = gesture
                     .action(moved, sizes, camera, rules)
                     .within_travel(most);
@@ -11506,16 +11507,7 @@ mod tests {
     #[test]
     fn the_main_window_opens_filling_the_screen_unless_a_size_is_given() {
         let read = |line: &str| {
-            let words = line.split_whitespace().map(std::ffi::OsString::from);
-            let Ok(crate::args::Parsed::Run(options)) = crate::args::parse(words) else {
-                panic!("{line}: the arguments are read");
-            };
-            let mut options = *options;
-            match open_settings(&options.given) {
-                Ok(settings) => options.adopt(&settings),
-                Err(error) => panic!("{line}: {error}"),
-            }
-            options
+            crate::test_kit::run_options(line.split_whitespace().map(std::ffi::OsString::from))
         };
         let opening = |line: &str| opening_size(Window::default_attributes(), &read(line));
         let filling = opening("");
