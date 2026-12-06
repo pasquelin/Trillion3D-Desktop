@@ -226,6 +226,11 @@ pub(crate) struct FloorGrid {
     /// sizes laid, the first `sizes` of them (`editor.chart.floor_sizes`).
     steps: [f32; GRID_SIZES_MOST],
     sizes: usize,
+    /// What the chart of the editor gives the floor, read once an image: the faintest line laid,
+    /// the lines of a size per line of the next, the inks of a line and of a major line.
+    faintest: f32,
+    major: i64,
+    inks: (Pixel, Pixel),
     /// The rows of the view, the first and the one past the end.
     rows: (i64, i64),
 }
@@ -441,8 +446,9 @@ impl FloorGrid {
             LineKind::Axis(ink) => ([ink[0], ink[1], ink[2]].map(f32::from), self.shares.1),
             LineKind::Grid { size } => {
                 let bright = size.checked_sub(1).map_or(0.0, |finer| at.shows[finer]);
+                let (dim_ink, lit_ink) = self.inks;
                 let ink = std::array::from_fn::<_, COLOUR, _>(|k| {
-                    let (dim, lit) = (f32::from(grid_ink()[k]), f32::from(grid_major_ink()[k]));
+                    let (dim, lit) = (f32::from(dim_ink[k]), f32::from(lit_ink[k]));
                     dim + (lit - dim) * bright
                 });
                 (ink, at.shows[size] * self.shares.0)
@@ -467,10 +473,11 @@ impl FloorGrid {
 
     /// What a line that looks `looks` at the two edges of its piece lays a share `share` of the
     /// way between them: its ink and its opacity; none where it lays nothing that shows.
-    fn paint(looks: &[Look; ENDS], share: f32) -> Option<Paint> {
+    /// `faintest`, the faintest opacity laid.
+    fn paint(looks: &[Look; ENDS], share: f32, faintest: f32) -> Option<Paint> {
         let between = |start: f32, end: f32| start + (end - start) * share;
         let opacity = between(looks[0].opacity, looks[1].opacity);
-        if opacity < grid_faintest() {
+        if opacity < faintest {
             return None;
         }
         let [blue, green, red] = std::array::from_fn::<_, COLOUR, _>(|k| {
@@ -486,8 +493,8 @@ impl FloorGrid {
     /// The size of the line `number` of the size `finest`: the largest whose lines it is one of.
     fn size_of(&self, finest: usize, number: i64) -> usize {
         let (mut size, mut number) = (finest, number);
-        while size + 1 < self.sizes && number % grid_major() == 0 {
-            number /= grid_major();
+        while size + 1 < self.sizes && number % self.major == 0 {
+            number /= self.major;
             size += 1;
         }
         size
@@ -1313,7 +1320,7 @@ impl FloorPiece<'_> {
             let share = (column + stop) as f32 * HALF * self.per_length;
             let range = column as usize..stop as usize;
             if let (Some(paint), Some(pixels), Some(depths)) = (
-                FloorGrid::paint(&laid.looks, share),
+                FloorGrid::paint(&laid.looks, share, grid.faintest),
                 self.pixels.get_mut(range.clone()),
                 self.depths.get(range),
             ) {
@@ -1551,7 +1558,7 @@ impl<'a> Target<'a> {
         // shows anywhere between (what they lay goes evenly from one edge to the other).
         let shown = |size: usize| {
             ends.iter()
-                .any(|end| end.shows[size] * end.haze * grid.shares.0 >= grid_faintest())
+                .any(|end| end.shows[size] * end.haze * grid.shares.0 >= grid.faintest)
         };
         // How each size of lines looks at the two edges, read once for the piece.
         let looks_of = |kind: LineKind| ends.each_ref().map(|end| grid.look(kind, end));
@@ -1571,7 +1578,7 @@ impl<'a> Target<'a> {
                 );
                 // The place of a line among those of the next size, counted along: its size is
                 // read on one line in so many alone, the others of the finest size.
-                let mut among = first.rem_euclid(grid_major());
+                let mut among = first.rem_euclid(grid.major);
                 for number in first..=last {
                     let size = if among == 0 {
                         grid.size_of(finest, number)
@@ -1579,12 +1586,12 @@ impl<'a> Target<'a> {
                         finest
                     };
                     among += 1;
-                    if among == grid_major() {
+                    if among == grid.major {
                         among = 0;
                     }
                     // Faded at both edges, it lays nothing that shows between.
                     let looks = looks[size];
-                    if looks[0].opacity.max(looks[1].opacity) < grid_faintest() {
+                    if looks[0].opacity.max(looks[1].opacity) < grid.faintest {
                         continue;
                     }
                     let at = number as f32 * step;
@@ -1925,6 +1932,9 @@ impl Scene {
             ),
             steps,
             sizes,
+            faintest: grid_faintest(),
+            major: grid_major(),
+            inks: (grid_ink(), grid_major_ink()),
             rows: (viewport.top, viewport.bottom()),
         }
     }
