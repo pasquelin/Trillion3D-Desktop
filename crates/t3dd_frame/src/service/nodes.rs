@@ -143,10 +143,10 @@ impl ExclusiveTask for SettingsIntake {
 /// holding copies per profile in P1; then the shell of the version goes back. What the lot took
 /// up to its end is measured against the budget of the lot: node S2 reads the clock once per lot
 /// of service of the main track, for that measure; the global pass receives the end of the budget
-/// as an instant, without a read. Adds to the progress of the lot
-/// the commands played, the slices of ends applied, the envelopes given to the outbound queue
-/// and the starts held spawned, the tracks born, and one for a version closed (a fact that
-/// matured alone makes one).
+/// as an instant, without a read. Adds to the progress of the lot the commands played, the
+/// slices of ends applied, the envelopes given to the outbound queue and the starts held
+/// spawned, the tracks born, and one for a version closed (a fact that matured alone makes
+/// one).
 pub(crate) struct SettingsPublication {
     pub(crate) commands: Arc<Registry>,
     pub(crate) clock: MonotonicClock,

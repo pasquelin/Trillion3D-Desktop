@@ -24,9 +24,9 @@
 //! at its end, arms again by the same steps and posts itself again while a ring is still
 //! pending, **only while the loop rests** (`REST_TURNS` odd: no track of the loop awake, the
 //! count raised by the conductor as it goes to rest after play, and again as soon as one of its
-//! tracks is awake again, before any lot of steps leaves): a chain of drains never runs on into the play. A
-//! drain already at work elsewhere makes this one arm without draining (no check of the
-//! marks): a record written after that arming reads it and wakes the loop, one written before
+//! tracks is awake again, before any lot of steps leaves): a chain of drains never runs on into
+//! the play. A drain already at work elsewhere makes this one arm without draining (no check of
+//! the marks): a record written after that arming reads it and wakes the loop, one written before
 //! is in a ring the drain at work takes, and a drain of this kind arms again at its own end. A
 //! drain the queue refuses is counted (`drains_refused`). Refused to the loop, the loop tries
 //! again by the retry of a refused lot, the wake armed meanwhile, so that a record into an
@@ -40,8 +40,9 @@
 //! **What it costs.** At rest, each wait arms — an exchange of the word, the fence, one relaxed
 //! load per ring —, and the cycle after it disarms — a relaxed load and an exchange: two
 //! exchanges per image when an output stage keeps the loop busy at rest. `REST_TURNS` is raised
-//! only when the loop goes from play to rest or back. While it plays, the writers read "wake armed" once at the first record after a
-//! drain, and nothing wakes. No allocation, no lock, no wait.
+//! only when the loop goes from play to rest or back. While it plays, the writers read "wake
+//! armed" once at the first record after a drain, and nothing wakes. No allocation, no lock, no
+//! wait.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -164,9 +165,8 @@ fn after_drain(
 }
 
 /// The rest of the conductor: whether it armed the wake of the log, whether it raised
-/// `REST_TURNS` to odd,
-/// and how many tracks are awake, the count kept as their states change, and counted again
-/// once only after a change made from outside.
+/// `REST_TURNS` to odd, and how many tracks are awake, the count kept as their states change,
+/// and counted again once only after a change made from outside.
 #[derive(Default, Debug)]
 pub(crate) struct Rest {
     armed: bool,
@@ -308,8 +308,8 @@ impl Rest {
         self.armed || self.quiet
     }
 
-    /// The rest of a conductor that armed the wake and made `REST_TURNS` odd, made without writing
-    /// either, the process's: what a test leaves to the conductor to give back.
+    /// The rest of a conductor that armed the wake and made `REST_TURNS` odd, made without
+    /// writing either, the process's: what a test leaves to the conductor to give back.
     #[cfg(test)]
     pub(crate) fn resting() -> Self {
         Self {

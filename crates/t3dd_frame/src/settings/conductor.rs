@@ -245,15 +245,11 @@ fn sim_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 
 /// Whether `rate` lies within `SIM_RATE_LOWEST` and `SIM_RATE_HIGHEST`, by exact products.
 fn rate_within_bounds(rate: Rate) -> bool {
-    let at_least = |bound: Rate| {
-        u64::from(rate.num()) * u64::from(bound.den())
-            >= u64::from(bound.num()) * u64::from(rate.den())
-    };
-    let at_most = |bound: Rate| {
-        u64::from(rate.num()) * u64::from(bound.den())
-            <= u64::from(bound.num()) * u64::from(rate.den())
-    };
-    at_least(SIM_RATE_LOWEST) && at_most(SIM_RATE_HIGHEST)
+    // `a.num × b.den`: `a ≤ b` exactly when `cross(a, b) ≤ cross(b, a)`, the denominators
+    // positive.
+    let cross = |a: Rate, b: Rate| u64::from(a.num()) * u64::from(b.den());
+    cross(SIM_RATE_LOWEST, rate) <= cross(rate, SIM_RATE_LOWEST)
+        && cross(rate, SIM_RATE_HIGHEST) <= cross(SIM_RATE_HIGHEST, rate)
 }
 
 /// The settings `frame.sim.variable.*`: the bounds of a variable step.

@@ -50,7 +50,7 @@ impl FrameWaitSettings {
                 Ok(Box::new(ParkWaiter::new(clock, margin, window)))
             }
             WaitMethod::HelperSleep => helper_sleep(self, helpers, scheduler, window),
-            WaitMethod::FutexDeadline => futex_deadline(self, clock, window),
+            WaitMethod::FutexDeadline => futex_deadline(clock, window),
         }
     }
 }
@@ -94,7 +94,6 @@ fn helper_sleep(
 /// The futex with an absolute deadline, under Linux and Android.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn futex_deadline(
-    _settings: &FrameWaitSettings,
     clock: MonotonicClock,
     window: NonZeroUsize,
 ) -> Result<Box<dyn ConductorWaiter>, FrameError> {
@@ -104,7 +103,6 @@ fn futex_deadline(
 /// The futex with an absolute deadline, refused on every other system.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn futex_deadline(
-    _settings: &FrameWaitSettings,
     _clock: MonotonicClock,
     _window: NonZeroUsize,
 ) -> Result<Box<dyn ConductorWaiter>, FrameError> {
