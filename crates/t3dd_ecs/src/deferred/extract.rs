@@ -26,7 +26,7 @@ use crate::entity::keyed::KeyedColumn;
 use crate::entity::observer::{AppliedFrom, StructureRecord};
 use crate::entity::pairs::PairColumn;
 use crate::entity::table::{EntityTable, Location};
-use crate::entity::world::{World, WorldCells};
+use crate::entity::world::{World, WorldCells, index_of};
 use crate::registry::archetype::Archetype;
 use crate::registry::decl::{OnTargetDestroyed, Storage};
 use crate::registry::detached::DetachedColumn;
@@ -825,7 +825,7 @@ fn matching(
             walked = layouts.chunk_entities(id, block).map(|rows| {
                 for &entity in rows {
                     if outside_matches(&outside, entity) {
-                        bits.insert(usize::try_from(entity.raw().index()).unwrap_or(usize::MAX));
+                        bits.insert(index_of(entity));
                     }
                 }
             });
