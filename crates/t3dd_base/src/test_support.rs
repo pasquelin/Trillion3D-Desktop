@@ -2,8 +2,8 @@
 //! section on the test aids shared between crates; docs/design/core.md amendment 39 point 5):
 //! for the tests of this crate, a test returns its failure instead of unwrapping; for the tests
 //! of every crate, a generator of scattered numbers, the same on every machine ([`Draws`]), the one wait for
-//! a fact, and the list of the Rust files of a folder, which the tests that read a crate's source
-//! walk.
+//! a fact, the list of the Rust files of a folder, which the tests that read a crate's source
+//! walk, and the check of a crate's list of error codes.
 
 #[cfg(test)]
 use core::fmt::Debug;
@@ -136,4 +136,16 @@ pub fn rust_files(folder: &std::path::Path) -> std::io::Result<Vec<std::path::Pa
     }
     found.sort();
     Ok(found)
+}
+
+/// Checks a crate's list of error codes: each is in `domain` and none is declared twice; the
+/// failure names the code.
+pub fn codes_are_distinct_in(codes: &[&crate::ErrorCode], domain: &str) {
+    for (at, code) in codes.iter().enumerate() {
+        assert_eq!(code.domain(), domain, "{code}");
+        assert!(
+            codes[..at].iter().all(|earlier| earlier != code),
+            "{code} declared twice"
+        );
+    }
 }
