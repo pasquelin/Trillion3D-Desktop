@@ -156,6 +156,9 @@ const DEPRECATED_KEY: &str = "deprecated";
 const REPLACED_BY_KEY: &str = "replaced_by";
 const UNTIL_KEY: &str = "until";
 
+/// The key of the list of the commands in a catalogue, written and read here.
+const COMMANDS_KEY: &str = "commands";
+
 /// The key of the hints of MCP in an entry of the catalogue.
 const HINTS_KEY: &str = "hints";
 
@@ -170,7 +173,7 @@ pub fn take_catalog_hints(command: &mut Value) -> Map<String, Value> {
 
 /// The list of the commands of a full catalogue, moved out of it: `None` when it holds none.
 pub fn take_catalog_commands(catalog: &mut Value) -> Option<Vec<Value>> {
-    match catalog.get_mut("commands").map(Value::take) {
+    match catalog.get_mut(COMMANDS_KEY).map(Value::take) {
         Some(Value::Array(commands)) => Some(commands),
         _ => None,
     }
@@ -327,7 +330,7 @@ pub(crate) fn build(entries: &[CatalogEntry<'_>], modules: &[&str]) -> Catalog {
         "format": CATALOG_FORMAT,
         "api_level": API_LEVEL,
         "modules": modules,
-        "commands": textless,
+        (COMMANDS_KEY): textless,
     });
     let fingerprint = ContentHash::of(&serde_json::to_vec(&fingerprint_source).unwrap_or_default());
     let full = json!({
@@ -336,14 +339,14 @@ pub(crate) fn build(entries: &[CatalogEntry<'_>], modules: &[&str]) -> Catalog {
         "fingerprint": fingerprint.to_string(),
         "texts": if texts { "present" } else { "absent" },
         "modules": modules,
-        "commands": commands,
+        (COMMANDS_KEY): commands,
     });
     let index = json!({
         "format": CATALOG_FORMAT,
         "api_level": API_LEVEL,
         "fingerprint": fingerprint.to_string(),
         "texts": if texts { "present" } else { "absent" },
-        "commands": index,
+        (COMMANDS_KEY): index,
     });
     Catalog {
         index: serde_json::to_vec(&index).unwrap_or_default(),
