@@ -2467,3 +2467,78 @@ fn a_panic_stop_ends_a_host_without_a_track_in_failure() {
     }));
     assert_eq!(code, std::process::ExitCode::FAILURE);
 }
+
+/// A system of a module of the tests that panics at each step.
+#[t3dd_ecs::system(module = "crashing", exclusive)]
+fn boom(_world: &mut t3dd_ecs::World) -> Result<(), t3dd_ecs::EcsError> {
+    panic!("the system of the test panics");
+}
+
+/// A module of the tests whose system panics at each step.
+struct Crashing;
+
+impl ModuleDefinition for Crashing {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.system(&BOOM);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Watcher.prepare(context)
+    }
+}
+
+/// The module whose system panics, as the generated list of a program names it.
+static CRASHING: PresentModule = PresentModule {
+    name: ModuleName("crashing"),
+    module: &Crashing,
+    ..WATCHER
+};
+
+/// The modules of a program of the tests whose module's system panics.
+static CRASHING_LIST: [&PresentModule; 1] = [&CRASHING];
+
+/// Fixed (test): past it, the run of an engine that should stop on a panic is stopped from
+/// outside, and the test fails on its cause.
+const PANIC_STOP_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A system of a module that panics, under `task.panic.on_system = stop`, stops a host that
+/// runs a conductor in order, from end to end (`core.md` amendment 30 point 5 (d)): the run of
+/// the main track fails on the node of the system, the conductor gives it back to the facade,
+/// which asks the stop on the panic; the run ends on its own with the cause `StoppedOnPanic`,
+/// and the stop, in order, fails the exit.
+#[test]
+fn engine_stops_in_order_on_a_system_panic_when_on_system_is_stop_in_a_host() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (mut engine, lent) = started_with(builder(&project, &PANICS_STOP), &CRASHING_LIST);
+    // A watch that stops the run from outside past its bound: the test then fails on the cause.
+    let (ended, watch_end) = std::sync::mpsc::channel::<()>();
+    let watched = Arc::clone(&lent);
+    let watch = std::thread::spawn(move || {
+        if watch_end.recv_timeout(PANIC_STOP_BOUND).is_err() {
+            let _stop = watched.call(&mut person(), CallRequest::json("engine.stop", "{}"));
+        }
+    });
+    let run = engine
+        .run()
+        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    let _ended = ended.send(());
+    assert!(watch.join().is_ok());
+    drop(lent);
+    let stop = engine.stop();
+    assert_eq!(
+        run.cause,
+        t3dd_engine::ExitCause::StoppedOnPanic,
+        "the run ended on the panic of the system"
+    );
+    assert!(
+        stop.stop.is_some_and(|stop| stop.registry_ended_here),
+        "stopped in order: {stop:?}"
+    );
+    assert_eq!(stop.exit_code(), std::process::ExitCode::FAILURE);
+}

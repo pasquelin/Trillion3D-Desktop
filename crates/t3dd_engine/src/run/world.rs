@@ -5,14 +5,14 @@
 //! they are frozen (amendment 25 point 194); its rules, from `ecs.*` and the facts; the reader
 //! its node 1 reads the budget and the bounds of a boundary by, in the copies of the world.
 
-use t3dd_base::{EngineError, NanoDuration, Rate};
+use t3dd_base::{EngineError, ModuleName, NanoDuration, Rate};
 use t3dd_command::{BoundaryBudget, PlayLimits};
 use t3dd_ecs::settings::{
     EcsApplySettings, EcsArchetypeSettings, EcsAuthoritySettings, EcsChangeSettings,
     EcsChunkSettings, EcsDeferredSettings, EcsEntitySettings, EcsEventsSettings, EcsLogSettings,
     EcsSettings,
 };
-use t3dd_ecs::{EcsFacts, EcsRules, FrozenTypes, TypeRegistry, World};
+use t3dd_ecs::{EcsError, EcsFacts, EcsRules, FrozenTypes, TypeRegistry, World};
 use t3dd_frame::clock::SimStep;
 use t3dd_frame::publish::DISPLAY_SET_TYPES;
 use t3dd_frame::settings::FrameSimSettings;
@@ -50,7 +50,38 @@ pub(crate) fn main_types(host: &ModuleHost) -> Result<FrozenTypes, EngineError> 
     }
     types
         .freeze()
-        .map_err(|refused| error::part("the types of the main world", &refused))
+        .map_err(|refused| match refused_module(host, &refused) {
+            Some(module) => error::part(
+                &format!(
+                    "the types of the main world, the resources of the module {}",
+                    module.0
+                ),
+                &refused,
+            ),
+            None => error::part("the types of the main world", &refused),
+        })
+}
+
+/// The module present whose sets of resources hold the type `refused` names, if one does: a
+/// resource outside the domain of its module is refused at the freeze by its stable name alone.
+/// Read on a refusal only.
+fn refused_module(host: &ModuleHost, refused: &EcsError) -> Option<ModuleName> {
+    let EcsError::DeclarationRefused { ty, .. } = refused else {
+        return None;
+    };
+    host.declarations()
+        .find(|(_, declarations)| {
+            declarations.resource_sets().iter().any(|set| {
+                set.module == *ty
+                    || set
+                        .resources
+                        .iter()
+                        .map(|decl| decl.desc.stable_name)
+                        .chain(set.events.iter().map(|decl| decl.desc.stable_name))
+                        .any(|name| name == *ty)
+            })
+        })
+        .map(|(module, _)| module)
 }
 
 /// The settings `ecs.*` of the world, as the registry resolved them.

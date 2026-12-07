@@ -2753,10 +2753,13 @@ impl FrameConductor {
             services.give_back(bundle);
         }
         if let Some(mut load) = main {
+            // A new measure of the costs of the propagation the facade took off the frame,
+            // asked at each return of the main lot: a lot that brings one did something.
+            let costs = services.propagation_costs();
             // A lot that failed did not run to its end: what it did not do says nothing of
             // why it was launched.
             if !failed {
-                self.note_progress(progress);
+                self.note_progress(progress.saturating_add(u32::from(costs.is_some())));
             }
             self.service_due = load.due.0;
             // The lists S1 emptied are spare again; one it left full waits for the next lot.
@@ -2789,9 +2792,9 @@ impl FrameConductor {
             {
                 services.wait_refused();
             }
-            // A new measure of the costs of the propagation the facade took off the frame:
-            // completed at the next cycle, then taken by each world at its next lot of service.
-            if let Some(costs) = services.propagation_costs() {
+            // The measure completed at the next cycle, then taken by each world at its next lot
+            // of service.
+            if let Some(costs) = costs {
                 self.set_propagation_costs(costs);
             }
         }

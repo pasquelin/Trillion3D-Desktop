@@ -1550,6 +1550,406 @@ mod tests {
         }
     }
 
+    impl Harness {
+        /// What `module.status` says, through the registry of the host.
+        fn module_status(&self) -> serde_json::Value {
+            let commands = &self.sink.commands;
+            let mut source = t3dd_command::CallSource::interface(u32::MAX);
+            source.set_grants(t3dd_command::Grants::interface().grant_all());
+            let t3dd_command::CallTicket::Ready(envelope) = commands.call(
+                &mut source,
+                t3dd_command::CallRequest::json("module.status", "{}"),
+            ) else {
+                panic!("module.status answers at once");
+            };
+            let mut bytes = Vec::new();
+            assert!(envelope.write_json(commands, &mut bytes).is_ok());
+            let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                panic!("module.status answers in JSON");
+            };
+            value["result"].clone()
+        }
+
+        /// A number `module.status` gives, written as a number or as text.
+        fn status_count(&self, field: &str) -> u64 {
+            let status = self.module_status();
+            status[field]
+                .as_u64()
+                .or_else(|| status[field].as_str().and_then(|text| text.parse().ok()))
+                .unwrap_or_else(|| panic!("module.status gives {field}: {status}"))
+        }
+
+        /// The graphs of a recipe for the mode of authority `remote`, compiled and taken by a
+        /// lot of the main track, which carries them with the host: the lot and the generation.
+        fn graphs_carried(&mut self) -> (ServiceBundle, u64) {
+            self.recipe_for(AuthorityCheck::Remote);
+            self.lot_back();
+            assert!(
+                self.raised(ModuleDemand::COMPILED, MARGIN),
+                "the compilation ended"
+            );
+            let bundle = self.services.take(MAIN, ServiceDemand::GRAPHS);
+            assert!(bundle.graphs.is_some(), "the lot carries graphs");
+            let Some(generation) = self.services.carried.map(|carried| carried.generation) else {
+                panic!("the facade knows the graphs carried");
+            };
+            (bundle, generation)
+        }
+    }
+
+    /// Fixed (test): the length of a short run of an engine, ended by a stop asked from another
+    /// thread: a few cycles of a loop that never rests.
+    const SHORT_RUN: Duration = Duration::from_millis(20);
+
+    /// Fixed (test): how long a setting written is waited for to take effect.
+    const SETTING_BOUND: Duration = Duration::from_secs(60);
+
+    /// Fixed (test): the length of a page of `command.list` the tests write.
+    const LIST_LIMIT: usize = 2;
+
+    /// An engine without a module started on a folder of its own, its main track never at rest;
+    /// the folder, to remove at the end. Taken with the lock of the tests.
+    fn engine_alone(name: &str) -> (super::super::Engine, std::path::PathBuf) {
+        let folder =
+            std::env::temp_dir().join(format!("t3dd-facade-{name}-{}", std::process::id()));
+        let made = |part: &str| {
+            let path = folder.join(part);
+            std::fs::create_dir_all(&path)
+                .unwrap_or_else(|error| panic!("{} is made: {error}", path.display()));
+            path.display().to_string()
+        };
+        let mut arguments = vec![
+            format!("--project={}", made("project")),
+            "--set=frame.idle.sleep=false".to_owned(),
+        ];
+        for part in ["config", "data", "cache"] {
+            arguments.push(format!("--fact=os.user_{part}_dir=\"{}\"", made(part)));
+        }
+        let launch = HostLaunch {
+            kind: HostKind::Game,
+            profile: HostProfile::Headless,
+            arguments,
+            sets: &[],
+        };
+        let conductor = ConductorLaunch {
+            present: &[],
+            directory: &[],
+            mark: super::super::NO_MARK,
+            seed: None,
+        };
+        let parts = start_parts(&launch, Some(&conductor), host_storage)
+            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+        let engine = super::super::start::with_conductor(parts)
+            .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)));
+        (engine, folder)
+    }
+
+    /// The registry of commands of a running `engine`.
+    fn commands_of(engine: &super::super::Engine) -> Arc<t3dd_command::Registry> {
+        engine
+            .running
+            .as_ref()
+            .map(|running| Arc::clone(&running.commands))
+            .unwrap_or_else(|| panic!("the engine runs"))
+    }
+
+    /// Runs `engine` for a short run, ended by a stop asked from another thread.
+    fn run_a_little(engine: &mut super::super::Engine) {
+        let commands = commands_of(engine);
+        let asker = std::thread::spawn(move || {
+            std::thread::sleep(SHORT_RUN);
+            if let Some(ask) = t3dd_command::published::<crate::engine_commands::StopAsk>(&commands)
+            {
+                let _first = ask.ask(crate::ExitCause::Asked);
+            }
+        });
+        let _run = engine
+            .run()
+            .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
+        assert!(asker.join().is_ok(), "the stop was asked");
+    }
+
+    /// The commands of a page of `command.list`, called by a person granted every class.
+    fn page_length(commands: &t3dd_command::Registry) -> Option<usize> {
+        let mut source = t3dd_command::CallSource::interface(u32::MAX);
+        source.set_grants(t3dd_command::Grants::interface().grant_all());
+        let t3dd_command::CallTicket::Ready(envelope) = commands.call(
+            &mut source,
+            t3dd_command::CallRequest::json("command.list", "{}"),
+        ) else {
+            return None;
+        };
+        let mut bytes = Vec::new();
+        envelope.write_json(commands, &mut bytes).ok()?;
+        let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        value["result"]["commands"].as_array().map(Vec::len)
+    }
+
+    /// Writes `command.list_limit` at `LIST_LIMIT` by a person: the call waits for its boundary.
+    fn write_list_limit(commands: &t3dd_command::Registry) {
+        let mut source = t3dd_command::CallSource::interface(u32::MAX);
+        source.set_grants(t3dd_command::Grants::interface().grant_all());
+        let _ticket = commands.call(
+            &mut source,
+            t3dd_command::CallRequest::json(
+                "setting.set",
+                &format!(r#"{{"name":"command.list_limit","value":"{LIST_LIMIT}"}}"#),
+            ),
+        );
+    }
+
+    /// Runs `engine` by short runs until a page of `command.list` holds `LIST_LIMIT` commands:
+    /// whether it came within `SETTING_BOUND`.
+    fn runs_until_the_limit(engine: &mut super::super::Engine) -> bool {
+        let commands = commands_of(engine);
+        let began = Instant::now();
+        while page_length(&commands) != Some(LIST_LIMIT) {
+            if began.elapsed() >= SETTING_BOUND {
+                return false;
+            }
+            run_a_little(engine);
+        }
+        true
+    }
+
+    /// A host with a conductor and no module applies a setting of the foundation written in
+    /// play, by the one path of the foundation, node S3 of the main track handing it to the sink
+    /// (`core.md` amendment 25 points 70 and 127): the page of `command.list` follows
+    /// `command.list_limit`.
+    #[test]
+    fn the_facade_without_modules_applies_a_core_setting() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut engine, folder) = engine_alone("core-setting");
+        write_list_limit(&commands_of(&engine));
+        let applied = runs_until_the_limit(&mut engine);
+        let _report = engine.stop();
+        let _removed = std::fs::remove_dir_all(&folder);
+        assert!(applied, "the setting of the foundation took effect");
+    }
+
+    /// Lots of the main track that come without the host lose no set: node S3 takes the sets
+    /// changed meanwhile and notes them missed; the first lot that carries the host again tells
+    /// the foundation all its sets, and the setting written meanwhile takes effect (`core.md`
+    /// amendment 25 points 70 and 223 (1)), played by real lots of the conductor.
+    #[test]
+    fn a_facade_lot_without_the_host_loses_no_set() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut engine, folder) = engine_alone("without-host");
+        let commands = commands_of(&engine);
+        let before = page_length(&commands);
+        let Some(host) = engine
+            .running
+            .as_mut()
+            .and_then(|running| running.services.host.take())
+        else {
+            panic!("the host of the modules is at home");
+        };
+        write_list_limit(&commands);
+        for _ in 0..4 {
+            run_a_little(&mut engine);
+        }
+        let missed = page_length(&commands);
+        if let Some(running) = engine.running.as_mut() {
+            running.services.host = Some(host);
+            // A lot of the main track to carry it: the work of the modules asks one.
+            running.services.board.raise(ModuleDemand::WORK);
+        }
+        let applied = runs_until_the_limit(&mut engine);
+        let _report = engine.stop();
+        let _removed = std::fs::remove_dir_all(&folder);
+        assert_eq!(missed, before, "without the host, the setting waits");
+        assert!(applied, "the host back, the set missed is told");
+    }
+
+    /// A binding refused at node S6 — the mode set, the graphs still there — is carried again by
+    /// the next lot of the main track, which asks for it, once; refused again, the generation is
+    /// said failed to the host (`core.md` amendment 25 point 117 (b), point 221).
+    #[test]
+    fn a_refused_binding_is_carried_again_once() {
+        let mut harness = harness();
+        let (mut bundle, generation) = harness.graphs_carried();
+        let refused_back = |bundle: &mut ServiceBundle| {
+            if let Some(graphs) = bundle.graphs.as_deref_mut() {
+                graphs.authority = None;
+            }
+        };
+        refused_back(&mut bundle);
+        harness.services.give_back(bundle);
+        assert!(
+            harness
+                .services
+                .pending(MAIN)
+                .contains(ServiceDemand::GRAPHS),
+            "the graphs refused ask the next lot"
+        );
+        assert_eq!(
+            harness.status_count("refused_generation"),
+            0,
+            "not yet failed"
+        );
+        let mut again = harness.services.take(MAIN, ServiceDemand::GRAPHS);
+        assert!(again.graphs.is_some(), "carried again");
+        refused_back(&mut again);
+        harness.services.give_back(again);
+        assert!(harness.services.kept.is_none(), "carried again once only");
+        assert_eq!(
+            harness.status_count("refused_generation"),
+            generation,
+            "refused twice: the generation failed"
+        );
+    }
+
+    /// An installation the scheduler refused (`ServiceBundle::step_graph_refused`, outside a
+    /// mode of authority) fails the generation at the return of the lot, with its code: the
+    /// starts that wait for it fail (`core.md` amendment 25 point 117 (c), point 221).
+    #[test]
+    fn a_refused_installation_fails_its_starts() {
+        let mut harness = harness();
+        let (mut bundle, generation) = harness.graphs_carried();
+        bundle.graphs = None;
+        let code = t3dd_frame::conductor::codes::SCHEDULER_REFUSED;
+        bundle.step_graph_refused = Some(t3dd_base::EngineError::new(
+            code,
+            t3dd_base::message!("the installation of the test is refused"),
+        ));
+        harness.services.give_back(bundle);
+        assert!(harness.services.kept.is_none(), "nothing carried again");
+        let status = harness.module_status();
+        assert_eq!(
+            harness.status_count("refused_generation"),
+            generation,
+            "{status}"
+        );
+        // The code by the head of its hash: the registry of the harness lists no code.
+        assert_eq!(
+            harness.status_count("refused_code_head"),
+            t3dd_collections::ContentHash::of(code.as_str().as_bytes()).head_word(),
+            "{status}"
+        );
+    }
+
+    /// Graphs that come back with their mode of authority — the world still bound to the graph
+    /// before — are not refused: carried again as they are, without a lot asked by the facade
+    /// (the conductor tries the track again at its pace), never counted as a refusal, the board
+    /// told of each carry (`core.md` amendment 25 points 133 and 223 (2)).
+    #[test]
+    fn graphs_back_with_their_mode_are_carried_again_uncounted() {
+        let mut harness = harness();
+        let (bundle, _generation) = harness.graphs_carried();
+        harness.services.give_back(bundle);
+        for lots in 1..=2 {
+            assert!(
+                !harness
+                    .services
+                    .pending(MAIN)
+                    .contains(ServiceDemand::GRAPHS),
+                "the graphs of a mode ask no lot themselves"
+            );
+            assert_eq!(harness.status_count("authority_lots"), lots);
+            let again = harness.services.take(MAIN, ServiceDemand::NONE);
+            assert!(again.graphs.is_some(), "carried again as they are");
+            harness.services.give_back(again);
+        }
+        assert_eq!(
+            harness.status_count("refused_generation"),
+            0,
+            "never counted as a refusal"
+        );
+        assert!(harness.services.kept.is_some(), "still carried");
+    }
+
+    /// Graphs of a mode of authority carried again come in force once a lot binds them and the
+    /// conductor installs their graph of steps: the generation in force is theirs (`core.md`
+    /// amendment 25 point 117 (d), point 221).
+    #[test]
+    fn a_retried_authority_graph_comes_in_force_when_installed() {
+        let mut harness = harness();
+        let (bundle, generation) = harness.graphs_carried();
+        harness.services.give_back(bundle);
+        let mut again = harness.services.take(MAIN, ServiceDemand::NONE);
+        // Bound by node S6 this time, then installed by the conductor while the host is lent.
+        again.graphs = None;
+        harness.services.step_graph_installed(MAIN);
+        harness.services.give_back(again);
+        assert!(harness.services.kept.is_none(), "nothing left to carry");
+        assert_eq!(
+            harness.services.board.generation_in_force(),
+            generation,
+            "the generation of the graphs retried in force"
+        );
+    }
+
+    /// A track other than the main one runs no system of a module (`core.md` amendment 25 point
+    /// 74): its lots of service carry neither the host nor the graphs the modules compiled, and
+    /// the facade asks nothing for it; the main track takes them.
+    #[test]
+    fn a_second_track_runs_no_module_system() {
+        let mut harness = harness();
+        harness.recipe_for(AuthorityCheck::Remote);
+        harness.lot_back();
+        assert!(
+            harness.raised(ModuleDemand::COMPILED, MARGIN),
+            "the compilation ended"
+        );
+        assert_eq!(
+            harness.services.pending(OTHER),
+            ServiceDemand::NONE,
+            "nothing asked for another track"
+        );
+        let other = harness.services.take(OTHER, ServiceDemand::GRAPHS);
+        assert!(other.graphs.is_none(), "no graph of the modules");
+        assert!(other.load.is_none(), "no host of the modules");
+        harness.services.give_back(other);
+        let main = harness.services.take(MAIN, ServiceDemand::GRAPHS);
+        assert!(main.graphs.is_some(), "the main track takes them");
+        harness.services.give_back(main);
+    }
+
+    /// No value of `task.*` is applied during the stop (`core.md` amendment 25 point 162): the
+    /// stop awaits the application in flight, and no application is posted once it began.
+    #[test]
+    fn task_settings_never_apply_during_stop() {
+        let mut harness = harness();
+        let board = harness.board();
+        let values = Arc::clone(&harness.services.task_values);
+        let trial = Arc::new(ApplyTrial {
+            held: Mutex::new(true),
+            ..ApplyTrial::default()
+        });
+        harness.services.trial.apply = Some(Arc::clone(&trial));
+        values.put(SchedulerConfig::default());
+        board.raise(ModuleDemand::TASK_VALUES);
+        harness.lot_back();
+        let began = Instant::now();
+        while trial.applied() < 1 && began.elapsed() < MARGIN {
+            std::thread::sleep(LOOK);
+        }
+        assert_eq!(trial.applied(), 1, "an application in flight, held");
+        // The stop, on its own thread: it waits for the application in flight.
+        let applying = Arc::clone(&harness.services.applying);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let done = Arc::clone(&stopped);
+        let stopper = std::thread::spawn(move || {
+            applying.stop();
+            done.store(true, Ordering::SeqCst);
+        });
+        std::thread::sleep(NO_WAKE_WAIT);
+        assert!(
+            !stopped.load(Ordering::SeqCst),
+            "the stop awaits the application in flight"
+        );
+        trial.let_go();
+        assert!(stopper.join().is_ok(), "the stop ended");
+        assert!(stopped.load(Ordering::SeqCst));
+        harness.services.stop_applying(true);
+        // Values deposited after the stop began: never applied.
+        values.put(SchedulerConfig::default());
+        board.raise(ModuleDemand::TASK_VALUES);
+        harness.lot_back();
+        std::thread::sleep(NO_WAKE_WAIT);
+        assert_eq!(trial.applied(), 1, "nothing applied during the stop");
+    }
+
     /// The return of a lot of another track, which does not carry the host, keeps the loan: a
     /// bit raised then wakes nobody; the return of the lot of the main track ends it (`core.md`
     /// amendment 35 point 2 (g)).

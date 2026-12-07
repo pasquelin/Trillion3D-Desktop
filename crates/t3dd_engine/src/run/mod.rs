@@ -680,6 +680,145 @@ mod tests {
         assert_eq!(code, std::process::ExitCode::FAILURE);
     }
 
+    /// A resource of the module of the tests `stocked`, in its domain.
+    #[derive(
+        Clone, Copy, PartialEq, Eq, Debug, Default, t3dd_reflect::Reflect, t3dd_ecs::Resource,
+    )]
+    #[reflect(name = "stocked.stock")]
+    struct Stock {
+        count: u64,
+    }
+
+    /// A resource the module `stocked` declares outside its domain.
+    #[derive(
+        Clone, Copy, PartialEq, Eq, Debug, Default, t3dd_reflect::Reflect, t3dd_ecs::Resource,
+    )]
+    #[reflect(name = "elsewhere.thing")]
+    struct Foreign {
+        count: u64,
+    }
+
+    /// The resources of `stocked`, in its domain.
+    static STOCKED_RESOURCES: t3dd_ecs::ResourceSet = t3dd_ecs::ResourceSet {
+        module: "stocked",
+        resources: &[<Stock as t3dd_ecs::Resource>::DECL],
+        events: &[],
+    };
+
+    /// The resources of `stocked`, one outside its domain.
+    static FOREIGN_RESOURCES: t3dd_ecs::ResourceSet = t3dd_ecs::ResourceSet {
+        module: "stocked",
+        resources: &[<Foreign as t3dd_ecs::Resource>::DECL],
+        events: &[],
+    };
+
+    /// A module of the tests that declares the resources its commands would read: `set`.
+    struct Stocked(&'static t3dd_ecs::ResourceSet);
+
+    impl t3dd_module::ModuleDefinition for Stocked {
+        fn declare(&self) -> Result<t3dd_module::ModuleDeclarations, t3dd_base::EngineError> {
+            let mut declared = t3dd_module::ModuleDeclarations::new();
+            declared.resources(self.0);
+            Ok(declared)
+        }
+
+        fn prepare(
+            &self,
+            _context: &mut t3dd_module::PrepareContext<'_>,
+        ) -> Result<Box<dyn t3dd_module::PreparedModule>, t3dd_base::EngineError> {
+            Err(t3dd_base::EngineError::new(
+                crate::boot::error::PART_REFUSED,
+                t3dd_base::message!("the module of the test is never prepared"),
+            ))
+        }
+    }
+
+    static STOCKED: Stocked = Stocked(&STOCKED_RESOURCES);
+    static MISPLACED: Stocked = Stocked(&FOREIGN_RESOURCES);
+
+    /// The module `stocked` present, declaring `module`.
+    const fn stocked(module: &'static Stocked) -> t3dd_module::PresentModule {
+        t3dd_module::PresentModule {
+            name: t3dd_base::ModuleName("stocked"),
+            extra_domains: &[],
+            requires: &[],
+            hosts: t3dd_base::HostSet::of(&[HostKind::Game]),
+            switch_needs_admin: false,
+            needs: &[],
+            initial_state: t3dd_module::InitialState {
+                development: false,
+                shipped: false,
+            },
+            module,
+            reloadable: false,
+            fingerprint: t3dd_module::LoadFingerprint {
+                toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
+                build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
+                api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
+            },
+        }
+    }
+
+    static P_STOCKED: t3dd_module::PresentModule = stocked(&STOCKED);
+    static P_MISPLACED: t3dd_module::PresentModule = stocked(&MISPLACED);
+    static WITH_STOCKED: [&t3dd_module::PresentModule; 1] = [&P_STOCKED];
+    static WITH_MISPLACED: [&t3dd_module::PresentModule; 1] = [&P_MISPLACED];
+
+    /// The types of the main world of a host whose module present is `present`.
+    fn main_types_with(
+        name: &str,
+        present: &'static [&'static t3dd_module::PresentModule],
+    ) -> Result<t3dd_ecs::FrozenTypes, t3dd_base::EngineError> {
+        let folder = std::env::temp_dir().join(format!(
+            "t3dd-module-resources-{name}-{}",
+            std::process::id()
+        ));
+        let conductor = ConductorLaunch {
+            present,
+            directory: &[],
+            mark: NO_MARK,
+            seed: None,
+        };
+        let parts = start_parts(&launch_in(&folder, None), Some(&conductor), host_storage)
+            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+        let Some(host) = parts.modules.as_ref() else {
+            panic!("the host of the modules is born");
+        };
+        let types = super::world::main_types(host);
+        drop(parts);
+        let _removed = std::fs::remove_dir_all(&folder);
+        types
+    }
+
+    /// The resources a module present declares — switched off at the start — are declared in
+    /// the types of the main world before they are frozen (`core.md` amendment 25 point 194).
+    #[test]
+    fn a_module_resource_is_declared_before_the_freeze() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let types = main_types_with("declared", &WITH_STOCKED)
+            .unwrap_or_else(|error| panic!("the types freeze: {}", crate::error_text(&error)));
+        assert!(
+            types.resources().key_of::<Stock>().is_some(),
+            "the resource of the module is a type of the main world"
+        );
+    }
+
+    /// A resource a module declares outside its domain is refused when the types freeze, the
+    /// refusal naming the module (`core.md` amendment 25 point 194).
+    #[test]
+    fn a_module_resource_outside_its_domain_is_refused() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let Err(refused) = main_types_with("outside", &WITH_MISPLACED) else {
+            panic!("a resource outside the domain of its module is refused");
+        };
+        let text = crate::error_text(&refused);
+        assert!(text.contains("module stocked"), "the module named: {text}");
+        assert!(
+            text.contains("elsewhere.thing"),
+            "the resource named: {text}"
+        );
+    }
+
     /// Fixed (test): the pause before the stop of a run that waits for the costs of the
     /// propagation: a few cycles of a loop that never rests.
     const COSTS_RUN: std::time::Duration = std::time::Duration::from_millis(20);
@@ -732,6 +871,9 @@ mod tests {
         use std::sync::atomic::Ordering;
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         super::costs::forget_measure();
+        // Until every world holds the module `spatial`, the main world of a host does not
+        // propagate: the measure is asked all the same.
+        super::costs::MEASURE_ANY_WORLD.store(true, Ordering::SeqCst);
         let measures = || super::costs::MEASURES.load(Ordering::SeqCst);
         let before = measures();
         let folder = std::env::temp_dir().join(format!("t3dd-costs-{}", std::process::id()));
@@ -782,6 +924,7 @@ mod tests {
         let mut second = start("second");
         let costs = run_until_costs(&mut second);
         let _report = second.stop();
+        super::costs::MEASURE_ANY_WORLD.store(false, Ordering::SeqCst);
         let _removed = std::fs::remove_dir_all(&folder);
         assert_eq!(measures(), before + 2, "one measure per topology");
         assert_eq!(costs.workers, 2);

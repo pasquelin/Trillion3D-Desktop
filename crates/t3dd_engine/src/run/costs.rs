@@ -90,7 +90,23 @@ impl TopologyFollow {
     }
 }
 
+/// For the tests: a host measures even when its main world holds no placement, so that the
+/// measure and its way to the conductor are seen before every world holds the module `spatial`.
+#[cfg(test)]
+pub(crate) static MEASURE_ANY_WORLD: AtomicBool = AtomicBool::new(false);
+
 impl PropagationMeasure {
+    /// Whether a host whose main world has the types `types` measures: only when that world
+    /// propagates the placement (`core.md` amendment 38 point 6 (b)); otherwise no world would
+    /// take the costs, and handing them would cost lots of service for nothing.
+    pub(crate) fn wanted(types: &FrozenTypes) -> bool {
+        #[cfg(test)]
+        if MEASURE_ANY_WORLD.load(Ordering::SeqCst) {
+            return true;
+        }
+        !foundation_systems(types).is_empty()
+    }
+
     /// The measure of a host whose main world is made with `rules`, its scheduler started on
     /// `topology`, the registry resolved: the one the process keeps for the same machine, handed
     /// at the first return of a lot of the main track; none kept, a task posted on the workers
