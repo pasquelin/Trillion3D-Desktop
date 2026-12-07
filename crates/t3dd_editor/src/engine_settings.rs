@@ -9,7 +9,7 @@
 //! `preview.setting.set` and `preview.setting.clear` write it here, in the source of the
 //! session, through one batch of the registry.
 
-use t3dd_base::{HostKind, HostProfile, ModuleName};
+use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_controls::settings::{LookValues, TextValues};
 use t3dd_module::ModuleDefinition;
 use t3dd_reflect::{NumericRange, VariantDesc};
@@ -51,6 +51,25 @@ pub(crate) const LEFT_OUT: [(&str, &str); 6] = [
 const PROJECT_LEFT_OUT: &str = "declared by the tool t3dd_project, which no host links: they wait \
                                 for a crate a host links (docs/design/editeur.md §3.14)";
 
+/// The settings with keys whose keys the editor names none of, each by its declared name, with
+/// its reason: they have no line in the window. Every other setting of a set inscribed has one
+/// line per key, which the test
+/// `every_setting_of_every_set_inscribed_is_in_the_registry_or_said_without_keys` holds to.
+#[cfg(test)]
+const WITHOUT_KEYS: [(&str, &str); 2] = [
+    (
+        "module.*.initial_state",
+        "one key per module the project takes, its default from the manifest of the module: the \
+         editor reads no manifest of modules yet (its pages of the modules, docs/design/\
+         editeur-reglages.md §3.6, lot L4)",
+    ),
+    (
+        "frame.family.*.budget_permille",
+        "one key per family of systems a module declares: none of the modules the editor \
+         inscribes declares one yet; the first that does gives this setting its line",
+    ),
+];
+
 /// What the editor inscribes in its registry: the sets of keys of the settings per key, declared
 /// first, and every set with the module it is inscribed for.
 pub(crate) struct Inscribed {
@@ -77,14 +96,17 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
     let each = |sets: &'static [&'static SettingSetDecl], module: ModuleName| {
         sets.iter().map(move |set| (module, *set))
     };
-    let mut keys = vec![
-        (
-            t3dd_engine::settings::foundation::JOURNAL_CHANNELS,
-            t3dd_engine::settings::foundation::journal_channel_keys(),
-        ),
-        // The families of systems of the host: none yet.
-        (t3dd_frame::FAMILY_KEYS, Vec::new()),
-    ];
+    // The keys of `journal.level.*`: the channels of the foundation, then those the modules
+    // declare; of `frame.family.*.budget_permille`: the families of systems the modules declare,
+    // each with its default. As the engine freezes them at its start, from the declarations: the
+    // editor freezes no journal of its own.
+    let mut channels: Vec<DeclaredKey> = t3dd_engine::settings::foundation::FOUNDATION_CHANNELS
+        .iter()
+        .filter_map(|(channel, _)| NameKey::new(channel).ok())
+        .map(DeclaredKey::plain)
+        .collect();
+    let mut families = Vec::new();
+    let mut keys = Vec::new();
     let mut sets: Vec<(ModuleName, &'static SettingSetDecl)> = each(t3dd_settings::SETTING_SETS, SETTING_MODULE)
             // The editor's own first: on the page General, its section comes first, open.
             .chain(
@@ -117,6 +139,18 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
         [&GPU_MODULE, &t3dd_input::MODULE, &t3dd_link::MODULE];
     for module in modules {
         let declared = module.declare().map_err(|error| error.to_string())?;
+        channels.extend(
+            declared
+                .channels()
+                .iter()
+                .filter_map(|channel| NameKey::new(channel.name).ok())
+                .map(DeclaredKey::plain),
+        );
+        families.extend(
+            declared.families().iter().map(|family| {
+                DeclaredKey::with_default(family.name, family.default_budget.clone())
+            }),
+        );
         keys.extend(
             declared
                 .keyed_sets()
@@ -130,7 +164,13 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
                 .map(|set| (module_of(set), *set)),
         );
     }
-    // The host of the modules: one value per module (`modules`), none named here.
+    keys.push((
+        t3dd_engine::settings::foundation::JOURNAL_CHANNELS,
+        channels,
+    ));
+    keys.push((t3dd_frame::FAMILY_KEYS, families));
+    // The host of the modules: one value per module the project takes (`modules`), none named
+    // here (`WITHOUT_KEYS`).
     let host = t3dd_module::ModuleStateSettings::DECL;
     keys.extend(
         host.settings
@@ -1017,5 +1057,57 @@ mod tests {
         assert_eq!((head.settle_looks, head.pointer_recalls), (20, 3));
         assert_eq!(head.settle_every, std::time::Duration::from_millis(50));
         assert_eq!(settings.followed().present.now().display_margin_ms, 6);
+    }
+
+    /// Each setting of each set the editor inscribes is in its registry, so the window has a line
+    /// for it: a setting with keys has one per key; one whose keys the editor names none of is
+    /// said, with its reason, in `WITHOUT_KEYS`, never left out in silence. An entry of that list
+    /// that has a key since, or that no set declares, fails too.
+    #[test]
+    fn every_setting_of_every_set_inscribed_is_in_the_registry_or_said_without_keys() {
+        let Ok(settings) = EngineSettings::open() else {
+            panic!("the registry of settings opens");
+        };
+        let inscribed = match inscribed() {
+            Ok(inscribed) => inscribed,
+            Err(message) => panic!("{message}"),
+        };
+        let index = settings.registry.decl_index();
+        let own = t3dd_settings::RegistrySettings::DECL;
+        let mut missing = Vec::new();
+        let mut declared = 0;
+        for set in inscribed.sets.iter().map(|(_, set)| *set).chain([own]) {
+            for (rank, setting) in set.settings.iter().enumerate() {
+                declared += 1;
+                let lines = every_key(&settings.registry)
+                    .filter(|key| {
+                        index.location(*key).is_some_and(|(held, field)| {
+                            std::ptr::eq(held, set) && field.index() == rank
+                        })
+                    })
+                    .count();
+                let said = WITHOUT_KEYS.iter().any(|(name, _)| *name == setting.name);
+                assert!(
+                    lines == 0 || !said,
+                    "{} has a line: it leaves WITHOUT_KEYS",
+                    setting.name
+                );
+                if lines == 0 && !said {
+                    missing.push(setting.name);
+                }
+            }
+        }
+        assert!(declared >= settings.len() / 2, "{declared} settings read");
+        assert!(
+            missing.is_empty(),
+            "settings the editor inscribes with no line in its window, and not said: {missing:?}"
+        );
+        for (name, _) in WITHOUT_KEYS {
+            let still = inscribed
+                .sets
+                .iter()
+                .any(|(_, set)| set.settings.iter().any(|setting| setting.name == name));
+            assert!(still, "{name} is said without keys for nothing");
+        }
     }
 }
