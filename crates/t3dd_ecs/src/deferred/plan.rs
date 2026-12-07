@@ -34,7 +34,7 @@ use crate::deferred::hooks::{
 use crate::deferred::lanes::{
     Item, Lane, LaneLog, Op, Record, WriterTable, pending_handle_of, pending_rank, round,
 };
-use crate::deferred::values::{ValueQueue, leads_to_entity, replace_references};
+use crate::deferred::values::{ValueQueue, leads_to_entity, map_entity_references};
 use crate::deferred::writer::QueryFilter;
 use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, StructureKind, StructureRecord};
@@ -166,8 +166,9 @@ pub(crate) struct ApplyCounters {
     pub(crate) identities_refused: u64,
     /// The records made while no row was said in a cut node, refused (`rows_unsaid`).
     pub(crate) rows_unsaid: u64,
-    /// The first system whose records were refused so (`rows_unsaid_first`).
-    pub(crate) rows_unsaid_first: Option<SystemId>,
+    /// The stable name of the first system whose records were refused so
+    /// (`rows_unsaid_first`).
+    pub(crate) rows_unsaid_first: Option<&'static str>,
 }
 
 /// The queues of companions the plan filled in the lane of a block, and the count of those it
@@ -971,7 +972,7 @@ impl Planner<'_> {
                     counters.rows_unsaid = counters
                         .rows_unsaid
                         .saturating_add(u64::from(log.rows_unsaid));
-                    counters.rows_unsaid_first.get_or_insert(writer.system);
+                    counters.rows_unsaid_first.get_or_insert(writer.name);
                 }
             }
             // Applied even when the plan stopped in it: what was planned is never planned
@@ -1215,7 +1216,7 @@ impl Planner<'_> {
             .as_deref_mut()
             .and_then(|queue| queue.value_mut(index))
         {
-            replace_references(value, &|handle| resolved(cx.pending, handle));
+            map_entity_references(value, &mut |handle| resolved(cx.pending, handle));
         }
         Ok(())
     }

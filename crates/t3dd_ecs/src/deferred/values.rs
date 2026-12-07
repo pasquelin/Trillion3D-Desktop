@@ -398,15 +398,8 @@ fn fields_of(desc: &'static TypeDesc) -> impl Iterator<Item = &'static FieldDesc
 }
 
 /// Replaces each reference to an entity of `value`, at any depth, by `map` of it: the pending
-/// entities of a value recorded take their handles (`map_entity_references`).
-pub(crate) fn replace_references(
-    value: &mut dyn Reflect,
-    map: &dyn Fn(EntityHandle) -> EntityHandle,
-) {
-    map_entity_references(value, &mut |held| map(held));
-}
-
-/// Replaces each reference to an entity of `value`, at any depth, by `map` of it: a field of
+/// entities of a value recorded take their handles at the plan, the local references of a
+/// creation batch theirs, the references of a value extracted the rows of the batch; a field of
 /// the kind « reference to an entity », an `EntityHandle` or a `RawHandle` (the same word,
 /// written back as its own type). Judged, never walked blindly: the caller reads first whether
 /// a value of its type may hold one (`FrozenTypes::may_hold_references`, judged for each type
@@ -1394,7 +1387,7 @@ mod tests {
         const SHIFT: u32 = 1_000;
         let mut value = mixed(1, LONG);
         let before = VISITED.get();
-        replace_references(&mut value, &|held| handle(held.raw().index() + SHIFT));
+        map_entity_references(&mut value, &mut |held| handle(held.raw().index() + SHIFT));
         let visited = VISITED.get() - before;
         let expected = mixed(1 + SHIFT, LONG);
         assert_eq!(
@@ -1672,7 +1665,7 @@ mod tests {
             target: handle(1),
         };
         let before = VISITED.get();
-        replace_references(&mut mesh, &|held| handle(held.raw().index() + 1));
+        map_entity_references(&mut mesh, &mut |held| handle(held.raw().index() + 1));
         let visited = VISITED.get() - before;
         assert_eq!(mesh.target, handle(2));
         if REFERENCE_DEPTH >= 2 {
@@ -1693,7 +1686,7 @@ mod tests {
         let judged = |count: u32| {
             let mut items: Vec<Outer> = (0..count).map(outer).collect();
             let before = JUDGED.get();
-            replace_references(&mut items, &|held| handle(held.raw().index() + 1));
+            map_entity_references(&mut items, &mut |held| handle(held.raw().index() + 1));
             assert!(
                 items
                     .iter()
@@ -1788,7 +1781,7 @@ mod tests {
         let judged = |count: u32| {
             let mut items: Vec<Wide> = (0..count).map(wide).collect();
             let before = JUDGED.get();
-            replace_references(&mut items, &|held| handle(held.raw().index() + 1));
+            map_entity_references(&mut items, &mut |held| handle(held.raw().index() + 1));
             assert!(
                 items
                     .iter()
@@ -1848,7 +1841,7 @@ mod tests {
         let judged = |count: u32| {
             let mut items: Vec<Headed> = (0..count).map(headed).collect();
             let before = JUDGED.get();
-            replace_references(&mut items, &|held| handle(held.raw().index() + 1));
+            map_entity_references(&mut items, &mut |held| handle(held.raw().index() + 1));
             assert!(
                 items
                     .iter()
@@ -1877,7 +1870,7 @@ mod tests {
                 })
                 .collect();
             let before = FOLLOWED.get();
-            replace_references(&mut lists, &|held| handle(held.raw().index() + 1));
+            map_entity_references(&mut lists, &mut |held| handle(held.raw().index() + 1));
             assert!(
                 lists
                     .iter()
@@ -1921,7 +1914,7 @@ mod tests {
             },
         };
         let mut items: Vec<Outer> = (0..4).map(outer).collect();
-        replace_references(&mut items, &|held| handle(held.raw().index() + 10));
+        map_entity_references(&mut items, &mut |held| handle(held.raw().index() + 10));
         let expected: Vec<Outer> = (10..14).map(outer).collect();
         assert_eq!(items, expected);
     }
@@ -1985,7 +1978,7 @@ mod tests {
         const LEVELS: u64 = 8;
         let mut value = N0::holding(handle(1));
         let before = ENTERED.get();
-        replace_references(&mut value, &|held| handle(held.raw().index() + 1));
+        map_entity_references(&mut value, &mut |held| handle(held.raw().index() + 1));
         let entered = ENTERED.get() - before;
         assert_eq!(value.target(), handle(2));
         let depth = u64::from(REFERENCE_DEPTH);
@@ -2022,7 +2015,7 @@ mod tests {
         // under 32 lists.
         let mut numbers = lists!(vec![0_u32; LONG]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
         let before = VISITED.get();
-        replace_references(&mut numbers, &|held| handle(held.raw().index() + 1));
+        map_entity_references(&mut numbers, &mut |held| handle(held.raw().index() + 1));
         let visited = VISITED.get() - before;
         // Entered: each list whose items' chain is cut, from 33 containers down to
         // `REFERENCE_DEPTH` + 2; the items of the next, `REFERENCE_DEPTH` containers, are
@@ -2031,7 +2024,7 @@ mod tests {
         let most = containers - u64::from(REFERENCE_DEPTH) - 1;
         assert!(visited <= most, "{visited} values entered");
         let mut references = lists!(vec![handle(1)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
-        replace_references(&mut references, &|held| handle(held.raw().index() + 1));
+        map_entity_references(&mut references, &mut |held| handle(held.raw().index() + 1));
         let expected = lists!(vec![handle(2)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
         assert_eq!(references, expected);
     }
@@ -2084,7 +2077,7 @@ mod tests {
         const LONG: usize = 100;
         let mut value = tangled(1, LONG);
         let allocations = allocation_counter::measure(|| {
-            replace_references(&mut value, &|held| handle(held.raw().index() + 1));
+            map_entity_references(&mut value, &mut |held| handle(held.raw().index() + 1));
         })
         .count_total;
         assert_eq!(value, tangled(2, LONG));
@@ -2104,7 +2097,7 @@ mod tests {
         );
         let mut numbers = vec![7_u32; LONG];
         let before = VISITED.get();
-        replace_references(&mut numbers, &|held| held);
+        map_entity_references(&mut numbers, &mut |held| held);
         let visited = VISITED.get() - before;
         assert_eq!(visited, 0, "{visited} values entered");
         assert_eq!(numbers, vec![7_u32; LONG]);

@@ -196,7 +196,11 @@ impl ExactSizeIterator for RunRows<'_> {}
 
 impl<'r, D: RowAccess> ChunkView<'r, D> {
     /// The rows of the run, each with its entity, in order (`rev()` for the other way): each
-    /// one given says its row, in a node cut into blocks that changes the structure.
+    /// one given says its row, in a node cut into blocks that changes the structure. A row is
+    /// said when it is drawn, not before: the records of a row are made after it is drawn and
+    /// before the next one is. An iterator that draws ahead (`peekable`, `collect`, a `zip`
+    /// whose other side is drawn first) says a later row than the one the records are for, and
+    /// keys them wrong.
     pub fn rows(&self) -> RunRows<'r> {
         RunRows {
             entities: self.entities,
@@ -217,12 +221,16 @@ impl<'r, D: RowAccess> ChunkView<'r, D> {
         self.entities.is_empty()
     }
 
-    /// The entities of the rows of the run, in order.
+    /// The entities of the rows of the run, in order. They say no row: in a node cut into
+    /// blocks that changes the structure, a record made for one of them is refused unless its
+    /// row is said (`rows`).
     pub fn entities(&self) -> &'r [EntityHandle] {
         self.entities
     }
 
-    /// What each type gives for the run: slices to read, tracked slices to write.
+    /// What each type gives for the run: slices to read, tracked slices to write. They say no
+    /// row: in a node cut into blocks that changes the structure, take the rows first
+    /// (`rows`, which lives beside what this gives) to record for them.
     pub fn split(self) -> D::Run<'r> {
         self.run
     }
@@ -324,6 +332,13 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         self.rows = Some(rows);
     }
 
+    /// Says no row: a walk refused at its entry leaves no row said, as a walk that ends.
+    fn unsay(&self) {
+        if let Some(rows) = self.rows {
+            rows.set(ROW_UNSAID);
+        }
+    }
+
     /// Says the row `row` of the chunk `at` when it is the chunk of the block of the task: a
     /// read by handle of an entity of the block. Nothing for any other chunk, or out of a cut
     /// node.
@@ -336,11 +351,14 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     }
 
     /// The chunk of the block of the task (the first of its range, the one block of a task of
-    /// a cut node), found once by the walk of the chunk counts of the archetypes matched.
+    /// a cut node), found once: the archetypes wholly before it passed over by halves in the
+    /// ranks of the plan when the layouts did not change since it (`QueryState::walk_start`),
+    /// as a walk does, then the chunk counts of those from there.
     fn task_chunk(&self) -> Option<ChunkAt> {
         *self.task_chunk.get_or_init(|| {
-            let mut first = 0_u32;
-            for matched in &self.state.matched {
+            let layout_changes = self.cells.stores.layout_changes();
+            let (from, mut first) = self.state.walk_start(self.blocks.start, layout_changes);
+            for matched in self.state.matched.get(from..).unwrap_or_default() {
                 let count = self.layouts.used_chunks(matched.archetype).ok()?;
                 let past = first.saturating_add(count);
                 if self.blocks.start < past {
@@ -398,6 +416,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         f: impl FnMut(D::Item<'_>),
     ) -> Result<(), EcsError> {
         if self.state.keyed_data {
+            self.unsay();
             return Err(self.state.keyed_walk_refused(
                 "the changes of a keyed type are not in the marks of the chunks: walk its rows \
                  with `for_each`, or keep the type in the columns to follow them row by row",
@@ -420,6 +439,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         mut f: impl FnMut(ChunkView<'_, D>),
     ) -> Result<(), EcsError> {
         if self.state.keyed_data {
+            self.unsay();
             return Err(self.state.keyed_walk_refused(
                 "a keyed type is read by handle (`get`), or row by row as `Option<&T>` \
                  (`for_each`): its values are not in runs of the chunks",
@@ -446,6 +466,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// `&T` is refused: a row without its value could not be given.
     fn walk_rows(&mut self, walk: Walk, mut f: impl FnMut(D::Item<'_>)) -> Result<(), EcsError> {
         if self.state.keyed_required {
+            self.unsay();
             return Err(self.state.keyed_walk_refused(
                 "a keyed type is walked row by row as `Option<&T>`, or read by handle as `&T` \
                  (`get`)",
@@ -519,6 +540,8 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// says its row: the records that follow are keyed by it.
     pub fn get(&self, entity: EntityHandle) -> Result<D::ReadItem<'_>, EcsError> {
         let (at, row) = self.place_of(entity)?;
+        // Said once the entity is found, before its value is read: a read refused after the
+        // place is found (a chunk borrowed) still says the same row on every machine.
         self.say_row_of(at, row);
         D::read(&self.stores, at, row, entity)
     }
@@ -643,9 +666,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         let walked = self.walk_chunks(walk, visit);
         self.raise_changed();
         // Out of a walk, no row is said: a record after it says its own by `get_mut`.
-        if let Some(rows) = self.rows {
-            rows.set(ROW_UNSAID);
-        }
+        self.unsay();
         walked
     }
 

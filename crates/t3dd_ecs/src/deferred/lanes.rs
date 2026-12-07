@@ -465,6 +465,9 @@ pub(crate) struct Writer {
     pub(crate) system: SystemId,
     /// The graph of its node.
     pub(crate) graph: GraphSlot,
+    /// The stable name of the system of its node, set again at each preparation that names
+    /// it; empty for a writer added by hand (`World::add_writer`).
+    pub(crate) name: &'static str,
     /// The generation of its place: one more each time its writer is retired.
     pub(crate) generation: u32,
     pub(crate) lanes: Vec<Lane>,
@@ -853,14 +856,16 @@ impl World {
     /// graph is bound; a system registered again keeps its writer. The API of low level of the
     /// graph 0; `prepare_systems` (lot L6a) registers the writers of any graph.
     pub fn add_writer(&mut self, system: SystemId) -> Result<WriterId, EcsError> {
-        self.add_graph_writer(GraphSlot::default(), system)
+        self.add_graph_writer(GraphSlot::default(), system, "")
     }
 
-    /// Registers the writer of the node of rank `system` of the graph `graph`, as `add_writer`.
+    /// Registers the writer of the node of rank `system` of the graph `graph`, the system of
+    /// stable name `name`, as `add_writer`.
     pub(crate) fn add_graph_writer(
         &mut self,
         graph: GraphSlot,
         system: SystemId,
+        name: &'static str,
     ) -> Result<WriterId, EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
@@ -879,12 +884,16 @@ impl World {
         }
         if let Some((found, generation)) = table.find(graph, system) {
             let index = u32::try_from(found).map_err(|_| EcsError::Full)?;
+            if let Some(writer) = table.writers.get_mut(found) {
+                writer.name = name;
+            }
             return Ok(WriterId(index, generation));
         }
         let lanes = table.lanes.max(1);
         let mut writer = Writer {
             system,
             graph,
+            name,
             generation: 0,
             lanes: (0..lanes).map(|_| Lane::new(types, events)).collect(),
             cases: AtomicRefCell::new(BlockOutput::with_capacity(0, BlockSpan::default)),

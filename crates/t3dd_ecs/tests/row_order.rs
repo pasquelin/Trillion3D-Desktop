@@ -12,8 +12,7 @@ mod page_rules;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use t3dd_ecs::deferred::SystemId;
-use t3dd_ecs::query::QueryState;
+use t3dd_ecs::query::{Enabled, QueryState};
 use t3dd_ecs::{
     ApplyReport, Component, ComponentSet, DeferredWriter, EcsError, EntityHandle, Query,
     ReflectedValues, SystemDecl, TestWorld, World, component_set, system,
@@ -44,7 +43,20 @@ struct Last(u32);
 #[reflect(name = "rows.spare")]
 struct Spare(u32);
 
-static ROW_TYPES: ComponentSet = component_set!(rows: Seed, Made, Last, Spare);
+/// A switch every row is born with, on: a row switched off cuts a block into two runs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "rows.lit")]
+#[component(toggle)]
+struct Lit(u8);
+
+/// A mark kept by entity, outside the archetypes: a query that reads it is refused a walk by
+/// runs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "rows.tag")]
+#[component(storage = "keyed")]
+struct Tag(u8);
+
+static ROW_TYPES: ComponentSet = component_set!(rows: Seed, Made, Last, Spare, Lit, Tag);
 
 /// The blocks of the small world: three, so that one task of a system run alone walks several.
 const SMALL_BLOCKS: u32 = 3;
@@ -142,7 +154,13 @@ fn unsaid_in_a_run(
     })
 }
 
-/// Says a row past its run, and the row of the writer it was lent: both refused. Then records
+/// A creation of a seed no row has: what the tests of a row not said record.
+fn create_unseeded(deferred: &mut DeferredWriter<'_>) {
+    deferred.create(&mut ReflectedValues(&[(Made::DECL, &Made(u32::MAX))]));
+}
+
+/// Says the row of the writer it was lent, then a row past its run: both refused, the row
+/// left as it was, not said, so that the creation recorded after each is refused. Then records
 /// at a row said.
 #[system(module = "rows", always)]
 fn said_past_the_run(
@@ -151,15 +169,55 @@ fn said_past_the_run(
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
     let target = target_of(&mut tally)?;
-    assert_eq!(deferred.at_row(0), Err(EcsError::NoSuchRow));
+    assert_eq!(deferred.at_row(0), Err(EcsError::RowSaidBySystem));
+    create_unseeded(deferred);
     seeds.for_each_chunk(|view| {
         let rows = view.rows();
-        assert_eq!(rows.say(0), Ok(()));
         assert_eq!(rows.say(view.len()), Err(EcsError::NoSuchRow));
+        create_unseeded(deferred);
+        assert_eq!(rows.say(0), Ok(()));
         if let Some(seed) = view.split().first() {
             record(deferred, target, seed.0);
         }
     })
+}
+
+/// Says each row of its first run, then records in the second without saying a row: a run
+/// says no row of its own, whatever the one before said.
+#[system(module = "rows", always)]
+fn unsaid_in_the_second_run(
+    mut lit: Query<'_, &Seed, Enabled<Lit>>,
+    deferred: &mut DeferredWriter<'_>,
+) -> Result<(), EcsError> {
+    let mut runs = 0_u32;
+    lit.for_each_chunk(|view| {
+        runs += 1;
+        if runs == 1 {
+            for _ in view.rows() {}
+        } else {
+            create_unseeded(deferred);
+        }
+    })?;
+    assert_eq!(runs, 2);
+    Ok(())
+}
+
+/// Says the row of its first entity by `get_mut`, then asks for a walk by runs its query is
+/// refused (it reads a keyed type), then records: refused, the walk refused at its entry says
+/// no row either.
+#[system(module = "rows", always)]
+fn after_a_walk_refused(
+    mut tagged: Query<'_, (&Seed, Option<&Tag>)>,
+    mut seeds: Query<'_, &Seed>,
+    deferred: &mut DeferredWriter<'_>,
+) -> Result<(), EcsError> {
+    let mut first = None;
+    seeds.for_each_chunk(|view| first = first.or_else(|| view.entities().first().copied()))?;
+    let entity = first.ok_or(EcsError::NoSuchRow)?;
+    tagged.get_mut(entity, |_| ())?;
+    assert!(tagged.for_each_chunk(|_| ()).is_err());
+    create_unseeded(deferred);
+    Ok(())
 }
 
 /// Keeps the handles of its block, then, after the walk, records a creation for each,
@@ -228,9 +286,14 @@ fn uncut_backwards(
     Ok(())
 }
 
-/// The allocations of the body of `says_its_rows` at its last run, its walks and its records
-/// measured alone: neither the preparation nor the binding of a run alone.
-static SAYING_ALLOCATED: AtomicU64 = AtomicU64::new(u64::MAX);
+/// The allocations of the bodies of `says_its_rows` since the test last set it to zero, its
+/// walks and its records measured alone: neither the preparation nor the binding of a run
+/// alone.
+static SAYING_ALLOCATED: AtomicU64 = AtomicU64::new(0);
+
+/// The calls of the body of `says_its_rows` since the test last set it to zero: proof that it
+/// ran.
+static SAYING_CALLS: AtomicU64 = AtomicU64::new(0);
 
 /// Says the row of each row it walks, by its view (in order and backwards) and by `get_mut`,
 /// and records at each the seed it has (the world does not change from one run to the next):
@@ -245,7 +308,8 @@ fn says_its_rows(
         outcome = say_rows(&mut seeds, deferred);
     })
     .count_total;
-    SAYING_ALLOCATED.store(allocated, Ordering::Relaxed);
+    SAYING_ALLOCATED.fetch_add(allocated, Ordering::Relaxed);
+    SAYING_CALLS.fetch_add(1, Ordering::Relaxed);
     outcome
 }
 
@@ -374,7 +438,7 @@ fn a_record_in_a_run_without_a_row_said_is_refused() -> Outcome {
     // Two records per row, a creation and a write, each refused and counted twice over.
     assert_eq!(status.deferred_refused, 2 * rows);
     assert_eq!(status.rows_unsaid, 2 * rows);
-    assert_eq!(status.rows_unsaid_first, Some(SystemId(RANK)));
+    assert_eq!(status.rows_unsaid_first, Some(UNSAID_IN_A_RUN.name));
     assert_eq!(sight(&mut big)?, before);
     Ok(())
 }
@@ -382,10 +446,47 @@ fn a_record_in_a_run_without_a_row_said_is_refused() -> Outcome {
 #[test]
 fn a_row_said_past_its_run_is_refused() -> Outcome {
     let [(big, one), (small, three)] = run_on_both(&SAID_PAST_THE_RUN)?;
-    assert_eq!((big.refused, small.refused), (0, 0));
+    // Per block, the creation after the refused `at_row` and the one after the refused `say`:
+    // no row said by either.
+    assert_eq!((big.refused, small.refused), (2, 2 * SMALL_BLOCKS));
     // One creation per run said at its first row: one in the world of one block.
     assert_eq!(one.0.len(), 1);
     assert_eq!(three.0.len(), usize::try_from(SMALL_BLOCKS)?);
+    let [mut world, _] = worlds()?;
+    world.run_alone_at(&SAID_PAST_THE_RUN, RANK)?;
+    world.write_queued_now()?;
+    assert_eq!(world.status()?.rows_unsaid, 2);
+    Ok(())
+}
+
+#[test]
+fn each_run_starts_with_no_row_said() -> Outcome {
+    let mut world = world_with(&machine::rules_with_chunk(BIG_CHUNK_BYTES, 1))?;
+    let mut middle = EntityHandle::DANGLING;
+    for seed in 0..5 {
+        let entity = world.create_now(&mut ReflectedValues(&[
+            (Seed::DECL, &Seed(seed)),
+            (Lit::DECL, &Lit(1)),
+        ]))?;
+        if seed == 2 {
+            middle = entity;
+        }
+    }
+    let lit = world.types().key_of::<Lit>().ok_or(EcsError::UnknownType)?;
+    // The middle row switched off: one block, two runs.
+    assert!(world.set_enabled_now(middle, lit, false)?);
+    world.run_alone_at(&UNSAID_IN_THE_SECOND_RUN, RANK)?;
+    assert_eq!(world.write_queued_now()?.refused, 1);
+    assert_eq!(world.status()?.rows_unsaid, 1);
+    Ok(())
+}
+
+#[test]
+fn a_walk_refused_at_its_entry_leaves_no_row_said() -> Outcome {
+    let [mut world, _] = worlds()?;
+    world.run_alone_at(&AFTER_A_WALK_REFUSED, RANK)?;
+    assert_eq!(world.write_queued_now()?.refused, 1);
+    assert_eq!(world.status()?.rows_unsaid, 1);
     Ok(())
 }
 
@@ -441,7 +542,14 @@ fn saying_the_row_allocates_nothing() -> Outcome {
         world.run_alone_at(&SAYS_ITS_ROWS, RANK)?;
         world.write_queued_now()?;
     }
+    SAYING_ALLOCATED.store(0, Ordering::Relaxed);
+    SAYING_CALLS.store(0, Ordering::Relaxed);
     world.run_alone_at(&SAYS_ITS_ROWS, RANK)?;
+    // One call per block, each measured.
+    assert_eq!(
+        SAYING_CALLS.load(Ordering::Relaxed),
+        u64::from(SMALL_BLOCKS)
+    );
     assert_eq!(SAYING_ALLOCATED.load(Ordering::Relaxed), 0);
     Ok(())
 }

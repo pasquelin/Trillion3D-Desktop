@@ -245,10 +245,11 @@ pub fn send_by_blocks(
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
     rows.for_each_chunk(|view| {
+        // A run said at its first row holds one row at least.
         if view.rows().say(0).is_err() {
             return;
         }
-        let len = t3dd_base::noise::saturated_u32(view.len()).max(1);
+        let len = t3dd_base::noise::saturated_u32(view.len());
         let first = view.split().first().map_or(0, |row| row.value);
         deferred.send::<calls::AddBlockCommand>(BlockArgs { block: first / len });
     })

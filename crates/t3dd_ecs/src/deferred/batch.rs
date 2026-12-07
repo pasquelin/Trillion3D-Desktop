@@ -20,7 +20,7 @@ use t3dd_collections::BitSet;
 use t3dd_reflect::{Reflect, value_as};
 
 use crate::deferred::lanes::{MOST_SECTIONS, local_handle, local_place};
-use crate::deferred::values::replace_references;
+use crate::deferred::values::map_entity_references;
 use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, BatchOrigin, StructureKind, StructureRecord};
 use crate::entity::table::Location;
@@ -1096,7 +1096,7 @@ fn apply_row<const COMPANIONS: bool>(
                 current: handles,
                 after,
             };
-            replace_references(value, &|handle| view.resolve(handle));
+            map_entity_references(value, &mut |handle| view.resolve(handle));
         }
         match way.to {
             PlaceTo::Column => {

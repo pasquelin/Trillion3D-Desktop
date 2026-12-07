@@ -19,7 +19,7 @@ use t3dd_reflect::Reflect;
 
 use crate::deferred::batch::{CreationBatch, SectionId};
 use crate::deferred::lanes::local_handle;
-use crate::deferred::values::replace_references;
+use crate::deferred::values::map_entity_references;
 use crate::deferred::writer::QueryFilter;
 use crate::entity::EntityHandle;
 use crate::entity::keyed::KeyedColumn;
@@ -1025,7 +1025,7 @@ fn localize_row(
         };
         let outside = core::cell::Cell::new(0_u32);
         let made = core::cell::Cell::new(false);
-        replace_references(value, &|handle| {
+        map_entity_references(value, &mut |handle| {
             if handle == EntityHandle::DANGLING {
                 return handle;
             }

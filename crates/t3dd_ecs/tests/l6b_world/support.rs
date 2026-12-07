@@ -302,16 +302,20 @@ pub fn glow(mut glows: Query<'_, &mut Glow>) -> Result<(), EcsError> {
     glows.for_each(|mut glow| glow.0 += 1.0)
 }
 
-/// Creates the bodies of a wave: predicted, it says what it touches and what the entities it
-/// destroys have (built only, never run).
+/// Creates the bodies of a wave, one at the first row of each block, the row said by the walk
+/// (docs/design/ecs.md amendment 35 point 1): predicted, it says what it touches and what the
+/// entities it destroys have (built only, never run).
 #[system(module = "duel", predicted, touches(Body, BornIn), destroys_with(Body))]
 pub fn wave(
     mut bodies: Query<'_, &Body>,
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
-    bodies.for_each(|_| ())?;
-    deferred.create(&mut ReflectedValues(&[(Body::DECL, &Body { x: 0.0 })]));
-    Ok(())
+    let mut first = true;
+    bodies.for_each(|_| {
+        if core::mem::take(&mut first) {
+            deferred.create(&mut ReflectedValues(&[(Body::DECL, &Body { x: 0.0 })]));
+        }
+    })
 }
 
 /// A pass of an exclusive system that rewinds with the world: predicted, it says what it

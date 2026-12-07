@@ -255,7 +255,8 @@ fn create_then_fail(
     fail_if(fails)
 }
 
-/// Woken when a speed changes; creates an entity, and fails once when asked.
+/// Woken when a speed changes; creates an entity at each run, in a world of one mover, and
+/// fails once when asked.
 #[system(module = "flock")]
 pub fn falter(
     mut speeds: Query<'_, &Speed>,
@@ -264,7 +265,7 @@ pub fn falter(
     create_then_fail(&mut speeds, deferred, &FALTER_ALONE_FAILS)
 }
 
-/// `falter`, for a graph.
+/// `falter`, for a graph: an entity at each run, in a world of one mover.
 #[system(module = "flock")]
 pub fn falter_in_graph(
     mut speeds: Query<'_, &Speed>,

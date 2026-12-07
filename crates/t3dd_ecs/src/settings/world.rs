@@ -40,10 +40,11 @@ pub const REFERENCE_DEPTH_LEAST: u64 = 1;
 
 /// Setting bound (ecs.deferred.reference_depth): the deepest walk. The walk answers each
 /// description once, so its cost grows with the count of distinct types. The depth bounds three
-/// things: the depth of the walk of the descriptions at the creation of the world, and, during
-/// a step, the composites a judgment enters and the chain of containers it follows; past it, a
-/// part « may hold one »: a walk more, never a wrong answer (docs/design/ecs.md amendment 25
-/// points 23 and 27, amendment 34 point 10).
+/// things: the depth of the walk of the descriptions at the end of the freeze of the types (once
+/// per freeze, never at the creation of a world nor at a rekey: amendment 35 point 3), and,
+/// during a step, the composites a judgment enters and the chain of containers it follows;
+/// past it, a part « may hold one »: a walk more, never a wrong answer (docs/design/ecs.md
+/// amendment 25 points 23 and 27, amendment 34 point 10).
 pub const REFERENCE_DEPTH_MOST: u64 = 32;
 
 /// The build setting `ecs.deferred.reference_depth`, read once, at compile time.

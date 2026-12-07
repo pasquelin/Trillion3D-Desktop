@@ -265,15 +265,16 @@ impl<'w> ValueCache<'w> {
 impl<'w> DeferredWriter<'w> {
     /// The row of the block the task is at now: the third term of the key of what follows.
     /// Said by the caller of the writer of a block (`StorageShare::write_deferred`): a node of
-    /// the engine, a test, which is the view of its block. Refused (`NoSuchRow`) on a writer
-    /// lent to a system, the row left as it was: there, the views of the rows say it.
+    /// the engine, a test, which is the view of its block. Forbidden in a system
+    /// (`RowSaidBySystem`, code `ecs.no_such_row`), the row left as it was: there, the views of
+    /// the rows say it.
     ///
     /// # Errors
     ///
-    /// `NoSuchRow` on a writer lent to a system.
+    /// `RowSaidBySystem` on a writer lent to a system.
     pub fn at_row(&mut self, row: u32) -> Result<(), EcsError> {
         if self.lent {
-            return Err(EcsError::NoSuchRow);
+            return Err(EcsError::RowSaidBySystem);
         }
         self.rows.set(row);
         Ok(())
