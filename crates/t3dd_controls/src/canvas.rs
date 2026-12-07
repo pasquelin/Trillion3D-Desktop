@@ -355,14 +355,13 @@ pub fn pixel_count(width: u32, height: u32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::widgets::test_kit::{canvas as sized_canvas, filled_canvas};
 
     const RED: Pixel = rgb(255, 0, 0);
 
     #[test]
     fn rows_taken_around_a_hole_leave_it_and_allocate_nothing() {
-        let mut layer = Canvas::with_capacity(64);
-        layer.resize(8, 8);
-        layer.fill(0, 0, 8, 8, RED);
+        let mut layer = filled_canvas(8, 8, RED);
         let mut image = Canvas::with_capacity(64);
         let room = image.pixels.as_ptr();
         // The whole of it but a hole of four by two at 2, 3: the size taken, the hole left blank.
@@ -390,8 +389,7 @@ mod tests {
 
     #[test]
     fn fills_are_clipped_to_the_image() {
-        let mut canvas = Canvas::with_capacity(16);
-        canvas.resize(4, 4);
+        let mut canvas = sized_canvas(4, 4);
         canvas.fill(-2, -2, 4, 4, RED);
         canvas.fill(3, 3, 10, 10, RED);
         assert_eq!(red_places(&canvas), vec![0, 1, 4, 5, 15]);
@@ -399,11 +397,8 @@ mod tests {
 
     #[test]
     fn a_paste_lands_at_its_place_within_the_image() {
-        let mut part = Canvas::with_capacity(4);
-        part.resize(2, 2);
-        part.fill(0, 0, 2, 2, RED);
-        let mut canvas = Canvas::with_capacity(16);
-        canvas.resize(4, 4);
+        let part = filled_canvas(2, 2, RED);
+        let mut canvas = sized_canvas(4, 4);
         canvas.paste(&part, (3, 1));
         assert_eq!(red_places(&canvas), vec![7, 11]);
         canvas.paste(&part, (-1, -1));
@@ -423,8 +418,7 @@ mod tests {
 
     #[test]
     fn a_clip_cuts_every_drawing_and_nests_by_intersection() {
-        let mut canvas = Canvas::with_capacity(16);
-        canvas.resize(4, 4);
+        let mut canvas = sized_canvas(4, 4);
         let whole = canvas.clip_to((1, 1, 2, 3));
         // A clip within it: what both hold, the second row and column.
         let outer = canvas.clip_to((0, 0, 2, 2));
@@ -454,8 +448,7 @@ mod tests {
 
     #[test]
     fn a_new_size_clips_to_the_whole_image() {
-        let mut canvas = Canvas::with_capacity(16);
-        canvas.resize(2, 2);
+        let mut canvas = sized_canvas(2, 2);
         let _ = canvas.clip_to((0, 0, 1, 1));
         canvas.resize(4, 4);
         canvas.fill(0, 0, 4, 4, RED);
@@ -464,8 +457,7 @@ mod tests {
 
     #[test]
     fn a_smaller_size_keeps_the_storage() {
-        let mut canvas = Canvas::with_capacity(64);
-        canvas.resize(8, 8);
+        let mut canvas = sized_canvas(8, 8);
         let before = canvas.pixels.as_ptr();
         canvas.resize(4, 2);
         canvas.resize(8, 8);

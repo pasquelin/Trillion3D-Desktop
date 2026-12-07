@@ -354,6 +354,7 @@ pub fn draw(canvas: &mut Canvas, x: i64, y: i64, dot: i64, color: Pixel, text: &
 mod tests {
     use super::*;
     use crate::canvas::rgb;
+    use crate::widgets::test_kit::canvas as sized_canvas;
 
     const INK: Pixel = rgb(255, 255, 255);
 
@@ -395,13 +396,11 @@ mod tests {
 
     #[test]
     fn text_is_drawn_at_its_scale() {
-        let mut canvas = Canvas::with_capacity(100 * 20);
-        canvas.resize(100, 20);
+        let mut canvas = sized_canvas(100, 20);
         draw(&mut canvas, 0, 0, 1, INK, "I");
         // The glyph of `I`: 3 + 1 * 5 + 3 dots.
         assert_eq!(lit(&canvas), 11);
-        let mut canvas = Canvas::with_capacity(100 * 20);
-        canvas.resize(100, 20);
+        let mut canvas = sized_canvas(100, 20);
         draw(&mut canvas, 0, 0, 2, INK, "I");
         assert_eq!(lit(&canvas), 44, "each dot is two pixels by two");
         assert_eq!(width_in_dots("AB"), 11);

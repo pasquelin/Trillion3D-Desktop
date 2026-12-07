@@ -111,13 +111,13 @@ impl AxisMark {
 mod tests {
     use super::*;
     use crate::canvas::rgb;
+    use crate::widgets::test_kit::canvas as sized_canvas;
 
     #[test]
     fn a_positive_axis_has_its_disc_at_the_end_of_its_arm_and_a_negative_one_a_faint_dot() {
         let look = crate::widgets::test_kit::look(1.0);
         let text = crate::widgets::test_kit::text(1.0);
-        let mut canvas = Canvas::with_capacity(200 * 200);
-        canvas.resize(200, 200);
+        let mut canvas = sized_canvas(200, 200);
         let ground = rgb(80, 80, 80);
         canvas.fill(0, 0, 200, 200, ground);
         let view = Rect::new(0, 0, 200, 200);
