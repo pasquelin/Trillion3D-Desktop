@@ -40,6 +40,9 @@ t3dd_math = { path = "../t3dd_math" }
 # the kernel keys of the levels of cores and their caches on the systems of Apple, and the
 # control groups of the process under Linux and Android, found as the memory finds them.
 t3dd_alloc = { path = "../t3dd_alloc" }
+# The set of bits a set of units rests on (ordonnanceur.md amendment 40 point 7): one
+# writing of a set of small numbers in the foundation; private to the crate.
+t3dd_collections = { path = "../t3dd_collections" }
 
 # The classes of threads posed through `gdt-cpus` (§3.4, §10), and under Windows the
 # processors, their kinds, their caches and their memory nodes (§3.3, amendment 3): only on

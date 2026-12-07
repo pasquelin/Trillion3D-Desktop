@@ -3,23 +3,21 @@
 
 use core::fmt;
 
-/// The bits of one word of the set.
-const WORD_BITS: usize = u64::BITS as usize;
+use t3dd_collections::BitSet;
 
 /// A set of logical processors ("units"), each named by a `u16`: the identifier the system
 /// gives it where it has one (Linux, Windows: the number a mask uses), the number this
 /// topology gives it elsewhere (macOS, where no number is meaningful: units are numbered in
 /// the order of the levels). A bit per possible unit, grown as units are added; built off
-/// the frame.
+/// the frame. Two sets with the same units are equal and hash the same, whatever room they
+/// keep.
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
-pub struct UnitSet {
-    words: Vec<u64>,
-}
+pub struct UnitSet(BitSet);
 
 impl UnitSet {
     /// The empty set.
     pub const fn new() -> Self {
-        Self { words: Vec::new() }
+        Self(BitSet::new())
     }
 
     /// The set of `units`.
@@ -39,44 +37,34 @@ impl UnitSet {
 
     /// Adds `unit`.
     pub fn insert(&mut self, unit: u16) {
-        let (word, bit) = place(unit);
-        if self.words.len() <= word {
-            self.words.resize(word + 1, 0);
-        }
-        self.words[word] |= bit;
+        self.0.insert(usize::from(unit));
     }
 
     /// Takes `unit` out.
     pub fn remove(&mut self, unit: u16) {
-        let (word, bit) = place(unit);
-        if let Some(bits) = self.words.get_mut(word) {
-            *bits &= !bit;
-        }
-        self.trim();
+        self.0.remove(usize::from(unit));
     }
 
     /// Whether `unit` is in the set.
     pub fn contains(&self, unit: u16) -> bool {
-        let (word, bit) = place(unit);
-        self.words.get(word).is_some_and(|bits| bits & bit != 0)
+        self.0.contains(usize::from(unit))
     }
 
     /// How many units the set holds.
     pub fn len(&self) -> u32 {
-        self.words.iter().map(|bits| bits.count_ones()).sum()
+        // At most the 65 536 values of a `u16`: always within a `u32`.
+        u32::try_from(self.0.len()).unwrap_or(u32::MAX)
     }
 
     /// Whether the set holds no unit.
     pub fn is_empty(&self) -> bool {
-        self.words.iter().all(|&bits| bits == 0)
+        self.0.is_empty()
     }
 
     /// The units, in increasing order.
     pub fn iter(&self) -> impl Iterator<Item = u16> + '_ {
-        self.words
-            .iter()
-            .enumerate()
-            .flat_map(|(word, &bits)| BitsOf { word, bits })
+        // Only `u16`s enter the set: every member reads back as one.
+        self.0.iter().filter_map(|unit| u16::try_from(unit).ok())
     }
 
     /// The units of the set parted by `node_of`, the memory node of a unit: one part per
@@ -96,52 +84,26 @@ impl UnitSet {
 
     /// Adds every unit of `other`, in place.
     pub fn add_all(&mut self, other: &UnitSet) {
-        if self.words.len() < other.words.len() {
-            self.words.resize(other.words.len(), 0);
-        }
-        for (bits, &more) in self.words.iter_mut().zip(&other.words) {
-            *bits |= more;
-        }
+        self.0.union_with(&other.0);
     }
 
     /// The units in both sets.
     pub fn intersection(&self, other: &UnitSet) -> UnitSet {
-        let words = self
-            .words
-            .iter()
-            .zip(&other.words)
-            .map(|(&a, &b)| a & b)
-            .collect();
-        let mut set = UnitSet { words };
-        set.trim();
+        let mut set = self.clone();
+        set.0.intersect_with(&other.0);
         set
     }
 
     /// The units of this set that are not in `other`.
     pub fn difference(&self, other: &UnitSet) -> UnitSet {
-        let mut words = self.words.clone();
-        for (bits, &out) in words.iter_mut().zip(&other.words) {
-            *bits &= !out;
-        }
-        let mut set = UnitSet { words };
-        set.trim();
+        let mut set = self.clone();
+        set.0.difference_with(&other.0);
         set
     }
 
     /// Whether the two sets share a unit.
     pub fn meets(&self, other: &UnitSet) -> bool {
-        self.words
-            .iter()
-            .zip(&other.words)
-            .any(|(&a, &b)| a & b != 0)
-    }
-
-    /// Drops the empty words at the end: one set, one form, so that equality and hashing
-    /// read the units only.
-    fn trim(&mut self) {
-        while self.words.last() == Some(&0) {
-            self.words.pop();
-        }
+        !self.0.is_disjoint(&other.0)
     }
 
     /// The smallest unit of the set.
@@ -159,35 +121,6 @@ impl fmt::Debug for UnitSet {
 impl FromIterator<u16> for UnitSet {
     fn from_iter<I: IntoIterator<Item = u16>>(units: I) -> Self {
         Self::of(units)
-    }
-}
-
-/// The word and the bit of `unit`.
-fn place(unit: u16) -> (usize, u64) {
-    let index = usize::from(unit);
-    (index / WORD_BITS, 1_u64 << (index % WORD_BITS))
-}
-
-/// The units of one word of a set.
-struct BitsOf {
-    word: usize,
-    bits: u64,
-}
-
-impl Iterator for BitsOf {
-    type Item = u16;
-
-    fn next(&mut self) -> Option<u16> {
-        while self.bits != 0 {
-            let bit = self.bits.trailing_zeros();
-            self.bits &= self.bits - 1;
-            // A word index comes from a `u16` unit: its units fit 16 bits again.
-            let unit = self.word * WORD_BITS + usize::try_from(bit).unwrap_or(WORD_BITS);
-            if let Ok(unit) = u16::try_from(unit) {
-                return Some(unit);
-            }
-        }
-        None
     }
 }
 
