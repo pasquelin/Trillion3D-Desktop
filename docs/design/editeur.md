@@ -1604,6 +1604,33 @@ l'interface du système veut les reprendre, il les déclare sous ses noms et l'�
 **Ce qui reste au pas 5**, comme le §2 le disait déjà : `editor.region` (EX-40) et `editor.layout.save_delay_ms`
 (EX-22).
 
+### Amendement 5 — une file occupée n'arrête jamais l'éditeur (2026-12-07)
+
+| | |
+|---|---|
+| **Écrit par** | l'implémenteur du lot `P2-ecran-endormi` (branche `lot/P2-ecran-endormi`), le 2026-12-07, d'après l'auto-essai d'E2 tombé trois fois sur `gpu.queue_busy` (« the submission: refused by the bridge »), écran endormi ou verrouillé ; reporté sur la branche `apercu/relecture` par l'implémenteur du lot E2, qui l'applique, à la demande de l'agent qui conduit |
+| **Nature** | amendement de précision : il écrit pour l'aperçu ce que `presentation.md` (amendement 18, ligne 5) dit déjà de la présentation du moteur ; **aucune promesse n'est retirée** (DEC-264) ; aucun `unsafe`, aucun réglage neuf, aucune dépendance neuve |
+| **Validé par** | à valider par l'agent qui conduit, puis par DEC-233 |
+
+**Le défaut.** Toutes les fenêtres de l'éditeur présentent par **un seul appareil et une seule file** (`presenter.rs`, `Gpu`) ; chaque fenêtre a son fil de présentation, et chacun envoie son image à la file. La file n'accepte qu'un envoi à la fois : le second, au même instant, est refusé par `gpu.queue_busy`, sans rien faire (`gpu.md` §10, invariant 6). Ce refus est **passager** : il dit « refais l'envoi quand le jeton est rendu », et le jeton n'est tenu que le temps de quelques appels qui n'attendent jamais. Or `WindowScreen::show` le traite comme une faute : il rend une erreur, le fil de présentation s'arrête, et l'éditeur avec lui. Deux envois tombent ensemble surtout quand **toutes les fenêtres se remontrent à la fois** : l'écran se rallume, la session se déverrouille, on revient sur le bureau de l'éditeur. Chaque fenêtre reçoit alors « n'est plus cachée » (`WindowEvent::Occluded(false)`), compose une image, relance son lien d'affichage, et tous les fils envoient au même rafraîchissement de l'écran. Sur une machine chargée, le fil qui tient le jeton peut en plus être suspendu par le système le temps d'une tranche, ce qui élargit la fenêtre. C'est ce qu'a montré l'auto-essai : 3 824 images en 81 s, 45 s sans image (écran éteint : rien n'est envoyé, comme il se doit), puis le refus au réveil.
+
+**La règle.** `gpu.queue_busy` à l'envoi d'une image n'est jamais une faute du fil de présentation, et n'arrête jamais l'éditeur :
+
+1. le lot de l'image est jeté dans sa réserve (`CommandPool::discard`) ; l'image de l'écran revient à sa surface, tenue (P150 de `gpu.md`), et l'image composée reste celle à montrer ;
+2. le fil **cède son tour** (`std::thread::yield_now`, sans sommeil ni verrou) et **refait l'envoi** : ouvrir le lot, reprendre l'image tenue (`acquire`, qui la rend sans attendre), encoder, envoyer ;
+3. il recommence tant que **l'échéance de l'image** n'est pas passée : celle que le fil tient déjà pour le rafraîchissement en cours (`Screen::updated`, l'échéance de rendu donnée par le lien moins `editor.present.display_margin_ms`) ; aucun réglage neuf ;
+4. l'échéance passée, l'image n'est pas perdue : elle attend le rafraîchissement suivant, comme après `Shown::Later` ; le refus est **compté** dans les temps du fil (`PresentTimes` : les envois refaits, les images remises au rafraîchissement suivant pour cette raison, la plus longue suite de reprises), lus par l'affichage des mesures et par l'auto-essai.
+
+Un autre refus du pont à l'envoi reste une faute, comme aujourd'hui. Rien n'est ajouté au chemin d'un envoi accepté : une comparaison du code de retour.
+
+**Ce qu'un écran éteint fait, et ne fait pas.** Écran éteint, verrouillé, ou fenêtre entièrement couverte, l'éditeur ne compose ni n'envoie rien (le lien d'affichage s'arrête, `Occluded(true)` met la fenêtre au repos : c'est déjà le code, et la règle de `presentation.md`, `present.occluded_policy = pause`) ; il ne rend jamais d'erreur pour cela. Au réveil, il reprend à la première image, sans faute même si toutes les fenêtres envoient ensemble. Unreal, quand sa fenêtre n'est plus visible, ne fait pas d'erreur non plus, mais continue de dessiner : l'image non présentable est ignorée sous Direct3D 12, rendue dans une texture de remplacement sous Metal, sans être comptée (`docs/specs/presentation-et-latence.md` §4.2 et `LAT-F16`) ; l'éditeur fait mieux : rien n'est dessiné pour rien, et chaque reprise est comptée.
+
+**Essais demandés au lot qui porte `presenter.rs` et `handoff.rs`.** (a) `a_busy_queue_is_tried_again_until_the_deadline` : un `Screen` d'essai dont l'envoi rend `gpu.queue_busy` trois fois puis réussit ; l'image est présentée au même rafraîchissement, trois reprises comptées, le fil vit. (b) `a_queue_busy_past_the_deadline_waits_for_the_next_update` : l'envoi refusé jusqu'après l'échéance ; l'image est présentée au rafraîchissement suivant, comptée remise, jamais d'erreur. (c) `two_windows_sending_at_once_never_end_a_thread` : deux fenêtres sur le même appareil, leurs fils réveillés ensemble à chaque rafraîchissement pendant quelques secondes ; aucun fil ne s'arrête, chaque image composée est montrée. (d) La passe en fenêtre de la fin du lot ajoute un pas « écran mis en veille puis rallumé » (ou, à défaut, toutes les fenêtres cachées puis montrées ensemble) et vérifie que l'auto-essai continue.
+
+**À côté, corrigé dans la frontière Metal, sans amendement** (branche `lot/P2-ecran-endormi`) : sous Metal 3, l'envoi qui porte des attentes fabriquait son command buffer d'attente **sous le jeton**, et Metal fait attendre cette fabrication quand la file n'a plus de command buffer libre (« blocks the calling CPU thread when the queue doesn't have any free command buffers », fiche `makeCommandBuffer()` d'Apple) : une carte en retard faisait alors refuser par `gpu.queue_busy` tous les autres envois de la file. Le command buffer d'attente est maintenant fabriqué et écrit **avant** de prendre le jeton, et seulement validé sous lui, ce que l'invariant 6 de `gpu.md` promettait déjà (essai `metal3_wait_buffer_is_made_off_the_token`, rouge avant, vert après). L'éditeur n'envoie pas d'attente : ce n'est pas la cause de son arrêt, mais le même défaut sur le chemin du moteur.
+
+**Ce que l'amendement touche** : le §9 n'a rien de neuf (l'échéance vient de `editor.present.display_margin_ms`) ; la ligne du lot qui porte l'aperçu et son critère de fin gagnent la règle et les essais (a) à (d). Le statut et le bloc « Validation » ne changent pas.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

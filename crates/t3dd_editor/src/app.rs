@@ -959,6 +959,15 @@ impl Running {
         }
     }
 
+    /// The windows of the system that present while they show: the main one, the settings, the
+    /// windows of the editor and the panels in windows of their own.
+    fn presenting_windows(&self) -> impl Iterator<Item = &Window> {
+        std::iter::once(&self.window)
+            .chain(self.settings_pane.as_ref().map(|pane| &pane.window))
+            .chain(self.windows.iter().map(|window| &window.pane.window))
+            .chain(self.detached.iter().map(|detached| &detached.pane.window))
+    }
+
     /// Whether the window shows anything: open, and not covered by another window.
     fn showing(&self) -> bool {
         !self.occluded && self.open()
@@ -8141,7 +8150,7 @@ impl App {
                 Some(now)
             }
             Next::Apply(Order::Window(order)) => {
-                apply(&running.window, order);
+                apply(running, order);
                 Some(now)
             }
             Next::WaitUntil(until) => Some(until),
@@ -9189,7 +9198,9 @@ impl App {
             "t3dd-editor: the thread of presentation of the main window: {} presented, {} replaced \
              by a newer one, {} of a size passed, {} updates without an image; the wait of an \
              image for the screen mean {:.2} ms, longest {:.2} ms; longest acquisition {:.3} ms; \
-             longest gap between two presentations {:.2} ms (a rest of the window included)",
+             longest gap between two presentations {:.2} ms (a rest of the window included); \
+             {} submissions sent again with the queue busy, {} images put off to the next update \
+             for it, at most {} sent again for one image",
             times.presented,
             times.replaced,
             times.unfit,
@@ -9198,6 +9209,9 @@ impl App {
             millis(times.longest_wait),
             millis(times.longest_acquire),
             millis(times.longest_gap),
+            times.busy_retries,
+            times.busy_put_off,
+            times.longest_busy_run,
         );
         let count = running.parts_count.max(1);
         let [layer, copy, view, rest] = running.parts.map(|part| millis(part / count));
@@ -10566,14 +10580,21 @@ fn applies_without_image(woken: bool, showing: bool) -> bool {
     woken && !showing
 }
 
-/// Gives `order` to `window`, through the window library, as a person would by hand.
-fn apply(window: &Window, order: WindowOrder) {
+/// Gives `order` to the main window of `running` (to all its windows that present, for
+/// [`WindowOrder::ShowAll`]), through the window library, as a person would by hand.
+fn apply(running: &Running, order: WindowOrder) {
+    let window = &running.window;
     match order {
         WindowOrder::Resize(size) => {
             let _ = window.request_inner_size(size);
         }
         WindowOrder::Minimize(minimized) => window.set_minimized(minimized),
         WindowOrder::Show(visible) => window.set_visible(visible),
+        WindowOrder::ShowAll(visible) => {
+            for window in running.presenting_windows() {
+                window.set_visible(visible);
+            }
+        }
     }
 }
 

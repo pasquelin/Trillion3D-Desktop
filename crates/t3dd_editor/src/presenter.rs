@@ -876,6 +876,9 @@ impl Screen for WindowScreen {
         self.surface.as_ref().map(BridgeSurface::extent)
     }
 
+    /// The queue busy (`gpu.queue_busy`, another window submitting at the same moment), the batch
+    /// is thrown away and [`Shown::Busy`] said: the thread sends again (editeur.md, amendment 5).
+    ///
     /// Cost: one look at the output image; one batch opened; the image of the update taken, never
     /// waiting under the link; two copies and a presentation encoded; one submission. No
     /// allocation.
@@ -922,10 +925,12 @@ impl Screen for WindowScreen {
         match device.submit(&mut self.batches, &[], &mut self.spent) {
             Ok(value) => region.after = value,
             Err(error) => {
+                // Thrown away, the image of the update goes back to the surface, held: taken
+                // again by the next `acquire`, which never waits for it.
                 for batch in self.batches.drain(..) {
                     let _ = pool.discard(batch);
                 }
-                return Err(refused("the submission", error));
+                return refused_submission(error);
             }
         }
         while let Some(spent) = self.spent.pop() {
@@ -955,6 +960,16 @@ impl Screen for WindowScreen {
             }
             None => Ok(false),
         }
+    }
+}
+
+/// What a refusal of the submission of an image says: the queue busy (`gpu.queue_busy`) is a
+/// passing refusal, [`Shown::Busy`], never a fault (gpu.md §10, invariant 6; editeur.md,
+/// amendment 5); any other refusal is a fault of the thread of presentation.
+fn refused_submission(error: BridgeError) -> Result<Shown, String> {
+    match error {
+        BridgeError::QueueBusy => Ok(Shown::Busy),
+        error => Err(refused("the submission", error)),
     }
 }
 
@@ -1095,6 +1110,19 @@ mod tests {
             target_display: 1.006,
         };
         assert_eq!(taken_until(&past, 1.0, now, margin), now, "a deadline past");
+    }
+
+    /// The fault: a submission refused because the queue was busy, another window submitting at
+    /// the same moment (all of them do as the screen wakes), was a fault that ended the thread of
+    /// presentation, and the editor with it. It is a passing refusal: sent again. Any other
+    /// refusal stays a fault.
+    #[test]
+    fn a_busy_queue_at_the_submission_is_no_fault() {
+        assert_eq!(refused_submission(BridgeError::QueueBusy), Ok(Shown::Busy));
+        let Err(message) = refused_submission(BridgeError::WrongDevice) else {
+            panic!("another refusal is no fault");
+        };
+        assert!(message.contains("the submission"), "{message}");
     }
 
     /// A window grown by hand, a few pixels at each step, from a small window to a large screen,

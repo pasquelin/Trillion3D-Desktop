@@ -12,7 +12,9 @@
 //! right button is held (Option the key of the boost, a press of the left during the flight
 //! starting nothing), brought closer by the wheel, put back (the view as noted); the
 //! box chosen moved along an axis and coloured, each undone (the view as noted); the tools taken in
-//! turn; the window of settings opened by Cmd+, and by the gear, closed by Escape; at last Cmd+Q. Every action goes through the engine's registry of commands: the log says
+//! turn; the window of settings opened by Cmd+, and by the gear, closed by Escape, every window
+//! hidden and shown again at once while it is open, as the screen put to sleep and woken; at last
+//! Cmd+Q. Every action goes through the engine's registry of commands: the log says
 //! each command and its answer, and the step checks it.
 //!
 //! It fails, and the preview ends with a code other than 0, when: an image is composed or presented
@@ -150,6 +152,10 @@ pub(crate) enum WindowOrder {
     Resize(Size),
     Minimize(bool),
     Show(bool),
+    /// Hides or shows every window of the editor that presents, all at once: as the screen put
+    /// to sleep then woken (which the test cannot ask of the system), every window then sends its
+    /// images at the same update of the screen, through the one queue.
+    ShowAll(bool),
 }
 
 /// What the loop of events plays as a person would with the mouse and the keys.
@@ -952,8 +958,18 @@ impl SelfTest {
                 Expect::Rows(entities as usize),
             ),
             // The window of settings: opened by Cmd+, and by the gear of the header, closed by
-            // Escape.
+            // Escape. While it is open, the screen put to sleep and woken: every window hidden,
+            // then shown again at once; they all send at the same update of the screen, and the
+            // test goes on (editeur.md, amendment 5).
             step(command(KeyCode::Comma), Expect::Settings(true)),
+            Step {
+                order: Order::Window(WindowOrder::ShowAll(false)),
+                expect: Expect::Hidden,
+            },
+            Step {
+                order: Order::Window(WindowOrder::ShowAll(true)),
+                expect: Expect::Shown,
+            },
             step(key(KeyCode::Escape), Expect::Settings(false)),
             // A list of the window opens in a window of its own, which may pass the edge of the
             // window of settings; Escape closes it and leaves the window open, a press away
