@@ -2,15 +2,17 @@
 //! crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
 //! crates): the origin of a file of the tests, a file that gives values, the effective common value
 //! of a setting, a key, an interned name, the key of a declared setting, the edge of the shadow
-//! atlas the test sets derive, the facts of a machine's memory, and a write of the session.
+//! atlas the test sets derive, the facts of a machine's memory, a write of the session, the profile
+//! of a person and a file written by hand.
 
 use t3dd_base::NameKey;
 use t3dd_collections::{ContentHash, NameId, intern};
+use t3dd_command::{MemoryStorage, StoragePath};
 
 use crate::{
     Address, DeclIndex, EntryValue, FactSet, FactValue, FactView, FileLayer, FileOrigin,
     FilePosition, Lookup, ParsedSettingsFile, SettingKey, SettingRef, SettingTarget, SettingValue,
-    SettingsEntry, SettingsRegistry, Source, WriteRequest,
+    SettingsEntry, SettingsRegistry, Source, UserProfileId, WriteRequest,
 };
 
 /// Fixed (format): the path of the project file of the tests.
@@ -67,6 +69,19 @@ pub fn name_key(text: &str) -> NameKey {
     match NameKey::new(text) {
         Ok(key) => key,
         Err(error) => panic!("{text} is a key: {error:?}"),
+    }
+}
+
+/// The profile of the person `name`; panics when `name` is not a key.
+pub fn user_profile(name: &str) -> UserProfileId {
+    UserProfileId(name_key(name))
+}
+
+/// Writes `text` at `path` of `storage`, as a person editing the file by hand; panics when the
+/// storage refuses.
+pub fn put_text(storage: &MemoryStorage, path: &StoragePath, text: &str) {
+    if let Err(error) = storage.write(path, text.as_bytes()) {
+        panic!("{} written: {error:?}", path.to_text());
     }
 }
 

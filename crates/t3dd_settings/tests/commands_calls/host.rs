@@ -888,9 +888,7 @@ impl Host {
     /// Writes `text` at `path`, as a person editing the file by hand.
     #[cfg(feature = "author-files")]
     pub fn put(&self, path: &StoragePath, text: &str) {
-        if let Err(error) = self.storage.write(path, text.as_bytes()) {
-            panic!("{} written: {error:?}", path.to_text());
-        }
+        t3dd_settings::test_support::put_text(&self.storage, path, text);
     }
 
     /// The world of the main track born in the registry of the settings: `name@0` names it.
