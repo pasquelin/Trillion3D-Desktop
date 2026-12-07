@@ -4039,13 +4039,7 @@ impl SettingsRegistry {
         if let Some(ctx) = self.track_ctx(track) {
             return copies_for(self, ctx);
         }
-        let mut own = SourceSnapshot::default();
-        let mut errors = Vec::new();
-        if let Some(prepared) = scene {
-            own = prepared.snapshot;
-            errors = prepared.errors;
-            self.validate_snapshot(FileLayer::Scene(track), &mut own, &mut errors);
-        }
+        let (own, errors) = self.own_file(FileLayer::Scene(track), scene);
         self.born(ContextName::Track(track, name), Scope::Track, own, errors)
     }
 
@@ -4087,14 +4081,24 @@ impl SettingsRegistry {
         if let Some(ctx) = self.context_of(Address::User(id)) {
             return copies_for(self, ctx);
         }
-        let mut own = SourceSnapshot::default();
-        let mut errors = Vec::new();
-        if let Some(prepared) = file {
-            own = prepared.snapshot;
-            errors = prepared.errors;
-            self.validate_snapshot(FileLayer::UserProfile(id), &mut own, &mut errors);
-        }
+        let (own, errors) = self.own_file(FileLayer::UserProfile(id), file);
         self.born(ContextName::User(id), Scope::User, own, errors)
+    }
+
+    /// The own file of a context born, of `layer`, checked (`validate_snapshot`): its entries
+    /// kept, and the lines its reading and its check refused. Empty, allocating nothing, when
+    /// the context is born without a file.
+    fn own_file(
+        &mut self,
+        layer: FileLayer,
+        file: Option<PreparedSource>,
+    ) -> (SourceSnapshot, Vec<FileError>) {
+        let Some(prepared) = file else {
+            return (SourceSnapshot::default(), Vec::new());
+        };
+        let (mut own, mut errors) = (prepared.snapshot, prepared.errors);
+        self.validate_snapshot(layer, &mut own, &mut errors);
+        (own, errors)
     }
 
     /// A user profile is created: the settings per user whose default reads the facts of
@@ -4201,8 +4205,10 @@ impl SettingsRegistry {
 
     /// Makes a context, resolves its settings in the order of the dependencies, and gives
     /// its copies. `errors` are the lines its own file `own` lost at its reading and at its
-    /// check (`validate_snapshot`): the copies say them first, before what the judgment
-    /// refuses, as the answer of a reload of the same file does.
+    /// check (`validate_snapshot`). A reload of the same file answers them apart from what its
+    /// judgment refuses (`SwapOutcome::errors` and `SwapOutcome::refused`, amendment 19 point
+    /// 49 (c)); a birth has one list, `PublishedCopies::refused`, which holds both: these
+    /// lines first, then those the judgment takes out.
     fn born(
         &mut self,
         name: ContextName,

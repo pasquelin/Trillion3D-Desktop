@@ -1094,8 +1094,8 @@ fn a_birth_gives_the_lines_its_file_refuses_at_its_reading() {
         ],
     );
     let copies = registry.track_born(second, Some(name_key("second")), Some(*prepared(born)));
-    // Said in the order of the settings, as a reload says them: compared in the order of the
-    // file.
+    // Said in the order the registry checks the settings, not that of the file: compared by
+    // line.
     let mut said = refusals(copies.refused());
     said.sort_by_key(|(_, _, line, _)| *line);
     assert_eq!(
@@ -1144,6 +1144,31 @@ fn a_birth_gives_the_lines_its_file_refuses_at_its_reading() {
     assert_eq!(
         refusals(copies.refused()),
         [(String::from("users/p1.json"), codes::NOT_PER_USER, 1, 1)]
+    );
+    // A scene refused both at its check (its high bound out of its range, line 2) and by the
+    // judgment of its set (its low bound above the common high bound, line 1): the line its
+    // check refused comes first, then the one the judgment takes out.
+    let fourth = TrackId::from_raw(3);
+    let both = file(
+        registry.decl_index(),
+        FileLayer::Scene(fourth),
+        path,
+        &[
+            ("lane.low", SettingValue::Float(6.0)),
+            ("lane.high", SettingValue::Float(99.0)),
+        ],
+    );
+    let copies = registry.track_born(fourth, Some(name_key("fourth")), Some(*prepared(both)));
+    assert_eq!(
+        refusals(copies.refused()),
+        [
+            (String::from(path), codes::OUT_OF_RANGE, 2, 1),
+            (String::from(path), codes::INVALID_COMBINATION, 1, 1),
+        ]
+    );
+    assert_eq!(
+        in_world(&registry, "lane.low", "fourth"),
+        SettingValue::Float(1.0)
     );
     // A birth whose file refuses nothing has nothing to say.
     let third = TrackId::from_raw(2);
