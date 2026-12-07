@@ -49,11 +49,10 @@ const LOOK: Duration = Duration::from_micros(200);
 /// Waits until `done`, failing with `what` past `INNER_LIMIT`: a test waits for a state,
 /// never for a fixed time.
 pub fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let started = Instant::now();
-    while !done() {
-        std::thread::sleep(LOOK);
-        assert!(started.elapsed() < INNER_LIMIT, "never came: {what}");
-    }
+    assert!(
+        t3dd_base::test_support::until_within(INNER_LIMIT, LOOK, &mut done),
+        "never came: {what}"
+    );
 }
 
 /// Sets a flag to `value` when dropped: a block a test placed is lifted even when one of its

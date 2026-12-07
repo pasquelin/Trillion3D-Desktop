@@ -179,10 +179,11 @@ impl ModuleDefinition for Lingering {
             "test-idle-linger",
             Box::new(move |_thread| {
                 // Its module dropped, looked at closely: the 50 ms count from the stop.
-                let began = Instant::now();
-                while !watched.load(Ordering::Acquire) && began.elapsed() < CLOSE_LIMIT {
-                    std::thread::sleep(Duration::from_micros(100));
-                }
+                let _closed = t3dd_base::test_support::until_within(
+                    CLOSE_LIMIT,
+                    Duration::from_micros(100),
+                    &mut || watched.load(Ordering::Acquire),
+                );
                 std::thread::sleep(THREAD_LINGERS);
                 *LINGER_END.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
                 LINGER_ENDED.fetch_add(1, Ordering::AcqRel);

@@ -741,10 +741,12 @@ struct GatedSteps {
 impl SteppedJob for GatedSteps {
     fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
         if !self.inside.swap(true, Ordering::AcqRel) {
-            let since = std::time::Instant::now();
-            while !self.gate.load(Ordering::Acquire) && since.elapsed() < Duration::from_secs(10) {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            let gate = &self.gate;
+            let _gated = t3dd_base::test_support::until_within(
+                Duration::from_secs(10),
+                Duration::from_millis(1),
+                &mut || gate.load(Ordering::Acquire),
+            );
         }
         self.families
             .lock()

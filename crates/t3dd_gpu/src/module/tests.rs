@@ -2482,11 +2482,9 @@ mod objects_served {
         let wait = WatchOptions::default()
             .close_wait_ms()
             .map_or(Duration::ZERO, |ms| Duration::from_millis(u64::from(ms)));
-        let deadline = Instant::now() + wait;
-        while weak.strong_count() > holders && Instant::now() < deadline {
-            std::thread::sleep(END_PAUSE);
-        }
-        weak.strong_count() <= holders
+        t3dd_base::test_support::until_within(wait, END_PAUSE, &mut || {
+            weak.strong_count() <= holders
+        })
     }
 
     /// What the ends of the devices of `closed_ends_noted` and of their systems say.
@@ -2825,11 +2823,11 @@ mod objects_served {
         assert!(!woken.load(Ordering::SeqCst));
         // Reached: the watcher wakes it.
         realization.simulate_progress(main, value);
-        let deadline = Instant::now() + ASK_BOUND;
-        while !woken.load(Ordering::SeqCst) && Instant::now() < deadline {
-            std::thread::sleep(ASK_PAUSE);
-        }
-        assert!(woken.load(Ordering::SeqCst));
+        assert!(t3dd_base::test_support::until_within(
+            ASK_BOUND,
+            ASK_PAUSE,
+            &mut || woken.load(Ordering::SeqCst)
+        ));
         sleeper.join().map_err(|_| "the sleeper ends")?;
         drop(device);
         running.stop();

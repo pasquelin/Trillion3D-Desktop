@@ -1284,10 +1284,10 @@ impl ModuleDefinition for Slow {
         let clock = context.clock();
         SLOW_BEGAN.store(clock.now().0, Ordering::Relaxed);
         SLOW_PREPARING.store(true, Ordering::Release);
-        let began = std::time::Instant::now();
-        while SLOW_HELD.load(Ordering::Acquire) && began.elapsed() <= DRIVER_LIMIT {
-            std::thread::sleep(DRIVER_LOOK);
-        }
+        let _released =
+            t3dd_base::test_support::until_within(DRIVER_LIMIT, DRIVER_LOOK, &mut || {
+                !SLOW_HELD.load(Ordering::Acquire)
+            });
         let prepared = Watcher.prepare(context);
         SLOW_ENDED.store(clock.now().0, Ordering::Relaxed);
         prepared

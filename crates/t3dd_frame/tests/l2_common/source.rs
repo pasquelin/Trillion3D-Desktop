@@ -5,7 +5,6 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
-use std::time::Instant;
 
 use t3dd_base::{MonotonicClock, Rate, TimecodeFormat};
 use t3dd_collections::SpscRing;
@@ -86,11 +85,13 @@ const CYCLE_GAP: Duration = Duration::from_micros(300);
 
 /// Cycles at real time until `done`, `CYCLE_GAP` apart.
 pub fn cycle_until(rig: &mut Rig, mut done: impl FnMut(&Rig) -> bool) {
-    let started = Instant::now();
-    while !done(rig) {
+    let came = t3dd_base::test_support::until_within(INNER_LIMIT, CYCLE_GAP, &mut || {
+        if done(rig) {
+            return true;
+        }
         let now = rig.scheduler.clock().now();
         rig.settle(now);
-        std::thread::sleep(CYCLE_GAP);
-        assert!(started.elapsed() < INNER_LIMIT, "the condition never came");
-    }
+        false
+    });
+    assert!(came, "the condition never came");
 }
