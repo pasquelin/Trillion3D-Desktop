@@ -454,14 +454,11 @@ impl Words {
         // sent again for one image, the images of the screen let go.
         if figures.busy.any() {
             let busy = figures.busy;
-            let mut counts: [widgets::Small; 4] = std::array::from_fn(|_| widgets::Small::new());
-            for (words, count) in
-                counts
-                    .iter_mut()
-                    .zip([busy.retries, busy.put_off, busy.longest_run, busy.let_go])
-            {
+            let counts = [busy.retries, busy.put_off, busy.longest_run, busy.let_go].map(|count| {
+                let mut words = widgets::Small::new();
                 let _ = write!(words, "{count}");
-            }
+                words
+            });
             bubble.push(' ');
             labels::fill(
                 bubble,
