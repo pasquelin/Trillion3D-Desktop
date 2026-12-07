@@ -20,15 +20,12 @@ use super::{
 };
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
-use crate::numbers::{HALVES, TWICE};
+use crate::numbers::{HALVES, SPAN_ENDS, TWICE};
 use crate::text::Text;
 
 /// Fixed (structure): the words of a span between two numbers: the word of each end (« from »,
 /// « to ») and the unit.
 pub const SPAN_WORDS: usize = 3;
-
-/// Fixed (structure): the ends of a span between two numbers, its start and its end.
-pub const SPAN_ENDS: usize = 2;
 
 /// The kind of a field of a schema, and what its control needs.
 #[derive(Clone, Copy, Debug, PartialEq)]

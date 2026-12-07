@@ -29,11 +29,8 @@ use super::{
     NumberSpec, Rect, ResetButton, Small, TextField, paint,
 };
 use crate::canvas::{Canvas, Pixel, rgb};
-use crate::numbers::{HALVES_F32, TWICE, TWICE_F32};
+use crate::numbers::{HALVES_F32, RGB_CHANNELS, TWICE, TWICE_F32};
 use crate::text::{Style, Text};
-
-/// Fixed (format): the channels of a colour a person reads and types: red, green, blue.
-const RGB_CHANNELS: usize = 3;
 
 /// Fixed (format): the parts of a colour by its hue: hue, saturation, brightness.
 const HSV_PARTS: usize = 3;

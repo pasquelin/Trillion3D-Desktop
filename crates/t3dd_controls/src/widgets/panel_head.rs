@@ -47,7 +47,7 @@ impl Iterator for ToolPlaces {
 impl PanelHead {
     /// The height of a head.
     pub fn height(look: &Look) -> i64 {
-        look.title_bar
+        look.panel_head
     }
 
     /// Where its buttons lie in `rect` for `count` tools: each tool, the rule before the button

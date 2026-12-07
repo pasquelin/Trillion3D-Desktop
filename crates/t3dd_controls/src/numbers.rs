@@ -52,6 +52,17 @@ pub(crate) use t3dd_math::AXES;
 /// The letter of each axis, written once for every component that names them.
 pub(crate) const AXIS_LETTERS: [&str; AXES] = ["X", "Y", "Z"];
 
+/// Fixed (math): one half, in fractions of a pixel: half a pixel from its corner to its middle,
+/// half a size, a value rounded to the nearest whole. (`t3dd_math` keeps its own half inside it.)
+pub const HALF: f32 = 0.5;
+
+/// Fixed (structure): the ends of a span, its start and its end.
+pub const SPAN_ENDS: usize = 2;
+
+/// Fixed (format): the channels of a colour a person reads and types, and that a drawing mixes:
+/// red, green, blue.
+pub const RGB_CHANNELS: usize = 3;
+
 /// Fixed (math): the ends of an axis, its positive one and its negative one.
 pub const AXIS_ENDS: usize = 2;
 

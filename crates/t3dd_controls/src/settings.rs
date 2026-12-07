@@ -435,11 +435,17 @@ pub struct LookValues {
               scope = user, sources = "user, session", writer = player)]
     pub gutter: f64,
 
-    /// The bar at the top of the window, and the head of a panel.
+    /// The bar at the top of the window.
     #[reflect(range(0.0..=1_024.0), unit = "count(points)", editor(title = "Bar at the top", category = "appearance"))]
     #[setting(default = theme::TITLE_BAR, machine = none, origin = "trillion3d: the chart of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub title_bar: f64,
+
+    /// The head of a panel: its title, its tools and the button that closes it.
+    #[reflect(range(0.0..=1_024.0), unit = "count(points)", editor(title = "Head of a panel", category = "appearance"))]
+    #[setting(default = theme::PANEL_HEAD, machine = none, origin = "trillion3d: --sc-header of the comfortable density (docs/references/trillion3d-interface.md §2.7)",
+              scope = user, sources = "user, session", writer = player)]
+    pub panel_head: f64,
 
     /// The room the title of a window other than the main one keeps clear at each end of its bar:
     /// the three buttons of the window and the air after them, so that the title, centred on the

@@ -241,9 +241,12 @@ pub const CONTROL_INLINE: f64 = 20.0;
 /// Setting default (controls.look.gutter): the gutter of the frame between two panels.
 pub const GUTTER: f64 = 6.0;
 
-/// Setting default (controls.look.title_bar): the bar at the top of the window, and the head of a
-/// panel.
+/// Setting default (controls.look.title_bar): the bar at the top of the window.
 pub const TITLE_BAR: f64 = 40.0;
+
+/// Setting default (controls.look.panel_head): the head of a panel, its title, its tools and the
+/// button that closes it (`--sc-header`).
+pub const PANEL_HEAD: f64 = 40.0;
 
 /// Setting default (controls.look.window_title_room): the room the title of a window other than the
 /// main one keeps clear at each end of its bar: the three buttons of the window and the air after

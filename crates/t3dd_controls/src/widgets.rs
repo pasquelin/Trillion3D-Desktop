@@ -807,8 +807,10 @@ pub struct Look {
     pub empty_width: i64,
     /// The pixels the keys move a bar between two panels.
     pub sash_step: i64,
-    /// The height of the bar of the title of a window, of a header of a panel.
+    /// The height of the bar of the title of a window.
     pub title_bar: i64,
+    /// The height of the head of a panel.
+    pub panel_head: i64,
     /// The room the title of a window other than the main one keeps clear at each end of its bar.
     pub window_title_room: i64,
     /// The height of the bar of title the system draws over a window other than the main one, in
@@ -1065,6 +1067,7 @@ impl Look {
             empty_width: px(v.empty_width),
             sash_step: px(v.sash_step),
             title_bar: px(v.title_bar),
+            panel_head: px(v.panel_head),
             window_title_room: px(v.window_title_room),
             // None where the system draws no bar: `px` gives at least one pixel.
             window_bar: if system.title_bar > 0.0 {

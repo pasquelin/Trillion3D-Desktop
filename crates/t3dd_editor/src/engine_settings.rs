@@ -369,6 +369,22 @@ impl EngineSettings {
         self.applied.get(key.index()).copied().unwrap_or(true)
     }
 
+    /// Why the window of settings greys the line of `key`, if it does: only the files of the
+    /// project set it; else the editor does not read it, and a value written would change nothing
+    /// there. Said on the line and by `preview.unbuilt.list`, never in silence.
+    pub(crate) fn greyed(&self, key: SettingKey) -> Option<crate::labels::Label> {
+        if self.source(key).is_none() {
+            return Some(crate::labels::Label::SetFixedByProject);
+        }
+        (!self.applied(key)).then_some(crate::labels::Label::SetNotAppliedYet)
+    }
+
+    /// Every setting the window of settings greys, by its name, and why ([`Self::greyed`]).
+    pub(crate) fn all_greyed(&self) -> impl Iterator<Item = (&str, crate::labels::Label)> + '_ {
+        every_key(&self.registry)
+            .filter_map(|key| Some((self.registry.name(key), self.greyed(key)?)))
+    }
+
     /// The names of the variants of the choice `key` holds, in the order of their ranks.
     pub(crate) fn choices(&self, key: SettingKey) -> &'static [VariantDesc] {
         self.registry

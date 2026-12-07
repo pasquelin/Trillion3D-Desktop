@@ -514,7 +514,7 @@ impl Swarm {
             let share = Vec3::new(draw(), draw(), draw());
             let mut speed = || {
                 let magnitude = MIN_SPEED + (MAX_SPEED - MIN_SPEED) * draw();
-                if draw() < crate::numbers::HALF_F32 {
+                if draw() < crate::numbers::HALF {
                     -magnitude
                 } else {
                     magnitude

@@ -978,14 +978,11 @@ impl Config {
                 ),
                 _ => (Control::Readout(String::new()), false),
             };
-            // Only the files of the project set it; else, if the editor does not read it, a value
-            // written would change nothing there: said, never in silence.
-            let fixed = settings.source(key).is_none();
-            let greyed = if fixed {
-                Some(Label::SetFixedByProject.text(self.language))
-            } else {
-                (!settings.applied(key)).then(|| Label::SetNotAppliedYet.text(self.language))
-            };
+            // Only the files of the project set it, or the editor does not read it: said, never in
+            // silence.
+            let why = settings.greyed(key);
+            let fixed = why == Some(Label::SetFixedByProject);
+            let greyed = why.map(|why| why.text(self.language));
             if greyed.is_some() {
                 disable(&mut control);
             }
@@ -5699,19 +5696,7 @@ mod tests {
             options.contains(&Label::SystemBubblesNotYet.text(Language::French)),
             "{options:?}"
         );
-        let envelope = match host.call_json("preview.unbuilt.list", "{}") {
-            Some(answered) => answered,
-            None => {
-                assert_eq!(host.boundary(&mut session), 1);
-                let Some(answered) = host.answer() else {
-                    panic!("the list answers");
-                };
-                answered
-            }
-        };
-        let Some(list) = envelope.result_as::<crate::command::UnbuiltList>() else {
-            panic!("a list: {:?}", envelope.status);
-        };
+        let list = unbuilt_list(&mut host, &mut session);
         for setting in ["editor.tooltip.host", "editor.look.reduce_motion"] {
             assert!(
                 list.fields.iter().any(|field| {
@@ -5719,6 +5704,68 @@ mod tests {
                         && field.section == setting
                 }),
                 "{setting}"
+            );
+        }
+    }
+
+    /// The answer of `preview.unbuilt.list`, as a terminal reads it: called, then answered at the
+    /// boundary.
+    fn unbuilt_list(
+        host: &mut crate::session::Host,
+        session: &mut Session,
+    ) -> crate::command::UnbuiltList {
+        assert!(
+            host.call_json("preview.unbuilt.list", "{}").is_none(),
+            "at the boundary"
+        );
+        host.boundary(session);
+        let Some(envelope) = host.answer() else {
+            panic!("the list answers");
+        };
+        match envelope.result_as::<crate::command::UnbuiltList>() {
+            Some(list) => list.clone(),
+            None => panic!("a list: {:?}", envelope.status),
+        }
+    }
+
+    /// Every line of a setting of the engine the window greys, because the editor does not apply
+    /// it yet or only the project sets it, is listed by `preview.unbuilt.list` with what its line
+    /// says (§9, §14.1 E2): one the editor does not apply among them.
+    #[test]
+    fn the_list_of_what_is_not_built_gives_each_setting_greyed_and_why() {
+        let (mut host, mut session) = opened();
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
+        let english = Language::English;
+        let not_applied = Label::SetNotAppliedYet.text(english);
+        let greyed: Vec<(String, &str)> = session
+            .settings
+            .all_greyed()
+            .map(|(name, why)| (name.to_owned(), why.text(english)))
+            .collect();
+        assert!(
+            greyed.iter().any(|(_, why)| *why == not_applied),
+            "a setting the editor does not apply"
+        );
+        // The window greys these lines, and no other line of the engine.
+        let config = window(&session, (&text, &look), PageId::General);
+        for row in config
+            .rows
+            .iter()
+            .filter(|row| matches!(row.source, Source::Engine(_)))
+        {
+            let listed = greyed.iter().any(|(name, _)| *name == row.name);
+            assert_eq!(row.greyed.is_some(), listed, "{}", row.name);
+        }
+        let list = unbuilt_list(&mut host, &mut session);
+        for (name, why) in &greyed {
+            assert!(
+                list.fields.iter().any(|field| {
+                    field.panel == crate::command::UNBUILT_SETTINGS_PANEL
+                        && field.section == *name
+                        && field.field == *why
+                }),
+                "{name}: {why}"
             );
         }
     }

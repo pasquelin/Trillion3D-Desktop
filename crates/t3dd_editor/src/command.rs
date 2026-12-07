@@ -121,7 +121,7 @@ const WAY_MOST: f32 = 1.0;
 pub(crate) const UTF8_MOST: usize = 4;
 
 /// A colour, its red, green and blue.
-pub(crate) type Rgb = [u8; crate::numbers::COLOUR_CHANNELS];
+pub(crate) type Rgb = [u8; crate::numbers::RGB_CHANNELS];
 
 /// The least and the most speed of the camera, in metres a second: the bounds of
 /// `editor.navigation.fly_speed`, one source.
@@ -660,10 +660,20 @@ pub mod preview {
     /// List the fields not developed yet.
     ///
     /// Every field the preview shows but cannot apply yet (`unbuilt`), by panel and section, and
-    /// their count.
-    #[command(name = "preview.unbuilt.list", effect = observe, phase = immediate,
-              example(args = "{}"))]
-    fn unbuilt_list(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<UnbuiltList, CommandError> {
+    /// their count; in the window of settings, each line greyed with what it says, the settings of
+    /// the engine the editor does not apply yet among them (read from the session, at the
+    /// boundary).
+    #[command(name = "preview.unbuilt.list", effect = observe, example(args = "{}"))]
+    fn unbuilt_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<UnbuiltList, CommandError> {
+        let session = ctx
+            .world()
+            .and_then(|world| world.as_any().downcast_ref::<Session>())
+            .ok_or_else(|| {
+                refuse(
+                    &t3dd_command::codes::INTERNAL,
+                    t3dd_base::message!("the session of the preview is missing"),
+                )
+            })?;
         let english = crate::labels::Language::English;
         // The window of settings: the choices the engine has not yet, the lines with nothing to
         // act on yet, each with what it says.
@@ -676,6 +686,12 @@ pub mod preview {
                     .unwrap_or(line);
                 (setting, why.text(english))
             }))
+            .chain(
+                session
+                    .settings
+                    .all_greyed()
+                    .map(|(setting, why)| (setting, why.text(english))),
+            )
             .map(|(section, field)| (super::UNBUILT_SETTINGS_PANEL.to_owned(), section, field));
         let fields: Vec<UnbuiltField> = crate::panels::unbuilt_fields(english)
             .map(|(panel, section, field)| (format!("{panel:?}"), section, field))

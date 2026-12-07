@@ -1781,10 +1781,13 @@ impl Running {
     }
 
     /// Applies the calls waiting on the session and writes their answers in the log: how many were
-    /// applied.
+    /// applied or answered (a read answered at the boundary changes nothing but writes its line,
+    /// which is to be painted).
     fn apply_calls(&mut self) -> u32 {
         let applied = self.host.boundary(&mut self.session);
+        let mut answered = 0_u32;
         while let Some(envelope) = self.host.answer() {
+            answered = answered.saturating_add(1);
             let name = self.host.name_of(&envelope);
             let for_good = self.host.loses_for_good(&envelope);
             self.events.fact(format_args!(
@@ -1794,7 +1797,7 @@ impl Running {
             self.log
                 .answered((name, for_good), &envelope, self.language);
         }
-        applied
+        applied.max(answered)
     }
 
     /// Validates what is typed in the fields that edit the world, as leaving them does

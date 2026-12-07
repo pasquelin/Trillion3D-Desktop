@@ -1504,19 +1504,22 @@ ce que tient le réglage, quelle que soit la façon dont il a été écrit.
 système, **suivie pendant que l'éditeur tourne** : la fenêtre principale entend son changement et les chartes
 sont refaites), `editor.look.density` (`comfortable`, `compact`) et `editor.look.reduce_motion` (`system` par
 défaut, l'option d'accessibilité du système ; `on` ou `off`, réglés à la main, passent avant ; le web garde ce
-réglage indépendant du système, volontairement : un écart voulu au web, décidé par l'agent qui conduit, à
-inscrire dans la liste des écarts voulus). Les valeurs du
+réglage indépendant du système : un écart voulu au web, **choisi par le mainteneur** (« Suit le système
+(Recommandé) », questionnaire du 2026-12-07), inscrit à la ligne 12 de la liste des écarts voulus au web). Les
+valeurs du
 thème clair et de la densité compacte des composants vivent dans `t3dd_controls`, un jeu chacune :
 `controls.look_light.*` (§2.1 à §2.3 de la charte ; une couleur qu'elle ne redit pas garde sa valeur sombre) et
 `controls.look_compact.*` (`control`, `tick`, `control_inline`, `gutter`, `indent`, `rail_button`,
-`slider_rail`, `slider_thumb`, `label_max`, `tile_row` aux valeurs de §2.7 ; 388 et 268 de l'amendement 2,
+`slider_rail`, `slider_thumb`, `label_max`, `tile_row`, `panel_head` aux valeurs de §2.7 ; 388 et 268 de l'amendement 2,
 point 5) ; celles du cadre de l'éditeur dans `editor.chart_compact.*` (`rail` 42, `tab` 32, §2.7) et
-`editor.chart_light.*` (vingt couleurs, §2.1 à §2.4, dont les six teintes de sortes de fichier du thème clair).
-`LookValues::themed` pose les variantes sur le `Look`. Des gabarits de §2.7, **ne sont pas dessinés** par
-l'éditeur aujourd'hui, donc sans réglage : `--sc-header` (le cadre n'a pas de ligne de titre de panneau seule :
-les têtes de panneau sont des bandes d'onglets, `--sc-tab`), `--sc-row-stacked` et `--sc-row-filled` (aucune
-ligne à sous-titre ni à fond qui reste), `--sc-track-header` (pas de séquenceur) ; `--sc-title-bar` vaut 40 dans
-les deux densités. Un accent choisi par la personne dérive sa famille comme l'éditeur web
+`editor.chart_light.*` (vingt couleurs, §2.1 à §2.4, dont les seize teintes de sortes de fichier du thème clair).
+`LookValues::themed` pose les variantes sur le `Look`. La tête d'un panneau (son titre, ses outils, le bouton qui
+le ferme, `PanelHead`) a son réglage, `controls.look.panel_head` (`--sc-header` : 40 en confort, 28 en compact,
+`controls.look_compact.panel_head`), distinct de la barre du haut de la fenêtre, `controls.look.title_bar`
+(`--sc-title-bar`, 40 dans les deux densités ; essai
+`the_variants_lay_their_values_and_a_picked_accent_derives_its_family`). Des gabarits de §2.7 **ne sont pas
+dessinés** par l'éditeur aujourd'hui, donc sans réglage : `--sc-row-stacked` et `--sc-row-filled` (aucune ligne
+à sous-titre ni à fond qui reste), `--sc-track-header` (pas de séquenceur). Un accent choisi par la personne dérive sa famille comme l'éditeur web
 (`src/shared/domain/color.ts`, commit `7a9fe9d0`) : le texte posé dessus, le survol, la ligne choisie, par le
 contraste de WCAG 2.2 calculé sur la courbe sRGB de `t3dd_math` ; un membre que la personne a réglé est gardé,
 dans chaque thème. Les deux valeurs du web sont des réglages (`controls.look.accent_hover_step`,
@@ -1534,7 +1537,7 @@ réduire pour l'instant ») et listée par `editor.unbuilt.list` (aujourd'hui `p
 
 | Jeu | Réglages | Prise d'effet |
 |---|---|---|
-| `editor.*` | `most_boxes`, `growth`, `wheel_rows`, `key_turn`, `key_steps`, `log_lines` (les six `preview.*` devenus `editor.*`), `language` ; `zoom` et `swarm` | immédiat ; `zoom` et `swarm` au rechargement (le monde est fait à l'ouverture) |
+| `editor.*` | `most_boxes`, `growth`, `wheel_rows`, `key_turn`, `key_steps`, `log_lines` (les six `preview.*` devenus `editor.*`), `language` ; `zoom` et `swarm` | immédiat ; `zoom` et `swarm` au rechargement : chaque fenêtre de l'éditeur prend le zoom en s'ouvrant (sa taille, sa plus petite taille et la densité de ce qu'elle pose), le monde est fait à l'ouverture |
 | `editor.history` | `depth` | **immédiat**, comme le §9 le promet : une profondeur plus petite oublie les plus anciens pas, l'historique se dit alors rogné |
 | `editor.readout` | `period_ms`, `per_image` | immédiat (la période suivie en direct, le compte de fin aussi) |
 | `editor.tooltip` | `host` (`own` par défaut ; `system` dit sur sa ligne « pas encore dans le moteur » et listé par `editor.unbuilt.list`, aujourd'hui `preview.unbuilt.list`, §14.1) | immédiat |
@@ -1554,8 +1557,8 @@ réduire pour l'instant ») et listée par `editor.unbuilt.list` (aujourd'hui `p
 | `editor.chart_light` (neuf) | 20 couleurs du thème clair | immédiat |
 | `editor.chart_compact` (neuf) | `rail`, `tab` | immédiat |
 | `controls.look_light` (neuf) | 14 réglages (§2.1 à §2.3) | immédiat |
-| `controls.look_compact` (neuf) | 12 réglages (§2.7) | immédiat |
-| `controls.look` | `accent_hover_step`, `hover_seen_ratio`, `accent_soft_share` (neufs) | immédiat |
+| `controls.look_compact` (neuf) | 13 réglages (§2.7) | immédiat |
+| `controls.look` | `accent_hover_step`, `hover_seen_ratio`, `accent_soft_share`, `panel_head` (neufs) | immédiat |
 
 `editor.navigation.boost_key` garde ses deux choix du §9 (`shift`, `alt`). Option sert aussi aux gestes de la
 caméra avec un bouton (orbite, glissement, travelling) : **pendant un vol, si Option est la touche
@@ -1567,7 +1570,11 @@ la joue par les événements de la fenêtre, au pas `PressInFlight` : le vol con
 **Point 4 — le grisé.** La fenêtre des réglages grise, avec sa raison, toute ligne d'un ensemble du moteur que
 l'éditeur ne lit pas (tous sauf ceux du registre, de l'éditeur et des composants), et la ligne « Réduire les
 animations » (point 2) ; les ensembles de l'outil `t3dd_project` restent dans `LEFT_OUT` jusqu'à la demande du
-§13.5. Chaque section d'un jeu de l'éditeur porte le titre que son jeu déclare (`editor(title = …)`), sur la
+§13.5. Chaque ligne grisée d'un réglage du moteur est listée avec sa raison par `editor.unbuilt.list` (aujourd'hui
+`preview.unbuilt.list`), qui la lit dans la session : la commande est jouée à la frontière, l'hôte de l'éditeur
+jouant les lectures que la frontière range (`play_boundary_reads`), et la fenêtre et la commande tiennent la raison
+d'une seule règle, `EngineSettings::greyed` (essai `the_list_of_what_is_not_built_gives_each_setting_greyed_and_why`).
+Chaque section d'un jeu de l'éditeur porte le titre que son jeu déclare (`editor(title = …)`), sur la
 page que sa catégorie nomme.
 
 **Point 5 — au §10, les dépendances.**
@@ -1584,8 +1591,10 @@ L'éditeur prend `muda`, `rfd`, `objc2-foundation`, `objc2-app-kit` et `objc2-qu
 (`workspace = true`) ; les clés communes `objc2-foundation` et `objc2-app-kit` gardent leur version large : le
 fichier `Cargo.lock` fixe la version, et d'autres designs tiennent ces clés. Les nombres partagés viennent du
 socle et des composants : `t3dd_math::AXES`, `t3dd_base::{NS_PER_SECOND, MS_PER_SECOND}`, et
-`t3dd_controls::numbers`, devenu public (les moitiés, les doubles, le retour en arrière ; son millième et ses
-axes, lus du socle, restent à la crate) ; `numbers.rs` de
+`t3dd_controls::numbers`, devenu public (les moitiés, la moitié `HALF`, les doubles, le retour en arrière, les
+deux bouts d'un intervalle `SPAN_ENDS`, les trois canaux d'une couleur `RGB_CHANNELS`, chacun écrit là une seule
+fois, la couche la plus basse qui le peut, `t3dd_math` gardant sa moitié pour lui ; son millième et ses axes, lus
+du socle, restent à la crate) ; `numbers.rs` de
 l'éditeur ne garde que ce que ni l'un ni l'autre ne nomme.
 
 **Point 6 — demandes aux autres designs (§13.5).** À `presentation.md` : rien à déclarer pour l'éditeur ; les

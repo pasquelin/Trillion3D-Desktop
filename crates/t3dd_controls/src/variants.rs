@@ -215,6 +215,12 @@ pub struct CompactValues {
     #[setting(default = 42.0, machine = none, origin = "trillion3d: --sc-row-media of the compact density (docs/references/trillion3d-interface.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub tile_row: f64,
+
+    /// The head of a panel: its title, its tools and the button that closes it.
+    #[reflect(range(0.0..=1_024.0), unit = "count(points)", editor(title = "Head of a panel (compact)", category = "appearance"))]
+    #[setting(default = 28.0, machine = none, origin = "trillion3d: --sc-header of the compact density (docs/references/trillion3d-interface.md §2.7)",
+              scope = user, sources = "user, session", writer = player)]
+    pub panel_head: f64,
 }
 
 impl LookValues {
@@ -257,6 +263,7 @@ impl LookValues {
             values.field_fold_row = compact.field_fold_row;
             values.field_yield_row = compact.field_yield_row;
             values.tile_row = compact.tile_row;
+            values.panel_head = compact.panel_head;
         }
         // An accent picked derives the members of its family a person left at their default; one
         // they set is kept.
@@ -362,6 +369,10 @@ mod tests {
         assert_eq!((compact.control, compact.field_fold_row), (24.0, 388.0));
         // A line with a tile narrows with the density (§2.7, M3).
         assert_eq!((dark.tile_row, compact.tile_row), (48.0, 42.0));
+        // The head of a panel too (`--sc-header`, §2.7); the bar at the top of the window keeps
+        // its height (`--sc-title-bar`).
+        assert_eq!((dark.panel_head, compact.panel_head), (40.0, 28.0));
+        assert_eq!(compact.title_bar, dark.title_bar);
         let picked = LookValues {
             accent: 0xff_d7_00,
             ..LookValues::default()

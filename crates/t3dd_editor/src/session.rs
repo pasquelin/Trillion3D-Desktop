@@ -627,8 +627,8 @@ impl Session {
     /// The line « Text size » shows the scale of the text the registry holds, once the setting
     /// `name` was written or put back: always when `name` is the scale's own, even to the value it
     /// held, so that the line never says another value than the registry; for another name, once
-    /// the scale moved from `before`. Written by the line or by its name, the scale is the
-    /// registry's alone, and the text of the interface takes it from there.
+    /// the scale moved from `before`. Written by its name alone (the window sends it, as a command
+    /// does), the scale is the registry's alone, and the text of the interface takes it from there.
     fn text_size_follows(&mut self, name: &str, before: f32) {
         let scale = self.settings.text().scale;
         let own = TextValues::SCALE
@@ -879,7 +879,8 @@ impl Host {
         self.budget
     }
 
-    /// The boundary of the main track: the calls waiting are applied on `session`; how many.
+    /// The boundary of the main track: the calls waiting are applied on `session`, then the reads
+    /// they ranged are played; how many calls were applied.
     pub(crate) fn boundary(&mut self, session: &mut Session) -> u32 {
         let report = t3dd_command::apply_surface_writes(
             &self.registry,
@@ -895,6 +896,16 @@ impl Host {
                 hook: None,
             },
         );
+        // The reads it ranged (the commands that observe the session, answered at the boundary),
+        // each seeing what the writes left, within what the budget of the boundary leaves.
+        if report.reads > 0 {
+            t3dd_command::play_boundary_reads(
+                &self.registry,
+                session,
+                0..report.reads,
+                report.reads_deadline,
+            );
+        }
         self.tick += 1;
         report.applied
     }

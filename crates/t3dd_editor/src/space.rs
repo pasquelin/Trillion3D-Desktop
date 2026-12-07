@@ -28,7 +28,7 @@ use t3dd_math::{Aabb, Affine, Mat4, Plane, Quat, Ray, Vec3, Vec4};
 
 use crate::bands::Bands;
 use crate::numbers::{
-    BACK, COLOUR_CHANNELS, ENDS, HALF_F32, HALVES, HALVES_F64, TWICE_F32, TWICE_F64,
+    AXES, BACK, HALF, HALVES, HALVES_F64, RGB_CHANNELS, SPAN_ENDS, TWICE_F32, TWICE_F64,
 };
 use crate::swarm::Swarm;
 use crate::theme;
@@ -161,7 +161,7 @@ fn axis_lift() -> f32 {
 /// The axes of the floor and their colours, as the web editor draws them: two lines across the
 /// whole floor through the origin, none standing up. Each is the line at zero of a way of the
 /// lines of the floor (across x, then across z): the direction it runs along, and its colour.
-fn floor_axes() -> [(Vec3, Pixel); ENDS] {
+fn floor_axes() -> [(Vec3, Pixel); SPAN_ENDS] {
     [
         (Vec3::Z, theme::chart().axis_z),
         (Vec3::X, theme::chart().axis_x),
@@ -235,7 +235,7 @@ pub(crate) struct FloorGrid {
     faintest: f32,
     major: i64,
     inks: (Pixel, Pixel),
-    axes: [(Vec3, Pixel); ENDS],
+    axes: [(Vec3, Pixel); SPAN_ENDS],
     /// The rows of the view, the first and the one past the end.
     rows: (i64, i64),
 }
@@ -287,9 +287,9 @@ struct Paint {
 /// does not lean: its rows are level on the floor, at one depth).
 #[derive(Debug, Clone, Copy)]
 struct FloorSample {
-    places: [f32; ENDS],
+    places: [f32; SPAN_ENDS],
     depth: f32,
-    spreads: [f32; ENDS],
+    spreads: [f32; SPAN_ENDS],
     shows: [f32; GRID_SIZES_MOST],
     haze: f32,
 }
@@ -300,7 +300,7 @@ struct FloorSample {
 struct FloorLine {
     at: f32,
     width: f32,
-    looks: [Look; ENDS],
+    looks: [Look; SPAN_ENDS],
 }
 
 /// A piece of a row of the floor being laid: its pixels and their depths, from its first column
@@ -318,7 +318,7 @@ struct FloorPiece<'p> {
 /// How a line of the floor looks somewhere: its ink (blue, green, red) and its opacity.
 #[derive(Debug, Clone, Copy, Default)]
 struct Look {
-    ink: [f32; COLOUR_CHANNELS],
+    ink: [f32; RGB_CHANNELS],
     opacity: f32,
 }
 
@@ -335,7 +335,7 @@ enum LineKind {
 /// band across the line (a line a pixel wide or more covers the whole of a pixel its middle is
 /// within half its width less half a pixel of).
 fn coverage(off: f32, width: f32) -> f32 {
-    (width * HALF_F32 + HALF_F32 - off).clamp(0.0, 1.0)
+    (width * HALF + HALF - off).clamp(0.0, 1.0)
 }
 
 impl FloorGrid {
@@ -410,7 +410,7 @@ impl FloorGrid {
             }
         } else {
             // The middle of a pixel seen is past this column, on the side where it grows.
-            let edge = -base / change - HALF_F32;
+            let edge = -base / change - HALF;
             if change > 0.0 {
                 first = first.max(edge.floor() as i64 + 1);
             } else {
@@ -453,7 +453,7 @@ impl FloorGrid {
             LineKind::Grid { size } => {
                 let bright = size.checked_sub(1).map_or(0.0, |finer| at.shows[finer]);
                 let (dim_ink, lit_ink) = self.inks;
-                let ink = std::array::from_fn::<_, COLOUR_CHANNELS, _>(|k| {
+                let ink = std::array::from_fn::<_, RGB_CHANNELS, _>(|k| {
                     let (dim, lit) = (f32::from(dim_ink[k]), f32::from(lit_ink[k]));
                     dim + (lit - dim) * bright
                 });
@@ -480,14 +480,14 @@ impl FloorGrid {
     /// What a line that looks `looks` at the two edges of its piece lays a share `share` of the
     /// way between them: its ink and its opacity; none where it lays nothing that shows.
     /// `faintest`, the faintest opacity laid.
-    fn paint(looks: &[Look; ENDS], share: f32, faintest: f32) -> Option<Paint> {
+    fn paint(looks: &[Look; SPAN_ENDS], share: f32, faintest: f32) -> Option<Paint> {
         let between = |start: f32, end: f32| start + (end - start) * share;
         let opacity = between(looks[0].opacity, looks[1].opacity);
         if opacity < faintest {
             return None;
         }
-        let [blue, green, red] = std::array::from_fn::<_, COLOUR_CHANNELS, _>(|k| {
-            (between(looks[0].ink[k], looks[1].ink[k]) + HALF_F32) as u8
+        let [blue, green, red] = std::array::from_fn::<_, RGB_CHANNELS, _>(|k| {
+            (between(looks[0].ink[k], looks[1].ink[k]) + HALF) as u8
         });
         let word = u32::from_le_bytes([blue, green, red, u8::MAX]);
         Some(Paint {
@@ -603,9 +603,6 @@ const FAR: f32 = 0.0;
 /// Fixed (math): a triangle whose area on the screen is less than this, in square pixels, covers
 /// nothing.
 const MIN_AREA: f32 = 1.0e-6;
-
-/// Fixed (math): the axes of space, x, y and z.
-const AXES: usize = crate::numbers::AXES;
 
 /// Fixed (math): the corners of a triangle, and of a face of a cube.
 const TRIANGLE: usize = 3;
@@ -726,7 +723,7 @@ impl Camera {
     /// The height of the world its view frames at its target, in metres: what a slide of the
     /// whole height of the view moves it by, a point taken keeping under the pointer.
     pub(crate) fn framed_height(&self) -> f32 {
-        TWICE_F32 * self.distance * tan_f32(self.lens.0 * HALF_F32)
+        TWICE_F32 * self.distance * tan_f32(self.lens.0 * HALF)
     }
 
     /// Turns its head where it stands, by `across` radians around the vertical axis (to the left
@@ -787,7 +784,7 @@ impl Camera {
         };
         let radius = half.length();
         let (field, aspect) = self.lens;
-        let down = field * HALF_F32;
+        let down = field * HALF;
         let across = atan_f32(tan_f32(down) * aspect);
         self.target = middle;
         self.distance = (radius / sin_f32(down.min(across))).clamp(min_distance(), max_distance());
@@ -941,8 +938,8 @@ pub(crate) fn project(projection: &Mat4, viewport: Viewport, point: Vec3) -> Opt
     }
     let (across, up) = (clip.x / clip.w, clip.y / clip.w);
     Some(ScreenPoint {
-        x: viewport.left as f32 + (across + 1.0) * HALF_F32 * viewport.width as f32,
-        y: viewport.top as f32 + (1.0 - up) * HALF_F32 * viewport.height as f32,
+        x: viewport.left as f32 + (across + 1.0) * HALF * viewport.width as f32,
+        y: viewport.top as f32 + (1.0 - up) * HALF * viewport.height as f32,
         depth: clip.z / clip.w,
     })
 }
@@ -1066,8 +1063,8 @@ fn fade_opacity(share: f32) -> f32 {
 /// first row and how much it changes a row down, channel by channel (blue, green, red), and the
 /// middle of its first row.
 struct Sky {
-    top: [f32; COLOUR_CHANNELS],
-    step: [f32; COLOUR_CHANNELS],
+    top: [f32; RGB_CHANNELS],
+    step: [f32; RGB_CHANNELS],
     first: f32,
 }
 
@@ -1082,21 +1079,21 @@ impl Sky {
         let rows = viewport.height.max(1) as f32;
         Self {
             top,
-            step: std::array::from_fn::<_, COLOUR_CHANNELS, _>(|k| (horizon[k] - top[k]) / rows),
-            first: viewport.top as f32 + HALF_F32,
+            step: std::array::from_fn::<_, RGB_CHANNELS, _>(|k| (horizon[k] - top[k]) / rows),
+            first: viewport.top as f32 + HALF,
         }
     }
 
     /// Its colour at the height `y` of the image, in pixels, channel by channel.
-    fn at(&self, y: f32) -> [f32; COLOUR_CHANNELS] {
+    fn at(&self, y: f32) -> [f32; RGB_CHANNELS] {
         let down = y - self.first;
         std::array::from_fn(|k| self.top[k] + self.step[k] * down)
     }
 }
 
 /// The pixel of the channels `channels` (blue, green, red), opaque.
-fn to_pixel(channels: [f32; COLOUR_CHANNELS]) -> Pixel {
-    let channel = |value: f32| (value + HALF_F32) as u8;
+fn to_pixel(channels: [f32; RGB_CHANNELS]) -> Pixel {
+    let channel = |value: f32| (value + HALF) as u8;
     [
         channel(channels[0]),
         channel(channels[1]),
@@ -1154,7 +1151,7 @@ fn line_runs(
     // The share of the way per pixel along, and where the runs start, a share of the way.
     let per_pixel = if span > 0.0 { 1.0 / span } else { 0.0 };
     let (offset, base, rise, deepen) = (
-        HALF_F32 - along(start),
+        HALF - along(start),
         aside(start),
         aside(end) - aside(start),
         end.depth - start.depth,
@@ -1272,13 +1269,13 @@ impl FloorPiece<'_> {
         laid: &FloorLine,
     ) {
         let along = if change == 0.0 {
-            self.length * HALF_F32
+            self.length * HALF
         } else {
             ((laid.at - start) * per_column).clamp(0.0, self.length)
         };
         let (spread, per_metre) = grid.spread_on(row, way, (laid.at, self.from as f32 + along));
         // The middles within this of the line, in metres across it, are the ones it covers.
-        let reach = spread * (laid.width * HALF_F32 + HALF_F32);
+        let reach = spread * (laid.width * HALF + HALF);
         let count = self.pixels.len() as i64;
         let (first, end) = if change == 0.0 {
             // The way changes not along the row: all of it within its reach, or none.
@@ -1291,8 +1288,8 @@ impl FloorPiece<'_> {
                 [laid.at - reach, laid.at + reach].map(|place| (place - start) * per_column);
             let (low, high) = (edges[0].min(edges[1]), edges[0].max(edges[1]));
             (
-                ((low - HALF_F32).ceil() as i64).max(0),
-                ((high - HALF_F32).floor() as i64 + 1).min(count),
+                ((low - HALF).ceil() as i64).max(0),
+                ((high - HALF).floor() as i64 + 1).min(count),
             )
         };
         // Group by group of columns from the first it reaches (the whole row is in every band
@@ -1301,7 +1298,7 @@ impl FloorPiece<'_> {
         let mut column = first;
         while column < end {
             let stop = (column + FLOOR_GROUP).min(end);
-            let share = (column + stop) as f32 * HALF_F32 * self.per_length;
+            let share = (column + stop) as f32 * HALF * self.per_length;
             let range = column as usize..stop as usize;
             if let (Some(paint), Some(pixels), Some(depths)) = (
                 FloorGrid::paint(&laid.looks, share, grid.faintest),
@@ -1310,7 +1307,7 @@ impl FloorPiece<'_> {
             ) {
                 // How far the middle of each pixel is from the line, in pixels across it, and the
                 // depth of the floor there: each goes evenly along the row.
-                let along = column as f32 + HALF_F32;
+                let along = column as f32 + HALF;
                 let mut off = (start + change * along - laid.at) * per_metre;
                 let step = change * per_metre;
                 let (mut floor, deepen) = (self.depth.0 + self.depth.1 * along, self.depth.1);
@@ -1320,7 +1317,7 @@ impl FloorPiece<'_> {
                 // than the floor, is laid at no opacity.
                 for (pixel, depth) in pixels.iter_mut().zip(depths) {
                     let shown = if *depth <= floor { opacity } else { 0.0 };
-                    let laid = (coverage(off.abs(), width) * shown + HALF_F32) as u32;
+                    let laid = (coverage(off.abs(), width) * shown + HALF) as u32;
                     lay_ink(pixel, &paint, laid);
                     off += step;
                     floor += deepen;
@@ -1348,7 +1345,7 @@ pub(crate) struct Target<'a> {
     /// How each size of lines of the floor looks at the two edges of the piece drawn: written for
     /// the sizes a piece lays alone, read for those alone, kept from one piece to the next so that
     /// no piece clears it.
-    floor_looks: [[Look; ENDS]; GRID_SIZES_MOST],
+    floor_looks: [[Look; SPAN_ENDS]; GRID_SIZES_MOST],
 }
 
 impl<'a> Target<'a> {
@@ -1392,7 +1389,7 @@ impl<'a> Target<'a> {
                 left: viewport.left,
                 top: viewport.top,
             },
-            floor_looks: [[Look::default(); ENDS]; GRID_SIZES_MOST],
+            floor_looks: [[Look::default(); SPAN_ENDS]; GRID_SIZES_MOST],
         })
     }
 
@@ -1418,7 +1415,7 @@ impl<'a> Target<'a> {
             rows: band,
             pixel_at: layout,
             depth_at: layout,
-            floor_looks: [[Look::default(); ENDS]; GRID_SIZES_MOST],
+            floor_looks: [[Look::default(); SPAN_ENDS]; GRID_SIZES_MOST],
         }
     }
 
@@ -1427,7 +1424,7 @@ impl<'a> Target<'a> {
         let sky = Sky::of(self.viewport);
         let (within, width) = (self.within, self.within.width as usize);
         for row in self.rows.0..self.rows.1 {
-            let ground = to_pixel(sky.at(row as f32 + HALF_F32));
+            let ground = to_pixel(sky.at(row as f32 + HALF));
             let at = self.pixel_at.at(within.left, row);
             if let Some(pixels) = self.pixels.get_mut(at..at + width) {
                 pixels.fill(ground);
@@ -1482,7 +1479,7 @@ impl<'a> Target<'a> {
     fn floor(&mut self, grid: &FloorGrid) {
         let columns = (self.within.left, self.within.right());
         for row in self.rows.0.max(grid.rows.0)..self.rows.1.min(grid.rows.1) {
-            let line = grid.row(row as f32 + HALF_F32);
+            let line = grid.row(row as f32 + HALF);
             let Some((first, end)) = grid.seen(&line, columns) else {
                 continue;
             };
@@ -1508,7 +1505,7 @@ impl<'a> Target<'a> {
         grid: &FloorGrid,
         (line, row): (&FloorRow, i64),
         (from, to): (i64, i64),
-        ends: [FloorSample; ENDS],
+        ends: [FloorSample; SPAN_ENDS],
     ) {
         let length = (to - from) as f32;
         let per_length = 1.0 / length;
@@ -1522,14 +1519,11 @@ impl<'a> Target<'a> {
         // Where the middles of the piece start and end on each way, and how far a line may lie
         // past them and still reach a middle: the most a pixel spans across it, times its reach.
         let bounds = ways.map(|(start, change, _)| {
-            let (first, last) = (
-                start + change * HALF_F32,
-                start + change * (length - HALF_F32),
-            );
+            let (first, last) = (start + change * HALF, start + change * (length - HALF));
             (first.min(last), first.max(last))
         });
         let spread = [0, 1].map(|way| ends[0].spreads[way].max(ends[1].spreads[way]) * FOOT_MARGIN);
-        let reach = |width: f32, way: usize| spread[way] * (width * HALF_F32 + HALF_F32);
+        let reach = |width: f32, way: usize| spread[way] * (width * HALF + HALF);
         // The pixels of the piece and their depths, taken once for all its lines.
         let count = (to - from) as usize;
         let (pixel_at, depth_at) = (self.pixel_at.at(from, row), self.depth_at.at(from, row));
@@ -1637,11 +1631,11 @@ impl<'a> Target<'a> {
         let within = self.within;
         let lowest = a.y.min(b.y).min(c.y);
         let highest = a.y.max(b.y).max(c.y);
-        let first_row = ((lowest - HALF_F32).ceil() as i64).max(self.rows.0);
-        let last_row = ((highest - HALF_F32).floor() as i64).min(self.rows.1 - 1);
+        let first_row = ((lowest - HALF).ceil() as i64).max(self.rows.0);
+        let last_row = ((highest - HALF).floor() as i64).min(self.rows.1 - 1);
         let edges = [(a, b), (b, c), (c, a)];
         for row in first_row..=last_row {
-            let centre_y = row as f32 + HALF_F32;
+            let centre_y = row as f32 + HALF;
             // Inside every edge: an interval of the centres of the row.
             let (mut from, mut to) = (f32::NEG_INFINITY, f32::INFINITY);
             let mut empty = false;
@@ -1659,8 +1653,8 @@ impl<'a> Target<'a> {
             if empty {
                 continue;
             }
-            let first = ((from - HALF_F32).ceil() as i64).max(within.left);
-            let last = ((to - HALF_F32).floor() as i64).min(within.right() - 1);
+            let first = ((from - HALF).ceil() as i64).max(within.left);
+            let last = ((to - HALF).floor() as i64).min(within.right() - 1);
             if first > last {
                 continue;
             }
@@ -1673,7 +1667,7 @@ impl<'a> Target<'a> {
                 continue;
             };
             let mut depth = a.depth
-                + depth_across * (first as f32 + HALF_F32 - a.x)
+                + depth_across * (first as f32 + HALF - a.x)
                 + depth_down * (centre_y - a.y);
             // As near as what is there wins, as for a line and a dot: what is laid over everything
             // lies over what was laid so before it.
@@ -1806,7 +1800,7 @@ impl Scene {
         let light = towards_light.unwrap_or(light_towards().normalize());
         // The eye looks down -z: a point is past a side when it is further across than its
         // distance ahead times the tangent of half the field that way.
-        let down = tan_f32(camera.field() * HALF_F32);
+        let down = tan_f32(camera.field() * HALF);
         let across = down * aspect;
         Self {
             projection: perspective_infinite_reverse(camera.field(), aspect, near()),
@@ -1874,10 +1868,8 @@ impl Scene {
     /// lines come too close together on the screen.
     fn floor_grid(&self, scale: f64, step: f64) -> FloorGrid {
         let viewport = self.viewport;
-        let (half_width, half_height) = (
-            viewport.width as f32 * HALF_F32,
-            viewport.height as f32 * HALF_F32,
-        );
+        let (half_width, half_height) =
+            (viewport.width as f32 * HALF, viewport.height as f32 * HALF);
         // The image on the screen of a metre along x, of a metre along z and of the origin of the
         // floor: the place across and down times the weight, and the weight (the distance ahead).
         let image = |point: Vec4| {
@@ -2116,7 +2108,7 @@ impl Scene {
                 *point = project(&self.projection, self.viewport, *vertex);
             }
             if let Some(first) = points[0] {
-                for pair in points[1..count].windows(ENDS) {
+                for pair in points[1..count].windows(SPAN_ENDS) {
                     if let [Some(b), Some(c)] = pair {
                         target.fill_triangle(first, *b, *c, color);
                     }
@@ -2150,7 +2142,7 @@ pub(crate) fn ray_through(camera: &Camera, viewport: Viewport, (x, y): (f64, f64
     let (width, height) = (viewport.width.max(1) as f64, viewport.height.max(1) as f64);
     let across = ((x - viewport.left as f64) / width * TWICE_F64 - 1.0) as f32;
     let up = (1.0 - (y - viewport.top as f64) / height * TWICE_F64) as f32;
-    let reach = tan_f32(camera.field() * HALF_F32);
+    let reach = tan_f32(camera.field() * HALF);
     let aspect = (width / height) as f32;
     let direction = camera
         .rotation()
@@ -2406,7 +2398,7 @@ mod tests {
         assert!(near(middle.x, 110.0) && near(middle.y, 70.0), "{middle:?}");
         assert!(near(middle.depth, super::near() / 5.0));
         // At the top edge of the field of view, the top of the view; at the side, its side.
-        let half_height = 5.0 * t3dd_math::transcendental::tan_f32(field_of_view() * HALF_F32);
+        let half_height = 5.0 * t3dd_math::transcendental::tan_f32(field_of_view() * HALF);
         let Some(top) = project(&projection, VIEW, Vec3::new(0.0, half_height, -5.0)) else {
             panic!("in front");
         };
@@ -2671,7 +2663,7 @@ mod tests {
         // it, and no farther than that.
         let distance = (camera.eye() - middle).length();
         let reach = half.length() / distance;
-        assert!(near(reach, sin_f32(field_of_view() * HALF_F32)), "{reach}");
+        assert!(near(reach, sin_f32(field_of_view() * HALF)), "{reach}");
         // In the middle of the view.
         let scene = Scene::new(&camera, VIEW, None);
         let Some(seen) = project(&scene.projection, VIEW, scene.in_view(middle)) else {
@@ -2680,7 +2672,7 @@ mod tests {
         assert!(near(seen.x, 110.0) && near(seen.y, 70.0), "{seen:?}");
         // A point, no shape: framed in its small box, within the bounds of the distance.
         camera.frame(Vec3::ZERO, Vec3::ZERO);
-        let small = Vec3::splat(shapeless_frame()).length() / sin_f32(field_of_view() * HALF_F32);
+        let small = Vec3::splat(shapeless_frame()).length() / sin_f32(field_of_view() * HALF);
         assert!(near((camera.eye()).length(), small.max(min_distance())));
         // A box larger than the world: as far as the camera goes.
         camera.frame(Vec3::ZERO, Vec3::splat(1000.0));
@@ -2725,7 +2717,7 @@ mod tests {
                 .normalize()
                 .dot(ahead.direction().normalize())
                 .acos();
-            assert!(near(angle, field * HALF_F32), "{angle} for {field}");
+            assert!(near(angle, field * HALF), "{angle} for {field}");
         }
     }
 
@@ -2861,7 +2853,7 @@ mod tests {
         // Its centre just past the reach of its side, the near plane through its corners.
         let ahead = scene.eye
             + (start_target() - scene.eye).normalize()
-                * (CUBE_HALF * SQRT_3 + super::near() * HALF_F32);
+                * (CUBE_HALF * SQRT_3 + super::near() * HALF);
         scene.cube(&mut target, (ahead, Vec3::splat(CUBE_HALF)), white);
         for y in 0..140 {
             for x in 0..240 {
@@ -3044,7 +3036,7 @@ mod tests {
         // The web's: a gizmo of its preferred size, 0.75, scaled by a quarter of three's factor
         // (the distance times 1.9 times the tangent of half the field), its arrow to 0.6.
         let web = |at: Vec3| {
-            let factor = scene.in_view(at).length() * 1.9 * tan_f32(field_of_view() * HALF_F32);
+            let factor = scene.in_view(at).length() * 1.9 * tan_f32(field_of_view() * HALF);
             factor * 0.75 / 4.0 * 0.6
         };
         let large = scene.handle_length((start_target(), Vec3::splat(100.0)));
@@ -3356,12 +3348,12 @@ mod tests {
         for (camera, name) in floor_cameras() {
             let (floor, ground) = floor_and_ground(&camera, view, scale);
             let height = (camera.eye().y - axis_lift()).abs();
-            let reach = tan_f32(field_of_view() * HALF_F32);
+            let reach = tan_f32(field_of_view() * HALF);
             let mut rows = 0;
             for y in (view.top..view.bottom()).step_by(8) {
                 // Only the rows where the floor is seen from above, not near the horizon, where
                 // its cells shrink to slivers that no drawing can show without shimmering.
-                let up = 1.0 - (y as f32 + HALF_F32) / view.height as f32 * 2.0;
+                let up = 1.0 - (y as f32 + HALF) / view.height as f32 * 2.0;
                 let ray = camera.rotation().rotate(Vec3::new(0.0, up * reach, -1.0));
                 let ahead = (axis_lift() - camera.eye().y) / ray.y;
                 if !(ahead > 0.0 && ahead < height * SEEN_FROM_ABOVE) {
@@ -3418,7 +3410,7 @@ mod tests {
                 }
             }
         }
-        let main = (2.0 * xy).atan2(xx - yy) * HALF_F32;
+        let main = (2.0 * xy).atan2(xx - yy) * HALF;
         let apart = |way: f32| {
             let turn = (way - main).rem_euclid(std::f32::consts::PI);
             turn.min(std::f32::consts::PI - turn)
@@ -3463,16 +3455,16 @@ mod tests {
             };
             let (floor, ground) = floor_and_ground_stepped(&camera, view, (scale, step));
             let height = (camera.eye().y - axis_lift()).abs();
-            let reach = tan_f32(field_of_view() * HALF_F32);
+            let reach = tan_f32(field_of_view() * HALF);
             let mut dense = 0;
             for y in (view.top + 1..view.bottom() - side - 1).step_by(side as usize) {
                 // Only where the floor is seen well from above (no farther ahead than half the
                 // reach of the other tests), not towards the horizon, where its cells flatten
                 // into slivers whose lines across stand closer than those along by nature.
-                let up = 1.0 - (y as f32 + HALF_F32) / view.height as f32 * 2.0;
+                let up = 1.0 - (y as f32 + HALF) / view.height as f32 * 2.0;
                 let ray = camera.rotation().rotate(Vec3::new(0.0, up * reach, -1.0));
                 let ahead = (axis_lift() - camera.eye().y) / ray.y;
-                if !(ahead > 0.0 && ahead < height * SEEN_FROM_ABOVE * HALF_F32) {
+                if !(ahead > 0.0 && ahead < height * SEEN_FROM_ABOVE * HALF) {
                     continue;
                 }
                 for x in (view.left + 1..view.right() - side - 1).step_by(side as usize) {
@@ -3688,7 +3680,7 @@ mod tests {
                     }
                     for (index, (off, _, own)) in ways.iter().enumerate() {
                         let other = ways[1 - index].0;
-                        if *own && *off < HALF_F32 && other > 3.0 {
+                        if *own && *off < HALF && other > 3.0 {
                             let ink = ink_of(floor.pixel(column, row), ground.pixel(column, row));
                             in_row[index] = (in_row[index].0 + ink, in_row[index].1 + 1);
                         }
@@ -3775,7 +3767,7 @@ mod tests {
             for centre in [10.0, 10.3, 10.5, 10.75] {
                 let (mut sum, mut moment) = (0.0_f32, 0.0_f32);
                 for pixel in 4..17 {
-                    let middle = pixel as f32 + HALF_F32;
+                    let middle = pixel as f32 + HALF;
                     let ink = coverage((middle - centre).abs(), width);
                     sum += ink;
                     moment += ink * middle;

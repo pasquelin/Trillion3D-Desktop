@@ -7,7 +7,7 @@
 //! lines drawn past it are cut. The clip is the bounds every drawing checks already: none set,
 //! it costs nothing more.
 
-use crate::numbers::{HALVES, HALVES_U16, TWICE};
+use crate::numbers::{HALF, HALVES, HALVES_U16, TWICE};
 
 /// Fixed (format): the channels of a pixel, blue, green, red and alpha.
 pub const CHANNELS: usize = 4;
@@ -317,9 +317,6 @@ impl Canvas {
         }
     }
 }
-
-/// Fixed (math): half a pixel, from its corner to its middle.
-const HALF: f32 = 0.5;
 
 /// `over` laid on `under` as much as `coverage` says (255: all of it). The alpha follows as the
 /// colours do, `over` taken as opaque: over an opaque pixel the result is opaque; over a clear one

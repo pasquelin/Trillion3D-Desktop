@@ -130,15 +130,18 @@ changes), the density and the accent change the window as soon as they are chose
 of the editor, the navigation, the readout, the depth of the history, the rate assumed of a
 screen (the pace of the windows and, on a screen that tells no rate, the steps of the world and
 the budget of the boundary from the next image on) and the full screen follow their values. A few take effect at the next opening, and say so
-in their bubble: `editor.zoom` and `editor.swarm` (the world is made at the opening),
+in their bubble: `editor.zoom` (each window of the editor takes it as it opens: its size, its
+least size and the density of what it lays out) and `editor.swarm` (the world is made at the
+opening),
 `editor.window.open_maximized` and `editor.window.default_size_pt.*`, `editor.project.path`,
 `editor.font.path`, `editor.present.images_in_flight`, `display_margin_ms` and `close_wait_ms`
 (the ring of images, the margin of the threads of presentation and the end of the device) and
 `editor.view.bands`, `threads_most` and `bands_per_thread` (the threads of the view). Some lines
 are greyed, and say why: the lines of a set the engine declares but the editor does not apply
-yet; « Reduce motion », since the editor has no animation to reduce yet. The choice `system` of
+yet, and those only the files of the project set; « Reduce motion », since the editor has no animation to reduce yet. The choice `system` of
 `editor.tooltip.host` says that the engine has not the system's bubbles yet: with it, no bubble
-shows but the readout's. `preview.unbuilt.list` lists all of them. The history goes back to a step at a
+shows but the readout's. `preview.unbuilt.list` lists all of them, each with what its line says,
+answered at the next image. The history goes back to a step at a
 click, and is forgotten once the person agreed.
 
 ## The actions are commands of the engine

@@ -110,7 +110,7 @@ pub(crate) struct EditorSettings {
     #[setting(default = 1.0, machine = none,
               origin = "reasoning: one point of the style is one point of the screen",
               scope = user, sources = "user, session", writer = player,
-              takes_effect = reload(host, reason = "the look is made at the opening"))]
+              takes_effect = reload(host, reason = "each window of the editor takes it as it opens: its size, its least size and the density of what it lays out"))]
     pub(crate) zoom: f64,
 
     /// The boxes of the swarm at the opening, besides the scene: a load to measure the editor
@@ -1572,6 +1572,8 @@ pub(crate) struct ChartLightValues {
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_scene: u32,
     /// Tint audio, in the light theme.
+    // Its default is written without the separators of the other colours: a last group `_16`
+    // would read as the type of the number.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint audio (light)", category = "appearance"))]
     #[setting(default = 0x167b16, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
