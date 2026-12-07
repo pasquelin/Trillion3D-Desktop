@@ -622,22 +622,18 @@ impl<I: Send + 'static> Turns<I> {
         let mut shown = screen.show(&mut frame.image).map_err(given_back)?;
         let give_way =
             || shared.stop.load(Ordering::Acquire) || shared.lend.load(Ordering::Acquire);
-        // Past the deadline, an update read in this turn sends again within one bound of a wait
-        // (`editor.present.busy_wait_most_us`) from the first moment past it, all its late
-        // sendings together.
-        let mut late_until = None;
         while shown == Shown::Busy && !give_way() {
             let now = Instant::now();
+            // Past the deadline, an update read in this turn still gets `late_retries` sendings
+            // again, each after a wait of its own, bounded by `editor.present.busy_wait_most_us`
+            // or ended by a wake.
             let wait_until = if now < until {
                 until
             } else if fresh && retries < ends.late_retries {
-                *late_until.get_or_insert_with(|| now.checked_add(queue.most()).unwrap_or(now))
+                now.checked_add(queue.most()).unwrap_or(now)
             } else {
                 break;
             };
-            if now >= wait_until {
-                break;
-            }
             // Parked until the holder gives the token back, never turning in place; the end and a
             // lend wake the thread, and it gives way.
             self.waited = true;
@@ -1473,7 +1469,7 @@ mod tests {
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()), "no fault");
         assert!(ways.seen.try_recv().is_err(), "presented while busy");
         assert_eq!(ends.shared.busy_put_off.load(Ordering::Relaxed), 1);
-        assert!(ends.shared.busy_retries.load(Ordering::Relaxed) > 0);
+        assert!(ends.shared.busy_retries.load(Ordering::Relaxed) >= u64::from(LATE_RETRIES));
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()), "no update");
         assert!(ways.seen.try_recv().is_err(), "presented late");
         let first = ends.shared.busy_retries.load(Ordering::Relaxed);
@@ -1726,27 +1722,6 @@ mod tests {
         bench.update();
         assert!(until(|| wait.threads_count() == 0), "left on the panic");
         assert!(bench.handoff.finish().is_err(), "ended on a panic");
-    }
-
-    /// The fault: an update read late got a whole bound of waiting for each of its sendings
-    /// again. Its late sendings all fit in one bound past its deadline.
-    #[test]
-    fn the_late_sendings_of_an_image_fit_in_one_bound() {
-        /// Fixed (time): the bound of one wait, long against the timing of the machine.
-        const MOST: Duration = Duration::from_millis(150);
-        let woken = Arc::new(AtomicUsize::new(0));
-        let (mut ends, ways, mut screen, _) = turned(&woken);
-        ends.queue = Arc::new(TokenWait::new(MOST));
-        let mut turns = Turns::new(ends.queue.join());
-        screen.busy = u32::MAX;
-        screen.display_in = Duration::ZERO;
-        ways.hand(7, SMALL);
-        ways.update();
-        let began = Instant::now();
-        assert_eq!(turns.turn(&mut screen, &ends), Ok(()), "no fault");
-        let took = began.elapsed();
-        assert!(took < MOST * 2, "the late sendings waited {took:?}");
-        assert_eq!(ends.shared.busy_put_off.load(Ordering::Relaxed), 1);
     }
 
     /// A hand-off whose screen refuses every submission, as a queue held for ever, its wait
