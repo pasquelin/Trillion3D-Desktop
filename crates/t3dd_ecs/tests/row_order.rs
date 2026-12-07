@@ -73,9 +73,12 @@ fn record(deferred: &mut DeferredWriter<'_>, target: EntityHandle, seed: u32) {
     deferred.insert(target, Last(seed));
 }
 
-/// Keeps the handles of the rows of its block in a fixed buffer: `count` of them. Its walk says
-/// each row it gives, the last one last: out of the walk, none is said all the same.
-fn hold(seeds: &mut Query<'_, &Seed>, held: &mut [EntityHandle; HELD]) -> Result<usize, EcsError> {
+/// Keeps the handles of the rows of its block in a fixed buffer, and gives those kept. Its walk
+/// says each row it gives, the last one last: out of the walk, none is said all the same.
+fn hold<'h>(
+    seeds: &mut Query<'_, &Seed>,
+    held: &'h mut [EntityHandle; HELD],
+) -> Result<&'h [EntityHandle], EcsError> {
     let mut count = 0;
     seeds.for_each_chunk(|view| {
         for (_, entity) in view.rows() {
@@ -85,7 +88,7 @@ fn hold(seeds: &mut Query<'_, &Seed>, held: &mut [EntityHandle; HELD]) -> Result
             }
         }
     })?;
-    Ok(count)
+    Ok(held.get(..count).unwrap_or_default())
 }
 
 /// Keeps the handles of its block, then, after the walk, reads each by `get_mut`, backwards,
@@ -98,8 +101,7 @@ fn backwards_by_handle(
 ) -> Result<(), EcsError> {
     let target = target_of(&mut tally)?;
     let mut held = [EntityHandle::DANGLING; HELD];
-    let count = hold(&mut seeds, &mut held)?;
-    for &entity in held.get(..count).unwrap_or_default().iter().rev() {
+    for &entity in hold(&mut seeds, &mut held)?.iter().rev() {
         let seed = seeds.get_mut(entity, |seed| seed.0)?;
         record(deferred, target, seed);
     }
@@ -168,7 +170,7 @@ fn unsaid_after_the_walk(
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
     let mut held = [EntityHandle::DANGLING; HELD];
-    let count = hold(&mut seeds, &mut held)?;
+    let count = hold(&mut seeds, &mut held)?.len();
     for at in (0..count).rev() {
         deferred.create(&mut ReflectedValues(&[(Made::DECL, &Made(seed_at(at)))]));
     }
@@ -182,8 +184,7 @@ fn said_after_the_walk(
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
     let mut held = [EntityHandle::DANGLING; HELD];
-    let count = hold(&mut seeds, &mut held)?;
-    for &entity in held.get(..count).unwrap_or_default().iter().rev() {
+    for &entity in hold(&mut seeds, &mut held)?.iter().rev() {
         let seed = seeds.get_mut(entity, |seed| seed.0)?;
         deferred.create(&mut ReflectedValues(&[(Made::DECL, &Made(seed))]));
     }
@@ -220,8 +221,7 @@ fn uncut_backwards(
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
     let mut held = [EntityHandle::DANGLING; HELD];
-    let count = hold(&mut seeds, &mut held)?;
-    for &entity in held.get(..count).unwrap_or_default().iter().rev() {
+    for &entity in hold(&mut seeds, &mut held)?.iter().rev() {
         let seed = seeds.get(entity)?.0;
         deferred.create(&mut ReflectedValues(&[(Made::DECL, &Made(seed))]));
     }
