@@ -6195,6 +6195,19 @@ impl App {
     /// Opens the window, the device, the surface, the registry and the session.
     fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<Running, String> {
         let main = main_marker()?;
+        // What the first image needs (the text ready for the density of the window, its two
+        // images at its size) made on a thread of its own while the window, the device, the
+        // surface and the session open: the first image finds it ready. The fonts first; the
+        // rest once the window says its density and its size.
+        let opening = Opening::start(opening::Fonts {
+            font: self.options.font.clone(),
+            values: self
+                .settings
+                .as_ref()
+                .ok_or("the engine's settings are taken once")?
+                .text()
+                .clone(),
+        });
         let language = self.options.language.unwrap_or_else(Language::of_system);
         // What the system is, read once and kept for the look of the controls.
         let system = crate::panes::system_look(event_loop);
@@ -6254,12 +6267,7 @@ impl App {
             .max()
             .unwrap_or_default()
             .max(pixel_count(extent.width, extent.height));
-        // What the first image needs (the text ready for the density of the window, its two
-        // images at its size) made on a thread of its own while the device, the surface and the
-        // session open: the first image finds it ready.
-        let opening = Opening::start(opening::Recipe {
-            font: self.options.font.clone(),
-            values: settings.text().clone(),
+        let opening = opening.sized(opening::WindowFacts {
             scale: window.scale_factor() * self.options.zoom,
             largest_pixels,
             size: (extent.width, extent.height),
@@ -6330,9 +6338,10 @@ impl App {
         system_buttons.place(&window, &mut self.events);
         let (made, waited) = opening.take()?;
         self.events.fact(format_args!(
-            "opening: what the first image needs made on its own thread in {:.1} ms, waited \
-             {:.1} ms",
-            millis(made.made_in),
+            "opening: the fonts read in {:.1} ms and the rest made in {:.1} ms on their own \
+             thread; the window waited {:.1} ms",
+            millis(made.read_in),
+            millis(made.ready_in),
             millis(waited)
         ));
         Ok(Running {
