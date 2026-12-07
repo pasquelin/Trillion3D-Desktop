@@ -16,7 +16,7 @@ use core::fmt;
 use t3dd_base::{EngineError, MessageTemplate, ShippedOutput};
 
 use crate::codes;
-use crate::error::{fail, text};
+use crate::error::word_among;
 
 /// The feature of a game that every build for development turns on; it implies
 /// [`TEST_FEATURE`].
@@ -63,16 +63,12 @@ impl OnlyIn {
             None,
             None,
         );
-        Self::ALL
-            .into_iter()
-            .find(|mark| mark.as_str() == text_form)
-            .ok_or_else(|| {
-                fail(
-                    codes::ONLY_IN_INVALID,
-                    &TEMPLATE,
-                    vec![("mark", text(format!("\"{text_form}\"")))],
-                )
-            })
+        word_among(
+            &Self::ALL,
+            Self::as_str,
+            text_form,
+            (codes::ONLY_IN_INVALID, &TEMPLATE, "mark"),
+        )
     }
 
     /// The feature of the game that turns the module on; none for `all`, which is never

@@ -17,6 +17,27 @@ pub(crate) fn fail(
     EngineError::built(code, template, text, details)
 }
 
+/// The word of `all` whose text (`as_str`) is `written`; when none is, the error `code`, from
+/// `template`, whose one mark, `field`, names the word written, quoted. The one reading of a
+/// word among those of a type of the tool.
+pub(crate) fn word_among<T: Copy>(
+    all: &[T],
+    as_str: fn(T) -> &'static str,
+    written: &str,
+    (code, template, field): (ErrorCode, &'static MessageTemplate, &'static str),
+) -> Result<T, EngineError> {
+    all.iter()
+        .copied()
+        .find(|word| as_str(*word) == written)
+        .ok_or_else(|| {
+            fail(
+                code,
+                template,
+                vec![(field, text(format!("\"{written}\"")))],
+            )
+        })
+}
+
 /// What opens a mark of a template, `{name}`.
 const MARK_OPEN: char = '{';
 
