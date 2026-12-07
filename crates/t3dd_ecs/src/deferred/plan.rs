@@ -1191,7 +1191,7 @@ impl Planner<'_> {
         key: ComponentKey,
         index: u32,
     ) -> Result<(), EcsError> {
-        if !self.cells.deferred.may_hold_references(key) {
+        if !self.cells.types.may_hold_references(key) {
             return Ok(());
         }
         let Some(cell) = cx.lane.values.get(key.index()) else {

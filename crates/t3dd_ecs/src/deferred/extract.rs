@@ -263,7 +263,7 @@ impl SectionType {
             key,
             there,
             source,
-            references: cells.deferred.may_hold_references(key),
+            references: cells.types.may_hold_references(key),
         })
     }
 }

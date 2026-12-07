@@ -15,7 +15,7 @@ use t3dd_tasks::BlockOutput;
 
 use crate::deferred::hooks::SystemId;
 use crate::deferred::sent::SentQueue;
-use crate::deferred::values::{ValueQueue, references_by_key};
+use crate::deferred::values::ValueQueue;
 use crate::deferred::writer::QueryFilter;
 use crate::entity::EntityHandle;
 use crate::entity::world::World;
@@ -549,10 +549,9 @@ pub(crate) struct DeferredCells {
     pub(crate) store_ops: Box<[AtomicRefCell<Vec<StoreOp>>]>,
     /// The sink of the removed rows of each store, by key.
     pub(crate) sinks: Box<[AtomicRefCell<Option<crate::storage::SinkSlot>>]>,
-    /// Whether the values of each type may hold a reference to an entity, by key.
-    pub(crate) references: Box<[bool]>,
-    /// Whether the values of any type may hold one: a block of a world without any is not
-    /// walked for its pending entities.
+    /// Whether the values of any type may hold a reference to an entity (read of the freeze,
+    /// `FrozenTypes::may_hold_references`): a block of a world without any is not walked for
+    /// its pending entities.
     pub(crate) any_references: bool,
     /// The version the last plan was made at: the rows its nodes of store push are marked at
     /// it.
@@ -575,17 +574,21 @@ pub(crate) struct DeferredCells {
     pub(crate) points_passed: AtomicU64,
 }
 
+/// Whether a value of any type of `types` may hold a reference to an entity, read of the
+/// freeze: one look per type, at the creation of a world or at a rekey.
+fn any_references(types: &FrozenTypes) -> bool {
+    types.keys().any(|key| types.may_hold_references(key))
+}
+
 impl DeferredCells {
-    /// The cells of a world of `types` types of components, whose values hold references when
-    /// `references` says so.
-    pub(crate) fn new(references: Box<[bool]>) -> Self {
-        let types = references.len();
-        let any_references = references.iter().any(|&holds| holds);
+    /// The cells of a world of the types `types`.
+    pub(crate) fn new(types: &FrozenTypes) -> Self {
+        let any_references = any_references(types);
+        let types = types.len();
         Self {
             writers: AtomicRefCell::new(WriterTable::default()),
             store_ops: (0..types).map(|_| AtomicRefCell::new(Vec::new())).collect(),
             sinks: (0..types).map(|_| AtomicRefCell::new(None)).collect(),
-            references,
             any_references,
             version: core::sync::atomic::AtomicU64::new(0),
             refs_skipped: core::sync::atomic::AtomicU64::new(0),
@@ -605,11 +608,6 @@ impl DeferredCells {
         let points = self.points();
         self.points_passed
             .store(points.wrapping_add(1), Ordering::Release);
-    }
-
-    /// Whether the values of the type `key` may hold a reference to an entity.
-    pub(crate) fn may_hold_references(&self, key: ComponentKey) -> bool {
-        self.references.get(key.index()).copied().unwrap_or(false)
     }
 
     /// The bytes the lanes and the steps of the stores hold.
@@ -685,7 +683,8 @@ impl DeferredCells {
 pub(crate) struct RekeyedDeferred {
     store_ops: Box<[AtomicRefCell<Vec<StoreOp>>]>,
     sinks: Box<[AtomicRefCell<Option<crate::storage::SinkSlot>>]>,
-    references: Box<[bool]>,
+    /// Whether the values of any type of the new types may hold a reference to an entity.
+    any_references: bool,
     /// The empty cells of the values and of the events of each lane of each writer, in the
     /// order of the table and of the lanes: they take the queues of that lane.
     lanes: Vec<LaneCells>,
@@ -725,8 +724,8 @@ impl DeferredCells {
                 .any(|ops| ops.try_borrow().map_or(true, |ops| !ops.is_empty()))
     }
 
-    /// The tables by key of `types` (the steps of the stores, the sinks, whether a value holds
-    /// a reference) and the cells of the values and of the events of each lane, empty, made
+    /// The tables by key of `types` (the steps of the stores, the sinks), whether a value of one
+    /// of them may hold a reference, and the cells of the values and of the events of each lane, empty, made
     /// beside the world for its types given new keys (`World::rekey`): its first phase, which
     /// changes nothing. Out of a frame: one allocation per table, and a fixed few per lane.
     pub(crate) fn rekeyed(&self, types: &FrozenTypes) -> Result<RekeyedDeferred, EcsError> {
@@ -744,7 +743,7 @@ impl DeferredCells {
                 .map(|_| AtomicRefCell::new(Vec::new()))
                 .collect(),
             sinks: (0..components).map(|_| AtomicRefCell::new(None)).collect(),
-            references: references_by_key(types),
+            any_references: any_references(types),
             lanes,
         })
     }
@@ -759,13 +758,12 @@ impl DeferredCells {
         let RekeyedDeferred {
             store_ops,
             sinks,
-            references,
+            any_references,
             lanes,
         } = rekeyed;
         map.take_components(&mut self.store_ops, store_ops);
         map.take_components(&mut self.sinks, sinks);
-        self.any_references = references.iter().any(|&holds| holds);
-        self.references = references;
+        self.any_references = any_references;
         let table = self.writers.get_mut();
         let old_lanes = table
             .writers

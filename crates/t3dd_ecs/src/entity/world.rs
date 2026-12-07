@@ -33,7 +33,6 @@ use crate::deferred::batch::{BatchCounters, batch_budget_of};
 use crate::deferred::hooks::Hooks;
 use crate::deferred::lanes::{DeferredCells, RekeyedDeferred};
 use crate::deferred::plan::{ApplyRoom, ApplyState, MovedEntities};
-use crate::deferred::values::references_by_key;
 use crate::entity::EntityHandle;
 use crate::entity::bundle::{BundleVisitor, ComponentBundle};
 use crate::entity::keyed::KeyedColumn;
@@ -527,7 +526,6 @@ impl World {
             keyed.push(keyed_cell(decl, page_bytes, storage_account));
             pairs.push(pair_cell(decl, page_bytes, storage_account));
         }
-        let references = references_by_key(types);
         let stores = Stores::new(types, storage_account)?;
         let archetypes = ArchetypeGraph::new(types, &rules)?;
         let empty = archetypes.get(EMPTY_ARCHETYPE)?;
@@ -576,7 +574,7 @@ impl World {
             shares: AtomicU32::new(0),
             upkeep_shares: AtomicU32::new(0),
             bindings: AtomicU32::new(0),
-            deferred: DeferredCells::new(references),
+            deferred: DeferredCells::new(types),
             resources: ResourceCells::new(types.resources()),
             events: EventCells::new(types.events(), rules.events_retention_steps),
             draw_key: AtomicU64::new(first_draw_key()),

@@ -675,7 +675,7 @@ impl World {
                 section.placing.push(Placing {
                     key,
                     to,
-                    references: cells.deferred.may_hold_references(key),
+                    references: cells.types.may_hold_references(key),
                 });
             }
             // The companion of each type that has one, when the section lacks it: in the

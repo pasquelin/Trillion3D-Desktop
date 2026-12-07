@@ -165,12 +165,15 @@ impl<T: Reflected> ValueQueue for Values<T> {
 
 /// Whether a value of each type of `types` may hold a reference to an entity (a field of the
 /// kind `entity_ref`, at any depth), by key: only such values are walked to replace pending
-/// entities. One walk for every type of the world, so that a description several types share
-/// is walked once (docs/design/ecs.md amendment 25 point 29 (a)). A type may then be answered
-/// « no », exactly, where a walk of its own would have said « may hold one » from the depth
-/// alone (a part walked to its end for an earlier type); never the reverse, never a « no » that
-/// is wrong (point 27).
+/// entities. One walk for every type of a freeze, at its end, so that a description several
+/// types share is walked once (docs/design/ecs.md amendment 25 point 29 (a)); what the freeze
+/// keeps and every world of it reads (`FrozenTypes::may_hold_references`, amendment 35 point
+/// 3). A type may then be answered « no », exactly, where a walk of its own would have said
+/// « may hold one » from the depth alone (a part walked to its end for an earlier type); never
+/// the reverse, never a « no » that is wrong (point 27).
 pub(crate) fn references_by_key(types: &FrozenTypes) -> Box<[bool]> {
+    #[cfg(test)]
+    REFERENCE_WALKS.set(REFERENCE_WALKS.get().saturating_add(1));
     ReferenceWalk::down_to(REFERENCE_DEPTH).by_key(types)
 }
 
@@ -395,8 +398,8 @@ fn fields_of(desc: &'static TypeDesc) -> impl Iterator<Item = &'static FieldDesc
 
 /// Replaces each reference to an entity of `value`, at any depth, by `map` of it: the pending
 /// entities of a value recorded take their handles. The caller has read that a value of its
-/// type may hold one (`may_hold_references`, judged for each type at the creation of the
-/// world): the type is not judged again. But that walk may say « may hold one » from its depth
+/// type may hold one (`FrozenTypes::may_hold_references`, judged for each type at the end of
+/// the freeze): the type is not judged again. But that walk may say « may hold one » from its depth
 /// alone where a judgment says « no » exactly (a list of numbers, in a build of depth 1): the
 /// items of a list or of an optional value are judged once, at its head, before any is walked.
 /// Inside it, a part whose description holds no reference is not walked: a list of numbers, or
@@ -488,6 +491,8 @@ fn replaced_handle(value: &mut dyn Reflect, map: &dyn Fn(EntityHandle) -> Entity
 
 #[cfg(test)]
 std::thread_local! {
+    /// The walks of every type of a freeze (`references_by_key`) made on this thread.
+    static REFERENCE_WALKS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
     /// The values `walk_references` entered on this thread: the walk a test reads.
     static VISITED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
     /// The judgments `Judged::verdict` made on this thread, the verdicts read back not counted.
@@ -762,7 +767,7 @@ fn judge(
 mod tests {
     use super::*;
     use crate::test_support::types_of;
-    use crate::{Component, ComponentDecl, ComponentSet};
+    use crate::{Component, ComponentDecl, ComponentKey, ComponentSet, World};
 
     /// Whether a value of `desc` may hold a reference, by a walk of its own.
     fn holds_references(desc: &'static TypeDesc) -> bool {
@@ -1226,6 +1231,87 @@ mod tests {
         if levels(<First as Reflected>::TYPE_DESC, &mut known) <= REFERENCE_DEPTH {
             assert_eq!(by_key.get(first.index()), Some(&false));
         }
+        Ok(())
+    }
+
+    /// A reference three levels down: a holder of a holder of a holder of a handle.
+    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.held_deep")]
+    struct DeepHeld {
+        middle: MiddleHeld,
+    }
+
+    /// The second level of `DeepHeld`.
+    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.held_middle")]
+    struct MiddleHeld {
+        last: LastHeld,
+    }
+
+    /// The third level of `DeepHeld`: the handle.
+    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.held_last")]
+    struct LastHeld {
+        target: EntityHandle,
+    }
+
+    /// A list of numbers, and nothing else.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.held_numbers")]
+    struct Numbers {
+        values: Vec<f32>,
+    }
+
+    impl Component for DeepHeld {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<DeepHeld>();
+    }
+
+    impl Component for Numbers {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Numbers>();
+    }
+
+    impl Component for Holder {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Holder>();
+    }
+
+    static HELD_TYPES: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[DeepHeld::DECL, Numbers::DECL, Holder::DECL],
+    };
+
+    /// Whether a value of a type may hold a reference is read of its freeze (docs/design/ecs.md
+    /// amendment 35 point 3): a handle three levels down, yes; a list of numbers, no where the
+    /// depth of the build does not cut it; a type that reaches itself and a handle, yes; a key
+    /// out of the table, no.
+    #[test]
+    fn may_hold_references_is_read_from_the_freeze() -> Result<(), EcsError> {
+        let types = types_of(&[&HELD_TYPES])?;
+        let key = |found: Option<ComponentKey>| found.ok_or(EcsError::UnknownType);
+        assert!(types.may_hold_references(key(types.key_of::<DeepHeld>())?));
+        if REFERENCE_DEPTH > 1 {
+            assert!(!types.may_hold_references(key(types.key_of::<Numbers>())?));
+        }
+        assert!(types.may_hold_references(key(types.key_of::<Holder>())?));
+        assert!(!types.may_hold_references(ComponentKey(u16::MAX)));
+        Ok(())
+    }
+
+    /// The walk of every type is made once per freeze, never again for a world made of it nor
+    /// for a world given new keys (docs/design/ecs.md amendment 35 point 3).
+    #[test]
+    fn a_world_walks_no_type_at_its_creation_nor_at_a_rekey() -> Result<(), EcsError> {
+        REFERENCE_WALKS.take();
+        let types = types_of(&[&HELD_TYPES])?;
+        assert_eq!(REFERENCE_WALKS.take(), 1, "one walk at the freeze");
+        let mut world = World::new(
+            &types,
+            &crate::EcsRules::with_rules(crate::test_support::test_facts()),
+        )?;
+        assert_eq!(REFERENCE_WALKS.take(), 0, "none at the creation of a world");
+        let other = types_of(&[&HELD_TYPES, &SHARE_TYPES])?;
+        assert_eq!(REFERENCE_WALKS.take(), 1, "one walk at the other freeze");
+        world.rekey(&other)?;
+        assert_eq!(REFERENCE_WALKS.take(), 0, "none at a rekey");
         Ok(())
     }
 
