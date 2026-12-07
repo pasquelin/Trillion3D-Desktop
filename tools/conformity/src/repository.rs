@@ -11,8 +11,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -181,71 +179,13 @@ pub fn root_of(start: &Path) -> Result<PathBuf, CheckError> {
     Ok(PathBuf::from(top.trim_end_matches(['\n', '\r'])))
 }
 
-/// The program the check runs for git.
-const GIT_PROGRAM: &str = "git";
-
-/// The git command that names, one per line, the variables local to a repository: those
-/// through which a caller, such as a git hook or the command of a rebase, points git at
-/// another repository or at another index, and which git itself clears when it moves to
-/// another one. It needs no repository.
-const LOCAL_VARIABLES_QUERY: &[&str] = &["rev-parse", "--local-env-vars"];
-
-/// The variables local to a repository, as the git of the machine names them: asked once per
-/// run, then kept.
-fn local_git_variables() -> Result<&'static [String], CheckError> {
-    static VARIABLES: OnceLock<Result<Vec<String>, String>> = OnceLock::new();
-    VARIABLES
-        .get_or_init(ask_local_git_variables)
-        .as_deref()
-        .map_err(|message| CheckError::new(message.clone()))
-}
-
-/// What [`LOCAL_VARIABLES_QUERY`] answers; an error when git cannot run, fails, or names no
-/// variable: git would then run with what the caller's environment says.
-fn ask_local_git_variables() -> Result<Vec<String>, String> {
-    let query = LOCAL_VARIABLES_QUERY.join(" ");
-    let output = Command::new(GIT_PROGRAM)
-        .args(LOCAL_VARIABLES_QUERY)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| format!("cannot run git {query}: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "git {query} failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    let variables: Vec<String> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .collect();
-    if variables.is_empty() {
-        return Err(format!(
-            "git {query} named no variable: git cannot be kept from another repository"
-        ));
-    }
-    Ok(variables)
-}
-
-/// A git command that acts on the repository of `folder` and on no other: none of the
-/// variables local to a repository, which would point it elsewhere, and no optional lock (it
-/// never takes `index.lock` nor rewrites the index, so another session's `git add` there is
-/// not disturbed). The one way this package, its binary and its tests run git, apart from the
-/// query that names those variables, which needs no repository.
-pub fn git_command(folder: &Path) -> Result<Command, CheckError> {
-    let mut command = Command::new(GIT_PROGRAM);
-    for variable in local_git_variables()? {
-        command.env_remove(variable);
-    }
-    command.arg("--no-optional-locks").arg("-C").arg(folder);
-    Ok(command)
-}
+/// A git command that acts on the repository of `folder` and on no other, with no optional
+/// lock: the one git command of the benches and the tooling, `bench_runner::git_command`.
+pub use bench_runner::git_command;
 
 /// What `git <arguments>` writes, run in `folder`.
 fn git(folder: &Path, arguments: &[&str]) -> Result<String, CheckError> {
-    let output = git_command(folder)?
+    let output = git_command(folder)
         .args(arguments)
         .output()
         .map_err(|error| CheckError::new(format!("cannot run git: {error}")))?;

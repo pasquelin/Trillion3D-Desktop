@@ -58,7 +58,6 @@ fn probe_lists_the_repository_it_is_given() -> Result<(), String> {
     let folder = Path::new(&folder);
     // None of the configuration of whoever runs the test, as the repositories were made.
     let output = conformity_check::git_command(folder)
-        .map_err(|error| error.to_string())?
         .env(
             "GIT_CONFIG_GLOBAL",
             folder.join(".git-absent-configuration"),

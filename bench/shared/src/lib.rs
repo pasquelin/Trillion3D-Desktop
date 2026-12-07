@@ -2955,6 +2955,21 @@ mod tests {
         );
     }
 
+    /// The list kept is the one the git of the machine names: a git that adds a variable local
+    /// to a repository fails this test until the list follows.
+    #[test]
+    fn the_git_list_holds_every_variable_git_names() {
+        let named = text("git", &["rev-parse", "--local-env-vars"]).unwrap_or_else(|error| {
+            panic!("git names its variables local to a repository: {error}")
+        });
+        for variable in named.lines().map(str::trim).filter(|name| !name.is_empty()) {
+            assert!(
+                GIT_REDIRECTING_VARIABLES.contains(&variable),
+                "{variable} missing from GIT_REDIRECTING_VARIABLES"
+            );
+        }
+    }
+
     #[test]
     fn git_acts_on_the_folder_it_is_given_with_no_optional_lock() {
         use std::ffi::OsStr;
