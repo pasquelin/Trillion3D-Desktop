@@ -41,7 +41,7 @@ use t3dd_collections::SequencedRing;
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, CallRecordEntry, CallSource, GlobalCommands, MAIN_TRACK,
     NoDocuments, PlayLimits, Registry, ServiceWaker, TrackCommands, WorldAccess, WorldRead,
-    apply_global_writes, apply_surface_writes, play_boundary_reads,
+    apply_global_writes, apply_surface_writes, boundary_read_count, play_boundary_reads,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PRESSURE};
@@ -331,6 +331,9 @@ pub struct ServiceOnlyLoop {
     /// that it runs no lot and counts no sleep. Set or cleared at each decision to sleep, before
     /// the sleep reads it.
     pub(crate) drain_retry_due: Option<Nanos>,
+    /// Reads of the boundary not begun at the end of the budget of the last lot: the next lot
+    /// plays them, with every read that waits in the table, and the loop does not sleep before.
+    pub(crate) reads_left: bool,
     /// The cause of the stop the loop took, if it ended on one (`stop_taken`).
     pub(crate) stopped_by: Option<crate::ExitCause>,
     pub(crate) clock: MonotonicClock,
@@ -402,12 +405,11 @@ impl ServiceOnlyLoop {
                 hook: None,
             },
         );
-        let _reads = play_boundary_reads(
-            &self.commands,
-            &self.world,
-            FIRST_READ..boundary.reads,
-            deadline,
-        );
+        // Every read that waits in the table, those a former lot left at the end of its budget
+        // with those of this boundary: none waits for a read new to it.
+        let waiting = boundary_read_count(&self.world);
+        let reads = play_boundary_reads(&self.commands, &self.world, FIRST_READ..waiting, deadline);
+        self.reads_left = reads.left > 0;
         // The pass receives the end of the budget of the lot, on the clock of the host, which is
         // the registry's: what it does not begin by then waits for the next lot.
         let global = apply_global_writes(
@@ -773,6 +775,7 @@ impl ServiceOnlyLoop {
     fn has_work(&self) -> bool {
         self.waker.take()
             || self.commands.global_work()
+            || self.reads_left
             || self.pending_facts.is_some()
             || self.topology_waits == TopologyWait::Pass
             || self.reread_ended()

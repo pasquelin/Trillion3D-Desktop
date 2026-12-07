@@ -1181,6 +1181,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         lot_budget: ServiceOnlyLoop::duration_of_us(base.service_only.lot_budget_us),
         drain_retry: ServiceOnlyLoop::duration_of_us(post_retry_us),
         drain_retry_due: None,
+        reads_left: false,
         stopped_by: None,
         clock,
         waker,

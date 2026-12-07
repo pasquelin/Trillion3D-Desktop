@@ -307,3 +307,48 @@ fn a_topology_read_again_that_takes_means_away_goes_with_its_facts() {
     assert_ne!(service_class(service_loop), before);
     assert_eq!(service_class(service_loop), ServiceClass::Standard);
 }
+
+/// A read of the boundary a lot left at the end of its budget is played at the next lot, with no
+/// read new to it (`docs/design/commandes.md`: a read put off never waits without end), and the
+/// loop has work until then.
+#[test]
+fn a_read_left_by_a_lot_is_played_at_the_next_without_a_new_read() {
+    use std::sync::Arc;
+
+    use t3dd_base::NanoDuration;
+    use t3dd_command::{CallRequest, CallSource, CallTicket, Grants, Status};
+
+    let mut test_host = host(&[]);
+    let commands = Arc::clone(test_host.host.commands());
+    let mut source = CallSource::interface(u32::MAX);
+    source.set_grants(Grants::interface().grant_all());
+    // A dry run of a write of the boundary is played as a read of it, after its writes.
+    let request = CallRequest::json("history.clear", r#"{"document":"0v1"}"#).dry_run();
+    let invocation = match commands.call(&mut source, request) {
+        CallTicket::Queued(invocation) => invocation,
+        CallTicket::Ready(envelope) => panic!("a read of the boundary waits for it: {envelope:?}"),
+    };
+    let answered = || {
+        let mut found = false;
+        while let Some(envelope) = commands.take_outbound() {
+            found |= envelope.invocation == invocation && envelope.status != Status::Pending;
+        }
+        found
+    };
+    let service_loop = test_host.host.service_loop();
+    let budget = service_loop.lot_budget;
+    // A lot whose budget is spent at once: the read is ranged, and left in the table.
+    service_loop.lot_budget = NanoDuration(0);
+    let _report = service_loop.lot();
+    assert!(
+        service_loop.reads_left,
+        "the read was played in a lot of no budget"
+    );
+    assert!(!answered(), "answered before it was played");
+    assert!(service_loop.has_work(), "a read left lets the loop sleep");
+    // The next lot, with no read new to it, plays it.
+    service_loop.lot_budget = budget;
+    let _report = service_loop.lot();
+    assert!(answered(), "the read left was never played");
+    assert!(!service_loop.reads_left);
+}
