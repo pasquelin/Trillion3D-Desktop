@@ -861,11 +861,10 @@ impl McpSettings {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::{HostKind, HostProfile, ModuleName, Nanos};
+    use t3dd_base::{HostKind, Nanos};
     use t3dd_settings::{
         EntryValue, Refusal, ReloadTarget, ReplyOutcome, SettingTarget, SettingType, SettingsBatch,
-        SettingsBuilder, SettingsEntry, SettingsRegistry, Source, TakesEffect, VersionOut,
-        WriteRequest,
+        SettingsEntry, SettingsRegistry, Source, TakesEffect, VersionOut, WriteRequest,
     };
 
     use super::*;
@@ -894,14 +893,13 @@ mod tests {
 
     /// A registry of a tool with the set `mcp.*`, frozen.
     fn registry() -> SettingsRegistry {
-        let mut builder = SettingsBuilder::new(&[], HostKind::Tool, HostProfile::Development);
-        if let Err(error) = builder.add_set(ModuleName("mcp"), McpSettings::DECL) {
-            panic!("the set is taken: {error}");
-        }
-        match builder.freeze() {
-            Ok((registry, _)) => registry,
-            Err(error) => panic!("the registry freezes with the set: {error}"),
-        }
+        let registry = t3dd_settings::test_support::registry_of_sets(
+            HostKind::Tool,
+            &[("mcp", McpSettings::DECL)],
+            t3dd_settings::FactSet::new(),
+            &[],
+        );
+        registry.unwrap_or_else(|error| panic!("the registry with the set `mcp.*`: {error}"))
     }
 
     /// Writes `value` into `name` of `registry`, in the file of the user (a source every

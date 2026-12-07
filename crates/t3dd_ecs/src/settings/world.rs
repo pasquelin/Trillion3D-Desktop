@@ -689,16 +689,15 @@ impl EcsSettings {
 mod tests {
     use core::sync::atomic::Ordering;
     use t3dd_alloc::{TrimReport, TrimScope};
-    use t3dd_base::{GIB, HostKind, HostProfile, KIB, MIB, ModuleName, NameKey, TrackId};
+    use t3dd_base::{GIB, HostKind, KIB, MIB, NameKey, TrackId};
     use t3dd_collections::ContentHash;
     use t3dd_settings::test_support::{
-        PROJECT_FILE_PATH, common_value as value, file_origin, file_with_values, project_file,
+        PROJECT_FILE_PATH, common_value as value, file_origin, file_with_values, registry_of_sets,
     };
     use t3dd_settings::{
         CpuLevel, DefaultRule, FactSet, FactValue, FileLayer, FileOrigin, PublishTarget,
-        SettingRef, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsError,
-        SettingsPublisher, SettingsRegistry, SourceSnapshot, TrackDelta, VersionOut,
-        prepare_source,
+        SettingRef, SettingsBatch, SettingsEntry, SettingsError, SettingsPublisher,
+        SettingsRegistry, SourceSnapshot, TrackDelta, VersionOut, prepare_source,
     };
 
     use t3dd_base::NanoDuration;
@@ -753,14 +752,8 @@ mod tests {
         facts: FactSet,
         values: &[(&str, SettingValue)],
     ) -> Result<SettingsRegistry, SettingsError> {
-        let mut builder = SettingsBuilder::new(&[], HostKind::Tool, HostProfile::Development);
-        for set in EcsSettings::SETS {
-            builder.add_set(ModuleName("ecs"), set)?;
-        }
-        builder.add_facts(facts);
-        let parsed = project_file(builder.decl_index(), values);
-        builder.add_source_file(parsed);
-        builder.freeze().map(|(registry, _)| registry)
+        let sets: Vec<_> = EcsSettings::SETS.iter().map(|set| ("ecs", *set)).collect();
+        registry_of_sets(HostKind::Tool, &sets, facts, values)
     }
 
     /// A level of cores of `available` units and a first-level cache of `l1d_bytes`.

@@ -194,10 +194,10 @@ impl SceneDocumentSettings {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::{HostKind, HostProfile, ModuleName, StableId};
+    use t3dd_base::{HostKind, StableId};
     use t3dd_reflect::{NumericRange, Reflected, TypeDesc};
-    use t3dd_settings::test_support::{common_value as value, project_file};
-    use t3dd_settings::{SettingValue, SettingsBuilder, SettingsError, SettingsRegistry};
+    use t3dd_settings::test_support::{common_value as value, registry_of_sets};
+    use t3dd_settings::{FactSet, SettingValue, SettingsError, SettingsRegistry};
 
     use super::*;
     use crate::compose::{CatalogLimits, ComposeError, DocumentCatalog, ResolveLimits};
@@ -211,13 +211,11 @@ mod tests {
 
     /// A registry of the sets of the scene, the project file giving `values`.
     fn registry(values: &[(&str, SettingValue)]) -> Result<SettingsRegistry, SettingsError> {
-        let mut builder = SettingsBuilder::new(&[], HostKind::Tool, HostProfile::Development);
-        for set in SceneDocumentSettings::SETS {
-            builder.add_set(ModuleName("scene"), set)?;
-        }
-        let parsed = project_file(builder.decl_index(), values);
-        builder.add_source_file(parsed);
-        builder.freeze().map(|(registry, _)| registry)
+        let sets: Vec<_> = SceneDocumentSettings::SETS
+            .iter()
+            .map(|set| ("scene", *set))
+            .collect();
+        registry_of_sets(HostKind::Tool, &sets, FactSet::new(), values)
     }
 
     #[test]

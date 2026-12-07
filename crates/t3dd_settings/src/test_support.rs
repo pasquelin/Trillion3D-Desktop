@@ -3,16 +3,17 @@
 //! crates): the origin of a file of the tests, a file that gives values, the effective common value
 //! of a setting, a key, an interned name, the key of a declared setting, the edge of the shadow
 //! atlas the test sets derive, the facts of a machine's memory, a write of the session, the profile
-//! of a person and a file written by hand.
+//! of a person, a file written by hand, and the registry of the sets of a crate.
 
-use t3dd_base::NameKey;
+use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_collections::{ContentHash, NameId, intern};
 use t3dd_command::{MemoryStorage, StoragePath};
 
 use crate::{
     Address, DeclIndex, EntryValue, FactSet, FactValue, FactView, FileLayer, FileOrigin,
-    FilePosition, Lookup, ParsedSettingsFile, SettingKey, SettingRef, SettingTarget, SettingValue,
-    SettingsEntry, SettingsRegistry, Source, UserProfileId, WriteRequest,
+    FilePosition, Lookup, ParsedSettingsFile, SettingKey, SettingRef, SettingSetDecl,
+    SettingTarget, SettingValue, SettingsBuilder, SettingsEntry, SettingsError, SettingsRegistry,
+    Source, UserProfileId, WriteRequest,
 };
 
 /// Fixed (format): the path of the project file of the tests.
@@ -53,6 +54,27 @@ pub fn project_file(index: &DeclIndex, values: &[(&str, SettingValue)]) -> Parse
         file_origin(FileLayer::Project, PROJECT_FILE_PATH),
         values,
     )
+}
+
+/// The registry of a `host` in development with each set of `sets` under its module, the facts
+/// `facts`, and, when `values` names any, the project file of the tests giving them
+/// ([`project_file`]): the registry the tests of a crate that declares sets build.
+pub fn registry_of_sets(
+    host: HostKind,
+    sets: &[(&'static str, &'static SettingSetDecl)],
+    facts: FactSet,
+    values: &[(&str, SettingValue)],
+) -> Result<SettingsRegistry, SettingsError> {
+    let mut builder = SettingsBuilder::new(&[], host, HostProfile::Development);
+    for (module, set) in sets {
+        builder.add_set(ModuleName(module), set)?;
+    }
+    builder.add_facts(facts);
+    if !values.is_empty() {
+        let parsed = project_file(builder.decl_index(), values);
+        builder.add_source_file(parsed);
+    }
+    builder.freeze().map(|(registry, _)| registry)
 }
 
 /// The effective common value of `name` in `registry`; `None` when no setting has that name
