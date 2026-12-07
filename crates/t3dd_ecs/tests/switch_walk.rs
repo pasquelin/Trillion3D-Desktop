@@ -11,9 +11,6 @@ mod changed_rows;
 mod machine;
 #[path = "common/page_rules.rs"]
 mod page_rules;
-#[path = "common/type_key.rs"]
-mod type_key;
-
 #[path = "common/track.rs"]
 #[expect(
     dead_code,
@@ -34,7 +31,7 @@ use t3dd_ecs::{
 use t3dd_reflect::Reflect;
 
 use crate::changed_rows::changed;
-use crate::type_key::key;
+use t3dd_ecs::test_support::type_key;
 
 /// The result of a test that may fail on an error of the world.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -211,7 +208,7 @@ fn world_view<T: Component>(
     entities: &[EntityHandle],
     since: WorldVersion,
 ) -> Result<HashMap<EntityHandle, (bool, bool)>, EcsError> {
-    let key = key::<T>(world)?;
+    let key = type_key::<T>(world)?;
     let mut marked = HashSet::new();
     world.changed_rows(key, since).for_each(&mut |entity, _| {
         marked.insert(entity);
@@ -273,7 +270,7 @@ fn accesses_of<D: t3dd_ecs::query::RowAccess, F: RowFilter>(
 /// step (`FIRST_STEP`); whose flags were switched on before it and in it, and born in it.
 fn stepped_world() -> Result<(World, Vec<EntityHandle>), Box<dyn std::error::Error>> {
     let mut world = world()?;
-    let (lamp, flag) = (key::<Lamp>(&world)?, key::<Flag>(&world)?);
+    let (lamp, flag) = (type_key::<Lamp>(&world)?, type_key::<Flag>(&world)?);
     let mut entities = populate(&mut world, 0..ENTITIES)?;
     // Flags switched on before the step: on, and unmarked after it opens.
     for (rank, &entity) in (0_u32..).zip(&entities) {
@@ -398,8 +395,8 @@ fn switch_reads_with_the_row() -> Outcome {
 #[test]
 fn switch_of_an_absent_type_is_off() -> Outcome {
     let (mut world, entities) = stepped_world()?;
-    let lamp = key::<Lamp>(&world)?;
-    let spot = key::<Spot>(&world)?;
+    let lamp = type_key::<Lamp>(&world)?;
+    let spot = type_key::<Spot>(&world)?;
     // The spots alone arrived in the step too: their rows are marked, their lamp is not.
     let since = WorldVersion(FIRST_STEP);
     let without: Vec<EntityHandle> = (0_u32..)
@@ -464,7 +461,7 @@ fn switch_of_an_absent_type_is_off() -> Outcome {
 #[test]
 fn switch_shares_the_block_of_its_filter() -> Outcome {
     let (mut world, entities) = stepped_world()?;
-    let (lamp, spot) = (key::<Lamp>(&world)?, key::<Spot>(&world)?);
+    let (lamp, spot) = (type_key::<Lamp>(&world)?, type_key::<Spot>(&world)?);
     let since = WorldVersion(FIRST_STEP);
     let lamps = world_view::<Lamp>(&world, &entities, since)?;
     // A filter on the type the access sets: no store of its own, one access of the type.
@@ -514,7 +511,7 @@ fn switch_shares_the_block_of_its_filter() -> Outcome {
 #[test]
 fn switch_mut_marks_once() -> Outcome {
     let mut world = world()?;
-    let lamp = key::<Lamp>(&world)?;
+    let lamp = type_key::<Lamp>(&world)?;
     let entities = populate(&mut world, 0..ENTITIES)?;
     let mut flip = QueryState::<SwitchMut<Lamp>>::new(world.types())?;
     open(&mut world, FIRST_STEP)?;
@@ -581,7 +578,7 @@ fn switch_mut_marks_once() -> Outcome {
 #[test]
 fn switch_accesses_are_read_and_write() -> Outcome {
     let world = world()?;
-    let (lamp, spot) = (key::<Lamp>(&world)?, key::<Spot>(&world)?);
+    let (lamp, spot) = (type_key::<Lamp>(&world)?, type_key::<Spot>(&world)?);
     let read = QueryState::<Switch<Lamp>>::new(world.types())?;
     assert_eq!(accesses_of(&read), [(lamp, AccessMode::Read)]);
     let write = QueryState::<(SwitchMut<Lamp>, &Spot)>::new(world.types())?;

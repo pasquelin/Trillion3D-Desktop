@@ -11,7 +11,8 @@
 //! hotter machine shows it.
 
 use crate::stats;
-use crate::{NS_PER_SECOND, class, load, nanos, thread_cpu};
+use crate::{NS_PER_SECOND, class, load, thread_cpu};
+use bench_runner::whole_nanos;
 use bench_runner::{Gap, ParamsReader, SplitMix64};
 use serde_json::{Value, json};
 use spin_sleep::{SpinSleeper, SpinStrategy};
@@ -78,7 +79,7 @@ fn until(target: Instant, tally: &mut Tally, mut call: impl FnMut(Instant, Durat
         now = Instant::now();
         if now < target {
             tally.early += 1;
-            tally.earliness.push(nanos(target - now));
+            tally.earliness.push(whole_nanos(target - now));
         }
     }
     now
@@ -146,8 +147,8 @@ impl Series {
             "early_returns": self.tally.early,
             "earliness_ns": stats::durations(&mut self.tally.earliness),
             "calls": self.tally.calls,
-            "thread_cpu_ns": nanos(self.cpu),
-            "wall_ns": nanos(self.wall),
+            "thread_cpu_ns": whole_nanos(self.cpu),
+            "wall_ns": whole_nanos(self.wall),
             "cpu_share_of_a_core": if wall > 0.0 { self.cpu.as_secs_f64() / wall } else { 0.0 },
             "spin_share": if spins && wall > 0.0 { json!(self.tally.spin.as_secs_f64() / wall) } else { Value::Null },
         });
@@ -347,7 +348,7 @@ fn relative_chunk(
         let deadline = Instant::now() + d;
         let back = wait(form, deadline, woken, &mut s.tally);
         s.lateness
-            .push(nanos(back.saturating_duration_since(deadline)));
+            .push(whole_nanos(back.saturating_duration_since(deadline)));
     }
     s.wall += start.elapsed();
     s.cpu += thread_cpu()?.saturating_sub(cpu);
@@ -381,7 +382,7 @@ fn grid_series(
         let deadline = t0 + Duration::from_nanos(grid_offset_ns(n, hz));
         let back = wait(form, deadline, woken, &mut s.tally);
         s.lateness
-            .push(nanos(back.saturating_duration_since(deadline)));
+            .push(whole_nanos(back.saturating_duration_since(deadline)));
     }
     s.wall = t0.elapsed();
     s.cpu = thread_cpu()?.saturating_sub(cpu);

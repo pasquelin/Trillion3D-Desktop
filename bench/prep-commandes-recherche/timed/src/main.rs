@@ -13,7 +13,8 @@
 //! `catalogue` (pairs of a name and a text), `synonyms` (the text of the table, or `null`),
 //! `series` (`id`, `synonyms`).
 
-use prep_commandes_probe::{Args, Series, describe, nanos, write_output};
+use bench_runner::whole_nanos;
+use prep_commandes_probe::{Args, Series, describe, write_output};
 use prep_commandes_recherche_ranking::{Bm25, Document, Fingerprint, Index, Searcher, Synonyms};
 use serde_json::{Value, json};
 use std::hint::black_box;
@@ -177,7 +178,7 @@ fn time_series(
         for query in &workload.queries {
             let started = Instant::now();
             black_box(searcher.search(black_box(query)));
-            samples.push(nanos(started.elapsed()));
+            samples.push(whole_nanos(started.elapsed()));
         }
     }
     Series::new(plan.id.clone())

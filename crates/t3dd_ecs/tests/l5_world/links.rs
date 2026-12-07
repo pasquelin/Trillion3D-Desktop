@@ -13,8 +13,8 @@ use t3dd_ecs::{
 use crate::apply::deferred_world;
 use crate::script::Census;
 use crate::support::{
-    Bundle, CHUNK_SIZES, ChildOf, Holds, MOODY, Mood, Outcome, PartOf, Remembers, WARM_ROUNDS, key,
-    steady_allocations,
+    Bundle, CHUNK_SIZES, ChildOf, Holds, MOODY, Mood, Outcome, PartOf, Remembers, WARM_ROUNDS,
+    steady_allocations, type_key,
 };
 
 /// The records an observer saw, in their order: the kind and the entity of each.
@@ -51,7 +51,7 @@ fn targets_of<L: t3dd_ecs::Component>(
     source: EntityHandle,
 ) -> Result<Vec<EntityHandle>, EcsError> {
     let mut targets = Vec::new();
-    world.for_each_target(key::<L>(world)?, source, &mut |target, _| {
+    world.for_each_target(type_key::<L>(world)?, source, &mut |target, _| {
         targets.push(target)
     })?;
     Ok(targets)
@@ -63,7 +63,7 @@ fn sources_of<L: t3dd_ecs::Component>(
     target: EntityHandle,
 ) -> Result<Vec<EntityHandle>, EcsError> {
     let mut sources = Vec::new();
-    world.for_each_source(key::<L>(world)?, target, &mut |source, _| {
+    world.for_each_source(type_key::<L>(world)?, target, &mut |source, _| {
         sources.push(source)
     })?;
     Ok(sources)
@@ -292,7 +292,7 @@ fn a_destruction_cleans_its_links_in_the_order_of_their_names_and_its_keyed_valu
     assert_eq!(world.status()?.links, 1);
     // Its keyed value went with it; the other stays.
     assert_eq!(world.status()?.keyed_values, 1);
-    assert!(world.has(held, key::<Mood>(&world)?)?);
+    assert!(world.has(held, type_key::<Mood>(&world)?)?);
     Ok(())
 }
 
@@ -349,7 +349,7 @@ fn a_keyed_value_created_after_a_destruction_goes_with_its_entity() -> Outcome {
 fn a_link_made_at_once_between_two_applications_is_cleaned_by_the_next() -> Outcome {
     let (mut world, census, writer, [first, target, part]) = three_plain()?;
     deferred(&mut world, writer, &mut |deferred| deferred.destroy(first))?;
-    world.relate_now(key::<PartOf>(&world)?, part, target, &PartOf)?;
+    world.relate_now(type_key::<PartOf>(&world)?, part, target, &PartOf)?;
     deferred(&mut world, writer, &mut |deferred| deferred.destroy(target))?;
     assert!(census.live().is_empty());
     Ok(())
@@ -437,7 +437,7 @@ fn cascade_allocates_nothing(destroy: &mut Destroyer<'_>) -> Outcome {
 fn ordered_relation_keeps_sibling_order() -> Outcome {
     let (mut world, _, writers) = deferred_world(CHUNK_SIZES[0], 1, 2)?;
     let parent = world.create_now(&mut Bundle::at(0.0))?;
-    let child_of = key::<ChildOf>(&world)?;
+    let child_of = type_key::<ChildOf>(&world)?;
     // Children created and linked in two blocks, their keys of order out of the order of
     // their creation.
     let orders = [[50, 10, 40], [30, 20, 60]];
@@ -499,12 +499,12 @@ fn a_link_to_a_pending_entity_is_made_once_it_exists() -> Outcome {
     })?;
     let live = census.live();
     let mut held = Vec::new();
-    world.for_each_target(key::<Holds>(&world)?, holder, &mut |target, _| {
+    world.for_each_target(type_key::<Holds>(&world)?, holder, &mut |target, _| {
         held.push(target)
     })?;
     assert_eq!(held, [live[1]]);
     let mut holders = Vec::new();
-    world.for_each_source(key::<Holds>(&world)?, holder, &mut |source, _| {
+    world.for_each_source(type_key::<Holds>(&world)?, holder, &mut |source, _| {
         holders.push(source)
     })?;
     assert_eq!(holders, [live[2]]);
@@ -512,7 +512,7 @@ fn a_link_to_a_pending_entity_is_made_once_it_exists() -> Outcome {
         deferred.unrelate::<Holds>(holder, live[1]);
     })?;
     held.clear();
-    world.for_each_target(key::<Holds>(&world)?, holder, &mut |target, _| {
+    world.for_each_target(type_key::<Holds>(&world)?, holder, &mut |target, _| {
         held.push(target)
     })?;
     assert!(held.is_empty());

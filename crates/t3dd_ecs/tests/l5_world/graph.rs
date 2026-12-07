@@ -589,7 +589,7 @@ fn trimmed_after(
     by_nodes: bool,
 ) -> Result<(u64, u64), Box<dyn std::error::Error>> {
     let mut world = emptied_world_of(&crate::support::rules(CHUNK_SIZES[0]), false)?;
-    let position = crate::support::key::<crate::support::Position>(&world)?;
+    let position = crate::support::type_key::<crate::support::Position>(&world)?;
     if promised > 0 {
         world.reserve_rows(&[position], promised, None)?;
     }

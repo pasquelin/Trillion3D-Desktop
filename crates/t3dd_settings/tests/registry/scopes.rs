@@ -4,22 +4,19 @@
 use t3dd_base::{HostProfile, TrackId};
 use t3dd_settings::{
     Address, CommandLineSetting, EntryValue, FactSet, FactValue, FileLayer, PublishTarget, Refusal,
-    ReplyOutcome, SettingValue, SettingsPublisher, TrackName, UserProfileId, codes,
+    ReplyOutcome, SettingValue, SettingsPublisher, TrackName, codes,
 };
 
-use crate::sets::{ACCESS_SET, FRAME_SET, SHADOW_SET, key as name_key};
+use crate::sets::{ACCESS_SET, FRAME_SET, SHADOW_SET};
 use crate::{builder, file, freeze, key, prepared, registry_with, run, set, value, write};
-
-fn track(raw: u16) -> TrackId {
-    TrackId::from_raw(raw)
-}
+use t3dd_settings::test_support::{name_key, user_profile};
 
 #[test]
 fn track_setting_differs_per_track() {
     let mut registry = freeze(builder(HostProfile::Development));
     let cascades = key(&registry, "shadow.cascades");
-    let mut main = registry.track_born(track(0), Some(name_key("main")), None);
-    let mut preview = registry.track_born(track(1), Some(name_key("preview")), None);
+    let mut main = registry.track_born(TrackId::from_raw(0), Some(name_key("main")), None);
+    let mut preview = registry.track_born(TrackId::from_raw(1), Some(name_key("preview")), None);
     let (_, version, _) = run(
         &mut registry,
         vec![
@@ -41,11 +38,17 @@ fn track_setting_differs_per_track() {
         Some(&SettingValue::Unsigned(6))
     );
     assert_eq!(
-        registry.effective(cascades, Address::Track(TrackName::Id(track(1)))),
+        registry.effective(
+            cascades,
+            Address::Track(TrackName::Id(TrackId::from_raw(1)))
+        ),
         Some(&SettingValue::Unsigned(6))
     );
     // Each world applies its own buffer, at its own step.
-    for (target, copies, expected) in [(track(0), &mut main, 2_u8), (track(1), &mut preview, 6)] {
+    for (target, copies, expected) in [
+        (TrackId::from_raw(0), &mut main, 2_u8),
+        (TrackId::from_raw(1), &mut preview, 6),
+    ] {
         let Some(mut delta) = version.take_delta(PublishTarget::Track(target)) else {
             panic!("a buffer for {target}");
         };
@@ -68,7 +71,7 @@ fn track_setting_differs_per_track() {
 #[test]
 fn track_addresses_refused_when_wrong() {
     let mut registry = freeze(builder(HostProfile::Development));
-    registry.track_born(track(0), Some(name_key("main")), None);
+    registry.track_born(TrackId::from_raw(0), Some(name_key("main")), None);
     assert!(matches!(
         write(
             &mut registry,
@@ -93,16 +96,16 @@ fn global_setting_refused_from_scene() {
     let index = registry.decl_index().clone();
     let scene = file(
         &index,
-        FileLayer::Scene(track(0)),
+        FileLayer::Scene(TrackId::from_raw(0)),
         "scenes/main.scene",
         &[
             ("shadow.softness", SettingValue::Float(0.25)),
             ("shadow.cascades", SettingValue::Unsigned(3)),
         ],
     );
-    registry.track_born(track(0), None, Some(*prepared(scene)));
+    registry.track_born(TrackId::from_raw(0), None, Some(*prepared(scene)));
     let cascades = key(&registry, "shadow.cascades");
-    let world = Address::Track(TrackName::Id(track(0)));
+    let world = Address::Track(TrackName::Id(TrackId::from_raw(0)));
     assert_eq!(
         registry.effective(cascades, world),
         Some(&SettingValue::Unsigned(3))
@@ -114,7 +117,7 @@ fn global_setting_refused_from_scene() {
     // A scene table swapped in later reports the refused entry and applies the rest.
     let scene = file(
         &index,
-        FileLayer::Scene(track(0)),
+        FileLayer::Scene(TrackId::from_raw(0)),
         "scenes/main.scene",
         &[
             ("shadow.softness", SettingValue::Float(0.25)),
@@ -141,7 +144,7 @@ fn global_setting_refused_from_scene() {
     // A setting per world whose sources leave the scene out is refused from it.
     let scene = file(
         &index,
-        FileLayer::Scene(track(0)),
+        FileLayer::Scene(TrackId::from_raw(0)),
         "scenes/main.scene",
         &[(
             "kit.steps",
@@ -169,9 +172,9 @@ fn command_line_entry_waits_for_its_track() {
         argument: 1,
     }]);
     let mut registry = freeze(second);
-    registry.track_born(track(3), Some(name_key("preview")), None);
+    registry.track_born(TrackId::from_raw(3), Some(name_key("preview")), None);
     let cascades = key(&registry, "shadow.cascades");
-    let world = Address::Track(TrackName::Id(track(3)));
+    let world = Address::Track(TrackName::Id(TrackId::from_raw(3)));
     assert_eq!(
         registry.effective(cascades, world),
         Some(&SettingValue::Unsigned(7))
@@ -317,16 +320,12 @@ fn unknown_output_address_refused() {
     ));
 }
 
-fn profile(name: &str) -> UserProfileId {
-    UserProfileId(name_key(name))
-}
-
 #[test]
 fn user_scope_resolves_per_profile() {
     let mut registry = freeze(builder(HostProfile::Development));
     let scale = key(&registry, "ui_access.text_scale");
-    registry.user_born(profile("p1"), None);
-    registry.user_born(profile("p2"), None);
+    registry.user_born(user_profile("p1"), None);
+    registry.user_born(user_profile("p2"), None);
     assert!(
         write(
             &mut registry,
@@ -344,11 +343,11 @@ fn user_scope_resolves_per_profile() {
         .is_ok()
     );
     assert_eq!(
-        registry.effective(scale, Address::User(profile("p1"))),
+        registry.effective(scale, Address::User(user_profile("p1"))),
         Some(&SettingValue::Float(1.25))
     );
     assert_eq!(
-        registry.effective(scale, Address::User(profile("p2"))),
+        registry.effective(scale, Address::User(user_profile("p2"))),
         Some(&SettingValue::Float(2.0))
     );
     let Some(provenance) = registry.provenance(scale, Address::Common) else {
@@ -372,7 +371,7 @@ fn user_profile_starts_from_platform_facts() {
             .with("platform.a11y.high_contrast", FactValue::Bool(true)),
     );
     let scale = key(&registry, "ui_access.text_scale");
-    let Ok((copies, written)) = registry.user_create(profile("player")) else {
+    let Ok((copies, written)) = registry.user_create(user_profile("player")) else {
         panic!("a new profile is created");
     };
     assert_eq!(written.len(), 2);
@@ -391,7 +390,7 @@ fn user_profile_starts_from_platform_facts() {
         vec![t3dd_settings::SettingsEntry::Facts(facts)],
         0,
     );
-    let person = Address::User(profile("player"));
+    let person = Address::User(user_profile("player"));
     assert_eq!(
         registry.effective(scale, person),
         Some(&SettingValue::Float(1.5))
@@ -403,9 +402,9 @@ fn user_profile_starts_from_platform_facts() {
         Some(t3dd_settings::Source::User)
     );
     // A profile made afterwards starts from the new fact.
-    assert!(registry.user_create(profile("guest")).is_ok());
+    assert!(registry.user_create(user_profile("guest")).is_ok());
     assert_eq!(
-        registry.effective(scale, Address::User(profile("guest"))),
+        registry.effective(scale, Address::User(user_profile("guest"))),
         Some(&SettingValue::Float(1.0))
     );
 }
@@ -413,7 +412,7 @@ fn user_profile_starts_from_platform_facts() {
 #[test]
 fn unknown_user_address_refused() {
     let mut registry = freeze(builder(HostProfile::Development));
-    registry.user_born(profile("p1"), None);
+    registry.user_born(user_profile("p1"), None);
     assert!(matches!(
         write(
             &mut registry,
@@ -435,12 +434,15 @@ fn unknown_user_address_refused() {
 #[test]
 fn removed_contexts_go() {
     let mut registry = freeze(builder(HostProfile::Development));
-    registry.track_born(track(0), Some(name_key("main")), None);
-    registry.track_born(track(1), Some(name_key("preview")), None);
-    registry.track_removed(track(0));
+    registry.track_born(TrackId::from_raw(0), Some(name_key("main")), None);
+    registry.track_born(TrackId::from_raw(1), Some(name_key("preview")), None);
+    registry.track_removed(TrackId::from_raw(0));
     let cascades = key(&registry, "shadow.cascades");
     assert_eq!(
-        registry.effective(cascades, Address::Track(TrackName::Id(track(0)))),
+        registry.effective(
+            cascades,
+            Address::Track(TrackName::Id(TrackId::from_raw(0)))
+        ),
         None
     );
     assert!(
@@ -452,7 +454,10 @@ fn removed_contexts_go() {
         .is_ok()
     );
     assert_eq!(
-        registry.effective(cascades, Address::Track(TrackName::Id(track(1)))),
+        registry.effective(
+            cascades,
+            Address::Track(TrackName::Id(TrackId::from_raw(1)))
+        ),
         Some(&SettingValue::Unsigned(5))
     );
     registry.output_born(name_key("wall"));
@@ -470,8 +475,8 @@ fn removed_contexts_go() {
         ),
         Err(Refusal::UnknownOutput)
     ));
-    registry.user_born(profile("p1"), None);
-    registry.user_removed(profile("p1"));
+    registry.user_born(user_profile("p1"), None);
+    registry.user_removed(user_profile("p1"));
     assert!(matches!(
         write(
             &mut registry,
@@ -486,9 +491,9 @@ fn removed_contexts_go() {
 fn a_user_profile_is_created_once() {
     let mut registry =
         registry_with(FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.5)));
-    assert!(registry.user_create(profile("player")).is_ok());
+    assert!(registry.user_create(user_profile("player")).is_ok());
     let scale = key(&registry, "ui_access.text_scale");
-    let person = Address::User(profile("player"));
+    let person = Address::User(user_profile("player"));
     let before = registry.effective(scale, person).cloned();
     // The fact changes, then the profile is created again: refused, its values kept.
     let facts = FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.0));
@@ -497,7 +502,7 @@ fn a_user_profile_is_created_once() {
         vec![t3dd_settings::SettingsEntry::Facts(facts)],
         0,
     );
-    let Err(error) = registry.user_create(profile("player")) else {
+    let Err(error) = registry.user_create(user_profile("player")) else {
         panic!("a live profile is not created again");
     };
     assert_eq!(error.code(), Some(codes::USER_PROFILE_EXISTS));
@@ -511,19 +516,19 @@ fn outputs_and_profiles_copy_only_their_sets() {
     let output = registry.output_born(name_key("wall"));
     assert!(output.get(&FRAME_SET).is_some());
     assert!(output.get(&SHADOW_SET).is_none());
-    let person = registry.user_born(profile("p1"), None);
+    let person = registry.user_born(user_profile("p1"), None);
     assert!(person.get(&ACCESS_SET).is_some());
     assert!(person.get(&SHADOW_SET).is_none());
-    let world = registry.track_born(track(0), None, None);
+    let world = registry.track_born(TrackId::from_raw(0), None, None);
     assert!(world.get(&SHADOW_SET).is_some() && world.get(&ACCESS_SET).is_some());
 }
 
 #[test]
 fn a_world_reads_the_new_common_value_of_its_set() {
     let mut registry = freeze(builder(HostProfile::Development));
-    registry.track_born(track(0), None, None);
+    registry.track_born(TrackId::from_raw(0), None, None);
     assert!(write(&mut registry, "shadow.softness", SettingValue::Float(0.75)).is_ok());
-    let Some(current) = registry.current(&SHADOW_SET, Some(track(0))) else {
+    let Some(current) = registry.current(&SHADOW_SET, Some(TrackId::from_raw(0))) else {
         panic!("the shadows of the world");
     };
     assert_eq!(
@@ -536,7 +541,7 @@ fn a_world_reads_the_new_common_value_of_its_set() {
 fn a_profile_file_poses_only_settings_per_user() {
     let mut registry = freeze(builder(HostProfile::Development));
     let index = registry.decl_index().clone();
-    let person = profile("p1");
+    let person = user_profile("p1");
     let own = file(
         &index,
         FileLayer::UserProfile(person),

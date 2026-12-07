@@ -26,7 +26,7 @@ mod settings;
 mod span;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, Stop, TimedBuild, VariantOutput, machine_cpu, output_of, text_in,
+    Bench, Context, CpuLevel, Stop, TimedBuild, TimedProgram, VariantOutput, output_of,
 };
 use serde_json::{Map, Value, json};
 use settings::Settings;
@@ -178,68 +178,16 @@ impl Bench for PrepTime {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let timed = context.root.join(TIMED);
-        let metadata = text_in(
-            &timed,
-            "cargo",
-            &["metadata", "--format-version", "1", "--locked"],
+        self.built.build_at_machine_level(
+            &TimedProgram {
+                bench: "prep-temps-rationnel",
+                folder: context.root.join(TIMED),
+                recorded_packages: &RECORDED_PACKAGES,
+                build_args,
+                program: (program(&context.root), TIMED_PROGRAM),
+            },
+            &context.raw,
         )
-        .map_err(Stop::Failed)?;
-        let metadata = bench_runner::json_of("cargo metadata", &metadata)?;
-        let mut versions: Vec<Value> = metadata["packages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| {
-                p["name"]
-                    .as_str()
-                    .is_some_and(|n| RECORDED_PACKAGES.contains(&n))
-            })
-            .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
-            .collect();
-        versions.sort_by_key(|v| v.to_string());
-        self.built.versions = json!(versions);
-        let cpu = machine_cpu(&timed).map_err(Stop::Failed)?;
-        self.built.toolchain = json!({
-            "rustc": cpu.version,
-            "cargo": text_in(&timed, "cargo", &["-V"]).map_err(Stop::Failed)?,
-        });
-        eprintln!(
-            "prep-temps-rationnel: building the timed program for {} at the CPU level of the \
-             machine, {}",
-            cpu.host, cpu.level
-        );
-        output_of(
-            "cargo",
-            Command::new("cargo")
-                .args(build_args(&cpu))
-                .current_dir(&timed),
-        )
-        .map_err(|e| Stop::Failed(format!("the build failed: {e}")))?;
-        let described = output_of(
-            TIMED_PROGRAM,
-            Command::new(program(&context.root)).arg("--describe"),
-        )
-        .map_err(Stop::Failed)?;
-        let compiled = bench_runner::json_of("--describe", &described)?;
-        if let Err(why) = cpu.check_release_described(&compiled) {
-            return Err(Stop::Failed(format!(
-                "the build is not the one asked for (host {}, level {}): {why}; it was compiled \
-                 for {compiled}",
-                cpu.host, cpu.level
-            )));
-        }
-        // Said, not refused: on a machine whose level is the default, the build is right.
-        if cpu.described_differing_from_default(&compiled).is_empty() {
-            eprintln!(
-                "prep-temps-rationnel: the check cannot tell native (the level {} plus its gap) \
-                 from the default: no reported feature differs",
-                cpu.level
-            );
-        }
-        self.built.compiled = compiled;
-        self.built.cpu = Some(cpu);
-        Ok(())
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {

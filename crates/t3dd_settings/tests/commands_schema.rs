@@ -12,6 +12,7 @@ use t3dd_math::Vec3;
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{SettingsCatalog, declare_sets};
 use t3dd_settings::file::{FORMAT, FileLimits, parse_player_file};
+use t3dd_settings::test_support::{name_key, setting_key};
 use t3dd_settings::{
     FactView, FileLayer, FileOrigin, KeyedSetting, Lookup, SettingChoice, SettingKey, SettingList,
     SettingTarget, SettingValue, Settings, SettingsBuilder, SettingsRegistry, Source,
@@ -152,10 +153,7 @@ const LEAD_STAGE: NameKey = match NameKey::new("main") {
 
 /// The keys of `probe_kinds`.
 fn probe_kinds() -> [NameKey; 2] {
-    ["sun", "spot"].map(|text| match NameKey::new(text) {
-        Ok(key) => key,
-        Err(error) => panic!("{text} is a key: {error:?}"),
-    })
+    ["sun", "spot"].map(name_key)
 }
 
 /// A registry of `profile` with the present declarations and, with `probe`, the probe set.
@@ -190,14 +188,6 @@ fn registry_knowing(
     match builder.freeze() {
         Ok((registry, _)) => registry,
         Err(error) => panic!("the registry freezes: {error}"),
-    }
-}
-
-/// The key of `name`, declared.
-fn key(index: &t3dd_settings::DeclIndex, name: &str) -> t3dd_settings::SettingKey {
-    match index.lookup(name) {
-        Lookup::Found { key, .. } => key,
-        other => panic!("{name}: {other:?}"),
     }
 }
 
@@ -370,10 +360,7 @@ fn limits_file(
     for (name, least) in limits {
         text.push_str(&format!("{} = {{ min = {least} }}\n", Value::from(*name)));
     }
-    let platform = match NameKey::new("probe") {
-        Ok(platform) => platform,
-        Err(error) => panic!("probe is a key: {error:?}"),
-    };
+    let platform = name_key("probe");
     project_file(
         &text,
         FileOrigin {
@@ -885,17 +872,17 @@ fn written_author_file(index: &t3dd_settings::DeclIndex) -> Option<(String, Valu
         .iter()
         .map(|(name, value)| FileEdit::Set {
             section: FileSection::Values,
-            key: key(index, name),
+            key: setting_key(index, name),
             value: EntryValue::Value(value.clone()),
         })
         .collect();
     edits.push(FileEdit::Set {
         section: FileSection::Values,
-        key: key(index, "probe.workers"),
+        key: setting_key(index, "probe.workers"),
         value: EntryValue::Auto,
     });
     edits.push(FileEdit::SetLimit {
-        key: key(index, "probe.count"),
+        key: setting_key(index, "probe.count"),
         min: Some(SettingValue::Unsigned(2)),
         max: Some(SettingValue::Unsigned(32)),
     });
@@ -955,7 +942,7 @@ fn schema_file_validates_all_shipped_files() {
     .iter()
     .map(|(name, value)| {
         (
-            key(index, name),
+            setting_key(index, name),
             SourceEntry {
                 value: EntryValue::Value(value.clone()),
                 origin: ValueOrigin::Code,
@@ -1251,10 +1238,7 @@ fn a_name_key_goes_round_and_refuses_what_is_no_key() {
         path: Box::from("probe"),
         content: ContentHash::of(b""),
     };
-    let side = match NameKey::new("side_b") {
-        Ok(key) => key,
-        Err(error) => panic!("side_b is a key: {error:?}"),
-    };
+    let side = name_key("side_b");
     // By a file of the player, in JSON: a text, read back as the key, kept in place.
     let text = file_of("probe.stage", &json!("side_b"), false, Place::Values).to_string();
     let (parsed, _) = parse_player_file(

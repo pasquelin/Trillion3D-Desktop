@@ -186,11 +186,6 @@ fn store_nodes(
         .collect()
 }
 
-/// The fault of an error of the world.
-fn fault(error: EcsError) -> TaskFault {
-    TaskFault { code: error.code() }
-}
-
 /// The world of the owned input of a run, checked against the world the node was compiled
 /// for.
 fn world_of(input: &mut dyn RunInput, world: WorldId) -> Result<&mut World, TaskFault> {
@@ -238,7 +233,7 @@ fn enter(world: &mut World, ctx: &TaskContext<'_>) -> Result<(), TaskFault> {
     if world.step().is_some() {
         world
             .enter_node(WorldVersion(ctx.version()))
-            .map_err(fault)?;
+            .map_err(EcsError::fault)?;
     }
     Ok(())
 }
@@ -266,7 +261,7 @@ impl ExclusiveTask for PlanNode {
     ) -> Result<ExclusiveOutcome, TaskFault> {
         let world = world_of(input, self.world)?;
         enter(world, ctx)?;
-        world.plan_application().map_err(fault)?;
+        world.plan_application().map_err(EcsError::fault)?;
         Ok(ExclusiveOutcome::Continue)
     }
 
@@ -293,7 +288,7 @@ impl ExclusiveTask for EntitiesNode {
     ) -> Result<ExclusiveOutcome, TaskFault> {
         let world = world_of(input, self.world)?;
         enter(world, ctx)?;
-        world.finish_application().map_err(fault)?;
+        world.finish_application().map_err(EcsError::fault)?;
         Ok(ExclusiveOutcome::Continue)
     }
 }
@@ -325,7 +320,7 @@ impl FrameTask for StoreNode {
         let share = self.share.as_ref().ok_or(TaskFault {
             code: codes::NODE_NOT_BOUND,
         })?;
-        share.cells.replay_store(self.key).map_err(fault)
+        share.cells.replay_store(self.key).map_err(EcsError::fault)
     }
 
     fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
@@ -387,7 +382,7 @@ impl FrameTask for TrimNode {
             .cells
             .stores
             .trim_store(self.key, keep)
-            .map_err(fault)?;
+            .map_err(EcsError::fault)?;
         share
             .cells
             .trimmed_by_nodes

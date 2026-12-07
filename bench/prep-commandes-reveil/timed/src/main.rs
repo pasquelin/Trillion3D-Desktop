@@ -21,9 +21,8 @@
 mod idle;
 mod wake;
 
-use prep_commandes_probe::{
-    Allocations, Args, Load, Series, allocations, nanos, set_class, write_output,
-};
+use bench_runner::whole_nanos;
+use prep_commandes_probe::{Allocations, Args, Load, Series, allocations, set_class, write_output};
 use serde_json::{Value, json};
 use std::process::ExitCode;
 use std::sync::Barrier;
@@ -230,7 +229,7 @@ impl Plan {
         let (mut late, mut unseen, mut refused) = (0u64, 0u64, 0u64);
         let mut before = None;
         let total = self.wakes + self.warmup;
-        let period = nanos(Duration::from_secs(1)) / rate.max(1);
+        let period = whole_nanos(Duration::from_secs(1)) / rate.max(1);
         let slot_time = |start: Instant, slot: u64| start + Duration::from_nanos(period * slot);
         shared.wait_ready(&started.thread, self.ack_timeout)?;
         let start = Instant::now();
@@ -248,7 +247,7 @@ impl Plan {
             }
             // A boundary passed before the waker reaches it (the previous wake's call, or the
             // sleep, overran it) is skipped: the wake goes to the next one, late.
-            let (ahead, missed) = slot_ahead(slot + 1, nanos(start.elapsed()), period);
+            let (ahead, missed) = slot_ahead(slot + 1, whole_nanos(start.elapsed()), period);
             slot = ahead;
             let mut is_late = missed;
             sleep_to(slot);
@@ -260,7 +259,7 @@ impl Plan {
                     unseen += u64::from(number - 1 > self.warmup);
                 }
                 is_late = true;
-                slot = slot_ahead(slot, nanos(start.elapsed()), period).0;
+                slot = slot_ahead(slot, whole_nanos(start.elapsed()), period).0;
                 sleep_to(slot);
             }
             late += u64::from(timed && is_late);
@@ -325,7 +324,7 @@ impl Plan {
                                 for _ in 0..block {
                                     no += u64::from(!waker.wake());
                                 }
-                                let ns = nanos(begin.elapsed());
+                                let ns = whole_nanos(begin.elapsed());
                                 if no == 0 {
                                     given.push(ns);
                                 } else {
@@ -420,7 +419,7 @@ fn issue_then_call(issue: impl FnOnce(Instant), call: impl FnOnce() -> bool) -> 
     issue(Instant::now());
     let begin = Instant::now();
     let given = call();
-    (given, nanos(begin.elapsed()))
+    (given, whole_nanos(begin.elapsed()))
 }
 
 /// One wake of T, which has no call: its issue (the time and the number written for the
@@ -430,7 +429,7 @@ fn issue_then_call(issue: impl FnOnce(Instant), call: impl FnOnce() -> bool) -> 
 fn issue_timed(issue: impl FnOnce(Instant)) -> (bool, u64) {
     let begin = Instant::now();
     issue(begin);
-    (true, nanos(begin.elapsed()))
+    (true, whole_nanos(begin.elapsed()))
 }
 
 /// The slot a wake goes to, `elapsed` ns after the first boundary's origin, slots `period` ns
@@ -554,7 +553,7 @@ mod tests {
             },
         );
         assert!(given);
-        assert!(cost < nanos(Duration::from_millis(10)), "{cost} ns");
+        assert!(cost < whole_nanos(Duration::from_millis(10)), "{cost} ns");
         assert!(issued_at.zip(called_at).is_some_and(|(i, c)| i <= c));
     }
 
@@ -569,7 +568,7 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         });
         assert!(given);
-        assert!(cost >= nanos(Duration::from_millis(20)), "{cost} ns");
+        assert!(cost >= whole_nanos(Duration::from_millis(20)), "{cost} ns");
         assert!(issued_at.is_some_and(|at| at >= before));
         assert!(wake::Waker::Poll.is_issue_alone());
         assert!(!wake::Waker::Unpark(thread::current()).is_issue_alone());

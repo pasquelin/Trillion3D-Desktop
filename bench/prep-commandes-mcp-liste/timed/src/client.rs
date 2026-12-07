@@ -16,7 +16,8 @@
 
 use crate::catalog::{self, ECHO, PROTOCOL};
 use crate::server::SERVERS;
-use prep_commandes_probe::{Args, Series, Spawned, nanos, write_output};
+use bench_runner::whole_nanos;
+use prep_commandes_probe::{Args, Series, Spawned, write_output};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -277,7 +278,7 @@ impl Plan {
                 link.prepare(method, name, body.as_bytes());
                 let start = Instant::now();
                 let total = link.exchange()?;
-                sum_ns += nanos(start.elapsed());
+                sum_ns += whole_nanos(start.elapsed());
                 sum_bytes += total;
                 timed.requests += 1;
                 let answer = link.answer();

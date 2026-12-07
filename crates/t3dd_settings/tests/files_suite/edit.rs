@@ -2,12 +2,13 @@
 //! lot L3, second pass): the comments and the order of the author kept, one line per change,
 //! TOML 1.0 written, three versions merged by name of setting.
 
-use crate::common::{SCHEMA, index, key, name, platform, project, setting};
+use crate::common::{SCHEMA, index, platform, project};
 use t3dd_base::Rate;
 use t3dd_settings::file::{
     FileEdit, FileSection, edit_settings_file, merge_conflicts, merge3, new_settings_file,
     schema_directive,
 };
+use t3dd_settings::test_support::{interned, name_key, setting_key};
 use t3dd_settings::{ConditionTest, EntryValue, FactValue, SettingValue};
 
 /// A file of the project as an author writes it.
@@ -38,8 +39,8 @@ fn changed_lines(before: &str, after: &str) -> Vec<String> {
 #[test]
 fn edit_keeps_comments_and_order() {
     let index = index();
-    let cascades = setting(&index, "shadow.cascades");
-    let distance = setting(&index, "shadow.distance");
+    let cascades = setting_key(&index, "shadow.cascades");
+    let distance = setting_key(&index, "shadow.distance");
     let edited = edit_settings_file(
         AUTHOR,
         &[FileEdit::Set {
@@ -87,7 +88,7 @@ fn edit_keeps_comments_and_order() {
     ] {
         let edits = [FileEdit::Set {
             section: FileSection::Values,
-            key: setting(&index, name),
+            key: setting_key(&index, name),
             value: EntryValue::Value(value),
         }];
         let Ok(edited) = edit_settings_file(AUTHOR, &edits, &index) else {
@@ -146,21 +147,21 @@ format = "t3dd.settings.v1"
 "#
     );
     // A profile, its links and the order of the platforms.
-    let small = key("small");
+    let small = name_key("small");
     let Ok(more) = edit_settings_file(
         AUTHOR,
         &[
             FileEdit::Set {
                 section: FileSection::Profile {
                     selector: Box::from("shadow_budget"),
-                    name: key("tiny"),
+                    name: name_key("tiny"),
                 },
                 key: cascades,
                 value: EntryValue::Value(SettingValue::Unsigned(1)),
             },
             FileEdit::SetProfileLinks {
                 selector: Box::from("shadow_budget"),
-                name: key("tiny"),
+                name: name_key("tiny"),
                 extends: Some(small),
                 after: Vec::new(),
             },
@@ -196,7 +197,7 @@ os = "macos"   # the laptops
 #[test]
 fn edit_keeps_the_form_of_limits_and_conditions() {
     let index = index();
-    let atlas = setting(&index, "shadow.atlas_size");
+    let atlas = setting_key(&index, "shadow.atlas_size");
     let edits = [
         FileEdit::SetLimit {
             key: atlas,
@@ -208,7 +209,7 @@ fn edit_keeps_the_form_of_limits_and_conditions() {
             test: ConditionTest::Equals(FactValue::Text(Box::from("linux"))),
         },
         FileEdit::SetLimit {
-            key: setting(&index, "shadow.cascades"),
+            key: setting_key(&index, "shadow.cascades"),
             min: None,
             max: Some(SettingValue::Unsigned(2)),
         },
@@ -243,33 +244,33 @@ fn author_file_written_is_toml_1_0() {
     let edits = [
         FileEdit::Set {
             section: FileSection::Values,
-            key: setting(&index, "shadow.label"),
+            key: setting_key(&index, "shadow.label"),
             value: EntryValue::Value(control),
         },
         FileEdit::Set {
             section: FileSection::Values,
-            key: setting(&index, "shadow.cascades"),
+            key: setting_key(&index, "shadow.cascades"),
             value: EntryValue::Value(SettingValue::Unsigned(2)),
         },
         FileEdit::Set {
             section: FileSection::Values,
-            key: setting(&index, "shadow.tint"),
+            key: setting_key(&index, "shadow.tint"),
             value: EntryValue::Value(SettingValue::Vector([0.1, 0.2, 0.3, 0.0])),
         },
         FileEdit::Set {
             section: FileSection::Values,
-            key: setting(&index, "shadow.tint_space"),
+            key: setting_key(&index, "shadow.tint_space"),
             value: EntryValue::Value(t3dd_settings::SettingType::to_value(
-                &t3dd_base::ColorSpace::Named(key("studio_log")),
+                &t3dd_base::ColorSpace::Named(name_key("studio_log")),
             )),
         },
         FileEdit::Set {
             section: FileSection::Values,
-            key: setting(&index, "shadow.refresh_rate"),
+            key: setting_key(&index, "shadow.refresh_rate"),
             value: EntryValue::Value(SettingValue::Empty),
         },
         FileEdit::SetLimit {
-            key: setting(&index, "shadow.atlas_size"),
+            key: setting_key(&index, "shadow.atlas_size"),
             min: None,
             max: Some(SettingValue::Unsigned(4096)),
         },
@@ -385,7 +386,7 @@ fn author_file_written_is_toml_1_0() {
     let label = parsed
         .values
         .iter()
-        .find(|entry| entry.key == setting(&index, "shadow.label"))
+        .find(|entry| entry.key == setting_key(&index, "shadow.label"))
         .map(|entry| entry.value.clone());
     assert_eq!(
         label,
@@ -396,7 +397,7 @@ fn author_file_written_is_toml_1_0() {
     let tint = parsed
         .values
         .iter()
-        .find(|entry| entry.key == setting(&index, "shadow.tint"))
+        .find(|entry| entry.key == setting_key(&index, "shadow.tint"))
         .map(|entry| entry.value.clone());
     assert_eq!(
         tint,
@@ -481,7 +482,7 @@ fn settings_merge3_same_key_listed() {
         &merged.text,
         &[FileEdit::Set {
             section: FileSection::Values,
-            key: setting(&index, "shadow.cascades"),
+            key: setting_key(&index, "shadow.cascades"),
             value: EntryValue::Value(SettingValue::Unsigned(6)),
         }],
         &index,
@@ -561,8 +562,8 @@ fn settings_merge3_keeps_comments() {
 #[test]
 fn every_edit_settles_its_conflicts() {
     let index = index();
-    let cascades = setting(&index, "shadow.cascades");
-    let level = setting(&index, "render.shadow_level");
+    let cascades = setting_key(&index, "shadow.cascades");
+    let level = setting_key(&index, "render.shadow_level");
     let conflict = |section: &str, name: &str| {
         format!(
             "\n[[merge_conflict]]\nsection = \"{section}\"\nname = \"{name}\"\nours = \"1\"\ntheirs = \"2\"\n"
@@ -586,7 +587,7 @@ fn every_edit_settles_its_conflicts() {
             FileEdit::Set {
                 section: FileSection::Select,
                 key: level,
-                value: EntryValue::Value(SettingValue::Name(name("small"))),
+                value: EntryValue::Value(SettingValue::Name(interned("small"))),
             },
         ),
         (
@@ -603,7 +604,7 @@ fn every_edit_settles_its_conflicts() {
             FileEdit::Set {
                 section: FileSection::Profile {
                     selector: budget(),
-                    name: key("small"),
+                    name: name_key("small"),
                 },
                 key: cascades,
                 value: EntryValue::Value(SettingValue::Unsigned(2)),
@@ -642,7 +643,7 @@ fn every_edit_settles_its_conflicts() {
             "platforms",
             "order",
             FileEdit::SetOrder {
-                order: vec![key("small")],
+                order: vec![name_key("small")],
             },
         ),
         (
@@ -650,8 +651,8 @@ fn every_edit_settles_its_conflicts() {
             "extends",
             FileEdit::SetProfileLinks {
                 selector: budget(),
-                name: key("small"),
-                extends: Some(key("medium")),
+                name: name_key("small"),
+                extends: Some(name_key("medium")),
                 after: Vec::new(),
             },
         ),
@@ -660,7 +661,7 @@ fn every_edit_settles_its_conflicts() {
             "shadow.cascades",
             FileEdit::RemoveProfile {
                 selector: budget(),
-                name: key("small"),
+                name: name_key("small"),
             },
         ),
         // A conflict on the profile itself, under the selector: kept when one side did not
@@ -670,7 +671,7 @@ fn every_edit_settles_its_conflicts() {
             "small",
             FileEdit::RemoveProfile {
                 selector: budget(),
-                name: key("small"),
+                name: name_key("small"),
             },
         ),
     ];
@@ -704,7 +705,7 @@ fn an_inline_section_is_named_in_the_refusal() {
         text,
         &[FileEdit::Set {
             section: FileSection::Values,
-            key: setting(&index, "shadow.distance"),
+            key: setting_key(&index, "shadow.distance"),
             value: EntryValue::Value(SettingValue::Float(2.0)),
         }],
         &index,
@@ -766,7 +767,7 @@ theirs = "{}"
         text,
         &[FileEdit::RemoveProfile {
             selector: Box::from("shadow_budget"),
-            name: key("high"),
+            name: name_key("high"),
         }],
         &index,
     );

@@ -16,7 +16,8 @@
 //! what its candidate queues (C1, C3), and only then says it saw the wake: the waker sends the
 //! next one after that, so that no wake is emptied unseen.
 
-use prep_commandes_probe::{nanos, set_class};
+use bench_runner::whole_nanos;
+use prep_commandes_probe::set_class;
 use serde_json::Value;
 use std::io::{ErrorKind, Write};
 use std::os::unix::net::UnixStream;
@@ -72,13 +73,13 @@ impl Shared {
     }
 
     fn now(&self) -> u64 {
-        nanos(self.base.elapsed())
+        whole_nanos(self.base.elapsed())
     }
 
     /// The waker's side, before its call: when the wake is issued, and its number.
     pub fn issue(&self, number: u64, at: Instant) {
         self.sent_at.0.store(
-            nanos(at.saturating_duration_since(self.base)),
+            whole_nanos(at.saturating_duration_since(self.base)),
             Ordering::Relaxed,
         );
         self.issued.0.store(number, Ordering::Release);

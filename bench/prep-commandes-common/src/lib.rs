@@ -571,12 +571,6 @@ pub fn metric<'a>(series: &'a [Value], id: &str, metric: &str) -> &'a Value {
     &series_of(series, id)["metrics"][metric]
 }
 
-/// The share of run `run` of `total` split over `runs`: the first runs take one more when it
-/// does not divide.
-pub fn share_of_run(total: u64, runs: u64, run: u64) -> u64 {
-    total / runs.max(1) + u64::from(run < total % runs.max(1))
-}
-
 /// The series of several runs merged by their identifier: samples put end to end, counters
 /// summed, the description of the first run kept, the number of runs counted. When a run
 /// describes a series otherwise than the first (its `info`: the classes a run applied, say), the
@@ -902,11 +896,6 @@ mod tests {
         let lacking = json!({ "series": [{ "id": "s", "samples": {}, "counters": {} }] });
         let other = json!({ "series": [{ "id": "s", "samples": { "x": [1] }, "counters": {} }] });
         assert!(merge_runs(vec![lacking, other]).is_err());
-    }
-
-    #[test]
-    fn shares_add_up() {
-        assert_eq!((0..3).map(|r| share_of_run(10, 3, r)).sum::<u64>(), 10);
     }
 
     #[test]

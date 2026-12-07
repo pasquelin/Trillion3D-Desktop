@@ -39,10 +39,7 @@ pub const NS_PER_SECOND: u64 = 1_000_000_000;
 /// program.
 pub const NS_PER_US: u64 = 1_000;
 
-/// A duration in whole nanoseconds; a duration past 584 years is held at the largest.
-pub fn nanos(d: Duration) -> u64 {
-    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
-}
+// A duration in whole nanoseconds, saturated: written once, in the machine side of the benches.
 
 /// The CPU time of the calling thread.
 pub fn thread_cpu() -> Result<Duration, String> {
@@ -53,52 +50,24 @@ pub fn thread_cpu() -> Result<Duration, String> {
 
 /// What this build was compiled for.
 fn compiled() -> Value {
+    // The description every timed program gives, and the sleeper of spin_sleep and the
+    // parallelism the machine offers.
     let sleeper = spin_sleep::SpinSleeper::default();
-    json!({
-        "debug_assertions": cfg!(debug_assertions),
-        "target_arch": std::env::consts::ARCH,
-        // A few extensions of each architecture the engine targets: the command checks that
-        // each is on exactly when the level read turns it on, and that one at least is on.
-        "target_features": {
-            "neon": cfg!(target_feature = "neon"),
-            "bf16": cfg!(target_feature = "bf16"),
-            "i8mm": cfg!(target_feature = "i8mm"),
-            "sse2": cfg!(target_feature = "sse2"),
-            "sse4.2": cfg!(target_feature = "sse4.2"),
-            "avx2": cfg!(target_feature = "avx2"),
-            "fma": cfg!(target_feature = "fma"),
-            "avx512f": cfg!(target_feature = "avx512f"),
-        },
-        "spin_sleep_default": {
-            "native_accuracy_ns": sleeper.native_accuracy_ns(),
-            "spin_strategy": format!("{:?}", sleeper.spin_strategy()),
-        },
-        "available_parallelism": std::thread::available_parallelism().map(usize::from).ok(),
-    })
-}
-
-fn arguments() -> Result<Vec<(String, String)>, String> {
-    let mut args = std::env::args().skip(1);
-    let mut given = Vec::new();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--describe" => given.push((arg, String::new())),
-            "--part" | "--params" | "--output" | "--raw" => {
-                let value = args.next().ok_or(format!("{arg} needs a value"))?;
-                given.push((arg, value));
-            }
-            _ => {
-                return Err(format!(
-                    "unknown argument '{arg}'; see the head of src/main.rs"
-                ));
-            }
-        }
-    }
-    Ok(given)
+    let mut compiled = bench_runner::build_description();
+    compiled["spin_sleep_default"] = json!({
+        "native_accuracy_ns": sleeper.native_accuracy_ns(),
+        "spin_strategy": format!("{:?}", sleeper.spin_strategy()),
+    });
+    compiled["available_parallelism"] =
+        json!(std::thread::available_parallelism().map(usize::from).ok());
+    compiled
 }
 
 fn run() -> Result<(), String> {
-    let given = arguments()?;
+    let given = bench_runner::timed_arguments(
+        std::env::args(),
+        &["--part", "--params", "--output", "--raw"],
+    )?;
     let get = |name: &str| {
         given
             .iter()

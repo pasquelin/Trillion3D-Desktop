@@ -35,7 +35,8 @@ mod rules;
 mod weight;
 
 use bench_runner::{
-    Bench, Context, PINNED_RELEASE, SplitMix64, Stop, command_line, output_of, text_in,
+    Bench, Context, PINNED_RELEASE, SplitMix64, Stop, command_line, output_of, recorded_versions,
+    text_in,
 };
 use params::{PREFIX, Params, Run};
 use serde_json::{Map, Value, json};
@@ -281,27 +282,6 @@ fn built_as_asked(compiled: &Value) -> bool {
     compiled["target_features"]["bf16"] == json!(true)
         && compiled["target_features"]["i8mm"] == json!(true)
         && compiled["debug_assertions"] == json!(false)
-}
-
-/// The resolved versions and licences of `WANTED` in the project of `folder`.
-fn versions_in(folder: &Path) -> Result<Vec<Value>, Stop> {
-    let metadata = text_in(
-        folder,
-        "cargo",
-        &["metadata", "--format-version", "1", "--locked"],
-    )
-    .map_err(Stop::Failed)?;
-    let metadata: Value =
-        serde_json::from_str(&metadata).map_err(|e| Stop::Failed(e.to_string()))?;
-    let mut versions: Vec<Value> = metadata["packages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|p| p["name"].as_str().is_some_and(|n| WANTED.contains(&n)))
-        .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
-        .collect();
-    versions.sort_by_cached_key(Value::to_string);
-    Ok(versions)
 }
 
 /// One launch of the probe: `part` with `args`, under `prefix` (`taskpolicy …`) when given;
@@ -1184,7 +1164,7 @@ impl Bench for PrepOrdonnanceur {
         self.reference_found(context)?;
         let root = &context.root;
         let folder = root.join(PROBE);
-        let mut versions = json!({ "probe": versions_in(&folder)? });
+        let mut versions = json!({ "probe": recorded_versions(&folder, &WANTED)? });
         self.toolchain = json!({
             "rustc": text_in(&folder, "rustc", &["-vV"]).map_err(Stop::Failed)?,
             "cargo": text_in(&folder, "cargo", &["-V"]).map_err(Stop::Failed)?,
@@ -1211,7 +1191,7 @@ impl Bench for PrepOrdonnanceur {
         }
         if self.params()?.has_part("F") {
             let witness = root.join(weight::WITNESS);
-            versions["weight"] = json!(versions_in(&witness)?);
+            versions["weight"] = json!(recorded_versions(&witness, &WANTED)?);
             text_in(&witness, "cargo", &["fetch", "--locked"]).map_err(Stop::Failed)?;
         }
         self.versions = versions;

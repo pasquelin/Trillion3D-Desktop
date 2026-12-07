@@ -28,7 +28,7 @@ pub fn builder(profile: HostProfile) -> SettingsBuilder {
     builder.declare_keys(
         kit::KIT_CHANNELS,
         &kit::KIT_KEYS
-            .map(sets::key)
+            .map(name_key)
             .map(t3dd_settings::DeclaredKey::from),
     );
     for (module, set) in sets::ALL_SETS {
@@ -80,10 +80,7 @@ pub fn names() -> DeclIndex {
 
 /// The key of `name`.
 pub fn key(names: &impl Names, name: &str) -> SettingKey {
-    match names.names().lookup(name) {
-        t3dd_settings::Lookup::Found { key, .. } => key,
-        other => panic!("{name} is declared: {other:?}"),
-    }
+    setting_key(names.names(), name)
 }
 
 /// Every effective value of `registry` at `address`, by key.
@@ -98,7 +95,7 @@ pub fn all_values(
 }
 
 pub use t3dd_settings::test_support::file_origin;
-use t3dd_settings::test_support::{common_value, file_with_values};
+use t3dd_settings::test_support::{common_value, file_with_values, name_key, setting_key};
 
 /// A file of `layer` with `values`, each on its own line.
 pub fn file(
@@ -327,8 +324,7 @@ pub fn value(registry: &SettingsRegistry, name: &str) -> SettingValue {
 
 /// The value of `name` in the world `world`.
 pub fn in_world(registry: &SettingsRegistry, name: &str, world: &str) -> SettingValue {
-    let address =
-        t3dd_settings::Address::Track(t3dd_settings::TrackName::Named(crate::sets::key(world)));
+    let address = t3dd_settings::Address::Track(t3dd_settings::TrackName::Named(name_key(world)));
     registry
         .effective(key(registry, name), address)
         .cloned()

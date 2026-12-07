@@ -291,7 +291,7 @@ impl Bench for PrepCommandesMcpListe {
             &TIMED.program_path(&context.root),
             p.runs,
             &|run, output| {
-                let share = common::share_of_run(p.requests, p.runs, run);
+                let share = bench_runner::share_of_run(p.requests, p.runs, run);
                 words(p, scratch.path(), share, run, output)
             },
         )?;

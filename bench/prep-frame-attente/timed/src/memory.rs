@@ -14,7 +14,8 @@
 //! release of its first pass to the end of the last range of its last pass.
 
 use crate::stats;
-use crate::{Line, NS_PER_SECOND, nanos};
+use crate::{Line, NS_PER_SECOND};
+use bench_runner::whole_nanos;
 use bench_runner::{Gap, ParamsReader, SplitMix64};
 use serde_json::{Value, json};
 use std::hint::black_box;
@@ -330,7 +331,7 @@ fn timed<C: Send>(
         };
         let passes_per_sample = passes_to_last(plan.sample, pace.per_pass);
         let ns_per_pass = (0..plan.samples)
-            .map(|_| nanos(passes(passes_per_sample)) as f64 / passes_per_sample as f64)
+            .map(|_| whole_nanos(passes(passes_per_sample)) as f64 / passes_per_sample as f64)
             .collect();
         quit.store(true, Ordering::Release);
         Ok(Timed {
@@ -490,7 +491,7 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
                 let g = &mut gathered[k];
                 g.ns.extend(timed.ns_per_pass);
                 g.passes_per_sample.push(timed.passes_per_sample);
-                g.pace_batch_ns.push(nanos(timed.pace.batch));
+                g.pace_batch_ns.push(whole_nanos(timed.pace.batch));
                 g.under_least_batch.push(timed.pace.under_least_batch);
             }
         }

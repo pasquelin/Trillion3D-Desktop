@@ -42,7 +42,7 @@
 
 use bench_runner::{
     Bench, Context, PINNED_RELEASE, Stop, git, noise_gap, noise_rule_text, noise_threshold,
-    output_of, quantile, setting_text, text_in, whole_setting,
+    output_of, quantile, recorded_versions, setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -412,12 +412,6 @@ fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
         && compiled["debug_assertions"] == json!(false)
 }
 
-/// The samples of a run of `total` split over `runs`: the first runs take one more when it
-/// does not divide.
-fn samples_of_run(total: u64, runs: u64, run: u64) -> u64 {
-    total / runs + u64::from(run < total % runs)
-}
-
 impl Bench for PrepMaths {
     fn name(&self) -> &'static str {
         "prep-maths"
@@ -485,14 +479,6 @@ impl Bench for PrepMaths {
         std::os::unix::fs::symlink(motor.join(PACKAGE), &link)
             .map_err(|e| Stop::Failed(format!("{}: {e}", link.display())))?;
 
-        let metadata = text_in(
-            &kernels,
-            "cargo",
-            &["metadata", "--format-version", "1", "--locked"],
-        )
-        .map_err(Stop::Failed)?;
-        let metadata: Value =
-            serde_json::from_str(&metadata).map_err(|e| Stop::Failed(e.to_string()))?;
         let wanted = [
             "glam",
             "wide",
@@ -501,15 +487,7 @@ impl Bench for PrepMaths {
             "libm",
             "serde_json",
         ];
-        let mut versions: Vec<Value> = metadata["packages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| p["name"].as_str().is_some_and(|n| wanted.contains(&n)))
-            .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
-            .collect();
-        versions.sort_by_key(|v| v.to_string());
-        self.versions = json!(versions);
+        self.versions = json!(recorded_versions(&kernels, &wanted)?);
         self.toolchain = json!({
             "rustc": text_in(&kernels, "rustc", &["-vV"]).map_err(Stop::Failed)?,
             "cargo": text_in(&kernels, "cargo", &["-V"]).map_err(Stop::Failed)?,
@@ -564,7 +542,7 @@ impl Bench for PrepMaths {
         let mut outputs: Vec<(&'static Variant, PathBuf)> = Vec::new();
         let mut runs_log = Vec::new();
         for run in 0..p.runs {
-            let samples = samples_of_run(p.samples, p.runs, run);
+            let samples = bench_runner::share_of_run(p.samples, p.runs, run);
             for k in bench_runner::variant_order(p.variants.len(), run as usize) {
                 let variant = p.variants[k];
                 let output = context.raw.join(format!("{}-run{run}.json", variant.name));
@@ -1211,9 +1189,16 @@ mod tests {
 
     #[test]
     fn samples_are_split_over_the_runs() {
-        assert_eq!((0..3).map(|r| samples_of_run(21, 3, r)).sum::<u64>(), 21);
         assert_eq!(
-            (0..4).map(|r| samples_of_run(21, 4, r)).collect::<Vec<_>>(),
+            (0..3)
+                .map(|r| bench_runner::share_of_run(21, 3, r))
+                .sum::<u64>(),
+            21
+        );
+        assert_eq!(
+            (0..4)
+                .map(|r| bench_runner::share_of_run(21, 4, r))
+                .collect::<Vec<_>>(),
             vec![6, 5, 5, 5]
         );
     }

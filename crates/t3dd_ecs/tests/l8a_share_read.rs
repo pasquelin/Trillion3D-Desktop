@@ -31,6 +31,7 @@ use std::thread;
 use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
 use t3dd_command::{CommandError, WorldRead, with_resource};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+use t3dd_ecs::test_support::step_versions;
 use t3dd_ecs::{
     AloneReport, EcsError, EcsRules, Resource, ResourceKey, ResourceRead, ResourceSet,
     ResourceWrite, StorageShare, SystemDecl, TestWorld, TypeRegistry, World, WorldSeed, system,
@@ -133,10 +134,7 @@ fn world_and_share() -> Outcome<(World, StorageShare)> {
 
 /// The versions of the step of base `base`.
 fn step(base: u64) -> VersionRange {
-    VersionRange {
-        start: WorldVersion(base),
-        end: WorldVersion(base + STEP_VERSIONS),
-    }
+    step_versions(base, STEP_VERSIONS)
 }
 
 /// Opens the step that follows the version of `world` and enters its first node: its
@@ -148,8 +146,9 @@ fn enter_next_step(world: &mut World) -> Outcome<WorldVersion> {
     Ok(world.version())
 }
 
-/// Closes the step open in `world`: whether it wrote, by its write summary.
-fn close_step(world: &mut World) -> Outcome<bool> {
+/// Closes the step open in `world` with no node counted as run: whether it wrote, by its write
+/// summary.
+fn close_step_unrun(world: &mut World) -> Outcome<bool> {
     let open = world.step().ok_or("no step open")?;
     Ok(world.written_in(open, &NodeSet::with_capacity(DECLARED_NODES)))
 }
@@ -162,7 +161,7 @@ fn step_writing(
 ) -> Outcome<(bool, WorldVersion)> {
     let at = enter_next_step(world)?;
     write(world)?;
-    Ok((close_step(world)?, at))
+    Ok((close_step_unrun(world)?, at))
 }
 
 // The share read by the commands (amendment 26 point 1).
@@ -558,7 +557,7 @@ fn settings_changed_at_follows_applied_and_installed_copies() -> Outcome {
     let born = world.settings_changed_at();
     // The copies installed after a step: their version is the version of the boundary.
     enter_next_step(&mut world)?;
-    close_step(&mut world)?;
+    close_step_unrun(&mut world)?;
     let installed = world.version();
     assert!(installed > born);
     world.install_settings(registry.track_born(track, None, None))?;
@@ -593,10 +592,10 @@ fn settings_changed_at_follows_applied_and_installed_copies() -> Outcome {
     assert_eq!(world.settings_changed_at(), applied);
     assert_eq!(world.settings_version(GameSettings::DECL)?, Some(applied));
     assert_eq!(world.settings_version(ViewSettings::DECL)?, Some(installed));
-    close_step(&mut world)?;
+    close_step_unrun(&mut world)?;
     // A step that changes no copy: the version stays.
     enter_next_step(&mut world)?;
-    close_step(&mut world)?;
+    close_step_unrun(&mut world)?;
     assert!(world.version() > applied);
     assert_eq!(world.settings_changed_at(), applied);
     Ok(())

@@ -20,9 +20,8 @@
 //! beside the writes timed alone.
 
 use crate::Timing;
-use crate::harness::{
-    Histogram, Job, OwnLine, Params, Record, on_threads, own_lines, split, whole_nanos,
-};
+use crate::harness::{Histogram, Job, OwnLine, Params, Record, on_threads, own_lines, split};
+use bench_runner::whole_nanos;
 use crossbeam_queue::ArrayQueue;
 use serde_json::json;
 use std::hint::{black_box, spin_loop};

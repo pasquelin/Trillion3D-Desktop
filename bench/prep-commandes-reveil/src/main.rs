@@ -448,7 +448,7 @@ impl RunArgs<'_> {
                 ("rates", joined(self.rates)),
                 (
                     "wakes",
-                    common::share_of_run(self.wakes, self.runs, run).to_string(),
+                    bench_runner::share_of_run(self.wakes, self.runs, run).to_string(),
                 ),
                 ("warmup", p.warmup.to_string()),
                 // No load: no paced series (`-`, the empty list of the measured program).
@@ -466,7 +466,7 @@ impl RunArgs<'_> {
                 ("contention-threads", self.contention_threads.to_string()),
                 (
                     "contention-calls",
-                    common::share_of_run(self.contention_calls, self.runs, run).to_string(),
+                    bench_runner::share_of_run(self.contention_calls, self.runs, run).to_string(),
                 ),
                 ("contention-block", p.contention_block.to_string()),
                 ("poll-interval-us", p.poll_interval_us.to_string()),

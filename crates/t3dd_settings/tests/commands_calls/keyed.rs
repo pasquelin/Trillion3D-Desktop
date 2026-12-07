@@ -9,6 +9,7 @@ use t3dd_command::Status;
 use t3dd_reflect::{Reflect, Reflected};
 use t3dd_settings::commands::forms::{CoverageResult, Description, GetResult, ProvenanceResult};
 use t3dd_settings::commands::{SettingsCatalog, SettingsSearch, settings_manual};
+use t3dd_settings::test_support::name_key;
 use t3dd_settings::{
     ClearRequest, ClearWhat, CommandLineSetting, DeclaredKey, DefaultRule, EntryValue, FactView,
     FileLayer, FileLimit, FileOrigin, FilePosition, KeyDefault, KeySetFault, Lookup,
@@ -19,7 +20,7 @@ use t3dd_settings::{
 
 use crate::host::{
     FAST_LANE_WEIGHT, Host, LANE_KINDS, LANE_MODULE, LANE_SET, LaneSettings, Outcome, SWIFT_MODULE,
-    Start, lane_key, lane_keys, value,
+    Start, lane_keys, value,
 };
 
 /// The name of the fast lane, whose default the module `swift` gives.
@@ -78,7 +79,7 @@ fn launch_lanes(
     }
     if !launch.device_max.is_empty() {
         // The project lists the platform of the device, which applies on every machine.
-        let device = lane_key("device");
+        let device = name_key("device");
         let origin = |layer, path: &str| FileOrigin {
             layer,
             path: Box::from(path),
@@ -352,7 +353,7 @@ fn keyed_default_out_of_bounds_is_refused_at_freeze() {
     ];
     for (set, given, code, said) in refusals {
         let keys = [DeclaredKey::with_default(
-            lane_key("fast"),
+            name_key("fast"),
             swift(given.clone()),
         )];
         let Err(error) = freeze_lanes(&[&keys], &[set]) else {
@@ -364,7 +365,7 @@ fn keyed_default_out_of_bounds_is_refused_at_freeze() {
                 &error,
                 SettingsError::KeyDefaultRefused { setting, key: refused, module, .. }
                     if Some(*setting) == declared
-                        && *refused == lane_key("fast")
+                        && *refused == name_key("fast")
                         && *module == SWIFT_MODULE
             ),
             "{error:?}"
@@ -436,8 +437,8 @@ fn key_given_twice_is_refused() {
         // Two modules, two defaults.
         (
             [
-                DeclaredKey::with_default(lane_key("fast"), given.clone()),
-                DeclaredKey::with_default(lane_key("fast"), other),
+                DeclaredKey::with_default(name_key("fast"), given.clone()),
+                DeclaredKey::with_default(name_key("fast"), other),
             ],
             (Some(SWIFT_MODULE), Some(LANE_MODULE)),
             "the set of keys `lane_kinds`: the key `fast` is given twice, with a default of \
@@ -446,8 +447,8 @@ fn key_given_twice_is_refused() {
         // Once with a default, once without.
         (
             [
-                DeclaredKey::with_default(lane_key("fast"), given.clone()),
-                DeclaredKey::plain(lane_key("fast")),
+                DeclaredKey::with_default(name_key("fast"), given.clone()),
+                DeclaredKey::plain(name_key("fast")),
             ],
             (Some(SWIFT_MODULE), None),
             "the set of keys `lane_kinds`: the key `fast` is given twice, first with a default \
@@ -456,8 +457,8 @@ fn key_given_twice_is_refused() {
         // Once without a default, once with.
         (
             [
-                DeclaredKey::plain(lane_key("fast")),
-                DeclaredKey::with_default(lane_key("fast"), given),
+                DeclaredKey::plain(name_key("fast")),
+                DeclaredKey::with_default(name_key("fast"), given),
             ],
             (None, Some(SWIFT_MODULE)),
             "the set of keys `lane_kinds`: the key `fast` is given twice, first without a \
@@ -466,8 +467,8 @@ fn key_given_twice_is_refused() {
         // Twice without a default.
         (
             [
-                DeclaredKey::plain(lane_key("fast")),
-                DeclaredKey::plain(lane_key("fast")),
+                DeclaredKey::plain(name_key("fast")),
+                DeclaredKey::plain(name_key("fast")),
             ],
             (None, None),
             "the set of keys `lane_kinds`: the key `fast` is given twice",
@@ -480,7 +481,7 @@ fn key_given_twice_is_refused() {
             Some(SettingsError::BadKeySet {
                 keys: LANE_KINDS,
                 fault: KeySetFault::KeyTwice {
-                    key: lane_key("fast"),
+                    key: name_key("fast"),
                     first,
                     second,
                 },
@@ -502,8 +503,8 @@ fn key_set_declared_again_differently_is_refused() -> Outcome {
     );
     // Another default the second time: refused.
     let other = [
-        DeclaredKey::plain(lane_key("fast")),
-        DeclaredKey::plain(lane_key("slow")),
+        DeclaredKey::plain(name_key("fast")),
+        DeclaredKey::plain(name_key("slow")),
     ];
     assert_eq!(
         freeze_lanes(&[&keys, &other], &[&LANE_SET]).err(),
@@ -544,7 +545,7 @@ fn keyed_default_on_a_rule_is_refused() {
             keys: LANE_KINDS,
             fault: KeySetFault::DefaultOnRule {
                 setting: "lane.*.weight",
-                key: lane_key("fast"),
+                key: name_key("fast"),
             },
         })
     );
@@ -621,7 +622,7 @@ fn keyed_default_constant_is_named() -> Outcome {
     // own: a default of the declaration out of its bounds is still said.
     let own = swift(SettingValue::Unsigned(u64::from(FAST_LANE_WEIGHT)));
     let registry = freeze_lanes(
-        &[&[DeclaredKey::with_default(lane_key("fast"), own)]],
+        &[&[DeclaredKey::with_default(name_key("fast"), own)]],
         &[WideSettings::DECL],
     )?;
     let coverage = SettingsSearch::coverage_of(&registry);
@@ -660,8 +661,8 @@ fn declaration_out_of_bounds_does_not_accuse_a_module() -> Outcome {
     // of that default of the declaration is `keyed_default_constant_is_named`'s.
     let own = swift(SettingValue::Unsigned(u64::from(FAST_LANE_WEIGHT)));
     let keys = [
-        DeclaredKey::plain(lane_key("slow")),
-        DeclaredKey::with_default(lane_key("fast"), own),
+        DeclaredKey::plain(name_key("slow")),
+        DeclaredKey::with_default(name_key("fast"), own),
     ];
     let registry = freeze_lanes(&[&keys], &[WideSettings::DECL])?;
     let lanes = registry
@@ -669,7 +670,7 @@ fn declaration_out_of_bounds_does_not_accuse_a_module() -> Outcome {
         .ok_or("the lanes")?;
     let fast = keys
         .iter()
-        .position(|declared| declared.key == lane_key("fast"))
+        .position(|declared| declared.key == name_key("fast"))
         .ok_or("the rank of the fast lane")?;
     assert_eq!(
         lanes.read_keyed(WideSettings::WEIGHT.field, fast),
@@ -754,7 +755,7 @@ const COUNTED_LANES: usize = 24;
 fn cells_read_at_freeze(with_defaults: bool) -> Result<usize, SettingsError> {
     let keys: Vec<DeclaredKey> = (0..COUNTED_LANES)
         .map(|rank| {
-            let key = lane_key(&format!("lane_{rank}"));
+            let key = name_key(&format!("lane_{rank}"));
             if with_defaults {
                 DeclaredKey::with_default(
                     key,

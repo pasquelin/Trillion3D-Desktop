@@ -141,11 +141,6 @@ impl StageNode {
     }
 }
 
-/// The fault of an error of the world.
-fn fault(error: EcsError) -> TaskFault {
-    TaskFault { code: error.code() }
-}
-
 /// A parallel node of a system, for the scheduler.
 struct ParallelHost(Box<dyn StageTask>);
 
@@ -155,8 +150,10 @@ impl FrameTask for ParallelHost {
     }
 
     fn run(&self, ctx: &TaskContext<'_>, blocks: Range<u32>) -> Result<(), TaskFault> {
-        let participant = u32::try_from(ctx.participant().0).map_err(|_| fault(EcsError::Full))?;
-        self.0.run_blocks(participant, blocks).map_err(fault)
+        let participant = u32::try_from(ctx.participant().0).map_err(|_| EcsError::Full.fault())?;
+        self.0
+            .run_blocks(participant, blocks)
+            .map_err(EcsError::fault)
     }
 
     fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
@@ -806,7 +803,7 @@ impl ExclusiveTask for ExclusiveSystem {
                 code: codes::NODE_INPUT_NOT_WORLD,
             })?;
         self.run_on(world, WorldVersion(ctx.version()))
-            .map_err(fault)?;
+            .map_err(EcsError::fault)?;
         Ok(ExclusiveOutcome::Continue)
     }
 

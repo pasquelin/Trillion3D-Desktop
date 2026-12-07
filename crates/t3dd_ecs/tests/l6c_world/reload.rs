@@ -13,8 +13,8 @@ use crate::support::{
     Anchor, Band, Bundle, Chirp, Extra, FIRST, FIRST_CLAIMED, FIRST_RESOURCES, FIRST_UNHEATED,
     Gauge, Heat, IN_ORDER, Keeper, LISTENER, Lamp, Leads, MARK_AT_START, Mark, Modules, Outcome,
     Ping, Pong, RENAMED, REVERSED, SECOND, SECOND_RESOURCES, Score, Speed, Spot, THIRD,
-    THIRD_RESOURCES, Tide, Weight, edges_followed, key, log_after, member, next_boundary, peopled,
-    peopled_of, rows_of, sight, step_after, types, world, world_of,
+    THIRD_RESOURCES, Tide, Weight, edges_followed, log_after, member, next_boundary, peopled,
+    peopled_of, rows_of, sight, step_after, type_key, types, world, world_of,
 };
 
 /// The address of the first row of the chunk of `entity` in the column of `T`: the same
@@ -24,7 +24,7 @@ fn column_address<T: Component>(world: &World, entity: EntityHandle) -> Result<u
     let mut binding = world.storage_binding()?;
     let share = binding.share();
     drop(binding);
-    let store = share.read_store(key::<T>(world)?)?;
+    let store = share.read_store(type_key::<T>(world)?)?;
     let block = store.block::<T>(place.archetype, place.block)?;
     Ok(block.as_ptr().addr())
 }
@@ -34,7 +34,7 @@ fn reload_same_layout_loses_no_entity() -> Outcome {
     let population = 100_000_u32;
     let (mut world, made) = peopled(population)?;
     let before = sight(&world)?;
-    let speed_before = key::<Speed>(&world)?;
+    let speed_before = type_key::<Speed>(&world)?;
     let first = *made.first().ok_or("an entity")?;
     let address = column_address::<Speed>(&world, first)?;
     let places = made
@@ -55,7 +55,7 @@ fn reload_same_layout_loses_no_entity() -> Outcome {
     assert_eq!(few_rekeyed?.archetypes, report.archetypes);
     assert_eq!(allocations, few_allocations);
     // Every key moved, the world holds the new types.
-    assert_ne!(key::<Speed>(&world)?, speed_before);
+    assert_ne!(type_key::<Speed>(&world)?, speed_before);
     assert_eq!(world.types().stamp(), reversed.stamp());
     assert_eq!(report.types_added, 0);
     assert_eq!(report.types_forgotten, 0);
@@ -78,9 +78,11 @@ fn reload_same_layout_loses_no_entity() -> Outcome {
     assert_eq!(rows_of::<Lamp>(&mut world)?, population / 4);
     // The keyed values and the links, at the new keys.
     let (source, target) = (first, *made.get(1).ok_or("a second entity")?);
-    assert!(world.has(source, key::<Heat>(&world)?)?);
+    assert!(world.has(source, type_key::<Heat>(&world)?)?);
     let mut targets = Vec::new();
-    world.for_each_target(key::<Leads>(&world)?, source, &mut |to, _| targets.push(to))?;
+    world.for_each_target(type_key::<Leads>(&world)?, source, &mut |to, _| {
+        targets.push(to)
+    })?;
     assert_eq!(targets, [target]);
     Ok(())
 }
@@ -100,9 +102,9 @@ fn rekey_keeps_log_readers_exact() -> Outcome {
     // Records of every kind that names a type: added, replaced, removed, linked, unlinked.
     world.insert_now(two, Anchor(11))?;
     world.insert_now(two, Anchor(12))?;
-    world.remove_now(one, key::<Heat>(&world)?)?;
-    world.unrelate_now(key::<Leads>(&world)?, one, two)?;
-    world.relate_now(key::<Leads>(&world)?, two, one, &Leads)?;
+    world.remove_now(one, type_key::<Heat>(&world)?)?;
+    world.unrelate_now(type_key::<Leads>(&world)?, one, two)?;
+    world.relate_now(type_key::<Leads>(&world)?, two, one, &Leads)?;
     world.destroy_now(*made.get(2).ok_or("a third entity")?)?;
     let (records, gap) = log_after(&world, since)?;
     assert!(!gap);
@@ -129,8 +131,8 @@ fn a_record_of_a_type_forgotten_names_no_type() -> Outcome {
     let since = next_boundary(&mut world)?;
     // A heat given then taken back: the world holds none, the log keeps both records.
     world.insert_now(one, Heat(1))?;
-    world.remove_now(one, key::<Heat>(&world)?)?;
-    let heat = key::<Heat>(&world)?;
+    world.remove_now(one, type_key::<Heat>(&world)?)?;
+    let heat = type_key::<Heat>(&world)?;
     let (records, _) = log_after(&world, since)?;
     let of_heat = records
         .iter()
@@ -182,7 +184,7 @@ fn rekey_keeps_replace_and_companions() -> Outcome {
     world.insert_now(held, Anchor(2))?;
     assert_eq!(
         taken(&records),
-        [(StructureKind::Replace, Some(key::<Anchor>(&world)?))]
+        [(StructureKind::Replace, Some(type_key::<Anchor>(&world)?))]
     );
     // A birth with a spot receives the mark, its companion, at its new key, of its starting
     // value.
@@ -190,8 +192,8 @@ fn rekey_keeps_replace_and_companions() -> Outcome {
         spot: Some(Spot(5)),
         ..Bundle::default()
     })?;
-    assert!(world.has(born, key::<Mark>(&world)?)?);
-    let mark = world.read_reflected(born, key::<Mark>(&world)?)?;
+    assert!(world.has(born, type_key::<Mark>(&world)?)?);
+    let mark = world.read_reflected(born, type_key::<Mark>(&world)?)?;
     assert_eq!(
         t3dd_reflect::value_as::<Mark>(&*mark).copied(),
         Some(Mark(MARK_AT_START))
@@ -200,7 +202,7 @@ fn rekey_keeps_replace_and_companions() -> Outcome {
     drop(mark);
     let later = world.create_now(&mut Bundle::default())?;
     world.insert_now(later, Spot(6))?;
-    let mark = (StructureKind::Add, Some(key::<Mark>(&world)?));
+    let mark = (StructureKind::Add, Some(type_key::<Mark>(&world)?));
     assert!(taken(&records).contains(&mark));
     // The same through an application of deferred changes: its plan replays the anchor at
     // once, so that the second of two equal values compares with the first and records
@@ -217,7 +219,7 @@ fn rekey_keeps_replace_and_companions() -> Outcome {
         });
     })?;
     world.write_queued_now()?;
-    let anchor = Some(key::<Anchor>(&world)?);
+    let anchor = Some(type_key::<Anchor>(&world)?);
     let replaced = |records: &Arc<Mutex<Vec<_>>>| {
         taken(records)
             .iter()
@@ -242,16 +244,16 @@ fn rekey_keeps_replace_and_companions() -> Outcome {
 #[test]
 fn an_observer_that_keeps_a_key_reads_its_new_one() -> Outcome {
     let mut world = world()?;
-    let anchor = Arc::new(Mutex::new(Some(key::<Anchor>(&world)?)));
+    let anchor = Arc::new(Mutex::new(Some(type_key::<Anchor>(&world)?)));
     world.add_structure_observer(Box::new(Keeper {
         records: Arc::new(Mutex::new(Vec::new())),
         anchor: Arc::clone(&anchor),
     }));
-    let before = key::<Anchor>(&world)?;
+    let before = type_key::<Anchor>(&world)?;
     world.rekey(&types(&REVERSED)?)?;
     let told = *anchor.lock().unwrap_or_else(PoisonError::into_inner);
     assert_ne!(told, Some(before));
-    assert_eq!(told, Some(key::<Anchor>(&world)?));
+    assert_eq!(told, Some(type_key::<Anchor>(&world)?));
     Ok(())
 }
 
@@ -308,13 +310,13 @@ fn a_writer_kept_records_at_the_new_keys() -> Outcome {
     })?;
     let report = world.write_queued_now()?;
     assert_eq!(report.refused, 0);
-    let anchor = world.read_reflected(held, key::<Anchor>(&world)?)?;
+    let anchor = world.read_reflected(held, type_key::<Anchor>(&world)?)?;
     assert_eq!(
         t3dd_reflect::value_as::<Anchor>(&*anchor).copied(),
         Some(Anchor(2))
     );
     drop(anchor);
-    let weight = world.read_reflected(held, key::<Weight>(&world)?)?;
+    let weight = world.read_reflected(held, type_key::<Weight>(&world)?)?;
     assert_eq!(
         t3dd_reflect::value_as::<Weight>(&*weight).copied(),
         Some(Weight(9.0))
@@ -351,9 +353,9 @@ fn first_apply_after_rekey_allocates_nothing() -> Outcome {
         write_speeds(&mut world, writer, &held)?;
         world.write_queued_now()?;
     }
-    let speed_before = key::<Speed>(&world)?;
+    let speed_before = type_key::<Speed>(&world)?;
     world.rekey(&types(&REVERSED)?)?;
-    assert_ne!(key::<Speed>(&world)?, speed_before);
+    assert_ne!(type_key::<Speed>(&world)?, speed_before);
     // The first round at the new keys, its changes recorded then applied: what a step plays.
     let mut applied = Ok(t3dd_ecs::ApplyReport::default());
     let allocations = allocation_counter::measure(|| {
@@ -388,12 +390,15 @@ fn rekey_finds_a_type_by_its_former_name() -> Outcome {
     // names.
     let report = world.rekey(&types(&RENAMED)?)?;
     assert_eq!((report.types_added, report.types_forgotten), (0, 0));
-    assert_eq!(world.types().name_of(key::<Speed>(&world)?), "first.zeal");
+    assert_eq!(
+        world.types().name_of(type_key::<Speed>(&world)?),
+        "first.zeal"
+    );
     let (made_renamed, _) = peopled_of(&RENAMED, population)?;
     assert_eq!(sight(&world)?, sight(&made_renamed)?);
     assert_eq!(rows_of::<Speed>(&mut world)?, population);
     let first = *made.first().ok_or("an entity")?;
-    let speed = world.read_reflected(first, key::<Speed>(&world)?)?;
+    let speed = world.read_reflected(first, type_key::<Speed>(&world)?)?;
     assert_eq!(
         t3dd_reflect::value_as::<Speed>(&*speed).copied(),
         Some(member(0).speed.unwrap_or_default())
@@ -537,9 +542,9 @@ fn rekey_turns_three_keys_of_each_kind() -> Outcome {
     let score = resources.key_of::<Score>();
     let others = (resources.key_of::<Gauge>(), resources.key_of::<Tide>());
     let components = (
-        key::<Speed>(&world)?,
-        key::<Weight>(&world)?,
-        key::<Extra>(&world)?,
+        type_key::<Speed>(&world)?,
+        type_key::<Weight>(&world)?,
+        type_key::<Extra>(&world)?,
     );
     let kept = KeysKept {
         score: Arc::new(Mutex::new(score)),
@@ -575,9 +580,9 @@ fn rekey_turns_three_keys_of_each_kind() -> Outcome {
     assert_ne!(resources.key_of::<Gauge>(), gauge);
     assert_ne!(resources.key_of::<Tide>(), tide);
     let (speed, weight, extra) = components;
-    assert_ne!(key::<Speed>(&world)?, speed);
-    assert_ne!(key::<Weight>(&world)?, weight);
-    assert_ne!(key::<Extra>(&world)?, extra);
+    assert_ne!(type_key::<Speed>(&world)?, speed);
+    assert_ne!(type_key::<Weight>(&world)?, weight);
+    assert_ne!(type_key::<Extra>(&world)?, extra);
     assert_eq!(first_of(&world, new_ping)?, Some(1));
     assert_eq!(
         first_of(&world, events.key_of::<Pong>().ok_or("pong")?)?,

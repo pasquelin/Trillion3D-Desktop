@@ -1028,13 +1028,13 @@ mod tests {
         let since = world.version();
         let mut query = world.query(&mut state, since)?;
         let mut chunks = 0_u64;
-        let before = crate::storage::resolutions();
+        crate::thread_counts::take(&crate::storage::RESOLUTIONS);
         query.for_each_chunk(|view| {
             chunks += 1;
             let (mut masses, sizes) = view.split();
             masses.write_tracked_with(sizes, |mass, size| Mass(mass.0 + size.0));
         })?;
-        let resolved = crate::storage::resolutions() - before;
+        let resolved = crate::thread_counts::take(&crate::storage::RESOLUTIONS);
         assert!(chunks > 1, "the walk must cross several chunks: {chunks}");
         assert_eq!(resolved, 2, "two types, one archetype, {chunks} chunks");
         Ok(())
@@ -1056,9 +1056,9 @@ mod tests {
         let since = world.version();
         let mut query = world.query(&mut state, since)?;
         let mut chunks = 0_u64;
-        let before = crate::storage::resolutions();
+        crate::thread_counts::take(&crate::storage::RESOLUTIONS);
         query.for_each_chunk(|_| chunks += 1)?;
-        let resolved = crate::storage::resolutions() - before;
+        let resolved = crate::thread_counts::take(&crate::storage::RESOLUTIONS);
         assert!(chunks > 1, "the walk must cross several chunks: {chunks}");
         assert_eq!(
             resolved, 2,
@@ -1116,9 +1116,9 @@ mod tests {
         let since = world.version();
         let mut query = world.query(&mut state, since)?;
         let mut chunks = 0_u64;
-        let before = crate::storage::resolutions();
+        crate::thread_counts::take(&crate::storage::RESOLUTIONS);
         query.for_each_chunk(|_| chunks += 1)?;
-        let resolved = crate::storage::resolutions() - before;
+        let resolved = crate::thread_counts::take(&crate::storage::RESOLUTIONS);
         assert_eq!(chunks, 0);
         assert_eq!(
             resolved, 8,
@@ -1140,12 +1140,12 @@ mod tests {
         let since = world.version();
         let mut query = world.query(&mut state, since)?;
         let mut rows = 0_usize;
-        let before = crate::storage::resolutions();
+        crate::thread_counts::take(&crate::storage::RESOLUTIONS);
         query
             .group(1)
             .ok_or(EcsError::NoSuchRow)?
             .for_each(|_| rows += 1)?;
-        let resolved = crate::storage::resolutions() - before;
+        let resolved = crate::thread_counts::take(&crate::storage::RESOLUTIONS);
         assert_eq!(rows, 100);
         assert_eq!(resolved, 1, "the column of the one archetype of the group");
         Ok(())

@@ -13,7 +13,7 @@ design de P1 n'étant validé, ces formules vivent dans le banc, comme prototype
 | **Critères couverts** | aucun critère chiffré ; la règle de `core.md` §12 (« coût du temps rationnel ») et le test `rational_rate_never_drifts` de `frame.md`, que le banc précède ; il informe `core-L1` (`Rate`, `RationalTime`, `Timecode`) |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-temps-rationnel/Cargo.toml --target-dir target/bench/prep-temps-rationnel --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
-| **Sortie** | `bench/resultats/P1/prep-temps-rationnel.json` avec les trois parties et la couverture par défaut ; une partie seule, ou une couverture réduite, prend un autre nom (`prep-temps-rationnel-t1.json`, `…-t2t3.json`, `…-t1families.json` ; voir « Réglages ») ; aucune sortie brute : le programme mesuré rend son résultat sur sa sortie standard |
+| **Sortie** | `bench/resultats/P1/prep-temps-rationnel.json` avec les trois parties et la couverture par défaut ; une partie seule, ou une couverture réduite, prend un autre nom (`prep-temps-rationnel-t1.json`, `…-t2t3.json`, `…-t1families.json` ; voir « Réglages ») ; sorties brutes : le seul journal du build (`build.log`) dans `bench/resultats/brut/prep-temps-rationnel/<date>/`, ignoré par git, le programme mesuré rendant son résultat sur sa sortie standard |
 | **Durée** | estimée, non mesurée : environ 7 s de mesure, plus le build du programme mesuré, la pause de 60 s et l'attente d'une machine calme (au plus 600 s) ; voir « Durée » |
 
 **Résultats : aucun.** Le banc est écrit, il n'est pas mesuré. Il passe d'abord par la
@@ -214,7 +214,9 @@ valeurs se déduisent de la règle et de ces comptes ; la relecture les recoupe.
   build avec assertions. Les variables qui changeraient le build derrière ce niveau et ce profil
   (`RUSTFLAGS`, `CARGO_PROFILE_*`…) sont refusées avant tout ; celles qui le situent sont
   écrites. La toolchain est celle du dépôt (1.100.0, DEC-118), lue et écrite dans le résultat.
-  La ligne qui rejoue le build est écrite (`result.build`).
+  La ligne qui rejoue le build est écrite (`result.build`). Le journal du build va dans les
+  sorties brutes (`build.log`) ; depuis le 2026-12-07, un build qui échoue arrête le banc en
+  nommant ce fichier, au lieu de montrer la sortie de cargo.
 - **Machine** : la partie « machine » commune (`bench/shared`) prend le verrou d'un seul banc à
   la fois, refuse si un compilateur tourne ou si l'arbre a des changements, fait une pause de
   60 s après le build, attend une machine calme (au plus 600 s), relève les conditions avant et

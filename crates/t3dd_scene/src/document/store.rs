@@ -745,10 +745,8 @@ pub(crate) fn text_in(texts: &str, range: TextRange) -> &str {
         .unwrap_or_default()
 }
 
-/// The entries of `range` of `list`.
-pub(crate) fn slice<T>(list: &[T], (start, end): (u32, u32)) -> &[T] {
-    list.get(start as usize..end as usize).unwrap_or_default()
-}
+// The entries of a range of a list: written once, beside `to_u32`.
+pub(crate) use crate::format::syntax::value::slice;
 
 /// The entries of `range` of `list`, to write.
 pub(crate) fn slice_mut<T>(list: &mut [T], (start, end): (u32, u32)) -> &mut [T] {

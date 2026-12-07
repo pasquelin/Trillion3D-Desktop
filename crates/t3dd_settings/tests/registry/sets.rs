@@ -2,9 +2,10 @@
 //! their `match` by rank, their static declarations. They cover every scope, a selector of
 //! each kind, a derived default on facts and on a setting, a check of combination.
 
-use t3dd_base::{ColorSpace, NameKey, Rate};
-use t3dd_collections::{NameId, intern};
+use t3dd_base::{ColorSpace, Rate};
+use t3dd_collections::NameId;
 use t3dd_reflect::{FieldDesc, NumericRange, Unit};
+use t3dd_settings::test_support::{atlas_edge_rule, interned};
 use t3dd_settings::{
     CombinationError, DefaultOrigin, DefaultRule, FactView, FieldIndex, GroupName, MachineRule,
     OnlyIn, ReloadTarget, Scope, Selects, SettingDecl, SettingSetDecl, SettingSetValue,
@@ -135,25 +136,6 @@ pub const fn base(name: &'static str, path: &'static [u32]) -> SettingDecl {
     }
 }
 
-/// The interned name `text`.
-pub fn name(text: &str) -> NameId {
-    match intern(text) {
-        Ok(id) => id,
-        Err(error) => panic!("the name {text} interns: {error:?}"),
-    }
-}
-
-/// The key `text`.
-pub fn key(text: &str) -> NameKey {
-    match NameKey::new(text) {
-        Ok(key) => key,
-        Err(error) => panic!("the key {text} is valid: {error:?}"),
-    }
-}
-
-/// Bytes in a mebibyte.
-const MIB: u64 = 1 << 20;
-
 // ----- shadow: a group of render levels, a derived default, a value per world ----------
 
 /// The settings of shadows.
@@ -172,15 +154,6 @@ impl Default for ShadowSettings {
             softness: 0.5,
         }
     }
-}
-
-/// The edge of the atlas: one pixel per mebibyte the process may use, within its bounds;
-/// 2048 when the machine does not say.
-fn atlas_edge_rule(view: &FactView<'_>) -> SettingValue {
-    let edge = view
-        .unsigned("memory.allowed_bytes")
-        .map_or(2_048, |bytes| (bytes / MIB).clamp(256, 16_384));
-    SettingValue::Unsigned(edge)
 }
 
 const SHADOW_FIELDS: &[FieldDesc] = &[
@@ -253,8 +226,8 @@ pub struct LevelSettings {
 impl Default for LevelSettings {
     fn default() -> Self {
         Self {
-            level: name("high"),
-            shadow_budget: name("mid"),
+            level: interned("high"),
+            shadow_budget: interned("mid"),
             demo: false,
             bench: false,
         }

@@ -47,8 +47,8 @@ full-photo = []
 # 21 (d)): a type that does not say its marks is marked row by row rather than per chunk. A
 # choice of the build, chosen by the project: off by default (`chunks`).
 row-tracking-default = []
-# The aids the tests of other crates share (`test_support`: the frozen types of a list of
-# modules). Asked only by a `[dev-dependencies]`; what it opens is under
+# The aids the tests of this crate and of other crates share (`test_support`; the head of
+# `src/test_support.rs` lists them). Asked only by a `[dev-dependencies]`; what it opens is under
 # `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds
 # it (docs/regles/07-conventions-rust.md).
 test-support = []

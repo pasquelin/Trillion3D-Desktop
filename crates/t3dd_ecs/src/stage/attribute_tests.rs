@@ -7,7 +7,7 @@ use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
 use crate::World;
-use crate::change::{NodeSet, VersionRange, WorldVersion};
+use crate::change::WorldVersion;
 use crate::entity::ReflectedValues;
 use crate::identity::Predicted;
 use crate::query::{AccessMode, Query};
@@ -20,6 +20,7 @@ use crate::stage::need::{NeedBuild, NeedPlan, RunCtx, SystemNeed, WakeAt};
 use crate::stage::node::{StageNode, StageTask};
 use crate::stage::tests::{open, open_in_mode, track_tick};
 use crate::stage::{GraphSlot, GraphSystems, SystemDecl, SystemSetup};
+use crate::test_support::close_step;
 
 /// A place a client predicts.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]
@@ -144,13 +145,6 @@ fn bound(
     Ok(task)
 }
 
-/// Closes the step `step`.
-fn close(world: &mut World, step: VersionRange) {
-    let mut ran = NodeSet::with_capacity(1);
-    ran.insert(NodeRank(0));
-    world.written_in(step, &ran);
-}
-
 /// Opens or shuts the lamp, out of a step.
 fn light(world: &mut World, open: bool) -> Result<(), EcsError> {
     world.resource_mut::<Lamp>()?.open = open;
@@ -173,7 +167,7 @@ fn a_shut_gate_plans_nothing_and_allocates_nothing() -> Result<(), EcsError> {
             })();
         })
         .count_total;
-        close(world, step);
+        close_step(world, step);
         Ok((blocks?, allocations))
     };
     // The first steps make their room.
@@ -200,7 +194,7 @@ fn a_shut_gate_leaves_no_past_deadline() -> Result<(), EcsError> {
         let (step, version) = open(world)?;
         let plan = task.plan_at(version).blocks;
         task.run_blocks(0, 0..plan)?;
-        close(world, step);
+        close_step(world, step);
         Ok(plan)
     };
     // Its first run asks to be called back two steps on.
@@ -277,7 +271,7 @@ fn a_node_that_waits_a_duration_allocates_nothing() -> Result<(), EcsError> {
             })();
         })
         .count_total;
-        close(&mut world, step);
+        close_step(&mut world, step);
         if blocks? > 0 {
             ran[usize::from(variable_step)] += 1;
         }
@@ -317,7 +311,7 @@ fn a_resimulation_walks_the_predicted_rows_only_and_allocates_nothing() -> Resul
             })
             .count_total,
         );
-        close(&mut world, step);
+        close_step(&mut world, step);
     }
     // After the first steps, nothing allocated.
     assert!(

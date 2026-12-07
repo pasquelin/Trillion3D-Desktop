@@ -23,12 +23,13 @@
 //! input, or as the answer to `GET /stats`.
 
 use crate::catalog::{self, ECHO};
+use bench_runner::whole_nanos;
 use bytes::Bytes;
 use http::{Request, Response, header};
 use http_body::{Body, Frame, SizeHint};
 use http_body_util::BodyExt;
 use http_body_util::combinators::BoxBody;
-use prep_commandes_probe::{Allocations, allocations, nanos};
+use prep_commandes_probe::{Allocations, allocations};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, InitializeResult,
     ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
@@ -81,7 +82,7 @@ impl Records {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some((start, before)) = begun {
-            let server_ns = nanos(start.elapsed());
+            let server_ns = whole_nanos(start.elapsed());
             let after = allocations();
             self.done
                 .lock()

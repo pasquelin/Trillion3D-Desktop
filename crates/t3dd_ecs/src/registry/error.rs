@@ -7,6 +7,7 @@ use core::fmt;
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_base::{ErrorCode, HasErrorCode, NameKey};
 use t3dd_reflect::ReflectError;
+use t3dd_tasks::TaskFault;
 
 use crate::deferred::AuthorityCheck;
 use crate::entity::EntityHandle;
@@ -772,6 +773,13 @@ impl HasErrorCode for EcsError {
             Self::TypesChanged => codes::TYPES_CHANGED,
             Self::EventReaderNameTaken { .. } => codes::EVENT_READER_NAME_TAKEN,
         }
+    }
+}
+
+impl EcsError {
+    /// The fault of a node of the scheduler that met this error: its code.
+    pub(crate) fn fault(self) -> TaskFault {
+        TaskFault { code: self.code() }
     }
 }
 

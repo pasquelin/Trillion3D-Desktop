@@ -301,7 +301,7 @@ impl<T: Reflected> DenseStore<T> {
     /// The rank of the column of `archetype`.
     fn column_index(&self, archetype: ArchetypeId) -> Result<usize, EcsError> {
         #[cfg(test)]
-        super::count_resolution();
+        crate::thread_counts::add(&super::RESOLUTIONS);
         match self.column_of_archetype.get(archetype.index()) {
             Some(&at) if at != NO_COLUMN => usize::try_from(at).map_err(|_| EcsError::NoComponent),
             _ => Err(EcsError::NoComponent),
