@@ -697,9 +697,10 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::{CANONICAL_NAN_BITS, FingerprintForm, Tag};
+    use crate::test_support::Two;
     use crate::{
-        BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet,
-        EcsFacts, EcsRules, Role, StableIdentity, TypeRegistry, World,
+        Component, ComponentDecl, ComponentSet, EcsFacts, EcsRules, Role, StableIdentity,
+        TypeRegistry, World,
     };
     use t3dd_base::{GIB, KIB, StableId};
     use t3dd_collections::ContentHash;
@@ -733,16 +734,6 @@ mod tests {
         components: &[Place::DECL, Count::DECL],
     };
 
-    /// A place and an identity, moved.
-    struct Placed(Option<Place>, Option<StableIdentity>);
-
-    impl ComponentBundle for Placed {
-        fn visit(&mut self, visitor: &mut dyn BundleVisitor) {
-            visitor.component(Place::DECL, BundleValue::Moved(&mut self.0));
-            visitor.component(StableIdentity::DECL, BundleValue::Moved(&mut self.1));
-        }
-    }
-
     /// A small world written in the test: three placed entities with an identity, a count on
     /// the second, the first destroyed.
     fn small_world() -> Result<World, Box<dyn std::error::Error>> {
@@ -761,7 +752,7 @@ mod tests {
         let mut world = World::new(&types, &EcsRules::with_rules(facts))?;
         let placed = |rank: u16| {
             let value = f32::from(rank);
-            Placed(
+            Two(
                 Some(Place {
                     x: value,
                     y: -value,

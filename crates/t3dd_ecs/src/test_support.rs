@@ -2,14 +2,15 @@
 //! crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
 //! crates): the frozen types of a list of modules, the key of a type, the versions of a step, a
 //! step closed by one node, a declaration of a system written by hand and never built, a value
-//! given to a bundle, the machine of the tests and a world of given types on it.
+//! given to a bundle, bundles of one and two values and of none, the machine of the tests and a world of given types on it.
 
 use t3dd_tasks::NodeRank;
 
 use crate::change::{NodeSet, VersionRange, WorldVersion};
 use crate::{
-    BuiltSystem, BundleValue, BundleVisitor, Component, ComponentKey, ComponentSet, EcsError,
-    EcsFacts, EcsRules, FrozenTypes, SystemClasses, SystemDecl, SystemSetup, TypeRegistry, World,
+    BuiltSystem, BundleValue, BundleVisitor, Component, ComponentBundle, ComponentKey,
+    ComponentSet, EcsError, EcsFacts, EcsRules, FrozenTypes, SystemClasses, SystemDecl,
+    SystemSetup, TypeRegistry, World,
 };
 
 /// The machine of most tests: a first-level cache of 128 KiB, pages of 4 KiB, 16 GiB allowed
@@ -99,4 +100,30 @@ pub fn give<T: Component>(visitor: &mut dyn BundleVisitor, value: &mut Option<T>
     if value.is_some() {
         visitor.component(T::DECL, BundleValue::Moved(value));
     }
+}
+
+/// A bundle of one value, moved.
+pub struct One<A>(pub Option<A>);
+
+impl<A: Component> ComponentBundle for One<A> {
+    fn visit(&mut self, visitor: &mut dyn BundleVisitor) {
+        visitor.component(A::DECL, BundleValue::Moved(&mut self.0));
+    }
+}
+
+/// A bundle of two values, moved.
+pub struct Two<A, B>(pub Option<A>, pub Option<B>);
+
+impl<A: Component, B: Component> ComponentBundle for Two<A, B> {
+    fn visit(&mut self, visitor: &mut dyn BundleVisitor) {
+        visitor.component(A::DECL, BundleValue::Moved(&mut self.0));
+        visitor.component(B::DECL, BundleValue::Moved(&mut self.1));
+    }
+}
+
+/// A bundle of no value.
+pub struct Nothing;
+
+impl ComponentBundle for Nothing {
+    fn visit(&mut self, _visitor: &mut dyn BundleVisitor) {}
 }
