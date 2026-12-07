@@ -209,6 +209,21 @@ pub struct DedicatedSpec {
     pub occupancy: CoreOccupancy,
 }
 
+impl DedicatedSpec {
+    /// A dedicated thread of the role `Service` named `name`: its class and its stack those its
+    /// settings give, asleep at rest. The thread a module or a host opens to serve in the
+    /// background.
+    pub const fn sleeping_service(name: &'static str) -> Self {
+        Self {
+            name,
+            role: DedicatedRole::Service,
+            class: None,
+            stack_bytes: None,
+            occupancy: CoreOccupancy::Sleeping,
+        }
+    }
+}
+
 /// What a thread of the scheduler is.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ThreadKind {
@@ -902,9 +917,9 @@ mod thread_bodies;
 
 #[cfg(test)]
 mod stop_tests {
-    use super::thread_bodies::{ended, spec, until_asked, until_released};
+    use super::thread_bodies::{ended, until_asked, until_released};
     use crate::participant::given_machine;
-    use crate::{Count, Scheduler, SchedulerConfig, TaskError};
+    use crate::{Count, DedicatedSpec, Scheduler, SchedulerConfig, TaskError};
 
     /// The word of the stop of a place only rises, and each thread reads it against its own
     /// generation, in every order of the race: the first thread of a place is born not asked; a
@@ -921,7 +936,7 @@ mod stop_tests {
         let scheduler = Scheduler::start(&config, &given_machine(&[("Performance", 4)])?)?;
         let opener = scheduler.task_opener();
         let (release, body) = until_released();
-        let first = opener.spawn_dedicated(spec("test-first"), body)?;
+        let first = opener.spawn_dedicated(DedicatedSpec::sleeping_service("test-first"), body)?;
         assert!(
             !first.watch().stop_requested(),
             "the first thread of a place was born asked to stop"
@@ -932,7 +947,8 @@ mod stop_tests {
         assert!(ended(&first));
 
         let (release, body) = until_released();
-        let second = opener.spawn_dedicated(spec("test-second"), body)?;
+        let second =
+            opener.spawn_dedicated(DedicatedSpec::sleeping_service("test-second"), body)?;
         assert_eq!(second.place.at, first.place.at, "another place was taken");
         assert!(
             !second.watch().stop_requested(),
@@ -941,7 +957,10 @@ mod stop_tests {
         drop(release);
         assert!(ended(&second));
 
-        let successor = opener.spawn_dedicated(spec("test-successor"), until_asked())?;
+        let successor = opener.spawn_dedicated(
+            DedicatedSpec::sleeping_service("test-successor"),
+            until_asked(),
+        )?;
         assert_eq!(
             successor.place.at, first.place.at,
             "another place was taken"
@@ -975,13 +994,13 @@ pub(crate) mod priming_tests {
 
     use t3dd_base::{ErrorCode, ModuleName};
 
-    use super::thread_bodies::{ended, spec};
+    use super::thread_bodies::ended;
     use super::until;
     use crate::participant::given_machine;
     use crate::priming::primings_of;
     use crate::{
-        Count, Priming, PrimingKind, PrimingState, Scheduler, SchedulerConfig, TaskError,
-        TaskOwner, TaskPayload,
+        Count, DedicatedSpec, Priming, PrimingKind, PrimingState, Scheduler, SchedulerConfig,
+        TaskError, TaskOwner, TaskPayload,
     };
 
     /// The workers of frame of the scheduler of the test: each plays the enlistment once.
@@ -1034,8 +1053,13 @@ pub(crate) mod priming_tests {
             let _ = send.send(context.enlist_priming(kind, TaskPayload([0; 4])));
         });
         let thread = match owner {
-            Some(owner) => opener.spawn_dedicated_for(owner, spec("test-priming-thread"), body)?,
-            None => opener.spawn_dedicated(spec("test-priming-thread"), body)?,
+            Some(owner) => opener.spawn_dedicated_for(
+                owner,
+                DedicatedSpec::sleeping_service("test-priming-thread"),
+                body,
+            )?,
+            None => opener
+                .spawn_dedicated(DedicatedSpec::sleeping_service("test-priming-thread"), body)?,
         };
         assert!(ended(&thread), "the thread did not end");
         receive

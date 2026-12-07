@@ -8,8 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::common::{
     Inert, KeptOpener, Outcome, TRACK, ask, closed, commands, install_launch, prepared_host,
-    prepared_host_on, present, scheduler, scheduler_with, serve, switch_and_serve, thread_spec,
-    until, world,
+    prepared_host_on, present, scheduler, scheduler_with, serve, switch_and_serve, until, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ModuleName, MonotonicClock, Nanos};
@@ -18,6 +17,7 @@ use t3dd_module::{
     PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext, StartOutput,
     StopContext,
 };
+use t3dd_tasks::DedicatedSpec;
 use t3dd_tasks::{
     Band, DedicatedContext, DedicatedThread, LaneSpec, NativeThreads, Scheduler, TaskContext,
     TaskError, TaskKind, TaskPayload, ThreadProvider, TimerSpec,
@@ -73,7 +73,7 @@ impl PreparedModule for KeptHandle {
     ) -> Result<Box<dyn RunningModule>, EngineError> {
         let opened = self
             .opener
-            .spawn_dedicated(thread_spec(AT_INSTALL), until_asked());
+            .spawn_dedicated(DedicatedSpec::sleeping_service(AT_INSTALL), until_asked());
         let (answer, thread) = match opened {
             Ok(thread) => (Ok(()), Some(thread)),
             Err(error) => (Err(error), None),
@@ -461,9 +461,14 @@ fn opener_refused_after_stop() -> Outcome {
         band: Band::Deferred,
     });
     assert!(matches!(lane, Err(TaskError::OwnerRevoked)));
-    let thread = opener.spawn_dedicated(thread_spec(REVOKED_NAME), until_asked());
+    let thread =
+        opener.spawn_dedicated(DedicatedSpec::sleeping_service(REVOKED_NAME), until_asked());
     assert!(matches!(thread, Err(TaskError::OwnerRevoked)));
-    let indexed = opener.spawn_dedicated_indexed(thread_spec(REVOKED_NAME), 1, until_asked());
+    let indexed = opener.spawn_dedicated_indexed(
+        DedicatedSpec::sleeping_service(REVOKED_NAME),
+        1,
+        until_asked(),
+    );
     assert!(matches!(indexed, Err(TaskError::OwnerRevoked)));
     let timer = opener.arm_timer(TimerSpec {
         name: REVOKED_NAME,
@@ -572,7 +577,7 @@ fn an_opening_racing_the_stop_is_closed() -> Outcome {
     let opener = RACER_LENT.take()?;
     let racer = std::thread::spawn(move || {
         opener
-            .spawn_dedicated(thread_spec(RACING), until_asked())
+            .spawn_dedicated(DedicatedSpec::sleeping_service(RACING), until_asked())
             .map(drop)
     });
     assert!(until(|| gate.entered.load(Ordering::Acquire)));

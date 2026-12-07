@@ -33,8 +33,8 @@ use t3dd_collections::BoundedQueue;
 use t3dd_frame::conductor::WakeHandle;
 use t3dd_module::ServiceRequester;
 use t3dd_tasks::{
-    CallingThread, CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread,
-    TaskError, calling_thread, on_conductor_thread,
+    CallingThread, DedicatedContext, DedicatedSpec, DedicatedThread, TaskError, calling_thread,
+    on_conductor_thread,
 };
 use t3dd_topology::ThreadClass;
 
@@ -748,11 +748,8 @@ impl GpuDevice {
             return Ok(());
         }
         let spec = DedicatedSpec {
-            name: WATCH_THREAD,
-            role: DedicatedRole::Service,
             class: Some(self.watch.class),
-            stack_bytes: None,
-            occupancy: CoreOccupancy::Sleeping,
+            ..DedicatedSpec::sleeping_service(WATCH_THREAD)
         };
         // The delay the watcher brings the deadline of service to while images pass.
         self.watch.set_stall_ms(self.objects.stall_ms());
@@ -1615,6 +1612,7 @@ pub(crate) mod tests {
     use crate::settings::watch::{
         GpuWaitSettings, GpuWatchSettings, HANG_MS_HIGHEST, HANG_MS_LOWEST, WatchOptions,
     };
+    use t3dd_tasks::CoreOccupancy;
 
     pub(crate) type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
