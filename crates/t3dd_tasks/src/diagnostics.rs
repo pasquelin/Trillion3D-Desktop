@@ -134,6 +134,9 @@ pub(crate) struct TaskSignals {
     report_interval_ns: AtomicU64,
     /// A rereading of the topology is asked.
     reread_asked: AtomicBool,
+    /// What tells the facade a rereading is asked, so that a host at rest serves it: set once
+    /// by the host (`Scheduler::set_reread_waker`).
+    reread_waker: OnceLock<Box<dyn Fn() + Send + Sync>>,
     /// The stacks of panics kept in the nodes for the pump, counted.
     stacks_kept: AtomicU64,
     /// The stacks of the panics the frontier of a worker caught and wrote, kept for the pump:
@@ -177,6 +180,7 @@ impl TaskSignals {
             }),
             report_interval_ns: AtomicU64::new(0),
             reread_asked: AtomicBool::new(false),
+            reread_waker: OnceLock::new(),
             stacks_kept: AtomicU64::new(0),
             worker_stacks: Mutex::new(Vec::with_capacity(places)),
             spare_worker_stacks: Mutex::new(Some(Vec::with_capacity(places))),
@@ -387,15 +391,24 @@ impl Scheduler {
             .reread_asked
             .swap(false, Ordering::AcqRel)
     }
+
+    /// Gives what tells the facade a rereading is asked: called by `task.topology.reread`
+    /// after the request is posed, on the caller's thread, it asks the facade a service point,
+    /// which takes the request. Once per scheduler: whether it was taken. Without it, the
+    /// request waits for the next service point.
+    pub fn set_reread_waker(&self, waker: Box<dyn Fn() + Send + Sync>) -> bool {
+        self.shared.signals.reread_waker.set(waker).is_ok()
+    }
 }
 
-/// Asks a rereading of the topology, which the facade serves at its service point.
+/// Asks a rereading of the topology, which the facade serves at its service point, then tells
+/// the facade.
 pub(crate) fn ask_reread(scheduler: &Scheduler) {
-    scheduler
-        .shared
-        .signals
-        .reread_asked
-        .store(true, Ordering::Release);
+    let signals = &scheduler.shared.signals;
+    signals.reread_asked.store(true, Ordering::Release);
+    if let Some(waker) = signals.reread_waker.get() {
+        waker();
+    }
 }
 
 // ----- the stack of a panic -----------------------------------------------------------------

@@ -43,7 +43,7 @@ use crate::boot::{StartParts, apply_facts, error};
 use crate::engine_commands::StopAsk;
 use crate::settings::foundation::EngineSettings;
 use crate::settings::resolved;
-use crate::tasks::upkeep::UpkeepOut;
+use crate::tasks::upkeep::PumpParts;
 
 /// Fixed (format): the name of the main track, under which its settings per world resolve; the
 /// name of the main output is the same word.
@@ -262,12 +262,15 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
     let post_retry = Arc::new(AtomicU64::new(post_retry_ns(service.registry())));
     // The pump of the scheduler: a task of the service, posted at the return of the lots of
     // service of the main track (`core.md` amendment 30 point 2 (c)).
-    let upkeep = Arc::new(UpkeepOut::new(conductor.wake_handle()));
-    crate::tasks::upkeep::start_pump(
-        Arc::clone(&commands),
-        Arc::clone(&scheduler),
-        Arc::clone(&upkeep),
-    );
+    let upkeep = crate::tasks::upkeep::start_pump(PumpParts {
+        commands: &commands,
+        scheduler: &scheduler,
+        settings: service.registry(),
+        topology: topology.clone(),
+        resolution_ns,
+        board: Arc::clone(&board),
+        wake: conductor.wake_handle(),
+    });
     host.set_core_settings(Box::new(CoreSink {
         socle,
         commands: Arc::clone(&commands),
@@ -375,7 +378,6 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         Arc::clone(&scheduler),
         recipes,
         task_values,
-        topology,
         pressure,
         post_retry,
     );

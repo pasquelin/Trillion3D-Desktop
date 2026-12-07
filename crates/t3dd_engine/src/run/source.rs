@@ -32,7 +32,6 @@ use t3dd_tasks::{
     Band, GraphCompiler, Scheduler, SchedulerControl, TaskContext, TaskError, TaskHandle, TaskKind,
     TaskPayload, TaskTraits, TimerHandle, TimerSpec,
 };
-use t3dd_topology::CpuTopology;
 
 use super::pressure::PressureTimer;
 use super::sink::TaskValues;
@@ -260,7 +259,6 @@ impl TaskApplying {
 struct ApplyJob {
     values: Arc<TaskValues>,
     control: SchedulerControl,
-    topology: CpuTopology,
     applying: Arc<TaskApplying>,
     board: Arc<ModuleBoard>,
     /// For the tests: what replaces the application, and what runs between the state given back
@@ -270,21 +268,17 @@ struct ApplyJob {
 }
 
 impl ApplyJob {
-    /// Applies `config` to the scheduler; a refusal is said, the configuration kept.
-    fn apply(&self, config: &t3dd_tasks::SchedulerConfig) {
+    /// Applies `config`, the values deposited if any, to the scheduler, with a topology read
+    /// again once the pass of its facts is over; a refusal is said, the configuration kept.
+    fn apply(&self, config: Option<t3dd_tasks::SchedulerConfig>) {
         #[cfg(test)]
         if let Some(trial) = &self.trial {
-            trial.apply(config);
+            if let Some(config) = &config {
+                trial.apply(config);
+            }
             return;
         }
-        if let Err(refused) = self.control.apply(config, &self.topology) {
-            t3dd_journal::journal!(
-                warn,
-                "engine",
-                "the scheduler kept its configuration: {}",
-                refused.to_string()
-            );
-        }
+        crate::tasks::upkeep::apply_task_values(&self.control, config);
     }
 }
 
@@ -319,9 +313,7 @@ fn apply_body(job: ApplyJob) {
         held: true,
     };
     'apply: loop {
-        if let Some(config) = job.values.take() {
-            job.apply(&config);
-        }
+        job.apply(job.values.take());
         loop {
             state.give_back();
             #[cfg(test)]
@@ -417,9 +409,8 @@ pub(crate) struct FacadeServices {
     kept: Option<(Carried, Box<CompiledTrackGraphs>)>,
     /// The generation whose graph of steps was installed while the host was lent.
     in_force: Option<u64>,
-    /// The values of `task.*` the sink deposits, and the topology they are applied on.
+    /// The values of `task.*` the sink deposits.
     task_values: Arc<TaskValues>,
-    topology: CpuTopology,
     /// The state of the application of `task.*`, shared with its jobs.
     applying: Arc<TaskApplying>,
     /// The stop began: no application of `task.*` is posted any more.
@@ -450,7 +441,6 @@ impl FacadeServices {
         scheduler: Arc<Scheduler>,
         recipes: Arc<RecipeCompiler>,
         task_values: Arc<TaskValues>,
-        topology: CpuTopology,
         pressure: PressureTimer,
         retry_delay: Arc<AtomicU64>,
     ) -> Self {
@@ -479,7 +469,6 @@ impl FacadeServices {
             kept: None,
             in_force: None,
             task_values,
-            topology,
             applying: Arc::new(TaskApplying::new()),
             stopping: false,
             pressure,
@@ -512,17 +501,25 @@ impl FacadeServices {
     }
 
     /// Posts the task of the pump of the scheduler, unless one is in flight or the stop began:
-    /// a refusal is tried again at the next return of a lot.
+    /// a refusal is tried again at the next return of a lot. A rereading that ended is taken by
+    /// the pump posted, and no longer asks a lot; while a pump in flight may have looked before
+    /// it ended, it still asks one.
     fn post_pump(&mut self) {
-        if self.stopping || self.upkeep.is_none() {
+        let Some(out) = self.upkeep.as_ref().filter(|_| !self.stopping) else {
             return;
-        }
+        };
+        let reread = out.take_reread_wait();
         #[cfg(test)]
-        if self.trial.refuse_pump() {
-            let _refused = crate::tasks::upkeep::post_pump_by(|| false);
-            return;
+        let posted = if self.trial.refuse_pump() {
+            crate::tasks::upkeep::post_pump_by(|| false)
+        } else {
+            crate::tasks::upkeep::post_pump(&self.scheduler)
+        };
+        #[cfg(not(test))]
+        let posted = crate::tasks::upkeep::post_pump(&self.scheduler);
+        if reread && !posted {
+            out.reread_still_waits();
         }
-        let _posted = crate::tasks::upkeep::post_pump(&self.scheduler);
     }
 
     /// The timer of the post again disarmed — a timer fallen disarms to nothing — and the mark
@@ -618,7 +615,6 @@ impl FacadeServices {
         let job = ApplyJob {
             values: Arc::clone(&self.task_values),
             control: self.scheduler.control(),
-            topology: self.topology.clone(),
             applying: Arc::clone(&self.applying),
             board: Arc::clone(&self.board),
             #[cfg(test)]
@@ -778,7 +774,10 @@ impl ServiceSource for FacadeServices {
         }
         if word.contains(ModuleDemand::FACTS)
             || self.pressure.out().facts_waiting()
-            || self.upkeep.as_ref().is_some_and(|out| out.facts_waiting())
+            || self
+                .upkeep
+                .as_ref()
+                .is_some_and(|out| out.facts_waiting() || out.reread_waits())
         {
             demand = demand.with(ServiceDemand::FACTS);
         }
@@ -950,6 +949,8 @@ mod tests {
     const MAIN: TrackId = TrackId::from_raw(0);
     /// Fixed (test): another track.
     const OTHER: TrackId = TrackId::from_raw(1);
+    /// Fixed (test): the returns of lots that warm the facade before the one measured.
+    const WARM_RETURNS: u32 = 2;
 
     /// What the tests make the facade refuse: the next posts, the next timers.
     #[derive(Default)]
@@ -1244,12 +1245,15 @@ mod tests {
         });
         let task_values = Arc::new(TaskValues::new());
         let post_retry = Arc::new(AtomicU64::new(post_retry_ns(registry)));
-        let upkeep = Arc::new(crate::tasks::upkeep::UpkeepOut::new(counter.handle.clone()));
-        crate::tasks::upkeep::start_pump(
-            Arc::clone(&commands),
-            Arc::clone(&scheduler),
-            Arc::clone(&upkeep),
-        );
+        let upkeep = crate::tasks::upkeep::start_pump(crate::tasks::upkeep::PumpParts {
+            commands: &commands,
+            scheduler: &scheduler,
+            settings: registry,
+            topology,
+            resolution_ns,
+            board: Arc::clone(&board),
+            wake: counter.handle.clone(),
+        });
         let sink = CoreSink {
             socle,
             commands,
@@ -1262,15 +1266,8 @@ mod tests {
             energy,
             upkeep: Arc::clone(&upkeep),
         };
-        let mut services = FacadeServices::new(
-            host,
-            scheduler,
-            recipes,
-            task_values,
-            topology,
-            pressure,
-            post_retry,
-        );
+        let mut services =
+            FacadeServices::new(host, scheduler, recipes, task_values, pressure, post_retry);
         services.main = Some(MAIN);
         services.upkeep = Some(upkeep);
         serves_its_band(&services.scheduler);
@@ -1670,6 +1667,31 @@ mod tests {
         );
     }
 
+    /// The return of a lot of the main track that posts the pump of the scheduler allocates
+    /// nothing: a task of fixed payload, its flag exchanged (`core.md` amendment 30 point 2
+    /// (e), (f)); measured on a warm return, the pump of the first ended.
+    #[test]
+    fn the_upkeep_post_allocates_nothing() {
+        let mut harness = harness();
+        let mut returns = 0;
+        let mut allocated = u64::MAX;
+        while returns < WARM_RETURNS + 1 {
+            let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
+            let began = Instant::now();
+            while crate::tasks::upkeep::pump_posted() && began.elapsed() < MARGIN {
+                std::thread::sleep(LOOK);
+            }
+            assert!(
+                !crate::tasks::upkeep::pump_posted(),
+                "the pump of the return before ended"
+            );
+            allocated =
+                allocation_counter::measure(|| harness.services.give_back(bundle)).bytes_total;
+            returns += 1;
+        }
+        assert_eq!(allocated, 0, "the return that posts the pump allocated");
+    }
+
     /// The body of a compilation and of an application that panic still end: the compilation
     /// posts its end (`task.job_panicked`), gives its recipe back and raises `COMPILED`; the
     /// application gives the state back, and the stop returns (`core.md` amendment 35 point 3
@@ -1708,7 +1730,6 @@ mod tests {
         let job = ApplyJob {
             values: Arc::clone(&harness.services.task_values),
             control: harness.services.scheduler.control(),
-            topology: harness.services.topology.clone(),
             applying: Arc::clone(&applying),
             board: Arc::clone(&board),
             trial: Some(Arc::new(ApplyTrial {

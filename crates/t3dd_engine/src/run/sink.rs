@@ -19,7 +19,7 @@ use t3dd_tasks::SchedulerConfig;
 use super::pressure::PressureOut;
 use crate::settings::apply::{ChangedParts, SocleInForce};
 use crate::settings::foundation::EngineSettings;
-use crate::settings::{memory_sets, resolved};
+use crate::settings::{memory_sets, resolved, task_sets};
 use crate::tasks::scheduler_config;
 
 /// The passage of the values of `task.*` from the sink to the facade: one place, the last values
@@ -80,6 +80,19 @@ impl CoreSettingsSink for CoreSink {
         if let Some(state) = self.energy.changed(registry.facts()) {
             self.upkeep.deposit_energy(state);
         }
+        // The facts of a rereading resolved, none left to settle: the topology read again goes
+        // to the scheduler with a configuration built on the values they resolved (point 2 (c)).
+        if self
+            .upkeep
+            .topology_at_node(registry.next_fact_due().is_none(), false)
+        {
+            self.task_values.put(scheduler_config(
+                registry,
+                &memory_sets(registry),
+                self.resolution_ns,
+            ));
+            self.board.raise(ModuleDemand::TASK_VALUES);
+        }
     }
 
     fn sets_changed(&mut self, sets: &[usize], registry: &SettingsRegistry) {
@@ -109,6 +122,13 @@ impl CoreSettingsSink for CoreSink {
             self.socle.apply_commands(registry, &self.commands);
         }
         if let Some(memory) = memory.as_ref().filter(|_| parts.scheduler) {
+            self.upkeep
+                .deposit_ratio(task_sets(registry).topology.same_level_ratio);
+            // The configuration of a changed set holds the topology read again once the pass
+            // of its facts is over, a refused one too.
+            let _holds = self
+                .upkeep
+                .topology_at_node(registry.next_fact_due().is_none(), true);
             self.task_values
                 .put(scheduler_config(registry, memory, self.resolution_ns));
             self.board.raise(ModuleDemand::TASK_VALUES);

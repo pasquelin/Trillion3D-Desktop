@@ -61,7 +61,7 @@ use crate::engine_commands::{SOCLE_SET, SocleFacts, StopAsk};
 use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
 use crate::run::{self, DeclaredModules};
 use crate::service_only::{
-    JournalWaker, Lent, LoopWaker, RegistryWaker, ServiceOnlyLoop, ServiceOnlyWorld, TopologyWait,
+    JournalWaker, Lent, LoopWaker, RegistryWaker, ServiceOnlyLoop, ServiceOnlyWorld,
     forget_posted_drain, lot_rate,
 };
 use crate::settings::apply::{ChangedParts, SocleInForce};
@@ -1160,10 +1160,13 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         resolved::<EngineSettings>(service.registry(), EngineSettings::DECL).post_retry_us;
     let waker = Arc::new(LoopWaker::new(&state));
     commands.set_service_waker(Box::new(RegistryWaker(Arc::clone(&waker))));
+    // `task.topology.reread` wakes the loop, at rest too: its next lot posts the rereading.
+    let asked = Arc::clone(&waker);
+    let _taken = scheduler.set_reread_waker(Box::new(move || asked.wake()));
     // The journal wakes the loop of this host asleep, until its hold is let go.
     journal_wake.set_waker(Waker::from(Arc::new(JournalWaker(Arc::clone(&waker)))));
     let service_loop = ServiceOnlyLoop {
-        upkeep: crate::tasks::upkeep::SchedulerUpkeep::new(&commands, &scheduler),
+        upkeep: crate::tasks::upkeep::SchedulerUpkeep::new(&commands, &scheduler, topology),
         commands,
         lent: Lent {
             service,
@@ -1190,7 +1193,6 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         next_pressure,
         socle,
         scheduler,
-        topology,
         resolution_ns,
         state,
         host_sets: launch.sets,
@@ -1198,9 +1200,6 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         flush: false,
         stop_due: None,
         active_since_poll: false,
-        reread: None,
-        topology_read: None,
-        topology_waits: TopologyWait::None,
     };
     Ok(RunningHost {
         service_loop,

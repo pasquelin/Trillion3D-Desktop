@@ -9,11 +9,12 @@ use t3dd_settings::{
 use t3dd_tasks::ServiceClass;
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
+use super::ServiceOnlyLoop;
 use super::test_host::{TestHost, host};
-use super::{ServiceOnlyLoop, TopologyWait};
 use crate::boot::RunningHost;
 use crate::boot::facts::topology_facts;
 use crate::settings::task_sets;
+use crate::tasks::upkeep::TopologyWait;
 
 /// The level the tests give the machine: one of eight cores.
 const ONE_LEVEL: &str = r#"--fact=cpu.levels=[{"name":"p","available":8,"max":8,"l1d_bytes":65536,"l2_bytes":4194304,"cores_per_l2":4}]"#;
@@ -101,8 +102,8 @@ fn a_refusal_of_the_scheduler_keeps_the_reading_of_the_pressure() {
     assert_eq!(host.service_loop().next_pressure_reading(), None);
     // The scheduler is told of a machine of many slower cores: its service workers no longer
     // fit.
-    let many = machine_of(&MANY_SLOW_CORES, &host.service_loop().topology);
-    host.service_loop().topology = many;
+    let many = machine_of(&MANY_SLOW_CORES, &host.service_loop().upkeep.topology);
+    host.service_loop().upkeep.topology = many;
     write_whole(host, "task.frame_workers", FRAME_WORKERS - 1);
     write_whole(
         host,
@@ -122,23 +123,23 @@ fn a_topology_read_again_survives_a_refusal_of_the_scheduler() {
     let mut test = host_with_written_workers();
     let host = &mut test.host;
     // Read again, the machine has many slower cores: its service workers do not fit.
-    let many = machine_of(&MANY_SLOW_CORES, &host.service_loop().topology);
+    let many = machine_of(&MANY_SLOW_CORES, &host.service_loop().upkeep.topology);
     let service_loop = host.service_loop();
-    service_loop.topology_read = Some(many.clone());
-    service_loop.topology_waits = TopologyWait::Pass;
+    service_loop.upkeep.topology_read = Some(many.clone());
+    service_loop.upkeep.topology_waits = TopologyWait::Pass;
     service_loop.lot();
-    assert_eq!(service_loop.topology_waits, TopologyWait::Refused);
-    assert!(service_loop.topology_read.is_some());
+    assert_eq!(service_loop.upkeep.topology_waits, TopologyWait::Refused);
+    assert!(service_loop.upkeep.topology_read.is_some());
     // A lot where nothing changes leaves it waiting.
     service_loop.lot();
-    assert_eq!(service_loop.topology_waits, TopologyWait::Refused);
+    assert_eq!(service_loop.upkeep.topology_waits, TopologyWait::Refused);
     // Service workers that fit: the next pass gives the topology.
     write_whole(host, "task.service_workers", SERVICE_WORKERS);
     let service_loop = host.service_loop();
     service_loop.lot();
-    assert_eq!(service_loop.topology_waits, TopologyWait::None);
-    assert!(service_loop.topology_read.is_none());
-    assert!(service_loop.topology.same_machine(&many));
+    assert_eq!(service_loop.upkeep.topology_waits, TopologyWait::None);
+    assert!(service_loop.upkeep.topology_read.is_none());
+    assert!(service_loop.upkeep.topology.same_machine(&many));
 }
 
 /// The looks a test gives the journal to drain before it fails: past them, it never does.
@@ -191,17 +192,17 @@ fn refusals_said_after(after: u64) -> usize {
 fn a_topology_read_again_refused_is_not_given_again_in_the_same_lot() {
     let mut test = host_with_written_workers();
     let host = &mut test.host;
-    let many = machine_of(&MANY_SLOW_CORES, &host.service_loop().topology);
+    let many = machine_of(&MANY_SLOW_CORES, &host.service_loop().upkeep.topology);
     let service_loop = host.service_loop();
-    service_loop.topology_read = Some(many);
-    service_loop.topology_waits = TopologyWait::Pass;
+    service_loop.upkeep.topology_read = Some(many);
+    service_loop.upkeep.topology_waits = TopologyWait::Pass;
     drain_journal();
     let before = t3dd_journal::newest_sequence();
     write_whole(host, "task.frame_workers", FRAME_WORKERS - 1);
     let service_loop = host.service_loop();
     assert!(service_loop.lot().changed);
-    assert_eq!(service_loop.topology_waits, TopologyWait::Refused);
-    assert!(service_loop.topology_read.is_some());
+    assert_eq!(service_loop.upkeep.topology_waits, TopologyWait::Refused);
+    assert!(service_loop.upkeep.topology_read.is_some());
     assert_eq!(refusals_said_after(before), 1, "one refusal, said once");
 }
 
@@ -239,8 +240,8 @@ fn the_retry_due_never_plays_a_lot() {
 fn read_again(service_loop: &mut ServiceOnlyLoop, read: CpuTopology) {
     let facts = service_loop.pending_facts.get_or_insert_with(FactSet::new);
     topology_facts(facts, &read);
-    service_loop.topology_read = Some(read);
-    service_loop.topology_waits = TopologyWait::Facts;
+    service_loop.upkeep.topology_read = Some(read);
+    service_loop.upkeep.topology_waits = TopologyWait::Facts;
 }
 
 /// The class of the workers of service the registry resolved.
@@ -264,14 +265,14 @@ fn a_topology_read_again_waits_with_the_facts_that_settle() {
     let mut test = host(&[ONE_LEVEL, &settle]);
     let host = &mut test.host;
     let service_loop = host.service_loop();
-    let one = service_loop.topology.clone();
+    let one = service_loop.upkeep.topology.clone();
     let before = service_class(service_loop);
     read_again(service_loop, machine_of(&TWO_LEVELS_READ, &one));
     service_loop.lot();
-    assert_eq!(service_loop.topology_waits, TopologyWait::Pass);
+    assert_eq!(service_loop.upkeep.topology_waits, TopologyWait::Pass);
     service_loop.lot();
-    assert_eq!(service_loop.topology_waits, TopologyWait::Settling);
-    assert!(service_loop.topology.same_machine(&one));
+    assert_eq!(service_loop.upkeep.topology_waits, TopologyWait::Settling);
+    assert!(service_loop.upkeep.topology.same_machine(&one));
     assert_eq!(service_class(service_loop), before);
     assert!(
         !service_loop.has_work(),
@@ -281,8 +282,8 @@ fn a_topology_read_again_waits_with_the_facts_that_settle() {
     write_whole(host, "task.frame_workers", FRAME_WORKERS);
     let service_loop = host.service_loop();
     assert!(service_loop.lot().changed, "the write changes the set");
-    assert_eq!(service_loop.topology_waits, TopologyWait::Settling);
-    assert!(service_loop.topology.same_machine(&one));
+    assert_eq!(service_loop.upkeep.topology_waits, TopologyWait::Settling);
+    assert!(service_loop.upkeep.topology.same_machine(&one));
     assert_eq!(
         frame_workers(host),
         FRAME_WORKERS,
@@ -298,12 +299,12 @@ fn a_topology_read_again_that_takes_means_away_goes_with_its_facts() {
     let host = &mut test.host;
     let service_loop = host.service_loop();
     let before = service_class(service_loop);
-    let one = machine_of(&ONE_LEVEL_READ, &service_loop.topology);
+    let one = machine_of(&ONE_LEVEL_READ, &service_loop.upkeep.topology);
     read_again(service_loop, one.clone());
     service_loop.lot();
     service_loop.lot();
-    assert_eq!(service_loop.topology_waits, TopologyWait::None);
-    assert!(service_loop.topology.same_machine(&one));
+    assert_eq!(service_loop.upkeep.topology_waits, TopologyWait::None);
+    assert!(service_loop.upkeep.topology.same_machine(&one));
     assert_ne!(service_class(service_loop), before);
     assert_eq!(service_class(service_loop), ServiceClass::Standard);
 }

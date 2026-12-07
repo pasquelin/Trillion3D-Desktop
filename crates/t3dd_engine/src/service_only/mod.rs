@@ -46,14 +46,10 @@ use t3dd_command::{
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PRESSURE};
 use t3dd_settings::{FactSet, FactValue, SettingSetDecl, SettingsEntry};
-use t3dd_tasks::{
-    Band, Scheduler, SchedulerHandle, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits,
-};
-use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
+use t3dd_tasks::{Band, Scheduler, SchedulerHandle, TaskContext, TaskError, TaskKind, TaskPayload};
 
 pub use world::ServiceOnlyWorld;
 
-use crate::boot::facts::{energy_facts, topology_facts};
 use crate::engine_commands::StopAsk;
 use crate::host::{HostState, rank_of};
 use crate::settings::apply::{ChangedParts, SocleInForce, Targets};
@@ -62,6 +58,7 @@ use crate::settings::command::{CommandPlaySettings, CommandSettings};
 use crate::settings::foundation::{EngineSettings, LOT_BUDGET_US_HIGHEST, ServiceOnlySettings};
 use crate::settings::memory::PRESSURE_READING_OFF;
 use crate::settings::{memory_sets, resolved, task_sets};
+use crate::tasks::upkeep::TopologyWait;
 use crate::tasks::{EnergyFollower, scheduler_config};
 
 /// What wakes the loop: the registry, a task of the service, the end of the server, the stop.
@@ -176,10 +173,6 @@ static JOURNAL_DRAIN: TaskKind = TaskKind {
     run: drain_journal,
 };
 
-/// What a rereading of the topology gives back: the topology and the energy read, or why the
-/// topology could not be read.
-type Reread = Result<(CpuTopology, EnergyState), String>;
-
 /// Fixed (math): the microseconds in a second, in the width of a rate.
 const US_PER_SECOND_32: u32 = {
     assert!(US_PER_SECOND <= u32::MAX as u64);
@@ -255,23 +248,6 @@ impl WorldAccess for Lent {
     }
 }
 
-/// Where a topology read again stands on its way to the scheduler.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TopologyWait {
-    /// None waits.
-    None,
-    /// Its facts wait to be pushed to the registry.
-    Facts,
-    /// Its facts are pushed: the next pass resolves them, then the scheduler takes it.
-    Pass,
-    /// Facts the pass left waiting to settle (`setting.fact_settle_ms`): it waits with them,
-    /// without running the loop, which their due wakes.
-    Settling,
-    /// The scheduler refused the configuration that held it: it is given again at the next
-    /// pass that changes a set.
-    Refused,
-}
-
 /// Disarms the wake of the journal when dropped: on the way out of the loop, a return as an
 /// unwinding. Nothing to hold, nothing to allocate.
 struct DisarmOnExit;
@@ -344,7 +320,6 @@ pub struct ServiceOnlyLoop {
     pub(crate) next_pressure: Option<Nanos>,
     pub(crate) socle: SocleInForce,
     pub(crate) scheduler: Arc<Scheduler>,
-    pub(crate) topology: CpuTopology,
     pub(crate) resolution_ns: u64,
     pub(crate) state: Arc<HostState>,
     pub(crate) host_sets: &'static [&'static SettingSetDecl],
@@ -358,13 +333,6 @@ pub struct ServiceOnlyLoop {
     pub(crate) stop_due: Option<Nanos>,
     /// Whether a lot applied a call or changed a set since the last reading of the pressure.
     pub(crate) active_since_poll: bool,
-    /// The rereading of the topology posted and not taken yet.
-    pub(crate) reread: Option<Arc<OnceLock<Reread>>>,
-    /// The topology read again, until the scheduler takes it: `topology` stays the one it runs
-    /// on.
-    pub(crate) topology_read: Option<CpuTopology>,
-    /// Where the topology read again stands on its way to the scheduler.
-    pub(crate) topology_waits: TopologyWait,
 }
 
 /// Fixed (structure): a lot that applied no call.
@@ -466,9 +434,9 @@ impl ServiceOnlyLoop {
         // resolved: never before.
         let gives_read = parts.scheduler && self.topology_read_ready();
         if parts.foundation_changed() {
-            let topology = match &self.topology_read {
+            let topology = match &self.upkeep.topology_read {
                 Some(read) if gives_read => read,
-                _ => &self.topology,
+                _ => &self.upkeep.topology,
             };
             let applied = self.socle.apply_changed(
                 registry,
@@ -483,7 +451,7 @@ impl ServiceOnlyLoop {
             );
             memory = applied.memory;
             match applied.scheduler {
-                Ok(()) if gives_read => self.topology_taken(),
+                Ok(()) if gives_read => self.upkeep.topology_taken(),
                 Ok(()) => {}
                 Err(refused) => {
                     t3dd_journal::journal!(
@@ -493,7 +461,7 @@ impl ServiceOnlyLoop {
                         refused.to_string()
                     );
                     if gives_read {
-                        self.topology_waits = TopologyWait::Refused;
+                        self.upkeep.topology_waits = TopologyWait::Refused;
                     }
                 }
             }
@@ -537,10 +505,15 @@ impl ServiceOnlyLoop {
         self.energy
             .follow(&self.scheduler, self.lent.service.registry().facts());
         if self.scheduler.take_reread_request() {
-            self.post_reread();
+            let ratio = task_sets(self.lent.service.registry())
+                .topology
+                .same_level_ratio;
+            let waker = Arc::clone(&self.waker);
+            self.upkeep
+                .post_reread(&self.scheduler, ratio, move || waker.wake());
         }
-        if self.reread_ended() {
-            self.take_reread();
+        if self.upkeep.reread_ended() {
+            self.upkeep.take_reread(&mut self.pending_facts);
         }
         if self
             .next_pressure
@@ -552,10 +525,7 @@ impl ServiceOnlyLoop {
             // Full, the facts wait for the next lot: nothing is lost.
             match self.lent.service.push(SettingsEntry::Facts(facts)) {
                 Err(SettingsEntry::Facts(back)) => self.pending_facts = Some(back),
-                _ if self.topology_waits == TopologyWait::Facts => {
-                    self.topology_waits = TopologyWait::Pass;
-                }
-                _ => {}
+                _ => self.upkeep.facts_pushed(),
             }
         }
     }
@@ -563,18 +533,9 @@ impl ServiceOnlyLoop {
     /// Whether the topology read again goes to the scheduler with the configuration built now:
     /// its facts pushed, none left waiting to settle.
     fn topology_read_ready(&self) -> bool {
-        matches!(
-            self.topology_waits,
-            TopologyWait::Pass | TopologyWait::Settling | TopologyWait::Refused
-        ) && self.lent.service.registry().next_fact_due().is_none()
-    }
-
-    /// The scheduler took the topology read again: it runs on it.
-    fn topology_taken(&mut self) {
-        if let Some(read) = self.topology_read.take() {
-            self.topology = read;
-        }
-        self.topology_waits = TopologyWait::None;
+        self.upkeep
+            .topology_waits
+            .ready(self.lent.service.registry().next_fact_due().is_none())
     }
 
     /// Gives the scheduler the topology read again, the pass of its facts over: its
@@ -582,36 +543,13 @@ impl ServiceOnlyLoop {
     /// them; refused, it waits for a pass that changes a set without giving it (`retry`). Nothing
     /// when a changed set of the scheduler gave it already.
     fn apply_topology_read(&mut self, retry: bool) {
-        let tries = match self.topology_waits {
-            TopologyWait::Pass | TopologyWait::Settling => true,
-            TopologyWait::Refused => retry,
-            TopologyWait::None | TopologyWait::Facts => false,
-        };
-        if !tries {
-            return;
-        }
-        if !self.topology_read_ready() {
-            self.topology_waits = TopologyWait::Settling;
-            return;
-        }
-        let Some(read) = &self.topology_read else {
-            self.topology_waits = TopologyWait::None;
-            return;
-        };
         let registry = self.lent.service.registry();
-        let config = scheduler_config(registry, &memory_sets(registry), self.resolution_ns);
-        match self.scheduler.apply(&config, read) {
-            Ok(_) => self.topology_taken(),
-            Err(refused) => {
-                t3dd_journal::journal!(
-                    warn,
-                    "engine",
-                    "the scheduler kept its topology: {}",
-                    refused.to_string()
-                );
-                self.topology_waits = TopologyWait::Refused;
-            }
-        }
+        let settled = registry.next_fact_due().is_none();
+        let (scheduler, resolution_ns) = (&self.scheduler, self.resolution_ns);
+        self.upkeep.apply_topology_read(retry, settled, |read| {
+            let config = scheduler_config(registry, &memory_sets(registry), resolution_ns);
+            scheduler.apply(&config, read).map(drop)
+        });
     }
 
     /// Posts the drain of the journal when its rings hold records and no drain is on its way;
@@ -645,86 +583,6 @@ impl ServiceOnlyLoop {
         // Relaxed: a count read by `engine.host.status` and the tests, ordering nothing.
         self.state.drains_posted.fetch_add(1, Ordering::Relaxed);
         DrainPost::Posted
-    }
-
-    /// Posts the rereading of the topology and of the energy that `task.topology.reread`
-    /// asked, as a task of the band `Service` that blocks in the system: it gives back what it
-    /// read, and wakes the loop.
-    fn post_reread(&mut self) {
-        if self.reread.is_some() {
-            return;
-        }
-        let slot = Arc::new(OnceLock::new());
-        let (filled, waker) = (Arc::clone(&slot), Arc::clone(&self.waker));
-        let (line, page) = (self.topology.line_bytes(), self.topology.page_bytes());
-        let ratio = task_sets(self.lent.service.registry())
-            .topology
-            .same_level_ratio;
-        let posted = self.scheduler.spawn_boxed(
-            Band::Service,
-            TaskTraits {
-                blocking: true,
-                ..TaskTraits::default()
-            },
-            Box::new(move |_context| {
-                let read = read_topology(line, page, ratio)
-                    .map(|topology| (topology, read_energy_state()))
-                    .map_err(|refused| refused.to_string());
-                let _first = filled.set(read);
-                // Given back before the wake: the loop finds the result its own.
-                drop(filled);
-                waker.wake();
-            }),
-        );
-        match posted {
-            Ok(_) => self.reread = Some(slot),
-            Err(refused) => t3dd_journal::journal!(
-                warn,
-                "engine",
-                "the rereading of the topology was not posted: {}",
-                refused.to_string()
-            ),
-        }
-    }
-
-    /// Whether the rereading posted has ended.
-    fn reread_ended(&self) -> bool {
-        self.reread
-            .as_ref()
-            .is_some_and(|slot| slot.get().is_some())
-    }
-
-    /// Takes what the rereading read: the facts that changed go to the registry, the scheduler
-    /// takes the new topology. A topology that could not be read is said, and the old one kept.
-    fn take_reread(&mut self) {
-        let Some(slot) = self.reread.take() else {
-            return;
-        };
-        let read = match Arc::try_unwrap(slot) {
-            Ok(lock) => lock.into_inner(),
-            Err(still_held) => {
-                self.reread = Some(still_held);
-                return;
-            }
-        };
-        match read {
-            Some(Ok((topology, energy))) => {
-                let facts = self.pending_facts.get_or_insert_with(FactSet::new);
-                topology_facts(facts, &topology);
-                energy_facts(facts, &energy);
-                // The scheduler takes it once the registry resolved its facts: the classes
-                // its rules read (the workers of service) are those of the new topology.
-                self.topology_read = Some(topology);
-                self.topology_waits = TopologyWait::Facts;
-            }
-            Some(Err(why)) => t3dd_journal::journal!(
-                warn,
-                "engine",
-                "the topology could not be read again, the one read before is kept: {}",
-                why
-            ),
-            None => {}
-        }
     }
 
     /// Reads the pressure and the allowed memory, pushes what changed, and says when to read
@@ -777,8 +635,8 @@ impl ServiceOnlyLoop {
             || self.commands.global_work()
             || self.reads_left
             || self.pending_facts.is_some()
-            || self.topology_waits == TopologyWait::Pass
-            || self.reread_ended()
+            || self.upkeep.topology_waits == TopologyWait::Pass
+            || self.upkeep.reread_ended()
             || self.next_due().is_some_and(|due| due <= self.clock.now())
     }
 

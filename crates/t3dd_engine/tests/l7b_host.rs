@@ -2161,3 +2161,170 @@ fn energy_follows_simulated_power_facts_with_a_conductor() {
     let _report = engine.stop();
     found.unwrap_or_else(|said| panic!("{said}"));
 }
+
+/// Runs an engine of `project`, its arguments then `more`, the watcher present, while `drive`
+/// works on its registry from another thread; the engine stopped by `engine.stop` once it
+/// returned, its run asked to end in `Asked`. What `drive` found.
+fn driven(
+    project: &Project,
+    more: &[&str],
+    drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
+    let (mut engine, lent, _) = watched(project, more);
+    let driver = std::thread::spawn(move || {
+        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drive(&lent)))
+            .unwrap_or_else(|_| Err(String::from("the driver failed")));
+        let _stop = lent.call(&mut person(), CallRequest::json("engine.stop", "{}"));
+        found
+    });
+    let run = engine
+        .run()
+        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
+    let found = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
+    let _report = engine.stop();
+    found
+}
+
+/// The source of the topology the scheduler of `registry` runs on, as `task.topology.get`
+/// says it.
+fn topology_source(registry: &Registry) -> Option<String> {
+    answer(registry, "task.topology.get", "{}")
+        .and_then(|said| said["result"]["source"].as_str().map(str::to_owned))
+}
+
+/// Whether the journal of `registry`, channel `engine`, holds a line that says `text`.
+fn journal_says(registry: &Registry, text: &str) -> bool {
+    answer(
+        registry,
+        "journal.read",
+        r#"{"channel": "engine", "limit": 4096}"#,
+    )
+    .is_some_and(|said| {
+        said["result"]["lines"].as_array().is_some_and(|lines| {
+            lines.iter().any(|line| {
+                line["text"]
+                    .as_str()
+                    .is_some_and(|line| line.contains(text))
+            })
+        })
+    })
+}
+
+/// What the journal says when the scheduler takes a topology read again.
+const TOPOLOGY_TAKEN: &str = "the scheduler runs on the topology read again";
+
+/// Fixed (test): one level of a single core, given at the start: any machine the tests run on
+/// has more, so that the facts of a rereading give means back, and wait to settle.
+const ONE_CORE: &str = r#"--fact=cpu.levels=[{"name":"p","available":1,"max":1,"l1d_bytes":65536,"l2_bytes":4194304,"cores_per_l2":1}]"#;
+
+/// Fixed (test): how long the facts that give means back wait to settle, in milliseconds.
+const SETTLE_MS: u64 = 600;
+
+/// A topology read again reaches the scheduler of a host with a conductor, once its facts are
+/// resolved (`core.md` amendment 30 point 2 (c), (f)): started on one core given, the rereading
+/// reads more, whose facts wait `setting.fact_settle_ms` to settle; the scheduler takes the
+/// topology read only then, never before its facts.
+#[test]
+fn a_topology_reread_reaches_the_scheduler_with_a_conductor() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let settle = format!("--set=setting.fact_settle_ms={SETTLE_MS}");
+    driven(&project, &[ONE_CORE, &settle], |lent| {
+        wait_until(lent, "the main track falls asleep", main_track_asleep)?;
+        let before = topology_source(lent);
+        if before.as_deref() != Some("given") {
+            return Err(format!("the topology is given at the start: {before:?}"));
+        }
+        let asked = std::time::Instant::now();
+        let reread = answer(lent, "task.topology.reread", "{}");
+        if reread.as_ref().is_none_or(|said| said["status"] != "done") {
+            return Err(format!("the rereading is asked: {reread:?}"));
+        }
+        wait_until(lent, "the scheduler takes the topology read", |lent| {
+            topology_source(lent).as_deref() == Some("read")
+        })?;
+        let waited = asked.elapsed();
+        if waited < std::time::Duration::from_millis(SETTLE_MS) {
+            return Err(format!(
+                "the topology was taken after {waited:?}, before its facts settled ({SETTLE_MS} ms)"
+            ));
+        }
+        Ok(())
+    })
+    .unwrap_or_else(|said| panic!("{said}"));
+}
+
+/// A rereading asked at rest ends at rest in a host with a conductor (`core.md` amendment 30
+/// point 2 (c)): no other command after `task.topology.reread`, the topology read is taken —
+/// the machine read twice, its facts move nothing, it goes with the configuration in force —
+/// and the main track falls asleep again.
+#[test]
+fn a_topology_reread_ends_at_rest_with_a_conductor() {
+    let _alone = alone();
+    let project = Project::new(None);
+    driven(&project, &[], |lent| {
+        wait_until(lent, "the main track falls asleep", main_track_asleep)?;
+        if journal_says(lent, TOPOLOGY_TAKEN) {
+            return Err(String::from(
+                "a topology read again was taken before the rereading",
+            ));
+        }
+        let reread = answer(lent, "task.topology.reread", "{}");
+        if reread.as_ref().is_none_or(|said| said["status"] != "done") {
+            return Err(format!("the rereading is asked: {reread:?}"));
+        }
+        wait_until(lent, "the scheduler takes the topology read", |lent| {
+            journal_says(lent, TOPOLOGY_TAKEN)
+        })?;
+        wait_until(lent, "the main track falls asleep again", main_track_asleep)
+    })
+    .unwrap_or_else(|said| panic!("{said}"));
+}
+
+/// Fixed (test): the most events a test of the topics reads at once.
+const EVENTS_READ_AT_MOST: usize = 64;
+
+/// The topics of the state of the scheduler are served in a host with a conductor (`core.md`
+/// amendment 30 point 2 (f)): the numbers of the workers of service written, the scheduler
+/// raises `task.workers.changed`, which the pump tells the registry at the return of a lot.
+#[test]
+fn the_scheduler_topics_are_served_with_a_conductor() {
+    let _alone = alone();
+    let project = Project::new(None);
+    driven(&project, &[], |lent| {
+        let topic = lent
+            .topic("task.workers.changed")
+            .ok_or_else(|| String::from("the topic is declared"))?;
+        lent.subscribe(t3dd_command::SourceId::live(1), &[topic])
+            .ok_or_else(|| String::from("the subscription is taken"))?;
+        let mut sorter = lent
+            .event_sorter()
+            .ok_or_else(|| String::from("the sorter is taken"))?;
+        let began = std::time::Instant::now();
+        // Two numbers, one of which differs from the start's; each write is a lot, whose
+        // return posts the pump that tells what the one before changed.
+        for workers in ["1", "2"].into_iter().cycle() {
+            call_asleep(
+                lent,
+                "setting.set",
+                &format!(r#"{{"name":"task.service_workers","value":"{workers}"}}"#),
+            )?;
+            lent.sort_events(&mut sorter);
+            if !lent
+                .read_events(&[topic], 0, EVENTS_READ_AT_MOST)
+                .events
+                .is_empty()
+            {
+                return Ok(());
+            }
+            if began.elapsed() > DRIVER_LIMIT {
+                return Err(format!(
+                    "task.workers.changed: not told within {DRIVER_LIMIT:?}"
+                ));
+            }
+        }
+        Ok(())
+    })
+    .unwrap_or_else(|said| panic!("{said}"));
+}
