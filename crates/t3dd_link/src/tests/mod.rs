@@ -89,7 +89,9 @@ impl Told {
     }
 }
 
-use t3dd_command::test_support::test_command_settings as command_settings;
+use t3dd_command::test_support::{
+    test_command_settings as command_settings, test_registry_builder,
+};
 
 /// A registry of the foundation alone, its waker of the endpoint to install.
 fn registry() -> Result<Arc<Registry>, Box<dyn Error>> {
@@ -100,7 +102,7 @@ fn registry() -> Result<Arc<Registry>, Box<dyn Error>> {
 fn registry_built(
     more: impl FnOnce(&mut RegistryBuilder) -> Result<(), Box<dyn Error>>,
 ) -> Result<Arc<Registry>, Box<dyn Error>> {
-    let mut builder = RegistryBuilder::new(&[], &command_settings(), HostFacts::for_tests());
+    let mut builder = test_registry_builder(&[], HostFacts::for_tests());
     builder.add_set(&t3dd_command::CORE_SET)?;
     more(&mut builder)?;
     Ok(Arc::new(builder.freeze()?))

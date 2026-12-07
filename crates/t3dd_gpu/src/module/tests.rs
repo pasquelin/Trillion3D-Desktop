@@ -12,8 +12,7 @@ use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, Monoton
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::test_support::{CommandGate, listen};
 use t3dd_command::{
-    CallRequest, CallSource, Capabilities, Envelope, HostFacts, Plan, Registry, RegistryBuilder,
-    Status,
+    CallRequest, CallSource, Capabilities, Envelope, HostFacts, Plan, Registry, Status,
 };
 use t3dd_ecs::test_support::test_world;
 use t3dd_ecs::{TypeRegistry, World};
@@ -144,7 +143,7 @@ fn facts_of(host: &ModuleHost) -> FactSet {
     published
 }
 
-use t3dd_command::test_support::test_command_settings as command_settings;
+use t3dd_command::test_support::test_registry_builder;
 
 /// Fixed (structure): the steps a second of the main track of the tests plays.
 const STEPS_PER_SECOND: u32 = 120;
@@ -152,10 +151,8 @@ const STEPS_PER_SECOND: u32 = 120;
 /// The frozen registry of the commands of the tests: the set of the device the module
 /// declares, whose topics its preparation takes.
 fn commands() -> Outcome<Arc<Registry>> {
-    let settings = command_settings();
-    let mut builder = RegistryBuilder::new(
+    let mut builder = test_registry_builder(
         DIRECTORY,
-        &settings,
         HostFacts {
             capabilities: Capabilities::GPU,
             ..HostFacts::for_tests()
@@ -1262,10 +1259,8 @@ fn host_with_commands(
         host_values(MAX_DEDICATED_THREADS),
         clock,
     )?;
-    let settings = command_settings();
-    let mut builder = RegistryBuilder::new(
+    let mut builder = test_registry_builder(
         DIRECTORY,
-        &settings,
         HostFacts {
             capabilities,
             ..HostFacts::for_tests()
@@ -3668,10 +3663,8 @@ mod objects_served {
     fn a_registry_without_the_topics_of_the_module_fails_its_preparation() -> Outcome {
         let scheduler = scheduler()?;
         // The registry frozen with the set of the adapters alone.
-        let settings = command_settings();
-        let mut builder = RegistryBuilder::new(
+        let mut builder = test_registry_builder(
             DIRECTORY,
-            &settings,
             HostFacts {
                 capabilities: Capabilities::GPU,
                 ..HostFacts::for_tests()
@@ -3703,10 +3696,8 @@ mod objects_served {
             host_values(MAX_DEDICATED_THREADS),
             MonotonicClock::start(),
         )?;
-        let settings = command_settings();
-        let mut builder = RegistryBuilder::new(
+        let mut builder = test_registry_builder(
             DIRECTORY,
-            &settings,
             HostFacts {
                 capabilities: Capabilities::GPU,
                 ..HostFacts::for_tests()
