@@ -1,0 +1,44 @@
+//! What the tests of this crate and of the crates that run on a machine given rather than read
+//! share, and nothing the crate ships (docs/regles/07-conventions-rust.md, the section on the test
+//! aids shared between crates; docs/design/ordonnanceur.md amendment 40 point 3).
+//!
+//! Exception (1) of the rule, named by ordonnanceur.md amendment 40 point 1: the machines given
+//! here are under `cfg(any(test, feature = "test-support"))` alone, without the barrier of the
+//! debug assertions, because the tests of `t3dd_gpu_metal` build them under the profile
+//! `bridge-alloc`, which turns the debug assertions off to count the allocations.
+
+use crate::{CpuTopology, LevelDescription, TopologyDescription, TopologyError};
+
+/// Fixed (format): the cache line of a machine given to a test, in bytes. Exception (1) of the
+/// rule: under the barrier of the module alone, for the profile `bridge-alloc`.
+const GIVEN_LINE_BYTES: u32 = 128;
+
+/// Fixed (format): the page of a machine given to a test, in bytes. Exception (1) of the rule:
+/// under the barrier of the module alone, for the profile `bridge-alloc`.
+const GIVEN_PAGE_BYTES: u32 = 16_384;
+
+/// The label of the one level of [`CpuTopology::given_one_level`].
+const ONE_LEVEL_LABEL: &str = "Performance";
+
+// Exception (1) of the rule: under the barrier of the module alone, for the profile
+// `bridge-alloc`, without debug assertions, under which the tests of `t3dd_gpu_metal` call it.
+impl CpuTopology {
+    /// A machine given rather than read: one level of cores per pair of `levels` (its label,
+    /// its cores), the line and the page of a machine of the tests. A machine given is not a
+    /// machine assumed (DEC-148): a test that wants another line or page writes its
+    /// description by [`TopologyDescription::of_levels`].
+    pub fn given_levels(levels: &[(&str, u16)]) -> Result<CpuTopology, TopologyError> {
+        let levels = levels
+            .iter()
+            .map(|&(label, cores)| LevelDescription::cores(label, cores))
+            .collect();
+        let description =
+            TopologyDescription::of_levels(levels, GIVEN_LINE_BYTES, GIVEN_PAGE_BYTES);
+        CpuTopology::from_description(&description)
+    }
+
+    /// A machine given rather than read: one level of `cores` cores.
+    pub fn given_one_level(cores: u16) -> Result<CpuTopology, TopologyError> {
+        CpuTopology::given_levels(&[(ONE_LEVEL_LABEL, cores)])
+    }
+}

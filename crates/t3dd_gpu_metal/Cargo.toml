@@ -35,8 +35,9 @@ raw-window-handle = { workspace = true }
 t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance"] }
 # The brake that holds a batch on the GPU, for the tests of a stop in slices
 # (`src/tests/stop_in_slices.rs`; `docs/design/gpu.md` amendment 30 line 6): a dev-dependency
-# alone asks it, never a shipped build.
-t3dd_metal_bridge = { path = "../t3dd_metal_bridge", features = ["hold-on-gpu"] }
+# alone asks it, never a shipped build. The time of the boundary's table, which the measure of
+# the opening subtracts from each opening (`tests/opening/mod.rs`; amendment 33 line 6), likewise.
+t3dd_metal_bridge = { path = "../t3dd_metal_bridge", features = ["hold-on-gpu", "table-measure"] }
 # The allocations counted on the path of an image.
 allocation-counter = { workspace = true }
 # The accounts and the names of the objects the tests make.
@@ -46,7 +47,9 @@ t3dd_collections = { path = "../t3dd_collections" }
 t3dd_journal = { path = "../t3dd_journal" }
 # The scheduler the images of the tests run on: their encoding node and their submission node.
 t3dd_tasks = { path = "../t3dd_tasks" }
-t3dd_topology = { path = "../t3dd_topology" }
+# Its machine given rather than read (`CpuTopology::given_one_level`), under the profile
+# `bridge-alloc` too: exception (1) of the rule of the aids of tests.
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 # The window of the test of the surface on the main thread (`tests/surface_on_main.rs`).
 winit = { workspace = true }
 

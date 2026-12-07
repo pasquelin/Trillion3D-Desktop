@@ -32,6 +32,7 @@ use t3dd_gpu::{
     NativeBatch, OutputLastWrite, PresentMode, PresentedKind, PresentedTime, PresentedTimes,
     StageMask, SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat,
     SurfaceMaking, SurfaceTarget, SurfaceWindow, TargetTime, TextureFormat, WindowKind,
+    presented_history, presented_window, push_presented_time,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -102,10 +103,6 @@ const NANOS_PER_SECOND: f64 = 1e9;
 /// by the boundary until their time, those on their way back, and those spilled when the way back
 /// was full, each bounded by the images of the layer (P149).
 const PENDING_PER_IMAGE: usize = 3;
-
-/// Fixed (structure): the history of the times is reserved at this many times its window, and slid
-/// back once full, as on the reference.
-const HISTORY_SPAN: usize = 2;
 
 /// The gap between the clock of Core Animation and the clock of the engine, read once at the
 /// making of the surface: both are monotonic clocks of the system, so the gap holds.
@@ -380,7 +377,7 @@ impl MetalSurface {
             mode,
             gap: ClockGap::read(&making.clock),
             pending: VecDeque::with_capacity(made.saturating_mul(PENDING_PER_IMAGE)),
-            history: Vec::with_capacity(history_images.saturating_mul(HISTORY_SPAN)),
+            history: presented_history(history_images),
             history_images,
             entered: 0,
             estimated: 0,
@@ -422,7 +419,7 @@ impl MetalSurface {
                     PresentedKind::Estimated
                 }
             };
-            push_time(
+            push_presented_time(
                 history,
                 *history_images,
                 PresentedTime {
@@ -468,18 +465,6 @@ fn note_pending(pending: &mut VecDeque<Pending>, drawable: usize, frame: FrameIn
         pending.pop_front();
     }
     pending.push_back((drawable, frame));
-}
-
-/// Pushes `time` into `history`, the window of the last `window` times at its end, slid back in
-/// place once the room reserved is full.
-fn push_time(history: &mut Vec<PresentedTime>, window: usize, time: PresentedTime) {
-    if history.len() >= window.saturating_mul(HISTORY_SPAN) {
-        let keep = window.saturating_sub(1);
-        let from = history.len() - keep;
-        history.copy_within(from.., 0);
-        history.truncate(keep);
-    }
-    history.push(time);
 }
 
 impl SurfaceBackend for MetalSurface {
@@ -672,8 +657,7 @@ impl SurfaceBackend for MetalSurface {
     }
 
     fn presented_times(&self) -> &[PresentedTime] {
-        let from = self.history.len().saturating_sub(self.history_images);
-        self.history.get(from..).unwrap_or(&[])
+        presented_window(&self.history, self.history_images)
     }
 
     fn counters(&self) -> SurfaceCounters {

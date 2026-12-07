@@ -763,7 +763,8 @@ fn judge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Component, ComponentDecl, ComponentSet, TypeRegistry};
+    use crate::test_support::types_of;
+    use crate::{Component, ComponentDecl, ComponentSet};
 
     /// Whether a value of `desc` may hold a reference, by a walk of its own.
     fn holds_references(desc: &'static TypeDesc) -> bool {
@@ -1068,9 +1069,7 @@ mod tests {
 
     /// The frozen types of the socle and of the module `share`.
     fn share_types() -> Result<FrozenTypes, EcsError> {
-        let mut registry = TypeRegistry::new();
-        registry.declare(&SHARE_TYPES);
-        registry.freeze()
+        types_of(&[&SHARE_TYPES])
     }
 
     /// The distinct descriptions the types of `types` reach, down to any depth, a reference

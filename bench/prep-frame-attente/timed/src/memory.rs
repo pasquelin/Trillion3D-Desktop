@@ -420,6 +420,16 @@ struct Gathered {
     under_least_batch: Vec<bool>,
 }
 
+/// The throughput of `bytes` moved in `median_ns` nanoseconds; `null` (not measured) when the
+/// median is not a positive number, as an empty case gives, never a throughput of 0.
+fn bytes_per_second(bytes: u64, median_ns: f64) -> Value {
+    if median_ns.is_finite() && median_ns > 0.0 {
+        json!(bytes as f64 * NS_PER_SECOND as f64 / median_ns)
+    } else {
+        Value::Null
+    }
+}
+
 /// Bytes read and written by one pass over one entity.
 fn bytes(pass: &str) -> (u64, u64) {
     if pass == "D1" {
@@ -503,7 +513,7 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
                 "pace_under_least_batch": g.under_least_batch,
                 "bytes_read_per_pass": read * n,
                 "bytes_written_per_pass": written * n,
-                "bytes_per_second_at_median": if median > 0.0 { ((read + written) * n) as f64 * NS_PER_SECOND as f64 / median } else { 0.0 },
+                "bytes_per_second_at_median": bytes_per_second((read + written) * n, median),
             }));
         }
         // Where the throughput stops rising: the fewest threads whose median time per pass is in
@@ -559,6 +569,16 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A throughput read at a median not measured (an empty case) is not measured either:
+    /// `null`, never a throughput of 0.
+    #[test]
+    fn a_throughput_at_a_median_not_measured_is_null() {
+        assert_eq!(bytes_per_second(64, 32.0), json!(2.0e9));
+        assert_eq!(bytes_per_second(64, f64::NAN), Value::Null);
+        assert_eq!(bytes_per_second(64, 0.0), Value::Null);
+        assert_eq!(bytes_per_second(64, f64::INFINITY), Value::Null);
+    }
 
     /// The least batch of these tests, a value of their own: 10 µs, the order of the command's
     /// default (`T3DD_PREP_FRAME_D_LEAST_BATCH_US`), which they do not read and need not follow.

@@ -28,7 +28,6 @@
 //! sequence of its own derived from the same seed.
 
 use crate::args::Args;
-use crate::order;
 use crate::platform::{self, Class};
 use crate::stats::{clock_step, summary, to_u64, two_groups};
 use crate::throttle;
@@ -343,7 +342,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         .iter()
         .flat_map(|&n| modes.iter().map(move |&mode| (n, mode)))
         .collect();
-    order::shuffle(&mut series, seed);
+    SplitMix64::new(seed).shuffle(&mut series);
     let mut runs = Vec::new();
     for (n, mode) in series {
         std::thread::sleep(pause);
@@ -388,7 +387,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             .iter()
             .filter(|(name, _, _)| series.kinds.iter().any(|k| k == name))
             .collect();
-        order::shuffle(&mut kinds, seed);
+        SplitMix64::new(seed).shuffle(&mut kinds);
         for &&(name, class, switching) in &kinds {
             let groups = [
                 (FRAME, Class::Interactive, frame_threads, Pace::Frame),
@@ -1296,7 +1295,7 @@ mod tests {
         let mut after = [[0_u32; 2]; 2];
         for seed in 0..4_000_u64 {
             let mut series: Vec<u32> = (0..40).collect();
-            order::shuffle(&mut series, seed);
+            SplitMix64::new(seed).shuffle(&mut series);
             let mut sides = SplitMix64::new(seed ^ SIDES_SEED);
             let side = usize::from(frame_alone_after(&mut sides));
             after[(series[0] % 2) as usize][side] += 1;

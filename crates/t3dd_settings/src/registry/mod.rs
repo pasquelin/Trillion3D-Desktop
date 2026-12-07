@@ -341,7 +341,7 @@ impl SettingsRegistry {
     /// short sorted list. A declaration the registry did not receive has no rank: what
     /// names it is refused.
     pub(crate) fn set_rank(&self, decl: &'static SettingSetDecl) -> Option<usize> {
-        let address = core::ptr::from_ref(decl).addr();
+        let address = decl.address();
         let at = self
             .set_addresses
             .binary_search_by_key(&address, |(held, _)| *held)

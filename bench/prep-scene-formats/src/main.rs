@@ -60,8 +60,8 @@
 mod summary;
 
 use bench_runner::{
-    Bench, Context, PINNED_RELEASE, Resolved, RunFolder, Stop, bench_folder, command_line,
-    given_folder, mode_setting, noise_rule_text, output_of, setting_text, text_in, whole_setting,
+    Bench, Context, PINNED_RELEASE, Resolved, RunFolder, Stop, bench_folder, given_folder,
+    mode_setting, noise_rule_text, output_of, setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -357,9 +357,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         time: setting_text("T3DD_PREP_SCENE_FORMATS_TIME")?
             .unwrap_or_else(|| "/usr/bin/time".into()),
         git: setting_text("T3DD_PREP_SCENE_FORMATS_GIT")?.unwrap_or_else(|| "git".into()),
-        recorded: bench_runner::build_environment_or_stop(
-            bench_runner::changes_a_build,
-            bench_runner::situates_a_build,
+        recorded: bench_runner::rust_build_environment_or_stop(
             "the builds behind the bench's level and profile",
         )?,
     })
@@ -376,9 +374,7 @@ fn build_args(variant: &Variant) -> Vec<String> {
         "--config".to_owned(),
         format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={CPU}\"]"),
     ];
-    for setting in PINNED_RELEASE {
-        args.extend(["--config".to_owned(), setting.to_owned()]);
-    }
+    args.extend(bench_runner::config_args(&PINNED_RELEASE));
     if !variant.features.is_empty() {
         args.extend(["--features".to_owned(), variant.features.to_owned()]);
     }
@@ -387,16 +383,11 @@ fn build_args(variant: &Variant) -> Vec<String> {
 
 /// The build of `variant`, as a line that runs again from the root of the repository.
 fn replay_build(variant: &Variant) -> String {
-    let mut words = vec!["cargo".to_owned()];
-    words.extend(build_args(variant));
-    format!("(cd {WORK} && {})", command_line(&words))
+    bench_runner::replay_in(WORK, build_args(variant))
 }
 
 fn program(root: &Path, variant: &Variant) -> PathBuf {
-    root.join(BUILD_FOLDER)
-        .join(variant.name)
-        .join("release")
-        .join(PROGRAM)
+    bench_runner::released_program(&root.join(BUILD_FOLDER).join(variant.name), PROGRAM)
 }
 
 /// Whether the build of `variant` is the one asked for, from what it says it was compiled for.
@@ -412,11 +403,6 @@ fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
 fn winnow_simd_on(tree: &str) -> bool {
     tree.lines()
         .any(|l| l.contains("feature \"simd\"") && l.contains("winnow"))
-}
-
-/// The order of the builds in run `run`: A, B, then B, A…
-fn variant_order(count: usize, run: usize) -> impl Iterator<Item = usize> {
-    (0..count).map(move |k| (k + run) % count)
 }
 
 /// The samples of a run of `total` split over `runs`: the first runs take one more when it
@@ -476,9 +462,7 @@ fn peak_of(report: &str) -> Option<(u64, u64)> {
 
 impl PrepSceneFormats {
     fn params(&self) -> Result<&Params, Stop> {
-        self.params
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.params)
     }
 }
 
@@ -929,7 +913,7 @@ impl PrepSceneFormats {
             let mut runs = Vec::new();
             for run in 0..p.runs {
                 let samples = samples_of_run(p.samples, p.runs, run);
-                let launches = variant_order(variants.len(), run as usize)
+                let launches = bench_runner::variant_order(variants.len(), run as usize)
                     .map(|k| (variants[k], &parser_cases, "toml_parser"))
                     .chain(std::iter::once((base, &other_cases, "others")));
                 for (variant, cases, group) in launches {
@@ -1274,8 +1258,14 @@ mod tests {
 
     #[test]
     fn the_builds_take_turns_and_share_the_samples() {
-        assert_eq!(variant_order(2, 0).collect::<Vec<_>>(), vec![0, 1]);
-        assert_eq!(variant_order(2, 1).collect::<Vec<_>>(), vec![1, 0]);
+        assert_eq!(
+            bench_runner::variant_order(2, 0).collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        assert_eq!(
+            bench_runner::variant_order(2, 1).collect::<Vec<_>>(),
+            vec![1, 0]
+        );
         assert_eq!((0..3).map(|r| samples_of_run(15, 3, r)).sum::<u64>(), 15);
         assert_eq!(
             (0..2).map(|r| samples_of_run(15, 2, r)).collect::<Vec<_>>(),

@@ -3,13 +3,12 @@
 //!
 //! One test in its own process: it sets the size of the history before the first drain.
 
-use std::time::Duration;
-
 use t3dd_base::HostProfile;
 use t3dd_journal::settings::HISTORY_RECORDS_LOWEST;
+use t3dd_journal::test_support::settle;
 use t3dd_journal::{
     JournalEntry, JournalFilter, JournalGap, JournalLevel, JournalSettingsValues, JournalSink,
-    apply_journal_settings, drain, journal, read_after, register_current_thread,
+    apply_journal_settings, journal, read_after, register_current_thread,
 };
 
 /// Counts what a read gives.
@@ -65,15 +64,4 @@ fn values_are_put_in_force_as_given_and_the_history_takes_its_size() {
     };
     read_after(report.last, &filter, &mut unlisted);
     assert_eq!(unlisted.records, 1);
-}
-
-/// Drains until a drain that started after every record written so far has run: the second
-/// pass starts later than any instant read before the call.
-fn settle() {
-    for _ in 0..2 {
-        while drain().busy {
-            std::thread::yield_now();
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
 }

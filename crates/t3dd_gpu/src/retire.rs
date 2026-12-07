@@ -69,7 +69,6 @@ use crate::module::GPU_CHANNEL;
 use crate::queue::QueueMap;
 use crate::settings::memory::{
     GpuTableSettings, OBJECTS_HIGHEST, ObjectSizes, RESOURCE_SLOTS_HIGHEST, dedicated_min_rule,
-    setting_key,
 };
 
 /// Fixed (structure): where the state of a slot starts in its word, after its generation.
@@ -1004,12 +1003,12 @@ impl DeviceObjects {
 fn say_card_limited(sizes: &ObjectSizes) {
     let limited = [
         (
-            setting_key(GpuTableSettings::RESOURCE_SLOTS),
+            GpuTableSettings::RESOURCE_SLOTS.name(),
             sizes.card_limited.resource_slots,
             sizes.resource_slots,
         ),
         (
-            setting_key(GpuTableSettings::SAMPLER_SLOTS),
+            GpuTableSettings::SAMPLER_SLOTS.name(),
             sizes.card_limited.sampler_slots,
             sizes.sampler_slots,
         ),

@@ -5,23 +5,17 @@
 
 use core::fmt;
 
-use t3dd_base::{BaseError, DECIMAL_BASE};
+use t3dd_base::{BaseError, HEX_DIGITS_PER_BYTE, hex_digit_value, write_hex};
 
 /// Fixed (format): bytes of a content hash, the output of BLAKE3, 32.
 pub const CONTENT_HASH_BYTES: usize = blake3::OUT_LEN;
 
 /// Fixed (format): bytes of the text form of a content hash, two lowercase hexadecimal
 /// digits per byte.
-pub const CONTENT_HASH_TEXT_BYTES: usize = 2 * CONTENT_HASH_BYTES;
+pub const CONTENT_HASH_TEXT_BYTES: usize = HEX_DIGITS_PER_BYTE * CONTENT_HASH_BYTES;
 
 /// The text form a content hash is read from, as an error message says it.
 const CONTENT_HASH_TEXT_FORM: &str = "a content hash: 64 lowercase hexadecimal digits";
-
-/// Fixed (math): the sixteen hexadecimal digits, by value.
-const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
-
-/// Fixed (math): the hexadecimal digits of one byte, the high one then the low one.
-const HEX_DIGITS_PER_BYTE: usize = 2;
 
 /// The hash of a content.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -45,15 +39,7 @@ impl ContentHash {
 
     /// Writes the text form: 64 lowercase hexadecimal digits.
     pub fn write_text(&self, out: &mut [u8; CONTENT_HASH_TEXT_BYTES]) {
-        for ([high, low], byte) in out
-            .as_chunks_mut::<HEX_DIGITS_PER_BYTE>()
-            .0
-            .iter_mut()
-            .zip(self.0)
-        {
-            *high = HEX_DIGITS[usize::from(byte >> 4)];
-            *low = HEX_DIGITS[usize::from(byte & 0x0f)];
-        }
+        write_hex(&self.0, out);
     }
 
     /// Reads the text form. Only the canonical text is accepted: 64 lowercase hexadecimal
@@ -71,21 +57,11 @@ impl ContentHash {
             .iter_mut()
             .zip(digits.as_chunks::<HEX_DIGITS_PER_BYTE>().0)
         {
-            let high = hex_value(high).ok_or(invalid)?;
-            let low = hex_value(low).ok_or(invalid)?;
+            let high = hex_digit_value(high).ok_or(invalid)?;
+            let low = hex_digit_value(low).ok_or(invalid)?;
             *byte = (high << 4) | low;
         }
         Ok(Self(bytes))
-    }
-}
-
-/// The value of a lowercase hexadecimal digit: the letters come after the ten decimal
-/// digits.
-const fn hex_value(digit: u8) -> Option<u8> {
-    match digit {
-        b'0'..=b'9' => Some(digit - b'0'),
-        b'a'..=b'f' => Some(digit - b'a' + DECIMAL_BASE),
-        _ => None,
     }
 }
 

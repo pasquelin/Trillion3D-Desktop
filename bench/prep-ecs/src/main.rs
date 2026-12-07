@@ -82,8 +82,8 @@ mod derive;
 mod stats;
 
 use bench_runner::{
-    Bench, Context, SplitMix64, Stop, command_line, output_of, pinned_release_stripped,
-    setting_text, text, text_in, whole_setting,
+    Bench, Context, SplitMix64, Stop, output_of, pinned_release_stripped, setting_text, text,
+    text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -473,9 +473,7 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
             },
             trial,
         )?,
-        recorded: bench_runner::build_environment_or_stop(
-            bench_runner::changes_a_build,
-            bench_runner::situates_a_build,
+        recorded: bench_runner::rust_build_environment_or_stop(
             "the builds behind the bench's level and profile",
         )?,
     })
@@ -507,9 +505,7 @@ fn build_args(variant: &Variant, cpu: &str) -> Vec<String> {
         format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={cpu}\"]"),
     ];
     // Every key `loops/Cargo.toml` writes, `strip` among them.
-    for setting in pinned_release_stripped() {
-        args.extend(["--config".to_owned(), setting.to_owned()]);
-    }
+    args.extend(bench_runner::config_args(&pinned_release_stripped()));
     if !variant.features.is_empty() {
         args.extend(["--features".to_owned(), variant.features.to_owned()]);
     }
@@ -517,15 +513,14 @@ fn build_args(variant: &Variant, cpu: &str) -> Vec<String> {
 }
 
 fn replay_build(variant: &Variant, cpu: &str) -> String {
-    let mut words = vec!["cargo".to_owned()];
-    words.extend(build_args(variant, cpu));
-    format!("(cd {LOOPS} && {})", command_line(&words))
+    bench_runner::replay_in(LOOPS, build_args(variant, cpu))
 }
 
 fn program(root: &Path, variant: &Variant) -> PathBuf {
-    root.join(BUILD_FOLDER)
-        .join(variant.name)
-        .join("release/prep-ecs-loops")
+    bench_runner::released_program(
+        &root.join(BUILD_FOLDER).join(variant.name),
+        "prep-ecs-loops",
+    )
 }
 
 /// Whether a build is the one asked for, from what it says it was compiled for.
@@ -602,9 +597,7 @@ fn main() -> ExitCode {
 
 impl PrepEcs {
     fn params(&self) -> Result<&Params, Stop> {
-        self.params
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.params)
     }
 
     fn variants(&self) -> Result<Vec<&'static Variant>, Stop> {

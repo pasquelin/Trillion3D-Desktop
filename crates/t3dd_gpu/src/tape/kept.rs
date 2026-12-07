@@ -792,6 +792,7 @@ pub(crate) mod tests {
     use crate::backend::DeviceOptions;
     use crate::backend::submit::{BatchList, SubmitBackend};
     use crate::commands::status::{encode_status_of, kept_status_of};
+    use crate::conformance::whole;
     use crate::encode::ImageTape;
     use crate::encode::tests::Images;
     use crate::memory::kinds::DeviceObject;
@@ -832,15 +833,6 @@ pub(crate) mod tests {
         device
             .create_buffer(&buffer_desc(bytes), None)
             .unwrap_or_else(|error| panic!("a buffer: {error}"))
-    }
-
-    /// The whole of `buffer`, of `bytes` bytes.
-    fn whole(buffer: BufferId, bytes: u64) -> BufferRange {
-        BufferRange {
-            buffer: BufferRef::Buffer(buffer),
-            offset: 0,
-            bytes,
-        }
     }
 
     /// A tape of `fills` fills of `range`, kept.

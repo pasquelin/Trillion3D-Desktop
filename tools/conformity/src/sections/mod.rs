@@ -399,7 +399,7 @@ pub fn is_manifest(name: &str) -> bool {
 }
 
 /// The name of a manifest of Cargo.
-pub const MANIFEST: &str = "Cargo.toml";
+pub use crate::layout::MANIFEST;
 
 /// The folder of the results of the benches, under a project of `bench/`: data, not code.
 pub fn in_bench_results(path: &str) -> bool {

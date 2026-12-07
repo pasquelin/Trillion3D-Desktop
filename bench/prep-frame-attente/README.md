@@ -767,7 +767,7 @@ réglage du système n'est à changer.
 | `context_switches_per_second`, `idle_wakeups_per_second` (C) | 1/s | `CSW` et `IDLEW` de `top -c e` (mode absolu), du premier au dernier échantillon |
 | `ns_per_pass` (D) | ns | médiane, quartiles, écart interquartile du temps d'une passe |
 | `passes_per_sample`, `pace_batch_ns`, `pace_under_least_batch` (D) | nombre, ns, oui/non | un par tour : passes d'un échantillon ; durée du lot d'échauffement qui en a fixé le rythme ; oui quand aucun des derniers lots comparés n'a duré `T3DD_PREP_FRAME_D_LEAST_BATCH_US` (le repli) |
-| `bytes_per_second_at_median` (D) | octets/s | (octets lus + écrits par passe) ÷ médiane |
+| `bytes_per_second_at_median` (D) | octets/s | (octets lus + écrits par passe) ÷ médiane ; `null` (non mesuré) quand la médiane ne l'est pas, jamais 0 |
 | `fewest_threads_in_the_noise_of_the_fastest` (D) | nombre | nombre de threads au-delà duquel le débit ne monte plus |
 
 ## Comparaison avec Unreal

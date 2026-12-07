@@ -2,7 +2,6 @@
 //! threads a host gives, and `GateHost`, the gate of a registry in the same process, over a real
 //! registry whose main track a boundary of the tests applies.
 
-use std::any::{Any, TypeId};
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, BufRead, Read};
 use std::num::NonZeroU32;
@@ -14,12 +13,13 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed, TickIndex};
+use t3dd_command::test_support::ResourceList;
 use t3dd_command::{
     AuthorKind, BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin,
     CallRequest, CallSource, CallTicket, Capabilities, CommandSettingsValues, Effect, Grants,
     HistoryBounds, HistoryStore, HostFacts, JobPoll, JobTask, MAIN_TRACK, OpenDocuments,
     OutboundWaker, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput, SpawnRefused,
-    TrackCommands, WorldAccess, WorldRead, command_args, command_result, command_set,
+    TrackCommands, command_args, command_result, command_set,
 };
 use t3dd_mcp::{
     GateHost, HostCall, McpHost, McpServer, McpSettings, ServeThreads, SettingsInbox, StdThreads,
@@ -176,41 +176,7 @@ impl BackgroundRunner for HeldJobs {
 }
 
 /// The world of the main track: what its boundary reads.
-struct World {
-    resources: Vec<Box<dyn Any + Send + Sync>>,
-}
-
-impl WorldRead for World {
-    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
-        for resource in &self.resources {
-            let any: &dyn Any = resource.as_ref();
-            if any.type_id() == id {
-                f(any);
-                return true;
-            }
-        }
-        false
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-impl WorldAccess for World {
-    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
-        for resource in &mut self.resources {
-            let any: &mut dyn Any = resource.as_mut();
-            if (*any).type_id() == id {
-                f(any);
-                return true;
-            }
-        }
-        false
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
+type World = ResourceList;
 
 /// The boundary of the main track, applied when a test says so: what the frame does, and
 /// nothing more.

@@ -19,7 +19,10 @@
 //! brackets, the shift of an operation on bits in any
 //! base, a literal written in binary or in hexadecimal that is an operand of another operation
 //! on bits, the base of a conversion of a number; the code of tests (`#[cfg(test)]`,
-//! `#[test]`). The body of a `macro_rules!` is read (point 5).
+//! `#[test]`), the aids of the tests a crate shares with other crates among it
+//! (`#[cfg(any(test, all(feature = "test-support", debug_assertions)))]`, and
+//! `#[cfg(any(test, feature = "test-support"))]` of the exceptions the rule names; amendment 29,
+//! point 2). The body of a `macro_rules!` is read (point 5).
 //!
 //! What this reading adds where the rule is silent: a literal in a pattern (`3 =>`, `0..=9`)
 //! is not in the position of an expression, and is not read; `-n` is read as the value `-n`;
@@ -45,6 +48,7 @@ use syn::{
     TypeArray, UnOp,
 };
 
+use crate::crate_graph::test_support::TEST_SUPPORT;
 use crate::math_api::public;
 
 /// A literal in the position of an expression, not admitted.
@@ -403,8 +407,11 @@ fn masks(op: &BinOp) -> bool {
     )
 }
 
-/// Whether the configuration `meta` holds only in a build of tests: `test`, or `all(…)` with
-/// one such element.
+/// Whether the configuration `meta` holds only in a build of tests: `test`; `all(…)` with one
+/// such element; or `any(…)` with one such element, whose others each are one too, or open
+/// the aids of the tests a crate shares with other crates ([`opens_shared_test_aids`]). Those
+/// aids are code of tests: no build shipped holds them (docs/regles/07-conventions-rust.md,
+/// « Les aides d'essai partagées entre crates »).
 fn requires_test(meta: &Meta) -> bool {
     match meta {
         Meta::Path(path) => path.is_ident("test"),
@@ -413,13 +420,59 @@ fn requires_test(meta: &Meta) -> bool {
             .is_ok_and(|inner| inner.iter().any(requires_test)),
         Meta::List(list) if list.path.is_ident("any") => list
             .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-            .is_ok_and(|inner| !inner.is_empty() && inner.iter().all(requires_test)),
+            .is_ok_and(|inner| {
+                inner.iter().any(requires_test)
+                    && inner
+                        .iter()
+                        .all(|element| requires_test(element) || opens_shared_test_aids(element))
+            }),
+        _ => false,
+    }
+}
+
+/// Whether the element `meta` of an `any(test, …)` is the branch that opens the aids of the
+/// tests a crate shares with other crates: its two barriers,
+/// `all(feature = "test-support", debug_assertions)`, in either order and nothing else; or
+/// `feature = "test-support"` alone, the form of the exceptions the rule names (the review of
+/// conformity, not this check, holds that only they write it).
+fn opens_shared_test_aids(meta: &Meta) -> bool {
+    match meta {
+        Meta::NameValue(_) => is_test_support_feature(meta),
+        Meta::List(list) if list.path.is_ident("all") => list
+            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            .is_ok_and(|inner| {
+                let barrier = |meta: &Meta| {
+                    matches!(meta, Meta::Path(path) if path.is_ident("debug_assertions"))
+                };
+                let mut items = inner.iter();
+                match (items.next(), items.next(), items.next()) {
+                    (Some(first), Some(second), None) => {
+                        (is_test_support_feature(first) && barrier(second))
+                            || (barrier(first) && is_test_support_feature(second))
+                    }
+                    _ => false,
+                }
+            }),
+        _ => false,
+    }
+}
+
+/// Whether `meta` is exactly `feature = "test-support"`.
+fn is_test_support_feature(meta: &Meta) -> bool {
+    match meta {
+        Meta::NameValue(pair) => {
+            pair.path.is_ident("feature")
+                && matches!(
+                    &pair.value,
+                    Expr::Lit(ExprLit { lit: Lit::Str(name), .. }) if name.value() == TEST_SUPPORT
+                )
+        }
         _ => false,
     }
 }
 
 /// Whether `attrs` make their item code of tests: `#[test]`, or a `cfg` that holds only in a
-/// build of tests.
+/// build of tests, the aids of the tests shared between crates among it.
 pub fn test_only(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
         attr.path().is_ident("test")

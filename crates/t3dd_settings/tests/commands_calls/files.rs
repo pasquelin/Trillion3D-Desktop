@@ -35,7 +35,7 @@ fn project_set_edits_the_file_and_applies_it() -> Outcome {
 
 /// Whether the compiler of the profiles is in the service, left where it was; `why` otherwise.
 fn compiler_is_home(host: &mut Host, why: &'static str) -> Outcome {
-    let service = host.lent.service();
+    let service = &mut host.lent.0;
     let compiler = service.take_compiler().ok_or(why)?;
     service.give_back_compiler(compiler);
     Ok(())
@@ -59,10 +59,7 @@ fn author_file_command_waits_for_the_compiler() -> Outcome {
     // job of its own.
     host.lot();
     assert_eq!(host.spawned("setting.project.set"), 1);
-    assert!(
-        host.lent.service().take_compiler().is_none(),
-        "the compiler is out"
-    );
+    assert!(host.lent.0.take_compiler().is_none(), "the compiler is out");
     host.settle();
     assert_eq!(host.spawned("setting.project.set"), 2);
     assert_eq!(host.answer(first).status, Status::Done);
@@ -117,7 +114,7 @@ fn pose_refused_after_write_says_so() -> Outcome {
         path: project_path(PROJECT_FILE).to_text().into_boxed_str(),
         content: t3dd_collections::ContentHash::of(capped.as_bytes()),
     };
-    let index = host.lent.service().registry().decl_index().clone();
+    let index = host.lent.0.registry().decl_index().clone();
     let parsed = t3dd_settings::file::parse_settings_file(
         capped,
         origin,
@@ -139,7 +136,7 @@ fn pose_refused_after_write_says_so() -> Outcome {
     let prepared = t3dd_settings::prepare_source(&held.snapshot, parsed);
     if host
         .lent
-        .service()
+        .0
         .push(t3dd_settings::SettingsEntry::SwapSource(Box::new(prepared)))
         .is_err()
     {

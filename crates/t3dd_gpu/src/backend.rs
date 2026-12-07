@@ -36,7 +36,8 @@ pub use surface::{
     DisplayLinkSink, FinalPath, FinalStep, FrameRateRange, HdrMetadata, LinkUpdate,
     OutputLastWrite, PresentMode, PresentedKind, PresentedTime, RuntimeImages, SurfaceBackend,
     SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking, SurfaceTarget,
-    SurfaceWindow, TargetTime, WindowKind,
+    SurfaceWindow, TargetTime, WindowKind, presented_history, presented_window,
+    push_presented_time,
 };
 
 /// What a runtime of a headset imposes on the device, as plain values read by the module

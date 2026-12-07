@@ -722,6 +722,7 @@ fn selected(members: &[Package], chosen: impl Fn(&Package) -> bool) -> Vec<Strin
 mod tests {
     use super::*;
     use crate::crate_graph::read::ENGINE_DIRECTORY;
+    use crate::rust_text::{INNER_ATTRIBUTE, LINE_COMMENT, Strings};
     use crate::test_support::{TemporaryDirectory, package_manifest};
 
     /// The list on a workspace written for the test: a feature tied to macOS is in the
@@ -1253,16 +1254,10 @@ mod tests {
     /// false: an option named inside is one that must be off.
     const NEGATION: &str = "not";
 
-    /// What opens an inner attribute, which applies to the whole file it starts.
-    const INNER_ATTRIBUTE: &str = "#![";
-
     /// The keyword that declares a module.
     const MODULE_KEYWORD: &str = "mod";
 
-    /// What opens a comment to the end of its line.
-    const LINE_COMMENT: &str = "//";
-
-    /// What opens a comment, and what closes it.
+    /// What opens a block comment, and what closes it.
     const BLOCK_COMMENT: (&str, &str) = ("/*", "*/");
 
     /// The files whose module is the folder that holds them, or the root of their crate: no
@@ -1347,20 +1342,12 @@ mod tests {
     /// when the attribute is not closed.
     fn attribute_end(text: &str) -> usize {
         let mut depth = 0_usize;
-        let mut in_string = false;
-        let mut escaped = false;
+        let mut strings = Strings::default();
         for (index, character) in text.char_indices() {
-            if in_string {
-                match character {
-                    _ if escaped => escaped = false,
-                    '\\' => escaped = true,
-                    '"' => in_string = false,
-                    _ => {}
-                }
+            if strings.holds(character) {
                 continue;
             }
             match character {
-                '"' => in_string = true,
                 '[' => depth += 1,
                 ']' => {
                     depth = depth.saturating_sub(1);

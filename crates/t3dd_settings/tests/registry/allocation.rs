@@ -14,7 +14,7 @@ use t3dd_settings::{
 };
 
 use crate::sets::{FRAME_SET, LEVEL_SET, SHADOW_SET, THROTTLE_SET, key as name_key, name};
-use crate::{builder, entry, file, freeze, key, names, origin, position, under};
+use crate::{builder, entry, file, file_origin, freeze, key, names, position, under};
 
 /// A stride an authority imposes on a world, under a cap: a set with a check that the value
 /// imposed passes each round.
@@ -141,7 +141,7 @@ fn settings_task_allocates_nothing_in_steady_state() {
         )
     };
     let mut profiles =
-        ParsedSettingsFile::new(origin(FileLayer::EngineProfiles, "engine/shadow.toml"));
+        ParsedSettingsFile::new(file_origin(FileLayer::EngineProfiles, "engine/shadow.toml"));
     profiles.profiles = ["low", "high"]
         .iter()
         .zip([2_u64, 3])

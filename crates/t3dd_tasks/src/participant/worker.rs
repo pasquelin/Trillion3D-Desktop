@@ -820,25 +820,9 @@ impl Frontier {
 /// application, and a panic of it one of the application, marked as a guard marks it.
 #[inline(never)]
 fn let_go_payload(payload: Box<dyn core::any::Any + Send>) {
-    let mut call = ApplicationCall { returned: false };
+    let call = crate::diagnostics::ApplicationCall::begin();
     drop(payload);
-    call.returned = true;
-}
-
-/// A call to the code of the application: unwound by a panic, it marks the thread with the
-/// number of that panic (§3.24 « 1 bis »).
-struct ApplicationCall {
-    /// Whether the call returned.
-    returned: bool,
-}
-
-impl Drop for ApplicationCall {
-    #[inline]
-    fn drop(&mut self) {
-        if !self.returned {
-            crate::diagnostics::mark_application_panic();
-        }
-    }
+    call.returned();
 }
 
 /// The mark of the worker of service that runs what was due as the keeper of time, taken off
@@ -2013,7 +1997,7 @@ pub(super) mod tests {
             crate::fixed::TaskTraits::default(),
             Box::new(|_| {
                 let caught = std::panic::catch_unwind(|| {
-                    let _call = super::ApplicationCall { returned: false };
+                    let _call = crate::diagnostics::ApplicationCall::begin();
                     panic!("a panic of the task, caught by the task");
                 });
                 assert!(caught.is_err());
@@ -2039,7 +2023,7 @@ pub(super) mod tests {
             _: &TaskContext<'_>,
             _: &mut dyn crate::graph::RunInput,
         ) -> Result<crate::graph::ExclusiveOutcome, crate::graph::TaskFault> {
-            let _call = super::ApplicationCall { returned: false };
+            let _call = crate::diagnostics::ApplicationCall::begin();
             panic!("a node of the test panics through a guard");
         }
     }
@@ -2146,7 +2130,8 @@ pub(super) mod tests {
         assert_eq!(told, 1, "the topic has the panic to tell");
         let (at, kind) = crate::diagnostics::word_pair(word);
         assert_eq!(usize::try_from(at).ok(), Some(place));
-        assert_eq!(kind & u32::from(u16::MAX), 0, "the origin: the application");
+        let (_, origin) = crate::diagnostics::panic_kind_parts(kind);
+        assert_eq!(origin, 0, "the origin: the application");
         Ok(())
     }
 
@@ -2293,6 +2278,99 @@ pub(super) mod tests {
             crate::priming::NOT_IN_TABLE,
             "an enlistment left in the table after the stop"
         );
+        Ok(())
+    }
+
+    thread_local! {
+        /// Whether this thread runs the element of the lane of the test that posts children.
+        static IN_ELEMENT: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+
+    /// The mark `IN_ELEMENT`, taken off as the element ends, by its return or its panic.
+    struct InElement;
+
+    impl Drop for InElement {
+        fn drop(&mut self) {
+            IN_ELEMENT.with(|inside| inside.set(false));
+        }
+    }
+
+    /// The most children the element posts before it gives up: past it, the queues never
+    /// filled, and the test fails on its count of panics.
+    const MOST_CHILDREN: u32 = 1 << 20;
+
+    /// A child of the element: run on the spot inside it — every queue full — it panics; run
+    /// later from a queue, it does nothing.
+    fn child_of_element(_: &TaskContext<'_>, _: TaskPayload) {
+        if IN_ELEMENT.with(core::cell::Cell::get) {
+            panic!("a child run on the spot inside the element of a lane panics");
+        }
+    }
+
+    static CHILD_OF_ELEMENT: TaskKind = TaskKind {
+        name: "test.child_of_element",
+        run: child_of_element,
+    };
+
+    /// The element of the lane: it posts children in the band of the frame until one runs on
+    /// the spot, inside it, and panics there.
+    fn posts_children(ctx: &TaskContext<'_>, _: TaskPayload) {
+        IN_ELEMENT.with(|inside| inside.set(true));
+        let _inside = InElement;
+        for _ in 0..MOST_CHILDREN {
+            let _ = ctx.spawn_fixed(&CHILD_OF_ELEMENT, TaskPayload::default(), Band::Frame);
+        }
+    }
+
+    static POSTS_CHILDREN: TaskKind = TaskKind {
+        name: "test.posts_children",
+        run: posts_children,
+    };
+
+    /// Amendment 34 point 22 (2): an element of a lane of the band of the frame posts children
+    /// until one runs on the spot (`RunNow`) and panics there. The guard of the end of that
+    /// child marks the thread, but the panic goes on through the drain of the lane, a site no
+    /// guard covers: it is one of the engine, not taken up — the worker leaves, and the panic
+    /// is counted as one of the engine. Fault posed: the element called without its guard, the
+    /// mark of the child read as the application's, the worker taken up with its lane left
+    /// draining.
+    #[test]
+    fn a_child_run_on_the_spot_in_a_lane_that_panics_is_one_of_the_engine() -> Result<(), TaskError>
+    {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let lane = scheduler.open_lane(crate::lane::LaneSpec {
+            name: "test.lane_of_children",
+            max_concurrent: core::num::NonZeroU32::MIN,
+            capacity: core::num::NonZeroU32::MIN,
+            band: Band::Frame,
+        })?;
+        lane.push(&POSTS_CHILDREN, TaskPayload::default(), None)?;
+        assert!(
+            until(|| {
+                let status = scheduler.status();
+                status.worker_panics_application + status.worker_panics_engine != 0
+            }),
+            "the child never panicked"
+        );
+        let status = scheduler.status();
+        assert_eq!(
+            (
+                status.worker_panics_application,
+                status.worker_panics_engine
+            ),
+            (0, 1),
+            "the panic through the lane was read as one of the application"
+        );
+        assert!(
+            until(|| scheduler.status().live_workers == 0),
+            "the worker was taken up"
+        );
+        drop(lane);
         Ok(())
     }
 }

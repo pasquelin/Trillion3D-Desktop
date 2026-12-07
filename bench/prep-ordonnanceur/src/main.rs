@@ -30,14 +30,13 @@
 // The probe's conversion of a count of a `Duration`, one file for both.
 #[path = "../probe/src/count.rs"]
 mod count;
-// The probe's shuffle, one file for both: the order of A5 is drawn the same way.
-#[path = "../probe/src/order.rs"]
-mod order;
 mod params;
 mod rules;
 mod weight;
 
-use bench_runner::{Bench, Context, PINNED_RELEASE, Stop, command_line, output_of, text_in};
+use bench_runner::{
+    Bench, Context, PINNED_RELEASE, SplitMix64, Stop, command_line, output_of, text_in,
+};
 use params::{PREFIX, Params, Run};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -51,13 +50,6 @@ const PROBE_BUILD: &str = "target/bench/prep-ordonnanceur-probe";
 const PROBE_PROGRAM: &str = "prep-ordonnanceur-probe";
 /// The level of the measuring machine (the demand: `-C target-cpu=apple-m2`).
 const PROBE_CPU: &str = "apple-m2";
-
-/// [`PINNED_RELEASE`] as the arguments of a Cargo build.
-fn pinned_profile_args() -> impl Iterator<Item = String> {
-    PINNED_RELEASE
-        .into_iter()
-        .flat_map(|setting| ["--config".to_owned(), setting.to_owned()])
-}
 
 /// Runs the Cargo build `args` in `folder`, its output kept in `log`; the seconds it took,
 /// from the start of Cargo to its end. `what` names the build in an error.
@@ -230,9 +222,7 @@ impl PrepOrdonnanceur {
     }
 
     fn params(&self) -> Result<&Params, Stop> {
-        self.params
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.params)
     }
 
     /// Whether the low power mode read in `state` is the one this command measures with; when
@@ -271,7 +261,7 @@ fn probe_build_args() -> Vec<String> {
         "--config".to_owned(),
         format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={PROBE_CPU}\"]"),
     ];
-    args.extend(pinned_profile_args());
+    args.extend(bench_runner::config_args(&PINNED_RELEASE));
     args
 }
 
@@ -283,7 +273,7 @@ fn replay_probe_build() -> String {
 }
 
 fn probe_program(root: &Path) -> PathBuf {
-    root.join(PROBE_BUILD).join("release").join(PROBE_PROGRAM)
+    bench_runner::released_program(&root.join(PROBE_BUILD), PROBE_PROGRAM)
 }
 
 /// Whether the probe was built as asked: the extensions of the M2, no debug assertions.
@@ -710,7 +700,7 @@ impl PrepOrdonnanceur {
         let probe_options = probe_args_with_reference(p, probe_reference(context, p, aprobe));
         let mut bridles = p.names("A5_BRIDLES");
         let order_seed: u64 = p.whole("ORDER_SEED");
-        order::shuffle(&mut bridles, order_seed);
+        SplitMix64::new(order_seed).shuffle(&mut bridles);
         let mut runs = Vec::new();
         for name in &bridles {
             let prefix = bridle(name);
@@ -1181,9 +1171,7 @@ impl Bench for PrepOrdonnanceur {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = params::read(trial)?;
-        let recorded = bench_runner::build_environment_or_stop(
-            bench_runner::changes_a_build,
-            bench_runner::situates_a_build,
+        let recorded = bench_runner::rust_build_environment_or_stop(
             "the builds behind the bench's level and profile",
         )?;
         let mut written = p.to_json();

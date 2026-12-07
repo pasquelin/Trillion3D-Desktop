@@ -39,8 +39,8 @@ pub(crate) fn carry_memory_setting(device: &GpuDevice, values: &dyn SettingSetVa
     }
 }
 
-/// Fixed (math): the thousandths of a whole, the unit of every share `…_permille`.
-pub(crate) const PERMILLE: u64 = 1_000;
+/// The thousandths of a whole, the unit of every share `…_permille`: the foundation's.
+pub(crate) use t3dd_base::PERMILLE;
 
 /// Setting bound (gpu.images_in_flight_capacity): two images in flight at least, the one the
 /// GPU runs and the one recorded.
@@ -401,21 +401,17 @@ pub struct GpuHandleSettings {
               takes_effect = reload(module, reason = "the tables of handles are reserved at the opening"))]
     pub max_heaps: Option<u32>,
 
-    /// The cases of one chunk of the memory of the table of the native objects of a boundary:
-    /// its capacity and its ranks are fixed at the opening, its memory made chunk by chunk, the
-    /// first at the opening, the next ones by the creation that needs one, off the image. A
-    /// value past the capacity makes one chunk for the whole table.
+    /// The cases of one chunk of the memory of the table of the native objects of the
+    /// realization of Metal (the boundary's own table is flat and takes no chunk): its capacity
+    /// and its ranks are fixed at the opening, its memory made chunk by chunk, the first at the
+    /// opening, the next ones by the creation that needs one, off the image. A value past the
+    /// capacity makes one chunk for the whole table.
     #[reflect(range(TABLE_CHUNK_SLOTS_LOWEST..=TABLE_CHUNK_SLOTS_HIGHEST), unit = "count(cases)")]
     #[setting(default = 1_024, machine = none,
               origin = "reasoning: a chunk of a thousand cases costs a few tens of kilobytes and one allocation per thousand creations, which make a thousand already; to_measure: the time of the opening of a device and of its closing",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the directory of the chunks is made at the opening"))]
     pub table_chunk_slots: u32,
-}
-
-/// The key of `setting`, as its declaration names it.
-pub(crate) fn setting_key(setting: SettingRef) -> &'static str {
-    setting.decl().map_or(setting.set.domain, |decl| decl.name)
 }
 
 /// `value`, the value of `setting`, when it is inside `range`, the bounds of its declaration:
@@ -430,7 +426,7 @@ pub(crate) fn within<T: Copy + PartialOrd + Into<u64>>(
         return Ok(value);
     }
     Err(GpuError::SettingOutOfRange {
-        key: setting_key(setting),
+        key: setting.name(),
         value: value.into(),
         lowest: (*range.start()).into(),
         highest: (*range.end()).into(),
@@ -545,9 +541,9 @@ pub struct ObjectSizes {
 }
 
 impl ObjectOptions {
-    /// The cases of one chunk of the table of the native objects of a boundary,
-    /// `gpu.objects.table_chunk_slots`, checked against its range: what a realization gives its
-    /// boundary at the opening.
+    /// The cases of one chunk of the table of the native objects of a realization,
+    /// `gpu.objects.table_chunk_slots`, checked against its range: what the realization of Metal
+    /// makes its own table with at the opening.
     ///
     /// # Errors
     ///
@@ -565,7 +561,7 @@ impl ObjectOptions {
             .ok()
             .and_then(NonZeroUsize::new)
             .ok_or(GpuError::SettingOutOfRange {
-                key: setting_key(GpuHandleSettings::TABLE_CHUNK_SLOTS),
+                key: GpuHandleSettings::TABLE_CHUNK_SLOTS.name(),
                 value: u64::from(slots),
                 lowest: u64::from(TABLE_CHUNK_SLOTS_LOWEST),
                 highest: u64::from(TABLE_CHUNK_SLOTS_HIGHEST),

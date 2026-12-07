@@ -290,9 +290,7 @@ fn default_release_leaves(leaves: &[String]) -> String {
 
 impl PrepCommandesCompilation {
     fn params(&self) -> Result<&Params, Stop> {
-        self.params
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.params)
     }
 }
 
@@ -333,9 +331,7 @@ fn build_args(
     if !release && HOST_FORMS.iter().any(|(_, host)| *host == leaf) {
         profile.extend(ECHO_DEV);
     }
-    for setting in profile {
-        args.extend(["--config".into(), setting.into()]);
-    }
+    args.extend(bench_runner::config_args(&profile));
     args
 }
 
@@ -481,7 +477,7 @@ fn trial(
         let target = copy.join("target-release");
         let args = build_args(&copy, &target, leaf, true, levels);
         let built = timed_build(&copy, &args, &log)?;
-        let program = target.join("release").join(format!("leaf-{leaf}"));
+        let program = bench_runner::released_program(&target, &format!("leaf-{leaf}"));
         let size = std::fs::metadata(&program)
             .map_err(|e| Stop::Failed(format!("{}: {e}", program.display())))?
             .len();
@@ -917,7 +913,7 @@ impl Reading {
             // Read without the step of the clock, the rule never says « below the clock »; were
             // it to, it would tell no more than the noise.
             Some(Gap::InTheNoise | Gap::BelowTheClock) => Self::InTheNoise,
-            None => Self::NotMeasured,
+            Some(Gap::NotMeasured) | None => Self::NotMeasured,
         }
     }
 

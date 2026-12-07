@@ -1,10 +1,9 @@
-//! What the tests of lot L4 share: the bound of time, the wait for a condition, machines given
-//! rather than read, and the settings of a test with the probe off.
+//! What the tests of lot L4 share: the bound of time, the wait for a condition, and machines
+//! given rather than read (the settings of the workers are in `workers`).
 
 use core::time::Duration;
 use std::sync::mpsc;
 
-use t3dd_tasks::SchedulerConfig;
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 /// The bound of time of a test: past it, the test fails instead of hanging.
@@ -47,14 +46,4 @@ pub fn one_level(cores: u16) -> CpuTopology {
         Ok(topology) => topology,
         Err(error) => panic!("a test topology: {error}"),
     }
-}
-
-/// The settings of a test with `frame` workers of frame and `service` of service, the probe
-/// off.
-pub fn workers(frame: u32, service: u32) -> SchedulerConfig {
-    let mut config = SchedulerConfig::default();
-    config.throttle.probe = false;
-    config.frame_workers = t3dd_tasks::Count::Set(frame);
-    config.service_workers = t3dd_tasks::Count::Set(service);
-    config
 }

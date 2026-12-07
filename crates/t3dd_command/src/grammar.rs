@@ -8,9 +8,9 @@
 
 use t3dd_reflect::{FieldDesc, FieldFlags, TypeDesc, TypeKind};
 
-/// Fixed (format): the longest name of a command or a topic, in bytes: a contract of
-/// naming, checked by test; changing it is an amendment of the design.
-pub const NAME_MAX_BYTES: usize = 64;
+/// The longest name of a command or a topic, in bytes: the foundation's longest name, a contract
+/// of naming checked by test; changing it is an amendment of the design.
+pub use t3dd_base::NAME_MAX_BYTES;
 
 /// Fixed (format): the longest `summary` of a command, in characters: a contract of the
 /// catalogue (the compact index and the first call of the `search` mode depend on it).

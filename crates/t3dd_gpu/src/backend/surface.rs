@@ -351,6 +351,42 @@ pub struct PresentedTime {
     pub kind: PresentedKind,
 }
 
+/// Fixed (structure): the history of the times of a surface is reserved at this many times its
+/// window, and slid back in place once full.
+const HISTORY_SPAN: usize = 2;
+
+/// The history of the times of a surface: the room reserved for a window of `window` times.
+pub fn presented_history(window: usize) -> Vec<PresentedTime> {
+    Vec::with_capacity(window.saturating_mul(HISTORY_SPAN))
+}
+
+/// Pushes `time` into `history`, the window of the last `window` times at its end, slid back in
+/// place once the room reserved is full; whether the history held a whole window already, which
+/// the time pushed overwrites.
+pub fn push_presented_time(
+    history: &mut Vec<PresentedTime>,
+    window: usize,
+    time: PresentedTime,
+) -> bool {
+    // Judged before the slide: the slide keeps `window - 1` times, yet the push it makes room for
+    // still drops the oldest of a whole window.
+    let overwritten = history.len() >= window;
+    if history.len() >= window.saturating_mul(HISTORY_SPAN) {
+        let keep = window.saturating_sub(1);
+        let from = history.len() - keep;
+        history.copy_within(from.., 0);
+        history.truncate(keep);
+    }
+    history.push(time);
+    overwritten
+}
+
+/// The last `window` times of `history`.
+pub fn presented_window(history: &[PresentedTime], window: usize) -> &[PresentedTime] {
+    let from = history.len().saturating_sub(window);
+    history.get(from..).unwrap_or(&[])
+}
+
 /// The counts of a surface.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct SurfaceCounters {
@@ -708,4 +744,43 @@ pub trait DisplayLinkBackend: Send + Sync {
     ///
     /// `gpu.not_main_thread`; `gpu.surface.link_ended`; `gpu.surface.link_out_of_bounds`.
     fn set_rate_range(&self, range: FrameRateRange) -> Result<(), GpuError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::{FrameIndex, Nanos};
+
+    use super::{
+        HISTORY_SPAN, PresentedKind, PresentedTime, presented_history, presented_window,
+        push_presented_time,
+    };
+
+    /// The history keeps its window of the last times, slid back in place once its room is full,
+    /// without growing, and says when it held a whole window already, the push that slides it
+    /// included. Faults posed: the oldest kept instead of the newest, and the window judged after
+    /// the slide (one time missed in each `window + 1`), both seen failing.
+    #[test]
+    fn the_history_keeps_the_last_times() {
+        let window = 3;
+        let mut history = presented_history(window);
+        let mut overwritten = 0_u64;
+        for frame in 0..20 {
+            let time = PresentedTime {
+                frame: FrameIndex(frame),
+                at: Nanos(frame),
+                kind: PresentedKind::Displayed,
+            };
+            let full = frame >= window as u64;
+            assert_eq!(push_presented_time(&mut history, window, time), full);
+            overwritten += u64::from(full);
+        }
+        // Every push past the first window drops one time, the slides of the room included.
+        assert_eq!(overwritten, 20 - window as u64);
+        assert_eq!(history.capacity(), window * HISTORY_SPAN);
+        let last: Vec<u64> = presented_window(&history, window)
+            .iter()
+            .map(|time| time.frame.0)
+            .collect();
+        assert_eq!(last, [17, 18, 19]);
+    }
 }

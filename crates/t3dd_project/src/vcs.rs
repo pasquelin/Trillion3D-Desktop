@@ -880,17 +880,7 @@ pub fn vcs_status(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Notes the files it is asked to write, and writes none.
-    #[derive(Default)]
-    struct Noting(Vec<PathBuf>);
-
-    impl ProjectWriter for Noting {
-        fn replace_file(&mut self, path: &Path, _bytes: &[u8]) -> Result<(), EngineError> {
-            self.0.push(path.to_path_buf());
-            Ok(())
-        }
-    }
+    use crate::test_support::NotingWriter;
 
     /// A version control system that is never there.
     struct Absent;
@@ -1077,7 +1067,7 @@ mod tests {
             let fault = patterns_hold_on_one_line(settings).err();
             assert_eq!(fault.map(|fault| fault.settings), Some(&[named][..]));
             // Without a registry, the preparation refuses it before writing anything.
-            let mut writer = Noting::default();
+            let mut writer = NotingWriter::default();
             let refused =
                 vcs_generate(Path::new("game"), settings, &Absent, false, &mut writer).err();
             assert_eq!(

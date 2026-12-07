@@ -17,7 +17,7 @@ const HEX_LETTER_A_VALUE: u8 = 10;
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 /// Fixed (math): the hexadecimal digits of a byte, four bits each.
-const HEX_DIGITS_PER_BYTE: usize = 2;
+pub const HEX_DIGITS_PER_BYTE: usize = 2;
 
 /// Fixed (math): the hexadecimal digits of 64 bits.
 pub(crate) const HEX_DIGITS_64: usize = HEX_DIGITS_PER_BYTE * size_of::<u64>();
@@ -141,14 +141,25 @@ pub(crate) fn read_keyword<T: Copy>(
         .ok_or(BaseError::TextInvalid { expected })
 }
 
-/// Writes two lowercase hexadecimal digits per byte of `bytes` at the start of `out`.
-pub(crate) fn write_hex(bytes: &[u8], out: &mut [u8]) {
+/// Writes two lowercase hexadecimal digits per byte of `bytes` at the start of `out`, the high
+/// digit first; the bytes past the room of `out` are not written.
+pub fn write_hex(bytes: &[u8], out: &mut [u8]) {
     let (pairs, _) = out.as_chunks_mut::<HEX_DIGITS_PER_BYTE>();
     for (pair, byte) in pairs.iter_mut().zip(bytes) {
         *pair = [
             HEX_DIGITS[usize::from(byte >> 4)],
             HEX_DIGITS[usize::from(byte & 0x0f)],
         ];
+    }
+}
+
+/// The value of the lowercase hexadecimal digit `digit`; `None` for any other byte, upper case
+/// included: each value has one text.
+pub const fn hex_digit_value(digit: u8) -> Option<u8> {
+    match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + HEX_LETTER_A_VALUE),
+        _ => None,
     }
 }
 
@@ -160,12 +171,7 @@ pub(crate) fn parse_hex_lower(text: &[u8]) -> Option<u128> {
     }
     let mut value: u128 = 0;
     for &byte in text {
-        let digit = match byte {
-            b'0'..=b'9' => byte - b'0',
-            b'a'..=b'f' => byte - b'a' + HEX_LETTER_A_VALUE,
-            _ => return None,
-        };
-        value = (value << 4) | u128::from(digit);
+        value = (value << 4) | u128::from(hex_digit_value(byte)?);
     }
     Some(value)
 }
@@ -295,6 +301,38 @@ mod tests {
         }
         for refused in ["", "-1", "007", "18446744073709551616"] {
             assert_eq!(read_unsigned_decimal(refused), None, "{refused}");
+        }
+    }
+
+    /// Every byte written as its two lowercase digits, the high one first, then read back by
+    /// `hex_digit_value`; any other byte, upper case among them, is refused.
+    #[test]
+    fn hex_written_and_read_back() {
+        let mut bytes = [0u8; 256];
+        for (slot, byte) in bytes.iter_mut().zip(u8::MIN..=u8::MAX) {
+            *slot = byte;
+        }
+        let mut out = [0u8; 256 * HEX_DIGITS_PER_BYTE];
+        write_hex(&bytes, &mut out);
+        let (pairs, rest) = out.as_chunks::<HEX_DIGITS_PER_BYTE>();
+        assert!(rest.is_empty());
+        for (&byte, &[high, low]) in bytes.iter().zip(pairs) {
+            let digit = |value: u8| char::from_digit(u32::from(value), 16);
+            assert_eq!(
+                (Some(char::from(high)), Some(char::from(low))),
+                (digit(byte >> 4), digit(byte & 0x0f)),
+                "{byte}"
+            );
+            let read = hex_digit_value(high)
+                .zip(hex_digit_value(low))
+                .map(|(h, l)| (h << 4) | l);
+            assert_eq!(read, Some(byte));
+        }
+        // Every byte but `0` to `9` and `a` to `f` refused, `A` to `F` among them.
+        for refused in
+            (u8::MIN..=u8::MAX).filter(|b| !b.is_ascii_digit() && !(b'a'..=b'f').contains(b))
+        {
+            assert_eq!(hex_digit_value(refused), None, "{refused}");
         }
     }
 

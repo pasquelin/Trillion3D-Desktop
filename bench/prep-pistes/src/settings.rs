@@ -2,7 +2,7 @@
 //! lock and the build (README.md, « Réglages »). The machine side's own settings are
 //! `bench-runner`'s. A trial has smaller defaults, given second in the table of README.md.
 
-use bench_runner::{Stop, setting_text};
+use bench_runner::{Stop, setting_text, wholes_setting_in};
 use serde_json::{Value, json};
 
 /// The parts, in the order they run.
@@ -154,24 +154,6 @@ fn rates(lookup: Lookup, name: &str, default: &str) -> Result<Vec<String>, Stop>
     Ok(out)
 }
 
-/// The whole numbers of a list setting, each at least `least`, none twice, in the order given.
-fn wholes(lookup: Lookup, name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop> {
-    let text = lookup(name)?.unwrap_or_else(|| default.to_owned());
-    let mut out: Vec<u64> = Vec::new();
-    for item in text.split(',').map(str::trim) {
-        let value: u64 = item
-            .parse()
-            .map_err(|_| Stop::Usage(format!("{name}: cannot read '{item}' in '{text}'")))?;
-        if value < least {
-            return Err(Stop::Usage(format!("{name}: {value} is below {least}")));
-        }
-        if !out.contains(&value) {
-            out.push(value);
-        }
-    }
-    Ok(out)
-}
-
 /// A whole-number setting at least `least` that the timed program reads as a `u32`.
 fn u32_setting(lookup: Lookup, name: &str, default: u64, least: u64) -> Result<u64, Stop> {
     let value = whole(lookup, name, default, least)?;
@@ -225,7 +207,7 @@ fn read_in(lookup: Lookup, trial: bool) -> Result<Settings, Stop> {
         seconds,
         "T3DD_PREP_PISTES_SECONDS",
     )?;
-    let roundtrip_seconds = wholes(
+    let roundtrip_seconds = wholes_setting_in(
         lookup,
         "T3DD_PREP_PISTES_ROUNDTRIP_SECONDS",
         DEFAULT_ROUNDTRIP_SECONDS,

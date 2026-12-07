@@ -317,16 +317,11 @@ impl EcsRules {
     }
 }
 
-/// The name of `setting`, as its declaration names it.
-pub(crate) fn name_of(setting: SettingRef) -> &'static str {
-    setting.decl().map_or(setting.set.domain, |decl| decl.name)
-}
-
 /// The refusal of `value` of `setting`, out of the range from `min` to `max`: the setting, as
 /// its declaration names it, the value and the range, formed on the refusal only.
 fn refusal(setting: SettingRef, value: f64, min: f64, max: f64) -> EcsError {
     EcsError::RulesOutOfRange {
-        setting: name_of(setting),
+        setting: setting.name(),
         value: BoundValue(value),
         min: BoundValue(min),
         max: BoundValue(max),

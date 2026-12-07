@@ -8,10 +8,11 @@ pub use crate::rows_rules::rules;
 pub use changed_rows::changed;
 
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{
     BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
     FrozenTypes, GroupKey, OnTargetDestroyed, RelationDecl, RelationTargets, Role, SameBits,
-    Storage, StorageShare, Tracking, TypeRegistry, World,
+    Storage, StorageShare, Tracking, World,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
@@ -183,10 +184,7 @@ gauges!(
 
 /// The frozen types of the modules `move` and `gauge`.
 pub fn types() -> Result<FrozenTypes, EcsError> {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&MOVE_TYPES);
-    registry.declare(&GAUGE_TYPES);
-    registry.freeze()
+    types_of(&[&MOVE_TYPES, &GAUGE_TYPES])
 }
 
 /// A share of the storage of `world`, its binding given back at once: the share stays, as a

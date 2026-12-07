@@ -22,7 +22,7 @@ use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, Count, ExclusiveTask, GraphSlot,
     GraphSpec, NativeThreads, NodeKind, NodeSpec, RunWait, Scheduler, SchedulerConfig, VersionBase,
 };
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+use t3dd_topology::CpuTopology;
 
 t3dd_alloc::install_counting_allocator!();
 
@@ -55,13 +55,8 @@ struct Images {
 impl Images {
     /// The graph of the images of `device`.
     fn new(device: &Arc<GpuDevice>) -> Self {
-        let description = TopologyDescription::of_levels(
-            vec![LevelDescription::cores("Performance", 4)],
-            128,
-            16_384,
-        );
-        let topology = CpuTopology::from_description(&description)
-            .unwrap_or_else(|error| panic!("a topology: {error}"));
+        let topology =
+            CpuTopology::given_one_level(4).unwrap_or_else(|error| panic!("a topology: {error}"));
         let config = SchedulerConfig {
             frame_workers: Count::Set(FRAME_WORKERS),
             service_workers: Count::Set(1),

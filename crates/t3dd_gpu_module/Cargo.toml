@@ -53,7 +53,7 @@ t3dd_base = { path = "../t3dd_base" }
 t3dd_command = { path = "../t3dd_command" }
 t3dd_settings = { path = "../t3dd_settings" }
 t3dd_tasks = { path = "../t3dd_tasks" }
-t3dd_topology = { path = "../t3dd_topology" }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 
 [lints]
 workspace = true

@@ -391,7 +391,7 @@ fn a_reload_that_lowers_the_cap_refuses_the_longer_lists_of_every_layer() -> Out
         "format = \"t3dd.settings.v1\"\n\n[values]\n\"pick.marks\" = {}\n",
         notes_list(800)
     );
-    let registry = host.lent.service().registry_mut();
+    let registry = host.lent.0.registry_mut();
     let index = registry.decl_index().clone();
     let parsed = t3dd_settings::file::parse_settings_file(
         &scene,

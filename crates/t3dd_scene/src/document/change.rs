@@ -1567,6 +1567,7 @@ fn copy_within<T: Clone>(list: &mut Vec<T>, (start, end): (u32, u32)) -> (u32, u
 #[cfg(test)]
 pub(crate) mod tests {
     use t3dd_base::SessionSeed;
+    use t3dd_ecs::test_support::types_of;
     use t3dd_ecs::{Component, ComponentDecl, ComponentSet, Role, TypeRegistry};
 
     use super::*;
@@ -1607,9 +1608,7 @@ pub(crate) mod tests {
 
     /// The types of the tests: a number, a pointer.
     pub(crate) fn things() -> Result<FrozenTypes, EcsError> {
-        let mut registry = TypeRegistry::new();
-        registry.declare(&THINGS);
-        registry.freeze()
+        types_of(&[&THINGS])
     }
 
     /// A document of `count` roots, each after the one before, keyed alike.

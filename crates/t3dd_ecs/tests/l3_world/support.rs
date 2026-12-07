@@ -7,10 +7,11 @@ mod read_value;
 mod type_key;
 
 pub use read_value::read;
+use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{
     BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
     EntityHandle, FrozenTypes, GroupKey, OnTargetDestroyed, RelationDecl, RelationOrder,
-    RelationTargets, Role, Storage, Tracking, TypeRegistry, World,
+    RelationTargets, Role, Storage, Tracking, World,
 };
 use t3dd_reflect::{
     FieldDesc, NumericRange, Reflect, ReflectError, Reflected, TypeDesc, ValueKind, ValueVisitor,
@@ -431,17 +432,12 @@ pub use crate::machine::{facts, rules, rules_with_chunk};
 
 /// The frozen types of the module `test`.
 pub fn test_types() -> Result<FrozenTypes, EcsError> {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&TEST_TYPES);
-    registry.freeze()
+    types_of(&[&TEST_TYPES])
 }
 
 /// The frozen types of the modules `extra`, then `test`: other keys for the same types.
 pub fn types_with_extra_first() -> Result<FrozenTypes, EcsError> {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&EXTRA_TYPES);
-    registry.declare(&TEST_TYPES);
-    registry.freeze()
+    types_of(&[&EXTRA_TYPES, &TEST_TYPES])
 }
 
 /// A world of the module `test`, with the default rules.
