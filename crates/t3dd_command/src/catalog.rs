@@ -96,15 +96,24 @@ impl<'a> CatalogCommand<'a> {
         }
     }
 
-    /// Writes the head of the description of its tool, the same on every surface: its summary
-    /// and its details, each not empty followed by a blank line, then, for a former name, what
-    /// replaces it and when the name goes. Each surface writes the rest.
+    /// Writes the head of the description of its tool, the same on every surface: its summary,
+    /// not empty, followed by a blank line, then the rest of the head
+    /// (`write_description_details`). Each surface writes the rest.
     pub fn write_description_head(&self, out: &mut String) {
-        for text in [self.summary, self.details].into_iter().flatten() {
-            if !text.is_empty() {
-                out.push_str(text);
-                out.push_str("\n\n");
-            }
+        if let Some(summary) = self.summary.filter(|summary| !summary.is_empty()) {
+            out.push_str(summary);
+            out.push_str("\n\n");
+        }
+        self.write_description_details(out);
+    }
+
+    /// Writes the head of the description without its summary, for a surface that gives the
+    /// summary in a field of its own (OpenAPI): its details, not empty, followed by a blank
+    /// line, then, for a former name, what replaces it and when the name goes.
+    pub fn write_description_details(&self, out: &mut String) {
+        if let Some(details) = self.details.filter(|details| !details.is_empty()) {
+            out.push_str(details);
+            out.push_str("\n\n");
         }
         if let Some(deprecated) = self.deprecated {
             out.push_str("Deprecated: call ");
@@ -375,14 +384,15 @@ pub fn catalog_to_openapi(catalog_full: &[u8]) -> Result<Vec<u8>, serde_json::Er
         if let Some(summary) = entry.summary {
             operation.insert("summary".to_owned(), Value::from(summary));
         }
+        // The rest of the head the other surfaces give, the summary given once, above: the
+        // details, and what replaces a former name.
+        let mut description = String::new();
+        entry.write_description_details(&mut description);
+        let description = description.trim_end();
+        if !description.is_empty() {
+            operation.insert("description".to_owned(), Value::from(description));
+        }
         if entry.deprecated.is_some() {
-            // A former name says what replaces it, in the words of the other surfaces.
-            let mut description = String::new();
-            entry.write_description_head(&mut description);
-            operation.insert(
-                "description".to_owned(),
-                Value::from(description.trim_end()),
-            );
             operation.insert("deprecated".to_owned(), Value::from(true));
         }
         operation.insert(
