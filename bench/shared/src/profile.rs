@@ -107,7 +107,7 @@ pub fn released_program(target_dir: &std::path::Path, program: &str) -> std::pat
 /// Fixed (structure): the host of the benches that build at a CPU level they name, not the one
 /// read on the machine: the measuring machine's (`docs/regles/08-machine-de-reference.md`), whose
 /// levels they name; the replay of their builds writes it.
-pub const NAMED_LEVEL_HOST: &str = "aarch64-apple-darwin";
+const NAMED_LEVEL_HOST: &str = "aarch64-apple-darwin";
 
 /// The setting of a Cargo build (given after `--config`) that builds for [`NAMED_LEVEL_HOST`] at
 /// the CPU level `level`, which a bench names.

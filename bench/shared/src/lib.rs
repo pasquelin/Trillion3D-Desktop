@@ -97,9 +97,8 @@ pub use noise::{
     noise_rule_text, noise_rule_text_with_the_clock, noise_threshold,
 };
 pub use profile::{
-    NAMED_LEVEL_HOST, PINNED_RELEASE, PINNED_RELEASE_STRIP, config_args, named_level_config,
-    pinned_release_stripped, release_build_args, release_build_args_with, released_program,
-    replay_in,
+    PINNED_RELEASE, PINNED_RELEASE_STRIP, config_args, named_level_config, pinned_release_stripped,
+    release_build_args, release_build_args_with, released_program, replay_in,
 };
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
@@ -718,13 +717,13 @@ impl TimedBuild {
 
 /// [`build_environment_or_stop`] for a bench whose builds are Rust's only: refused when a
 /// variable changes a Rust build ([`changes_a_build`]), recorded when it situates one
-/// ([`situates_a_build`]); the refusal says the variables would change the builds behind the
-/// bench's level and profile.
+/// ([`situates_a_build`]); the refusal says the variables would change the build of the bench,
+/// at its level and with its profile, however many builds it makes.
 pub fn rust_build_environment_or_stop() -> Result<Map<String, Value>, Stop> {
     build_environment_or_stop(
         changes_a_build,
         situates_a_build,
-        "the builds behind the bench's level and profile",
+        "the build of the bench, its level and its profile",
     )
 }
 
