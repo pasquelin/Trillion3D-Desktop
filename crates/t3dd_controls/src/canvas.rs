@@ -94,10 +94,11 @@ impl Canvas {
     /// The clip is the whole image again.
     pub fn resize(&mut self, width: u32, height: u32) {
         let had = pixel_count(self.width, self.height);
+        // Past the storage written, `resize_kept` clears already: only the storage kept is.
+        let written = self.pixels.len().min(pixel_count(width, height));
         self.resize_kept(width, height);
-        let has = pixel_count(width, height);
-        if has > had {
-            self.pixels[had..has].as_flattened_mut().fill(0);
+        if written > had {
+            self.pixels[had..written].as_flattened_mut().fill(0);
         }
     }
 
