@@ -376,7 +376,7 @@ impl Scheduler {
 pub(crate) struct NodeOfTask<'t> {
     pub(crate) slot: u32,
     pub(crate) node: u32,
-    pub(crate) units: &'t core::sync::atomic::AtomicU64,
+    pub(crate) units: &'t core::sync::atomic::AtomicU32,
 }
 
 /// Posts a child of the node `ctx` runs (§3.7, nesting): counted in the node, which ends only

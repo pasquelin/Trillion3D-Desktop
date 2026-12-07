@@ -320,12 +320,9 @@ pub(crate) fn play_signal<A: Atomics>(
 pub(crate) struct NodeState {
     /// The predecessors not ended yet in this step.
     pub(crate) preds_left: AtomicU32,
-    /// The units of work left in the low half — blocks and children of a parallel node, 1
-    /// for an exclusive node; none for a milestone, whose units are in its word — and the
-    /// batches run in this run in the high half: a batch counts itself and its blocks out in
-    /// one subtraction (amendment 40 point 6). Read through `units_done`, `set_units` and
-    /// `take_batches`.
-    pub(crate) units_left: AtomicU64,
+    /// The units of work left: blocks and children of a parallel node, 1 for an exclusive
+    /// node; none for a milestone, whose units are in its word.
+    pub(crate) units_left: AtomicU32,
     /// The plan of this run — its blocks and rows, as the node gave them — and the blocks
     /// of a batch drawn from it, in one word written and read at once (`plan_word`), so
     /// that a reading never mixes two plans, nor a plan and the batch of another.
@@ -341,6 +338,8 @@ pub(crate) struct NodeState {
     /// The batches that went past the budget of a batch, and the longest one.
     pub(crate) overruns: AtomicU32,
     pub(crate) longest_ns: AtomicU64,
+    /// The batches run in this run.
+    pub(crate) batches: AtomicU32,
     /// The batches of the last run ended, for `task.graph.get`.
     pub(crate) last_batches: AtomicU32,
     /// The time of this node in this run, in nanoseconds: its batches, or its exclusive
@@ -353,13 +352,8 @@ pub(crate) struct NodeState {
     /// The overruns of this run, for its report; `overruns` keeps the total.
     pub(crate) overruns_run: AtomicU32,
     /// The blocks of this run no batch has begun: a slow helper leaves the last ones to the
-    /// fast family (amendment 5 point 8). Kept only in a run where that rule is on
-    /// (`tail_rule`).
+    /// fast family (amendment 5 point 8).
     pub(crate) unclaimed: AtomicU32,
-    /// Whether the rule of the last batches is on for this run: read once at its start, by
-    /// whoever starts it, from the resolved settings (amendment 40 point 6); a change takes
-    /// the next run.
-    pub(crate) tail_rule: AtomicBool,
     /// What an exclusive node gave, applied at its last unit, once its children ended
     /// (amendment 14 point 6): `OUTCOME_*`.
     pub(crate) outcome: AtomicU8,
@@ -457,7 +451,7 @@ impl NodeState {
     fn new(preds: u32, units: u32) -> Self {
         Self {
             preds_left: AtomicU32::new(preds),
-            units_left: AtomicU64::new(u64::from(units)),
+            units_left: AtomicU32::new(units),
             plan: AtomicU64::new(plan_word(NO_PLAN, 0)),
             panicked: AtomicBool::new(false),
             suspended: AtomicBool::new(false),
@@ -465,12 +459,12 @@ impl NodeState {
             cost_per_row: AtomicU64::new(0),
             overruns: AtomicU32::new(0),
             longest_ns: AtomicU64::new(0),
+            batches: AtomicU32::new(0),
             last_batches: AtomicU32::new(0),
             run_ns: AtomicU64::new(0),
             last_ns: AtomicU64::new(NOT_TIMED),
             overruns_run: AtomicU32::new(0),
             unclaimed: AtomicU32::new(0),
-            tail_rule: AtomicBool::new(false),
             outcome: AtomicU8::new(OUTCOME_CONTINUE),
             milestone: MilestoneWord::new(0),
             handed_back: AtomicBool::new(false),
@@ -491,38 +485,7 @@ impl NodeState {
     pub(crate) fn set_plan(&self, plan: WorkPlan, batch: u32) {
         self.plan.store(plan_word(plan, batch), Ordering::Relaxed);
     }
-
-    /// Sets its units left to `units`, keeping the batches counted in this run. Only while no
-    /// unit of the node is in flight: at its start, or once its last unit ended.
-    #[inline]
-    pub(crate) fn set_units(&self, units: u32, order: Ordering) {
-        let batches = self.units_left.load(Ordering::Relaxed) & !UNITS_MASK;
-        self.units_left.store(batches | u64::from(units), order);
-    }
-
-    /// Counts `units` units out, and one batch run when `batch`, in one subtraction: whether
-    /// they were the last.
-    #[inline]
-    pub(crate) fn units_done(&self, units: u32, batch: bool) -> bool {
-        let take = u64::from(units).wrapping_sub(if batch { ONE_BATCH } else { 0 });
-        self.units_left.fetch_sub(take, Ordering::AcqRel) & UNITS_MASK == u64::from(units)
-    }
-
-    /// The batches run in this run, set back to none: at its end, once no unit is in flight.
-    #[inline]
-    pub(crate) fn take_batches(&self) -> u32 {
-        let word = self.units_left.fetch_and(UNITS_MASK, Ordering::Relaxed);
-        // The high half of a `u64`: always within a `u32`.
-        u32::try_from(word >> HALF_WORD).unwrap_or(u32::MAX)
-    }
 }
-
-/// Fixed (structure): one batch in the word of the units of a node, whose high half counts
-/// the batches of a run.
-const ONE_BATCH: u64 = 1 << HALF_WORD;
-
-/// Fixed (structure): the units left, the low half of that word.
-const UNITS_MASK: u64 = ONE_BATCH - 1;
 
 /// A compiled graph.
 pub(crate) struct GraphBody {
@@ -613,7 +576,9 @@ impl GraphBody {
             (self.nodes.get(node as usize), self.state.get(node as usize))
         {
             state.preds_left.store(body.preds, Ordering::Relaxed);
-            state.set_units(starting_units(&body.task), Ordering::Relaxed);
+            state
+                .units_left
+                .store(starting_units(&body.task), Ordering::Relaxed);
             state.panicked.store(false, Ordering::Relaxed);
             state.outcome.store(OUTCOME_CONTINUE, Ordering::Relaxed);
             state.handed_back.store(false, Ordering::Relaxed);
