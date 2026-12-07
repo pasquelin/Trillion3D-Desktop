@@ -458,8 +458,7 @@ impl<S: Screen> Drop for Handoff<S> {
 /// failure is sent once, the loop woken, and ends it.
 fn present_on_its_thread<S: Screen>(ends: ThreadEnds<S>) -> Option<S> {
     let mut screen = ends.start.recv().ok()?;
-    let waiter = ends.queue.join();
-    let mut turns = Turns::new(Arc::clone(&waiter));
+    let mut turns = Turns::new(ends.queue.join());
     while !ends.shared.stop.load(Ordering::Acquire) {
         if let Err(message) = turns.turn(&mut screen, &ends) {
             let _ = ends.failure.try_send(message);
@@ -473,7 +472,7 @@ fn present_on_its_thread<S: Screen>(ends: ThreadEnds<S>) -> Option<S> {
             std::thread::park();
         }
     }
-    ends.queue.leave(&waiter);
+    ends.queue.leave(&turns.waiter);
     // A surface given back after the last turn comes home here: its output image is not lost,
     // and the surface ends with the screen, where its owner ends it, not with the ways.
     while let Ok(lent) = ends.back.try_recv() {
