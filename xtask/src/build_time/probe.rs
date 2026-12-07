@@ -39,15 +39,15 @@ impl Modification {
     /// plain `cargo build` builds the default members only. Arguments for the measured build
     /// may build others; whether they do is checked after the first build.
     pub(super) fn plan(workspace: &Workspace, options: &Options) -> Result<Self> {
-        let name = &match &options.modified_crate {
+        let name = match &options.modified_crate {
             Some(name) => name.clone(),
             None => super::default_modified_crate(workspace)?,
         };
-        let (index, member) = workspace
-            .member(name)
-            .ok_or_else(|| Error::UnknownCrate { name: name.clone() })?;
-        if options.cargo_arguments.is_empty() && !workspace.is_default_member(name) {
-            return Err(Error::NotADefaultMember { name: name.clone() });
+        let Some((index, member)) = workspace.member(&name) else {
+            return Err(Error::UnknownCrate { name });
+        };
+        if options.cargo_arguments.is_empty() && !workspace.is_default_member(&name) {
+            return Err(Error::NotADefaultMember { name });
         }
         let mut dependents = workspace.dependents_of(index);
         // Without arguments for the build, a dependent a plain build does not compile is
@@ -58,14 +58,15 @@ impl Modification {
         }
         if !dependents.is_empty() && !options.allow_dependents {
             return Err(Error::NotALeaf {
-                name: name.clone(),
+                name,
                 dependents: names(workspace, &dependents),
             });
         }
-        let source =
-            probe_file(member).ok_or_else(|| Error::NoModifiableTarget { name: name.clone() })?;
+        let Some(source) = probe_file(member) else {
+            return Err(Error::NoModifiableTarget { name });
+        };
         Ok(Self {
-            crate_name: name.clone(),
+            crate_name: name,
             member: index,
             file: in_workspace(&workspace.root, source)?,
             dependents,

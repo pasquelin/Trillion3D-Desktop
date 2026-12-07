@@ -397,11 +397,11 @@ fn results_template(series: &SeriesOptions, start: &Path, root: &Path) -> Option
 
 /// The arguments of `dev.build_time.run_series` that run the series `series` again: its name,
 /// its measure as [`super::replay_arguments`] writes it, with the crate it modified,
-/// `modified_crate`, its folder of results `results_dir` as
-/// seen from the root when one was given (`None`: the default folder, of a new date, so that
-/// the replay is never refused for a series that exists), whether it is a trial, and every
-/// setting of the machine side it read, `machine` (`MachineSettings::written`), spelled out as
-/// the measure is: a replay does not depend on the defaults of the day.
+/// `modified_crate`, its folder of results `results_dir` as seen from the root when one was
+/// given (`None`: the default folder, of a new date, so that the replay is never refused for a
+/// series that exists), whether it is a trial, and every setting of the machine side it read,
+/// `machine` (`MachineSettings::written`), spelled out as the measure is: a replay does not
+/// depend on the defaults of the day.
 pub fn replay_arguments(
     series: &SeriesOptions,
     modified_crate: Option<&str>,
