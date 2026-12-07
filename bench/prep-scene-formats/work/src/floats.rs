@@ -32,16 +32,20 @@ fn point_if_whole(out: &mut String, from: usize) {
     }
 }
 
+/// `value` written by its standard display, with a point when it is whole: made for each type,
+/// so that the measured writing pays no call through a pointer.
+fn displayed<T: core::fmt::Display>(out: &mut String, value: T) {
+    let from = out.len();
+    let _ = write!(out, "{value}");
+    point_if_whole(out, from);
+}
+
 impl FloatText for StdDisplay {
     fn f64(&mut self, out: &mut String, value: f64) {
-        let from = out.len();
-        let _ = write!(out, "{value}");
-        point_if_whole(out, from);
+        displayed(out, value);
     }
     fn f32(&mut self, out: &mut String, value: f32) {
-        let from = out.len();
-        let _ = write!(out, "{value}");
-        point_if_whole(out, from);
+        displayed(out, value);
     }
 }
 
