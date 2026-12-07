@@ -65,7 +65,7 @@ impl LotsAtTheStop for ServiceOnlyLoop {
     }
 
     fn run_until_settled(&mut self) {
-        self.run_until(&|lot| lot.saves_settled() || lot.stop_due_past());
+        self.run_at_the_stop(&|lot| lot.saves_settled() || lot.stop_due_past());
     }
 }
 

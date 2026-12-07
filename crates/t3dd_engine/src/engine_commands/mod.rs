@@ -90,7 +90,12 @@ impl StopAsk {
         if cause == crate::ExitCause::StoppedOnPanic {
             self.cause.store(CAUSE_PANIC, Ordering::Release);
         }
-        let first = !self.asked.swap(true, Ordering::AcqRel);
+        // The request written, then the conductor read, a full fence between: with the fence of
+        // `follow_conductor` between its conductor given and its request read, either this read
+        // finds the conductor, or that read finds the request; a stop asked while the conductor
+        // is given is never lost to both.
+        let first = !self.asked.swap(true, Ordering::SeqCst);
+        std::sync::atomic::fence(Ordering::SeqCst);
         if let Some(conductor) = self.conductor.get() {
             conductor.request();
         }
@@ -111,6 +116,17 @@ impl StopAsk {
             .then(|| self.cause())
     }
 
+    /// The end of a run of the conductor: the cause of its stop, and the request forgotten, its
+    /// cause and the panic told with it, so that the next run ends on its own stop and tells a
+    /// panic of its own.
+    pub(crate) fn end_of_run(&self) -> crate::ExitCause {
+        let cause = self.cause();
+        self.panic_said.store(false, Ordering::Release);
+        self.cause.store(CAUSE_ASKED, Ordering::Release);
+        self.asked.store(false, Ordering::SeqCst);
+        cause
+    }
+
     /// The cause of the stop asked: a panic once one asked it, the request of a person or a
     /// program otherwise.
     pub(crate) fn cause(&self) -> crate::ExitCause {
@@ -124,8 +140,11 @@ impl StopAsk {
     /// Gives the request of the stop of the conductor: a stop asked from now on, or asked before,
     /// stops its loop.
     pub(crate) fn follow_conductor(&self, stop: ConductorStop) {
-        if self.conductor.set(stop).is_ok()
-            && self.asked.load(Ordering::Acquire)
+        let given = self.conductor.set(stop).is_ok();
+        // The fence that answers the one of `ask`.
+        std::sync::atomic::fence(Ordering::SeqCst);
+        if given
+            && self.asked.load(Ordering::SeqCst)
             && let Some(conductor) = self.conductor.get()
         {
             conductor.request();

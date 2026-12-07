@@ -570,10 +570,12 @@ impl FacadeServices {
         }
     }
 
-    /// Posts the compilation of the recipe node S3 built, when one waits and none is in flight:
-    /// its job takes the recipe, so that a post refused leaves it on the board.
+    /// Posts the compilation of the recipe node S3 built, when one waits and none is in flight,
+    /// never once the stop began: its job takes the recipe, so that a post refused leaves it on
+    /// the board.
     fn post_recipe(&mut self) {
-        if self.compiling.is_some() || !self.board.take(ModuleDemand::RECIPE_READY) {
+        if self.stopping || self.compiling.is_some() || !self.board.take(ModuleDemand::RECIPE_READY)
+        {
             return;
         }
         let job = CompileJob {
@@ -683,7 +685,8 @@ impl FacadeServices {
     /// handle. A timer refused: the first of a run of refusals raises the work at once, the
     /// second waits for the next lot that comes for another reason; both said.
     fn arm_retry(&mut self) {
-        if self.retry.armed.swap(true, Ordering::SeqCst) {
+        // The stop disarmed the post again: none is armed after it.
+        if self.stopping || self.retry.armed.swap(true, Ordering::SeqCst) {
             return;
         }
         let delay = self.retry_delay.load(Ordering::Relaxed);
@@ -825,10 +828,13 @@ impl ServiceSource for FacadeServices {
             }
             None => false,
         };
-        if let Some(carried) = self.carried.take() {
+        // The graphs carried and their installation are the main track's: the return of a lot
+        // of another track leaves them to the main lot.
+        let main_back = self.main == Some(bundle.track);
+        if let Some(carried) = self.carried.take_if(|_| main_back) {
             self.graphs_back(carried, &mut bundle);
         }
-        if let (Some(generation), Some(host)) = (self.in_force, self.host.as_mut()) {
+        if main_back && let (Some(generation), Some(host)) = (self.in_force, self.host.as_mut()) {
             self.in_force = None;
             host.graphs_in_force(generation);
         }
@@ -1454,6 +1460,51 @@ mod tests {
         );
     }
 
+    /// The lot of another track that comes back while the main lot carries graphs leaves them to
+    /// the main track: their installation, said while the host is lent, is kept for the return
+    /// of the main lot, and a return of another track does not take it.
+    #[test]
+    fn a_lot_of_another_track_keeps_the_graphs_carried() {
+        let mut harness = harness();
+        harness.recipe_for(AuthorityCheck::Remote);
+        harness.lot_back();
+        assert!(
+            harness.raised(ModuleDemand::COMPILED, MARGIN),
+            "the compilation ended"
+        );
+        let mut bundle = harness.services.take(MAIN, ServiceDemand::GRAPHS);
+        assert!(bundle.graphs.take().is_some(), "the lot carries graphs");
+        let Some(carried) = harness.services.carried.map(|carried| carried.generation) else {
+            panic!("the facade knows the graphs carried");
+        };
+        harness
+            .services
+            .give_back(ServiceBundle::new(OTHER, ServiceDemand::NONE));
+        assert_eq!(
+            harness.services.carried.map(|carried| carried.generation),
+            Some(carried),
+            "the return of another track left the graphs carried by the main lot"
+        );
+        harness.services.step_graph_installed(MAIN);
+        harness
+            .services
+            .give_back(ServiceBundle::new(OTHER, ServiceDemand::NONE));
+        assert_eq!(
+            harness.services.in_force,
+            Some(carried),
+            "the installation waits for the main lot"
+        );
+        harness.services.give_back(bundle);
+        assert_eq!(
+            harness.services.in_force, None,
+            "said to the host at its return"
+        );
+        assert!(
+            harness.services.carried.is_none(),
+            "taken back by the main lot"
+        );
+    }
+
     /// Values of `task.*` deposited while an application runs are applied by the same job: the
     /// second while the first is held, the facade's return finding the state taken; the third at
     /// the stop between the state given back and the bit read again. The state ends at rest, the
@@ -1693,6 +1744,76 @@ mod tests {
         assert!(
             !crate::tasks::upkeep::pump_posted(),
             "the post tried again ran and ended"
+        );
+    }
+
+    /// A topology read again that the scheduler refused goes with the values of a changed set
+    /// only once node S3 found its facts settled and gave it again (`TopologyWait::Given`): the
+    /// values of `task.*` applied while it stands refused leave it waiting.
+    #[test]
+    fn a_refused_topology_waits_for_settled_facts() {
+        let harness = harness();
+        crate::tasks::upkeep::trial_refused_read();
+        crate::tasks::upkeep::apply_task_values(
+            &harness.services.scheduler.control(),
+            Some(t3dd_tasks::SchedulerConfig::default()),
+        );
+        assert_eq!(
+            crate::tasks::upkeep::read_waits(),
+            Some((true, crate::tasks::upkeep::TopologyWait::Refused)),
+            "the topology refused still waits"
+        );
+    }
+
+    /// Once the stop began, the return of a lot posts no compilation, and arms no timer of the
+    /// post again: the recipe stays on the board, nothing is left running on a scheduler that
+    /// stops.
+    #[test]
+    fn the_stop_posts_no_compilation() {
+        let mut harness = harness();
+        let board = harness.board();
+        harness.recipe_for(AuthorityCheck::Remote);
+        harness.services.stop_applying();
+        harness.lot_back();
+        assert!(
+            harness.services.compiling.is_none(),
+            "no compilation posted at the stop"
+        );
+        assert!(
+            board.demand().contains(ModuleDemand::RECIPE_READY),
+            "the recipe stays on the board"
+        );
+        harness.services.arm_retry();
+        assert!(
+            harness.services.retry_timer.is_none(),
+            "no timer of the post again armed at the stop"
+        );
+    }
+
+    /// A pass of the pump that panics ends its post all the same: the next return posts it
+    /// again, and the stop, which waits for the task in flight, does not wait for ever.
+    #[test]
+    fn a_pump_that_panics_ends_its_post() {
+        let mut harness = harness();
+        crate::tasks::upkeep::PUMP_PANICS_ONCE.store(true, Ordering::SeqCst);
+        let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
+        harness.services.give_back(bundle);
+        let began = Instant::now();
+        while crate::tasks::upkeep::PUMP_PANICS_ONCE.load(Ordering::SeqCst)
+            || (crate::tasks::upkeep::pump_posted() && began.elapsed() < MARGIN)
+        {
+            std::thread::sleep(LOOK);
+        }
+        assert!(
+            !crate::tasks::upkeep::pump_posted(),
+            "the pump that panicked is no longer in flight"
+        );
+        let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
+        harness.services.give_back(bundle);
+        harness.services.stop_applying();
+        assert!(
+            !crate::tasks::upkeep::pump_posted(),
+            "the stop waited for the pump posted again"
         );
     }
 

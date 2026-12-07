@@ -165,6 +165,19 @@ pub(super) fn pass_counts(host: &ModuleHost, registry: &SettingsRegistry) -> Own
     OwnedStepSettings { index, counts }
 }
 
+/// The pump of a start still on its way: dropped while raised — a start refused once the pump is
+/// in its cell —, the pump is stopped, so that no hold of the scheduler and of the registry of
+/// the refused start stays in the cell of the process. Lowered once the facade holds the pump.
+struct PumpOnRefusal(bool);
+
+impl Drop for PumpOnRefusal {
+    fn drop(&mut self) {
+        if self.0 {
+            crate::tasks::upkeep::stop_pump();
+        }
+    }
+}
+
 /// What the preparation of the modules lends them.
 struct PrepareParts<'a> {
     commands: &'a Arc<t3dd_command::Registry>,
@@ -271,6 +284,9 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         board: Arc::clone(&board),
         wake: conductor.wake_handle(),
     });
+    // Until the facade holds the pump: a start refused from here takes it from its cell, with its
+    // holds of the scheduler and of the registry.
+    let mut pump_held = PumpOnRefusal(true);
     host.set_core_settings(Box::new(CoreSink {
         socle,
         commands: Arc::clone(&commands),
@@ -382,6 +398,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         post_retry,
     );
     services.upkeep = Some(upkeep);
+    pump_held.0 = false;
     services.main = Some(main);
     Ok(Engine {
         running: Some(Running {

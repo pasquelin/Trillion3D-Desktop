@@ -9,6 +9,7 @@
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread::Thread;
 
 use t3dd_collections::BoundedQueue;
 use t3dd_command::Registry;
@@ -494,6 +495,18 @@ static PUMP_POSTED: AtomicBool = AtomicBool::new(false);
 /// ends, so that what came since its pass is not left for a lot that may not come.
 static PUMP_AGAIN: AtomicBool = AtomicBool::new(false);
 
+/// The stop waits for the task in flight: the task that lowers `PUMP_POSTED` wakes
+/// `PUMP_STOPPER`.
+static STOP_WAITS: AtomicBool = AtomicBool::new(false);
+
+/// The thread of the stop that waits for the task in flight: taken by the stop and, only while
+/// it waits, by the task that ends; never a thread of the frame.
+static PUMP_STOPPER: Mutex<Option<Thread>> = Mutex::new(None);
+
+/// For the tests: the next pass of the pump panics.
+#[cfg(test)]
+pub(crate) static PUMP_PANICS_ONCE: AtomicBool = AtomicBool::new(false);
+
 /// The task of the pump.
 pub(crate) static SCHEDULER_UPKEEP: TaskKind = TaskKind {
     name: "engine.scheduler_upkeep",
@@ -575,34 +588,98 @@ pub(crate) fn post_pump_by(post: impl FnOnce() -> bool) -> bool {
     posted
 }
 
+/// For the tests: the topology the pump runs on, read again and refused by the scheduler.
+#[cfg(test)]
+pub(crate) fn trial_refused_read() {
+    let mut cell = PUMP.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(pump) = cell.as_mut() {
+        pump.upkeep.topology_read = Some(pump.upkeep.topology.clone());
+        pump.out
+            .topology_waits
+            .store(TopologyWait::Refused.word(), Ordering::Release);
+    }
+}
+
+/// For the tests: whether a topology read again waits, and where it stands.
+#[cfg(test)]
+pub(crate) fn read_waits() -> Option<(bool, TopologyWait)> {
+    let cell = PUMP.lock().unwrap_or_else(PoisonError::into_inner);
+    cell.as_ref().map(|pump| {
+        (
+            pump.upkeep.topology_read.is_some(),
+            pump.out.topology_waits(),
+        )
+    })
+}
+
 /// Whether a task of the pump is in flight: for the tests.
 #[cfg(test)]
 pub(crate) fn pump_posted() -> bool {
     PUMP_POSTED.load(Ordering::Acquire)
 }
 
-/// The stop: the task in flight awaited (it holds the cell only while it runs), then the pump
-/// taken from its cell and dropped, with its holds of the registry and of the scheduler.
+/// The stop: the task in flight awaited, asleep until it ends (it holds the cell only while it
+/// runs), then the pump taken from its cell and dropped, with its holds of the registry and of
+/// the scheduler.
 pub(crate) fn stop_pump() {
-    while PUMP_POSTED.load(Ordering::Acquire) {
-        std::thread::yield_now();
+    *PUMP_STOPPER.lock().unwrap_or_else(PoisonError::into_inner) = Some(std::thread::current());
+    // `SeqCst` here and in `posted_ended`: either the task that lowers the flag after this store
+    // reads that the stop waits and wakes it, or this load reads the flag lowered. A wake that
+    // comes before the park is kept by the token of the thread.
+    STOP_WAITS.store(true, Ordering::SeqCst);
+    while PUMP_POSTED.load(Ordering::SeqCst) {
+        std::thread::park();
     }
+    STOP_WAITS.store(false, Ordering::SeqCst);
+    *PUMP_STOPPER.lock().unwrap_or_else(PoisonError::into_inner) = None;
     let _pump = PUMP.lock().unwrap_or_else(PoisonError::into_inner).take();
+}
+
+/// The task of the pump is no longer in flight: its flag lowered, then the stop woken when it
+/// waits. One atomic load when no stop waits.
+fn posted_ended() {
+    PUMP_POSTED.store(false, Ordering::SeqCst);
+    if STOP_WAITS.load(Ordering::SeqCst)
+        && let Some(stopper) = PUMP_STOPPER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+    {
+        stopper.unpark();
+    }
+}
+
+/// Ends the post of the task of the pump when a pass unwinds: without it, the flag would stay
+/// raised, no pump would be posted again and the stop would wait for ever.
+struct PostedOnUnwind;
+
+impl Drop for PostedOnUnwind {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            posted_ended();
+        }
+    }
 }
 
 /// The body of `SCHEDULER_UPKEEP`: the scheduler served, a rereading asked posted and one ended
 /// taken, the energy deposited passed to it, the facts that changed given back to node S3, the
 /// conductor woken for them.
 fn pump(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    let _unwind = PostedOnUnwind;
     loop {
         PUMP_AGAIN.store(false, Ordering::SeqCst);
         {
             let mut cell = PUMP.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(pump) = cell.as_mut() {
+                #[cfg(test)]
+                assert!(
+                    !PUMP_PANICS_ONCE.swap(false, Ordering::SeqCst),
+                    "the trial pump panics"
+                );
                 pump.serve();
             }
         }
-        PUMP_POSTED.store(false, Ordering::SeqCst);
+        posted_ended();
         // A return asked again during the pass, and no task took its place since: once more.
         if !PUMP_AGAIN.load(Ordering::SeqCst) || PUMP_POSTED.swap(true, Ordering::SeqCst) {
             return;
@@ -680,7 +757,7 @@ impl Pump {
 /// its facts is over (`TopologyWait::Given`), on the topology read again, which it then runs on;
 /// with no values, the configuration in force goes with a topology read again, and nothing else
 /// is applied. A refusal is said, and the configuration in force kept; a topology read again
-/// refused waits for the next changed set.
+/// refused waits for the next changed set whose pass finds its facts settled.
 pub(crate) fn apply_task_values(control: &SchedulerControl, config: Option<SchedulerConfig>) {
     // What to apply, taken under the cell; applied out of it, which may make threads.
     let (config, topology, with_read) = {
@@ -688,9 +765,10 @@ pub(crate) fn apply_task_values(control: &SchedulerControl, config: Option<Sched
         let Some(pump) = cell.as_ref() else {
             return;
         };
-        let waits = pump.out.topology_waits();
-        let with_read =
-            waits == TopologyWait::Given || (waits == TopologyWait::Refused && config.is_some());
+        // Only once node S3 gave it, its facts resolved and settled (`topology_at_node`): a
+        // refused one goes again with a changed set through that node, never before its facts
+        // settle.
+        let with_read = pump.out.topology_waits() == TopologyWait::Given;
         let read = pump.upkeep.topology_read.as_ref().filter(|_| with_read);
         if config.is_none() && read.is_none() {
             return;
@@ -718,9 +796,6 @@ pub(crate) fn apply_task_values(control: &SchedulerControl, config: Option<Sched
                 if pump
                     .out
                     .move_topology(TopologyWait::Given, TopologyWait::None)
-                    || pump
-                        .out
-                        .move_topology(TopologyWait::Refused, TopologyWait::None)
                 {
                     pump.upkeep.topology_read = None;
                 }

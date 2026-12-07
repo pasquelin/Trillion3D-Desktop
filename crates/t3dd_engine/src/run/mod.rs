@@ -184,9 +184,10 @@ impl Engine {
             running
                 .conductor
                 .run(&running.scheduler, &mut running.services)?;
-            // The cause the request of the stop carries: a panic once one asked it.
+            // The cause the request of the stop carries: a panic once one asked it. The request
+            // is spent: the next run ends on its own.
             if let Some(ask) = t3dd_command::published::<StopAsk>(&running.commands) {
-                self.cause = ask.cause();
+                self.cause = ask.end_of_run();
             }
         }
         Ok(ExitReport {
@@ -223,6 +224,20 @@ impl Engine {
             return (report, None);
         };
         services.stop_applying();
+        // A run that failed left its lots out, the host of the modules lent with the main one:
+        // they are taken back first (the stop asked, the loop runs no cycle and only drains), so
+        // that the modules stop in order in the main world at home.
+        if services.host_mut().is_none() && conductor.in_flight() > 0 {
+            conductor.stop_handle().request();
+            if let Err(refused) = conductor.run(&scheduler, &mut services) {
+                t3dd_journal::journal!(
+                    warn,
+                    "engine",
+                    "the lots of the conductor were not taken back before the stop of the modules: {}",
+                    refused.to_string()
+                );
+            }
+        }
         if let (Some(host), Some(lot)) = (services.host_mut(), conductor.track_lot(self.main)) {
             let mut ctx = ServiceContext {
                 track: self.main,
@@ -269,7 +284,7 @@ mod tests {
 
     use t3dd_base::{HostKind, HostProfile};
 
-    use super::NO_MARK;
+    use super::{ExitCause, NO_MARK};
     use crate::boot::files::host_storage;
     use crate::boot::{BootStep, ConductorLaunch, HostLaunch, start_parts};
     use crate::service_only::test_host::ONE_AT_A_TIME;
@@ -280,6 +295,127 @@ mod tests {
             .iter()
             .position(|held| *held == step)
             .unwrap_or_else(|| panic!("{step:?} is marked: {steps:?}"))
+    }
+
+    /// The launch of a host with a conductor in a folder of its own, `project` the text of the
+    /// file of its project, if any.
+    fn launch_in(folder: &std::path::Path, project: Option<&str>) -> HostLaunch {
+        let made = |name: &str| {
+            let path = folder.join(name);
+            std::fs::create_dir_all(&path)
+                .unwrap_or_else(|error| panic!("{} is made: {error}", path.display()));
+            path.display().to_string()
+        };
+        let project_dir = made("project");
+        if let Some(text) = project {
+            let settings = folder.join("project").join("settings");
+            std::fs::create_dir_all(&settings)
+                .unwrap_or_else(|error| panic!("{} is made: {error}", settings.display()));
+            std::fs::write(settings.join("project.toml"), text)
+                .unwrap_or_else(|error| panic!("the file of the project is written: {error}"));
+        }
+        let mut arguments = vec![format!("--project={project_dir}")];
+        for name in ["config", "data", "cache"] {
+            arguments.push(format!("--fact=os.user_{name}_dir=\"{}\"", made(name)));
+        }
+        HostLaunch {
+            kind: HostKind::Game,
+            profile: HostProfile::Headless,
+            arguments,
+            sets: &[],
+        }
+    }
+
+    /// A start of a host with a conductor refused once the pump of its scheduler is in place
+    /// (the record of the global commands missing at `session.calls_capacity = 0`) lets go of
+    /// its scheduler: the cell of the pump keeps no hold of it, and a second start in the same
+    /// process finds no former scheduler.
+    #[test]
+    fn a_refused_start_with_a_conductor_lets_its_scheduler_go() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let folder =
+            std::env::temp_dir().join(format!("t3dd-refused-start-{}", std::process::id()));
+        let conductor = ConductorLaunch {
+            present: &[],
+            directory: &[],
+            mark: NO_MARK,
+            seed: None,
+        };
+        let refused = launch_in(
+            &folder.join("refused"),
+            Some("format = \"t3dd.settings.v1\"\n[values]\n\"session.calls_capacity\" = 0\n"),
+        );
+        let parts = start_parts(&refused, Some(&conductor), host_storage)
+            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+        let scheduler = std::sync::Arc::downgrade(&parts.scheduler);
+        let Err(error) = super::start::with_conductor(parts) else {
+            panic!("a start without a record of the global commands is refused");
+        };
+        assert!(
+            crate::error_text(&error).contains("global commands"),
+            "refused for the record: {}",
+            crate::error_text(&error)
+        );
+        assert!(
+            scheduler.upgrade().is_none(),
+            "the scheduler of the refused start is let go"
+        );
+        let second = launch_in(&folder.join("second"), None);
+        let parts = start_parts(&second, Some(&conductor), host_storage)
+            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+        let engine = super::start::with_conductor(parts)
+            .unwrap_or_else(|error| panic!("the second start: {}", crate::error_text(&error)));
+        let report = engine.stop();
+        let _removed = std::fs::remove_dir_all(&folder);
+        assert!(
+            report.stop.is_some_and(|stop| stop.registry_ended_here),
+            "the second host ends its registry on its thread"
+        );
+    }
+
+    /// Each run of an engine ends on its own stop: a run stopped on a panic, then a run stopped
+    /// by `engine.stop`, gives a stop asked for the second, which the request counts as the first
+    /// of its run.
+    #[test]
+    fn a_run_after_a_stop_on_a_panic_ends_on_its_own_stop() {
+        use crate::engine_commands::StopAsk;
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let folder = std::env::temp_dir().join(format!("t3dd-second-run-{}", std::process::id()));
+        let conductor = ConductorLaunch {
+            present: &[],
+            directory: &[],
+            mark: NO_MARK,
+            seed: None,
+        };
+        let parts = start_parts(&launch_in(&folder, None), Some(&conductor), host_storage)
+            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+        let mut engine = super::start::with_conductor(parts)
+            .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)));
+        let Some(commands) = engine
+            .running
+            .as_ref()
+            .map(|running| std::sync::Arc::clone(&running.commands))
+        else {
+            panic!("the engine runs");
+        };
+        let Some(ask) = t3dd_command::published::<StopAsk>(&commands) else {
+            panic!("the request of the stop is published");
+        };
+        let mut runs = Vec::new();
+        for cause in [ExitCause::StoppedOnPanic, ExitCause::Asked] {
+            let first = ask.ask(cause);
+            let report = engine
+                .run()
+                .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
+            runs.push((first, report.cause));
+        }
+        let _report = engine.stop();
+        let _removed = std::fs::remove_dir_all(&folder);
+        assert_eq!(
+            runs,
+            [(true, ExitCause::StoppedOnPanic), (true, ExitCause::Asked)],
+            "each run ends on its own stop"
+        );
     }
 
     /// The start of a host with a conductor keeps its order: the sets inscribed, then the modules

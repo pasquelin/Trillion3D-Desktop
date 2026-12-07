@@ -353,3 +353,31 @@ fn a_read_left_by_a_lot_is_played_at_the_next_without_a_new_read() {
     assert!(answered(), "the read left was never played");
     assert!(!service_loop.reads_left);
 }
+
+/// The lots the stop runs while the files of the player are written do not take a stop asked
+/// meanwhile (a panic under `task.panic.on_system = stop`, a second `engine.stop`): they end on
+/// their own conditions, the writes ended or the due of the stop past, and the request stays for
+/// whoever reads it.
+#[test]
+fn the_lots_of_the_stop_leave_a_stop_asked() {
+    use crate::stop::LotsAtTheStop as _;
+    let mut test = host(&[]);
+    let lots = test.host.service_loop();
+    let commands = std::sync::Arc::clone(&lots.commands);
+    let Some(ask) = t3dd_command::published::<crate::engine_commands::StopAsk>(&commands) else {
+        panic!("the request of the stop is published");
+    };
+    let _first = ask.ask(crate::ExitCause::StoppedOnPanic);
+    let deadline = lots.now();
+    lots.flush_saves(deadline);
+    lots.run_until_settled();
+    assert!(
+        lots.stopped_by.is_none(),
+        "the lots of the stop took the stop asked"
+    );
+    assert_eq!(
+        ask.take(),
+        Some(crate::ExitCause::StoppedOnPanic),
+        "the stop asked is still there"
+    );
+}

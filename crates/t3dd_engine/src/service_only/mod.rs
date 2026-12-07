@@ -686,17 +686,25 @@ impl ServiceOnlyLoop {
     /// rests wakes nothing.
     pub fn run_until(&mut self, done: &dyn Fn(&Self) -> bool) {
         let _disarm = DisarmOnExit;
-        self.run_lots(done);
+        self.run_lots(done, true);
     }
 
-    /// The lots and the rests of `run_until`, until `done` holds: it may hold at a return of
-    /// the park with nothing to do, the wake still armed.
-    fn run_lots(&mut self, done: &dyn Fn(&Self) -> bool) {
+    /// `run_until` for the stop, while the files of the player are written: a stop asked
+    /// meanwhile is not taken, the lots end on `done` alone.
+    pub(crate) fn run_at_the_stop(&mut self, done: &dyn Fn(&Self) -> bool) {
+        let _disarm = DisarmOnExit;
+        self.run_lots(done, false);
+    }
+
+    /// The lots and the rests of `run_until`, until `done` holds, or a stop asked when
+    /// `takes_stop`: it may hold at a return of the park with nothing to do, the wake still
+    /// armed.
+    fn run_lots(&mut self, done: &dyn Fn(&Self) -> bool, takes_stop: bool) {
         let _runs_here = self.waker.thread.get_or_init(std::thread::current);
         loop {
             self.lot();
             // A stop asked is taken first: what ended the loop decides the code of the host.
-            if self.stop_taken() || done(self) {
+            if (takes_stop && self.stop_taken()) || done(self) {
                 return;
             }
             while !self.has_work() {
