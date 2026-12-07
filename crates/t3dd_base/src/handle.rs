@@ -47,6 +47,13 @@ impl RawHandle {
         self.generation
     }
 
+    /// The handle as one number: the index in the high half, the generation in the low; never
+    /// 0, and ordered as the handles (the index, then the generation).
+    #[inline]
+    pub const fn code(self) -> u64 {
+        ((self.index as u64) << 32) | self.generation.get() as u64
+    }
+
     /// Writes the text form, `<index>v<generation>`, at the start of `out`; returns its
     /// length in bytes.
     pub fn write_text(self, out: &mut [u8; RAW_HANDLE_TEXT_BYTES]) -> usize {

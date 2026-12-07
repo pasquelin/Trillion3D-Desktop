@@ -522,13 +522,13 @@ impl World {
                 types
                     .ids
                     .get(placed.section)
-                    .map(|&section| (handle_key(placed.entity), section, placed.row))
+                    .map(|&section| (placed.entity.raw().code(), section, placed.row))
             })
             .collect();
         by_entity.sort_unstable_by_key(|(key, _, _)| *key);
         let local = |handle: EntityHandle| -> Option<(SectionId, u32)> {
             by_entity
-                .binary_search_by_key(&handle_key(handle), |(key, _, _)| *key)
+                .binary_search_by_key(&handle.raw().code(), |(key, _, _)| *key)
                 .ok()
                 .and_then(|at| by_entity.get(at).map(|&(_, section, row)| (section, row)))
         };
@@ -876,12 +876,6 @@ fn outside_matches(outside: &[(Outside<'_>, bool)], entity: EntityHandle) -> boo
         crate::thread_counts::add(&counts::ENTITIES_JUDGED);
         store.has(entity) == *wanted
     })
-}
-
-/// A key that orders handles: the index, then the generation.
-fn handle_key(handle: EntityHandle) -> u64 {
-    let raw = handle.raw();
-    (u64::from(raw.index()) << 32) | u64::from(raw.generation().get())
 }
 
 /// Copies the values of `placed` into its row of `section` of `out`, through the reflection,

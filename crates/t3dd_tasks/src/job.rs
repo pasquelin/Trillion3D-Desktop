@@ -300,7 +300,7 @@ struct JobPlace {
     /// The generation cancelled, 0 for none: a cancel reaches that job only, never one that
     /// took the place again since (amendment 23 point 2).
     cancel: AtomicU64,
-    /// The job of a command it holds, by `job_code`; 0 for none.
+    /// The job of a command it holds, by `RawHandle::code`; 0 for none.
     command_job: AtomicU64,
     /// The place is in the list of the pauses (amendment 24 point 11): inscribed once at
     /// most, so that the list never outgrows the places.
@@ -1364,12 +1364,6 @@ fn requeue(shared: &Shared, held: &JobPlace, place: u32, generation: u64, tell: 
     post_token(shared, place, generation, tell);
 }
 
-/// A job of a command, as a place keeps it: its slot and generation, never 0.
-fn job_code(id: JobId) -> u64 {
-    let raw = id.raw();
-    (u64::from(raw.index()) << 32) | u64::from(raw.generation().get())
-}
-
 /// The job of a command `id` was cancelled by its registry (amendment 23 point 3), which told
 /// the runner (`BackgroundRunner::cancelled`): paused for energy, it is queued again, so that
 /// its last step sees the cancel and gives its place back. One bounded walk of the places of
@@ -1377,7 +1371,7 @@ fn job_code(id: JobId) -> u64 {
 /// `job.cancel`), without a lock.
 fn command_job_cancelled(shared: &Shared, id: JobId) {
     let table = &shared.jobs;
-    let code = job_code(id);
+    let code = id.raw().code();
     for (place, held) in (0..table.command_places).zip(table.places.iter()) {
         let now = held.word.load(Ordering::Acquire);
         if phase_of(now) == FREE || held.command_job.load(Ordering::Acquire) != code {
@@ -1451,7 +1445,7 @@ impl BackgroundRunner for JobRunner {
             return Err(refuse(job, TaskError::JobTableFull));
         };
         held.command_job
-            .store(job_code(job.id()), Ordering::Release);
+            .store(job.id().raw().code(), Ordering::Release);
         let work = Work::Command {
             task: job,
             registry: Weak::clone(&self.registry),
