@@ -9,9 +9,9 @@ use t3dd_settings::file::{
     FileLimits, SettingsFileError, SettingsText, UserFilePlace, migrate_player_file, origin_of,
     parse_player_file, read_settings_text, set_aside_unreadable, write_player_file,
 };
-use t3dd_settings::test_support::name_key;
+use t3dd_settings::test_support::user_profile;
 use t3dd_settings::{
-    Address, DeclIndex, EntryValue, FileLayer, SettingValue, SourceSnapshot, UserProfileId, codes,
+    Address, DeclIndex, EntryValue, FileLayer, SettingValue, SourceSnapshot, codes,
 };
 
 use crate::common::{
@@ -253,7 +253,7 @@ fn user_profile_file_round_trips() {
     let Some(place) = UserFilePlace::development("t3dd/projects", "demo") else {
         panic!("a place");
     };
-    let profile = UserProfileId(name_key("ann"));
+    let profile = user_profile("ann");
     let Some(path) = place.profile_file(profile) else {
         panic!("the file of the profile has a place");
     };

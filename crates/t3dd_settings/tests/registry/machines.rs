@@ -295,11 +295,11 @@ mod on_the_table {
     use t3dd_reflect::{Reflect, check_bounds, resolve};
     use t3dd_settings::{
         Address, FactSet, FactValue, ReplyOutcome, SettingValue, SettingsEntry, SettingsRegistry,
-        TrackName, UserProfileId, codes, synthetic_machines,
+        TrackName, codes, synthetic_machines,
     };
 
     use crate::{all_values, builder, registry_with, run, value};
-    use t3dd_settings::test_support::{memory_facts, name_key};
+    use t3dd_settings::test_support::{memory_facts, name_key, user_profile};
 
     /// Every field of every set of `registry` within its bounds.
     fn all_within_bounds(registry: &SettingsRegistry, machine: &str) {
@@ -416,13 +416,13 @@ mod on_the_table {
         let born = |registry: &mut SettingsRegistry| {
             registry.track_born(TrackId::from_raw(0), None, None);
             registry.output_born(name_key("main"));
-            registry.user_born(UserProfileId(name_key("player")), None);
+            registry.user_born(user_profile("player"), None);
         };
         let addresses = [
             Address::Common,
             Address::Track(TrackName::Id(TrackId::from_raw(0))),
             Address::Output(name_key("main")),
-            Address::User(UserProfileId(name_key("player"))),
+            Address::User(user_profile("player")),
         ];
         for (from, to) in pairs {
             let mut moved = registry_with(facts_of(from));

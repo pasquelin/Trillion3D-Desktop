@@ -92,7 +92,7 @@ impl fmt::Display for Address {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::name_key;
+    use crate::test_support::{name_key, user_profile};
 
     #[test]
     fn addresses_read_in_every_form() {
@@ -114,10 +114,7 @@ mod tests {
         );
         assert_eq!(
             split_address("ui.text_scale@user:p2"),
-            Ok((
-                "ui.text_scale",
-                Address::User(UserProfileId(name_key("p2")))
-            ))
+            Ok(("ui.text_scale", Address::User(user_profile("p2"))))
         );
         assert_eq!(split_address("a.b@Bad"), Err(AddressInvalid));
         assert_eq!(split_address("a.b@output:"), Err(AddressInvalid));

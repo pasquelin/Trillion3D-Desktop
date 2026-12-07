@@ -20,7 +20,7 @@ use crate::{
     builder, entry, file, file_at, file_origin, freeze, in_world, key, noted_refusals, position,
     prepared, refusals, run, set, swap_errors, swap_held, swap_in, swap_refused, under, value,
 };
-use t3dd_settings::test_support::{interned, memory_facts, name_key};
+use t3dd_settings::test_support::{interned, memory_facts, name_key, user_profile};
 
 /// The two float bounds of a pair, its first two fields, ordered.
 fn ordered(
@@ -1042,7 +1042,7 @@ fn a_birth_gives_its_refusal() {
         SettingValue::Float(1.0)
     );
     // A user profile born with its file, likewise.
-    let person = t3dd_settings::UserProfileId(name_key("p1"));
+    let person = user_profile("p1");
     let own = file(
         registry.decl_index(),
         FileLayer::UserProfile(person),
