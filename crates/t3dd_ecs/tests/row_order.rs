@@ -212,31 +212,14 @@ fn unsaid_after_the_walk(
     Ok(())
 }
 
-/// The same, each creation made inside the walk, backwards by the rows of its run: its row
-/// said.
-#[system(module = "rows", always)]
-fn said_in_the_walk(
-    mut seeds: Query<'_, &Seed>,
-    deferred: &mut DeferredWriter<'_>,
-) -> Result<(), EcsError> {
-    seeds.for_each_chunk(|view| {
-        let rows = view.rows();
-        let seeds = view.split();
-        for (at, _) in rows.rev() {
-            if let Some(seed) = seeds.get(at) {
-                deferred.create(&mut ReflectedValues(&[(Made::DECL, &Made(seed.0))]));
-            }
-        }
-    })
-}
-
 /// The seed a body without a read writes for the rank `at` of its buffer.
 fn seed_at(at: usize) -> u32 {
     t3dd_base::noise::saturated_u32(at)
 }
 
-/// Records a creation before any walk, then walks its block saying each row: the next block of
-/// the same task starts with no row said all the same.
+/// Records a creation before any walk, then walks its block saying each row: each block starts
+/// with no row said, the first of a task as the next ones (the row its case kept, zero, is not
+/// a row said).
 #[system(module = "rows", always)]
 fn before_any_walk(
     mut seeds: Query<'_, &Seed>,
@@ -271,8 +254,8 @@ static SAYING_ALLOCATED: AtomicU64 = AtomicU64::new(0);
 /// ran.
 static SAYING_CALLS: AtomicU64 = AtomicU64::new(0);
 
-/// Says the row of each row it walks, by its view, in order and backwards, and records at each the seed it has (the world does not change from one run to the next): its
-/// body measured.
+/// Says the row of each row it walks, by its view, in order and backwards, and records at each
+/// the seed it has (the world does not change from one run to the next): its body measured.
 #[system(module = "rows", always)]
 fn says_its_rows(
     mut seeds: Query<'_, &Seed>,
@@ -473,20 +456,18 @@ fn a_record_after_a_walk_without_a_row_said_is_refused() -> Outcome {
     let status = world.status()?;
     assert_eq!(status.rows_unsaid, u64::from(big.refused));
     assert_eq!(status.deferred_refused, u64::from(big.refused));
-    // Each creation made inside the walk, backwards by its rows: nothing refused, one world at
-    // both sizes.
-    let [(big, one), (small, three)] = run_on_both(&SAID_IN_THE_WALK)?;
-    assert_eq!((big.refused, small.refused), (0, 0));
-    assert!(!one.0.is_empty());
-    assert_eq!(one, three);
+    // The same records made inside the walk, backwards by its rows, are kept:
+    // `a_run_walked_backwards_by_its_rows_applies_one_order_at_two_block_sizes`.
     Ok(())
 }
 
 #[test]
 fn a_record_before_any_walk_is_refused() -> Outcome {
     let [(big, one), (small, three)] = run_on_both(&BEFORE_ANY_WALK)?;
-    // One creation per block, each before any walk of its body: the first block of a task as
-    // the next ones, after the `get_mut` that ended the body before.
+    // One creation per block, each before any walk of its body, refused: the first block of a
+    // task as the next ones. A body never ends on a row said (every walk ends with none), so
+    // the next block of a task meets none from the block before: what this tries is the row of
+    // the case, zero, that the start of each body takes back to « not said ».
     assert_eq!(big.refused, 1);
     assert_eq!(small.refused, SMALL_BLOCKS);
     assert!(one.0.is_empty());

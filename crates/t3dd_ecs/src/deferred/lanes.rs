@@ -466,7 +466,8 @@ pub(crate) struct Writer {
     /// The graph of its node.
     pub(crate) graph: GraphSlot,
     /// The stable name of the system of its node, set again at each preparation that names
-    /// it; empty for a writer added by hand (`World::add_writer`).
+    /// it; empty for a writer only ever added by hand (`World::add_writer`), which never
+    /// replaces a name a preparation gave.
     pub(crate) name: &'static str,
     /// The generation of its place: one more each time its writer is retired.
     pub(crate) generation: u32,

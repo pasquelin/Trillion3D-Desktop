@@ -422,8 +422,9 @@ pub struct WorldStatus {
     /// 35 point 1 (d)).
     pub rows_unsaid: u64,
     /// The stable name of the first system whose records were refused so (`rows_unsaid_first`),
-    /// kept whatever the graphs built since; empty for a writer added by hand
-    /// (`World::add_writer`); `None` while none was.
+    /// kept whatever the graphs built since; empty for a writer only ever added by hand
+    /// (`World::add_writer`), which keeps the name a preparation gave it before; `None` while
+    /// none was.
     pub rows_unsaid_first: Option<&'static str>,
     /// The groups of creation batches bigger than their bound, applied alone
     /// (`oversized_groups`).
