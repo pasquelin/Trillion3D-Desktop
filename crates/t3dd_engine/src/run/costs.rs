@@ -258,6 +258,7 @@ impl PropagationMeasure {
             return false;
         }
         if let Some(costs) = self.kept() {
+            self.shared.wait_said.store(false, Ordering::SeqCst);
             super::put_last(&self.shared.out, costs);
             return true;
         }

@@ -1205,19 +1205,18 @@ impl Scheduler {
         }
         // The cost of a wake is a property of the machine: without two workers of the frame, it
         // is calibrated between two threads made for it, which the start waits for and joins.
-        // Without round trips, or a start that may not wait, none is: what reads it stays in
-        // series, said once.
-        if !calibrating {
-            if shared.rules.round_trips > 0 && may_wait {
-                crate::sleep::calibrate_on_threads_of_its_own(shared);
-            }
-            if shared.sleep.wake_cost().0 == 0 {
-                t3dd_journal::journal!(
-                    info,
-                    "task",
-                    "the wake is not calibrated (task.spin_calibration.round_trips at 0, a start that may not wait, or no thread to calibrate on): what is shared among the workers of the frame, as the propagation of the placement, stays in series"
-                );
-            }
+        // Without round trips, or a start that may not wait, none is; a calibration waited for
+        // that measured nothing gives none either, and is not tried again: what reads it stays
+        // in series, said once. A calibration of the workers not waited for ends later.
+        if !calibrating && shared.rules.round_trips > 0 && may_wait {
+            crate::sleep::calibrate_on_threads_of_its_own(shared);
+        }
+        if (!calibrating || may_wait) && shared.sleep.wake_cost().0 == 0 {
+            t3dd_journal::journal!(
+                info,
+                "task",
+                "the wake is not calibrated (task.spin_calibration.round_trips at 0, a start that may not wait, no thread to calibrate on, or a calibration that measured nothing): what is shared among the workers of the frame, as the propagation of the placement, stays in series"
+            );
         }
         if may_wait || frame.is_empty() {
             shared.throttle.calibrate_length(shared);
@@ -2023,9 +2022,9 @@ mod tests {
             Ok(scheduler) => scheduler,
             Err(error) => panic!("no scheduler: {error}"),
         };
-        assert_eq!(
-            running.load(Ordering::SeqCst),
-            0,
+        // The start joined them: their ends told, each body leaves its count just after.
+        assert!(
+            until(|| running.load(Ordering::SeqCst) == 0),
             "the threads of the calibration joined"
         );
         assert!(
