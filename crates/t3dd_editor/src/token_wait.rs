@@ -50,6 +50,9 @@ pub(crate) struct TokenWait {
     /// The longest one wait lasts before the thread sends again without a wake
     /// (`editor.present.busy_wait_most_us`).
     most: Duration,
+    /// The threads woken so far, for the tests.
+    #[cfg(test)]
+    woken: AtomicUsize,
 }
 
 /// A thread of presentation among those of its queue: it leaves them when it is dropped, its
@@ -92,6 +95,8 @@ impl TokenWait {
             waiting: AtomicUsize::new(0),
             threads: ArcSwap::from_pointee(Vec::new()),
             most,
+            #[cfg(test)]
+            woken: AtomicUsize::new(0),
         }
     }
 
@@ -153,10 +158,12 @@ impl TokenWait {
 
     /// Wakes the first thread that waits, if one does: after a token given back, or by a thread
     /// woken that did not take it (it gave way, or put its image off), so that the wake goes on to
-    /// the next. A thread woken whose word has not moved parks again.
+    /// the next. The thread is reserved first (its flag taken down), so that two wakes never go
+    /// to one thread while another sleeps on; a thread woken whose word has not moved raises its
+    /// flag again and parks again.
     ///
     /// Cost: one atomic read; when a thread waits, the list read without a lock up to the first
-    /// that waits, and one `unpark`. No allocation.
+    /// that waits, one atomic swap per thread tried, and one `unpark`. No allocation.
     pub(crate) fn pass_on(&self) {
         if self.waiting.load(Ordering::SeqCst) == 0 {
             return;
@@ -165,8 +172,10 @@ impl TokenWait {
             .threads
             .load()
             .iter()
-            .find(|waiter| waiter.waits.load(Ordering::SeqCst))
+            .find(|waiter| waiter.waits.swap(false, Ordering::SeqCst))
         {
+            #[cfg(test)]
+            self.woken.fetch_add(1, Ordering::SeqCst);
             waiter.thread.unpark();
         }
     }
@@ -189,12 +198,18 @@ impl TokenWait {
     ) -> Waited {
         let now = Instant::now();
         let end = until.min(now.checked_add(self.most).unwrap_or(now));
-        waiter.waits.store(true, Ordering::SeqCst);
         self.waiting.fetch_add(1, Ordering::SeqCst);
         let waited = loop {
             if give_way() {
                 break Waited::GaveWay;
             }
+            if self.word() != seen {
+                break Waited::GivenBack;
+            }
+            // Raised, the word not moved, then the word read again before the park: no wake is
+            // lost, and a wake that reserved it for a token not given back leaves it waiting
+            // again; a thread that already saw the token given back is never reserved.
+            waiter.waits.store(true, Ordering::SeqCst);
             if self.word() != seen {
                 break Waited::GivenBack;
             }
@@ -204,8 +219,8 @@ impl TokenWait {
             }
             std::thread::park_timeout(end - now);
         };
-        self.waiting.fetch_sub(1, Ordering::SeqCst);
         waiter.waits.store(false, Ordering::SeqCst);
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
         waited
     }
 
@@ -225,6 +240,7 @@ impl TokenWait {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_kit::until;
 
     /// Fixed (time): how long a test waits for a thread, at most, on a machine under load.
     const PATIENCE: Duration = Duration::from_secs(20);
@@ -382,31 +398,27 @@ mod tests {
                 })
             })
             .collect();
-        assert!(wait_for(|| wait.waiting() == THREADS), "all wait");
-        // Each parked, past its last read of the word, before the first token comes back.
-        std::thread::sleep(SHORT * 10);
-        for left in (0..THREADS).rev() {
+        // Every thread joined and waiting, its flag raised: the wakes given are counted, not
+        // timed, whatever the load of the machine.
+        let all_wait = || {
+            let threads = wait.threads.load();
+            threads.len() == THREADS
+                && threads
+                    .iter()
+                    .all(|waiter| waiter.waits.load(Ordering::SeqCst))
+        };
+        assert!(until(PATIENCE, all_wait), "all wait");
+        for given in 1..=THREADS {
             wait.give_back();
-            assert!(wait_for(|| wait.waiting() == left), "one woken");
-            // The others sleep on, the word moved: none is woken but by the next token.
-            std::thread::sleep(SHORT);
-            assert_eq!(wait.waiting(), left, "more than one woken for one token");
+            assert_eq!(
+                wait.woken.load(Ordering::SeqCst),
+                given,
+                "one thread woken per token given back"
+            );
         }
         for thread in threads {
             assert!(matches!(thread.join(), Ok((Waited::GivenBack, _))));
         }
-    }
-
-    /// Waits for `done`, at most [`PATIENCE`].
-    fn wait_for(done: impl Fn() -> bool) -> bool {
-        let began = Instant::now();
-        while !done() {
-            if began.elapsed() > PATIENCE {
-                return false;
-            }
-            std::thread::yield_now();
-        }
-        true
     }
 
     /// The token given back, a thread waiting, and a wait to its bound: no allocation.
