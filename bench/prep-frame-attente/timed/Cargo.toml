@@ -28,12 +28,6 @@ bench-runner = { path = "../../shared" }
 # of DEC-108 and of the benches prep-ordonnanceur and prep-ecs).
 gdt-cpus = { version = "=0.2606.1", default-features = false }
 
-# The class of a thread read back (`NSThread`), on macOS only: the system of the measuring
-# machine; elsewhere the class is posed and not read.
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSThread", "NSObjCRuntime"] }
-objc2 = { version = "=0.6.5", default-features = false, features = ["std"] }
-
 # The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
 # the root do not apply to a project outside the workspace. Built without instrumentation
 # (DEC-094): no profiler client is a dependency.

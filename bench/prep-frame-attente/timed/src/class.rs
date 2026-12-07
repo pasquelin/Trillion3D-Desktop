@@ -1,11 +1,10 @@
 //! The class of service of a waiting thread of part A (a conductor), posed at its birth: by
 //! `gdt-cpus` through its safe interface (the call to the system, `pthread_set_qos_class_self_np`
-//! on macOS, is that library's), then read back on the same thread by `objc2-foundation`
-//! (`NSThread::qualityOfService`, macOS only; elsewhere the class is posed and not read). The
-//! same path as `bench/prep-ecs/loops/src/class.rs`. The waiting threads are made by the timed
-//! program, as the engine makes its conductor: a thread made by `std::thread` starts in the
-//! class the system gives a new thread, which `unset` keeps, and not in that of the thread that
-//! made it.
+//! on macOS, is that library's), then read back on the same thread by the one reading of the
+//! benches (`bench_runner::thread_class`, macOS only; elsewhere the class is posed and not read).
+//! The same path as `bench/prep-ecs/loops/src/class.rs`. The waiting threads are made by the timed
+//! program, as the engine makes its conductor: a thread made by `std::thread` starts in the class
+//! the system gives a new thread, which `unset` keeps, and not in that of the thread that made it.
 
 use serde_json::{Value, json};
 
@@ -23,7 +22,7 @@ const HIGHEST: gdt_cpus::ThreadPriority = gdt_cpus::ThreadPriority::Highest;
 /// the class read at birth, what `gdt-cpus` applied and whether it was degraded, the class read
 /// after. `unset` poses nothing and only reads.
 pub fn pose_at_birth(asked: &str) -> Result<Value, String> {
-    let read_at_birth = read_here();
+    let read_at_birth = bench_runner::thread_class();
     match asked {
         UNSET => Ok(json!({ "asked": UNSET, "posed": "nothing", "read_at_birth": read_at_birth })),
         CRITICAL => {
@@ -35,31 +34,11 @@ pub fn pose_at_birth(asked: &str) -> Result<Value, String> {
                 "applied": format!("{applied:?}"),
                 "degraded": applied.degraded(),
                 "read_at_birth": read_at_birth,
-                "read_after": read_here(),
+                "read_after": bench_runner::thread_class(),
             }))
         }
         _ => Err(format!("unknown class '{asked}': {UNSET} or {CRITICAL}")),
     }
-}
-
-/// The class of the calling thread, as the system reports it.
-#[cfg(target_os = "macos")]
-fn read_here() -> &'static str {
-    use objc2_foundation::{NSQualityOfService, NSThread};
-    objc2::rc::autoreleasepool(|_| match NSThread::currentThread().qualityOfService() {
-        NSQualityOfService::UserInteractive => "interactive",
-        NSQualityOfService::UserInitiated => "user-initiated",
-        NSQualityOfService::Default => "default",
-        NSQualityOfService::Utility => "utility",
-        NSQualityOfService::Background => "background",
-        _ => "other",
-    })
-}
-
-/// The class is not read outside macOS.
-#[cfg(not(target_os = "macos"))]
-fn read_here() -> &'static str {
-    "not read on this system"
 }
 
 #[cfg(test)]
@@ -71,12 +50,13 @@ mod tests {
     /// in the class of any new thread, read on a new thread before the pose, not in the posed one.
     #[test]
     fn the_highest_class_reads_back_and_is_not_inherited() {
-        let fresh = thread::scope(|scope| scope.spawn(read_here).join());
+        let fresh = thread::scope(|scope| scope.spawn(bench_runner::thread_class).join());
         let seen = thread::scope(|scope| {
             scope
                 .spawn(|| {
                     let posed = pose_at_birth(CRITICAL);
-                    let made_after = thread::scope(|inner| inner.spawn(read_here).join());
+                    let made_after =
+                        thread::scope(|inner| inner.spawn(bench_runner::thread_class).join());
                     (posed, made_after)
                 })
                 .join()

@@ -1218,7 +1218,7 @@ fn play_with(
                 let level_pose_failures = level_pose_failures + long_pose_failures;
                 Played {
                     posed,
-                    class: platform::read_class(),
+                    class: bench_runner::thread_class(),
                     clock_read,
                     iterations,
                     tries,

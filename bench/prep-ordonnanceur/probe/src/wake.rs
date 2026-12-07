@@ -255,7 +255,7 @@ fn one_pair(
         let (slot, counted) = (&slot, &counted);
         let sleeper = scope.spawn(move || {
             let posed = platform::pose(sleeper_class);
-            let read = platform::read_class();
+            let read = bench_runner::thread_class();
             for round in 1..=total {
                 slot.sleep_until_go(round, &sleep);
                 slot.done.store(round, Ordering::Release);
@@ -263,7 +263,7 @@ fn one_pair(
             while !counted.load(Ordering::Acquire) {
                 std::thread::yield_now();
             }
-            json!({ "posed": posed, "class_read": [read, platform::read_class()] })
+            json!({ "posed": posed, "class_read": [read, bench_runner::thread_class()] })
         });
         let wake = match (primitive, parker_waker) {
             ("spin", _) => Wake::Nothing,
@@ -272,7 +272,7 @@ fn one_pair(
         };
         let waker = scope.spawn(move || {
             let posed = platform::pose(waker_class);
-            let read = platform::read_class();
+            let read = bench_runner::thread_class();
             let capacity = usize::try_from(count).unwrap_or(0);
             let (mut calls, mut latencies) =
                 (Vec::with_capacity(capacity), Vec::with_capacity(capacity));
@@ -297,7 +297,7 @@ fn one_pair(
             counted.store(true, Ordering::Release);
             json!({
                 "posed": posed,
-                "class_read": [read, platform::read_class()],
+                "class_read": [read, bench_runner::thread_class()],
                 "call_ns": summary_u64(&calls),
                 "latency_ns": summary_u64(&latencies),
                 "allocations_per_wake": allocated as f64 / count.max(1) as f64,
@@ -336,7 +336,7 @@ fn burst(
             .map(|i| {
                 scope.spawn(move || {
                     let posed = platform::pose(Class::Interactive);
-                    let read = platform::read_class();
+                    let read = bench_runner::thread_class();
                     let all = spin_get(threads);
                     for round in 1..=total {
                         slots[i].sleep_until_go(round, &Sleep::Park);
@@ -395,7 +395,7 @@ fn burst(
                 "waker_calls_ns": summary_u64(&calls),
                 "all_running_ns": summary_u64(&all_running),
                 "allocations_per_round": allocated as f64 / rounds.max(1) as f64,
-                "waker_class_read": platform::read_class(),
+                "waker_class_read": bench_runner::thread_class(),
                 "waker_posed": posed,
             })
         });

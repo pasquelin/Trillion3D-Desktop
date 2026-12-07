@@ -36,5 +36,11 @@ test-support = []
 [dependencies]
 serde_json = { workspace = true }
 
+# The class of service of a thread read back (`thread_class`), on macOS only: the system of the
+# measuring machine.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true }
+
 [lints]
 workspace = true

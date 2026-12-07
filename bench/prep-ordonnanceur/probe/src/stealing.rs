@@ -577,7 +577,7 @@ fn participant<F: Form>(me: usize, owner: F::Owner, common: &Common<'_, F>) -> D
         input,
     } = *common;
     let posed = platform::pose(Class::Interactive);
-    let class = platform::read_class();
+    let class = bench_runner::thread_class();
     let mut clock = clock_gaps();
     let clock_ns = clock_summary(&mut clock)["kept_mean"]
         .as_f64()

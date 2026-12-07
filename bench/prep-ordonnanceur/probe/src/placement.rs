@@ -469,7 +469,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             "source": r.source,
         })).collect::<Vec<_>>(),
         "classification_rule": "a slice is classed by the nearer of the two reference speeds (absolute difference); a slice longer than interrupt_factor times the asked duration is interrupted and not classed",
-        "process_class_of_main_thread": platform::read_class(),
+        "process_class_of_main_thread": bench_runner::thread_class(),
         "runs": runs,
     }))
 }
@@ -820,7 +820,7 @@ fn spin_thread(
     barrier: &Barrier,
 ) -> ThreadRun {
     let posed = platform::pose(class);
-    let class_at_start = platform::read_class();
+    let class_at_start = bench_runner::thread_class();
     // At most one slice per asked slice duration, plus the last.
     let capacity = usize::try_from(shape.measure.as_nanos() / shape.slice.as_nanos())
         .unwrap_or(usize::MAX)
@@ -865,7 +865,7 @@ fn spin_thread(
         class,
         posed,
         class_at_start,
-        class_at_end: platform::read_class(),
+        class_at_end: bench_runner::thread_class(),
         slices,
         class_switches: switching.switches,
         switch_failures: switching.failures,

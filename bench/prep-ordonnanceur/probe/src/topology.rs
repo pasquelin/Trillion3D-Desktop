@@ -180,7 +180,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             "sysctl_all_level_keys": time(reads, warmup, 1, &mut || Keys::open(&start_up_names).read()),
             "sysctl_perflevel0_logicalcpu": time(reads, warmup, 1, &mut || level0.read()),
             "full_reread": time(reads, warmup, 1, &mut || reread(&available)),
-            "class_read_back": time(reads, warmup, batch, &mut || black_box(platform::read_class_raw()) != i64::MIN as isize),
+            "class_read_back": time(reads, warmup, batch, &mut || black_box(bench_runner::thread_class_raw()) != i64::MIN as isize),
             "thermal_state": time(reads, warmup, batch, &mut || black_box(platform::thermal_state_raw()) >= 0),
             "low_power_mode": time(reads, warmup, batch, &mut || { black_box(platform::low_power_mode()); true }),
             "active_processor_count": time(reads, warmup, batch, &mut || black_box(platform::active_processors()) > 0),

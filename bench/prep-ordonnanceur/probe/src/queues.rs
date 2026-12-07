@@ -258,7 +258,7 @@ fn worker_and_stealers(
                     let posed = platform::pose(Class::Interactive);
                     // The cost of the pair of reads around each steal, here, before the start.
                     let clock = clock_gaps();
-                    let class = platform::read_class();
+                    let class = bench_runner::thread_class();
                     // The time per steal of each packet, by outcome; at most one per packet.
                     let mut per_steal: [Vec<f64>; OUTCOMES] =
                         std::array::from_fn(|_| Vec::with_capacity(packets));
@@ -312,7 +312,7 @@ fn worker_and_stealers(
             // The cost of the pair of reads around the pushes and around the pops of a frame
             // (`end.duration_since(start)`, their form), here, before the start.
             let clock = clock_overhead();
-            let class = platform::read_class();
+            let class = bench_runner::thread_class();
             let kept = usize::try_from(frames_kept).unwrap_or(0);
             let (mut pushes, mut pops, mut allocated) = (
                 Vec::with_capacity(packets),

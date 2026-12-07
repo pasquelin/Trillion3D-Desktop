@@ -71,6 +71,7 @@ mod split_mix;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub mod test_support;
 mod thermal;
+mod thread_class;
 mod variables;
 mod variant;
 
@@ -98,6 +99,9 @@ pub use profile::{
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
 pub use split_mix::SplitMix64;
+#[cfg(target_os = "macos")]
+pub use thread_class::{class_name, thread_class_raw};
+pub use thread_class::{CLASS_NOT_READ, thread_class};
 pub use variables::{
     BUILD_CHANGING_VARIABLES, BUILD_LOG_VARIABLES, BUILD_SITUATING_VARIABLES,
     BUILD_VARIABLE_GROUPS, BUILD_VARIABLE_PREFIXES, C_BUILD_VARIABLES, GIT_REDIRECTING_VARIABLES,

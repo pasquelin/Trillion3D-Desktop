@@ -264,11 +264,11 @@ fn note(watch: Watch) {
             // Every thread a readback sees takes its index for the candidate, whatever its class,
             // so that the threads seen over all the passes are counted.
             let index = thread_index();
-            let raw = platform::read_class_raw();
+            let raw = bench_runner::thread_class_raw();
             if let Some(cell) = CLASS_OF_SLOT.get(slot) {
                 cell.store(raw as i64, Ordering::Relaxed);
             }
-            if platform::class_name_raw(raw) != Class::Interactive.name()
+            if bench_runner::class_name(raw) != Class::Interactive.name()
                 && let Some(other) = IN_ANOTHER_CLASS.get(index)
             {
                 other.store(true, Ordering::Relaxed);
@@ -718,7 +718,7 @@ fn classes_seen() -> Value {
     let mut names: Vec<&str> = CLASS_OF_SLOT[..seen]
         .iter()
         // Each stored from an `isize` (a slot never written: "other").
-        .map(|c| platform::class_name_raw(c.load(Ordering::Relaxed) as isize))
+        .map(|c| bench_runner::class_name(c.load(Ordering::Relaxed) as isize))
         .collect();
     names.sort_unstable();
     json!({ "threads_seen": seen, "classes": names })
@@ -776,7 +776,7 @@ fn candidate(
         scope
             .spawn(move || -> Result<Value, String> {
                 let posed = platform::pose(Class::Interactive);
-                let driver_class = platform::read_class();
+                let driver_class = bench_runner::thread_class();
                 let mut data = Data::new(shape);
                 let mut results = Vec::new();
                 // The classes read back by the pool's threads before the timed frames and after;
