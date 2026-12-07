@@ -35,7 +35,7 @@ fn a_plan_past_the_entity_bound_leaves_the_world_whole() -> Outcome {
         world.begin_writes(writer, 1)?;
         world.write_deferred(writer, 0, 0, &mut |deferred| {
             for at in 0..20_u32 {
-                deferred.at_row(at);
+                assert_eq!(deferred.at_row(at), Ok(()));
                 deferred.insert(known[at as usize], Velocity { x: 1.0 });
                 deferred.create(&mut Bundle::at(at as f32));
             }
@@ -183,9 +183,9 @@ fn a_plan_stopped_inside_a_block_gives_back_the_handles_it_reserved() -> Outcome
     // One block: an event first, then a creation; the plan stops at the event.
     world.begin_writes(writers[0], 1)?;
     world.write_deferred(writers[0], 0, 0, &mut |deferred| {
-        deferred.at_row(0);
+        assert_eq!(deferred.at_row(0), Ok(()));
         deferred.emit(crate::support::Ping { value: 1 });
-        deferred.at_row(1);
+        assert_eq!(deferred.at_row(1), Ok(()));
         deferred.create(&mut Bundle::at(9.0));
     })?;
     {

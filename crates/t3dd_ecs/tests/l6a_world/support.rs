@@ -131,14 +131,12 @@ pub fn wrap(
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
     movers.for_each_chunk(|view| {
-        let entities = view.entities();
+        // Each row the view gives says itself: the records of the row are keyed by it.
+        let rows = view.rows();
         let (positions, speeds) = view.split();
-        for (row, ((entity, position), speed)) in
-            entities.iter().zip(positions).zip(speeds).enumerate()
-        {
+        for ((_, entity), (position, speed)) in rows.zip(positions.iter().zip(speeds)) {
             if position.x >= LIMIT {
-                deferred.at_row(t3dd_base::noise::saturated_u32(row));
-                deferred.destroy(*entity);
+                deferred.destroy(entity);
                 deferred.create(&mut ReflectedValues(&[
                     (
                         Position::DECL,
@@ -210,6 +208,21 @@ fn create_health(deferred: &mut DeferredWriter<'_>) {
     deferred.create(&mut ReflectedValues(&[(Health::DECL, &Health(1))]));
 }
 
+/// Records the creation of one entity with a health at the first row of each run of `rows`,
+/// the query that cuts the system into blocks: the row is said by the view, as a system cut
+/// into blocks must (docs/design/ecs.md amendment 35 point 1). One creation in a world of one
+/// row.
+fn create_health_in<T: Component>(
+    rows: &mut Query<'_, &T>,
+    deferred: &mut DeferredWriter<'_>,
+) -> Result<(), EcsError> {
+    rows.for_each_chunk(|view| {
+        if view.rows().next().is_some() {
+            create_health(deferred);
+        }
+    })
+}
+
 /// Fails if `fails` says so, and lowers it: a run that fails once when asked.
 fn fail_if(fails: &AtomicBool) -> Result<(), EcsError> {
     if fails.swap(false, Ordering::AcqRel) {
@@ -231,51 +244,53 @@ pub static FALTER_ALONE_FAILS: AtomicBool = AtomicBool::new(false);
 /// Whether `falter_in_graph` fails at its next run (a step of a graph that fails).
 pub static FALTER_IN_GRAPH_FAILS: AtomicBool = AtomicBool::new(false);
 
-/// Creates one entity with a health, then fails if `fails` says so: what it recorded is
-/// dropped.
-fn create_then_fail(deferred: &mut DeferredWriter<'_>, fails: &AtomicBool) -> Result<(), EcsError> {
-    create_health(deferred);
+/// Creates one entity with a health at the first row of `speeds`, then fails if `fails` says
+/// so: what it recorded is dropped.
+fn create_then_fail(
+    speeds: &mut Query<'_, &Speed>,
+    deferred: &mut DeferredWriter<'_>,
+    fails: &AtomicBool,
+) -> Result<(), EcsError> {
+    create_health_in(speeds, deferred)?;
     fail_if(fails)
 }
 
 /// Woken when a speed changes; creates an entity, and fails once when asked.
 #[system(module = "flock")]
 pub fn falter(
-    _speeds: Query<'_, &Speed>,
+    mut speeds: Query<'_, &Speed>,
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
-    create_then_fail(deferred, &FALTER_ALONE_FAILS)
+    create_then_fail(&mut speeds, deferred, &FALTER_ALONE_FAILS)
 }
 
 /// `falter`, for a graph.
 #[system(module = "flock")]
 pub fn falter_in_graph(
-    _speeds: Query<'_, &Speed>,
+    mut speeds: Query<'_, &Speed>,
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
-    create_then_fail(deferred, &FALTER_IN_GRAPH_FAILS)
+    create_then_fail(&mut speeds, deferred, &FALTER_IN_GRAPH_FAILS)
 }
 
-/// Woken when a speed changes; creates an entity at each run: the count of the healths is
-/// the count of its runs.
+/// Woken when a speed changes; creates an entity at each run, in a world of one mover: the
+/// count of the healths is the count of its runs.
 #[system(module = "flock")]
 pub fn sprout(
-    _speeds: Query<'_, &Speed>,
+    mut speeds: Query<'_, &Speed>,
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
-    create_health(deferred);
-    Ok(())
+    create_health_in(&mut speeds, deferred)
 }
 
-/// Woken when a place changes; creates an entity at each run: a system of `react` the
-/// abandon of its step takes back.
+/// Woken when a place changes; creates an entity at each run, in a world of one mover: a
+/// system of `react` the abandon of its step takes back.
 #[system(module = "flock")]
 pub fn bloom(
-    _places: Query<'_, &Position>,
+    mut places: Query<'_, &Position>,
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
-    create_health(deferred);
-    Ok(())
+    create_health_in(&mut places, deferred)
 }
 
 /// Creates one entity with a health, then always fails, during its run: what it recorded is

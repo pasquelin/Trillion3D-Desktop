@@ -4,8 +4,16 @@
 //! of each record is (rank of the system, rank of the block, row in the block, rank of the
 //! record for the row), so that the order of application depends neither on the workers nor
 //! on the cutting nor on the size of the chunks.
+//!
+//! The row is never said by the author of a system (amendment 35 point 1): it is a cursor of
+//! the task, read at each record, that the views of the rows of a cut node set (a row of
+//! `for_each`, the rows of a run by `ChunkView::rows`, the row of an entity of the block by
+//! `get` or `get_mut`); a record made in a cut node while no row is said is refused. A node
+//! never cut keeps the order of its writing; the caller of a writer of a block, a node of the
+//! engine or a test, says its rows itself (`DeferredWriter::at_row`).
 
 use core::any::{Any, TypeId};
+use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use atomic_refcell::AtomicRefMut;
@@ -22,6 +30,7 @@ use crate::entity::world::{StorageShare, World, WorldCells};
 use crate::entity::{BundleVisitor, ComponentBundle};
 use crate::entity::{EntityHandle, PendingEntity};
 use crate::event::{Event, EventKey, EventQueue};
+use crate::query::ROW_UNSAID;
 use crate::registry::ComponentKey;
 use crate::registry::decl::{BundleValue, Component, ComponentDecl, GroupKey};
 use crate::registry::error::EcsError;
@@ -106,6 +115,15 @@ pub struct DeferredWriter<'w> {
     /// Whether this task has seen `sent` raised: the next commands of the task leave its
     /// line alone.
     sent_raised: bool,
+    /// The row the task is at: a cursor of the task, read at each record, set by the views of
+    /// the rows of a cut node or by `at_row`; `ROW_UNSAID` while no row is said.
+    rows: &'w Cell<u32>,
+    /// Whether the writer is lent to a system: `at_row` is refused, the row coming from the
+    /// views alone.
+    lent: bool,
+    /// Whether a record made while no row is said is refused: a writer lent to a cut node.
+    refuses_unsaid: bool,
+    /// The row of the last record: a record at a lower row marks the block to sort.
     row: u32,
     seq: u32,
     unsorted: bool,
@@ -246,17 +264,63 @@ impl<'w> ValueCache<'w> {
 
 impl<'w> DeferredWriter<'w> {
     /// The row of the block the task is at now: the third term of the key of what follows.
-    pub fn at_row(&mut self, row: u32) {
+    /// Said by the caller of the writer of a block (`StorageShare::write_deferred`): a node of
+    /// the engine, a test, which is the view of its block. Refused (`NoSuchRow`) on a writer
+    /// lent to a system, the row left as it was: there, the views of the rows say it.
+    ///
+    /// # Errors
+    ///
+    /// `NoSuchRow` on a writer lent to a system.
+    pub fn at_row(&mut self, row: u32) -> Result<(), EcsError> {
+        if self.lent {
+            return Err(EcsError::NoSuchRow);
+        }
+        self.rows.set(row);
+        Ok(())
+    }
+
+    /// Lends the writer to the body of a system for its block (`cut`: a node cut into blocks
+    /// by its first query), and gives the cursor of the row its views set. The row of a cut
+    /// node is not said until a view says it; a node never cut keeps the order of its writing.
+    pub(crate) fn lend_to_system(&mut self, cut: bool) -> &'w Cell<u32> {
+        self.lent = true;
+        self.refuses_unsaid = cut;
+        if cut {
+            self.rows.set(ROW_UNSAID);
+        }
+        self.rows
+    }
+
+    /// The row of the next record: the cursor, read once, the block marked to sort when it is
+    /// below the row of the last record. `None` for a row not said in a cut node, counted in
+    /// the log (`rows_unsaid`): the record is refused.
+    fn said_row(&mut self) -> Option<u32> {
+        let row = self.rows.get();
+        if self.refuses_unsaid && row == ROW_UNSAID {
+            self.log.rows_unsaid = self.log.rows_unsaid.saturating_add(1);
+            return None;
+        }
         if row < self.row {
             self.unsorted = true;
         }
         self.row = row;
+        Some(row)
     }
 
-    /// Records `op` at the row the task is at.
-    fn push(&mut self, op: Op) {
+    /// The row of the next record, or the record refused and counted: a row not said in a cut
+    /// node (`said_row`).
+    fn row_or_refuse(&mut self) -> Option<u32> {
+        let row = self.said_row();
+        if row.is_none() {
+            self.refuse();
+        }
+        row
+    }
+
+    /// Records `op` at the row `row`.
+    fn push(&mut self, row: u32, op: Op) {
         self.log.records.push(Record {
-            row: self.row,
+            row,
             seq: self.seq,
             op,
         });
@@ -322,18 +386,25 @@ impl<'w> DeferredWriter<'w> {
     /// Records the creation of an entity of the components of `values`: its handle is given
     /// at the point of application, in the order of application. Each value is converted
     /// and its bounds checked now; a value refused refuses the creation, at the plan.
+    ///
+    /// In a cut node, a creation made while no row is said is recorded refused, its values
+    /// not taken: the pending entity is never born, and what names it is refused at the
+    /// application.
     pub fn create(&mut self, values: &mut dyn ComponentBundle) -> PendingEntity {
         let pending = self.log.next_pending;
         self.log.next_pending = pending.saturating_add(1);
         let items = t3dd_base::noise::saturated_u32(self.log.items.len());
-        let valid = self.stage(values, false);
+        let (row, valid) = self.creation_row(values, false);
         let count = t3dd_base::noise::saturated_u32(self.log.items.len()).saturating_sub(items);
-        self.push(Op::Create {
-            pending,
-            items,
-            count,
-            valid,
-        });
+        self.push(
+            row,
+            Op::Create {
+                pending,
+                items,
+                count,
+                valid,
+            },
+        );
         PendingEntity(pending)
     }
 
@@ -345,18 +416,31 @@ impl<'w> DeferredWriter<'w> {
         let items = t3dd_base::noise::saturated_u32(self.log.items.len());
         // Each entity takes a copy: a value that does not copy refuses the whole record here,
         // never at the replay of its store (amendment 23 point 3).
-        let valid = self.stage(template, true);
+        let (row, valid) = self.creation_row(template, true);
         let count = t3dd_base::noise::saturated_u32(self.log.items.len()).saturating_sub(items);
-        self.push(Op::CreateMany {
-            pending,
-            n,
-            items,
-            count,
-            valid,
-        });
+        self.push(
+            row,
+            Op::CreateMany {
+                pending,
+                n,
+                items,
+                count,
+                valid,
+            },
+        );
         PendingRange {
             first: pending,
             count: n,
+        }
+    }
+
+    /// The row of a creation and whether it is valid: its values staged at a row said; at a
+    /// row not said in a cut node, refused at the row of the last record (the plan counts the
+    /// creation refused), its values not taken.
+    fn creation_row(&mut self, values: &mut dyn ComponentBundle, copied: bool) -> (u32, bool) {
+        match self.said_row() {
+            Some(row) => (row, self.stage(values, copied)),
+            None => (self.row, false),
         }
     }
 
@@ -377,26 +461,36 @@ impl<'w> DeferredWriter<'w> {
 
     /// Records the destruction of `entity`, its links cleaned at the plan.
     pub fn destroy(&mut self, entity: EntityHandle) {
-        self.push(Op::Destroy { entity });
+        if let Some(row) = self.row_or_refuse() {
+            self.push(row, Op::Destroy { entity });
+        }
     }
 
     /// Records `value` given to `target`; a component it already has is replaced.
     pub fn insert<T: Component>(&mut self, target: impl Into<EntityTarget>, value: T) {
+        let Some(row) = self.row_or_refuse() else {
+            return;
+        };
         let target = self.aim(target.into());
         match self.push_value(value) {
-            Ok((key, index)) => self.push(Op::Insert {
-                target,
-                key,
-                index,
-                copy: false,
-            }),
+            Ok((key, index)) => self.push(
+                row,
+                Op::Insert {
+                    target,
+                    key,
+                    index,
+                    copy: false,
+                },
+            ),
             Err(_) => self.refuse(),
         }
     }
 
     /// Records the removal of the type `key` from `entity`.
     pub fn remove(&mut self, entity: EntityHandle, key: ComponentKey) {
-        self.push(Op::Remove { entity, key });
+        if let Some(row) = self.row_or_refuse() {
+            self.push(row, Op::Remove { entity, key });
+        }
     }
 
     /// Records the pending entity `pending` written in the field at `field` of the component
@@ -409,18 +503,24 @@ impl<'w> DeferredWriter<'w> {
         field: FieldPath,
         pending: PendingEntity,
     ) {
+        let Some(row) = self.row_or_refuse() else {
+            return;
+        };
         let path = u32::try_from(self.log.paths.len());
         let (Ok(path), true) = (path, self.of_this_block(pending)) else {
             self.refuse();
             return;
         };
         self.log.paths.push(field);
-        self.push(Op::SetRef {
-            entity,
-            key,
-            path,
-            pending: pending.rank(),
-        });
+        self.push(
+            row,
+            Op::SetRef {
+                entity,
+                key,
+                path,
+                pending: pending.rank(),
+            },
+        );
     }
 
     /// Records `source` linked to `target` by the type of link `R`, with `payload`: in the
@@ -431,27 +531,39 @@ impl<'w> DeferredWriter<'w> {
         target: impl Into<EntityTarget>,
         payload: R,
     ) {
+        let Some(row) = self.row_or_refuse() else {
+            return;
+        };
         let source = self.aim(source.into());
         let target = self.aim(target.into());
         match self.push_value(payload) {
-            Ok((key, index)) => self.push(Op::Relate {
-                source,
-                target,
-                key,
-                index,
-            }),
+            Ok((key, index)) => self.push(
+                row,
+                Op::Relate {
+                    source,
+                    target,
+                    key,
+                    index,
+                },
+            ),
             Err(_) => self.refuse(),
         }
     }
 
     /// Records the link of `source` to `target` by the type of link `R` undone.
     pub fn unrelate<R: Component>(&mut self, source: EntityHandle, target: EntityHandle) {
+        let Some(row) = self.row_or_refuse() else {
+            return;
+        };
         match self.key_of::<R>() {
-            Some(key) => self.push(Op::Unrelate {
-                source,
-                target,
-                key,
-            }),
+            Some(key) => self.push(
+                row,
+                Op::Unrelate {
+                    source,
+                    target,
+                    key,
+                },
+            ),
             None => self.refuse(),
         }
     }
@@ -459,11 +571,16 @@ impl<'w> DeferredWriter<'w> {
     /// Records the destruction of every entity of `filter`, unfolded at the plan in the order
     /// a query walks them: one record.
     pub fn destroy_matching(&mut self, filter: &'static QueryFilter) {
-        self.push(Op::DestroyMatching { filter });
+        if let Some(row) = self.row_or_refuse() {
+            self.push(row, Op::DestroyMatching { filter });
+        }
     }
 
     /// Records `value` given to every entity of `filter`, the same for all: one record.
     pub fn insert_matching<T: Component + Copy>(&mut self, filter: &'static QueryFilter, value: T) {
+        let Some(row) = self.row_or_refuse() else {
+            return;
+        };
         let pushed = self.values_of::<T>().and_then(|(key, values)| {
             values.copies_with(copy_of::<T>);
             Ok((key, values.push(value)?))
@@ -471,7 +588,7 @@ impl<'w> DeferredWriter<'w> {
         match pushed {
             Ok((key, index)) => {
                 self.log.filled_value(key, index);
-                self.push(Op::InsertMatching { filter, key, index });
+                self.push(row, Op::InsertMatching { filter, key, index });
             }
             Err(_) => self.refuse(),
         }
@@ -479,14 +596,19 @@ impl<'w> DeferredWriter<'w> {
 
     /// Records the removal of the type `key` from every entity of `filter`: one record.
     pub fn remove_matching(&mut self, filter: &'static QueryFilter, key: ComponentKey) {
-        self.push(Op::RemoveMatching { filter, key });
+        if let Some(row) = self.row_or_refuse() {
+            self.push(row, Op::RemoveMatching { filter, key });
+        }
     }
 
     /// Records `entity` moved to the group of `key`, the value of its group key: a change of
     /// structure, applied by the nodes of store as a move between two groups.
     pub fn regroup<K: Component + GroupKey>(&mut self, entity: EntityHandle, key: K) {
+        let Some(row) = self.row_or_refuse() else {
+            return;
+        };
         match self.push_value(key) {
-            Ok((key, index)) => self.push(Op::Regroup { entity, key, index }),
+            Ok((key, index)) => self.push(row, Op::Regroup { entity, key, index }),
             Err(_) => self.refuse(),
         }
     }
@@ -533,6 +655,9 @@ impl<'w> DeferredWriter<'w> {
     /// ```
     pub fn send<C: SystemSendable>(&mut self, args: C::Args) {
         const { <C as SystemSendable>::TRACK_ONLY };
+        let Some(row) = self.row_or_refuse() else {
+            return;
+        };
         let kind = TypeId::of::<C>();
         // The queue of the last command sent first: a system sends the same command row after
         // row; the others are searched only when it changes.
@@ -569,7 +694,7 @@ impl<'w> DeferredWriter<'w> {
                     }
                     self.sent_raised = true;
                 }
-                self.push(Op::Send { slot, index });
+                self.push(row, Op::Send { slot, index });
             }
             _ => self.refuse(),
         }
@@ -596,6 +721,9 @@ impl<'w> DeferredWriter<'w> {
         held: &mut Option<HeldEvents<'w, E>>,
         value: E,
     ) {
+        let Some(row) = self.row_or_refuse() else {
+            return;
+        };
         let Some(event) = event else {
             self.refuse();
             return;
@@ -613,7 +741,7 @@ impl<'w> DeferredWriter<'w> {
         match queue.push(value) {
             Ok(index) => {
                 self.log.filled_event(event, index);
-                self.push(Op::Emit { event, index });
+                self.push(row, Op::Emit { event, index });
             }
             Err(_) => self.refuse(),
         }
@@ -782,8 +910,12 @@ impl WorldCells {
         // The round moves only at `begin_writes`, which the cases borrowed above refuse: it is
         // read after them, so it holds for every block of the task.
         let current = writer.round.load(Ordering::Acquire);
+        // The row the task is at, read at each record: set again for each block, by the case
+        // of the block, then by the views of a cut node.
+        let rows = Cell::new(0);
         let mut task = TaskLane {
             lane,
+            rows: &rows,
             cases: &cases,
             types: &self.types,
             writer,
@@ -803,6 +935,8 @@ impl WorldCells {
 /// of its writer, the round they were begun at.
 struct TaskLane<'t> {
     lane: &'t Lane,
+    /// The row the task is at (`DeferredWriter::rows`).
+    rows: &'t Cell<u32>,
     cases: &'t BlockOutput<BlockSpan>,
     types: &'t FrozenTypes,
     /// The writer: its mark of commands sent and its state.
@@ -861,12 +995,17 @@ impl TaskLane<'_> {
             return Err(EcsError::Busy);
         };
         let refused = log.refused;
+        // The block goes on from the row its case kept: zero for a block not written yet.
+        self.rows.set(taken.row);
         let mut deferred = DeferredWriter {
             log: &mut *log,
             lane: self.lane,
             types: self.types,
             sent: &self.writer.sent,
             sent_raised: self.sent_raised,
+            rows: self.rows,
+            lent: false,
+            refuses_unsaid: false,
             row: taken.row,
             seq: taken.seq,
             unsorted: false,
@@ -874,7 +1013,13 @@ impl TaskLane<'_> {
             cache: ValueCache::new(self.keys),
         };
         let ran = f(block, &mut deferred);
-        let (unsorted, row, seq) = (deferred.unsorted, deferred.row, deferred.seq);
+        // A second writer of the block goes on from the row said last, or, when none is said,
+        // from the row of the last record.
+        let row = match self.rows.get() {
+            ROW_UNSAID => deferred.row,
+            said => said,
+        };
+        let (unsorted, seq) = (deferred.unsorted, deferred.seq);
         self.sent_raised = deferred.sent_raised;
         self.keys = deferred.cache.keys();
         // The queues held are given back with the block.

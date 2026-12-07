@@ -83,7 +83,7 @@ impl FrameTask for ScriptNode {
                         let mut write = |at: u32| {
                             let item = item_of(self.system, at);
                             let word = drawn(&random, step, item);
-                            deferred.at_row(at - start);
+                            assert_eq!(deferred.at_row(at - start), Ok(()));
                             record(
                                 deferred,
                                 &self.keys,

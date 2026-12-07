@@ -164,6 +164,10 @@ pub(crate) struct ApplyCounters {
     pub(crate) refused: u64,
     pub(crate) authority_refused: u64,
     pub(crate) identities_refused: u64,
+    /// The records made while no row was said in a cut node, refused (`rows_unsaid`).
+    pub(crate) rows_unsaid: u64,
+    /// The first system whose records were refused so (`rows_unsaid_first`).
+    pub(crate) rows_unsaid_first: Option<SystemId>,
 }
 
 /// The queues of companions the plan filled in the lane of a block, and the count of those it
@@ -953,12 +957,21 @@ impl Planner<'_> {
                     }
                 };
             }
-            // Every record of the round counted, with those refused when they were written.
+            // Every record of the round counted, with those refused when they were written, and
+            // apart those refused for a row not said, with the first system that made one.
             for lane in &writer.lanes {
-                if let Ok(log) = lane.log.try_borrow()
-                    && log.refused > 0
-                {
+                let Ok(log) = lane.log.try_borrow() else {
+                    continue;
+                };
+                if log.refused > 0 {
                     self.refused_n(log.refused);
+                }
+                if log.rows_unsaid > 0 {
+                    let counters = &mut self.st.counters;
+                    counters.rows_unsaid = counters
+                        .rows_unsaid
+                        .saturating_add(u64::from(log.rows_unsaid));
+                    counters.rows_unsaid_first.get_or_insert(writer.system);
                 }
             }
             // Applied even when the plan stopped in it: what was planned is never planned

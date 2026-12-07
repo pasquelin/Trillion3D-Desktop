@@ -403,20 +403,25 @@ pub fn serve(
     Ok(())
 }
 
-/// Moves each body one step further at each pass, and creates a body born in its pass: the
-/// passes of a family of several passes per step.
+/// Moves each body one step further at each pass, and creates a body born in its pass at the
+/// first row of each block, the row said by the walk (docs/design/ecs.md amendment 35 point
+/// 1): the passes of a family of several passes per step.
 #[system(module = "duel", family = "duel_settle", always)]
 pub fn settle(
     quota: Quota,
     mut bodies: Query<'_, &mut Body>,
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
-    bodies.for_each(|mut body| body.x += 1.0)?;
-    deferred.create(&mut ReflectedValues(&[
-        (Body::DECL, &Body { x: 0.0 }),
-        (BornIn::DECL, &BornIn(quota.pass)),
-    ]));
-    Ok(())
+    let mut first = true;
+    bodies.for_each(|mut body| {
+        body.x += 1.0;
+        if core::mem::take(&mut first) {
+            deferred.create(&mut ReflectedValues(&[
+                (Body::DECL, &Body { x: 0.0 }),
+                (BornIn::DECL, &BornIn(quota.pass)),
+            ]));
+        }
+    })
 }
 
 /// Reads the bodies a pass of the family `settle` moved, only when they changed since its own

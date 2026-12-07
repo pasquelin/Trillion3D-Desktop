@@ -10,8 +10,14 @@
 //! chunks of the data come first, the stores of the filter are borrowed only for a chunk they
 //! keep. The rows a filter keeps are found 64 at a time, by words of bits, and given by runs
 //! of consecutive rows: a chunk kept whole is one run.
+//!
+//! In a node cut into blocks that changes the structure, the query that gives the blocks says
+//! the row of its block the task is at, which keys each deferred record (docs/design/ecs.md
+//! amendment 35 point 1): `for_each` before each row, `ChunkView::rows` for each row of a run,
+//! `get` and `get_mut` for an entity of the block; at the entry of a run, at the start of the
+//! body and at the end of each walk, no row is said.
 
-use core::cell::OnceCell;
+use core::cell::{Cell, OnceCell};
 use core::ops::Range;
 
 use atomic_refcell::AtomicRef;
@@ -31,6 +37,11 @@ use crate::query::state::{
 use crate::registry::ArchetypeId;
 use crate::registry::error::EcsError;
 use crate::storage::{BlockIndex, LayoutsGuard, MetaColumn, MetaShared};
+
+/// Fixed (format): the row of a block no view says, which no row of a block reaches (a chunk
+/// counts its rows on 32 bits, short of it): the state of the cursor of the rows of a task
+/// at the entry of a run, at the start of the body and at the end of each walk.
+pub(crate) const ROW_UNSAID: u32 = u32::MAX;
 
 /// What a run of a query is given: the version its writes are marked at (its node's), the
 /// version its filters of changes compare with (its last run), and the range of chunks of its
@@ -68,15 +79,134 @@ pub struct Query<'w, D: RowAccess, F: RowFilter = ()> {
     blocks: Range<u32>,
     /// The types written whose rows changed, one bit each by rank.
     changed: u64,
+    /// The cursor of the row of the block the task is at, which its deferred writer reads: given
+    /// only to the query that gives the blocks of a node cut into blocks that changes the
+    /// structure (`say_rows_in`).
+    rows: Option<&'w Cell<u32>>,
+    /// The chunk of the block of the task, found at the first read by handle that says a row.
+    task_chunk: OnceCell<Option<ChunkAt>>,
 }
 
 /// A run of rows of one chunk: what each type of the query gives for it, and their entities.
+///
+/// In a node cut into blocks that changes the structure, a run says no row by itself: a record
+/// made in it is refused until its row is said, by `rows` (each row it gives, from the front or
+/// from the back) or by `RunRows::say`. The rank comes from the view, never from the author:
+///
+/// ```
+/// # use t3dd_ecs::{DeferredWriter, EcsError, Query, ReplicationGroup};
+/// fn mark(
+///     mut groups: Query<'_, &ReplicationGroup>,
+///     deferred: &mut DeferredWriter<'_>,
+/// ) -> Result<(), EcsError> {
+///     groups.for_each_chunk(|view| {
+///         // Walked backwards: the engine sorts the records back to the order of the rows.
+///         for (_, entity) in view.rows().rev() {
+///             deferred.destroy(entity);
+///         }
+///     })
+/// }
+/// ```
 pub struct ChunkView<'r, D: RowAccess> {
     run: D::Run<'r>,
     entities: &'r [EntityHandle],
+    /// The row of the first entity of the run in its block.
+    first: u32,
+    /// The cursor of the row of the task, in a node cut into blocks that changes the structure.
+    rows: Option<&'r Cell<u32>>,
 }
 
+/// The rows of a run, each with its entity, in order or from the back: each one given says its
+/// row, which the deferred records that follow are keyed by. It holds the entities of the run
+/// and the cursor of the task alone, not the view: it lives beside `ChunkView::split`.
+pub struct RunRows<'r> {
+    entities: &'r [EntityHandle],
+    first: u32,
+    rows: Option<&'r Cell<u32>>,
+    /// The rank in the run of the next row from the front.
+    front: usize,
+    /// The rank in the run past the next row from the back.
+    back: usize,
+}
+
+impl RunRows<'_> {
+    /// Says the row `at` of the run, counted by the view: the records that follow are keyed by
+    /// it. `NoSuchRow` past the run, the row said left as it was.
+    ///
+    /// # Errors
+    ///
+    /// `NoSuchRow` for `at` at or past the length of the run.
+    pub fn say(&self, at: usize) -> Result<(), EcsError> {
+        if at >= self.entities.len() {
+            return Err(EcsError::NoSuchRow);
+        }
+        self.said(at);
+        Ok(())
+    }
+
+    /// Says the row `at` of the run, within it.
+    #[inline]
+    fn said(&self, at: usize) {
+        if let Some(rows) = self.rows {
+            rows.set(
+                self.first
+                    .saturating_add(t3dd_base::noise::saturated_u32(at)),
+            );
+        }
+    }
+
+    /// The row `at` of the run with its entity, said.
+    #[inline]
+    fn give(&self, at: usize) -> Option<(usize, EntityHandle)> {
+        let entity = *self.entities.get(at)?;
+        self.said(at);
+        Some((at, entity))
+    }
+}
+
+impl Iterator for RunRows<'_> {
+    type Item = (usize, EntityHandle);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.front >= self.back {
+            return None;
+        }
+        let at = self.front;
+        self.front += 1;
+        self.give(at)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.back.saturating_sub(self.front);
+        (left, Some(left))
+    }
+}
+
+impl DoubleEndedIterator for RunRows<'_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        if self.front >= self.back {
+            return None;
+        }
+        self.back -= 1;
+        self.give(self.back)
+    }
+}
+
+impl ExactSizeIterator for RunRows<'_> {}
+
 impl<'r, D: RowAccess> ChunkView<'r, D> {
+    /// The rows of the run, each with its entity, in order (`rev()` for the other way): each
+    /// one given says its row, in a node cut into blocks that changes the structure.
+    pub fn rows(&self) -> RunRows<'r> {
+        RunRows {
+            entities: self.entities,
+            first: self.first,
+            rows: self.rows,
+            front: 0,
+            back: self.entities.len(),
+        }
+    }
+
     /// The rows of the run.
     pub fn len(&self) -> usize {
         self.entities.len()
@@ -183,6 +313,56 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             since: run.since.0,
             blocks: run.blocks,
             changed: 0,
+            rows: None,
+            task_chunk: OnceCell::new(),
+        })
+    }
+
+    /// Gives the query the cursor of the row of its task: the query that gives the blocks of a
+    /// node cut into blocks that changes the structure, at its opening.
+    pub(crate) fn say_rows_in(&mut self, rows: &'w Cell<u32>) {
+        self.rows = Some(rows);
+    }
+
+    /// Says the row `row` of the chunk `at` when it is the chunk of the block of the task: a
+    /// read by handle of an entity of the block. Nothing for any other chunk, or out of a cut
+    /// node.
+    fn say_row_of(&self, at: ChunkAt, row: usize) {
+        if let Some(rows) = self.rows
+            && self.task_chunk() == Some(at)
+        {
+            rows.set(t3dd_base::noise::saturated_u32(row));
+        }
+    }
+
+    /// The chunk of the block of the task (the first of its range, the one block of a task of
+    /// a cut node), found once by the walk of the chunk counts of the archetypes matched.
+    fn task_chunk(&self) -> Option<ChunkAt> {
+        *self.task_chunk.get_or_init(|| {
+            let mut first = 0_u32;
+            for matched in &self.state.matched {
+                let count = self.layouts.used_chunks(matched.archetype).ok()?;
+                let past = first.saturating_add(count);
+                if self.blocks.start < past {
+                    let mut found = None;
+                    self.layouts
+                        .chunks_from(
+                            matched.archetype,
+                            self.blocks.start - first,
+                            &mut |block, _| {
+                                found = Some(block);
+                                false
+                            },
+                        )
+                        .ok()?;
+                    return found.map(|block| ChunkAt {
+                        archetype: matched.archetype,
+                        block,
+                    });
+                }
+                first = past;
+            }
+            None
         })
     }
 
@@ -246,10 +426,18 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             ));
         }
         let version = self.version;
+        let cursor = self.rows;
         self.walk(walk, &mut |chunks, rows, whole, entities| {
+            // A run says no row of its own: its rows are said by its view.
+            if let Some(cursor) = cursor {
+                cursor.set(ROW_UNSAID);
+            }
+            let first = t3dd_base::noise::saturated_u32(rows.start);
             f(ChunkView {
                 run: D::run(chunks, rows, whole, version),
                 entities,
+                first,
+                rows: cursor,
             });
         })
     }
@@ -264,10 +452,22 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             ));
         }
         let version = self.version;
+        let cursor = self.rows;
         self.walk(walk, &mut |chunks, rows, _, entities| {
-            // The entities of the run start at its first row.
-            for (row, &entity) in rows.zip(entities) {
-                f(D::item(chunks, row, entity, version));
+            // The entities of the run start at its first row; in a cut node, each row is said
+            // before it is given.
+            match cursor {
+                None => {
+                    for (row, &entity) in rows.zip(entities) {
+                        f(D::item(chunks, row, entity, version));
+                    }
+                }
+                Some(cursor) => {
+                    for (row, &entity) in rows.zip(entities) {
+                        cursor.set(t3dd_base::noise::saturated_u32(row));
+                        f(D::item(chunks, row, entity, version));
+                    }
+                }
             }
         })
     }
@@ -314,8 +514,12 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// values of the tests are not read (a row switched off, or not changed, is still given);
     /// `NoComponent` too for a keyed type read as `&T` the entity does not have. `Stale` for a
     /// handle whose entity is gone, `Busy` when its chunk is borrowed to write.
+    ///
+    /// In a node cut into blocks that changes the structure, an entity of the block of the task
+    /// says its row: the records that follow are keyed by it.
     pub fn get(&self, entity: EntityHandle) -> Result<D::ReadItem<'_>, EcsError> {
         let (at, row) = self.place_of(entity)?;
+        self.say_row_of(at, row);
         D::read(&self.stores, at, row, entity)
     }
 
@@ -328,7 +532,8 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// world whose authority is elsewhere, keeps the rows of the entities predicted only: it
     /// refuses an entity without the switch `Predicted`, or whose switch is off
     /// (`ecs.query_refused`), read in the store the query holds already, without a second
-    /// borrow. A predicted system writes no entity that is not, by its handle either.
+    /// borrow. A predicted system writes no entity that is not, by its handle either. As `get`,
+    /// an entity of the block of the task says its row in a cut node.
     pub fn get_mut<R>(
         &mut self,
         entity: EntityHandle,
@@ -351,6 +556,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             }
         }
         let (at, row) = placed?;
+        self.say_row_of(at, row);
         let version = self.version;
         // Its own path: a keyed type read as `&T` is found by the entity there.
         let mut chunks = D::row_chunks(&self.stores, at, entity)?;
@@ -436,6 +642,10 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         let _zone = t3dd_profiling::cpu_zone!("query walk");
         let walked = self.walk_chunks(walk, visit);
         self.raise_changed();
+        // Out of a walk, no row is said: a record after it says its own by `get_mut`.
+        if let Some(rows) = self.rows {
+            rows.set(ROW_UNSAID);
+        }
         walked
     }
 

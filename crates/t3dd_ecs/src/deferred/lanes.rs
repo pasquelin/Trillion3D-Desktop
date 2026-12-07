@@ -208,8 +208,12 @@ pub(crate) struct LaneLog {
     pub(crate) commands: Vec<SentQueue>,
     pub(crate) next_pending: u32,
     /// The changes refused when they were recorded (a type of another build, a value refused,
-    /// a pending entity of another block): counted at the plan.
+    /// a pending entity of another block, a row not said in a cut node): counted at the plan.
     pub(crate) refused: u32,
+    /// The records made while no row was said, in a cut node (docs/design/ecs.md amendment 35
+    /// point 1 (d)): refused, counted in `refused` too (a creation by the plan, which refuses
+    /// it), and on their own by the plan (`WorldStatus::rows_unsaid`).
+    pub(crate) rows_unsaid: u32,
     /// The queue of the last command sent: tried first by the next.
     pub(crate) last_command: usize,
     /// The types whose queue of values in the lane took its first value since the lane's
@@ -265,6 +269,7 @@ impl LaneLog {
         }
         self.next_pending = 0;
         self.refused = 0;
+        self.rows_unsaid = 0;
     }
 
     /// The bytes the lane holds.

@@ -28,11 +28,11 @@ use t3dd_tasks::BindError;
 use crate::change::log::{LOG_ACCOUNT, StructureLog};
 use crate::change::step::{NodeWrites, RunVersions};
 use crate::change::{VersionRange, WorldVersion};
-use crate::deferred::AuthorityCheck;
 use crate::deferred::batch::{BatchCounters, batch_budget_of};
 use crate::deferred::hooks::Hooks;
 use crate::deferred::lanes::{DeferredCells, RekeyedDeferred};
 use crate::deferred::plan::{ApplyRoom, ApplyState, MovedEntities};
+use crate::deferred::{AuthorityCheck, SystemId};
 use crate::entity::EntityHandle;
 use crate::entity::bundle::{BundleVisitor, ComponentBundle};
 use crate::entity::keyed::KeyedColumn;
@@ -417,6 +417,13 @@ pub struct WorldStatus {
     /// The changes of an entity of another machine refused in a world in `remote`
     /// (`authority_refused`).
     pub authority_refused: u64,
+    /// The records a system cut into blocks made while no row was said (`rows_unsaid`): refused
+    /// when they were written, counted in `deferred_refused` too (docs/design/ecs.md amendment
+    /// 35 point 1 (d)).
+    pub rows_unsaid: u64,
+    /// The first system whose records were refused so (`rows_unsaid_first`), by its rank in its
+    /// graph; `None` while none was.
+    pub rows_unsaid_first: Option<SystemId>,
     /// The groups of creation batches bigger than their bound, applied alone
     /// (`oversized_groups`).
     pub oversized_groups: u64,
@@ -1840,6 +1847,8 @@ impl World {
             log_oversized_steps: cells.log.shared()?.oversized(),
             deferred_refused: self.apply.counters.refused,
             authority_refused: self.apply.counters.authority_refused,
+            rows_unsaid: self.apply.counters.rows_unsaid,
+            rows_unsaid_first: self.apply.counters.rows_unsaid_first,
             oversized_groups: self.batch_counters.oversized_groups,
             world_batch_over_budget: self.batch_counters.over_budget,
             events_lost: cells.events.lost(),
