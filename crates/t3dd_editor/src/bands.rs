@@ -17,8 +17,9 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::thread::{JoinHandle, Thread};
 use std::time::Duration;
 
-use crate::space::{Draw, FloorGrid, Mark, ScreenPoint, Target, Viewport};
+use crate::space::{Draw, FloorGrid, Mark, ScreenPoint, Target};
 use crate::theme;
+use crate::ui::Rect;
 use t3dd_controls::canvas::{Canvas, Pixel};
 
 /// Fixed (structure): the marks of an image held in store at the start, before a first image says
@@ -38,7 +39,7 @@ pub(crate) fn threads(most: usize) -> usize {
 /// empty), the band `band` drawn by the thread `band % threads`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Split {
-    view: Viewport,
+    view: Rect,
     threads: usize,
     count: usize,
     rows: usize,
@@ -46,7 +47,7 @@ struct Split {
 
 impl Split {
     /// The split of `view` into `count` bands among `threads` threads.
-    fn of(view: Viewport, threads: usize, count: usize) -> Self {
+    fn of(view: Rect, threads: usize, count: usize) -> Self {
         let height = usize::try_from(view.height).unwrap_or(0);
         Self {
             view,
@@ -59,7 +60,7 @@ impl Split {
     /// The rows of the band `band`: the first, and the one past the end.
     fn band(&self, band: usize) -> (i64, i64) {
         let bottom = self.view.bottom();
-        let top = (self.view.top + (band * self.rows) as i64).min(bottom);
+        let top = (self.view.y + (band * self.rows) as i64).min(bottom);
         (top, (top + self.rows as i64).min(bottom))
     }
 
@@ -114,7 +115,7 @@ impl Sketch {
         let Some(split) = self.split else {
             return;
         };
-        let (top, bottom) = (split.view.top as f32, split.view.bottom() as f32);
+        let (top, bottom) = (split.view.y as f32, split.view.bottom() as f32);
         if !(high >= top && low < bottom) {
             return;
         }
@@ -218,10 +219,10 @@ impl Band {
         let width = usize::try_from(view.width).unwrap_or(0);
         let (top, bottom) = split.band(band);
         for (row, at) in (top..bottom).zip((0..).map(|row: usize| row * width)) {
-            let Some((left, line)) = canvas.span_mut(row, view.left, view.width) else {
+            let Some((left, line)) = canvas.span_mut(row, view.x, view.width) else {
                 continue;
             };
-            let skip = usize::try_from(left - view.left).unwrap_or(0) + at;
+            let skip = usize::try_from(left - view.x).unwrap_or(0) + at;
             if let Some(source) = self.pixels.get(skip..skip + line.len()) {
                 line.copy_from_slice(source);
             }
@@ -378,7 +379,7 @@ impl Bands {
 
     /// The marks of the next image, of the view `view`, emptied, to be filled: each laid is dealt
     /// to the bands it reaches.
-    pub(crate) fn sketch(&mut self, view: Viewport) -> &mut Sketch {
+    pub(crate) fn sketch(&mut self, view: Rect) -> &mut Sketch {
         let split = Split::of(view, self.workers.len() + 1, self.bands.len());
         // Every worker let go of them when it handed its bands back: no copy is made.
         let sketch = Arc::make_mut(&mut self.marks);
@@ -496,7 +497,8 @@ mod tests {
     use std::time::Duration;
 
     use super::{Sketch, Split, wait_for};
-    use crate::space::{Draw, FloorGrid, Mark, ScreenPoint, Viewport};
+    use crate::space::{Draw, FloorGrid, Mark, ScreenPoint};
+    use crate::ui::Rect;
     use t3dd_controls::canvas::rgb;
 
     /// A mark is no larger than a triangle and its colour, a tag and a word of room: the floor, a
@@ -516,9 +518,9 @@ mod tests {
     /// or below the view, every band a mark crosses.
     #[test]
     fn each_band_is_dealt_only_the_marks_that_reach_it_in_their_order() {
-        let view = Viewport {
-            left: 0,
-            top: 20,
+        let view = Rect {
+            x: 0,
+            y: 20,
             width: 64,
             height: 100,
         };

@@ -14,7 +14,6 @@
 //! the zones, which the tests call without a window.
 
 use crate::session::{Editor, PanelId, PanelZone};
-use crate::space::Viewport;
 use crate::theme::{self, px};
 use crate::ui::Rect;
 
@@ -76,16 +75,6 @@ pub(crate) struct Zones {
 }
 
 impl Zones {
-    /// The view.
-    pub(crate) fn viewport(&self) -> Viewport {
-        Viewport {
-            left: self.view.x,
-            top: self.view.y,
-            width: self.view.width,
-            height: self.view.height,
-        }
-    }
-
     /// Where `zone` lies, if shown.
     pub(crate) fn of(&self, zone: PanelZone) -> Option<Rect> {
         match zone {

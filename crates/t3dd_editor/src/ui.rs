@@ -54,6 +54,16 @@ impl Rect {
             && y < self.bottom() as f64
     }
 
+    /// Whether it holds a pixel and lies wholly in `canvas`.
+    pub(crate) fn fits(&self, canvas: &Canvas) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self.x >= 0
+            && self.y >= 0
+            && self.right() <= i64::from(canvas.width())
+            && self.bottom() <= i64::from(canvas.height())
+    }
+
     /// Whether it lies within `outer`.
     pub(crate) fn within(&self, outer: &Self) -> bool {
         self.x >= outer.x
