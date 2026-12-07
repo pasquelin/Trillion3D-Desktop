@@ -33,12 +33,16 @@ pub(super) struct Modification {
 }
 
 impl Modification {
-    /// Chooses the file to modify. Refuses a crate that is not a leaf unless asked, and a
-    /// crate the measured build would not build: a plain `cargo build` builds the default
-    /// members only. Arguments for the measured build may build others; whether they do is
-    /// checked after the first build.
+    /// Chooses the crate and the file to modify: the crate the options name, or else the leaf
+    /// on top of the graph of `workspace` ([`super::default_modified_crate`]). Refuses a crate
+    /// that is not a leaf unless asked, and a crate the measured build would not build: a
+    /// plain `cargo build` builds the default members only. Arguments for the measured build
+    /// may build others; whether they do is checked after the first build.
     pub(super) fn plan(workspace: &Workspace, options: &Options) -> Result<Self> {
-        let name = &options.modified_crate;
+        let name = &match &options.modified_crate {
+            Some(name) => name.clone(),
+            None => super::default_modified_crate(workspace)?,
+        };
         let (index, member) = workspace
             .member(name)
             .ok_or_else(|| Error::UnknownCrate { name: name.clone() })?;
@@ -81,7 +85,7 @@ pub(super) fn names(workspace: &Workspace, indices: &[usize]) -> Vec<String> {
 /// The root source file of the target of a crate that can hold the probe function.
 ///
 /// A library is preferred, then a binary.
-fn probe_file(member: &Member) -> Option<&Path> {
+pub(super) fn probe_file(member: &Member) -> Option<&Path> {
     LIBRARY_KINDS
         .iter()
         .chain([&BINARY_KIND])
@@ -206,13 +210,13 @@ mod tests {
             Some("leaf")
         );
 
-        options.modified_crate = "app".to_owned();
+        options.modified_crate = Some("app".to_owned());
         assert_eq!(
             Modification::plan(&workspace, &options)?.file,
             Path::new("app/src/main.rs")
         );
 
-        options.modified_crate = "absent".to_owned();
+        options.modified_crate = Some("absent".to_owned());
         let absent = Modification::plan(&workspace, &options);
         assert!(matches!(absent, Err(Error::UnknownCrate { .. })));
         // An option to correct: status 2, for a measure alone as for a series.
@@ -222,7 +226,7 @@ mod tests {
         );
 
         // A member a plain build leaves out is refused, unless the build is told more.
-        options.modified_crate = "tool".to_owned();
+        options.modified_crate = Some("tool".to_owned());
         assert!(matches!(
             Modification::plan(&workspace, &options),
             Err(Error::NotADefaultMember { .. })
@@ -240,7 +244,7 @@ mod tests {
         let directory = fixture("probe-dependents")?;
         let workspace = Workspace::load(directory.path())?;
         let mut options = options(Measure::Incremental)?;
-        options.modified_crate = "base".to_owned();
+        options.modified_crate = Some("base".to_owned());
 
         match Modification::plan(&workspace, &options) {
             Err(Error::NotALeaf { name, dependents }) => {
@@ -265,7 +269,7 @@ mod tests {
         directory.write("crates/macros/src/lib.rs", "//! Macros.\n")?;
         let workspace = Workspace::load(directory.path())?;
         let mut options = options(Measure::Incremental)?;
-        options.modified_crate = "macros".to_owned();
+        options.modified_crate = Some("macros".to_owned());
         assert!(matches!(
             Modification::plan(&workspace, &options),
             Err(Error::NoModifiableTarget { .. })

@@ -39,17 +39,24 @@ Ce qu'il ne mesure pas :
 
 | Charge | Arguments de cargo | Crate modifiée en incrémental | Ce qui est construit |
 |--------|--------------------|-------------------------------|----------------------|
-| **moteur** | aucun : `cargo build` à la racine, qui ne construit que les membres par défaut (`crates/*`) | la feuille du haut du graphe, défaut de l'outil, calculé à chaque mesure : parmi les membres par défaut dont aucun membre ne dépend (dépendances d'essai mises à part), celui qui dépend du plus de membres, le premier par nom à égalité (`docs/design/workspace.md` amendement 34). Les séries de P0 ont modifié `t3dd_engine`, alors feuille ; depuis que `t3dd_editor` en dépend, le défaut est `t3dd_editor`, dont la bibliothèque change et dont l'exécutable se relie à chaque essai | les 62 crates du moteur, dont 61 vides et `t3dd_profiling` sans sa feature d'instrumentation : 62 unités ; **aucun exécutable lié**, seules les trois crates de macros procédurales passent par l'éditeur de liens |
-| **exemple** | `-- --package p0-profilage --features instrumentation` | `p0-profilage` (`--modified-crate p0-profilage`) : l'exemple lui-même, que le build relie | l'exemple et le client Tracy : 9 unités, dont le script de build de `tracy-client-sys` qui compile le client C++ ; **un exécutable lié** |
+| **moteur** | aucun : `cargo build` à la racine, qui ne construit que les membres par défaut (`crates/*`) | la feuille du haut du graphe, défaut de l'outil, calculé à chaque mesure : parmi les membres par défaut dont aucun membre ne dépend (dépendances d'essai mises à part) et qui ont une bibliothèque ou un exécutable où poser la fonction sonde, celui qui dépend du plus de membres, le premier par nom à égalité (`docs/design/workspace.md` amendement 34). Les séries de P0 ont modifié `t3dd_engine`, alors feuille ; depuis que `t3dd_editor` en dépend, le défaut est `t3dd_editor`, dont la bibliothèque change et dont l'exécutable se relie à chaque essai | à P0 : les 62 crates du moteur, dont 61 vides et `t3dd_profiling` sans sa feature d'instrumentation : 62 unités ; **aucun exécutable lié**, seules les trois crates de macros procédurales passent par l'éditeur de liens |
+| **exemple** | `-- --package p0-profilage --features instrumentation` | `p0-profilage` (`--modified-crate p0-profilage`) : l'exemple lui-même, que le build relie | à P0 : l'exemple et le client Tracy : 9 unités, dont le script de build de `tracy-client-sys` qui compile le client C++ ; **un exécutable lié** |
 
 La charge « moteur » est celle que C-1 chronomètre (`05-criteres-chiffres.md`) ; sur le
-squelette, son chiffre est trivial. La charge « exemple » est la seule du dépôt où un
-éditeur de liens, un backend ou un niveau de CPU a quelque chose à faire.
+squelette, son chiffre est trivial. À P0, la charge « exemple » était la seule du dépôt où
+un éditeur de liens, un backend ou un niveau de CPU avait quelque chose à faire.
 
 La colonne « Ce qui est construit » décrit le squelette de P0. Depuis, la charge « moteur »
 a grandi, et le membre par défaut `t3dd_editor` porte un exécutable : un `cargo build` à la
 racine relie lui aussi un exécutable, au froid comme en incrémental, et C-1 compte
 désormais cette édition de liens.
+
+**La prochaine série « moteur incrémental » est une nouvelle base** : elle modifie
+`t3dd_editor` et relie son exécutable, là où les séries de P0 modifiaient `t3dd_engine`
+sans rien relier. **Elle ne se compare pas aux 0,110 s de P0** (ni aux autres chiffres
+« moteur, incrémental » de cette fiche) ; elle porte un nom distinct,
+`build-time-moteur-feuille-incremental` (« Commandes »), pour qu'aucune lecture ne la range
+à côté d'elles.
 
 ## Protocole
 
@@ -292,7 +299,7 @@ lance ainsi, depuis la racine du dépôt (les chiffres de C-1 se refont ainsi,
 
 ```
 cargo xtask call dev.build_time.run_series --args '{"name": "build-time-moteur-cold", "mode": "cold"}'
-cargo xtask call dev.build_time.run_series --args '{"name": "build-time-moteur-incremental", "mode": "incremental"}'
+cargo xtask call dev.build_time.run_series --args '{"name": "build-time-moteur-feuille-incremental", "mode": "incremental"}'
 cargo xtask call dev.build_time.run_series --args '{"name": "build-time-socle-incremental", "mode": "incremental",
   "modified_crate": "t3dd_base", "allow_dependents": true}'
 cargo xtask call dev.build_time.run_series --args '{"name": "build-time-moteur-fresh-tree", "mode": "fresh_tree",

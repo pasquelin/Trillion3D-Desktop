@@ -71,16 +71,9 @@ fn resolved(session: &crate::settings::Session) -> Result<crate::settings::Resol
     })
 }
 
-/// The workspace of this repository, whose graph gives the crate an incremental measure that
-/// names none modifies.
-fn this_workspace() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
-}
-
-/// The series `args` ask for, their settings resolved in a repository without a project file,
-/// on the workspace of this repository.
+/// The series `args` ask for, their settings resolved in a repository without a project file.
 fn series_of(args: &build_time::SeriesArgs) -> Result<SeriesOptions> {
-    args.series(&resolved(&args.session()?)?, &this_workspace())
+    args.series(&resolved(&args.session()?)?)
 }
 
 /// The tool, or the error of the test.
@@ -873,7 +866,8 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
         measure: Measure::Incremental,
         trials: std::num::NonZeroUsize::MIN,
         profile: DEFAULT_PROFILE.to_owned(),
-        modified_crate: "leaf".to_owned(),
+        // The measure reads the leaf: the replay spells out the crate it planned.
+        modified_crate: None,
         allow_dependents: true,
         build_directory: None,
         keep_build_directory: false,
@@ -884,7 +878,7 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
         failed_log_lines: crate::settings::BuildTimeSettings::default().shown_log_lines(),
         log_read_chunk_bytes: crate::settings::BuildTimeSettings::default().log_chunk()?,
     };
-    let arguments = replay_arguments(&options, "target/b", None);
+    let arguments = replay_arguments(&options, Some("leaf"), "target/b", None);
     assert_eq!(arguments["mode"], "incremental");
     assert_eq!(arguments["modified_crate"], "leaf");
     assert_eq!(arguments["allow_dependents"], true);
@@ -892,6 +886,7 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
     assert_eq!(arguments["cargo_args"][1], "leaf");
     let mut expected = options;
     expected.build_directory = Some(std::path::PathBuf::from("target/b"));
+    expected.modified_crate = Some("leaf".to_owned());
     // The line quotes the arguments as one word, and the gate reads them.
     let line = replay_line("dev.build_time.measure", &arguments);
     let words = crate::process::shell_words(&line);
@@ -921,32 +916,24 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
     Ok(())
 }
 
-/// An incremental measure that names no crate modifies the leaf the graph of the workspace
-/// gives, read when the options are made, so that the replay spells it out; a crate named is
-/// kept; the other measures modify none.
+/// The options keep the crate the arguments name, and leave the leaf to the measure when they
+/// name none: it reads the graph of the workspace it measures, once.
 #[test]
-fn an_incremental_measure_naming_no_crate_modifies_the_leaf_of_the_graph() -> Result<()> {
+fn an_incremental_measure_naming_no_crate_leaves_the_leaf_to_the_measure() -> Result<()> {
     let settings = crate::settings::BuildTimeSettings::default();
-    let root = this_workspace();
-    let workspace = crate::workspace::Workspace::load(&root)?;
     let measure = |mode, modified_crate| build_time::MeasureArgs {
         mode: Some(mode),
         modified_crate,
         ..build_time::MeasureArgs::default()
     };
-    let unnamed = measure(build_time::MeasureMode::Incremental, None).options(&settings, &root)?;
-    assert_eq!(
-        unnamed.modified_crate,
-        crate::build_time::default_modified_crate(&workspace)?
-    );
+    let unnamed = measure(build_time::MeasureMode::Incremental, None).options(&settings)?;
+    assert_eq!(unnamed.modified_crate, None);
     let named = measure(
         build_time::MeasureMode::Incremental,
         Some("t3dd_base".to_owned()),
     )
-    .options(&settings, &root)?;
-    assert_eq!(named.modified_crate, "t3dd_base");
-    let cold = measure(build_time::MeasureMode::Cold, None).options(&settings, &root)?;
-    assert_eq!(cold.modified_crate, "");
+    .options(&settings)?;
+    assert_eq!(named.modified_crate.as_deref(), Some("t3dd_base"));
     Ok(())
 }
 
@@ -978,10 +965,7 @@ fn the_label_of_the_home_directory_is_refused_in_every_argument() {
     ] {
         assert!(
             matches!(
-                args.options(
-                    &crate::settings::BuildTimeSettings::default(),
-                    &this_workspace()
-                ),
+                args.options(&crate::settings::BuildTimeSettings::default()),
                 Err(Error::Usage(message)) if message.contains("<home>")
             ),
             "{args:?}"
@@ -1004,7 +988,7 @@ fn the_replay_of_a_series_spells_out_its_machine_side() -> Result<()> {
     };
     let asked: SeriesOptions = series_of(&args)?;
     let machine = asked.machine_settings()?.written();
-    let replay = series_replay(&asked, &machine, "target/b", Some("bench/x"), None);
+    let replay = series_replay(&asked, None, &machine, "target/b", Some("bench/x"), None);
     assert_eq!(replay["name"], "moteur-cold");
     assert_eq!(replay["results_dir"], "bench/x");
     assert_eq!(replay["trial"], true);
