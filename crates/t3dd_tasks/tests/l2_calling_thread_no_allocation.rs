@@ -157,12 +157,18 @@ fn run() -> Result<[(&'static str, Readings); 4], TaskError> {
             payload_of(ON_ATTACHED_PARTICIPANT),
             Band::Frame,
         )?;
-        // A refused pump (it cannot be: this thread runs no task) never ends the wait, which
-        // then fails at its limit.
-        wait_for(started, || {
-            me.pump(PUMP_BUDGET).is_ok()
-                && DONE[ON_ATTACHED_PARTICIPANT].load(Ordering::Acquire) >= run
+        // A refused pump ends the wait, and fails the run with its own error.
+        let mut refused = None;
+        wait_for(started, || match me.pump(PUMP_BUDGET) {
+            Ok(_) => DONE[ON_ATTACHED_PARTICIPANT].load(Ordering::Acquire) >= run,
+            Err(error) => {
+                refused = Some(error);
+                true
+            }
         })?;
+        if let Some(error) = refused {
+            return Err(error);
+        }
     }
     drop(me);
     let conductor =

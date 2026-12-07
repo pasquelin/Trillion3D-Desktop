@@ -7,12 +7,14 @@ mod journal_lines;
 mod l2_common;
 mod poll;
 mod released;
+mod workers;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
+use std::time::Instant;
 
 use journal_lines::journal_lines;
-use l2_common::{one_level, quiet_config, until, within};
+use l2_common::{LIMIT, one_level, quiet_config, until, within};
 use released::Released;
 use t3dd_base::{ModuleName, NanoDuration, Nanos};
 use t3dd_command::{JobPriority, JobStep};
@@ -24,6 +26,7 @@ use t3dd_tasks::{
     TaskFault, TaskKind, TaskPayload, TaskSettings, TaskTraits, ThreadProvider, TimerSpec,
     VersionBase, WaitReport, WorkPlan, graph_codes,
 };
+use workers::workers;
 
 /// The tests that stop a scheduler without a wait, one at a time: each reads the lines of the
 /// journal that such a stop writes, and counts its own only.
@@ -34,14 +37,6 @@ fn alone() -> MutexGuard<'static, ()> {
     STOPS_WITHOUT_WAIT
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The settings of a test: `frame` workers of frame and `service` of service, the probe off.
-fn workers(frame: u32, service: u32) -> SchedulerConfig {
-    let mut config = quiet_config();
-    config.frame_workers = Count::Set(frame);
-    config.service_workers = Count::Set(service);
-    config
 }
 
 /// What `cell` noted so far.
@@ -312,7 +307,10 @@ fn stop_inside_a_task_of_an_attached_thread_waits_for_no_worker() {
         drop(scheduler);
         assert!(
             until(|| {
-                let _ = me.pump(NanoDuration(u64::MAX));
+                assert!(
+                    me.pump(NanoDuration(u64::MAX)).is_ok(),
+                    "the pump was refused"
+                );
                 passed.load(Ordering::Acquire)
             }),
             "the stop never returned"
@@ -430,7 +428,8 @@ impl Drop for SelfReadingPort {
 #[test]
 fn unregister_port_drops_the_port_outside_its_cell() {
     within(|| {
-        let (scheduler, _bodies) = counted(&workers(1, 0))?;
+        // No task runs: the workers of the default do.
+        let (scheduler, _bodies) = counted(&quiet_config())?;
         let id = Arc::new(Mutex::new(None));
         let answer = Arc::new(Mutex::new(None));
         let port = scheduler
@@ -594,6 +593,19 @@ fn outcome_of_a_panic_overwritten_reads_outcome_lost() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// Posts by `post` until `ran` is set, at most `LIMIT`: whether it was. No pause between two
+/// posts: each fills a place of the queues, which only the poster could empty.
+fn post_until(ran: &AtomicBool, mut post: impl FnMut()) -> bool {
+    let started = Instant::now();
+    while !ran.load(Ordering::Acquire) {
+        if started.elapsed() > LIMIT {
+            return false;
+        }
+        post();
+    }
+    true
+}
+
 /// Whether a task posted past the full queues ran inside its parent.
 static RAN_INSIDE: AtomicBool = AtomicBool::new(false);
 
@@ -632,15 +644,23 @@ fn a_task_run_inline_that_panics_gives_its_slot_back() {
             Band::Frame,
             TaskTraits::default(),
             Box::new(|ctx| {
-                while !RAN_INSIDE.load(Ordering::Acquire) {
+                let filled = post_until(&RAN_INSIDE, || {
                     let _ = ctx.spawn_fixed(&NOTE_INSIDE, TaskPayload::default(), Band::Frame);
+                });
+                if !filled {
+                    return;
                 }
                 PARENT_POSTING.store(true, Ordering::Release);
                 let _ = ctx.spawn_fixed(&PANIC_INSIDE, TaskPayload::default(), Band::Frame);
                 PARENT_POSTING.store(false, Ordering::Release);
             }),
         )?;
-        assert!(pump_caught(&mut me), "the task inside did not panic");
+        let panicked = pump_caught(&mut me);
+        assert!(
+            RAN_INSIDE.load(Ordering::Acquire),
+            "no task posted past the full queues ran inside its parent within the bound"
+        );
+        assert!(panicked, "the task inside did not panic");
         assert!(!pump_caught(&mut me));
         assert!(
             PANICKED_IN_PARENT.load(Ordering::Acquire),
@@ -692,8 +712,11 @@ impl FrameTask for FillsThenPanics {
     }
 
     fn run(&self, ctx: &TaskContext<'_>, _blocks: core::ops::Range<u32>) -> Result<(), TaskFault> {
-        while !CHILD_RAN_INSIDE.load(Ordering::Acquire) {
+        let filled = post_until(&CHILD_RAN_INSIDE, || {
             let _ = ctx.spawn_child(&NOTE_CHILD_INSIDE, TaskPayload::default());
+        });
+        if !filled {
+            return Ok(());
         }
         NODE_POSTING.store(true, Ordering::Release);
         let _ = ctx.spawn_child(&CHILD_PANICS_INSIDE, TaskPayload::default());
@@ -737,6 +760,10 @@ fn a_child_run_now_that_panics_gives_its_slot_back() {
             }),
             "the run never ended"
         );
+        assert!(
+            CHILD_RAN_INSIDE.load(Ordering::Acquire),
+            "no child posted past the full queues ran inside its node within the bound"
+        );
         assert_eq!(
             outcome,
             Some(RunOutcome::Failed {
@@ -745,7 +772,6 @@ fn a_child_run_now_that_panics_gives_its_slot_back() {
                 code: graph_codes::NODE_PANICKED,
             })
         );
-        assert!(CHILD_RAN_INSIDE.load(Ordering::Acquire));
         assert!(
             CHILD_PANICKED_IN_NODE.load(Ordering::Acquire),
             "the child that panicked was queued, not run on the spot"
@@ -1090,20 +1116,18 @@ fn a_sink_that_panics_as_the_setting_closes_it_is_not_said_active() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// What a wait asked from the code of the application on the worker of service answered.
-type Answer = Arc<Mutex<Option<TaskError>>>;
+/// What an attach asked from the code of the application answered: `None` until it was asked.
+type AttachAnswer = Arc<Mutex<Option<Result<(), TaskError>>>>;
 
-/// Notes the refusal of an attach of the calling thread to `scheduler`.
-fn note_attach_refusal(scheduler: &Weak<Scheduler>, answer: &Answer) {
+/// Asks an attach of the calling thread to `scheduler`, and notes its answer whole: an attach
+/// that should have been refused reads at once, never as a wait to the bound of time.
+fn note_attach(scheduler: &Weak<Scheduler>, answer: &AttachAnswer) {
     if let Some(scheduler) = scheduler.upgrade() {
-        let refused = scheduler
-            .attach_current_thread(
-                AttachedRole::Participant("refused"),
-                CoreOccupancy::Sleeping,
-            )
-            .err();
+        let attached = scheduler
+            .attach_current_thread(AttachedRole::Participant("asked"), CoreOccupancy::Sleeping)
+            .map(drop);
         if let Ok(mut answer) = answer.lock() {
-            *answer = refused;
+            *answer = Some(attached);
         }
     }
 }
@@ -1119,26 +1143,26 @@ fn a_panicking_sink_restores_its_mark() {
         let _alone = alone();
         let (scheduler, bodies) = counted(&with_hint(0, 1))?;
         let opened = Arc::new(AtomicBool::new(false));
-        let from_sink: Answer = Arc::new(Mutex::new(None));
+        let from_sink: AttachAnswer = Arc::new(Mutex::new(None));
         let (weak, noted) = (Arc::downgrade(&scheduler), Arc::clone(&from_sink));
         scheduler.set_perf_hint(PanicsOnceSink::new(&opened, move || {
-            note_attach_refusal(&weak, &noted);
+            note_attach(&weak, &noted);
         }));
         assert!(
             until(|| opened.load(Ordering::Acquire)),
             "the sink never opened"
         );
         assert!(new_targets_until(&scheduler, || read_noted(&from_sink).is_some()));
-        assert_eq!(read_noted(&from_sink), Some(TaskError::WaitOnWorker));
-        let from_task: Answer = Arc::new(Mutex::new(None));
+        assert_eq!(read_noted(&from_sink), Some(Err(TaskError::WaitOnWorker)));
+        let from_task: AttachAnswer = Arc::new(Mutex::new(None));
         let (weak, noted) = (Arc::downgrade(&scheduler), Arc::clone(&from_task));
         scheduler.spawn_boxed(
             Band::Service,
             TaskTraits::default(),
-            Box::new(move |_| note_attach_refusal(&weak, &noted)),
+            Box::new(move |_| note_attach(&weak, &noted)),
         )?;
         assert!(until(|| read_noted(&from_task).is_some()));
-        assert_eq!(read_noted(&from_task), Some(TaskError::WaitInsideTask));
+        assert_eq!(read_noted(&from_task), Some(Err(TaskError::WaitInsideTask)));
         // Every thread ended — the line of a stop that fell on the worker written — before the
         // other stops without a wait count theirs.
         drop(scheduler);
@@ -1147,9 +1171,6 @@ fn a_panicking_sink_restores_its_mark() {
     })
     .unwrap_or_else(|error| panic!("{error}"));
 }
-
-/// What an attach asked from the sink of the hint answered.
-type AttachAnswer = Arc<Mutex<Option<Result<(), TaskError>>>>;
 
 /// A sink whose targets ask an attach of the calling thread, and note its answer.
 struct AttachingSink {
@@ -1165,14 +1186,7 @@ impl PerfHintSink for AttachingSink {
     fn report_actual(&mut self, _work_ns: u64) {}
 
     fn set_target(&mut self, _target_ns: u64) {
-        if let Some(scheduler) = self.scheduler.upgrade() {
-            let attached = scheduler
-                .attach_current_thread(AttachedRole::Participant("asked"), CoreOccupancy::Sleeping)
-                .map(drop);
-            if let Ok(mut answer) = self.answer.lock() {
-                *answer = Some(attached);
-            }
-        }
+        note_attach(&self.scheduler, &self.answer);
     }
 
     fn close(&mut self) {}
@@ -1193,7 +1207,10 @@ fn the_sink_of_the_hint_on_an_attached_keeper_may_not_wait() {
         }));
         assert!(
             new_targets_until(&scheduler, || {
-                let _ = me.pump(NanoDuration(u64::MAX));
+                assert!(
+                    me.pump(NanoDuration(u64::MAX)).is_ok(),
+                    "the pump was refused"
+                );
                 read_noted(&answer).is_some()
             }),
             "the sink was never served"
@@ -1369,7 +1386,10 @@ fn a_step_running_through_a_stop_that_does_not_wait_gives_its_outcome() {
             }),
         )?;
         assert!(until(|| {
-            let _ = me.pump(NanoDuration(u64::MAX));
+            assert!(
+                me.pump(NanoDuration(u64::MAX)).is_ok(),
+                "the pump was refused"
+            );
             stopped.load(Ordering::Acquire)
         }));
         drop(me);

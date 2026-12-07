@@ -12,13 +12,14 @@ mod l4_common;
 mod l4_holds;
 mod poll;
 mod released;
+mod workers;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use journal_lines::journal_lines;
-use l4_common::{one_level, until, within, workers};
+use l4_common::{one_level, until, within};
 use l4_holds::{family_of_thread, hold};
 use released::Released;
 use t3dd_base::{
@@ -36,6 +37,7 @@ use t3dd_tasks::{
     TaskSettings, TaskTraits,
 };
 use t3dd_topology::{EnergyState, ThermalLevel};
+use workers::workers;
 
 /// The families the steps of the jobs of the commands ran on, and the steps run.
 static COMMAND_FAMILIES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
